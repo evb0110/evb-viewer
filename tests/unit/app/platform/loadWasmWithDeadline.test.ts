@@ -1,6 +1,6 @@
-import {readFile} from 'node:fs/promises';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createHash} from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import {
     compileWasmModuleOnce,
     handlePrecompiledWasmModuleMessage,
@@ -13,10 +13,10 @@ import {
     compileWasmWithDeadline,
     wasmMemoryHighWaterBytes,
 } from '@app/platform/browser/loadWasmWithDeadline';
-import {createWasmIdentityObserver} from '@app/platform/browser/wasmEngineIdentity';
-import {settleBrowserWorkerResult} from '@app/platform/browser-api/settleBrowserWorkerResult';
-import {FILE_REQUEST_HEADER} from '@contracts/browserPageOpsWasm.generated';
-import {WASM_REQUEST_ALLOCATION_ABI_VERSION} from '@contracts/getCheckedWasmMemoryView';
+import { createWasmIdentityObserver } from '@app/platform/browser/wasmEngineIdentity';
+import { settleBrowserWorkerResult } from '@app/platform/browser-api/settleBrowserWorkerResult';
+import { FILE_REQUEST_HEADER } from '@contracts/browserPageOpsWasm.generated';
+import { WASM_REQUEST_ALLOCATION_ABI_VERSION } from '@contracts/getCheckedWasmMemoryView';
 
 const WASM_HEADER = Uint8Array.of(0, 97, 115, 109);
 const EMPTY_WASM = Uint8Array.of(...WASM_HEADER, 1, 0, 0, 0);
@@ -62,8 +62,8 @@ describe('loadWasmWithDeadline', () => {
         const module = await WebAssembly.compile(bytes);
         const digest = createHash('sha256').update(bytes).digest('hex');
         const drop = vi.fn();
-        expect(retainSpeculativeWasmModule(path, {module, digest}, Date.now() + 10_000, drop)).toBeTypeOf('function');
-        const worker = {postMessage: vi.fn((data: unknown) => structuredClone(data))};
+        expect(retainSpeculativeWasmModule(path, { module, digest }, Date.now() + 10_000, drop)).toBeTypeOf('function');
+        const worker = { postMessage: vi.fn((data: unknown) => structuredClone(data)) };
         postPrecompiledWasmModules(worker as unknown as Worker, [path]);
         postPrecompiledWasmModules(worker as unknown as Worker, [path]);
         expect(worker.postMessage).toHaveBeenCalledTimes(1);
@@ -80,25 +80,25 @@ describe('loadWasmWithDeadline', () => {
         const module = await WebAssembly.compile(bytes);
         const digest = createHash('sha256').update(bytes).digest('hex');
         const drop = vi.fn();
-        retainSpeculativeWasmModule(path, {module, digest}, Date.now() + 10_000, drop);
+        retainSpeculativeWasmModule(path, { module, digest }, Date.now() + 10_000, drop);
         const postMessage = vi.fn(() => {
             throw new DOMException('Module clone failed', 'DataCloneError');
         });
-        postPrecompiledWasmModules({postMessage} as unknown as Worker, [path]);
+        postPrecompiledWasmModules({ postMessage } as unknown as Worker, [path]);
         expect(drop).toHaveBeenCalledTimes(1);
         const fetch = stubFetch(new Response(bytes));
         expect(await compileWasmWithDeadline(path)).not.toBe(module);
         expect(fetch).toHaveBeenCalledTimes(1);
         await expect(readLoadedWasmDigest(path)).resolves.toBe(digest);
-        expect(retainSpeculativeWasmModule(path, {module, digest}, Date.now() + 10_000, drop)).toBeNull();
+        expect(retainSpeculativeWasmModule(path, { module, digest }, Date.now() + 10_000, drop)).toBeNull();
     });
 
     it('names the bytes each path compiled by their SHA-256', async () => {
         stubWebAssembly();
         const expected = createHash('sha256').update(WASM_HEADER).digest('hex');
-        stubFetch(new Response(WASM_HEADER, {headers: {'content-type': 'application/wasm'}}));
+        stubFetch(new Response(WASM_HEADER, { headers: { 'content-type': 'application/wasm' } }));
         await loadWasmWithDeadline('/digest-streamed.wasm');
-        stubFetch(new Response(WASM_HEADER, {headers: {'content-type': 'application/octet-stream'}}));
+        stubFetch(new Response(WASM_HEADER, { headers: { 'content-type': 'application/octet-stream' } }));
         await loadWasmWithDeadline('/digest-buffered.wasm');
 
         await expect(readLoadedWasmDigest('/digest-streamed.wasm')).resolves.toBe(expected);
@@ -115,7 +115,7 @@ describe('loadWasmWithDeadline', () => {
                 throw compileError;
             }),
         });
-        stubFetch(new Response(WASM_HEADER, {headers: {'content-type': 'application/wasm; charset=binary'}}));
+        stubFetch(new Response(WASM_HEADER, { headers: { 'content-type': 'application/wasm; charset=binary' } }));
 
         await expect(loadWasmWithDeadline('/corrupt.wasm')).rejects.toBe(compileError);
         expect(instantiate).not.toHaveBeenCalled();
@@ -124,7 +124,7 @@ describe('loadWasmWithDeadline', () => {
     it('compiles a real WebAssembly.Module once and instantiates it without refetching in workers', async () => {
         // Minimal valid WebAssembly module binary (magic + version 1).
         const expectedDigest = sha256(EMPTY_WASM);
-        const fetchMock = vi.fn(async () => new Response(EMPTY_WASM, {headers: {'content-type': 'application/wasm'}}));
+        const fetchMock = vi.fn(async () => new Response(EMPTY_WASM, { headers: { 'content-type': 'application/wasm' } }));
         vi.stubGlobal('fetch', fetchMock);
 
         const first = await compileWasmModuleOnce('/compiled-once-test.wasm');
@@ -176,7 +176,7 @@ describe('loadWasmWithDeadline', () => {
     it.each([null, 'A'.repeat(64), 'short'])('consumes a preload with digest %s and compiles from the requested URL', async (digest) => {
         const path = `/invalid-preload-${String(digest)}.wasm`;
         const module = await WebAssembly.compile(WASM_WITH_CUSTOM_SECTION);
-        expect(handlePrecompiledWasmModuleMessage({type: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE, path, module, digest})).toBe(true);
+        expect(handlePrecompiledWasmModuleMessage({ type: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE, path, module, digest })).toBe(true);
         const fetchMock = stubFetch(new Response(EMPTY_WASM));
         const actual = await loadWasmWithDeadline(path);
         expect(actual.module).not.toBe(module);
@@ -225,8 +225,8 @@ describe('loadWasmWithDeadline', () => {
         const bytes = await readFile('public/wasm/evb-pdf-page-ops.wasm');
         const otherBytes = Uint8Array.of(...WASM_WITH_CUSTOM_SECTION);
         const otherModule = await WebAssembly.compile(otherBytes);
-        const fetchMock = stubFetch(new Response(bytes, {headers: {'content-type': 'application/wasm'}}));
-        const {loadPdfPageOpsWasm, PDF_PAGE_OPS_WASM_PATH} = await import('@app/platform/browser/pdfPageEngine');
+        const fetchMock = stubFetch(new Response(bytes, { headers: { 'content-type': 'application/wasm' } }));
+        const { loadPdfPageOpsWasm, PDF_PAGE_OPS_WASM_PATH } = await import('@app/platform/browser/pdfPageEngine');
         const first = await loadPdfPageOpsWasm();
         handlePrecompiledWasmModuleMessage({
             type: PRECOMPILED_WASM_MODULE_MESSAGE_TYPE,
@@ -241,7 +241,7 @@ describe('loadWasmWithDeadline', () => {
         ).rejects.toThrow('Waiter canceled');
         const observer = createWasmIdentityObserver(true);
         expect(await loadPdfPageOpsWasm(observer.observe)).toBe(first);
-        expect(observer.finish({status: 'written'})).toBe(sha256(bytes));
+        expect(observer.finish({ status: 'written' })).toBe(sha256(bytes));
         expect(fetchMock).toHaveBeenCalledOnce();
     });
 
@@ -252,10 +252,10 @@ describe('loadWasmWithDeadline', () => {
             const fetchMock = vi.fn(async () => new Response(EMPTY_WASM));
             vi.stubGlobal('fetch', fetchMock);
             const path = '/failed-hash.wasm';
-            const {module} = await loadWasmWithDeadline(path);
+            const { module } = await loadWasmWithDeadline(path);
             const observer = createWasmIdentityObserver(true);
-            await expect(observer.observe!(readWasmModuleDigest(module))).rejects.toMatchObject({code: 'native-failure'});
-            expect(() => observer.finish({status: 'written'})).toThrow('did not identify its WebAssembly module');
+            await expect(observer.observe!(readWasmModuleDigest(module))).rejects.toMatchObject({ code: 'native-failure' });
+            expect(() => observer.finish({ status: 'written' })).toThrow('did not identify its WebAssembly module');
             const next = await loadWasmWithDeadline(path);
             await expect(readWasmModuleDigest(next.module)).resolves.toBe(sha256(EMPTY_WASM));
             expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -267,21 +267,23 @@ describe('loadWasmWithDeadline', () => {
     it('rejects conflicting digests for one stamped request', async () => {
         const observer = createWasmIdentityObserver(true);
         await observer.observe!(Promise.resolve(sha256(EMPTY_WASM)));
-        await expect(observer.observe!(Promise.resolve(sha256(WASM_WITH_CUSTOM_SECTION)))).rejects.toMatchObject({code: 'native-failure'});
+        await expect(observer.observe!(Promise.resolve(sha256(WASM_WITH_CUSTOM_SECTION)))).rejects.toMatchObject({
+            code: 'native-failure',
+        });
     });
 
     it.each([null, undefined, 'a'.repeat(64)])('validates worker identity %s before resolving stamped output', (engineSha256) => {
-        const pending = {requestType: 'combinePdfs', resolveData: vi.fn(() => true), reject: vi.fn(), onEngineIdentity: vi.fn()};
+        const pending = { requestType: 'combinePdfs', resolveData: vi.fn(() => true), reject: vi.fn(), onEngineIdentity: vi.fn() };
         const requests = new Map([[1, pending]]);
         const settled = vi.fn();
-        settleBrowserWorkerResult(requests, {id: 1, type: 'combinePdfs', ok: true, data: new Uint8Array(1), engineSha256}, settled);
+        settleBrowserWorkerResult(requests, { id: 1, type: 'combinePdfs', ok: true, data: new Uint8Array(1), engineSha256 }, settled);
         if (engineSha256) {
             expect(pending.onEngineIdentity).toHaveBeenCalledWith(engineSha256);
             expect(pending.resolveData).toHaveBeenCalledOnce();
             expect(pending.reject).not.toHaveBeenCalled();
         } else {
             expect(pending.resolveData).not.toHaveBeenCalled();
-            expect(pending.reject).toHaveBeenCalledWith(expect.objectContaining({code: 'native-failure'}));
+            expect(pending.reject).toHaveBeenCalledWith(expect.objectContaining({ code: 'native-failure' }));
         }
         expect(settled).toHaveBeenCalledOnce();
     });
@@ -295,7 +297,7 @@ const TOOL_POINTER = 16;
  * memory: `run` answers its request back, first growing the memory past the high-water mark when asked to.
  */
 function memoryGrowingExports(prefix: string, growOn: (memory: WebAssembly.Memory, pointer: number) => boolean) {
-    const memory = new WebAssembly.Memory({initial: 1, maximum: 65_536});
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: 65_536 });
     let outputLength = 0;
     return {
         memory,
@@ -319,7 +321,7 @@ function memoryGrowingExports(prefix: string, growOn: (memory: WebAssembly.Memor
 /** Instantiation of the module the loaders fetch, one fresh instance of `create`'s exports each time. */
 function stubInstances(create: () => WebAssembly.Exports) {
     const instances: WebAssembly.Exports[] = [];
-    vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
+    vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
     vi.stubGlobal(
         'fetch',
         vi.fn(async () => new Response(new Uint8Array(8))),
@@ -327,7 +329,7 @@ function stubInstances(create: () => WebAssembly.Exports) {
     vi.spyOn(WebAssembly, 'instantiate').mockImplementation((async () => {
         const exports = create();
         instances.push(exports);
-        return {instance: {exports}, module: {}};
+        return { instance: { exports }, module: {} };
     }) as unknown as typeof WebAssembly.instantiate);
     return instances;
 }
@@ -345,7 +347,7 @@ describe('WASM memory high-water release', () => {
         const instances = stubInstances(() =>
             memoryGrowingExports('evb_test', (memory, pointer) => new Uint8Array(memory.buffer)[pointer] === 1),
         );
-        const {createNativeWasmToolLoader} = await import('@app/platform/browser/nativeWasmTool');
+        const { createNativeWasmToolLoader } = await import('@app/platform/browser/nativeWasmTool');
         const tool = createNativeWasmToolLoader({
             path: '/wasm/evb-test.wasm',
             prefix: 'evb_test',
@@ -357,12 +359,12 @@ describe('WASM memory high-water release', () => {
 
         // Both requests hold the one instance; the first grows it past the mark.
         const [grown, beside] = await Promise.all([tool.call(Uint8Array.of(1, 7)), tool.call(Uint8Array.of(0, 8))]);
-        expect(grown).toEqual({status: 'succeeded', output: Uint8Array.of(1, 7)});
-        expect(beside).toEqual({status: 'succeeded', output: Uint8Array.of(0, 8)});
+        expect(grown).toEqual({ status: 'succeeded', output: Uint8Array.of(1, 7) });
+        expect(beside).toEqual({ status: 'succeeded', output: Uint8Array.of(0, 8) });
         expect(instances).toHaveLength(1);
         expect((instances[0]!.memory as WebAssembly.Memory).buffer.byteLength).toBeGreaterThan(wasmMemoryHighWaterBytes());
 
-        expect(await tool.call(Uint8Array.of(0, 9))).toEqual({status: 'succeeded', output: Uint8Array.of(0, 9)});
+        expect(await tool.call(Uint8Array.of(0, 9))).toEqual({ status: 'succeeded', output: Uint8Array.of(0, 9) });
         expect(instances).toHaveLength(2);
         // An instance below the mark stays this thread's.
         await tool.call(Uint8Array.of(0, 10));
@@ -373,7 +375,7 @@ describe('WASM memory high-water release', () => {
         const instances = stubInstances(() =>
             memoryGrowingExports('evb_test', (memory, pointer) => new Uint8Array(memory.buffer)[pointer] === 1),
         );
-        const {createNativeWasmToolLoader} = await import('@app/platform/browser/nativeWasmTool');
+        const { createNativeWasmToolLoader } = await import('@app/platform/browser/nativeWasmTool');
         const tool = createNativeWasmToolLoader({
             path: '/wasm/evb-test.wasm',
             prefix: 'evb_test',
@@ -407,16 +409,16 @@ describe('WASM memory high-water release', () => {
                 (memory, pointer) => new DataView(memory.buffer).getUint32(pointer + FILE_REQUEST_HEADER.operation, true) === GROW,
             ),
         );
-        const {loadPdfPageOpsWasm, runFileRequest} = await import('@app/platform/browser/pdfPageEngine');
+        const { loadPdfPageOpsWasm, runFileRequest } = await import('@app/platform/browser/pdfPageEngine');
 
         const writer = await loadPdfPageOpsWasm();
-        expect(runFileRequest(writer, {operation: GROW, sourceCount: 0})).toBeInstanceOf(Uint8Array);
+        expect(runFileRequest(writer, { operation: GROW, sourceCount: 0 })).toBeInstanceOf(Uint8Array);
         // The written edit's verification still runs on its engine, which the thread no longer offers.
-        expect(runFileRequest(writer, {operation: 1, sourceCount: 0})).toBeInstanceOf(Uint8Array);
+        expect(runFileRequest(writer, { operation: 1, sourceCount: 0 })).toBeInstanceOf(Uint8Array);
         const next = await loadPdfPageOpsWasm();
         expect(next).not.toBe(writer);
         expect(instances).toHaveLength(2);
-        runFileRequest(next, {operation: 1, sourceCount: 0});
+        runFileRequest(next, { operation: 1, sourceCount: 0 });
         expect(await loadPdfPageOpsWasm()).toBe(next);
     });
 });
@@ -428,7 +430,7 @@ const ERROR_POINTER = 64;
  * answers with `code`, writing `envelope` as the error first when given.
  */
 function sharedMemoryExports(prefix: string, code: number, envelope?: string) {
-    const memory = new WebAssembly.Memory({initial: 1, maximum: 16, shared: true});
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: 16, shared: true });
     const encoded = new TextEncoder().encode(envelope ?? '');
     const free = vi.fn((_pointer: number, _byteLength: number) => undefined);
     return {
@@ -485,13 +487,16 @@ describe('a native tool on a threaded build', () => {
             made.push(tool);
             return tool.exports;
         });
-        const {createNativeWasmToolLoader} = await import('@app/platform/browser/nativeWasmTool');
+        const { createNativeWasmToolLoader } = await import('@app/platform/browser/nativeWasmTool');
         const tool = createNativeWasmToolLoader(TEST_TOOL);
 
-        expect(await tool.call(Uint8Array.of(1))).toMatchObject({status: 'failed', error: {code: 'panic'}});
+        expect(await tool.call(Uint8Array.of(1))).toMatchObject({ status: 'failed', error: { code: 'panic' } });
         // The instance may hold the allocator's lock: freeing could wait forever.
         expect(made[0]!.free).not.toHaveBeenCalled();
-        expect(await tool.call(Uint8Array.of(2))).toMatchObject({status: 'failed', error: {code: 'invalid-request', message: 'bad page'}});
+        expect(await tool.call(Uint8Array.of(2))).toMatchObject({
+            status: 'failed',
+            error: { code: 'invalid-request', message: 'bad page' },
+        });
         expect(instances).toHaveLength(2);
         expect(made[1]!.free).toHaveBeenCalledOnce();
     });
@@ -499,11 +504,11 @@ describe('a native tool on a threaded build', () => {
     it('reads an error envelope out of shared memory as a browser can', async () => {
         vi.stubGlobal('TextDecoder', BrowserTextDecoder);
         stubInstances(() => sharedMemoryExports('evb_test', -1, '{"code":"too-large","message":"The page is too large"}').exports);
-        const {createNativeWasmToolLoader} = await import('@app/platform/browser/nativeWasmTool');
+        const { createNativeWasmToolLoader } = await import('@app/platform/browser/nativeWasmTool');
 
         expect(await createNativeWasmToolLoader(TEST_TOOL).call(Uint8Array.of(1))).toEqual({
             status: 'failed',
-            error: {code: 'too-large', message: 'The page is too large'},
+            error: { code: 'too-large', message: 'The page is too large' },
         });
     });
 });
@@ -524,30 +529,30 @@ function stubThreadedBuild({
 }) {
     const threadWorkers: Array<{
         name: string;
-        starts: Array<{threadId: number; faultPointer: number}>;
+        starts: Array<{ threadId: number; faultPointer: number }>;
         terminated: boolean;
         fault: (message: string) => void;
     }> = [];
     class ThreadWorker extends EventTarget {
         public readonly record: (typeof threadWorkers)[number];
-        public constructor(_url: URL, options: {name: string}) {
+        public constructor(_url: URL, options: { name: string }) {
             super();
             this.record = {
                 name: options.name,
                 starts: [],
                 terminated: false,
-                fault: (message) => this.reply({type: 'fault', message}),
+                fault: (message) => this.reply({ type: 'fault', message }),
             };
             threadWorkers.push(this.record);
         }
 
-        public postMessage(message: {type: string; threadId: number; faultPointer: number}) {
+        public postMessage(message: { type: string; threadId: number; faultPointer: number }) {
             if (message.type === 'load') {
-                this.reply({type: 'ready'});
+                this.reply({ type: 'ready' });
             }
             if (message.type === 'start') {
-                this.record.starts.push({threadId: message.threadId, faultPointer: message.faultPointer});
-                this.reply(failThreadStart ? {type: 'failed', message: 'RangeError: too many tables'} : {type: 'started'});
+                this.record.starts.push({ threadId: message.threadId, faultPointer: message.faultPointer });
+                this.reply(failThreadStart ? { type: 'failed', message: 'RangeError: too many tables' } : { type: 'started' });
             }
         }
 
@@ -556,11 +561,11 @@ function stubThreadedBuild({
         }
 
         private reply(data: unknown) {
-            queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', {data})));
+            queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data })));
         }
     }
     vi.stubGlobal('Worker', ThreadWorker);
-    vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
+    vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
     vi.stubGlobal(
         'fetch',
         vi.fn(async () => new Response(new Uint8Array(8))),
@@ -571,7 +576,7 @@ function stubThreadedBuild({
     const faultPointer = vi.fn(() => 8);
     const readAllocationAbiVersion = vi.fn(() => allocationAbiVersion);
     vi.spyOn(WebAssembly, 'instantiate').mockImplementation((async (_module: unknown, imports: WebAssembly.Imports) => {
-        const memory = (imports.env as {memory: WebAssembly.Memory}).memory;
+        const memory = (imports.env as { memory: WebAssembly.Memory }).memory;
         const spawn = (imports.wasi as Record<string, (startArg: number) => number>)['thread-spawn']!;
         return {
             exports: {
@@ -622,8 +627,8 @@ describe('a native tool on its threaded build', () => {
     });
 
     it('rejects an incompatible allocation ABI before initializing or starting threads', async () => {
-        const build = stubThreadedBuild({runCode: () => 0, allocationAbiVersion: WASM_REQUEST_ALLOCATION_ABI_VERSION + 1});
-        const {createNativeWasmToolLoader} = await import('@app/platform/browser/nativeWasmTool');
+        const build = stubThreadedBuild({ runCode: () => 0, allocationAbiVersion: WASM_REQUEST_ALLOCATION_ABI_VERSION + 1 });
+        const { createNativeWasmToolLoader } = await import('@app/platform/browser/nativeWasmTool');
 
         await expect(createNativeWasmToolLoader(THREADED_TEST_TOOL).load()).rejects.toMatchObject({
             name: 'NativeWasmThreadStartError',
@@ -636,9 +641,9 @@ describe('a native tool on its threaded build', () => {
     });
 
     it('fails the start when a thread cannot be instantiated, ending every thread', async () => {
-        const build = stubThreadedBuild({runCode: () => 0, failThreadStart: true});
-        const {createNativeWasmToolLoader} = await import('@app/platform/browser/nativeWasmTool');
-        const {NativeWasmThreadStartError} = await import('@app/platform/browser/nativeWasmThreadedTool');
+        const build = stubThreadedBuild({ runCode: () => 0, failThreadStart: true });
+        const { createNativeWasmToolLoader } = await import('@app/platform/browser/nativeWasmTool');
+        const { NativeWasmThreadStartError } = await import('@app/platform/browser/nativeWasmThreadedTool');
 
         const failed = await createNativeWasmToolLoader(THREADED_TEST_TOOL)
             .call(Uint8Array.of(1))
@@ -659,17 +664,17 @@ describe('a native tool on its threaded build', () => {
                 return -2;
             },
         });
-        const {createNativeWasmToolLoader} = await import('@app/platform/browser/nativeWasmTool');
+        const { createNativeWasmToolLoader } = await import('@app/platform/browser/nativeWasmTool');
         const tool = createNativeWasmToolLoader(THREADED_TEST_TOOL);
 
         const result = await tool.call(Uint8Array.of(1));
-        expect(result).toMatchObject({status: 'failed', error: {code: 'panic'}});
+        expect(result).toMatchObject({ status: 'failed', error: { code: 'panic' } });
         expect(result.status === 'failed' && result.error.message).toContain('memory access out of bounds');
         expect(build.free).not.toHaveBeenCalled();
         expect(build.threadWorkers.every((worker) => worker.terminated)).toBe(true);
 
         fault = false;
-        expect(await tool.call(Uint8Array.of(2))).toMatchObject({status: 'succeeded'});
+        expect(await tool.call(Uint8Array.of(2))).toMatchObject({ status: 'succeeded' });
         expect(build.threadWorkers).toHaveLength(6);
         expect(build.compile).toHaveBeenCalledOnce();
     });

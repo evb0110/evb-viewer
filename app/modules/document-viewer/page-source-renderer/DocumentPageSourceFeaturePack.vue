@@ -38,16 +38,16 @@
     </div>
 </template>
 <script setup lang="ts">
-import {DETACHED_ZOOM_ACCESS, getZoomMode} from '@contracts/shared';
+import { DETACHED_ZOOM_ACCESS, getZoomMode } from '@contracts/shared';
 import DocumentPageSourcePageVisual from '@app/modules/document-viewer/page-source-renderer/DocumentPageSourcePageVisual.vue';
 import type {
     IDocumentPageSourceFeaturePackEmit,
     IDocumentPageSourceFeaturePackProps,
 } from '@app/modules/document-viewer/page-source-renderer/documentPageSourceFeaturePackState';
-import {useDocumentPageSourceRuntime} from '@app/modules/document-viewer/page-source-renderer/useDocumentPageSourceRuntime';
-import {injectDocumentViewerRuntime} from '@app/modules/document-viewer/runtime/documentViewerRuntime';
+import { useDocumentPageSourceRuntime } from '@app/modules/document-viewer/page-source-renderer/useDocumentPageSourceRuntime';
+import { injectDocumentViewerRuntime } from '@app/modules/document-viewer/runtime/documentViewerRuntime';
 
-defineOptions({inheritAttrs: false});
+defineOptions({ inheritAttrs: false });
 const {
     continuousScroll = true,
     currentSearchResultIndex = -1,

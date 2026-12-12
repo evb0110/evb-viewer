@@ -1,5 +1,5 @@
-import {describe, expect, it, vi} from 'vitest';
-import {createPageSourcePagedWheelNavigation} from '@app/modules/document-viewer/page-source-renderer/createPageSourcePagedWheelNavigation';
+import { describe, expect, it, vi } from 'vitest';
+import { createPageSourcePagedWheelNavigation } from '@app/modules/document-viewer/page-source-renderer/createPageSourcePagedWheelNavigation';
 
 function createContainer() {
     return {
@@ -30,13 +30,13 @@ describe('createPageSourcePagedWheelNavigation', () => {
 
         for (let packet = 0; packet < 8; packet += 1) {
             now += 220;
-            const {event, preventDefault} = createWheelEvent(180);
+            const { event, preventDefault } = createWheelEvent(180);
             const target = navigation.handle(event, {
                 container,
                 continuousScroll: false,
                 currentPage: 1,
                 pageCount: 20,
-                pageHeights: Array.from({length: 20}, () => 760),
+                pageHeights: Array.from({ length: 20 }, () => 760),
                 viewMode: 'single',
             });
             if (target !== null) {
@@ -55,7 +55,7 @@ describe('createPageSourcePagedWheelNavigation', () => {
         const navigation = createPageSourcePagedWheelNavigation(20);
         const container = createContainer();
         container.scrollTop = 100;
-        const {event: interiorEvent, preventDefault} = createWheelEvent(180);
+        const { event: interiorEvent, preventDefault } = createWheelEvent(180);
 
         expect(
             navigation.handle(interiorEvent, {
@@ -63,7 +63,7 @@ describe('createPageSourcePagedWheelNavigation', () => {
                 continuousScroll: false,
                 currentPage: 4,
                 pageCount: 20,
-                pageHeights: Array.from({length: 20}, () => 1_200),
+                pageHeights: Array.from({ length: 20 }, () => 1_200),
                 viewMode: 'single',
             }),
         ).toBeNull();
@@ -78,7 +78,7 @@ describe('createPageSourcePagedWheelNavigation', () => {
                 continuousScroll: false,
                 currentPage: 4,
                 pageCount: 20,
-                pageHeights: Array.from({length: 20}, () => 760),
+                pageHeights: Array.from({ length: 20 }, () => 760),
                 viewMode: 'single',
             }),
         ).toBe(3);
@@ -110,7 +110,7 @@ describe('createPageSourcePagedWheelNavigation', () => {
                     continuousScroll: false,
                     currentPage: 1,
                     pageCount: 20,
-                    pageHeights: Array.from({length: 20}, () => 1_200),
+                    pageHeights: Array.from({ length: 20 }, () => 1_200),
                     viewMode: 'single',
                 },
                 40,
@@ -128,7 +128,7 @@ describe('createPageSourcePagedWheelNavigation', () => {
                     continuousScroll: false,
                     currentPage: 1,
                     pageCount: 20,
-                    pageHeights: Array.from({length: 20}, () => 1_200),
+                    pageHeights: Array.from({ length: 20 }, () => 1_200),
                     viewMode: 'single',
                 },
                 60,
@@ -146,7 +146,7 @@ describe('createPageSourcePagedWheelNavigation', () => {
                     continuousScroll: false,
                     currentPage: 1,
                     pageCount: 20,
-                    pageHeights: Array.from({length: 20}, () => 1_200),
+                    pageHeights: Array.from({ length: 20 }, () => 1_200),
                     viewMode: 'single',
                 },
                 120,
@@ -163,7 +163,7 @@ describe('createPageSourcePagedWheelNavigation', () => {
                     continuousScroll: false,
                     currentPage: 2,
                     pageCount: 20,
-                    pageHeights: Array.from({length: 20}, () => 760),
+                    pageHeights: Array.from({ length: 20 }, () => 760),
                     viewMode: 'single',
                 },
                 60,
@@ -180,7 +180,7 @@ describe('createPageSourcePagedWheelNavigation', () => {
                     continuousScroll: false,
                     currentPage: 2,
                     pageCount: 20,
-                    pageHeights: Array.from({length: 20}, () => 760),
+                    pageHeights: Array.from({ length: 20 }, () => 760),
                     viewMode: 'single',
                 },
                 40,

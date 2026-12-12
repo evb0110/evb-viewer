@@ -1,4 +1,4 @@
-import {resolve} from 'node:path';
+import { resolve } from 'node:path';
 
 const DEFAULT_TARGET_PDF_PATH = process.env.EVB_DIAGNOSTIC_PDF_PATH?.length
     ? process.env.EVB_DIAGNOSTIC_PDF_PATH

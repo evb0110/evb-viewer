@@ -1,9 +1,9 @@
-import {normalizePdfViewRotation} from '@app/utils/pdfViewRotation';
-import {getErrorMessage} from '@app/utils/error';
-import {pageNumberToPageIndex, type TPageIndex} from '@contracts/pageNumbers';
+import { normalizePdfViewRotation } from '@app/utils/pdfViewRotation';
+import { getErrorMessage } from '@app/utils/error';
+import { pageNumberToPageIndex, type TPageIndex } from '@contracts/pageNumbers';
 
-import type {IPdfPageMatches, IPdfSearchMatch, TSearchDirection} from '@app/types/pdfUi';
-import {mapPdfSearchResultToUiMatch, mapPdfSearchResultToUiPageMatchEntry} from '@app/types/pdfUi';
+import type { IPdfPageMatches, IPdfSearchMatch, TSearchDirection } from '@app/types/pdfUi';
+import { mapPdfSearchResultToUiMatch, mapPdfSearchResultToUiPageMatchEntry } from '@app/types/pdfUi';
 import type {
     IPdfSearchRequestOptions,
     IPdfSearchResponse,
@@ -12,14 +12,14 @@ import type {
     ISearchMatchOptions,
     TSearchResultOffset,
 } from '@contracts/search';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import {createRequestId, type TRequestId} from '@contracts/shared';
-import type {MaybeRefOrGetter} from 'vue';
-import {findSearchErrorEnvelope, PDF_SEARCH_MIN_QUERY_LENGTH, SEARCH_RESULT_LIMIT} from '@contracts/search';
-import {tryOnScopeDispose} from '@vueuse/core';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getSearchCapability} from '@app/utils/getSearchCapability';
-import {getDocumentSearchQueryError, resolveDocumentSearchQuery, type IDocumentSearchProgress} from '@app/modules/document-viewer/public';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import { createRequestId, type TRequestId } from '@contracts/shared';
+import type { MaybeRefOrGetter } from 'vue';
+import { findSearchErrorEnvelope, PDF_SEARCH_MIN_QUERY_LENGTH, SEARCH_RESULT_LIMIT } from '@contracts/search';
+import { tryOnScopeDispose } from '@vueuse/core';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getSearchCapability } from '@app/utils/getSearchCapability';
+import { getDocumentSearchQueryError, resolveDocumentSearchQuery, type IDocumentSearchProgress } from '@app/modules/document-viewer/public';
 
 interface IUsePdfSearchOptions {
     documentRevisionToken?: MaybeRefOrGetter<TDocumentRevisionToken | null | undefined>;
@@ -167,7 +167,7 @@ function matchesExistingPageMatches(
 }
 
 export const usePdfSearch = (hookOptions: IUsePdfSearchOptions = {}) => {
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
     const searchQuery = ref('');
     const submittedSearchQuery = ref('');
     const searchOptions = ref<IResolvedSearchMatchOptions>({
@@ -282,7 +282,7 @@ export const usePdfSearch = (hookOptions: IUsePdfSearchOptions = {}) => {
             pageIndex,
             pageText: '',
             searchQuery: query,
-            searchOptions: {...options},
+            searchOptions: { ...options },
             matches,
         };
         return {
@@ -622,7 +622,7 @@ export const usePdfSearch = (hookOptions: IUsePdfSearchOptions = {}) => {
     }
 
     async function performSearch(payload: IScheduledPdfSearch) {
-        const {runId, query, pdfPath, documentRevisionToken, pageCount, options, resultOffset, direction, targetMatchIndex} = payload;
+        const { runId, query, pdfPath, documentRevisionToken, pageCount, options, resultOffset, direction, targetMatchIndex } = payload;
         if (query.length === 0) {
             return;
         }
@@ -666,7 +666,7 @@ export const usePdfSearch = (hookOptions: IUsePdfSearchOptions = {}) => {
                     ...(direction ? searchProgress.value : {}),
                     processed: progress.processed,
                     total: progress.total,
-                    ...(progress.coverage ? {coverage: progress.coverage} : {}),
+                    ...(progress.coverage ? { coverage: progress.coverage } : {}),
                 };
                 if (progress.canceled) {
                     isSearching.value = false;
@@ -694,7 +694,7 @@ export const usePdfSearch = (hookOptions: IUsePdfSearchOptions = {}) => {
             const requestOptions: IPdfSearchRequestOptions = {
                 requestId,
                 ...options,
-                ...(resultOffset === undefined ? {} : {resultOffset}),
+                ...(resultOffset === undefined ? {} : { resultOffset }),
             };
             if (documentRevisionToken !== null) {
                 requestOptions.documentRevision = documentRevisionToken;
@@ -775,7 +775,7 @@ export const usePdfSearch = (hookOptions: IUsePdfSearchOptions = {}) => {
         if (queryError || resolvedQuery.length < PDF_SEARCH_MIN_QUERY_LENGTH) {
             isSearching.value = false;
             isTruncated.value = false;
-            searchError.value = queryError ? t(queryError.key, {count: queryError.count}) : null;
+            searchError.value = queryError ? t(queryError.key, { count: queryError.count }) : null;
             submittedSearchQuery.value = resolvedQuery;
             results.value = [];
             pageMatches.value = new Map();
@@ -794,7 +794,7 @@ export const usePdfSearch = (hookOptions: IUsePdfSearchOptions = {}) => {
             query: resolvedQuery,
             pdfPath,
             documentRevisionToken: normalizedDocumentRevisionToken,
-            options: {...searchOptions.value},
+            options: { ...searchOptions.value },
         };
         if (pageCount !== undefined) {
             return scheduleSearch({

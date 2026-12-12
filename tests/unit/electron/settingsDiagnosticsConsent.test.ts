@@ -1,10 +1,10 @@
 import type * as TViMockOriginalModule from '@electron/features/diagnostics/public';
 
-import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
-import {rename} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { rename } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     atomicReplace: vi.fn(),
@@ -32,8 +32,8 @@ function deferred<T>() {
     };
 }
 
-vi.mock('electron', () => ({app: {getPath: () => mocks.userDataPath}}));
-vi.mock('@electron/utils/createLogger', () => ({createLogger: () => mocks.logger}));
+vi.mock('electron', () => ({ app: { getPath: () => mocks.userDataPath } }));
+vi.mock('@electron/utils/createLogger', () => ({ createLogger: () => mocks.logger }));
 vi.mock('@electron/features/diagnostics/public', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     setMainDiagnosticsPreference: mocks.setMainDiagnosticsPreference,
@@ -42,8 +42,8 @@ vi.mock('@electron/utils/atomicReplace', () => ({
     atomicReplace: mocks.atomicReplace,
     makeSiblingTempPath: (targetPath: string) => `${targetPath}.tmp`,
 }));
-vi.mock('@electron/menu', () => ({updateRecentFilesMenu: vi.fn()}));
-vi.mock('@electron/te', () => ({setElectronLocale: vi.fn(async () => undefined)}));
+vi.mock('@electron/menu', () => ({ updateRecentFilesMenu: vi.fn() }));
+vi.mock('@electron/te', () => ({ setElectronLocale: vi.fn(async () => undefined) }));
 
 describe('Electron diagnostics consent persistence ordering', () => {
     afterEach(() => {
@@ -62,9 +62,9 @@ describe('Electron diagnostics consent persistence ordering', () => {
             mocks.events.push('persist');
             await rename(source, target);
         });
-        const {updateSettings} = await import('@electron/settings');
+        const { updateSettings } = await import('@electron/settings');
 
-        await updateSettings(() => ({clientDiagnosticsPreference: 'granted'}));
+        await updateSettings(() => ({ clientDiagnosticsPreference: 'granted' }));
 
         expect(mocks.events).toEqual(['persist', 'preference:granted']);
     });
@@ -75,20 +75,20 @@ describe('Electron diagnostics consent persistence ordering', () => {
             mocks.events.push('persist');
             await rename(source, target);
         });
-        const {updateSettings} = await import('@electron/settings');
-        await updateSettings(() => ({clientDiagnosticsPreference: 'granted'}));
+        const { updateSettings } = await import('@electron/settings');
+        await updateSettings(() => ({ clientDiagnosticsPreference: 'granted' }));
         mocks.events.length = 0;
         mocks.atomicReplace.mockImplementationOnce(async () => {
             mocks.events.push('persist');
             throw new Error('settings disk full');
         });
 
-        await expect(updateSettings(() => ({clientDiagnosticsPreference: 'denied'}))).rejects.toThrow('settings disk full');
+        await expect(updateSettings(() => ({ clientDiagnosticsPreference: 'denied' }))).rejects.toThrow('settings disk full');
 
         expect(mocks.events).toEqual(['preference:denied', 'persist']);
 
         mocks.events.length = 0;
-        const laterSettings = await updateSettings(() => ({authorName: 'Still private'}));
+        const laterSettings = await updateSettings(() => ({ authorName: 'Still private' }));
         expect(laterSettings.clientDiagnosticsPreference).toBe('denied');
         expect(mocks.events).toEqual(['persist', 'preference:denied']);
     });
@@ -99,20 +99,20 @@ describe('Electron diagnostics consent persistence ordering', () => {
             await rename(source, target);
         });
         const settings = await import('@electron/settings');
-        const {createSettingsMainBindings} = await import('@electron/features/settings/createSettingsMainBindings');
+        const { createSettingsMainBindings } = await import('@electron/features/settings/createSettingsMainBindings');
         const bindings = createSettingsMainBindings(async () => undefined);
-        await settings.updateSettings(() => ({clientDiagnosticsPreference: 'denied'}));
+        await settings.updateSettings(() => ({ clientDiagnosticsPreference: 'denied' }));
         mocks.events.length = 0;
         mocks.atomicReplace.mockRejectedValueOnce(new Error('settings disk full'));
 
-        await expect(bindings.save({senderId: 21} as never, {clientDiagnosticsPreference: 'granted'})).rejects.toThrow(
+        await expect(bindings.save({ senderId: 21 } as never, { clientDiagnosticsPreference: 'granted' })).rejects.toThrow(
             'settings disk full',
         );
         mocks.atomicReplace.mockImplementation(async (source: string, target: string) => {
             await rename(source, target);
         });
 
-        await bindings.save({senderId: 21} as never, {authorName: 'Still private'});
+        await bindings.save({ senderId: 21 } as never, { authorName: 'Still private' });
         const laterSettings = await settings.loadSettings();
         const persisted = JSON.parse(readFileSync(join(mocks.userDataPath, 'settings.json'), 'utf-8')) as Record<string, unknown>;
         expect(laterSettings.clientDiagnosticsPreference).toBe('denied');
@@ -129,7 +129,7 @@ describe('Electron diagnostics consent persistence ordering', () => {
                 await rename(source, target);
             });
             const settings = await import('@electron/settings');
-            await settings.updateSettings(() => ({clientDiagnosticsPreference: 'granted'}));
+            await settings.updateSettings(() => ({ clientDiagnosticsPreference: 'granted' }));
             mocks.events.length = 0;
 
             const atomicWrite = deferred<undefined>();
@@ -145,13 +145,13 @@ describe('Electron diagnostics consent persistence ordering', () => {
                 await rename(source, target);
             });
 
-            const {createSettingsMainBindings} = await import('@electron/features/settings/createSettingsMainBindings');
+            const { createSettingsMainBindings } = await import('@electron/features/settings/createSettingsMainBindings');
             const bindings = createSettingsMainBindings(async () => undefined);
-            const olderSave = bindings.save({senderId: 21} as never, {authorName: 'Older save'});
+            const olderSave = bindings.save({ senderId: 21 } as never, { authorName: 'Older save' });
             await vi.advanceTimersByTimeAsync(25);
             await atomicWriteStarted.promise;
 
-            const denialSave = bindings.save({senderId: 22} as never, {clientDiagnosticsPreference: 'denied'});
+            const denialSave = bindings.save({ senderId: 22 } as never, { clientDiagnosticsPreference: 'denied' });
             expect(mocks.events).toContain('preference:denied');
 
             atomicWrite.resolve(undefined);
@@ -177,26 +177,26 @@ describe('Electron diagnostics consent persistence ordering', () => {
                 await rename(source, target);
             });
             const settings = await import('@electron/settings');
-            await settings.updateSettings(() => ({clientDiagnosticsPreference: 'denied'}));
+            await settings.updateSettings(() => ({ clientDiagnosticsPreference: 'denied' }));
             mocks.events.length = 0;
 
             const finalGrantWrite = deferred<undefined>();
             let atomicWriteCount = 0;
             let denialSave: Promise<void> | undefined;
-            const {createSettingsMainBindings} = await import('@electron/features/settings/createSettingsMainBindings');
+            const { createSettingsMainBindings } = await import('@electron/features/settings/createSettingsMainBindings');
             const grantBindings = createSettingsMainBindings(async () => undefined);
             const denialBindings = createSettingsMainBindings(async () => undefined);
             mocks.atomicReplace.mockImplementation(async (source: string, target: string) => {
                 atomicWriteCount += 1;
                 mocks.events.push(`persist:${atomicWriteCount}`);
                 if (atomicWriteCount === 1) {
-                    denialSave = denialBindings.save({senderId: 22} as never, {clientDiagnosticsPreference: 'denied'});
+                    denialSave = denialBindings.save({ senderId: 22 } as never, { clientDiagnosticsPreference: 'denied' });
                     await finalGrantWrite.promise;
                 }
                 await rename(source, target);
             });
 
-            const grantSave = grantBindings.save({senderId: 21} as never, {clientDiagnosticsPreference: 'granted'});
+            const grantSave = grantBindings.save({ senderId: 21 } as never, { clientDiagnosticsPreference: 'granted' });
             await vi.waitFor(() => expect(atomicWriteCount).toBe(1));
             finalGrantWrite.resolve(undefined);
             await Promise.all([grantSave, denialSave]);

@@ -1,7 +1,7 @@
-import {getAutomationEvents} from '@app/modules/workspace-shell/public/automationEvents';
-import {readLastViewerInputAt} from '@app/modules/viewer-invariants/viewerActionLog';
-import {findActiveWorkspaceHost} from '@app/modules/viewer-invariants/readViewerSurface';
-import {waitForVisualFrames} from '@app/utils/asyncHelpers';
+import { getAutomationEvents } from '@app/modules/workspace-shell/public/automationEvents';
+import { readLastViewerInputAt } from '@app/modules/viewer-invariants/viewerActionLog';
+import { findActiveWorkspaceHost } from '@app/modules/viewer-invariants/readViewerSurface';
+import { waitForVisualFrames } from '@app/utils/asyncHelpers';
 
 /** The quiet window that makes an interaction finished rather than paused. */
 const INPUT_QUIET_MS = 500;

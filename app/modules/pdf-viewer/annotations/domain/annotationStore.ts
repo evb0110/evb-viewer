@@ -1,11 +1,11 @@
-import {admitsAnnotationReadback, keepsReplies} from './annotationReadbackGuards';
-import {isEqual} from 'es-toolkit/predicate';
-import type {IPageIdentityDelta} from '@contracts/electronApiPageOps';
-import {mapPageNumberThroughPageIdentityDelta} from '@contracts/electronApiPageOps';
-import {requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
-import type {IPdfNativeAnnotationIdentityBinding} from '@contracts/electronApiDocuments';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {IAnnotationMarkerRect} from '@app/types/annotations';
+import { admitsAnnotationReadback, keepsReplies } from './annotationReadbackGuards';
+import { isEqual } from 'es-toolkit/predicate';
+import type { IPageIdentityDelta } from '@contracts/electronApiPageOps';
+import { mapPageNumberThroughPageIdentityDelta } from '@contracts/electronApiPageOps';
+import { requirePageIndex, requirePageNumber } from '@contracts/pageNumbers';
+import type { IPdfNativeAnnotationIdentityBinding } from '@contracts/electronApiDocuments';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { IAnnotationMarkerRect } from '@app/types/annotations';
 import type {
     AnnotationEntity,
     AnnotationId,
@@ -42,14 +42,14 @@ import {
     AnnotationPersistenceIdentityLedger,
     rebaseAnnotationPersistenceIdentity,
 } from '@app/modules/pdf-viewer/annotations/domain/annotationPersistenceIdentityLedger';
-import {ExternalIdentityIndex} from '@app/modules/pdf-viewer/annotations/domain/externalIdentityIndex';
+import { ExternalIdentityIndex } from '@app/modules/pdf-viewer/annotations/domain/externalIdentityIndex';
 import {
     LocalAnnotationHistoryAuthority,
     type IAnnotationHistoryAuthority,
     type TRegisterAnnotationHistoryFailureRollback,
 } from '@app/modules/pdf-viewer/engine/annotations/annotation-history/pdfAppAnnotationHistoryCommand';
 
-export type {IAnnotationHistoryAuthority} from '@app/modules/pdf-viewer/engine/annotations/annotation-history/pdfAppAnnotationHistoryCommand';
+export type { IAnnotationHistoryAuthority } from '@app/modules/pdf-viewer/engine/annotations/annotation-history/pdfAppAnnotationHistoryCommand';
 
 const ANNOTATION_OBJECT_BYTES = 32;
 const ANNOTATION_SLOT_BYTES = 8;
@@ -200,12 +200,12 @@ function sameSemanticEntry(left: ISavedSemanticEntry | undefined, right: ISavedS
 function semanticChangesSince(entity: AnnotationEntity, working: ISavedSemanticEntry | undefined) {
     const holdsNone = working === undefined || working.deleted;
     if (entity.deleted && holdsNone) {
-        return {changedFields: [], heldFields: null};
+        return { changedFields: [], heldFields: null };
     }
     const current = JSON.parse(fingerprintOf(entity)) as Record<string, unknown>;
     const base = holdsNone ? null : (JSON.parse(working.fingerprint) as Record<string, unknown>);
     const changedFields = Object.keys(current).filter((key) => !base || JSON.stringify(current[key]) !== JSON.stringify(base[key]));
-    return {changedFields, heldFields: base && Object.fromEntries(changedFields.map((key) => [key, base[key]]))};
+    return { changedFields, heldFields: base && Object.fromEntries(changedFields.map((key) => [key, base[key]])) };
 }
 
 /**
@@ -214,9 +214,9 @@ function semanticChangesSince(entity: AnnotationEntity, working: ISavedSemanticE
  * read-only state are the parser's.
  */
 export function takeParsedFields(current: AnnotationEntity, parsed: AnnotationEntity, unchanged: Set<string>) {
-    const merged = {...current};
+    const merged = { ...current };
     const fields: Record<string, unknown> = merged;
-    const read: Record<string, unknown> = {...parsed};
+    const read: Record<string, unknown> = { ...parsed };
     if (current.kind === 'text-box') {
         if (!unchanged.has('rect') || !unchanged.has('rotation')) {
             ['rect', 'rotation'].forEach((key) => unchanged.delete(key));
@@ -259,9 +259,9 @@ function replayOnto(live: AnnotationEntity | undefined, entry: IHistoryEntry, si
     if (!live || !target || !entry.before || !entry.after) {
         return target;
     }
-    const merged = {...live};
+    const merged = { ...live };
     const fields: Record<string, unknown> = merged;
-    const pair: Record<string, unknown>[] = [{...entry.before}, {...entry.after}];
+    const pair: Record<string, unknown>[] = [{ ...entry.before }, { ...entry.after }];
     const captured = side === 'before' ? pair[0]! : pair[1]!;
     new Set(pair.flatMap(Object.keys)).forEach((key) => {
         if (isEqual(pair[0]![key], pair[1]![key])) {
@@ -290,7 +290,7 @@ function cloneCanonicalEntity<T extends AnnotationEntity>(entity: T): T {
                 ...cloned,
                 contents: normalizeAnnotationText(cloned.contents),
                 position: structuredClone(cloned.position),
-                ...(cloned.replies === undefined ? {} : {replies: cloned.replies.map((reply) => structuredClone(reply))}),
+                ...(cloned.replies === undefined ? {} : { replies: cloned.replies.map((reply) => structuredClone(reply)) }),
             };
         case 'text-markup':
             return {
@@ -308,8 +308,8 @@ function cloneCanonicalEntity<T extends AnnotationEntity>(entity: T): T {
             return {
                 ...cloned,
                 rect: structuredClone(cloned.rect),
-                points: cloned.points?.map((point) => ({...point})),
-                strokes: cloned.strokes?.map((stroke) => stroke.map((point) => ({...point}))),
+                points: cloned.points?.map((point) => ({ ...point })),
+                strokes: cloned.strokes?.map((stroke) => stroke.map((point) => ({ ...point }))),
             };
     }
 }
@@ -393,7 +393,7 @@ function saveReconciliationFingerprint(entity: AnnotationEntity) {
         if (!hasRectLineEndpoints(entity)) {
             return semanticEntityFingerprint(withoutDeletion);
         }
-        const {points: _points, ...withoutPoints} = withoutDeletion;
+        const { points: _points, ...withoutPoints } = withoutDeletion;
         return semanticEntityFingerprint(withoutPoints);
     }
     return semanticEntityFingerprint(entity);
@@ -434,7 +434,7 @@ export class AnnotationStore {
     }
 
     /** The frozen entities in store order; the same frozen array until the store next changes or publishes. */
-    list(options: {includeDeleted?: boolean} = {}): readonly AnnotationEntity[] {
+    list(options: { includeDeleted?: boolean } = {}): readonly AnnotationEntity[] {
         return this.#entities.snapshot(options.includeDeleted === true);
     }
 
@@ -457,7 +457,7 @@ export class AnnotationStore {
     /** Publishes one complete frozen snapshot, including tombstones; readers must filter deleted records for live UI. */
     subscribe(listener: TListener) {
         this.#listeners.add(listener);
-        listener(this.list({includeDeleted: true}));
+        listener(this.list({ includeDeleted: true }));
         return () => this.#listeners.delete(listener);
     }
 
@@ -484,7 +484,7 @@ export class AnnotationStore {
         if (this.#bulkImportState) {
             return callback();
         }
-        this.#bulkImportState = {canUseFastPath: !this.hasChangesSinceSavedBaseline()};
+        this.#bulkImportState = { canUseFastPath: !this.hasChangesSinceSavedBaseline() };
         try {
             return this.batch(callback);
         } finally {
@@ -493,7 +493,7 @@ export class AnnotationStore {
     }
 
     /** Imports one canonical persisted entity without registering authored history. */
-    import(entity: AnnotationEntity, options: {preserveSavedBaseline?: boolean} = {}) {
+    import(entity: AnnotationEntity, options: { preserveSavedBaseline?: boolean } = {}) {
         const bulkImportState = this.#bulkImportState;
         const canUseFastPath = bulkImportState?.canUseFastPath === true;
         const shouldUpdateSavedBaseline = entity.persistedRevision >= 0 && options.preserveSavedBaseline !== true;
@@ -570,7 +570,7 @@ export class AnnotationStore {
         return this.#update<ITextBoxEntity>(id, 'text-box', (entity) => ({
             ...entity,
             ...structuredClone(patch),
-            ...(patch.text === undefined ? {} : {text: normalizeAnnotationText(patch.text)}),
+            ...(patch.text === undefined ? {} : { text: normalizeAnnotationText(patch.text) }),
         }));
     }
 
@@ -578,7 +578,7 @@ export class AnnotationStore {
         return this.#update<INoteEntity>(id, 'note', (entity) => ({
             ...entity,
             ...structuredClone(patch),
-            ...(patch.contents === undefined ? {} : {contents: normalizeAnnotationText(patch.contents)}),
+            ...(patch.contents === undefined ? {} : { contents: normalizeAnnotationText(patch.contents) }),
         }));
     }
 
@@ -586,13 +586,13 @@ export class AnnotationStore {
     setNoteText(id: AnnotationId, text: string) {
         const entity = this.#require(id);
         if (entity.kind === 'note') {
-            return this.updateNote(id, {contents: text});
+            return this.updateNote(id, { contents: text });
         }
         if (entity.kind === 'text-box') {
-            return this.updateTextBox(id, {text});
+            return this.updateTextBox(id, { text });
         }
         if (entity.kind === 'text-markup') {
-            return this.updateTextMarkup(id, {contents: text});
+            return this.updateTextMarkup(id, { contents: text });
         }
         throw new Error('setNoteText requires a note-bearing annotation');
     }
@@ -639,8 +639,10 @@ export class AnnotationStore {
         return this.#update<ITextMarkupEntity>(id, 'text-markup', (entity) => ({
             ...entity,
             ...structuredClone(patch),
-            ...(patch.contents === undefined ? {} : {contents: normalizeAnnotationText(patch.contents)}),
-            ...(patch.quadPoints === undefined || sameTextMarkupGeometry(entity.quadPoints, patch.quadPoints) ? {} : {selectedText: null}),
+            ...(patch.contents === undefined ? {} : { contents: normalizeAnnotationText(patch.contents) }),
+            ...(patch.quadPoints === undefined || sameTextMarkupGeometry(entity.quadPoints, patch.quadPoints)
+                ? {}
+                : { selectedText: null }),
         }));
     }
 
@@ -734,7 +736,7 @@ export class AnnotationStore {
         readRevision: TDocumentRevisionToken | null = null,
     ) {
         const scope = pageIndices === undefined ? null : new Set(pageIndices);
-        const inScope = (entry: {pageIndex: number}) => scope === null || scope.has(entry.pageIndex);
+        const inScope = (entry: { pageIndex: number }) => scope === null || scope.has(entry.pageIndex);
         if (!admitsAnnotationReadback(entities, foreign, scope, expectedUpserts)) {
             return false;
         }
@@ -795,7 +797,7 @@ export class AnnotationStore {
                 return undefined;
             }
             if (pdfRef.trim()) {
-                const id = this.#identities.resolve({pdfRef});
+                const id = this.#identities.resolve({ pdfRef });
                 const current = id ? this.#entities.get(id) : undefined;
                 // The external index normalizes refs; this reconciliation has
                 // always required raw equality, even for dirty local entities.
@@ -842,7 +844,7 @@ export class AnnotationStore {
             ) {
                 // Its minted id names another annotation or a tombstone from before renumbering.
                 id = asAnnotationId(crypto.randomUUID());
-                entity = {...entity, identity: {...entity.identity, id}};
+                entity = { ...entity, identity: { ...entity.identity, id } };
             }
             if (baselineId !== undefined ? baselineId !== id : !this.#entities.has(id)) {
                 const matchedId =
@@ -899,7 +901,7 @@ export class AnnotationStore {
                 .filter(
                     (record): record is IPdfIndirectForeignAnnotationRecord => record.objectNumber !== undefined && record.objectNumber > 0,
                 )
-                .map((record) => this.#identities.resolve({pdfRef: `${record.objectNumber} ${record.generationNumber} R`})),
+                .map((record) => this.#identities.resolve({ pdfRef: `${record.objectNumber} ${record.generationNumber} R` })),
         );
         const saved = this.#entities.saved;
         // A tombstone on any page reaches the read: the parse holds no deletion.
@@ -974,7 +976,7 @@ export class AnnotationStore {
                                 ? current.identity
                                 : identityWithPdfRef(current.identity, parsed.identity.pdfRef),
                         ...(current.kind === 'shape' && fingerprintMatchedIds.has(id) && current.identity.pdfRef === undefined
-                            ? {materialized: true}
+                            ? { materialized: true }
                             : {}),
                     },
                     parsedEntry,
@@ -1219,7 +1221,7 @@ export class AnnotationStore {
     }
 
     beginSave(documentRevisionToken: TDocumentRevisionToken | null = null): IAnnotationSaveFrontier {
-        const entities = this.list({includeDeleted: true});
+        const entities = this.list({ includeDeleted: true });
         const frontier: IAnnotationSaveFrontier = {
             documentRevisionToken,
             epoch: this.#mutationEpoch,
@@ -1331,9 +1333,9 @@ export class AnnotationStore {
             if (!isDirty(entity) && working !== undefined && sameSemanticEntry(working, this.#entities.saved.get(id))) {
                 return;
             }
-            const {changedFields, heldFields} = semanticChangesSince(entity, working);
+            const { changedFields, heldFields } = semanticChangesSince(entity, working);
             if (isDirty(entity) || changedFields.length > 0) {
-                changes.push({entity, changedFields, heldFields});
+                changes.push({ entity, changedFields, heldFields });
             }
         });
         return changes;
@@ -1353,7 +1355,7 @@ export class AnnotationStore {
         if (frontier.documentRevisionToken !== currentDocumentRevisionToken) {
             throw new Error('staleRevisionError: document revision changed after the annotation save frontier was captured');
         }
-        const current = new Map(this.list({includeDeleted: true}).map((entity) => [entity.identity.id, entity]));
+        const current = new Map(this.list({ includeDeleted: true }).map((entity) => [entity.identity.id, entity]));
         const capturedEntities = Array.from(frontier.revisions, ([id]) => current.get(id)).filter(
             (entity): entity is AnnotationEntity => entity !== undefined,
         );

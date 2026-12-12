@@ -1,6 +1,6 @@
-import {existsSync} from 'node:fs';
-import {basename, dirname, join} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import { existsSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export function resolveImageCombineWorkerPath(fileName: string): string {
     const bundleDir = dirname(fileURLToPath(import.meta.url));

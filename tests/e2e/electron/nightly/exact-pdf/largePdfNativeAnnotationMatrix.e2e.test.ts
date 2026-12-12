@@ -1,12 +1,12 @@
-import {afterAll, describe, expect, it} from 'vitest';
-import {execFile} from 'node:child_process';
-import {promisify} from 'node:util';
-import {constants, copyFileSync, mkdtempSync, readFileSync, realpathSync, rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
-import {readPdfAnnotationIndex, type IPdfAnnotationIndexEntry} from '@tests/e2e/electron/helpers/readPdfAnnotationIndex';
-import {resolveLargePdfFixtureAvailability} from '@tests/e2e/electron/helpers/fixtures';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { afterAll, describe, expect, it } from 'vitest';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { constants, copyFileSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { readPdfAnnotationIndex, type IPdfAnnotationIndexEntry } from '@tests/e2e/electron/helpers/readPdfAnnotationIndex';
+import { resolveLargePdfFixtureAvailability } from '@tests/e2e/electron/helpers/fixtures';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import {
     clearTextSelection,
     clickAnnotationTool,
@@ -25,17 +25,17 @@ import {
     waitForToolbarCurrentPage,
     waitForViewerInteractive,
 } from '@tests/e2e/electron/helpers/viewerCore';
-import {callWorkspaceCommand, readWorkspaceStateValues} from '@tests/e2e/electron/helpers/workspaceExpose';
-import {readWorkspaceRecoveryRecords} from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
+import { callWorkspaceCommand, readWorkspaceStateValues } from '@tests/e2e/electron/helpers/workspaceExpose';
+import { readWorkspaceRecoveryRecords } from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
 import {
     readExactPdfFixtureIdentity,
     resolveExactPdfFixtureExpectation,
     validateExactPdfFixtureIdentity,
 } from '@scripts/ci/stageExactPdfFixture';
-import type {Page} from 'puppeteer-core';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {resolvePdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsHost';
+import type { Page } from 'puppeteer-core';
+import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { resolvePdfPageOpsWasmPath } from '@node-runtime/pdfPageOpsHost';
 
 const MATRIX_TIMEOUT_MS = 15 * 60_000;
 const NATIVE_SAVE_TIMEOUT_MS = 120_000;
@@ -124,7 +124,7 @@ async function waitForCrashCheckpoint(sessionName: string, expectedPath: string)
             ) ?? null
         );
     };
-    await expect.poll(readMatchingCheckpointTab, {timeout: 60_000}).toMatchObject({isDirty: false});
+    await expect.poll(readMatchingCheckpointTab, { timeout: 60_000 }).toMatchObject({ isDirty: false });
     const checkpointTab = readMatchingCheckpointTab();
     if (!checkpointTab) {
         throw new Error(`Clean crash checkpoint disappeared before restart for ${expectedPath}`);
@@ -133,7 +133,7 @@ async function waitForCrashCheckpoint(sessionName: string, expectedPath: string)
 }
 
 async function readShapeIndex(page: Page, documentPath: string) {
-    const pageOps = resolvePdfPageOpsWasmPath({currentDir: process.cwd()});
+    const pageOps = resolvePdfPageOpsWasmPath({ currentDir: process.cwd() });
     if (!pageOps) {
         throw new Error('evb-pdf-page-ops.wasm is required to read a PDF embedded shape index');
     }
@@ -142,13 +142,13 @@ async function readShapeIndex(page: Page, documentPath: string) {
     try {
         await runDesktopPageOpsWasm(
             pageOps,
-            {kind: 'embeddedShapeIndex', inputPath: documentPath, outputPath},
-            {commandLabel: 'pdf-page-ops E2E embedded shape index'},
+            { kind: 'embeddedShapeIndex', inputPath: documentPath, outputPath },
+            { commandLabel: 'pdf-page-ops E2E embedded shape index' },
         );
         const [, ...chunks] = readFileSync(outputPath, 'utf8')
             .split('\n')
             .filter((line) => line.trim().length > 0)
-            .map((line) => JSON.parse(line) as {entries?: IShapeIndexEntry[]});
+            .map((line) => JSON.parse(line) as { entries?: IShapeIndexEntry[] });
         return chunks.flatMap((chunk) => chunk.entries ?? []);
     } finally {
         rmSync(directory, {
@@ -159,7 +159,7 @@ async function readShapeIndex(page: Page, documentPath: string) {
 }
 
 async function readObject(documentPath: string, ref: IAnnotationRef) {
-    const {stdout} = await runDesktopQpdfWasm(
+    const { stdout } = await runDesktopQpdfWasm(
         {
             command: 'inspect',
             inspect: {
@@ -229,7 +229,7 @@ async function readCanonicalEntities(page: Page, pageNumber: number) {
 
 async function readTopmostCanonicalTextMarkupId(page: Page, pageNumber: number, annotationIds: readonly string[]) {
     return page.evaluate(
-        (input: {annotationIds: string[]; pageNumber: number}) => {
+        (input: { annotationIds: string[]; pageNumber: number }) => {
             const ids = new Set(input.annotationIds);
             const pageContainer = document.querySelector<HTMLElement>(
                 `.editor-pane.is-active .page_container[data-page="${input.pageNumber}"]`,
@@ -264,7 +264,7 @@ async function readTopmostCanonicalTextMarkupId(page: Page, pageNumber: number, 
 
 async function waitForNewCanonicalEntity(page: Page, pageNumber: number, kind: TCanonicalKind, beforeIds: ReadonlySet<string>) {
     await page.waitForFunction(
-        (input: {beforeIds: string[]; kind: TCanonicalKind; pageNumber: number}) =>
+        (input: { beforeIds: string[]; kind: TCanonicalKind; pageNumber: number }) =>
             Array.from(
                 document.querySelectorAll<HTMLElement>(
                     '.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-id][data-annotation-kind]',
@@ -275,7 +275,7 @@ async function waitForNewCanonicalEntity(page: Page, pageNumber: number, kind: T
                     !input.beforeIds.includes(entity.dataset.annotationId ?? '') &&
                     Number(entity.closest<HTMLElement>('.page_container')?.dataset.page ?? 0) === input.pageNumber,
             ),
-        {timeout: 20_000},
+        { timeout: 20_000 },
         {
             beforeIds: [...beforeIds],
             kind,
@@ -305,7 +305,7 @@ async function resolveEditorLayerPoints(
                     .getActiveWorkspaceHost(`.page_container[data-page="${targetPageNumber}"]`)
                     ?.querySelector(`.page_container[data-page="${targetPageNumber}"] .pdf-annotation-editor-layer`),
             ),
-        {timeout: 30_000},
+        { timeout: 30_000 },
         pageNumber,
     );
     return page.evaluate(
@@ -353,13 +353,13 @@ async function resolveEditorLayerPoints(
             const width = maxX - minX;
             const height = maxY - minY;
             const origins = (maximum: number) =>
-                Array.from({length: Math.floor((0.96 - maximum - 0.04) / 0.08) + 1}, (_, index) => 0.04 + index * 0.08);
-            const toClientPoints = (origin: {x: number; y: number}) =>
+                Array.from({ length: Math.floor((0.96 - maximum - 0.04) / 0.08) + 1 }, (_, index) => 0.04 + index * 0.08);
+            const toClientPoints = (origin: { x: number; y: number }) =>
                 input.ratios.map((ratio) => ({
                     x: rect.left + rect.width * (origin.x + ratio.x - minX),
                     y: rect.top + rect.height * (origin.y + ratio.y - minY),
                 }));
-            const isAvailable = (point: {x: number; y: number}) => {
+            const isAvailable = (point: { x: number; y: number }) => {
                 const target = document.elementFromPoint(point.x, point.y);
                 return Boolean(target && layer.contains(target) && !target.closest('[data-annotation-id]'));
             };
@@ -402,7 +402,7 @@ async function createCanonicalShape(
     await page.mouse.move(start.x, start.y);
     await page.mouse.down();
     for (const point of points.slice(1)) {
-        await page.mouse.move(point.x, point.y, {steps: 6});
+        await page.mouse.move(point.x, point.y, { steps: 6 });
     }
     await page.mouse.up();
     return waitForNewCanonicalEntity(page, pageNumber, 'shape', new Set(before.map((entity) => entity.id)));
@@ -456,7 +456,7 @@ async function clickCanonicalEntity(page: Page, id: string, pageNumber: number) 
                         '.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-id].is-selected',
                     ),
                 ).some((candidate) => candidate.dataset.annotationId === annotationId),
-            {timeout: 10_000},
+            { timeout: 10_000 },
             id,
         );
         await clickLatestVisibleNoteWindowClose(page);
@@ -465,7 +465,7 @@ async function clickCanonicalEntity(page: Page, id: string, pageNumber: number) 
     }
     try {
         await page.waitForFunction(
-            (selection: {id: string; pageNumber: number}) => {
+            (selection: { id: string; pageNumber: number }) => {
                 const entity = Array.from(
                     document.querySelectorAll<HTMLElement>(
                         '.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-id][data-annotation-kind]',
@@ -491,11 +491,11 @@ async function clickCanonicalEntity(page: Page, id: string, pageNumber: number) 
                     getComputedStyle(entity).pointerEvents !== 'none'
                 );
             },
-            {timeout: 10_000},
+            { timeout: 10_000 },
             input,
         );
     } catch (error) {
-        const diagnostics = await page.evaluate((selection: {id: string; pageNumber: number}) => {
+        const diagnostics = await page.evaluate((selection: { id: string; pageNumber: number }) => {
             const activeLayers = Array.from(document.querySelectorAll<HTMLElement>('.editor-pane.is-active .pdf-annotation-editor-layer'));
             const candidates = activeLayers.flatMap((layer) =>
                 Array.from(layer.querySelectorAll<HTMLElement>('[data-annotation-id][data-annotation-kind]')).map((entity) => {
@@ -597,9 +597,9 @@ async function clickCanonicalEntity(page: Page, id: string, pageNumber: number) 
                 },
             };
         }, input);
-        throw new Error(`Canonical entity failed pre-click visibility: ${JSON.stringify(diagnostics)}`, {cause: error});
+        throw new Error(`Canonical entity failed pre-click visibility: ${JSON.stringify(diagnostics)}`, { cause: error });
     }
-    const point = await page.evaluate((selection: {id: string; pageNumber: number}) => {
+    const point = await page.evaluate((selection: { id: string; pageNumber: number }) => {
         const entity = Array.from(
             document.querySelectorAll<HTMLElement>(
                 `.editor-pane.is-active .page_container[data-page="${selection.pageNumber}"] .pdf-annotation-editor-layer [data-annotation-id][data-annotation-kind]`,
@@ -615,8 +615,8 @@ async function clickCanonicalEntity(page: Page, id: string, pageNumber: number) 
             if (!stroke || !transform) {
                 return null;
             }
-            const {x, y} = stroke.getPointAtLength(stroke.getTotalLength() / 3).matrixTransform(transform);
-            return {x, y};
+            const { x, y } = stroke.getPointAtLength(stroke.getTotalLength() / 3).matrixTransform(transform);
+            return { x, y };
         }
         const rect = entity.getBoundingClientRect();
         return {
@@ -630,7 +630,7 @@ async function clickCanonicalEntity(page: Page, id: string, pageNumber: number) 
     await page.mouse.click(point.x, point.y);
     try {
         await page.waitForFunction(
-            (selection: {id: string; pageNumber: number}) => {
+            (selection: { id: string; pageNumber: number }) => {
                 const pageContainer = document.querySelector<HTMLElement>(
                     `.editor-pane.is-active .page_container[data-page="${selection.pageNumber}"]`,
                 );
@@ -638,7 +638,7 @@ async function clickCanonicalEntity(page: Page, id: string, pageNumber: number) 
                     pageContainer?.querySelectorAll<HTMLElement>('.pdf-annotation-editor-layer [data-annotation-id].is-selected') ?? [],
                 ).some((entity) => entity.dataset.annotationId === selection.id);
             },
-            {timeout: 10_000},
+            { timeout: 10_000 },
             {
                 id,
                 pageNumber,
@@ -719,16 +719,16 @@ async function clickCanonicalEntity(page: Page, id: string, pageNumber: number) 
                 point,
             },
         );
-        throw new Error(`Canonical entity did not become selected: ${JSON.stringify(diagnostics)}`, {cause: error});
+        throw new Error(`Canonical entity did not become selected: ${JSON.stringify(diagnostics)}`, { cause: error });
     }
 }
 
 async function focusCanonicalLayer(page: Page, pageNumber: number) {
     const selector = `.editor-pane.is-active .page_container[data-page="${pageNumber}"] .pdf-annotation-editor-layer`;
-    await page.$eval(selector, (element) => (element as HTMLElement).focus({preventScroll: true}));
+    await page.$eval(selector, (element) => (element as HTMLElement).focus({ preventScroll: true }));
     await page.waitForFunction(
         (expectedSelector: string) => document.activeElement?.matches(expectedSelector) === true,
-        {timeout: 10_000},
+        { timeout: 10_000 },
         selector,
     );
 }
@@ -742,13 +742,13 @@ async function moveCanonicalEntityWithKeyboard(page: Page, entity: ICanonicalEnt
     await focusCanonicalLayer(page, entity.pageNumber);
     await page.keyboard.press('ArrowRight');
     await page.waitForFunction(
-        (input: {id: string; left: number}) => {
+        (input: { id: string; left: number }) => {
             const current = Array.from(
                 document.querySelectorAll<HTMLElement>('.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-id]'),
             ).find((candidate) => candidate.dataset.annotationId === input.id);
             return (current?.getBoundingClientRect().left ?? input.left) > input.left + 0.05;
         },
-        {timeout: 10_000},
+        { timeout: 10_000 },
         {
             id: entity.id,
             left: currentLeft,
@@ -765,27 +765,27 @@ async function deleteCanonicalEntityWithKeyboard(page: Page, entity: ICanonicalE
             !Array.from(
                 document.querySelectorAll<HTMLElement>('.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-id]'),
             ).some((candidate) => candidate.dataset.annotationId === annotationId),
-        {timeout: 10_000},
+        { timeout: 10_000 },
         entity.id,
     );
 }
 
 async function assertAnnotationStoreClean(page: Page) {
-    const state = await readWorkspaceStateValues<{dirtyState?: {annotationDirtyEntityCount?: number}}>(page, ['dirtyState']);
+    const state = await readWorkspaceStateValues<{ dirtyState?: { annotationDirtyEntityCount?: number } }>(page, ['dirtyState']);
     expect(state.dirtyState?.annotationDirtyEntityCount ?? 0).toBe(0);
 }
 
 async function saveCanonicalRevision(page: Page, documentPath: string, label: string) {
-    const event = await saveViaVisibleToolbarWithDeadline(page, NATIVE_SAVE_TIMEOUT_MS, documentPath, {label});
+    const event = await saveViaVisibleToolbarWithDeadline(page, NATIVE_SAVE_TIMEOUT_MS, documentPath, { label });
     expect(event.detail.documentRevisionToken).toEqual(expect.any(String));
     // Check the entire saved file independently of the app's WASM engine.
-    await promisify(execFile)('qpdf', ['--check', documentPath], {timeout: 60_000});
+    await promisify(execFile)('qpdf', ['--check', documentPath], { timeout: 60_000 });
     return event.detail.documentRevisionToken;
 }
 
 async function hardRestartAfterSave(
     sessionFixture: ReturnType<typeof createElectronE2ESessionFixture>,
-    session: {name: string},
+    session: { name: string },
     documentPath: string,
 ) {
     const checkpointTab = await waitForCrashCheckpoint(session.name, documentPath);
@@ -825,7 +825,7 @@ describe('Electron E2E - exact large PDF canonical annotation matrix', () => {
             if (!fixture.path) {
                 throw new Error(`Exact large fixture is unavailable: ${fixture.reason}`);
             }
-            const sourceIdentity = await readExactPdfFixtureIdentity(fixture.path, {timeoutMs: MATRIX_TIMEOUT_MS});
+            const sourceIdentity = await readExactPdfFixtureIdentity(fixture.path, { timeoutMs: MATRIX_TIMEOUT_MS });
             validateExactPdfFixtureIdentity(sourceIdentity, exactFixtureExpectation);
             expect(sourceIdentity.pages).toBe(882);
             const documentPath = copyExactFixture(fixture.path);

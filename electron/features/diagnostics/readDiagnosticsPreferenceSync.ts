@@ -1,10 +1,10 @@
-import {readFileSync, statSync} from 'node:fs';
-import {join} from 'node:path';
-import {app} from 'electron';
-import {parseClientDiagnosticsPreference} from '@contracts/diagnostics/diagnosticsPreference';
-import {DEFAULT_SETTINGS, migrateSettings, sanitizeSettings} from '@contracts/settings';
-import type {ISettingsData} from '@contracts/shared';
-import {isRecord} from '@contracts/runtimeGuards';
+import { readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { app } from 'electron';
+import { parseClientDiagnosticsPreference } from '@contracts/diagnostics/diagnosticsPreference';
+import { DEFAULT_SETTINGS, migrateSettings, sanitizeSettings } from '@contracts/settings';
+import type { ISettingsData } from '@contracts/shared';
+import { isRecord } from '@contracts/runtimeGuards';
 
 export interface IStartupSettingsFileIdentity {
     readonly dev: bigint;
@@ -20,7 +20,7 @@ export interface IStartupSettingsSnapshot {
 
 function readSettingsFileIdentity(settingsPath: string): IStartupSettingsFileIdentity | null {
     try {
-        const fileStat = statSync(settingsPath, {bigint: true});
+        const fileStat = statSync(settingsPath, { bigint: true });
         return {
             dev: fileStat.dev,
             ino: fileStat.ino,

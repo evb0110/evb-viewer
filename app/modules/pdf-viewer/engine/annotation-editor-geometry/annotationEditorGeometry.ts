@@ -1,7 +1,7 @@
-import {clamp} from 'es-toolkit/math';
-import type {IShapeEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import type {IAnnotationMarkerRect} from '@app/types/annotations';
-import type {TPageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
+import { clamp } from 'es-toolkit/math';
+import type { IShapeEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type { IAnnotationMarkerRect } from '@app/types/annotations';
+import type { TPageRotation } from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
 
 export type TAnnotationResizeHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
 
@@ -213,7 +213,7 @@ export function rotateAnnotationPoint(point: IAnnotationEditorPoint, rotation: n
                 y: 1 - point.x,
             };
         default:
-            return {...point};
+            return { ...point };
     }
 }
 
@@ -445,8 +445,8 @@ export function transformShapeToRect(entity: IShapeEntity, rect: IAnnotationMark
     return {
         ...entity,
         rect,
-        ...(entity.points ? {points: points(entity.points)} : {}),
-        ...(entity.strokes ? {strokes: entity.strokes.map(points)} : {}),
+        ...(entity.points ? { points: points(entity.points) } : {}),
+        ...(entity.strokes ? { strokes: entity.strokes.map(points) } : {}),
     };
 }
 

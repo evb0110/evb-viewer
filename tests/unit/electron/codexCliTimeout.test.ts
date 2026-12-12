@@ -1,8 +1,8 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as NodeFs from 'fs';
-import {chmod, mkdir, mkdtemp, readFile, rename, rm, stat, utimes, writeFile} from 'node:fs/promises';
-import {delimiter, join} from 'node:path';
-import {tmpdir} from 'node:os';
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { delimiter, join } from 'node:path';
+import { tmpdir } from 'node:os';
 import type * as NodeFsPromises from 'fs/promises';
 import type * as NativeCommand from '@electron/native-tools/runNativeCommand';
 
@@ -22,7 +22,7 @@ vi.mock('@electron/features/agent/assistantShellEnvironment', () => ({
         CODEX_CLI_PATH: process.env.CODEX_CLI_PATH,
     }),
 }));
-vi.mock('@electron/native-tools/runNativeCommand', () => ({runNativeCommand: mocks.runNativeCommand}));
+vi.mock('@electron/native-tools/runNativeCommand', () => ({ runNativeCommand: mocks.runNativeCommand }));
 vi.mock('fs', async (importOriginal) => ({
     ...(await importOriginal<typeof NodeFs>()),
     existsSync: mocks.existsSync,
@@ -32,7 +32,7 @@ vi.mock('fs/promises', async (importOriginal) => ({
     access: mocks.access,
     stat: mocks.stat,
 }));
-vi.mock('electron', () => ({app: {getPath: () => mocks.userData}}));
+vi.mock('electron', () => ({ app: { getPath: () => mocks.userData } }));
 describe('Codex CLI command results', () => {
     let sandbox: string;
     let runCodexCli: typeof import('@electron/features/agent/codexCli').runCodexCli;
@@ -44,12 +44,12 @@ describe('Codex CLI command results', () => {
         vi.stubEnv('PATH', sandbox);
         const nativeCommand = await vi.importActual<typeof NativeCommand>('@electron/native-tools/runNativeCommand');
         mocks.runNativeCommand.mockReset().mockImplementation(nativeCommand.runNativeCommand);
-        ({runCodexCli} = await import('@electron/features/agent/codexCli'));
+        ({ runCodexCli } = await import('@electron/features/agent/codexCli'));
     });
 
     afterEach(async () => {
         vi.unstubAllEnvs();
-        await rm(sandbox, {recursive: true, force: true});
+        await rm(sandbox, { recursive: true, force: true });
     });
 
     it('returns the failed exit code with everything the command printed', async () => {
@@ -101,7 +101,7 @@ describe('Codex installation metadata freshness', () => {
     let counter: string;
 
     async function writeVersion(path: string, version: string, exitCode = 0) {
-        await mkdir(join(path, '..'), {recursive: true});
+        await mkdir(join(path, '..'), { recursive: true });
         await writeFile(
             path,
             `#!${process.execPath}\nimport('node:fs').then(({appendFileSync}) => {appendFileSync(${JSON.stringify(counter)}, 'version\\n'); console.log('codex-cli ${version}'); process.exitCode = ${exitCode};});`,
@@ -151,10 +151,10 @@ describe('Codex installation metadata freshness', () => {
     });
 
     it('shares successful version metadata and observes executable replacement', async () => {
-        const {getCodexCliInfo} = await import('@electron/features/agent/codexCli');
+        const { getCodexCliInfo } = await import('@electron/features/agent/codexCli');
         const initial = await getCodexCliInfo();
-        const simultaneous = await Promise.all(Array.from({length: 10}, () => getCodexCliInfo()));
-        expect(simultaneous).toEqual(Array.from({length: 10}, () => initial));
+        const simultaneous = await Promise.all(Array.from({ length: 10 }, () => getCodexCliInfo()));
+        expect(simultaneous).toEqual(Array.from({ length: 10 }, () => initial));
         expect(initial).toMatchObject({
             installed: true,
             version: '0.157.1',
@@ -173,12 +173,12 @@ describe('Codex installation metadata freshness', () => {
         const previousStats = await stat(executable);
         await writeVersion(executable, '0.159.1');
         await utimes(executable, previousStats.atime, previousStats.mtime);
-        expect(await getCodexCliInfo()).toMatchObject({version: '0.159.1'});
+        expect(await getCodexCliInfo()).toMatchObject({ version: '0.159.1' });
         expect(await versionInvocations()).toBe(3);
     });
 
     it('observes missing installations, recovery and override changes while ignoring retired managed binaries', async () => {
-        const {getCodexCliInfo} = await import('@electron/features/agent/codexCli');
+        const { getCodexCliInfo } = await import('@electron/features/agent/codexCli');
         expect(await getCodexCliInfo()).toMatchObject({
             installed: true,
             version: '0.157.1',
@@ -213,12 +213,12 @@ describe('Codex installation metadata freshness', () => {
         const managed = join(fixtureDir, 'codex', 'bin', process.platform === 'win32' ? 'codex.exe' : 'codex');
         await writeVersion(managed, '0.160.1');
         vi.stubEnv('CODEX_CLI_PATH', '');
-        expect(await getCodexCliInfo()).toMatchObject({path: pathExecutable, version: '0.159.2'});
+        expect(await getCodexCliInfo()).toMatchObject({ path: pathExecutable, version: '0.159.2' });
     });
 
     it('coalesces cold simultaneous metadata and retries failed version probes', async () => {
-        const {getCodexCliInfo} = await import('@electron/features/agent/codexCli');
-        const results = await Promise.all(Array.from({length: 10}, () => getCodexCliInfo()));
+        const { getCodexCliInfo } = await import('@electron/features/agent/codexCli');
+        const results = await Promise.all(Array.from({ length: 10 }, () => getCodexCliInfo()));
         expect(results.every((info) => info.version === '0.157.1')).toBe(true);
         expect(await versionInvocations()).toBe(1);
         await writeVersion(executable, '0.158.1', 1);
@@ -261,10 +261,10 @@ describe('Codex CLI discovery', () => {
         installedFiles.clear();
         mocks.userData = join(sandbox, 'user-data');
         mocks.existsSync.mockImplementation((path) => typeof path === 'string' && installedFiles.has(path));
-        mocks.stat.mockImplementation(async () => ({isFile: () => true}) as Awaited<ReturnType<typeof NodeFsPromises.stat>>);
+        mocks.stat.mockImplementation(async () => ({ isFile: () => true }) as Awaited<ReturnType<typeof NodeFsPromises.stat>>);
         mocks.access.mockImplementation(async (path) => {
             if (!installedFiles.has(String(path))) {
-                throw Object.assign(new Error(`ENOENT: ${String(path)}`), {code: 'ENOENT'});
+                throw Object.assign(new Error(`ENOENT: ${String(path)}`), { code: 'ENOENT' });
             }
         });
         vi.stubEnv('CODEX_CLI_PATH', join(sandbox, 'no-codex'));
@@ -281,11 +281,11 @@ describe('Codex CLI discovery', () => {
 
     it('finds the Codex.app bundled CLI on macOS', async () => {
         const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
-        Object.defineProperty(process, 'platform', {value: 'darwin'});
+        Object.defineProperty(process, 'platform', { value: 'darwin' });
         try {
             const bundled = '/Applications/Codex.app/Contents/Resources/codex';
             installedFiles.add(bundled);
-            const {resolveCodexCliPath} = await import('@electron/features/agent/codexCli');
+            const { resolveCodexCliPath } = await import('@electron/features/agent/codexCli');
             await expect(resolveCodexCliPath()).resolves.toBe(bundled);
         } finally {
             Object.defineProperty(process, 'platform', originalPlatform!);
@@ -297,7 +297,7 @@ describe('Codex CLI discovery', () => {
         const npmGlobalBin = join(sandbox, 'npm-global', 'bin');
         vi.stubEnv('PATH', [homebrewBin, npmGlobalBin].join(delimiter));
         installedFiles.add(join(npmGlobalBin, codexName));
-        const {resolveCodexCliPath} = await import('@electron/features/agent/codexCli');
+        const { resolveCodexCliPath } = await import('@electron/features/agent/codexCli');
         await expect(resolveCodexCliPath()).resolves.toBe(join(npmGlobalBin, codexName));
     });
 
@@ -305,7 +305,7 @@ describe('Codex CLI discovery', () => {
         installedFiles.add('/usr/local/bin/codex');
         installedFiles.add('/opt/homebrew/bin/codex');
         installedFiles.add('/usr/bin/codex');
-        const {resolveCodexCliPath} = await import('@electron/features/agent/codexCli');
+        const { resolveCodexCliPath } = await import('@electron/features/agent/codexCli');
         await expect(resolveCodexCliPath()).resolves.toBeNull();
     });
 });

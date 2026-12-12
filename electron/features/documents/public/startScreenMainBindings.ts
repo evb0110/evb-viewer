@@ -1,14 +1,14 @@
-import {BrowserWindow, type IpcMainInvokeEvent} from 'electron';
+import { BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import type {
     DOCUMENT_MENU_PLATFORM_FEATURE,
     DOCUMENT_RECENT_FILES_PLATFORM_FEATURE,
     DOCUMENT_WINDOW_PLATFORM_FEATURE,
 } from '@contracts/documentsPlatformFeature';
-import type {TFeatureMainBindings} from '@contracts/platformFeature';
-import {handleSetWindowTitle} from '@electron/features/documents/main/windowTitleHandler';
-import {allowRevealPaths, removeAllowedRevealPath} from '@electron/file-access/openPathCapabilities';
-import {setMenuDocumentState, setMenuTabCount, updateRecentFilesMenu} from '@electron/menu';
-import {clearRecentFiles, getRecentFiles, removeRecentFile, removeRecentFileIfMissing} from '@electron/recentFiles';
+import type { TFeatureMainBindings } from '@contracts/platformFeature';
+import { handleSetWindowTitle } from '@electron/features/documents/main/windowTitleHandler';
+import { allowRevealPaths, removeAllowedRevealPath } from '@electron/file-access/openPathCapabilities';
+import { setMenuDocumentState, setMenuTabCount, updateRecentFilesMenu } from '@electron/menu';
+import { clearRecentFiles, getRecentFiles, removeRecentFile, removeRecentFileIfMissing } from '@electron/recentFiles';
 
 /**
  * Lightweight main-process IPC bindings for Start-screen document features
@@ -43,8 +43,8 @@ export const documentWindowMainBindings = {
         return undefined;
     },
     showItemInFolder: async (context, filePath) => {
-        const {handleShowItemInFolder} = await import('@electron/features/documents/main/documentWindowHandlers');
-        return handleShowItemInFolder({owner: context.sender}, filePath);
+        const { handleShowItemInFolder } = await import('@electron/features/documents/main/documentWindowHandlers');
+        return handleShowItemInFolder({ owner: context.sender }, filePath);
     },
 } satisfies TFeatureMainBindings<typeof DOCUMENT_WINDOW_PLATFORM_FEATURE, IpcMainInvokeEvent>;
 
@@ -58,11 +58,11 @@ export const documentRecentFilesMainBindings = {
         return files;
     },
     getRecentReadingView: async (context, documentPath) => {
-        const {getRecentReadingView} = await import('@electron/recentReadingViews');
+        const { getRecentReadingView } = await import('@electron/recentReadingViews');
         return getRecentReadingView(documentPath, context.senderId);
     },
     rememberRecentReadingView: async (context, documentPath, view) => {
-        const {rememberRecentReadingView} = await import('@electron/recentReadingViews');
+        const { rememberRecentReadingView } = await import('@electron/recentReadingViews');
         await rememberRecentReadingView(documentPath, view, context.senderId);
         return undefined;
     },

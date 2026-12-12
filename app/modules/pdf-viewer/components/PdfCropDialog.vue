@@ -2,7 +2,7 @@
     <UModal
         v-model:open="open"
         :title="t('crop.dialogTitle')"
-        :ui="{content: 'sm:max-w-lg', footer: 'justify-between'}"
+        :ui="{ content: 'sm:max-w-lg', footer: 'justify-between' }"
     >
         <template #description>
             <span class="sr-only">
@@ -111,7 +111,7 @@
 </template>
 
 <script setup lang="ts">
-import type {ICropApplyPayload, ICropMargins, ICropRemovePayload, IPageGeometry, TCropUnit} from '@app/types/crop';
+import type { ICropApplyPayload, ICropMargins, ICropRemovePayload, IPageGeometry, TCropUnit } from '@app/types/crop';
 import {
     boxToDisplayNormalizedRect,
     marginsToDisplayNormalizedRect,
@@ -120,11 +120,11 @@ import {
     unitStep,
     unitToPoints,
 } from '@app/utils/pdfCropCoordinates';
-import {parsePageRangeInput} from '@app/modules/document-viewer/public';
-import {createRangePageSelection, materializePageSelection, pageSelectionCount} from '@app/utils/pdfPageSelection';
-import type {TPageSelection} from '@app/utils/pdfPageSelection';
+import { parsePageRangeInput } from '@app/modules/document-viewer/public';
+import { createRangePageSelection, materializePageSelection, pageSelectionCount } from '@app/utils/pdfPageSelection';
+import type { TPageSelection } from '@app/utils/pdfPageSelection';
 import PdfPageScopeRadioGroup from '@app/modules/pdf-viewer/components/PdfPageScopeRadioGroup.vue';
-import {usePdfPageScopeSelection, type TPdfPageScope} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfPageScopeSelection';
+import { usePdfPageScopeSelection, type TPdfPageScope } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfPageScopeSelection';
 
 interface ICropMarginField {
     side: Exclude<keyof ICropMargins, 'physical'>;
@@ -132,7 +132,7 @@ interface ICropMarginField {
     modelValue: number;
 }
 
-const open = defineModel<boolean>('open', {required: true});
+const open = defineModel<boolean>('open', { required: true });
 
 const {
     currentPage,
@@ -157,7 +157,7 @@ const emit = defineEmits<{
     remove: [payload: ICropRemovePayload];
 }>();
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 
 const marginFieldUi = {
     root: 'flex items-center justify-start gap-2',
@@ -191,7 +191,7 @@ const displayBottom = computed(() => formatDisplay(margins.bottom));
 const displayLeft = computed(() => formatDisplay(margins.left));
 const displayRight = computed(() => formatDisplay(margins.right));
 
-const displayNumberFormatOptions = computed(() => ({maximumFractionDigits: unit.value === 'in' ? 2 : 1}));
+const displayNumberFormatOptions = computed(() => ({ maximumFractionDigits: unit.value === 'in' ? 2 : 1 }));
 
 const marginFields = computed<ICropMarginField[]>(() => [
     {
@@ -236,7 +236,7 @@ function resolveRangeSelection() {
     return range ? createRangePageSelection(totalPages, range.startPage, range.endPage) : null;
 }
 
-const {scope, rangeInput, normalizedSelectedPageSelection, resetScopeForOpen, resolveScopedPageSelection} = usePdfPageScopeSelection({
+const { scope, rangeInput, normalizedSelectedPageSelection, resetScopeForOpen, resolveScopedPageSelection } = usePdfPageScopeSelection({
     totalPages: () => totalPages,
     currentPage: () => currentPage,
     selectedPages: () => selectedPages,
@@ -251,11 +251,11 @@ const scopeOptions = computed(() => {
     }> = [
         {
             value: 'all',
-            label: t('crop.scopeAll', {count: totalPages}),
+            label: t('crop.scopeAll', { count: totalPages }),
         },
         {
             value: 'current',
-            label: t('crop.scopeCurrent', {page: currentPage}),
+            label: t('crop.scopeCurrent', { page: currentPage }),
         },
         {
             value: 'even',
@@ -271,7 +271,7 @@ const scopeOptions = computed(() => {
     if (selectedCount > 0) {
         options.push({
             value: 'selected',
-            label: t('crop.scopeSelected', {count: selectedCount}),
+            label: t('crop.scopeSelected', { count: selectedCount }),
         });
     }
 
@@ -327,7 +327,7 @@ const previewPageStyle = computed(() => {
     const isQuarterTurn = normalizedRotation === 90 || normalizedRotation === 270;
     const width = Math.max(isQuarterTurn ? geometry.mediaBox.height : geometry.mediaBox.width, 1);
     const height = Math.max(isQuarterTurn ? geometry.mediaBox.width : geometry.mediaBox.height, 1);
-    return {aspectRatio: `${width} / ${height}`};
+    return { aspectRatio: `${width} / ${height}` };
 });
 
 const isValid = computed(() => {
@@ -412,7 +412,7 @@ watch(
             syncMarginsFromProps();
         }
     },
-    {immediate: true},
+    { immediate: true },
 );
 </script>
 

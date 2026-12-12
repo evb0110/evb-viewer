@@ -1,5 +1,5 @@
-import {getErrorMessage} from '@electron/utils/error';
-import {isAbortError} from '@electron/utils/abort';
+import { getErrorMessage } from '@electron/utils/error';
+import { isAbortError } from '@electron/utils/abort';
 
 export type TMainSubsystem = 'agent' | 'djvu' | 'documents' | 'ocr' | 'search' | 'unknown';
 type TRecoverableMainSubsystem = Exclude<TMainSubsystem, 'unknown'>;
@@ -16,8 +16,8 @@ interface IUnhandledRejectionRecoveryOptions {
 }
 
 export type TUnhandledRejectionDecision =
-    | {action: 'ignore'}
-    | {action: 'report'}
+    | { action: 'ignore' }
+    | { action: 'report' }
     | {
           action: 'recover';
           subsystem: TRecoverableMainSubsystem;
@@ -80,12 +80,12 @@ export function classifyUnhandledRejectionSubsystem(reason: unknown): TMainSubsy
 
 export function decideUnhandledRejection(reason: unknown): TUnhandledRejectionDecision {
     if (isAbortError(reason)) {
-        return {action: 'ignore'};
+        return { action: 'ignore' };
     }
 
     const subsystem = classifyUnhandledRejectionSubsystem(reason);
     return subsystem === 'unknown'
-        ? {action: 'report'}
+        ? { action: 'report' }
         : {
               action: 'recover',
               subsystem,

@@ -1,4 +1,4 @@
-import type {TPdfClampedVisibleRefineMode} from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
+import type { TPdfClampedVisibleRefineMode } from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
 
 const QUALITY_REFINE_INPUT_IDLE_MS = 160;
 
@@ -58,7 +58,7 @@ export function createPdfRasterQualityRefineGate(options: ICreatePdfRasterQualit
             const scheduling =
                 typeof navigator === 'undefined'
                     ? undefined
-                    : (navigator as Navigator & {scheduling?: {isInputPending?: () => boolean}}).scheduling;
+                    : (navigator as Navigator & { scheduling?: { isInputPending?: () => boolean } }).scheduling;
             const isInputPending = typeof scheduling?.isInputPending === 'function' && scheduling.isInputPending();
             if (remainingIdleMs <= 0 && !isInputPending) {
                 // A live viewport transaction holds the refine without a

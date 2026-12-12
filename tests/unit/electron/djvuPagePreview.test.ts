@@ -1,7 +1,7 @@
-import {basename} from 'node:path';
-import {decode as decodePng} from 'fast-png';
+import { basename } from 'node:path';
+import { decode as decodePng } from 'fast-png';
 import type * as TDdjvuConversionModule from '@electron/features/djvu/main/ddjvuConversion';
-import {beforeEach, describe, expect, it, vi} from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => {
     const tinyPixels = Buffer.from([255, 0, 0, 0, 255, 0, 0, 0, 255, 10, 20, 30, 40, 50, 60, 70, 80, 90]);
@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => {
                 const source = mocks.currentPpm;
                 const bytesRead = Math.max(0, Math.min(length, source.byteLength - position));
                 buffer.set(source.subarray(position, position + bytesRead), offset);
-                return {bytesRead};
+                return { bytesRead };
             },
             stat: async () => ({
                 ctimeMs: 1,
@@ -59,14 +59,14 @@ vi.mock('fs/promises', async (importOriginal) => {
             isEnginePath(path)
                 ? Reflect.apply(actual.readFile, undefined, [path, ...args])
                 : path.endsWith('.evb-scratch-record')
-                  ? Promise.reject(Object.assign(new Error('no scratch record'), {code: 'ENOENT'}))
+                  ? Promise.reject(Object.assign(new Error('no scratch record'), { code: 'ENOENT' }))
                   : Reflect.apply(mocks.readFile, undefined, [path, ...args]),
         rm: mocks.rm,
         stat: (path: string, ...args: unknown[]) =>
             Reflect.apply(isEnginePath(path) ? actual.stat : mocks.stat, undefined, [path, ...args]),
     };
 });
-vi.mock('@electron/features/djvu/main/djvuEnginePool', () => ({runDjvuEngine: mocks.runDjvuEngine}));
+vi.mock('@electron/features/djvu/main/djvuEnginePool', () => ({ runDjvuEngine: mocks.runDjvuEngine }));
 vi.mock('@electron/features/djvu/main/ddjvuConversion', async (importOriginal) => ({
     ...(await importOriginal<typeof TDdjvuConversionModule>()),
     convertDjvuPageToImage: mocks.convertDjvuPageToImage,
@@ -92,7 +92,7 @@ describe('DjVu page preview helpers (DjVuLibre WASM)', () => {
         });
         mocks.mkdtemp.mockResolvedValue('/tmp/djvu-preview-test');
         mocks.readFile.mockResolvedValue(mocks.tinyPpm);
-        mocks.runDjvuEngine.mockImplementation(async (request: {type: string; pageNumbers?: readonly number[]}) => {
+        mocks.runDjvuEngine.mockImplementation(async (request: { type: string; pageNumbers?: readonly number[] }) => {
             if (request.type === 'getDocInfo') {
                 return {
                     pageCount: 1,
@@ -103,7 +103,7 @@ describe('DjVu page preview helpers (DjVuLibre WASM)', () => {
             }
             if (request.type === 'getPageSizes') {
                 const count = request.pageNumbers?.length ?? 1;
-                return Array.from({length: count}, () => ({
+                return Array.from({ length: count }, () => ({
                     width: 100,
                     height: 200,
                     dpi: 300,
@@ -123,7 +123,7 @@ describe('DjVu page preview helpers (DjVuLibre WASM)', () => {
             firstPage: number;
             count: number;
         }> = [];
-        for await (const window of getDjvuPageSizeWindowsForViewing('/tmp/huge.djvu', 2050, {memoryAdmissionTimeoutMs: null})) {
+        for await (const window of getDjvuPageSizeWindowsForViewing('/tmp/huge.djvu', 2050, { memoryAdmissionTimeoutMs: null })) {
             windows.push({
                 firstPage: window.firstPage,
                 count: window.sizes.length,
@@ -161,13 +161,13 @@ describe('DjVu page preview helpers (DjVuLibre WASM)', () => {
             size: targetPath?.endsWith('.ppm') ? 256 * 1024 * 1024 : 100,
         }));
 
-        await expect(renderDjvuPagePreview('/tmp/book.djvu', 1, undefined, {memoryAdmissionTimeoutMs: null})).rejects.toThrow(
+        await expect(renderDjvuPagePreview('/tmp/book.djvu', 1, undefined, { memoryAdmissionTimeoutMs: null })).rejects.toThrow(
             'DjVu preview output exceeds safe read limit',
         );
     });
 
     it('encodes PPM preview pixels directly into a valid lossless RGB PNG without spawning native tools', async () => {
-        const preview = await renderDjvuPagePreview('/tmp/book.djvu', 1, undefined, {memoryAdmissionTimeoutMs: null});
+        const preview = await renderDjvuPagePreview('/tmp/book.djvu', 1, undefined, { memoryAdmissionTimeoutMs: null });
 
         expect(preview.width).toBe(3);
         expect(preview.height).toBe(2);
@@ -190,20 +190,20 @@ describe('DjVu page preview helpers (DjVuLibre WASM)', () => {
         });
 
         await expect(
-            renderDjvuPagePreview('/tmp/book.djvu', 1, undefined, {signal: controller.signal, memoryAdmissionTimeoutMs: null}),
+            renderDjvuPagePreview('/tmp/book.djvu', 1, undefined, { signal: controller.signal, memoryAdmissionTimeoutMs: null }),
         ).rejects.toThrow('Scroll canceled');
         expect(mocks.open).not.toHaveBeenCalled();
     });
 
     it('forwards memoryAdmissionTimeoutMs to runDjvuEngine when probing viewing page sizes', async () => {
-        mocks.runDjvuEngine.mockResolvedValueOnce([{width: 800, height: 1200, dpi: 300}]);
+        mocks.runDjvuEngine.mockResolvedValueOnce([{ width: 800, height: 1200, dpi: 300 }]);
         const sizes = await getDjvuPageSizesForViewing('/tmp/bounded-sizes.djvu', 1, {
             memoryAdmissionTimeoutMs: 20_000,
         });
-        expect(sizes).toEqual([{width: 800, height: 1200, dpi: 300}]);
+        expect(sizes).toEqual([{ width: 800, height: 1200, dpi: 300 }]);
         expect(mocks.runDjvuEngine).toHaveBeenCalledWith(
-            {type: 'getPageSizes', djvuPath: '/tmp/bounded-sizes.djvu'},
-            expect.objectContaining({memoryAdmissionTimeoutMs: 20_000}),
+            { type: 'getPageSizes', djvuPath: '/tmp/bounded-sizes.djvu' },
+            expect.objectContaining({ memoryAdmissionTimeoutMs: 20_000 }),
         );
     });
 
@@ -214,14 +214,14 @@ describe('DjVu page preview helpers (DjVuLibre WASM)', () => {
             isIndirect: false,
             files: [],
         }));
-        mocks.runDjvuEngine.mockResolvedValueOnce([{width: 800, height: 1200, dpi: 300}]);
+        mocks.runDjvuEngine.mockResolvedValueOnce([{ width: 800, height: 1200, dpi: 300 }]);
         const info = await getDjvuPageSourceInfoForViewing('/tmp/bounded-source-info.djvu', 1, {
             memoryAdmissionTimeoutMs: 20_000,
         });
         expect(info.pageCount).toBe(2);
         expect(mocks.runDjvuEngine).toHaveBeenCalledWith(
-            {type: 'getPageSizes', djvuPath: '/tmp/bounded-source-info.djvu', pageNumbers: [1]},
-            expect.objectContaining({memoryAdmissionTimeoutMs: 20_000}),
+            { type: 'getPageSizes', djvuPath: '/tmp/bounded-source-info.djvu', pageNumbers: [1] },
+            expect.objectContaining({ memoryAdmissionTimeoutMs: 20_000 }),
         );
     });
 });

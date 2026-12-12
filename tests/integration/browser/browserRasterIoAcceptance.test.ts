@@ -1,10 +1,10 @@
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
-import {mkdir, mkdtemp, readFile, rm} from 'node:fs/promises';
-import {createServer, type Server} from 'node:http';
-import {join, resolve} from 'node:path';
-import {build} from 'esbuild';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import {closeChromiumBrowser, connectOrLaunchChromium} from './browserIntegrationChromium';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer, type Server } from 'node:http';
+import { join, resolve } from 'node:path';
+import { build } from 'esbuild';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { closeChromiumBrowser, connectOrLaunchChromium } from './browserIntegrationChromium';
 
 let server: Server;
 let origin = '';
@@ -19,7 +19,7 @@ const SERVED = {
 } as const;
 
 beforeAll(async () => {
-    await mkdir(join(process.cwd(), '.devkit'), {recursive: true});
+    await mkdir(join(process.cwd(), '.devkit'), { recursive: true });
     temporaryDirectory = await mkdtemp(join(process.cwd(), '.devkit/browser-raster-io-'));
     const bundle = (entry: string, outfile: string) =>
         build({
@@ -36,17 +36,20 @@ beforeAll(async () => {
         bundle('app/platform/browser-api/browserScanCleanup.worker.ts', SERVED['/browserScanCleanup.worker.ts']),
         bundle('app/platform/browser-api/browserTiffExport.worker.ts', SERVED['/browserTiffExport.worker.ts']),
     ]);
-    const files: Record<string, {path: string; type: string}> = {
+    const files: Record<string, { path: string; type: string }> = {
         ...Object.fromEntries(
-            Object.entries(SERVED).map(([url, name]) => [url, {path: join(temporaryDirectory, name), type: 'text/javascript'}]),
+            Object.entries(SERVED).map(([url, name]) => [url, { path: join(temporaryDirectory, name), type: 'text/javascript' }]),
         ),
-        [browserWasmPath('evb-raster-io.wasm')]: {path: resolve(process.cwd(), 'public/wasm/evb-raster-io.wasm'), type: 'application/wasm'},
+        [browserWasmPath('evb-raster-io.wasm')]: {
+            path: resolve(process.cwd(), 'public/wasm/evb-raster-io.wasm'),
+            type: 'application/wasm',
+        },
     };
     server = createServer((request, response) => {
         const pathname = (request.url ?? '/').split('?', 1)[0] ?? '/';
         const file = files[pathname];
         if (!file) {
-            response.writeHead(200, {'content-type': 'text/html'});
+            response.writeHead(200, { 'content-type': 'text/html' });
             response.end('<!doctype html><title>Browser raster I/O acceptance</title><script type="module" src="/entry.js"></script>');
             return;
         }
@@ -82,7 +85,7 @@ afterAll(async () => {
     if (server) {
         await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
     }
-    await rm(temporaryDirectory, {force: true, recursive: true});
+    await rm(temporaryDirectory, { force: true, recursive: true });
 });
 
 describe('browser raster I/O WASM acceptance in real Chromium (W06-1 and W06-3)', () => {

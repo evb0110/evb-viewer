@@ -1,16 +1,16 @@
-import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {describe, expect, it} from 'vitest';
-import {createNativeToolBuildPlan} from '@scripts/build-native-tool.mjs';
-import {getCargoRustflags} from '@scripts/lib/build-environment.mjs';
-import {computeNativeBuildId, getNativeExternalBuildInputs} from '@scripts/native-build-id.mjs';
-import {createWasmToolBuildPlan} from '@scripts/build-wasm-tool.mjs';
-import {getGeneratedNativeToolResource} from '@scripts/nativeResourceManifest';
-import {getWasmArtifactsByCrateName} from '@scripts/wasm-artifacts.mjs';
-import {countWasmBulkMemory, lowerWasmBulkMemory} from '@scripts/lib/lower-wasm-bulk-memory.mjs';
-import {existsSync} from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { createNativeToolBuildPlan } from '@scripts/build-native-tool.mjs';
+import { getCargoRustflags } from '@scripts/lib/build-environment.mjs';
+import { computeNativeBuildId, getNativeExternalBuildInputs } from '@scripts/native-build-id.mjs';
+import { createWasmToolBuildPlan } from '@scripts/build-wasm-tool.mjs';
+import { getGeneratedNativeToolResource } from '@scripts/nativeResourceManifest';
+import { getWasmArtifactsByCrateName } from '@scripts/wasm-artifacts.mjs';
+import { countWasmBulkMemory, lowerWasmBulkMemory } from '@scripts/lib/lower-wasm-bulk-memory.mjs';
+import { existsSync } from 'node:fs';
 
 interface ICargoArtifactsModule {
     computeCargoInputFingerprint: (options: {
@@ -36,7 +36,7 @@ interface ICargoArtifactsModule {
         rustTarget?: string;
         targetDirectory: string;
     }) => void;
-    getCargoArtifactPath: (options: {fileName: string; profile?: string; rustTarget?: string; targetDirectory: string}) => string;
+    getCargoArtifactPath: (options: { fileName: string; profile?: string; rustTarget?: string; targetDirectory: string }) => string;
     parseCargoToolBuildRequest: (
         argv: string[],
         usage: string,
@@ -46,7 +46,7 @@ interface ICargoArtifactsModule {
         toolId?: string;
     };
     parseCargoTargetDirectory: (metadataOutput: string) => string;
-    readValidCargoBuildReceipt: (options: {binaryPath: string; fingerprint: string; receiptPath: string}) => Promise<unknown | null>;
+    readValidCargoBuildReceipt: (options: { binaryPath: string; fingerprint: string; receiptPath: string }) => Promise<unknown | null>;
     resolveCargoTargetDirectory: (options: {
         env?: NodeJS.ProcessEnv;
         manifestPath: string;
@@ -78,7 +78,7 @@ interface ICargoArtifactsModule {
     }) => Promise<unknown>;
 }
 
-const {computeCargoInputFingerprint, copyCargoArtifactVerified, discardCargoBuildFromOtherWrapperFlags, getCargoArtifactPath} =
+const { computeCargoInputFingerprint, copyCargoArtifactVerified, discardCargoBuildFromOtherWrapperFlags, getCargoArtifactPath } =
     (await import(pathToFileURL(path.join(process.cwd(), 'scripts/cargo-artifacts.mjs')).href)) as ICargoArtifactsModule;
 
 describe('Cargo artifact staging', () => {
@@ -96,7 +96,7 @@ describe('Cargo artifact staging', () => {
                     'native/pdf-page-ops/src/lib.rs',
                     ...inputs,
                 ]) {
-                    await mkdir(path.dirname(path.join(root, relativePath)), {recursive: true});
+                    await mkdir(path.dirname(path.join(root, relativePath)), { recursive: true });
                     await writeFile(path.join(root, relativePath), 'original');
                 }
                 const beforeId = computeNativeBuildId(root, 'pdf-page-ops');
@@ -104,7 +104,7 @@ describe('Cargo artifact staging', () => {
                     cargoArgs: ['build'],
                     projectRoot: root,
                     sourcePaths: getNativeExternalBuildInputs('pdf-page-ops').map((input) => path.join(root, input)),
-                    toolchain: {rustc: 'fixture'},
+                    toolchain: { rustc: 'fixture' },
                 };
                 const beforeCache = await computeCargoInputFingerprint(options);
                 await writeFile(path.join(root, inputPath), 'changed bytes');
@@ -129,16 +129,16 @@ describe('Cargo artifact staging', () => {
             });
             const discard = (flags: string) =>
                 discardCargoBuildFromOtherWrapperFlags({
-                    env: {EVB_CARGO_RUSTFLAGS: flags},
+                    env: { EVB_CARGO_RUSTFLAGS: flags },
                     projectRoot: process.cwd(),
                     rustTarget: 'wasm32-unknown-unknown',
                     targetDirectory,
                 });
-            await mkdir(path.dirname(crate), {recursive: true});
+            await mkdir(path.dirname(crate), { recursive: true });
             await writeFile(crate, 'compiled before the wrapper recorded its flags');
             discard('["--remap-path-prefix=/a=/b"]');
             expect(existsSync(crate)).toBe(false);
-            await mkdir(path.dirname(crate), {recursive: true});
+            await mkdir(path.dirname(crate), { recursive: true });
             await writeFile(crate, 'compiled under the recorded flags');
             discard('["--remap-path-prefix=/a=/b"]');
             expect(await readFile(crate, 'utf8')).toBe('compiled under the recorded flags');
@@ -159,8 +159,8 @@ describe('Cargo artifact staging', () => {
         const sourceBytes = Buffer.from('fresh-workspace-binary');
 
         try {
-            await mkdir(path.dirname(sourcePath), {recursive: true});
-            await mkdir(path.dirname(destinationPath), {recursive: true});
+            await mkdir(path.dirname(sourcePath), { recursive: true });
+            await mkdir(path.dirname(destinationPath), { recursive: true });
             await writeFile(sourcePath, sourceBytes);
 
             await expect(copyCargoArtifactVerified(sourcePath, destinationPath)).resolves.toEqual({
@@ -200,7 +200,7 @@ describe('Cargo artifact staging', () => {
             for (const artifact of getWasmArtifactsByCrateName(crateName)) {
                 const plan = createWasmToolBuildPlan({
                     artifact,
-                    env: {RUSTFLAGS: '--cfg existing'},
+                    env: { RUSTFLAGS: '--cfg existing' },
                     projectRoot: '/repo',
                 });
                 expect(plan.manifestPath).toBe(`native/${crateName}/Cargo.toml`);
@@ -242,7 +242,7 @@ describe('Cargo artifact staging', () => {
             ['public/wasm/evb-scan-cleanup-threads.wasm', 'wasm32-wasip1-threads', 'native/target/wasm-threads'],
         ]);
         const [, threads] = getWasmArtifactsByCrateName('scan-cleanup');
-        expect(createWasmToolBuildPlan({artifact: threads!, env: {}, projectRoot: '/repo'}).cargoArgs).toEqual(
+        expect(createWasmToolBuildPlan({ artifact: threads!, env: {}, projectRoot: '/repo' }).cargoArgs).toEqual(
             expect.arrayContaining(['--target-dir', 'native/target/wasm-threads']),
         );
         expect(getWasmArtifactsByCrateName('pdf-search').map((artifact) => [artifact.publicRelativePath, artifact.rustTarget])).toEqual([
@@ -327,17 +327,17 @@ describe('browser WASM bulk memory lowering', () => {
     for (const shared of [false, true]) {
         it(`copies and fills a${shared ? ' shared' : 'n unshared'} memory exactly as memory.copy and memory.fill do`, () => {
             const original = bulkMemoryModule(shared);
-            const {bytes, lowered} = lowerWasmBulkMemory(original);
-            expect(lowered).toEqual({copy: 1, fill: 1});
-            expect(countWasmBulkMemory(bytes)).toEqual({copy: 0, fill: 0});
-            const pattern = Uint8Array.from({length: 65536}, (_, index) => (index * 7 + 3) & 0xff);
+            const { bytes, lowered } = lowerWasmBulkMemory(original);
+            expect(lowered).toEqual({ copy: 1, fill: 1 });
+            expect(countWasmBulkMemory(bytes)).toEqual({ copy: 0, fill: 0 });
+            const pattern = Uint8Array.from({ length: 65536 }, (_, index) => (index * 7 + 3) & 0xff);
             const engines = [original, bytes].map((moduleBytes) => {
-                const memory = new WebAssembly.Memory({initial: 1, maximum: 1, shared});
-                return {memory, exports: instantiate(moduleBytes, {env: {memory}})};
+                const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared });
+                return { memory, exports: instantiate(moduleBytes, { env: { memory } }) };
             });
             const end = 65536;
             const cases: Array<['copy' | 'fill', number, number, number]> = [];
-            const lengths = [...Array.from({length: 136}, (_, index) => index), 191, 192, 193, 255, 256, 257];
+            const lengths = [...Array.from({ length: 136 }, (_, index) => index), 191, 192, 193, 255, 256, 257];
             for (const length of lengths) {
                 for (const base of [0, 1, 3, 15, 16, 1000, end - length]) {
                     for (const delta of [-65, -64, -63, -40, -17, -16, -15, -9, -8, -7, -1, 0, 1, 7, 8, 9, 15, 16, 17, 40, 63, 64, 65]) {
@@ -353,7 +353,7 @@ describe('browser WASM bulk memory lowering', () => {
             }
             cases.push(['copy', end, 0, 0], ['copy', 0, end, 0], ['fill', end, 9, 0]);
             for (const [kind, destination, sourceOrValue, length] of cases) {
-                const results = engines.map(({memory, exports}) => {
+                const results = engines.map(({ memory, exports }) => {
                     const view = new Uint8Array(memory.buffer);
                     view.set(pattern);
                     exports[kind]!(destination, sourceOrValue, length);
@@ -422,12 +422,12 @@ describe('browser WASM bulk memory lowering', () => {
             ),
             wasmSection(11, wasmVector([[0x01, ...wasmVector([...Buffer.from('ABCDEFGH')].map((byte) => [byte]))]])),
         );
-        const {bytes} = lowerWasmBulkMemory(original);
+        const { bytes } = lowerWasmBulkMemory(original);
         const outcomes = [original, bytes].map((moduleBytes) => {
-            const memory = new WebAssembly.Memory({initial: 1});
+            const memory = new WebAssembly.Memory({ initial: 1 });
             const logged: number[] = [];
-            const exports = instantiate(moduleBytes, {env: {memory, log: (value: number) => logged.push(value)}});
-            return {result: exports.run!(), logged, memory: new Uint8Array(memory.buffer).slice(0, 512)};
+            const exports = instantiate(moduleBytes, { env: { memory, log: (value: number) => logged.push(value) } });
+            return { result: exports.run!(), logged, memory: new Uint8Array(memory.buffer).slice(0, 512) };
         });
         expect(outcomes[0]!.result).toBe(42);
         expect(outcomes[0]!.logged).toEqual([7]);
@@ -446,11 +446,11 @@ describe('browser WASM bulk memory lowering', () => {
             );
         // i32.load from memory 1 at offset 1404, whose LEB128 bytes read as memory.copy.
         const load = twoMemories([...i32(0), ...i32(5), ...i32(1), ...MEMORY_FILL, ...i32(0), 0x28, 0x40, 0x01, ...leb(1404)]);
-        expect(countWasmBulkMemory(load)).toEqual({copy: 0, fill: 1});
-        const m0 = new WebAssembly.Memory({initial: 1});
-        const m1 = new WebAssembly.Memory({initial: 1});
+        expect(countWasmBulkMemory(load)).toEqual({ copy: 0, fill: 1 });
+        const m0 = new WebAssembly.Memory({ initial: 1 });
+        const m1 = new WebAssembly.Memory({ initial: 1 });
         new DataView(m1.buffer).setInt32(1404, 123456, true);
-        expect(instantiate(lowerWasmBulkMemory(load).bytes, {env: {m0, m1}}).run!()).toBe(123456);
+        expect(instantiate(lowerWasmBulkMemory(load).bytes, { env: { m0, m1 } }).run!()).toBe(123456);
         expect(new Uint8Array(m0.buffer)[0]).toBe(5);
 
         const fillSecond = twoMemories([...i32(0), ...i32(5), ...i32(1), 0xfc, 0x0b, 0x01, ...i32(0)]);
@@ -509,12 +509,12 @@ describe('browser WASM bulk memory lowering', () => {
                 ]),
             ),
         );
-        expect(countWasmBulkMemory(simdModule)).toEqual({copy: 0, fill: 1});
-        const {bytes, lowered} = lowerWasmBulkMemory(simdModule);
-        expect(lowered).toEqual({copy: 0, fill: 1});
-        expect(countWasmBulkMemory(bytes)).toEqual({copy: 0, fill: 0});
-        const memory = new WebAssembly.Memory({initial: 1});
-        expect(instantiate(bytes, {env: {memory}}).run!()).toBe(0x12);
+        expect(countWasmBulkMemory(simdModule)).toEqual({ copy: 0, fill: 1 });
+        const { bytes, lowered } = lowerWasmBulkMemory(simdModule);
+        expect(lowered).toEqual({ copy: 0, fill: 1 });
+        expect(countWasmBulkMemory(bytes)).toEqual({ copy: 0, fill: 0 });
+        const memory = new WebAssembly.Memory({ initial: 1 });
+        expect(instantiate(bytes, { env: { memory } }).run!()).toBe(0x12);
 
         const unknownGc = wasmModule(
             wasmSection(1, wasmVector([[0x60, 0, 0]])),
@@ -555,14 +555,14 @@ describe('browser WASM bulk memory lowering', () => {
                 ]),
             ),
         );
-        const memory = new WebAssembly.Memory({initial: 1});
-        expect(instantiate(lowerWasmBulkMemory(original).bytes, {env: {memory}}).run!()).toBe(-5);
+        const memory = new WebAssembly.Memory({ initial: 1 });
+        expect(instantiate(lowerWasmBulkMemory(original).bytes, { env: { memory } }).run!()).toBe(-5);
         expect(new Uint8Array(memory.buffer)[0]).toBe(7);
     });
 
     it('traps before writing when a range would wrap past 4 GiB', () => {
-        const memory = new WebAssembly.Memory({initial: 1});
-        const exports = instantiate(lowerWasmBulkMemory(bulkMemoryModule(false)).bytes, {env: {memory}});
+        const memory = new WebAssembly.Memory({ initial: 1 });
+        const exports = instantiate(lowerWasmBulkMemory(bulkMemoryModule(false)).bytes, { env: { memory } });
         const before = new Uint8Array(memory.buffer).slice();
         expect(() => exports.copy!(0, 0xffffffff, 2)).toThrow(/unreachable/u);
         expect(() => exports.copy!(0xfffffff0, 0, 17)).toThrow(/unreachable/u);
@@ -577,7 +577,7 @@ describe('browser WASM bulk memory lowering', () => {
         const root = await mkdtemp(path.join(tmpdir(), 'evb-rust-src-remap-'));
         try {
             const rustupHome = path.join(root, 'rustup');
-            await mkdir(path.join(rustupHome, 'toolchains', '1.89.0-x86_64-unknown-linux-gnu', 'bin'), {recursive: true});
+            await mkdir(path.join(rustupHome, 'toolchains', '1.89.0-x86_64-unknown-linux-gnu', 'bin'), { recursive: true });
             await writeFile(path.join(root, 'rust-toolchain.toml'), '[toolchain]\nchannel = "1.89.0"\n', 'utf8');
             const flagsWithoutSrc = getCargoRustflags({
                 env: {
@@ -591,7 +591,7 @@ describe('browser WASM bulk memory lowering', () => {
             expect(flagsWithoutSrc.join(' ')).not.toContain('=/rustc/');
             expect(flagsWithoutSrc).toContain(`--remap-path-prefix=${root}=/evb-viewer`);
         } finally {
-            await rm(root, {recursive: true, force: true});
+            await rm(root, { recursive: true, force: true });
         }
     });
 });

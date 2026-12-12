@@ -1,8 +1,8 @@
-import {parsePageIndex} from '@contracts/pageNumbers';
-import type {TPageIndex} from '@contracts/pageNumbers';
+import { parsePageIndex } from '@contracts/pageNumbers';
+import type { TPageIndex } from '@contracts/pageNumbers';
 
-import {formatCompactPdfAnnotationRef, parsePdfAnnotationRef, type IPdfAnnotationRef} from '@app/utils/pdfAnnotationRefs';
-import type {TAnnotationStableKey} from '@app/types/annotations';
+import { formatCompactPdfAnnotationRef, parsePdfAnnotationRef, type IPdfAnnotationRef } from '@app/utils/pdfAnnotationRefs';
+import type { TAnnotationStableKey } from '@app/types/annotations';
 
 type TPdfAnnotationStableKey = Extract<TAnnotationStableKey, `ann:${string}`>;
 

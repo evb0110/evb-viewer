@@ -1,7 +1,7 @@
-import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import {isEqual} from 'es-toolkit/predicate';
-import type {IWorkspaceCommandSink} from '@app/types/workspaceCommand';
+import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import { isEqual } from 'es-toolkit/predicate';
+import type { IWorkspaceCommandSink } from '@app/types/workspaceCommand';
 
 interface IWorkspaceMetadataSnapshot {
     bookmarkItems: IPdfBookmarkEntry[];

@@ -1,16 +1,16 @@
-import {runBrowserLock} from '@app/platform/browser/runBrowserLock';
+import { runBrowserLock } from '@app/platform/browser/runBrowserLock';
 import type {
     IScanCleanupMarginsMm,
     IScanCleanupPageOverride,
     TScanCleanupOutputModeSetting,
     TScanCleanupPageOverrides,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {safeGetLocalStorageItem, safeSetLocalStorageItem} from '@app/utils/localStorage';
+import { safeGetLocalStorageItem, safeSetLocalStorageItem } from '@app/utils/localStorage';
 import {
     migrateScanCleanupDocumentOverridesV1,
     migrateScanCleanupPageOverrideV1,
 } from '@contracts/scan-cleanup/scanCleanupSettingsMigration';
-import {BrowserLogger} from '@app/utils/browserLogger';
+import { BrowserLogger } from '@app/utils/browserLogger';
 import {
     assertFiniteScanCleanupPreferences,
     decodeScanCleanupGlobalPreferences,
@@ -308,9 +308,9 @@ export function loadScanCleanupDocumentEntry(
     const marginsMm = loadScanCleanupDocumentMargins(documentKey, storage);
     return {
         overrides: loadScanCleanupDocumentOverrides(documentKey, storage),
-        ...(pageOverrideDefaults === null ? {} : {pageOverrideDefaults}),
-        ...(marginsMm === null ? {} : {marginsMm}),
-        ...(entry.outputMode === undefined ? {} : {outputMode: loadScanCleanupDocumentOutputMode(documentKey, storage)}),
+        ...(pageOverrideDefaults === null ? {} : { pageOverrideDefaults }),
+        ...(marginsMm === null ? {} : { marginsMm }),
+        ...(entry.outputMode === undefined ? {} : { outputMode: loadScanCleanupDocumentOutputMode(documentKey, storage) }),
         lastUsedAtMs: typeof entry.updatedAt === 'number' && Number.isFinite(entry.updatedAt) ? entry.updatedAt : 0,
     };
 }
@@ -335,20 +335,22 @@ export async function saveScanCleanupDocumentPreferences(
         const existingEntry = scanCleanupPreferenceRecord(entries[documentKey]);
         const nextEntry: Record<string, unknown> = {
             ...(existingEntry ?? {}),
-            ...(existingEntry?.overrides === undefined ? {} : {overrides: migrateScanCleanupDocumentOverridesV1(existingEntry).overrides}),
+            ...(existingEntry?.overrides === undefined
+                ? {}
+                : { overrides: migrateScanCleanupDocumentOverridesV1(existingEntry).overrides }),
             ...(existingEntry?.pageOverrideDefaults === undefined
                 ? {}
-                : {pageOverrideDefaults: migrateScanCleanupPageOverrideV1(existingEntry.pageOverrideDefaults).value}),
+                : { pageOverrideDefaults: migrateScanCleanupPageOverrideV1(existingEntry.pageOverrideDefaults).value }),
         };
         // Validated here because this store reads renderer storage, not IPC.
         const writesUpdatedAt = applyScanCleanupDocumentPreferencePatch(nextEntry, {
             ...patch,
-            ...(patch.overrides === undefined ? {} : {overrides: decodeScanCleanupPageOverrides(patch.overrides)}),
-            ...(patch.overrideEdits === undefined ? {} : {overrideEdits: decodeScanCleanupPageOverrideEdits(patch.overrideEdits)}),
+            ...(patch.overrides === undefined ? {} : { overrides: decodeScanCleanupPageOverrides(patch.overrides) }),
+            ...(patch.overrideEdits === undefined ? {} : { overrideEdits: decodeScanCleanupPageOverrideEdits(patch.overrideEdits) }),
             ...(patch.pageOverrideDefaults === undefined
                 ? {}
-                : {pageOverrideDefaults: decodeScanCleanupPageOverride(patch.pageOverrideDefaults)}),
-            ...(patch.marginsMm === undefined ? {} : {marginsMm: decodeScanCleanupMarginsMm(patch.marginsMm)}),
+                : { pageOverrideDefaults: decodeScanCleanupPageOverride(patch.pageOverrideDefaults) }),
+            ...(patch.marginsMm === undefined ? {} : { marginsMm: decodeScanCleanupMarginsMm(patch.marginsMm) }),
         });
         if (writesUpdatedAt) {
             nextEntry.updatedAt = Date.now();
@@ -367,7 +369,7 @@ export function saveScanCleanupDocumentOverrides(
     overrides: TScanCleanupPageOverrides,
     storage: IScanCleanupPreferenceStorage = browserStorage,
 ) {
-    return saveScanCleanupDocumentPreferences(documentKey, {overrides}, storage);
+    return saveScanCleanupDocumentPreferences(documentKey, { overrides }, storage);
 }
 
 export function saveScanCleanupDocumentMargins(
@@ -375,7 +377,7 @@ export function saveScanCleanupDocumentMargins(
     marginsMm: IScanCleanupMarginsMm,
     storage: IScanCleanupPreferenceStorage = browserStorage,
 ) {
-    return saveScanCleanupDocumentPreferences(documentKey, {marginsMm}, storage);
+    return saveScanCleanupDocumentPreferences(documentKey, { marginsMm }, storage);
 }
 
 export function saveScanCleanupDocumentOutputMode(
@@ -383,7 +385,7 @@ export function saveScanCleanupDocumentOutputMode(
     outputMode: TScanCleanupOutputModeSetting,
     storage: IScanCleanupPreferenceStorage = browserStorage,
 ) {
-    return saveScanCleanupDocumentPreferences(documentKey, {outputMode}, storage);
+    return saveScanCleanupDocumentPreferences(documentKey, { outputMode }, storage);
 }
 
 export async function resetScanCleanupDocumentOverrides(

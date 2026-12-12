@@ -1,5 +1,5 @@
-import {useTimeoutFn} from '@vueuse/core';
-import type {Ref} from 'vue';
+import { useTimeoutFn } from '@vueuse/core';
+import type { Ref } from 'vue';
 import {
     BROWSER_INSTALL_HINT_COOKIE_KEY,
     BROWSER_INSTALL_HINT_STORAGE_KEY,
@@ -7,9 +7,9 @@ import {
     readBrowserCookieValue,
     writeBrowserInstallHintCookie,
 } from '@app/utils/browserRuntimePersistence';
-import {safeDecodeURIComponent} from '@app/utils/browserSafe';
-import {safeGetLocalStorageItem, safeSetLocalStorageItem} from '@app/utils/localStorage';
-import {trackWebEvent} from '@app/utils/trackWebEvent';
+import { safeDecodeURIComponent } from '@app/utils/browserSafe';
+import { safeGetLocalStorageItem, safeSetLocalStorageItem } from '@app/utils/localStorage';
+import { trackWebEvent } from '@app/utils/trackWebEvent';
 
 const BROWSER_INSTALL_HINT_AUTO_DISMISS_MS = 60_000;
 
@@ -96,10 +96,10 @@ export const useBrowserInstallHint = (options: IUseBrowserInstallHintOptions) =>
         persistBrowserInstallHintDismissed();
     }
 
-    const {start: startBrowserInstallHintAutoDismiss} = useTimeoutFn(
+    const { start: startBrowserInstallHintAutoDismiss } = useTimeoutFn(
         () => dismissBrowserInstallHint('auto'),
         BROWSER_INSTALL_HINT_AUTO_DISMISS_MS,
-        {immediate: false},
+        { immediate: false },
     );
 
     const hasResolvedClientInstallHintState = ref(false);

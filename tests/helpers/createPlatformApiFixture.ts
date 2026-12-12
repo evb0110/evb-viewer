@@ -1,9 +1,9 @@
-import type {IPlatformApi} from '@contracts/platformApi';
-import type {TPlatformBackend} from '@contracts/platformDescriptorTypes';
-import {PLATFORM_API_DESCRIPTOR} from '@contracts/platformApi';
-import type {IPlatformMethodDescriptor, TPlatformMethodKind} from '@contracts/platformApiDescriptor';
-import {isRecord} from '@contracts/runtimeGuards';
-import {createDefaultPlatformApiFixtureMethod} from '@tests/helpers/createDefaultPlatformApiFixtureMethod';
+import type { IPlatformApi } from '@contracts/platformApi';
+import type { TPlatformBackend } from '@contracts/platformDescriptorTypes';
+import { PLATFORM_API_DESCRIPTOR } from '@contracts/platformApi';
+import type { IPlatformMethodDescriptor, TPlatformMethodKind } from '@contracts/platformApiDescriptor';
+import { isRecord } from '@contracts/runtimeGuards';
+import { createDefaultPlatformApiFixtureMethod } from '@tests/helpers/createDefaultPlatformApiFixtureMethod';
 
 type TDeepPartialValue<T> =
     NonNullable<T> extends (...args: never[]) => unknown ? T : NonNullable<T> extends object ? TDeepPartial<NonNullable<T>> : T;
@@ -83,7 +83,7 @@ function createBasePlatformApiFixture() {
         ...PLATFORM_SUPPORT_METHODS.map(([path, kind]) => ({
             path: path.split('.'),
             kind,
-            required: {browser: true, electron: true},
+            required: { browser: true, electron: true },
             browserLazy: 'forwarded' as const,
         })),
     ];

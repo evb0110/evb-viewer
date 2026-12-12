@@ -1,4 +1,4 @@
-import type {IPoint2D} from '@contracts/geometry';
+import type { IPoint2D } from '@contracts/geometry';
 import {
     IMAGE_PLACEMENT_HANDLE_VECTORS,
     getHandleWorldPoint,

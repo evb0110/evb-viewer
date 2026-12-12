@@ -1,13 +1,13 @@
-import {clamp} from 'es-toolkit/math';
-import type {IRendererLogEntry, TRendererLogLevel} from '@contracts/electronApiCommon';
-import {decodeFailureReceipt, type FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {isRecord} from '@contracts/runtimeGuards';
-import {stringifyJson} from '@contracts/stringifyJson';
-import {CORE_IPC_SEND_CHANNELS} from '@electron/platform-ipc/coreContract';
-import {createLogger, redactLogData, writeLogRecord} from '@electron/utils/createLogger';
-import {DEFAULT_LOG_DATA_LIMITS, toLogData, type ILogDataLimits, type TLogData} from '@contracts/logRecord';
-import {redactLogText} from '@contracts/redactLogText';
-import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
+import { clamp } from 'es-toolkit/math';
+import type { IRendererLogEntry, TRendererLogLevel } from '@contracts/electronApiCommon';
+import { decodeFailureReceipt, type FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { isRecord } from '@contracts/runtimeGuards';
+import { stringifyJson } from '@contracts/stringifyJson';
+import { CORE_IPC_SEND_CHANNELS } from '@electron/platform-ipc/coreContract';
+import { createLogger, redactLogData, writeLogRecord } from '@electron/utils/createLogger';
+import { DEFAULT_LOG_DATA_LIMITS, toLogData, type ILogDataLimits, type TLogData } from '@contracts/logRecord';
+import { redactLogText } from '@contracts/redactLogText';
+import { onSenderLifetimeEnd } from '@electron/utils/onSenderLifetimeEnd';
 
 interface IRendererLogRateState {
     tokens: number;
@@ -16,7 +16,7 @@ interface IRendererLogRateState {
     lastDropNoticeAt: number;
 }
 
-const rendererLogger = createLogger('renderer-bridge', {broadcastToRenderers: false});
+const rendererLogger = createLogger('renderer-bridge', { broadcastToRenderers: false });
 const RENDERER_LOG_MAX_SECTION_CHARS = 128;
 const RENDERER_LOG_MAX_MESSAGE_CHARS = 2_000;
 const RENDERER_LOG_MAX_DATA_CHARS = 8_000;
@@ -168,8 +168,8 @@ export function normalizeRendererLogEntry(payload: unknown): INormalizedRenderer
         section: normalizeRendererLogSection(readRendererLogField(payload, 'section')),
         message: normalizeRendererLogMessage(readRendererLogField(payload, 'message')),
         timestamp: normalizeRendererLogTimestamp(readRendererLogField(payload, 'timestamp')),
-        ...(data ? {data} : {}),
-        ...(failureRef ? {failureRef} : {}),
+        ...(data ? { data } : {}),
+        ...(failureRef ? { failureRef } : {}),
     };
 }
 
@@ -183,7 +183,7 @@ function dispatchRendererLogRecord(webContentsId: number, entry: INormalizedRend
     if (entry.level === 'error' && !failureRef) {
         failureRef = rendererLogger.error(
             'Renderer error record arrived without a failure receipt',
-            {code: 'MAIN_RENDERER_LOG_BRIDGE_FAILED'},
+            { code: 'MAIN_RENDERER_LOG_BRIDGE_FAILED' },
             {
                 section: entry.section,
                 window: webContentsId,
@@ -206,7 +206,7 @@ function dispatchRendererLogRecord(webContentsId: number, entry: INormalizedRend
                   }
                 : {}),
         },
-        {stdout: false},
+        { stdout: false },
     );
 }
 
@@ -216,7 +216,7 @@ export interface IRendererLogBridgeOptions {
 }
 
 export function registerRendererLogBridge(options: IRendererLogBridgeOptions) {
-    const {isTrustedSender, registerListener} = options;
+    const { isTrustedSender, registerListener } = options;
 
     function handleRendererLog(event: Electron.IpcMainEvent, payload: IRendererLogEntry) {
         const webContentsId = event.sender.id;

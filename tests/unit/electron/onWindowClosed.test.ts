@@ -1,7 +1,7 @@
-import {EventEmitter} from 'node:events';
-import type {BrowserWindow} from 'electron';
-import {describe, expect, it, vi} from 'vitest';
-import {onWindowClosed} from '@electron/window/onWindowClosed';
+import { EventEmitter } from 'node:events';
+import type { BrowserWindow } from 'electron';
+import { describe, expect, it, vi } from 'vitest';
+import { onWindowClosed } from '@electron/window/onWindowClosed';
 
 class FakeWindow extends EventEmitter {
     destroyed = false;
@@ -33,7 +33,7 @@ describe('onWindowClosed', () => {
 
             fakeWindow.emitClosed();
 
-            expect(calls).toEqual(Array.from({length: 15}, (_, index) => index));
+            expect(calls).toEqual(Array.from({ length: 15 }, (_, index) => index));
             expect(fakeWindow.listenerCount('closed')).toBe(0);
             expect(warningSpy).not.toHaveBeenCalled();
         } finally {

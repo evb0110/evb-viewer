@@ -1,9 +1,9 @@
-import {getCliErrorMessage} from './lib/cli-error.mjs';
-import {execFileSync} from 'node:child_process';
-import {existsSync, readFileSync, readlinkSync, readdirSync} from 'node:fs';
-import {realpath} from 'node:fs/promises';
+import { getCliErrorMessage } from './lib/cli-error.mjs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, readlinkSync, readdirSync } from 'node:fs';
+import { realpath } from 'node:fs/promises';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const projectRoot = path.resolve(import.meta.dirname, '..');
 const DEFAULT_BASE_REFS = ['origin/main'];
@@ -344,7 +344,7 @@ function formatReclaimed(reclaimedKiB) {
     return reclaimedKiB === null ? 'reclaimed size unknown (du unavailable)' : `reclaimed about ${Math.round(reclaimedKiB / 1024)} MiB`;
 }
 
-export async function collectWorktrees(baseRefs, {targetPath = null, completion = null, ownerProbe = probeWorktreeOwnership} = {}) {
+export async function collectWorktrees(baseRefs, { targetPath = null, completion = null, ownerProbe = probeWorktreeOwnership } = {}) {
     const cwd = await realpath(process.cwd()).catch(() => process.cwd());
     const missingRefs = baseRefs.filter((ref) => !refExists(ref));
     if (missingRefs.length > 0) {

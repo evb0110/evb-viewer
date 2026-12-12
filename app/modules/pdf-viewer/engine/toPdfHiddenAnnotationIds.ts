@@ -1,4 +1,4 @@
-import {normalizePdfAnnotationId} from '@app/utils/pdfAnnotationRefs';
+import { normalizePdfAnnotationId } from '@app/utils/pdfAnnotationRefs';
 
 /** Page and thumbnail rasters skip the same compact references painted by the editor overlay. */
 export function toPdfHiddenAnnotationIds(ids: ReadonlySet<string> | undefined) {

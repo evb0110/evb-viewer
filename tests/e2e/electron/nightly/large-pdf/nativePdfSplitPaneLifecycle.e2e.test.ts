@@ -1,17 +1,21 @@
-import {copyFileSync, rmSync} from 'node:fs';
-import {describe, expect, it, onTestFinished} from 'vitest';
-import type {Page} from 'puppeteer-core';
-import {createFixturePath, resolveNativeLargePdfFixtureAvailability, selectFixtureDescribe} from '@tests/e2e/electron/helpers/fixtures';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import type {IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {getActiveWorkspaceWorkingCopyPath} from '@tests/e2e/electron/helpers/electronApiHelpers';
-import {readPdfAnnotationIndex} from '@tests/e2e/electron/helpers/readPdfAnnotationIndex';
-import {enablePdfDiagnosticSession} from '@tests/e2e/electron/helpers/pdfDiagnosticSession';
-import {createCanonicalTextBoxWithPointer} from '@tests/e2e/electron/helpers/viewerAnnotations';
-import {openPdfInApp, waitForPdfLoaded, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
-import {splitActiveTabFromTabMenu} from '@tests/e2e/electron/helpers/workspaceTabs';
-import {getLatestAutomationEventId, getWorkspaceToolbarSnapshot, waitForAutomationEvent} from '@tests/e2e/electron/helpers/workspaceExpose';
-import {qpdfCheck, qpdfDictionaryContainsText, readQpdfObject} from './largePdfAnnotationSaveShared';
+import { copyFileSync, rmSync } from 'node:fs';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import type { Page } from 'puppeteer-core';
+import { createFixturePath, resolveNativeLargePdfFixtureAvailability, selectFixtureDescribe } from '@tests/e2e/electron/helpers/fixtures';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import type { IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { getActiveWorkspaceWorkingCopyPath } from '@tests/e2e/electron/helpers/electronApiHelpers';
+import { readPdfAnnotationIndex } from '@tests/e2e/electron/helpers/readPdfAnnotationIndex';
+import { enablePdfDiagnosticSession } from '@tests/e2e/electron/helpers/pdfDiagnosticSession';
+import { createCanonicalTextBoxWithPointer } from '@tests/e2e/electron/helpers/viewerAnnotations';
+import { openPdfInApp, waitForPdfLoaded, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
+import { splitActiveTabFromTabMenu } from '@tests/e2e/electron/helpers/workspaceTabs';
+import {
+    getLatestAutomationEventId,
+    getWorkspaceToolbarSnapshot,
+    waitForAutomationEvent,
+} from '@tests/e2e/electron/helpers/workspaceExpose';
+import { qpdfCheck, qpdfDictionaryContainsText, readQpdfObject } from './largePdfAnnotationSaveShared';
 
 // Behavior contract T4. Split Right from a tab shows the same oversized PDF in
 // a second view using one working copy and one shared Rust PDF engine document
@@ -90,10 +94,10 @@ async function waitForPaneTab(page: Page, paneId: string, label: string, expecte
                 && (expected.rendersText === undefined || tab.renderedTexts.includes(expected.rendersText))
                 && (expected.rendersPage === undefined || (tab.renderedPageCount > 0) === expected.rendersPage));
         })()`,
-            {timeout: SPLIT_VIEW_TIMEOUT_MS},
+            { timeout: SPLIT_VIEW_TIMEOUT_MS },
         );
     } catch (error) {
-        throw new Error(`${label}: ${JSON.stringify(await page.evaluate(readPaneTabInPage, paneId))}`, {cause: error});
+        throw new Error(`${label}: ${JSON.stringify(await page.evaluate(readPaneTabInPage, paneId))}`, { cause: error });
     }
 }
 
@@ -101,7 +105,7 @@ async function waitForPaneTab(page: Page, paneId: string, label: string, expecte
 async function readPdfDocumentLoads(page: Page) {
     const opened = await page.evaluate(
         () =>
-            ((window as Window & {__getPdfRenderTrace?: () => Array<{event: string}>}).__getPdfRenderTrace?.() ?? []).filter(
+            ((window as Window & { __getPdfRenderTrace?: () => Array<{ event: string }> }).__getPdfRenderTrace?.() ?? []).filter(
                 (entry) => entry.event === 'pdf-document-engine-open',
             ).length,
     );
@@ -129,7 +133,7 @@ async function clickToolbarSave(page: Page) {
                   }
                 : null;
         },
-        {timeout: SPLIT_VIEW_TIMEOUT_MS},
+        { timeout: SPLIT_VIEW_TIMEOUT_MS },
     );
     const point = await target.jsonValue();
     await target.dispose();
@@ -163,13 +167,13 @@ lifecycleDescribe('Electron E2E - Large PDF split-pane lifecycle', () => {
         'shows a Split Right view of an oversized PDF as the same document',
         async () => {
             const session = sessionFixture.getSession();
-            const {page} = session;
+            const { page } = session;
             // The case saves, so it works on its own copy of the shared fixture.
             const documentPath = createFixturePath(`native-pdf-linked-split-${Date.now()}.pdf`);
             copyFileSync(requireFixturePath(), documentPath);
-            onTestFinished(() => rmSync(documentPath, {force: true}));
+            onTestFinished(() => rmSync(documentPath, { force: true }));
 
-            await enablePdfDiagnosticSession(page, {render: true});
+            await enablePdfDiagnosticSession(page, { render: true });
             await openPdfInApp(page, documentPath, LIFECYCLE_TIMEOUT_MS);
             await waitForActivePdfReady(session);
             const [sourcePane] = await paneIds(page);
@@ -188,12 +192,12 @@ lifecycleDescribe('Electron E2E - Large PDF split-pane lifecycle', () => {
             });
             await waitForActivePdfReady(session);
             expect(await getActiveWorkspaceWorkingCopyPath(page), 'a linked view uses the source working copy').toBe(sourceWorkingCopy);
-            expect(await getWorkspaceToolbarSnapshot(page)).toMatchObject({totalPages: 2});
+            expect(await getWorkspaceToolbarSnapshot(page)).toMatchObject({ totalPages: 2 });
 
             // Both views of the oversized document stay resident side by side,
             // over the one PDF engine document the source view opened.
             for (const paneId of [leftPane!, rightPane!]) {
-                await waitForPaneTab(page, paneId, 'each view keeps a rendered page', {rendersPage: true});
+                await waitForPaneTab(page, paneId, 'each view keeps a rendered page', { rendersPage: true });
             }
             expect(await readPdfDocumentLoads(page), 'a linked view opens no second PDF engine document').toEqual({
                 opened: 1,
@@ -220,7 +224,7 @@ lifecycleDescribe('Electron E2E - Large PDF split-pane lifecycle', () => {
                 path: documentPath,
                 timeoutMs: LIFECYCLE_TIMEOUT_MS,
             });
-            await waitForPaneTab(page, leftPane!, 'the source view is saved too', {dirty: false});
+            await waitForPaneTab(page, leftPane!, 'the source view is saved too', { dirty: false });
             await qpdfCheck(documentPath);
             expect(await readSavedFreeTextContents(documentPath, text)).toBe(true);
         },

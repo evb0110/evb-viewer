@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {normalizeCodexAssistantAccount} from '@electron/features/agent/normalizeCodexAssistantAccount';
+import { describe, expect, it } from 'vitest';
+import { normalizeCodexAssistantAccount } from '@electron/features/agent/normalizeCodexAssistantAccount';
 
 describe('assistant provider accounts', () => {
     it('normalizes Codex account payloads', () => {
@@ -19,8 +19,8 @@ describe('assistant provider accounts', () => {
                 type: 'apiKey',
                 email: 'ignored@example.com',
             }),
-        ).toEqual({type: 'apiKey'});
-        expect(normalizeCodexAssistantAccount({type: 'other-provider'})).toEqual({type: 'other'});
+        ).toEqual({ type: 'apiKey' });
+        expect(normalizeCodexAssistantAccount({ type: 'other-provider' })).toEqual({ type: 'other' });
         expect(normalizeCodexAssistantAccount(null)).toBeNull();
     });
 });

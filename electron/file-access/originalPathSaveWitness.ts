@@ -1,4 +1,4 @@
-import {isErrnoException} from '@contracts/runtimeGuards';
+import { isErrnoException } from '@contracts/runtimeGuards';
 import {
     capturePathSnapshot,
     deserializeSnapshot,
@@ -41,7 +41,7 @@ export async function assertPathMatchesSaveWitnessSnapshot(
 export async function capturePathSaveWitness(originalPath: string) {
     try {
         const snapshot = await capturePathSnapshot(originalPath);
-        return {getSnapshotForJournal: () => serializeSnapshot(snapshot)};
+        return { getSnapshotForJournal: () => serializeSnapshot(snapshot) };
     } catch {
         return null;
     }

@@ -1,13 +1,13 @@
-import {BrowserWorkerBudget} from '@app/platform/browser-api/browserWorkerClient';
-import {browserHeavyWorkerAdmission} from '@app/platform/browser-api/browserWorkerAdmission';
+import { BrowserWorkerBudget } from '@app/platform/browser-api/browserWorkerClient';
+import { browserHeavyWorkerAdmission } from '@app/platform/browser-api/browserWorkerAdmission';
 import {
     encodeScanCleanupEngineWorkerName,
     MAX_SCAN_CLEANUP_ENGINE_THREADS,
     readScanCleanupEngineWorkerThreads,
     SCAN_CLEANUP_THREADED_ENGINE_UNAVAILABLE,
 } from '@app/platform/browser-api/scanCleanupEngineWorkerName';
-import {isSerializableErrorEnvelope, SerializableError} from '@contracts/serializableError';
-import {getPerformanceProfile} from '@app/utils/performanceProfile';
+import { isSerializableErrorEnvelope, SerializableError } from '@contracts/serializableError';
+import { getPerformanceProfile } from '@app/utils/performanceProfile';
 
 /**
  * Which scan cleanup engine a page runs, and on how many threads.
@@ -90,7 +90,7 @@ export interface IBrowserArchitecture {
  * hint decides; elsewhere the platform token does: every macOS browser is
  * 64-bit, and Windows and Linux name the build. Anything unclear is not.
  */
-export function isSixtyFourBitBrowser({userAgent, bitness, wow64}: IBrowserArchitecture) {
+export function isSixtyFourBitBrowser({ userAgent, bitness, wow64 }: IBrowserArchitecture) {
     if (bitness !== undefined) {
         return bitness === '64' && wow64 !== true;
     }
@@ -105,7 +105,7 @@ async function readBrowserArchitecture(): Promise<IBrowserArchitecture> {
     const hints: unknown = typeof navigator === 'undefined' ? undefined : Reflect.get(navigator, 'userAgentData');
     const getHighEntropyValues: unknown = hints === undefined || hints === null ? undefined : Reflect.get(hints, 'getHighEntropyValues');
     if (typeof getHighEntropyValues !== 'function') {
-        return {userAgent};
+        return { userAgent };
     }
     try {
         const values: unknown = await getHighEntropyValues.call(hints, ['bitness', 'wow64']);
@@ -202,7 +202,7 @@ export function resolveThreadedScanCleanupCategoryLimit(keepFree: number, fallba
         return fallbackLimit;
     }
     const threadedLimit = MAX_LIVE_THREADED_SCAN_CLEANUP_ENGINES - keepFree;
-    const {activeByCategory} = browserHeavyWorkerAdmission.snapshot();
+    const { activeByCategory } = browserHeavyWorkerAdmission.snapshot();
     const threadedGranted = activeByCategory['scan-cleanup'] + activeByCategory['ocr-preprocess'];
     if (!threadedScanCleanupEngineBudget.admits(keepFree) || threadedGranted >= threadedLimit) {
         return 0;

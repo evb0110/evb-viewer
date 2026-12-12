@@ -1,7 +1,7 @@
 <template>
     <div
         class="save-split"
-        :class="{'is-open': menuOpen, 'is-primary-disabled': primaryDisabled}"
+        :class="{ 'is-open': menuOpen, 'is-primary-disabled': primaryDisabled }"
     >
         <AppTooltip
             :delay-duration="1200"
@@ -10,7 +10,7 @@
             <button
                 type="button"
                 class="save-split-primary"
-                :class="{'is-loading': isSaving}"
+                :class="{ 'is-loading': isSaving }"
                 :disabled="primaryDisabled"
                 :aria-label="saveTooltip"
                 :aria-busy="isSaving"
@@ -63,7 +63,7 @@
                 />
             </button>
 
-            <template #item-trailing="{item}">
+            <template #item-trailing="{ item }">
                 <span
                     v-if="getMenuShortcut(item)"
                     class="toolbar-menu-shortcut"
@@ -76,7 +76,7 @@
 </template>
 
 <script setup lang="ts">
-import {getReaderCommandMenuIcon, getReaderCommandToolbarIcon} from '@app/utils/readerCommandIcons';
+import { getReaderCommandMenuIcon, getReaderCommandToolbarIcon } from '@app/utils/readerCommandIcons';
 
 const {
     saveDisabled = false,
@@ -100,7 +100,7 @@ const emit = defineEmits<{
     'save-as': [];
 }>();
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 
 const menuOpen = ref(false);
 

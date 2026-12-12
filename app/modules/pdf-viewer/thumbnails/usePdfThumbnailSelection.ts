@@ -1,4 +1,4 @@
-import {toRaw, type ComputedRef, type Ref} from 'vue';
+import { toRaw, type ComputedRef, type Ref } from 'vue';
 import {
     buildPageMoveOrder,
     createPageMoveRange,
@@ -8,7 +8,7 @@ import {
     iteratePageSelectionRanges,
     mapPageNumberAfterPageMove,
 } from '@pdf-core/pdfPageSelection';
-import type {TPageMoveOperation} from '@pdf-core/pdfPageSelection';
+import type { TPageMoveOperation } from '@pdf-core/pdfPageSelection';
 import {
     createExplicitPageSelection,
     createRangePageSelection,
@@ -20,7 +20,7 @@ import {
     shouldSelectPageFromThumbnailClick,
     togglePageSelection,
 } from '@app/utils/pdfPageSelection';
-import type {TPageSelection} from '@app/utils/pdfPageSelection';
+import type { TPageSelection } from '@app/utils/pdfPageSelection';
 
 /** Rows PageUp/PageDown skip, matching the scan-cleanup rail. */
 const PAGE_KEYBOARD_STEP = 5;
@@ -57,7 +57,7 @@ interface IUsePdfThumbnailSelectionOptions {
     isDragging: Ref<boolean>;
     isExternalDragOver: Ref<boolean>;
     markUserInteraction: (reason: string) => void;
-    onContextMenu: (payload: {clientX: number; clientY: number; clickedPage: number; pages: number[]; selection: TPageSelection}) => void;
+    onContextMenu: (payload: { clientX: number; clientY: number; clickedPage: number; pages: number[]; selection: TPageSelection }) => void;
     onGoToPage: (page: number) => void;
     onMove?: ((move: TPageMoveOperation) => void) | undefined;
     onReorder?: (newOrder: number[]) => void;
@@ -114,7 +114,7 @@ export const usePdfThumbnailSelection = (options: IUsePdfThumbnailSelectionOptio
                 selectionFocusPage.value = null;
             }
         },
-        {immediate: true},
+        { immediate: true },
     );
 
     /**

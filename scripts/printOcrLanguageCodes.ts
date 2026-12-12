@@ -1,4 +1,4 @@
-import {BUNDLED_OCR_LANGUAGE_CODES, getOcrModelSourcePath, OCR_LANGUAGE_MODEL_SHA256, OCR_MODEL_CODES} from '@contracts/ocrLanguages';
+import { BUNDLED_OCR_LANGUAGE_CODES, getOcrModelSourcePath, OCR_LANGUAGE_MODEL_SHA256, OCR_MODEL_CODES } from '@contracts/ocrLanguages';
 
 const separator = process.argv.includes('--space') ? ' ' : '\n';
 const codes = (process.argv.includes('--bundled') ? [...BUNDLED_OCR_LANGUAGE_CODES] : [...OCR_MODEL_CODES]).sort();

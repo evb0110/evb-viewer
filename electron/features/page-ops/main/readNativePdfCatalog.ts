@@ -1,5 +1,5 @@
-import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {QPDF_TIMEOUT_MS} from '@electron/pdf/pdfPageCount';
+import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { QPDF_TIMEOUT_MS } from '@electron/pdf/pdfPageCount';
 
 // The catalog walk stops at 100,000 outline and page-label nodes.
 const PDF_CATALOG_MAX_BYTES = 64 * 1024 * 1024;
@@ -13,7 +13,7 @@ interface INativePdfCatalogReadOptions {
 function readCatalog(binaryPath: string, inputPath: string, options: INativePdfCatalogReadOptions) {
     return runDesktopPageOpsWasm(
         binaryPath,
-        {kind: 'readCatalog', inputPath},
+        { kind: 'readCatalog', inputPath },
         {
             timeoutMs: QPDF_TIMEOUT_MS,
             maxResponseBytes: PDF_CATALOG_MAX_BYTES,

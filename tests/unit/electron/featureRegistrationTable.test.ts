@@ -1,7 +1,7 @@
-import {describe, expect, it, vi} from 'vitest';
-import {FEATURE_REGISTRATION_DESCRIPTORS} from '@electron/platform-ipc/featureRegistrationDescriptors';
-import {createRawIpcRegistrationAudit} from '@electron/platform-ipc/rawIpcRegistration';
-import {createFeatureRegistrationRuntime} from '@electron/platform-ipc/registerFeatureIpcAdapters';
+import { describe, expect, it, vi } from 'vitest';
+import { FEATURE_REGISTRATION_DESCRIPTORS } from '@electron/platform-ipc/featureRegistrationDescriptors';
+import { createRawIpcRegistrationAudit } from '@electron/platform-ipc/rawIpcRegistration';
+import { createFeatureRegistrationRuntime } from '@electron/platform-ipc/registerFeatureIpcAdapters';
 
 describe('main-process feature registration table', () => {
     it('rejects duplicate and orphan raw registrations at the runtime seam', () => {

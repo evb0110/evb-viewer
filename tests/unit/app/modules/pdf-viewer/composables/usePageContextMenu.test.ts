@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 
-import {describe, expect, it} from 'vitest';
-import {effectScope, nextTick} from 'vue';
-import {usePageContextMenu} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePageContextMenu';
+import { describe, expect, it } from 'vitest';
+import { effectScope, nextTick } from 'vue';
+import { usePageContextMenu } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePageContextMenu';
 
 describe('usePageContextMenu', () => {
     it('closes the thumbnail menu when the window resizes instead of leaving it stranded', async () => {

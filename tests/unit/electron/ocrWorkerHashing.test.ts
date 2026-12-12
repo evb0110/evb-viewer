@@ -1,12 +1,12 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {Readable} from 'node:stream';
-import {createAbortError} from '@electron/utils/abort';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { Readable } from 'node:stream';
+import { createAbortError } from '@electron/utils/abort';
 
-const mocks = vi.hoisted(() => ({createReadStream: vi.fn()}));
+const mocks = vi.hoisted(() => ({ createReadStream: vi.fn() }));
 
-vi.mock('fs', () => ({createReadStream: mocks.createReadStream}));
+vi.mock('fs', () => ({ createReadStream: mocks.createReadStream }));
 
-const {hashFileSha256} = await import('@electron/utils/hashFileSha256');
+const { hashFileSha256 } = await import('@electron/utils/hashFileSha256');
 
 describe('OCR worker result hashing', () => {
     beforeEach(() => {

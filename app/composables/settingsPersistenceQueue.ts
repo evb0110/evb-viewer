@@ -1,5 +1,5 @@
-import {SETTINGS_SAVE_KEYS, sanitizeSettings, type TSettingsSavePatch} from '@contracts/settings';
-import type {ISettingsData} from '@contracts/shared';
+import { SETTINGS_SAVE_KEYS, sanitizeSettings, type TSettingsSavePatch } from '@contracts/settings';
+import type { ISettingsData } from '@contracts/shared';
 
 export type TSettingsPersistenceStatus = 'idle' | 'saving' | 'failed';
 
@@ -22,7 +22,7 @@ export function buildSettingsPatch(previousSettings: ISettingsData | null, nextS
     const patch: TSettingsSavePatch = {};
     for (const key of SETTINGS_SAVE_KEYS) {
         if (Object.hasOwn(nextSettings, key) && (!previousSettings || nextSettings[key] !== previousSettings[key])) {
-            Object.assign(patch, {[key]: nextSettings[key]});
+            Object.assign(patch, { [key]: nextSettings[key] });
         }
     }
     return patch;
@@ -72,5 +72,5 @@ export function createSettingsPersistenceQueue(options: ISettingsPersistenceQueu
         return saveInFlight;
     }
 
-    return {save};
+    return { save };
 }

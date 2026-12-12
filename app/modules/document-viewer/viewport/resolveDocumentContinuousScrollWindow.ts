@@ -3,8 +3,8 @@ import {
     createPageNumbersForWindow,
     EMPTY_DOCUMENT_VIEWER_PAGE_RANGE,
 } from '@app/modules/document-viewer/virtualization/pageVirtualization';
-import type {IDocumentZoomPageLayout} from '@app/modules/document-viewer/zoomAnchor';
-import {normalizeDocumentPageNumber} from '@app/modules/document-viewer/documentPageRange';
+import type { IDocumentZoomPageLayout } from '@app/modules/document-viewer/zoomAnchor';
+import { normalizeDocumentPageNumber } from '@app/modules/document-viewer/documentPageRange';
 
 interface IDocumentContinuousScrollWindow {
     start: number;
@@ -201,7 +201,7 @@ export function resolveDocumentVisiblePageForIndicator(options: IResolveVisibleI
     let fallbackPage: number | null = null;
     let fallbackFraction = 0;
     for (let index = first; index < pageCount; index += 1) {
-        const {top, height, width, left = 0} = options.pageLayouts[index]!;
+        const { top, height, width, left = 0 } = options.pageLayouts[index]!;
         if (top >= viewportBottom) {
             break;
         }
@@ -343,7 +343,7 @@ export function resolveDocumentContinuousScrollWindow(
     const anchorPage = normalizeDocumentPageNumber(options.currentPage, options.totalPages);
     const geometry = options.geometry ?? resolveDocumentContinuousScrollGeometry(options);
     if (options.viewportHeight <= 0) {
-        const {start, end} = resolveFallbackContinuousScrollRange(anchorPage, options.totalPages, options.renderMarginPages);
+        const { start, end } = resolveFallbackContinuousScrollRange(anchorPage, options.totalPages, options.renderMarginPages);
         return createContinuousScrollWindow(start, end, anchorPage);
     }
 
@@ -352,7 +352,7 @@ export function resolveDocumentContinuousScrollWindow(
     const overscanTop = Math.max(0, viewportTop - options.viewportHeight * options.overscanViewports);
     const overscanBottom = viewportBottom + options.viewportHeight * options.overscanViewports;
     const bounds = resolveContinuousScrollBounds(options, anchorPage, geometry, viewportTop, viewportBottom, overscanTop, overscanBottom);
-    const {start, end} = expandContinuousScrollRange(bounds, anchorPage, options.totalPages, options.renderMarginPages);
+    const { start, end } = expandContinuousScrollRange(bounds, anchorPage, options.totalPages, options.renderMarginPages);
 
     return createContinuousScrollWindow(
         start,

@@ -1,14 +1,14 @@
 // @vitest-environment happy-dom
 
-import type {Affine} from '@contracts/scan-cleanup/nativeWire.generated';
-import type {TScanCleanupPageOverrides} from '@contracts/scan-cleanup/domain';
-import {FULL_SCAN_CLEANUP_SUPPORT} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
+import type { Affine } from '@contracts/scan-cleanup/nativeWire.generated';
+import type { TScanCleanupPageOverrides } from '@contracts/scan-cleanup/domain';
+import { FULL_SCAN_CLEANUP_SUPPORT } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 import type * as scanCleanupWorkspaceSessionModule from '@app/modules/scan-cleanup/composables/useScanCleanupWorkspaceSession';
 
-import {afterEach, describe, expect, it, onTestFinished, vi} from 'vitest';
-import {createApp, computed, defineComponent, h, nextTick, reactive, provide, ref, shallowRef, unref, type Ref, type PropType} from 'vue';
-import type {IFailureToastAction} from '@app/composables/useFailureToast';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { createApp, computed, defineComponent, h, nextTick, reactive, provide, ref, shallowRef, unref, type Ref, type PropType } from 'vue';
+import type { IFailureToastAction } from '@app/composables/useFailureToast';
 import EN_MESSAGES from '@i18n-app/messages/en';
 import type {
     IScanCleanupCapability,
@@ -18,34 +18,34 @@ import type {
     IScanCleanupPreviewResult,
     TScanCleanupProgress,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireJobId} from '@contracts/shared';
-import {requireEpochMs} from '@contracts/timestamps';
-import type {TJobId} from '@contracts/shared';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {createScanCleanupPageOverride, getScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {useWorkspaceCommandLedger} from '@app/modules/workspace-shell/composables/useWorkspaceCommandLedger';
-import {workspaceCommandSinkKey} from '@app/types/workspaceCommand';
-import {useScanCleanupSelection} from '@app/modules/scan-cleanup/composables/useScanCleanupSelection';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireJobId } from '@contracts/shared';
+import { requireEpochMs } from '@contracts/timestamps';
+import type { TJobId } from '@contracts/shared';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { createScanCleanupPageOverride, getScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import { useWorkspaceCommandLedger } from '@app/modules/workspace-shell/composables/useWorkspaceCommandLedger';
+import { workspaceCommandSinkKey } from '@app/types/workspaceCommand';
+import { useScanCleanupSelection } from '@app/modules/scan-cleanup/composables/useScanCleanupSelection';
 import ScanCleanupPreviewPane from '@app/modules/scan-cleanup/components/preview/PreviewShell.vue';
 import ZoneEditorOverlay from '@app/modules/scan-cleanup/components/preview/ZoneEditorOverlay.vue';
 import ScanCleanupWorkspace from '@app/modules/scan-cleanup/components/ScanCleanupWorkspace.vue';
-import {resolveScanCleanupActivity} from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
+import { resolveScanCleanupActivity } from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
 import ScanCleanupSettingsPanel from '@app/modules/scan-cleanup/components/settings/ScanCleanupSettingsPanel.vue';
-import {useScanCleanupDocumentSettings} from '@app/modules/scan-cleanup/composables/useScanCleanupDocumentSettings';
+import { useScanCleanupDocumentSettings } from '@app/modules/scan-cleanup/composables/useScanCleanupDocumentSettings';
 import {
     flushScanCleanupDocumentPreferencesStore,
     resetScanCleanupPreferencesStore,
 } from '@app/modules/scan-cleanup/runtime/scanCleanupPreferencesStore';
-import type {IScanCleanupTabSessionState} from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
+import type { IScanCleanupTabSessionState } from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
 
-const workspaceSession = vi.hoisted(() => ({value: null as Record<string, unknown> | null}));
+const workspaceSession = vi.hoisted(() => ({ value: null as Record<string, unknown> | null }));
 const realWorkspaceSession = vi.hoisted(() => ({
     create: null as typeof scanCleanupWorkspaceSessionModule.useScanCleanupWorkspaceSession | null,
     value: null as ReturnType<typeof scanCleanupWorkspaceSessionModule.useScanCleanupWorkspaceSession> | null,
 }));
-const realWorkspaceFindings = vi.hoisted(() => ({value: false}));
-const realWorkspaceSizeFinding = vi.hoisted(() => ({value: false}));
+const realWorkspaceFindings = vi.hoisted(() => ({ value: false }));
+const realWorkspaceSizeFinding = vi.hoisted(() => ({ value: false }));
 const workspaceSessionOptions = vi.hoisted(() => ({
     value: null as Parameters<typeof scanCleanupWorkspaceSessionModule.useScanCleanupWorkspaceSession>[0] | null,
 }));
@@ -63,7 +63,7 @@ vi.mock('@app/modules/scan-cleanup/composables/useScanCleanupWorkspaceSession', 
             if (realWorkspaceFindings.value) {
                 Object.assign(realWorkspaceSession.value.detection, {
                     confidenceByPage: computed(() => new Map([[1, 0.4]])),
-                    textAxisByPage: computed(() => new Map([[1, {sideways: true, confidence: 0.98}]])),
+                    textAxisByPage: computed(() => new Map([[1, { sideways: true, confidence: 0.98 }]])),
                     reviewEvidenceByPage: computed(() => new Map()),
                 });
             }
@@ -87,7 +87,7 @@ vi.mock('@app/modules/scan-cleanup/composables/useScanCleanupWorkspaceSession', 
                                         },
                                         // The right column starts at 43% of
                                         // the sheet, short of its middle.
-                                        suggestedKeepHalf: {side: 'right' as const, cutterRatio: 0.42},
+                                        suggestedKeepHalf: { side: 'right' as const, cutterRatio: 0.42 },
                                     },
                                 ],
                             ]),
@@ -246,24 +246,24 @@ vi.mock('@app/modules/scan-cleanup/composables/useScanCleanupWorkspaceSession', 
                             };
                         }
                     ).value;
-                    const running = (session.isRunning as {value: boolean}).value;
+                    const running = (session.isRunning as { value: boolean }).value;
                     return resolveScanCleanupActivity({
                         detection: {
-                            pending: (session.detectionPending as {value: boolean}).value,
-                            progress: (session.detectionJobProgress as {value: TScanCleanupProgress | null} | undefined)?.value ?? null,
+                            pending: (session.detectionPending as { value: boolean }).value,
+                            progress: (session.detectionJobProgress as { value: TScanCleanupProgress | null } | undefined)?.value ?? null,
                             analyzedPages: detectionProgress.completedUnits,
                             totalPages: detectionProgress.totalUnits,
                             calibrating: false,
                         },
                         run: running
                             ? {
-                                  waitingForDetection: (session.waitingForDetection as {value: boolean} | undefined)?.value ?? false,
+                                  waitingForDetection: (session.waitingForDetection as { value: boolean } | undefined)?.value ?? false,
                                   starting: false,
                                   progress: {
                                       stage: 'rendering',
-                                      ...(session.jobProgress as {value: Partial<TScanCleanupProgress>}).value,
+                                      ...(session.jobProgress as { value: Partial<TScanCleanupProgress> }).value,
                                   } as TScanCleanupProgress,
-                                  committing: (session.finishing as {value: boolean} | undefined)?.value ?? false,
+                                  committing: (session.finishing as { value: boolean } | undefined)?.value ?? false,
                               }
                             : null,
                     });
@@ -458,7 +458,7 @@ const ButtonStub = defineComponent({
             default: '',
         },
     },
-    setup(props, {attrs, slots}) {
+    setup(props, { attrs, slots }) {
         return () =>
             h(
                 'button',
@@ -467,7 +467,7 @@ const ButtonStub = defineComponent({
                     disabled: props.disabled,
                     type: 'button',
                 },
-                [props.icon ? h('span', {'data-icon': props.icon}) : null, ...(slots.default?.() ?? []), props.label],
+                [props.icon ? h('span', { 'data-icon': props.icon }) : null, ...(slots.default?.() ?? []), props.label],
             );
     },
 });
@@ -485,7 +485,7 @@ const SelectStub = defineComponent({
     },
     emits: ['update:modelValue'],
     setup:
-        (props, {attrs, emit}) =>
+        (props, { attrs, emit }) =>
         () =>
             h(
                 'select',
@@ -500,7 +500,7 @@ const SelectStub = defineComponent({
                         label: string;
                         value: string | number;
                     }>
-                ).map((item) => h('option', {value: item.value}, item.label)),
+                ).map((item) => h('option', { value: item.value }, item.label)),
             ),
 });
 const InputStub = defineComponent({
@@ -513,7 +513,7 @@ const InputStub = defineComponent({
     },
     emits: ['update:modelValue'],
     setup:
-        (props, {attrs, emit}) =>
+        (props, { attrs, emit }) =>
         () =>
             h('input', {
                 ...attrs,
@@ -531,7 +531,7 @@ const InputNumberStub = defineComponent({
     },
     emits: ['update:modelValue'],
     setup:
-        (props, {attrs, emit}) =>
+        (props, { attrs, emit }) =>
         () =>
             h('input', {
                 ...attrs,
@@ -544,7 +544,7 @@ const InputNumberStub = defineComponent({
 });
 const SlotStub = defineComponent({
     setup:
-        (_props, {slots}) =>
+        (_props, { slots }) =>
         () =>
             h('span', slots.default?.()),
 });
@@ -558,7 +558,7 @@ const TooltipStub = defineComponent({
         },
     },
     setup:
-        (props, {attrs, slots}) =>
+        (props, { attrs, slots }) =>
         () =>
             h(
                 'span',
@@ -572,15 +572,15 @@ const TooltipStub = defineComponent({
 });
 const BadgeStub = defineComponent({
     setup:
-        (_props, {slots}) =>
+        (_props, { slots }) =>
         () =>
-            h('span', {'data-ui-badge': ''}, slots.default?.()),
+            h('span', { 'data-ui-badge': '' }, slots.default?.()),
 });
-const IconStub = defineComponent({setup: () => () => h('span', {'data-ui-icon': ''})});
-const SkeletonStub = defineComponent({setup: () => () => h('span', {'data-ui-skeleton': ''})});
+const IconStub = defineComponent({ setup: () => () => h('span', { 'data-ui-icon': '' }) });
+const SkeletonStub = defineComponent({ setup: () => () => h('span', { 'data-ui-skeleton': '' }) });
 const PopoverStub = defineComponent({
     setup:
-        (_props, {slots}) =>
+        (_props, { slots }) =>
         () =>
             h('span', [slots.default?.(), slots.content?.()]),
 });
@@ -596,7 +596,7 @@ const CheckboxStub = defineComponent({
     },
     emits: ['update:modelValue'],
     setup:
-        (props, {attrs, emit}) =>
+        (props, { attrs, emit }) =>
         () =>
             h('label', [
                 h('input', {
@@ -617,14 +617,14 @@ const DropdownMenuStub = defineComponent({
         },
     },
     setup:
-        (props, {slots}) =>
+        (props, { slots }) =>
         () =>
             h('div', [
                 slots.default?.(),
                 // Like the real menu, it takes one list of entries or a list of groups.
                 h(
                     'div',
-                    {role: 'menu'},
+                    { role: 'menu' },
                     (
                         props.items.flat() as Array<{
                             class?: string;
@@ -654,14 +654,14 @@ const DropdownMenuStub = defineComponent({
 // Like `UCollapsible` with `unmount-on-hide` off: its trigger toggles `open`,
 // and closed content stays mounted but hidden.
 const CollapsibleStub = defineComponent({
-    props: {open: Boolean},
+    props: { open: Boolean },
     emits: ['update:open'],
     setup:
-        (props, {emit, slots}) =>
+        (props, { emit, slots }) =>
         () =>
             h('div', [
-                h('div', {onClick: () => emit('update:open', !props.open)}, slots.default?.({open: props.open})),
-                h('div', {hidden: !props.open}, slots.content?.()),
+                h('div', { onClick: () => emit('update:open', !props.open) }, slots.default?.({ open: props.open })),
+                h('div', { hidden: !props.open }, slots.content?.()),
             ]),
 });
 const TabsStub = defineComponent({
@@ -677,11 +677,11 @@ const TabsStub = defineComponent({
     },
     emits: ['update:modelValue'],
     setup:
-        (props, {emit}) =>
+        (props, { emit }) =>
         () =>
             h(
                 'div',
-                {role: 'tablist'},
+                { role: 'tablist' },
                 (
                     props.items as Array<{
                         disabled?: boolean;
@@ -809,7 +809,7 @@ function mount(component: Parameters<typeof createApp>[0]) {
                 h('div', [
                     props.title,
                     props.description,
-                    ...props.actions.map((action) => h('button', {onClick: action.onClick}, action.label)),
+                    ...props.actions.map((action) => h('button', { onClick: action.onClick }, action.label)),
                 ]),
         }),
     );
@@ -1068,7 +1068,7 @@ function createWorkspaceEntrySession(overrides: Record<string, unknown> = {}) {
 }
 
 async function mountRealWorkspace(documentKey: string, ledger?: ReturnType<typeof useWorkspaceCommandLedger>) {
-    const {useScanCleanupWorkspaceSession} = await vi.importActual<typeof scanCleanupWorkspaceSessionModule>(
+    const { useScanCleanupWorkspaceSession } = await vi.importActual<typeof scanCleanupWorkspaceSessionModule>(
         '@app/modules/scan-cleanup/composables/useScanCleanupWorkspaceSession',
     );
     const sourcePath = requireDocumentRef(`/docs/${documentKey}.pdf`);
@@ -1120,9 +1120,9 @@ afterEach(() => {
 describe('Scan cleanup components', () => {
     it('follows copied output defaults without showing a page override', async () => {
         const harness = await mountRealWorkspace('copied-output-default');
-        const {settings, selection} = harness.session;
+        const { settings, selection } = harness.session;
         settings.values.outputMode = 'grayscale';
-        selection.updatePageOverride(1, createScanCleanupPageOverride({outputModeOverride: 'color'}));
+        selection.updatePageOverride(1, createScanCleanupPageOverride({ outputModeOverride: 'color' }));
         selection.applyLeaderOverrides('all');
         selection.selectPage(2, 'single', [1, 2]);
         selection.setSettingsTab('pages');
@@ -1132,19 +1132,19 @@ describe('Scan cleanup components', () => {
         expect(select.selectedOptions[0]?.textContent).toBe('Follow document · Color');
         expect(harness.host.querySelector('[data-override-marker="output-mode"]')).toBeNull();
         select.value = 'auto';
-        select.dispatchEvent(new Event('change', {bubbles: true}));
+        select.dispatchEvent(new Event('change', { bubbles: true }));
         await nextTick();
         expect(select.value).toBe('auto');
         expect(select.selectedOptions[0]?.textContent).toBe('Follow document · Color');
         expect(harness.host.querySelector('[data-override-marker="output-mode"]')).toBeNull();
         select.value = 'grayscale';
-        select.dispatchEvent(new Event('change', {bubbles: true}));
+        select.dispatchEvent(new Event('change', { bubbles: true }));
         await nextTick();
         expect(select.value).toBe('grayscale');
         expect(select.selectedOptions[0]?.textContent).toBe('Grayscale');
         expect(harness.host.querySelector('[data-override-marker="output-mode"]')).not.toBeNull();
         select.value = 'auto';
-        select.dispatchEvent(new Event('change', {bubbles: true}));
+        select.dispatchEvent(new Event('change', { bubbles: true }));
         await nextTick();
         expect(select.value).toBe('auto');
         expect(select.selectedOptions[0]?.textContent).toBe('Follow document · Color');
@@ -1223,28 +1223,28 @@ describe('Scan cleanup components', () => {
             harness.session.selection.setSettingsTab('pages');
             await nextTick();
             const override = () => getScanCleanupPageOverride(harness.session.settings.values.pageOverrides, requirePageNumber(1));
-            const kept = () => ({layoutOverride: override().layoutOverride, manualSplit: override().manualSplit});
+            const kept = () => ({ layoutOverride: override().layoutOverride, manualSplit: override().manualSplit });
 
             await expandPageFindings(harness.host);
             harness.host.querySelector<HTMLButtonElement>('[data-page-finding-action="keep-right"]')!.click();
             await nextTick();
             // Keeping the right half at the middle would slice the column
             // that starts before it; the verified cut keeps all of it.
-            expect(kept()).toEqual({layoutOverride: 'keep-right', manualSplit: {xNormalized: 0.42, rotationDegrees: 0}});
+            expect(kept()).toEqual({ layoutOverride: 'keep-right', manualSplit: { xNormalized: 0.42, rotationDegrees: 0 } });
 
             await ledger.undoTimeline();
             await nextTick();
-            expect(kept()).toEqual({layoutOverride: 'auto', manualSplit: null});
+            expect(kept()).toEqual({ layoutOverride: 'auto', manualSplit: null });
             await ledger.redoTimeline();
             await nextTick();
-            expect(kept()).toEqual({layoutOverride: 'keep-right', manualSplit: {xNormalized: 0.42, rotationDegrees: 0}});
+            expect(kept()).toEqual({ layoutOverride: 'keep-right', manualSplit: { xNormalized: 0.42, rotationDegrees: 0 } });
         });
     });
 
     it('undoes a multi-page exclusion in one step', async () => {
         const ledger = useWorkspaceCommandLedger();
         const harness = await mountRealWorkspace('group-exclusion-undo', ledger);
-        const {settings, selection} = harness.session;
+        const { settings, selection } = harness.session;
         selection.updatePagesExcluded([1, 2], true);
         expect(settings.values.pageOverrides['1']?.excluded).toBe(true);
         expect(settings.values.pageOverrides['2']?.excluded).toBe(true);
@@ -1259,8 +1259,8 @@ describe('Scan cleanup components', () => {
     it('undoes an All margin edit through the workspace control without losing inherited margins', async () => {
         const ledger = useWorkspaceCommandLedger();
         const harness = await mountRealWorkspace('all-margin-undo', ledger);
-        const {settings, selection} = harness.session;
-        const originalMargins = {...settings.values.marginsMm};
+        const { settings, selection } = harness.session;
+        const originalMargins = { ...settings.values.marginsMm };
         const inherited = {
             leftMm: 13,
             topMm: 13,
@@ -1268,17 +1268,17 @@ describe('Scan cleanup components', () => {
             bottomMm: 13,
         };
         settings.editDocumentSettings([], () => {
-            settings.values.pageOverrideDefaults = createScanCleanupPageOverride({marginsMm: inherited});
+            settings.values.pageOverrideDefaults = createScanCleanupPageOverride({ marginsMm: inherited });
         });
-        settings.values.pageOverrides['2'] = createScanCleanupPageOverride({rotationDegrees: 90});
+        settings.values.pageOverrides['2'] = createScanCleanupPageOverride({ rotationDegrees: 90 });
         selection.setSettingsTab('document');
         settings.setMarginsLinked(true);
         await nextTick();
         const margin = harness.host.querySelector<HTMLInputElement>('[data-margin-side="all"]')!;
         expect(margin.value).toBe('13');
         margin.value = '20';
-        margin.dispatchEvent(new Event('input', {bubbles: true}));
-        margin.dispatchEvent(new Event('change', {bubbles: true}));
+        margin.dispatchEvent(new Event('input', { bubbles: true }));
+        margin.dispatchEvent(new Event('change', { bubbles: true }));
         await nextTick();
         expect(settings.values.marginsMm.topMm).toBe(20);
         await ledger.undoTimeline();
@@ -1518,11 +1518,11 @@ describe('Scan cleanup components', () => {
 
         expect(settings.preserveOriginalQuality).toBe(false);
         expect(settings.outputMode).toBe('color');
-        expect(updatePageOverride).toHaveBeenCalledWith(2, expect.objectContaining({outputModeOverride: 'mixed'}));
+        expect(updatePageOverride).toHaveBeenCalledWith(2, expect.objectContaining({ outputModeOverride: 'mixed' }));
     });
 
     it('restores the saved cleanup page and Original mode when the reader is on another page', async () => {
-        const {useScanCleanupWorkspaceSession} = await vi.importActual<typeof scanCleanupWorkspaceSessionModule>(
+        const { useScanCleanupWorkspaceSession } = await vi.importActual<typeof scanCleanupWorkspaceSessionModule>(
             '@app/modules/scan-cleanup/composables/useScanCleanupWorkspaceSession',
         );
         realWorkspaceSession.create = useScanCleanupWorkspaceSession;
@@ -1591,7 +1591,7 @@ describe('Scan cleanup components', () => {
             despeckle: false,
             skipBlankPages: false,
             pageOverrides,
-            pageOverrideDefaults: createScanCleanupPageOverride({rotationDegrees: 90}),
+            pageOverrideDefaults: createScanCleanupPageOverride({ rotationDegrees: 90 }),
         });
         const resetPageOverrides = vi.fn();
         const documentMarginsLinked = ref(true);
@@ -1702,7 +1702,7 @@ describe('Scan cleanup components', () => {
 
         const layout = harness.host.querySelector<HTMLSelectElement>('[aria-label="Page layout"]')!;
         layout.value = 'force-two-page';
-        layout.dispatchEvent(new Event('change', {bubbles: true}));
+        layout.dispatchEvent(new Event('change', { bubbles: true }));
         await nextTick();
         expect(settings.layoutMode).toBe('force-two-page');
         const documentDefaults = {
@@ -1732,7 +1732,7 @@ describe('Scan cleanup components', () => {
         expect(harness.host.querySelector('[data-reset-override="layout"]')?.getAttribute('aria-label')).toBe('Reset to document');
 
         layout.value = 'keep-right';
-        layout.dispatchEvent(new Event('change', {bubbles: true}));
+        layout.dispatchEvent(new Event('change', { bubbles: true }));
         await nextTick();
         expect(getScanCleanupPageOverride(pageOverrides, requirePageNumber(1), undefined).layoutOverride).toBe('keep-right');
         expect(getScanCleanupPageOverride(pageOverrides, requirePageNumber(2), undefined).layoutOverride).toBe('keep-right');
@@ -1755,7 +1755,7 @@ describe('Scan cleanup components', () => {
         expect(harness.host.querySelector('[data-override-marker="rotation"]')).toBeNull();
         expect(harness.host.querySelector('[aria-label="Output mode for pages"]')).not.toBeNull();
         layout.value = 'keep-left';
-        layout.dispatchEvent(new Event('change', {bubbles: true}));
+        layout.dispatchEvent(new Event('change', { bubbles: true }));
         await nextTick();
         expect(getScanCleanupPageOverride(pageOverrides, requirePageNumber(1), undefined).layoutOverride).toBe('keep-right');
         expect(getScanCleanupPageOverride(pageOverrides, requirePageNumber(2), undefined).layoutOverride).toBe('keep-left');
@@ -1771,8 +1771,8 @@ describe('Scan cleanup components', () => {
         const leftMarginField = harness.host.querySelector<HTMLInputElement>('[data-margin-side="leftMm"]')!;
         expect(harness.host.querySelector('[data-override-marker="margins"]')).toBeNull();
         leftMarginField.value = '11';
-        leftMarginField.dispatchEvent(new Event('input', {bubbles: true}));
-        leftMarginField.dispatchEvent(new Event('change', {bubbles: true}));
+        leftMarginField.dispatchEvent(new Event('input', { bubbles: true }));
+        leftMarginField.dispatchEvent(new Event('change', { bubbles: true }));
         await nextTick();
         expect(updateScopeMargins).toHaveBeenCalledWith('leftMm', 11);
         expect(harness.host.querySelector('[data-override-marker="margins"]')).not.toBeNull();
@@ -2076,9 +2076,9 @@ describe('Scan cleanup components', () => {
         // Cleaned draws the handle in the gap between the pages, 100 px right
         // of the source column the cut is at.
         const press = (clientX: number, pointerId: number) =>
-            cutter.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, clientX, clientY: 400, pointerId}));
+            cutter.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX, clientY: 400, pointerId }));
         const pointer = (type: 'pointermove' | 'pointerup', clientX: number, pointerId: number) =>
-            cutter.dispatchEvent(new PointerEvent(type, {bubbles: true, clientX, clientY: 400, pointerId}));
+            cutter.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX, clientY: 400, pointerId }));
 
         press(500, 21);
         await nextTick();
@@ -2129,7 +2129,7 @@ describe('Scan cleanup components', () => {
         const handle = () => harness.host.querySelector<HTMLButtonElement>('.content-overlay .content-handle.is-e')!;
         mockPointerCapture(handle());
         const pointer = (type: 'pointerdown' | 'pointermove' | 'pointerup', clientX: number, pointerId: number) =>
-            handle().dispatchEvent(new PointerEvent(type, {bubbles: true, button: 0, clientX, clientY: 400, pointerId}));
+            handle().dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, clientX, clientY: 400, pointerId }));
 
         // 5 px right of the east edge at x = 450.
         pointer('pointerdown', 455, 31);
@@ -2286,7 +2286,7 @@ describe('Scan cleanup components', () => {
         const totalPages = ref(5);
         const harness = mount(
             defineComponent({
-                setup: () => () => h(ScanCleanupSettingsPanel, settingsPanelProps(settings, 'all', {totalPages: totalPages.value})),
+                setup: () => () => h(ScanCleanupSettingsPanel, settingsPanelProps(settings, 'all', { totalPages: totalPages.value })),
             }),
         );
         const disabled = () => ({
@@ -2299,7 +2299,7 @@ describe('Scan cleanup components', () => {
         });
         for (const outputMode of ['grayscale', 'color'] as const) {
             settings.outputMode = outputMode;
-            settings.pageOverrides = {'4': createScanCleanupPageOverride({outputModeOverride: 'bw'})};
+            settings.pageOverrides = { '4': createScanCleanupPageOverride({ outputModeOverride: 'bw' }) };
             totalPages.value = 5;
             await nextTick();
             expect(disabled()).toEqual({
@@ -2312,7 +2312,7 @@ describe('Scan cleanup components', () => {
                 thickness: true,
                 despeckle: true,
             });
-            settings.pageOverrides = {'2': createScanCleanupPageOverride({outputModeOverride: 'bw'})};
+            settings.pageOverrides = { '2': createScanCleanupPageOverride({ outputModeOverride: 'bw' }) };
             await nextTick();
             expect(disabled(), `a B&W page under a ${outputMode} document`).toEqual({
                 thickness: false,
@@ -2333,7 +2333,7 @@ describe('Scan cleanup components', () => {
     });
 
     describe('B&W threshold', () => {
-        function thresholdSettings(values: {outputMode?: 'auto' | 'bw' | 'grayscale' | 'color' | 'mixed'; thickness?: number} = {}) {
+        function thresholdSettings(values: { outputMode?: 'auto' | 'bw' | 'grayscale' | 'color' | 'mixed'; thickness?: number } = {}) {
             return reactive({
                 preserveOriginalQuality: false,
                 layoutMode: 'auto' as const,
@@ -2382,7 +2382,7 @@ describe('Scan cleanup components', () => {
         }
 
         it('keeps a saved threshold in reach after every page leaves black and white, until it is back at 0', async () => {
-            const settings = thresholdSettings({outputMode: 'grayscale', thickness: 2});
+            const settings = thresholdSettings({ outputMode: 'grayscale', thickness: 2 });
             const view = mountThreshold(settings, ref('grayscale'));
 
             expect(view.slider()).not.toBeNull();
@@ -2436,7 +2436,7 @@ describe('Scan cleanup components', () => {
                                     value: settings.marginsMm,
                                 },
                             }),
-                            {'onUpdate-margin': updateMargin},
+                            { 'onUpdate-margin': updateMargin },
                         ),
                     ),
             }),
@@ -2445,7 +2445,7 @@ describe('Scan cleanup components', () => {
         const top = harness.host.querySelector<HTMLInputElement>('[data-margin-side="topMm"]');
         expect(top).not.toBeNull();
         top!.value = '25';
-        top!.dispatchEvent(new Event('change', {bubbles: true}));
+        top!.dispatchEvent(new Event('change', { bubbles: true }));
         await nextTick();
 
         expect(updateMargin).toHaveBeenCalledWith('topMm', 25);
@@ -2453,7 +2453,7 @@ describe('Scan cleanup components', () => {
 
         for (const invalidValue of ['', '-1', '26']) {
             top!.value = invalidValue;
-            top!.dispatchEvent(new Event('change', {bubbles: true}));
+            top!.dispatchEvent(new Event('change', { bubbles: true }));
         }
         await nextTick();
 

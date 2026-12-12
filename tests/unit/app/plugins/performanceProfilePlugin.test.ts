@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import type {THostResourceTier} from '@contracts/hostResourceProfile';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { THostResourceTier } from '@contracts/hostResourceProfile';
 
-const mocks = vi.hoisted(() => ({getPerformanceProfile: vi.fn(() => ({tier: 'medium' as THostResourceTier}))}));
+const mocks = vi.hoisted(() => ({ getPerformanceProfile: vi.fn(() => ({ tier: 'medium' as THostResourceTier })) }));
 
-vi.mock('@app/utils/performanceProfile', () => ({getPerformanceProfile: mocks.getPerformanceProfile}));
+vi.mock('@app/utils/performanceProfile', () => ({ getPerformanceProfile: mocks.getPerformanceProfile }));
 
 interface IControllableMediaQueryList extends MediaQueryList {
     setMatches: (matches: boolean) => void;
@@ -15,8 +15,8 @@ function createMediaQueryList(initialMatches = false): IControllableMediaQueryLi
     const target = new EventTarget() as IControllableMediaQueryList;
     let matches = initialMatches;
     Object.defineProperties(target, {
-        matches: {get: () => matches},
-        media: {value: '(prefers-reduced-motion: reduce)'},
+        matches: { get: () => matches },
+        media: { value: '(prefers-reduced-motion: reduce)' },
         onchange: {
             value: null,
             writable: true,
@@ -44,7 +44,7 @@ describe('performance profile root plugin', () => {
     });
 
     it('tracks reduced motion and keeps low-tier graphics suppressed', async () => {
-        const {installPerformanceProfileRootClasses} = await import('@app/plugins/performance-profile.client');
+        const { installPerformanceProfileRootClasses } = await import('@app/plugins/performance-profile.client');
         const mediaQuery = createMediaQueryList();
         const cleanup = installPerformanceProfileRootClasses(document.documentElement, mediaQuery, 'medium');
 

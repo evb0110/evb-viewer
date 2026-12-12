@@ -1,6 +1,6 @@
-import {computed, effectScope, nextTick, ref} from 'vue';
-import {describe, expect, it} from 'vitest';
-import {useDocumentOpenVisualSettle} from '@app/modules/workspace-shell/composables/useDocumentOpenVisualSettle';
+import { computed, effectScope, nextTick, ref } from 'vue';
+import { describe, expect, it } from 'vitest';
+import { useDocumentOpenVisualSettle } from '@app/modules/workspace-shell/composables/useDocumentOpenVisualSettle';
 import {
     createDocumentOpenSurfaceSession,
     type IDocumentOpenSurfaceSnapshot,
@@ -89,7 +89,7 @@ function commitHarnessSurfaceReady(harness: ReturnType<typeof createHarness>) {
 describe('useDocumentOpenVisualSettle', () => {
     it('keeps document readiness latched while page navigation transitions within the same generation', async () => {
         const harness = createHarness({
-            pdfSrc: {path: 'fixture.pdf'},
+            pdfSrc: { path: 'fixture.pdf' },
             pdfDocument: {},
             totalPages: 3,
             isLoading: false,
@@ -125,7 +125,7 @@ describe('useDocumentOpenVisualSettle', () => {
 
     it('settles a PDF whose first page shows a render error instead of pixels', () => {
         const harness = createHarness({
-            pdfSrc: {path: 'fixture.pdf'},
+            pdfSrc: { path: 'fixture.pdf' },
             pdfDocument: {},
             totalPages: 1,
             isLoading: false,

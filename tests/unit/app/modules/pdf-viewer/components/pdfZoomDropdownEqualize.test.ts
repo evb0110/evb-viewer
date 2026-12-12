@@ -1,25 +1,25 @@
 // @vitest-environment happy-dom
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, ref, type App} from 'vue';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, ref, type App } from 'vue';
 import PdfZoomDropdown from '@app/modules/pdf-viewer/components/PdfZoomDropdown.vue';
 
 const SlotStub = defineComponent({
     inheritAttrs: false,
     setup:
-        (_props, {slots}) =>
+        (_props, { slots }) =>
         () =>
             slots.default?.(),
 });
 
 const PopoverStub = defineComponent({
     inheritAttrs: false,
-    props: {open: {type: Boolean, default: false}},
+    props: { open: { type: Boolean, default: false } },
     emits: ['update:open'],
     setup:
-        (props, {slots}) =>
+        (props, { slots }) =>
         () =>
-            h('div', {class: 'popover-stub'}, [slots.default?.(), props.open ? slots.content?.() : null]),
+            h('div', { class: 'popover-stub' }, [slots.default?.(), props.open ? slots.content?.() : null]),
 });
 
 describe('PdfZoomDropdown', () => {
@@ -33,7 +33,7 @@ describe('PdfZoomDropdown', () => {
         host = null;
     });
 
-    function mountDropdown(options: {initialZoom?: number; canEqualizePageWidths?: boolean; equalizePageWidths?: boolean} = {}) {
+    function mountDropdown(options: { initialZoom?: number; canEqualizePageWidths?: boolean; equalizePageWidths?: boolean } = {}) {
         const canEqualizePageWidths = ref(options.canEqualizePageWidths ?? false);
         const equalizePageWidths = ref(options.equalizePageWidths ?? false);
         const open = ref(true);
@@ -65,16 +65,16 @@ describe('PdfZoomDropdown', () => {
         });
         app.component('AppTooltip', SlotStub);
         app.component('UPopover', PopoverStub);
-        app.component('UIcon', defineComponent({props: {name: {type: String, default: ''}}, setup: () => () => h('span')}));
+        app.component('UIcon', defineComponent({ props: { name: { type: String, default: '' } }, setup: () => () => h('span') }));
         app.component(
             'UButton',
             defineComponent({
-                props: {disabled: {type: Boolean, default: false}},
+                props: { disabled: { type: Boolean, default: false } },
                 emits: ['click'],
                 setup:
-                    (props, {slots, emit}) =>
+                    (props, { slots, emit }) =>
                     () =>
-                        h('button', {disabled: props.disabled, onClick: () => emit('click')}, slots.default?.()),
+                        h('button', { disabled: props.disabled, onClick: () => emit('click') }, slots.default?.()),
             }),
         );
         app.mount(host);
@@ -89,7 +89,7 @@ describe('PdfZoomDropdown', () => {
     }
 
     it('allows minus at 13%, reverses a plus click and disables minus only at the floor', async () => {
-        const {host} = mountDropdown({initialZoom: 0.13});
+        const { host } = mountDropdown({ initialZoom: 0.13 });
         const [minus, plus] = host.querySelectorAll<HTMLButtonElement>('.zoom-controls-item--step button');
         const display = () => host.querySelector('.zoom-controls-display-value')?.textContent?.trim();
         expect(minus!.disabled).toBe(false);
@@ -106,12 +106,12 @@ describe('PdfZoomDropdown', () => {
     });
 
     it('hides the toggle when the viewer does not advertise the equalizePageWidths capability', () => {
-        const {host} = mountDropdown({canEqualizePageWidths: false});
+        const { host } = mountDropdown({ canEqualizePageWidths: false });
         expect(host.querySelector('.zoom-toggle-group--equalize')).toBeNull();
     });
 
     it('renders the toggle with pressed state, emits toggled value, and closes the popover', async () => {
-        const {host, equalizePageWidths, open, onUpdateEqualizePageWidths, onUpdateOpen} = mountDropdown({
+        const { host, equalizePageWidths, open, onUpdateEqualizePageWidths, onUpdateOpen } = mountDropdown({
             canEqualizePageWidths: true,
             equalizePageWidths: false,
         });

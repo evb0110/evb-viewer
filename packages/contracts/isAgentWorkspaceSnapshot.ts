@@ -15,14 +15,14 @@ import type {
     TAgentWorkspaceCommandTarget,
     TAgentWorkspaceMode,
 } from '@contracts/agent';
-import type {TEditorLayoutNode} from '@contracts/editorPanes';
-import {parsePaneId} from '@contracts/editorPanes';
-import {parseDocumentInstanceId} from '@contracts/documentInstanceId';
-import {parseDocumentRef} from '@contracts/documentRef';
-import {parseIsoTimestamp} from '@contracts/timestamps';
-import {parseSessionId} from '@contracts/shared';
-import {parseTabId} from '@contracts/windowTabs';
-import {isRecord, isStringArray} from '@contracts/runtimeGuards';
+import type { TEditorLayoutNode } from '@contracts/editorPanes';
+import { parsePaneId } from '@contracts/editorPanes';
+import { parseDocumentInstanceId } from '@contracts/documentInstanceId';
+import { parseDocumentRef } from '@contracts/documentRef';
+import { parseIsoTimestamp } from '@contracts/timestamps';
+import { parseSessionId } from '@contracts/shared';
+import { parseTabId } from '@contracts/windowTabs';
+import { isRecord, isStringArray } from '@contracts/runtimeGuards';
 
 const MAX_COLLECTION_ITEMS = 10_000;
 

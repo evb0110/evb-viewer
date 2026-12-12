@@ -1,4 +1,4 @@
-import type {IPdfPage, IPdfViewport} from '@app/types/pdfDocument';
+import type { IPdfPage, IPdfViewport } from '@app/types/pdfDocument';
 import {
     PDF_ANNOTATION_BORDER_STYLE,
     type IPdfAnnotationQuadBox,
@@ -138,7 +138,7 @@ export function resolvePageBounds(viewport: IPdfViewport, page?: IPdfPage): IPag
         return fromPageView;
     }
 
-    const {totalScaleFactor} = resolveTotalScale(viewport);
+    const { totalScaleFactor } = resolveTotalScale(viewport);
     const rotation = normalizeQuarterRotation(viewport.rotation);
     const swapped = rotation === 90 || rotation === 270;
     const rawW = isFiniteNumber(viewport.width) && viewport.width > 0 ? viewport.width / totalScaleFactor : 1;
@@ -249,7 +249,7 @@ export function resolveAnnotationRect(annotation: IRenderablePdfAnnotation, page
             const width = xMax - xMin;
             const height = yMax - yMin;
             if (width > 0 && height > 0) {
-                return {xMin, yMin, xMax, yMax, width, height};
+                return { xMin, yMin, xMax, yMax, width, height };
             }
         }
     }
@@ -282,7 +282,7 @@ export function resolveAnnotationRect(annotation: IRenderablePdfAnnotation, page
     }
     const width = xMax - xMin;
     const height = yMax - yMin;
-    return width > 0 && height > 0 ? {xMin, yMin, xMax, yMax, width, height} : null;
+    return width > 0 && height > 0 ? { xMin, yMin, xMax, yMax, width, height } : null;
 }
 
 export function doesRectIntersectPageBounds(rect: IPdfRect, bounds: IPageBounds): boolean {
@@ -326,7 +326,7 @@ function computePolygonArea(ordered: readonly INormalizedPoint[]): number {
     return Math.abs(sum) * 0.5;
 }
 
-function tryAxisAlignedRect(ordered: readonly INormalizedPoint[]): {x: number; y: number; width: number; height: number} | null {
+function tryAxisAlignedRect(ordered: readonly INormalizedPoint[]): { x: number; y: number; width: number; height: number } | null {
     const xs = ordered.map((pt) => pt.x);
     const ys = ordered.map((pt) => pt.y);
     const minX = Math.min(...xs);
@@ -343,7 +343,7 @@ function tryAxisAlignedRect(ordered: readonly INormalizedPoint[]): {x: number; y
             (Math.abs(pt.x - minX) <= COORD_EPSILON || Math.abs(pt.x - maxX) <= COORD_EPSILON) &&
             (Math.abs(pt.y - minY) <= COORD_EPSILON || Math.abs(pt.y - maxY) <= COORD_EPSILON),
     );
-    return isAligned ? {x: minX, y: minY, width, height} : null;
+    return isAligned ? { x: minX, y: minY, width, height } : null;
 }
 
 /**
@@ -368,7 +368,7 @@ export function extractQuadClipShapes(
         for (let i = 0; i < 8; i += 2) {
             const x = (tuple[i]! - rect.xMin) / rect.width;
             const y = dontFlip ? (tuple[i + 1]! - rect.yMin) / rect.height : (rect.yMax - tuple[i + 1]!) / rect.height;
-            normalized.push({x, y});
+            normalized.push({ x, y });
         }
         const ordered = orderQuadVertices(normalized);
         if (computePolygonArea(ordered) <= 1e-8) {
@@ -455,9 +455,9 @@ export function parseAnnotationColor(color: TAnnotationColorValue): string | nul
     if (typeof color !== 'object') {
         return null;
     }
-    const r = (color as {readonly [index: number]: unknown})[0];
-    const g = (color as {readonly [index: number]: unknown})[1];
-    const b = (color as {readonly [index: number]: unknown})[2];
+    const r = (color as { readonly [index: number]: unknown })[0];
+    const g = (color as { readonly [index: number]: unknown })[1];
+    const b = (color as { readonly [index: number]: unknown })[2];
     if (!isFiniteNumber(r) || !isFiniteNumber(g) || !isFiniteNumber(b)) {
         return null;
     }
@@ -473,31 +473,31 @@ function resolveBorderStyleCss(style: number | string | undefined): {
         switch (style.trim().toUpperCase()) {
             case 'D':
             case 'DASHED':
-                return {cssStyle: 'dashed', underlineOnly: false};
+                return { cssStyle: 'dashed', underlineOnly: false };
             case 'B':
             case 'BEVELED':
-                return {cssStyle: 'outset', underlineOnly: false};
+                return { cssStyle: 'outset', underlineOnly: false };
             case 'I':
             case 'INSET':
-                return {cssStyle: 'inset', underlineOnly: false};
+                return { cssStyle: 'inset', underlineOnly: false };
             case 'U':
             case 'UNDERLINE':
-                return {cssStyle: 'solid', underlineOnly: true};
+                return { cssStyle: 'solid', underlineOnly: true };
             default:
-                return {cssStyle: 'solid', underlineOnly: false};
+                return { cssStyle: 'solid', underlineOnly: false };
         }
     }
     switch (style) {
         case PDF_ANNOTATION_BORDER_STYLE.DASHED:
-            return {cssStyle: 'dashed', underlineOnly: false};
+            return { cssStyle: 'dashed', underlineOnly: false };
         case PDF_ANNOTATION_BORDER_STYLE.BEVELED:
-            return {cssStyle: 'outset', underlineOnly: false};
+            return { cssStyle: 'outset', underlineOnly: false };
         case PDF_ANNOTATION_BORDER_STYLE.INSET:
-            return {cssStyle: 'inset', underlineOnly: false};
+            return { cssStyle: 'inset', underlineOnly: false };
         case PDF_ANNOTATION_BORDER_STYLE.UNDERLINE:
-            return {cssStyle: 'solid', underlineOnly: true};
+            return { cssStyle: 'solid', underlineOnly: true };
         default:
-            return {cssStyle: 'solid', underlineOnly: false};
+            return { cssStyle: 'solid', underlineOnly: false };
     }
 }
 
@@ -515,7 +515,7 @@ export function applyAnnotationBorderStyle(section: HTMLElement, annotation: IRe
     }
 
     const widthExpr = `calc(${formatCssNumber(borderStyle.width, 2)}px * var(--total-scale-factor, 1))`;
-    const {cssStyle, underlineOnly} = resolveBorderStyleCss(borderStyle.style);
+    const { cssStyle, underlineOnly } = resolveBorderStyleCss(borderStyle.style);
 
     section.classList.add('hasBorder');
     section.style.borderColor = borderColor;

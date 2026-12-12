@@ -1,7 +1,7 @@
-import {computed, ref} from 'vue';
-import {describe, expect, it, vi} from 'vitest';
-import type {IBookmarkItem} from '@app/types/pdfOutline';
-import {usePdfOutlineDragDrop} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfOutlineDragDrop';
+import { computed, ref } from 'vue';
+import { describe, expect, it, vi } from 'vitest';
+import type { IBookmarkItem } from '@app/types/pdfOutline';
+import { usePdfOutlineDragDrop } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfOutlineDragDrop';
 
 function createBookmark(id: string): IBookmarkItem {
     return {
@@ -62,7 +62,7 @@ describe('usePdfOutlineDragDrop', () => {
             vi.fn(),
             vi.fn(),
         );
-        dragDrop.handleBookmarkDragStart({id: 'parent'});
+        dragDrop.handleBookmarkDragStart({ id: 'parent' });
 
         for (const targetId of ['parent', 'child', 'grandchild']) {
             dragDrop.handleBookmarkDragHover({
@@ -98,7 +98,7 @@ describe('usePdfOutlineDragDrop', () => {
             vi.fn(),
         );
 
-        dragDrop.handleBookmarkDragStart({id: 'last'});
+        dragDrop.handleBookmarkDragStart({ id: 'last' });
         dragDrop.handleTreeEndDrop(activeItemId, emitBookmarksChange);
 
         expect(bookmarks.value.map((item) => item.id)).toEqual(['first', 'last']);

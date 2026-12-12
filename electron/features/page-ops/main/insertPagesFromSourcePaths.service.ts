@@ -1,12 +1,12 @@
-import {randomUUID} from 'node:crypto';
-import {existsSync} from 'fs';
-import {unlink} from 'fs/promises';
-import {extname, join} from 'path';
-import {type ICreatePdfFromInputPathsProgress, createPdfFileFromInputPaths, isPdfOrImagePath} from '@electron/image/pdfConversion';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import {runPageStructureCommand} from '@electron/features/page-ops/main/pageStructureCommand';
-import type {TOpenPath} from '@electron/file-access/openPathCapabilities';
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'fs';
+import { unlink } from 'fs/promises';
+import { extname, join } from 'path';
+import { type ICreatePdfFromInputPathsProgress, createPdfFileFromInputPaths, isPdfOrImagePath } from '@electron/image/pdfConversion';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { runPageStructureCommand } from '@electron/features/page-ops/main/pageStructureCommand';
+import type { TOpenPath } from '@electron/file-access/openPathCapabilities';
 
 const log = createLogger('page-ops-insert-service');
 
@@ -42,8 +42,8 @@ async function prepareInsertionSourcePdf(
     }
 
     const combineOptions = {
-        ...(onProgress ? {onProgress} : {}),
-        ...(options.signal ? {signal: options.signal} : {}),
+        ...(onProgress ? { onProgress } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
     };
     const tempSourcePdfPath = join(targetPath, '..', `insert-source-${randomUUID()}.pdf`);
 
@@ -57,7 +57,7 @@ async function prepareInsertionSourcePdf(
                     await unlink(tempSourcePdfPath);
                 }
             } catch (cleanupError) {
-                log.debug('Failed to cleanup insertion source PDF', {tempSourcePdfPath, error: getErrorMessage(cleanupError)});
+                log.debug('Failed to cleanup insertion source PDF', { tempSourcePdfPath, error: getErrorMessage(cleanupError) });
             }
         },
     };
@@ -76,11 +76,11 @@ export async function insertPagesFromSourcePaths(
     if (afterPage > totalPages) {
         throw new Error('Invalid afterPage');
     }
-    const {sourcePdfPath, cleanup} = await prepareInsertionSourcePdf(targetPath, sourcePaths, onProgress, options);
+    const { sourcePdfPath, cleanup } = await prepareInsertionSourcePdf(targetPath, sourcePaths, onProgress, options);
 
     try {
         await runPageStructureCommand(
-            {kind: 'insertPages', inputPath: sourcePath, outputPath: targetPath, sourcePaths: [sourcePdfPath], afterPage},
+            { kind: 'insertPages', inputPath: sourcePath, outputPath: targetPath, sourcePaths: [sourcePdfPath], afterPage },
             options,
         );
     } finally {

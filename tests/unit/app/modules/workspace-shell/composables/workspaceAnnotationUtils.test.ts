@@ -1,6 +1,6 @@
-import {describe, expect, it, vi} from 'vitest';
-import {ref, shallowRef} from 'vue';
-import {hasAnnotationChanges} from '@app/modules/workspace-shell/annotations/hasAnnotationChanges';
+import { describe, expect, it, vi } from 'vitest';
+import { ref, shallowRef } from 'vue';
+import { hasAnnotationChanges } from '@app/modules/workspace-shell/annotations/hasAnnotationChanges';
 
 describe('hasAnnotationChanges', () => {
     it('reports canonical annotation changes even when PDF.js storage is clean', () => {

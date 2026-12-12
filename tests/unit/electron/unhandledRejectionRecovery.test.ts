@@ -1,17 +1,17 @@
-import {describe, expect, it, vi} from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
     classifyUnhandledRejectionSubsystem,
     createUnhandledRejectionRecovery,
     decideUnhandledRejection,
 } from '@electron/unhandledRejectionRecovery';
-import {createAbortError} from '@electron/utils/abort';
+import { createAbortError } from '@electron/utils/abort';
 
 describe('unhandled rejection recovery', () => {
     it('classifies subsystem failures from stack and message evidence', () => {
         const error = new Error('Tesseract worker failed');
         error.stack = 'Error\n at electron/features/ocr/main/jobManager.ts:10';
         expect(classifyUnhandledRejectionSubsystem(error)).toBe('ocr');
-        expect(classifyUnhandledRejectionSubsystem({code: 'OCR_INTERNAL_ERROR'})).toBe('ocr');
+        expect(classifyUnhandledRejectionSubsystem({ code: 'OCR_INTERNAL_ERROR' })).toBe('ocr');
         expect(classifyUnhandledRejectionSubsystem(new Error('unrelated failure'))).toBe('unknown');
     });
 
@@ -61,18 +61,18 @@ describe('unhandled rejection recovery', () => {
         'Persistence commit canceled after durable write',
         'Persistence commit cancelled after durable write',
     ])('does not treat cancellation words in an unknown invariant failure as an abort: %s', (message) => {
-        expect(decideUnhandledRejection(new Error(message))).toEqual({action: 'report'});
+        expect(decideUnhandledRejection(new Error(message))).toEqual({ action: 'report' });
     });
 
     it.each([
         createAbortError('Search request canceled'),
         new DOMException('Search request canceled', 'AbortError'),
-        Object.assign(new Error('Search request canceled'), {code: 'ABORT_ERR'}),
+        Object.assign(new Error('Search request canceled'), { code: 'ABORT_ERR' }),
     ])('ignores a typed abort rejection', (abort) => {
-        expect(decideUnhandledRejection(abort)).toEqual({action: 'ignore'});
+        expect(decideUnhandledRejection(abort)).toEqual({ action: 'ignore' });
     });
 
     it('reports an unknown unhandled rejection instead of shutting down the app', () => {
-        expect(decideUnhandledRejection(new Error('Unexpected persistence invariant failure'))).toEqual({action: 'report'});
+        expect(decideUnhandledRejection(new Error('Unexpected persistence invariant failure'))).toEqual({ action: 'report' });
     });
 });

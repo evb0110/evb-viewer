@@ -9,9 +9,9 @@ import {
     InvalidScanCleanupNativeArtifactError,
     validateScanCleanupAnalysisJobs,
 } from '@contracts/scan-cleanup/nativeArtifactCodecs';
-import {SCAN_CLEANUP_NATIVE_PROTOCOL_VERSION} from '@contracts/scan-cleanup/nativeProtocolV3';
-import type {INativeScanCleanupSplitDiagnosticsV3} from '@contracts/scan-cleanup/nativeProtocolV3';
-import type {AnalysisJob} from '@contracts/scan-cleanup/nativeWire.generated';
+import { SCAN_CLEANUP_NATIVE_PROTOCOL_VERSION } from '@contracts/scan-cleanup/nativeProtocolV3';
+import type { INativeScanCleanupSplitDiagnosticsV3 } from '@contracts/scan-cleanup/nativeProtocolV3';
+import type { AnalysisJob } from '@contracts/scan-cleanup/nativeWire.generated';
 import {
     decodeScanCleanupRenderPageOrientationDetails,
     decodeScanCleanupWasmAnalyzeResult,
@@ -33,7 +33,7 @@ import {
     SCAN_CLEANUP_WASM_PLANE_KIND_GRAY8,
     SCAN_CLEANUP_WASM_PLANE_ROLE_COMPOSITE,
 } from '@contracts/scan-cleanup/browserScanCleanupWasm.generated';
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 const rect = {
     xPx: 0,
@@ -191,7 +191,7 @@ describe('scan-cleanup native artifact codecs', () => {
         expect(decoded).toBe(page);
         expect(decoded.splitDiagnostics).toEqual(diagnostics);
 
-        const {offcutPopulatedScore: _omitted, ...missingField} = diagnostics;
+        const { offcutPopulatedScore: _omitted, ...missingField } = diagnostics;
         expect(() =>
             decodeNativeScanCleanupPageMetadata({
                 ...pageMetadata(),
@@ -239,21 +239,21 @@ describe('scan-cleanup native artifact codecs', () => {
     it('decodes page and output artifacts while preserving additive fields', () => {
         const page = {
             ...pageMetadata(),
-            futurePageDiagnostic: {producer: 'vNext'},
+            futurePageDiagnostic: { producer: 'vNext' },
         };
         const output = {
             ...outputMetadata(),
-            futureOutputDiagnostic: {producer: 'vNext'},
+            futureOutputDiagnostic: { producer: 'vNext' },
         };
 
         expect(decodeNativeScanCleanupPageMetadata(page)).toBe(page);
         expect(decodeNativeScanCleanupOutputMetadata(output)).toBe(output);
         expect(decodeNativeScanCleanupPreviewPageMetadataJson(JSON.stringify(page))).toMatchObject({
-            futurePageDiagnostic: {producer: 'vNext'},
+            futurePageDiagnostic: { producer: 'vNext' },
             tier1Verdict: 'single-uncut-page',
         });
         expect(decodeNativeScanCleanupPreviewOutputMetadataJson(JSON.stringify(output))).toMatchObject({
-            futureOutputDiagnostic: {producer: 'vNext'},
+            futureOutputDiagnostic: { producer: 'vNext' },
         });
     });
 
@@ -312,7 +312,7 @@ describe('scan-cleanup native artifact codecs', () => {
             try {
                 decode();
             } catch (error) {
-                expect(error).toMatchObject({code: 'native-failure'});
+                expect(error).toMatchObject({ code: 'native-failure' });
             }
         }
     });
@@ -343,7 +343,7 @@ describe('scan-cleanup native artifact codecs', () => {
         expect(() =>
             decodeNativeScanCleanupOutputMetadata({
                 ...outputMetadata(),
-                forwardTransform: {matrix: [[1, 0, 0]]},
+                forwardTransform: { matrix: [[1, 0, 0]] },
             }),
         ).toThrow('must be 3x3');
         expect(() =>
@@ -463,21 +463,21 @@ function buildWasmResultFrame(pageJson: string, detailsJson: string): Uint8Array
 }
 
 describe('scan-cleanup analysis details', () => {
-    const primary = {index: 0, view: 'primary', rerun: false} satisfies AnalysisJob;
-    const alternate = {index: 1, view: 'alternate', rerun: false} satisfies AnalysisJob;
+    const primary = { index: 0, view: 'primary', rerun: false } satisfies AnalysisJob;
+    const alternate = { index: 1, view: 'alternate', rerun: false } satisfies AnalysisJob;
     const pageJson = JSON.stringify(pageMetadata());
 
     it.each([
         ['missing fields', {}],
-        ['unknown view', {...primary, view: 'other'}],
-        ['negative index', {...primary, index: -1}],
-        ['fractional index', {...primary, index: 0.5}],
-        ['unsafe index', {...primary, index: Number.MAX_SAFE_INTEGER + 1}],
-        ['non-boolean rerun', {...primary, rerun: 0}],
-        ['non-object prior', {...primary, documentPrior: []}],
-        ['unknown field', {...primary, extra: true}],
+        ['unknown view', { ...primary, view: 'other' }],
+        ['negative index', { ...primary, index: -1 }],
+        ['fractional index', { ...primary, index: 0.5 }],
+        ['unsafe index', { ...primary, index: Number.MAX_SAFE_INTEGER + 1 }],
+        ['non-boolean rerun', { ...primary, rerun: 0 }],
+        ['non-object prior', { ...primary, documentPrior: [] }],
+        ['unknown field', { ...primary, extra: true }],
     ])('rejects an analysis job with %s', (_label, job) => {
-        const details = JSON.stringify({kind: 'analyze', jobs: [job]});
+        const details = JSON.stringify({ kind: 'analyze', jobs: [job] });
         expect(() => decodeScanCleanupPlanAnalysisDetails(details)).toThrow(InvalidScanCleanupNativeArtifactError);
         expect(() => decodeScanCleanupWasmPlanAnalysisResult(buildWasmResultFrame('', details))).toThrow(InvalidScanCleanupWasmResultError);
     });
@@ -485,26 +485,26 @@ describe('scan-cleanup analysis details', () => {
     it('admits valid jobs for the declared inputs and preserves the opaque prior', () => {
         const documentPrior = {
             dominantLayout: 'two-page-spread',
-            clusterDims: {widthPx: 100, heightPx: 200},
+            clusterDims: { widthPx: 100, heightPx: 200 },
             agreementStrength: 0.8,
         } satisfies NonNullable<AnalysisJob['documentPrior']>;
-        const rerun = {...primary, rerun: true, documentPrior};
-        const details = JSON.stringify({kind: 'analyze', jobs: [{...primary, documentPrior: null}, alternate, rerun]});
+        const rerun = { ...primary, rerun: true, documentPrior };
+        const details = JSON.stringify({ kind: 'analyze', jobs: [{ ...primary, documentPrior: null }, alternate, rerun] });
         const decoded = decodeScanCleanupWasmPlanAnalysisResult(buildWasmResultFrame('', details));
-        expect(decoded).toEqual({kind: 'analyze', jobs: [primary, alternate, rerun]});
+        expect(decoded).toEqual({ kind: 'analyze', jobs: [primary, alternate, rerun] });
         if (decoded.kind !== 'analyze') {
             throw new Error('expected analysis jobs');
         }
-        const admission = {pageCount: 2, hasAlternateForIndex: (index: number) => index === 1};
+        const admission = { pageCount: 2, hasAlternateForIndex: (index: number) => index === 1 };
         expect(() => validateScanCleanupAnalysisJobs(decoded.jobs, admission)).not.toThrow();
-        expect(() => validateScanCleanupAnalysisJobs([{...primary, index: 2}], admission)).toThrow('out-of-range page index 2');
-        expect(() => validateScanCleanupAnalysisJobs([{...alternate, index: 0}], admission)).toThrow('has no alternate view');
+        expect(() => validateScanCleanupAnalysisJobs([{ ...primary, index: 2 }], admission)).toThrow('out-of-range page index 2');
+        expect(() => validateScanCleanupAnalysisJobs([{ ...alternate, index: 0 }], admission)).toThrow('has no alternate view');
     });
 
     it('passes reconciliation objects through and rejects missing, null, or array candidates', () => {
-        const reconciliation = {opaque: {values: [1, 2]}};
+        const reconciliation = { opaque: { values: [1, 2] } };
         const decode = (value: unknown) =>
-            decodeScanCleanupWasmAnalyzeResult(buildWasmResultFrame(pageJson, JSON.stringify({reconciliation: value})));
+            decodeScanCleanupWasmAnalyzeResult(buildWasmResultFrame(pageJson, JSON.stringify({ reconciliation: value })));
         expect(decode(reconciliation).reconciliation).toEqual(reconciliation);
         for (const value of [undefined, null, []]) {
             expect(() => decode(value)).toThrow(InvalidScanCleanupWasmResultError);
@@ -512,12 +512,12 @@ describe('scan-cleanup analysis details', () => {
     });
 
     it('requires every finished page to decode before handing results to the caller', () => {
-        const valid = JSON.stringify({kind: 'finished', pages: [pageJson, pageJson]});
+        const valid = JSON.stringify({ kind: 'finished', pages: [pageJson, pageJson] });
         expect(decodeScanCleanupPlanAnalysisDetails(valid)).toEqual({
             kind: 'finished',
-            pages: Array.from({length: 2}, () => ({pageMetadataJson: pageJson, pageMetadata: pageMetadata()})),
+            pages: Array.from({ length: 2 }, () => ({ pageMetadataJson: pageJson, pageMetadata: pageMetadata() })),
         });
-        const invalid = JSON.stringify({kind: 'finished', pages: [pageJson, '{}']});
+        const invalid = JSON.stringify({ kind: 'finished', pages: [pageJson, '{}'] });
         expect(() => decodeScanCleanupPlanAnalysisDetails(invalid)).toThrow(InvalidScanCleanupNativeArtifactError);
         expect(() => decodeScanCleanupWasmPlanAnalysisResult(buildWasmResultFrame('', invalid))).toThrow(InvalidScanCleanupWasmResultError);
     });
@@ -531,15 +531,15 @@ describe('scan-cleanup WASM request frame writer', () => {
         const backgroundBytes = Uint8Array.of(0xcc, 0xdd, 0xee);
         const baseSourceBytes = Uint8Array.of(10, 20, 30);
         const baseCleanedBytes = Uint8Array.of(40, 50, 60, 70);
-        const minimalOptions = {outputMode: 'auto', dpi: 150} as never;
+        const minimalOptions = { outputMode: 'auto', dpi: 150 } as never;
 
         const cases = [
             {
                 encoded: encodeScanCleanupWasmRenderPreviewRequest({
                     input: inputBytes,
-                    page: {options: minimalOptions, sourcePageIndex: 2, canvasScope: 'page'},
-                    analysisPlane: {source: 'raster', raster: analysisBytes, dpi: 150},
-                    trustedMrc: {selection: selectionBytes, selectionEncoding: 'jbig2', background: backgroundBytes},
+                    page: { options: minimalOptions, sourcePageIndex: 2, canvasScope: 'page' },
+                    analysisPlane: { source: 'raster', raster: analysisBytes, dpi: 150 },
+                    trustedMrc: { selection: selectionBytes, selectionEncoding: 'jbig2', background: backgroundBytes },
                     detail: {
                         geometry: {
                             outputHalf: 'full',
@@ -558,9 +558,9 @@ describe('scan-cleanup WASM request frame writer', () => {
                 }),
                 prepared: prepareScanCleanupWasmRenderPreviewRequest({
                     input: inputBytes,
-                    page: {options: minimalOptions, sourcePageIndex: 2, canvasScope: 'page'},
-                    analysisPlane: {source: 'raster', raster: analysisBytes, dpi: 150},
-                    trustedMrc: {selection: selectionBytes, selectionEncoding: 'jbig2', background: backgroundBytes},
+                    page: { options: minimalOptions, sourcePageIndex: 2, canvasScope: 'page' },
+                    analysisPlane: { source: 'raster', raster: analysisBytes, dpi: 150 },
+                    trustedMrc: { selection: selectionBytes, selectionEncoding: 'jbig2', background: backgroundBytes },
                     detail: {
                         geometry: {
                             outputHalf: 'full',
@@ -581,30 +581,30 @@ describe('scan-cleanup WASM request frame writer', () => {
             {
                 encoded: encodeScanCleanupWasmRenderPageRequest({
                     input: inputBytes,
-                    page: {options: minimalOptions, sourcePageIndex: 0, canvasScope: 'page', renderMode: 'final'},
-                    analysisPlane: {source: 'input', dpi: 300},
+                    page: { options: minimalOptions, sourcePageIndex: 0, canvasScope: 'page', renderMode: 'final' },
+                    analysisPlane: { source: 'input', dpi: 300 },
                     planes: 'encoded',
                 }),
                 prepared: prepareScanCleanupWasmRenderPageRequest({
                     input: inputBytes,
-                    page: {options: minimalOptions, sourcePageIndex: 0, canvasScope: 'page', renderMode: 'final'},
-                    analysisPlane: {source: 'input', dpi: 300},
+                    page: { options: minimalOptions, sourcePageIndex: 0, canvasScope: 'page', renderMode: 'final' },
+                    analysisPlane: { source: 'input', dpi: 300 },
                     planes: 'encoded',
                 }),
             },
             {
                 encoded: encodeScanCleanupWasmAnalyzeRequest({
                     input: inputBytes,
-                    page: {options: minimalOptions, sourcePageIndex: 1, canvasScope: 'page'} as never,
+                    page: { options: minimalOptions, sourcePageIndex: 1, canvasScope: 'page' } as never,
                 }),
                 prepared: prepareScanCleanupWasmAnalyzeRequest({
                     input: inputBytes,
-                    page: {options: minimalOptions, sourcePageIndex: 1, canvasScope: 'page'} as never,
+                    page: { options: minimalOptions, sourcePageIndex: 1, canvasScope: 'page' } as never,
                 }),
             },
         ];
 
-        for (const {encoded, prepared} of cases) {
+        for (const { encoded, prepared } of cases) {
             const expectedBytes = measureScanCleanupWasmRequestFrameBytes(prepared);
             expect(expectedBytes).toBe(encoded.byteLength);
 
@@ -667,7 +667,7 @@ describe('scan-cleanup render-page fused orientation details', () => {
     };
 
     it('decodes validated fused orientation from detailsJson on render-page and preview decoders', () => {
-        const frame = buildWasmRenderResultFrame(pageJson, JSON.stringify({orientation: validOrientation}), outputJson);
+        const frame = buildWasmRenderResultFrame(pageJson, JSON.stringify({ orientation: validOrientation }), outputJson);
         const pageResult = decodeScanCleanupWasmRenderPageResult(frame);
         const previewResult = decodeScanCleanupWasmRenderPreviewResult(frame);
 
@@ -677,7 +677,7 @@ describe('scan-cleanup render-page fused orientation details', () => {
     });
 
     it('omits orientation when detailsJson is empty or orientation is null', () => {
-        for (const detailsJson of ['', JSON.stringify({orientation: null})]) {
+        for (const detailsJson of ['', JSON.stringify({ orientation: null })]) {
             const frame = buildWasmRenderResultFrame(pageJson, detailsJson, outputJson);
             const result = decodeScanCleanupWasmRenderPreviewResult(frame);
             expect(result.orientation).toBeUndefined();
@@ -688,11 +688,11 @@ describe('scan-cleanup render-page fused orientation details', () => {
     it.each([
         ['malformed JSON', '{not-json'],
         ['non-object JSON', '[]'],
-        ['invalid detectedDegrees', JSON.stringify({orientation: {...validOrientation, detectedDegrees: 45}})],
-        ['out-of-range confidence', JSON.stringify({orientation: {...validOrientation, confidence: 1.5}})],
-        ['negative hasText', JSON.stringify({orientation: {...validOrientation, hasText: -0.1}})],
-        ['wrong probabilities length', JSON.stringify({orientation: {...validOrientation, probabilities: [1, 0, 0]}})],
-        ['extra unknown field', JSON.stringify({orientation: {...validOrientation, extra: true}})],
+        ['invalid detectedDegrees', JSON.stringify({ orientation: { ...validOrientation, detectedDegrees: 45 } })],
+        ['out-of-range confidence', JSON.stringify({ orientation: { ...validOrientation, confidence: 1.5 } })],
+        ['negative hasText', JSON.stringify({ orientation: { ...validOrientation, hasText: -0.1 } })],
+        ['wrong probabilities length', JSON.stringify({ orientation: { ...validOrientation, probabilities: [1, 0, 0] } })],
+        ['extra unknown field', JSON.stringify({ orientation: { ...validOrientation, extra: true } })],
     ])('ignores invalid orientation (%s) without failing preprocessing decode', (_label, detailsJson) => {
         expect(decodeScanCleanupRenderPageOrientationDetails(detailsJson)).toBeUndefined();
         const frame = buildWasmRenderResultFrame(pageJson, detailsJson, outputJson);

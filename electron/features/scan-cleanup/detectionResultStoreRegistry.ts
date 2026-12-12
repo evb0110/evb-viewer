@@ -1,5 +1,5 @@
-import {randomUUID} from 'node:crypto';
-import type {IScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/types';
+import { randomUUID } from 'node:crypto';
+import type { IScanCleanupDetectionResultStore } from '@evb/scan-cleanup/core/types';
 
 /**
  * A renderer only receives this opaque id. The result store itself stays in
@@ -78,7 +78,7 @@ export function retainScanCleanupDetectionResultStoreOwner(ownerId: string) {
 
 /** Register one completed document-scale result store for the next run. */
 export function registerScanCleanupDetectionResultStore(
-    input: Omit<IScanCleanupDetectionResultStoreLease, 'release' | 'storeId'> & {ownerKey: string},
+    input: Omit<IScanCleanupDetectionResultStoreLease, 'release' | 'storeId'> & { ownerKey: string },
 ) {
     const storeId = `scan-cleanup-results-${randomUUID()}`;
     const previousStoreId = currentStoreByOwnerKey.get(input.ownerKey);

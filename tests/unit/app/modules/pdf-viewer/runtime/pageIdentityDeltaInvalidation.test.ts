@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {collectPageIdentityDeltaInvalidatedPages} from '@app/modules/pdf-viewer/runtime/composables/pdf/collectPageIdentityDeltaInvalidatedPages';
+import { describe, expect, it } from 'vitest';
+import { collectPageIdentityDeltaInvalidatedPages } from '@app/modules/pdf-viewer/runtime/composables/pdf/collectPageIdentityDeltaInvalidatedPages';
 
 describe('collectPageIdentityDeltaInvalidatedPages', () => {
     it('invalidates destinations whose identities move, including shifted pages', () => {

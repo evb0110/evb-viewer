@@ -1,10 +1,10 @@
-import type {IAnnotationCommentSummary} from '@app/types/annotations';
-import {normalizeMarkerRect} from '@app/modules/pdf-viewer/engine/annotation-geometry/normalizeMarkerRect';
-import type {IPdfNativeFreeTextNote} from '@contracts/electronApiDocuments';
-import {parsePageIndex} from '@contracts/pageNumbers';
-import {parseEpochMs} from '@contracts/timestamps';
-import {parseCompactPdfAnnotationRef} from '@app/utils/pdfAnnotationRefs';
-import type {INativePdfMutationBuildResult} from '@app/modules/pdf-viewer/runtime/save/nativePdfMutationProjectionTypes';
+import type { IAnnotationCommentSummary } from '@app/types/annotations';
+import { normalizeMarkerRect } from '@app/modules/pdf-viewer/engine/annotation-geometry/normalizeMarkerRect';
+import type { IPdfNativeFreeTextNote } from '@contracts/electronApiDocuments';
+import { parsePageIndex } from '@contracts/pageNumbers';
+import { parseEpochMs } from '@contracts/timestamps';
+import { parseCompactPdfAnnotationRef } from '@app/utils/pdfAnnotationRefs';
+import type { INativePdfMutationBuildResult } from '@app/modules/pdf-viewer/runtime/save/nativePdfMutationProjectionTypes';
 
 export function isReplayableEditorOnlyFreeTextNote(comment: IAnnotationCommentSummary) {
     const subtype = comment.subtype?.trim().toLowerCase();
@@ -46,7 +46,7 @@ export function toNativeFreeTextNote(comment: IAnnotationCommentSummary): IPdfNa
         author: comment.author ?? null,
         color: comment.color ?? null,
         createdAt: parseEpochMs(comment.createdAt),
-        ...(comment.open === undefined ? {} : {open: comment.open}),
+        ...(comment.open === undefined ? {} : { open: comment.open }),
     };
 }
 
@@ -94,7 +94,7 @@ export function buildNativeFreeTextNotesForSave(opts: {
                 existing.color !== note.color ||
                 existing.open !== note.open
             ) {
-                return skip('conflicting-native-free-text-note-aliases', {stableKey: note.stableKey});
+                return skip('conflicting-native-free-text-note-aliases', { stableKey: note.stableKey });
             }
             continue;
         }

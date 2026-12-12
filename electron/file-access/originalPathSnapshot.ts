@@ -1,8 +1,8 @@
-import {createHash} from 'node:crypto';
-import type {BigIntStats} from 'node:fs';
-import {lstat} from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import type { BigIntStats } from 'node:fs';
+import { lstat } from 'node:fs/promises';
 import * as v from 'valibot';
-import {readFileChunk} from '@electron/file-access/readFileChunk';
+import { readFileChunk } from '@electron/file-access/readFileChunk';
 
 const SAVE_WITNESS_SAMPLE_BYTES = 64 * 1024;
 
@@ -102,13 +102,13 @@ export function serializeSnapshot(snapshot: IOriginalPathSaveSnapshot): IOrigina
     };
 }
 
-export async function capturePathSnapshot(originalPath: string, options: {ignoreIdentity?: boolean} = {}) {
-    const before = await lstat(originalPath, {bigint: true});
+export async function capturePathSnapshot(originalPath: string, options: { ignoreIdentity?: boolean } = {}) {
+    const before = await lstat(originalPath, { bigint: true });
     if (!before.isFile()) {
         throw new OriginalPathSaveConflictError();
     }
     const sampleSha256 = await sampleFilePath(originalPath, before.size);
-    const after = await lstat(originalPath, {bigint: true});
+    const after = await lstat(originalPath, { bigint: true });
     const snapshot = createSnapshot(after, sampleSha256);
     if (
         !after.isFile() ||

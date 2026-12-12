@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {splitContiguousPageRuns} from '@evb/scan-cleanup/core/splitContiguousPageRuns';
+import { describe, expect, it } from 'vitest';
+import { splitContiguousPageRuns } from '@evb/scan-cleanup/core/splitContiguousPageRuns';
 
 describe('splitContiguousPageRuns', () => {
     it('sorts a window that leads with the requested page and splits at gaps', () => {

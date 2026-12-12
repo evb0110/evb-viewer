@@ -1,22 +1,22 @@
-import {mkdtemp, rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import fc from 'fast-check';
-import {createNodeStorePort} from '@document-store/nodeStorePort';
-import {createDocument} from '@document-store/documentDirectory';
-import type {IDocumentStore} from '@document-store/documentDirectory';
-import {readWorkspaceCheckpoints, removeWorkspaceCheckpoint, writeWorkspaceCheckpoint} from '@document-store/workspaceCheckpoint';
-import {createBrowserDocumentRef} from '@app/platform/browser/browserDocumentRefs';
-import {browserPublication} from '@app/platform/browser/browserPublication';
-import type {IWorkspaceCheckpointAnnotationRecovery} from '@contracts/workspaceCheckpoint';
-import {createFileSystemFileHandle} from '@tests/unit/app/platform/browserPlatformTestDoubles';
+import { createNodeStorePort } from '@document-store/nodeStorePort';
+import { createDocument } from '@document-store/documentDirectory';
+import type { IDocumentStore } from '@document-store/documentDirectory';
+import { readWorkspaceCheckpoints, removeWorkspaceCheckpoint, writeWorkspaceCheckpoint } from '@document-store/workspaceCheckpoint';
+import { createBrowserDocumentRef } from '@app/platform/browser/browserDocumentRefs';
+import { browserPublication } from '@app/platform/browser/browserPublication';
+import type { IWorkspaceCheckpointAnnotationRecovery } from '@contracts/workspaceCheckpoint';
+import { createFileSystemFileHandle } from '@tests/unit/app/platform/browserPlatformTestDoubles';
 import {
     createBrowserRecoveryCluster,
     seedClosedWindowDraft,
     shownCheckpointLayout,
 } from '@tests/unit/app/platform/browserRecoveryInterleavingHarness';
 
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const WINDOW_TABS_CHANNEL = 'evb-viewer:browserWindowTabs';
 
@@ -68,7 +68,7 @@ class MockBroadcastChannel {
     }
 
     private dispatch(data: unknown) {
-        const event = new MessageEvent<unknown>('message', {data});
+        const event = new MessageEvent<unknown>('message', { data });
         for (const listener of Array.from(this.listeners)) {
             listener(event);
         }
@@ -79,7 +79,7 @@ class MockBroadcastChannel {
 function stubBrowserGlobals(href = 'http://localhost:3235/') {
     const windowListeners = new Map<string, Set<EventListener>>();
     const windowStub = {
-        location: {href},
+        location: { href },
         history: {
             state: null,
             replaceState: vi.fn((_state: unknown, _title: string, url?: string | URL | null) => {
@@ -178,13 +178,13 @@ describe('browserWindowTabsCapability', () => {
 
     it('keeps the recovery owner across hot reload in the same browser tab', async () => {
         const firstModule = await import('@app/platform/browserWindowTabs');
-        firstModule.browserWindowTabsCapability.notifyRendererReady({phase: 'shell-interactive'});
+        firstModule.browserWindowTabsCapability.notifyRendererReady({ phase: 'shell-interactive' });
         const firstWindowId = firstModule.getBrowserWindowId();
 
         vi.resetModules();
 
         const secondModule = await import('@app/platform/browserWindowTabs');
-        secondModule.browserWindowTabsCapability.notifyRendererReady({phase: 'shell-interactive'});
+        secondModule.browserWindowTabsCapability.notifyRendererReady({ phase: 'shell-interactive' });
 
         expect(secondModule.getBrowserWindowId()).toBe(firstWindowId);
         expect(MockBroadcastChannel.channels).toHaveLength(1);
@@ -195,13 +195,13 @@ describe('browserWindowTabsCapability', () => {
         const externalWindow = new MockBroadcastChannel(WINDOW_TABS_CHANNEL);
         const messages: unknown[] = [];
         externalWindow.addEventListener('message', (event) => messages.push(event.data));
-        const {browserWindowTabsCapability} = await import('@app/platform/browserWindowTabs');
-        browserWindowTabsCapability.notifyRendererReady({phase: 'shell-interactive'});
+        const { browserWindowTabsCapability } = await import('@app/platform/browserWindowTabs');
+        browserWindowTabsCapability.notifyRendererReady({ phase: 'shell-interactive' });
 
         browserWindow.dispatch('pagehide');
         expect(MockBroadcastChannel.channels.size).toBe(1);
 
-        browserWindowTabsCapability.notifyRendererReady({phase: 'shell-interactive'});
+        browserWindowTabsCapability.notifyRendererReady({ phase: 'shell-interactive' });
         messages.length = 0;
         browserWindow.dispatch('focus');
         expect(messages).toEqual([
@@ -218,17 +218,17 @@ describe('browserWindowTabsCapability', () => {
         const externalWindow = new MockBroadcastChannel(WINDOW_TABS_CHANNEL);
         const messages: unknown[] = [];
         externalWindow.addEventListener('message', (event) => messages.push(event.data));
-        const {browserWindowTabsCapability} = await import('@app/platform/browserWindowTabs');
+        const { browserWindowTabsCapability } = await import('@app/platform/browserWindowTabs');
         const readyAnnouncement = expect.objectContaining({
             type: 'announce',
             windowId: 100,
             ready: true,
         });
 
-        browserWindowTabsCapability.notifyRendererReady({phase: 'failed', reason: 'renderer-error'});
+        browserWindowTabsCapability.notifyRendererReady({ phase: 'failed', reason: 'renderer-error' });
         expect(messages).not.toContainEqual(readyAnnouncement);
 
-        browserWindowTabsCapability.notifyRendererReady({phase: 'shell-interactive'});
+        browserWindowTabsCapability.notifyRendererReady({ phase: 'shell-interactive' });
         expect(messages).toContainEqual(readyAnnouncement);
     });
 });
@@ -259,10 +259,10 @@ describe('browser recovery diagnostics', () => {
         root = await mkdtemp(join(tmpdir(), 'browser-recovery-1609-'));
     });
     afterEach(async () => {
-        const {browserDocumentStore} = await import('@app/platform/browser/browserDocumentRepository');
+        const { browserDocumentStore } = await import('@app/platform/browser/browserDocumentRepository');
         await Promise.all(browserDocumentStore.openEntries().map((entry) => entry.doc?.close()));
         vi.restoreAllMocks();
-        await rm(root, {recursive: true, force: true});
+        await rm(root, { recursive: true, force: true });
         vi.doUnmock('@app/platform/browser/runBrowserLock');
         vi.doUnmock('@app/platform/browser/browserFileHandleStore');
         vi.doUnmock('@app/platform/browser/browserRecentFilesStore');
@@ -270,29 +270,29 @@ describe('browser recovery diagnostics', () => {
     });
 
     async function recovery() {
-        const {browserPublication} = await import('@app/platform/browser/browserPublication');
-        const {createMemoryStorePort} = await import('@app/platform/browser/browserStorePort');
-        const {browserDocumentStore} = await import('@app/platform/browser/browserDocumentRepository');
-        const {BrowserLogger} = await import('@app/utils/browserLogger');
+        const { browserPublication } = await import('@app/platform/browser/browserPublication');
+        const { createMemoryStorePort } = await import('@app/platform/browser/browserStorePort');
+        const { browserDocumentStore } = await import('@app/platform/browser/browserDocumentRepository');
+        const { BrowserLogger } = await import('@app/utils/browserLogger');
         const warn = vi.spyOn(BrowserLogger, 'warn').mockImplementation(() => undefined);
         const error = vi.spyOn(BrowserLogger, 'error');
         const info = vi.spyOn(BrowserLogger, 'info').mockImplementation(() => undefined);
         const debug = vi.spyOn(BrowserLogger, 'debug').mockImplementation(() => undefined);
-        const store: IDocumentStore = {port: createNodeStorePort(root), publication: browserPublication};
-        const memory: IDocumentStore = {port: createMemoryStorePort(), publication: browserPublication};
-        vi.spyOn(browserDocumentStore, 'stores').mockResolvedValue({durable: store, memory});
+        const store: IDocumentStore = { port: createNodeStorePort(root), publication: browserPublication };
+        const memory: IDocumentStore = { port: createMemoryStorePort(), publication: browserPublication };
+        vi.spyOn(browserDocumentStore, 'stores').mockResolvedValue({ durable: store, memory });
         const api = await import('@app/platform/browser/browserWorkspaceRecovery');
         const diagnostics = () =>
             [...warn.mock.calls, ...error.mock.calls]
                 .map((args) => JSON.stringify(args, (_key, value: unknown) => (value instanceof Error ? value.message : value)))
                 .join('\n');
-        return {store, repo: browserDocumentStore, api, diagnostics, warn, error, info, debug};
+        return { store, repo: browserDocumentStore, api, diagnostics, warn, error, info, debug };
     }
 
     it('#1609 reports an unreadable browser manifest through diagnostics and the existing recovery notice data', async () => {
-        const {store, api, diagnostics} = await recovery();
+        const { store, api, diagnostics } = await recovery();
         const target = 'documents/broken/manifest.json';
-        const {fileHandleStore} = await import('@app/platform/browser/browserFileHandleStore');
+        const { fileHandleStore } = await import('@app/platform/browser/browserFileHandleStore');
         const handles = new Set(['retained-recovery-binding']);
         vi.spyOn(fileHandleStore, 'keys').mockImplementation(async () => [...handles]);
         vi.spyOn(fileHandleStore, 'delete').mockImplementation(async (key) => {
@@ -312,7 +312,7 @@ describe('browser recovery diagnostics', () => {
     });
 
     it.each(['rejects', 'finds no entry'])('#1609 never acknowledges unwritten drafts after a durable-entry lookup %s', async (mode) => {
-        const {store, api, diagnostics} = await recovery();
+        const { store, api, diagnostics } = await recovery();
         const ref = createBrowserDocumentRef('paper.pdf', 'draft-document');
         const list = store.port.list.bind(store.port);
         if (mode === 'rejects') {
@@ -326,7 +326,7 @@ describe('browser recovery diagnostics', () => {
             workingCopyRef: ref,
             workingByteRevision: '1',
             annotationMutationGeneration: 1,
-            payload: {entities: []},
+            payload: { entities: [] },
         };
         const outcome = await api.setBrowserDocumentDrafts(drafts).then(
             (value) => value,
@@ -347,20 +347,20 @@ describe('browser recovery diagnostics', () => {
             workingCopyRef: ref,
             workingByteRevision: 'drt1:browser:copy-directory:1',
             annotationMutationGeneration: 1,
-            payload: {entities: [{contents: 'Copy note'}]},
+            payload: { entities: [{ contents: 'Copy note' }] },
         };
-        const doc = await createDocument(store, {id: 'copy-directory', ext: 'pdf', source: new Blob(['%PDF-1.7'])});
+        const doc = await createDocument(store, { id: 'copy-directory', ext: 'pdf', source: new Blob(['%PDF-1.7']) });
         await doc.setDrafts(1, drafts);
         await doc.close();
         await writeWorkspaceCheckpoint(store.port, 'closed-window', {
-            tabs: {'copy-directory': {directory: 'copy-directory', view: null}},
+            tabs: { 'copy-directory': { directory: 'copy-directory', view: null } },
             layout,
         });
         return ref;
     }
 
     it('reopens unsaved work no window shows under the reference its drafts were captured with', async () => {
-        const {store, api} = await recovery();
+        const { store, api } = await recovery();
         const ref = await closedWindowDraft(store);
         await removeWorkspaceCheckpoint(store.port, 'closed-window');
         const claimed = await api.claimBrowserWorkspaceCheckpoint('later-window');
@@ -368,7 +368,7 @@ describe('browser recovery diagnostics', () => {
         expect(claimed?.tabs[0]).toMatchObject({
             fileName: 'copy.pdf',
             workingCopyRef: ref,
-            annotationRecovery: {workingCopyRef: ref, payload: {entities: [{contents: 'Copy note'}]}},
+            annotationRecovery: { workingCopyRef: ref, payload: { entities: [{ contents: 'Copy note' }] } },
         });
     });
 
@@ -381,21 +381,21 @@ describe('browser recovery diagnostics', () => {
             holdBrowserLock: async () => () => undefined,
             runBrowserLock: async (_name: string, task: () => Promise<unknown>) => task(),
         }));
-        const {store, api} = await recovery();
+        const { store, api } = await recovery();
         const ref = createBrowserDocumentRef('unsaved.pdf', 'unsaved-dir');
         const layout = shownCheckpointLayout(ref, 1_700_000_000_000);
-        const doc = await createDocument(store, {id: 'unsaved-dir', ext: 'pdf', source: new Blob(['%PDF-1.7'])});
+        const doc = await createDocument(store, { id: 'unsaved-dir', ext: 'pdf', source: new Blob(['%PDF-1.7']) });
         await doc.setDrafts(1, {
             artifactId: 'unsaved-note',
             documentInstanceId: 'instance-unsaved',
             workingCopyRef: ref,
             workingByteRevision: 'drt1:browser:unsaved-dir:1',
             annotationMutationGeneration: 1,
-            payload: {entities: [{contents: 'Keep me'}]},
+            payload: { entities: [{ contents: 'Keep me' }] },
         });
         await doc.close();
         await writeWorkspaceCheckpoint(store.port, 'own-window', {
-            tabs: {'unsaved-dir': {directory: 'unsaved-dir', view: null}},
+            tabs: { 'unsaved-dir': { directory: 'unsaved-dir', view: null } },
             layout,
         });
 
@@ -404,19 +404,19 @@ describe('browser recovery diagnostics', () => {
 
         const checkpoints = await readWorkspaceCheckpoints(store.port);
         expect(checkpoints.get('own-window')).toEqual({
-            tabs: {'unsaved-dir': {directory: 'unsaved-dir', view: null}},
+            tabs: { 'unsaved-dir': { directory: 'unsaved-dir', view: null } },
             layout,
         });
 
         // Startup's automatic layout watcher saves a blank New Tab after a null claim; it must not overwrite the preserved layout.
-        const {decodeWorkspaceCheckpoint} = await import('@contracts/workspaceCheckpoint');
+        const { decodeWorkspaceCheckpoint } = await import('@contracts/workspaceCheckpoint');
         const blankCheckpoint = decodeWorkspaceCheckpoint({
             version: 1,
             capturedAt: 1_700_000_000_500,
             activePaneId: 'pane-blank',
             activeTabId: 'tab-blank',
-            layout: {type: 'leaf', paneId: 'pane-blank'},
-            panes: [{paneId: 'pane-blank', tabIds: ['tab-blank'], activeTabId: 'tab-blank'}],
+            layout: { type: 'leaf', paneId: 'pane-blank' },
+            panes: [{ paneId: 'pane-blank', tabIds: ['tab-blank'], activeTabId: 'tab-blank' }],
             tabs: [
                 {
                     tabId: 'tab-blank',
@@ -437,18 +437,18 @@ describe('browser recovery diagnostics', () => {
 
         const checkpointsAfterSave = await readWorkspaceCheckpoints(store.port);
         expect(checkpointsAfterSave.get('own-window')).toEqual({
-            tabs: {'unsaved-dir': {directory: 'unsaved-dir', view: null}},
+            tabs: { 'unsaved-dir': { directory: 'unsaved-dir', view: null } },
             layout,
         });
     });
 
     it('replaces the window checkpoint after a successful startup collection of a clean document', async () => {
-        const {store, api} = await recovery();
-        const doc = await createDocument(store, {id: 'clean-dir', ext: 'pdf', source: new Blob(['%PDF-1.7']), imported: true});
+        const { store, api } = await recovery();
+        const doc = await createDocument(store, { id: 'clean-dir', ext: 'pdf', source: new Blob(['%PDF-1.7']), imported: true });
         await doc.close();
         const ref = createBrowserDocumentRef('clean.pdf', 'clean-dir');
         await writeWorkspaceCheckpoint(store.port, 'own-window', {
-            tabs: {'clean-dir': {directory: 'clean-dir', view: null}},
+            tabs: { 'clean-dir': { directory: 'clean-dir', view: null } },
             layout: shownCheckpointLayout(ref, 1_700_000_000_000),
         });
 
@@ -460,7 +460,7 @@ describe('browser recovery diagnostics', () => {
     });
 
     it('rejects stale drafts when the document advances to a newer revision while nameEdited awaits', async () => {
-        const {repo, api} = await recovery();
+        const { repo, api } = await recovery();
         const ref = await repo.createStoredDocument('race.pdf', new TextEncoder().encode('%PDF-1.7 rev1'), {
             mimeType: 'application/pdf',
             kind: 'working',
@@ -474,7 +474,7 @@ describe('browser recovery diagnostics', () => {
             workingCopyRef: ref,
             workingByteRevision: rev1Token,
             annotationMutationGeneration: 1,
-            payload: {entities: [{contents: 'Stale rev 1 draft'}]},
+            payload: { entities: [{ contents: 'Stale rev 1 draft' }] },
         };
 
         const nameEditedStarted = Promise.withResolvers<void>();
@@ -492,7 +492,7 @@ describe('browser recovery diagnostics', () => {
         const staleWrite = api.setBrowserDocumentDrafts(rev1Drafts);
         await nameEditedStarted.promise;
 
-        await repo.write(ref, new TextEncoder().encode('%PDF-1.7 rev2'), {expectedDocumentRevisionToken: rev1Token});
+        await repo.write(ref, new TextEncoder().encode('%PDF-1.7 rev2'), { expectedDocumentRevisionToken: rev1Token });
         const rev2Token = repo.tokenOf(entry);
         expect(rev2Token).not.toBe(rev1Token);
 
@@ -502,7 +502,7 @@ describe('browser recovery diagnostics', () => {
             workingCopyRef: ref,
             workingByteRevision: rev2Token,
             annotationMutationGeneration: 2,
-            payload: {entities: [{contents: 'Current rev 2 draft'}]},
+            payload: { entities: [{ contents: 'Current rev 2 draft' }] },
         };
         expect(await api.setBrowserDocumentDrafts(rev2Drafts)).toBe(true);
 
@@ -513,7 +513,7 @@ describe('browser recovery diagnostics', () => {
     });
 
     it('passes the pre-await expected revision into setDrafts so a queued revision commit rejects stale drafts', async () => {
-        const {repo, api} = await recovery();
+        const { repo, api } = await recovery();
         const ref = await repo.createStoredDocument('queued-race.pdf', new TextEncoder().encode('%PDF-1.7 rev1'), {
             mimeType: 'application/pdf',
             kind: 'working',
@@ -528,7 +528,7 @@ describe('browser recovery diagnostics', () => {
             workingCopyRef: ref,
             workingByteRevision: rev1Token,
             annotationMutationGeneration: 1,
-            payload: {entities: [{contents: 'Stale rev 1 draft'}]},
+            payload: { entities: [{ contents: 'Stale rev 1 draft' }] },
         };
         const rev2Drafts = {
             artifactId: 'document-drafts',
@@ -536,7 +536,7 @@ describe('browser recovery diagnostics', () => {
             workingCopyRef: ref,
             workingByteRevision: `drt1:browser:${doc.id}:2`,
             annotationMutationGeneration: 2,
-            payload: {entities: [{contents: 'Committed rev 2 draft'}]},
+            payload: { entities: [{ contents: 'Committed rev 2 draft' }] },
         };
 
         const nameEditedStarted = Promise.withResolvers<void>();
@@ -559,7 +559,7 @@ describe('browser recovery diagnostics', () => {
                 await releaseMutation.promise;
                 await file.writeAt(0, new TextEncoder().encode('%PDF-1.7 rev2'));
             },
-            drafts: {replace: rev2Drafts},
+            drafts: { replace: rev2Drafts },
         });
         await mutationStarted.promise;
 
@@ -573,14 +573,14 @@ describe('browser recovery diagnostics', () => {
         await setDraftsQueued.promise;
 
         releaseMutation.resolve();
-        expect(await mutation).toMatchObject({status: 'committed', revision: {id: 2}});
+        expect(await mutation).toMatchObject({ status: 'committed', revision: { id: 2 } });
         expect(await staleWrite).toBe(false);
         expect(doc.state().current?.id).toBe(2);
         expect(doc.state().drafts).toEqual(rev2Drafts);
     });
 
     it('rejects a stale draft clear and rejects drafts when the document closes during nameEdited', async () => {
-        const {repo, api, store} = await recovery();
+        const { repo, api, store } = await recovery();
         const ref = await repo.createStoredDocument('stale-clear.pdf', new TextEncoder().encode('%PDF-1.7 rev1'), {
             mimeType: 'application/pdf',
             kind: 'working',
@@ -588,7 +588,7 @@ describe('browser recovery diagnostics', () => {
         });
         const entry = await repo.requireEntry(ref);
         const rev1Token = repo.tokenOf(entry);
-        await repo.write(ref, new TextEncoder().encode('%PDF-1.7 rev2'), {expectedDocumentRevisionToken: rev1Token});
+        await repo.write(ref, new TextEncoder().encode('%PDF-1.7 rev2'), { expectedDocumentRevisionToken: rev1Token });
 
         expect(
             await api.setBrowserDocumentDrafts({
@@ -614,7 +614,7 @@ describe('browser recovery diagnostics', () => {
             workingCopyRef: ref,
             workingByteRevision: rev2Token,
             annotationMutationGeneration: 1,
-            payload: {entities: [{contents: 'Closed during nameEdited'}]},
+            payload: { entities: [{ contents: 'Closed during nameEdited' }] },
         });
         await nameEditedStarted.promise;
 
@@ -630,14 +630,14 @@ describe('browser recovery diagnostics', () => {
     });
 
     it('stores drafts when materialize copies an unchanged picked PDF while nameEdited awaits, and rejects foreign bytes', async () => {
-        const {repo, api, store} = await recovery();
+        const { repo, api, store } = await recovery();
         const diskBytes = new TextEncoder().encode('%PDF-1.7 picked');
         const lastModified = 1_000;
         const handle = createFileSystemFileHandle({
             name: 'picked.pdf',
-            getFile: async () => new File([diskBytes], 'picked.pdf', {lastModified}),
+            getFile: async () => new File([diskBytes], 'picked.pdf', { lastModified }),
         });
-        const sourceRef = await repo.registerFile(new File([diskBytes], 'picked.pdf', {lastModified}), {saveHandle: handle});
+        const sourceRef = await repo.registerFile(new File([diskBytes], 'picked.pdf', { lastModified }), { saveHandle: handle });
         const workingRef = await repo.cloneAsWorkingCopy(sourceRef);
         const entry = await repo.requireEntry(workingRef);
         const doc = entry.doc!;
@@ -650,7 +650,7 @@ describe('browser recovery diagnostics', () => {
             workingCopyRef: workingRef,
             workingByteRevision: rev1Token,
             annotationMutationGeneration: 1,
-            payload: {entities: [{contents: 'Valid draft across unchanged materialize'}]},
+            payload: { entities: [{ contents: 'Valid draft across unchanged materialize' }] },
         };
 
         const nameEditedStarted = Promise.withResolvers<void>();
@@ -664,7 +664,7 @@ describe('browser recovery diagnostics', () => {
         await nameEditedStarted.promise;
 
         // Materializing unchanged baseline bytes transitions current: null -> {id: 1} while keeping token :1.
-        expect(await doc.materialize()).toMatchObject({id: 1, witness: doc.state().baseline});
+        expect(await doc.materialize()).toMatchObject({ id: 1, witness: doc.state().baseline });
         expect(repo.tokenOf(entry)).toBe(rev1Token);
 
         releaseNameEdited.resolve();
@@ -680,9 +680,9 @@ describe('browser recovery diagnostics', () => {
         let changedModified = 2_000;
         const changedHandle = createFileSystemFileHandle({
             name: 'changed.pdf',
-            getFile: async () => new File([changedBytes], 'changed.pdf', {lastModified: changedModified}),
+            getFile: async () => new File([changedBytes], 'changed.pdf', { lastModified: changedModified }),
         });
-        const changedSourceRef = await repo.registerFile(new File([changedBytes], 'changed.pdf', {lastModified: changedModified}), {
+        const changedSourceRef = await repo.registerFile(new File([changedBytes], 'changed.pdf', { lastModified: changedModified }), {
             saveHandle: changedHandle,
         });
         const changedWorkingRef = await repo.cloneAsWorkingCopy(changedSourceRef);
@@ -703,13 +703,13 @@ describe('browser recovery diagnostics', () => {
             workingCopyRef: changedWorkingRef,
             workingByteRevision: changedToken,
             annotationMutationGeneration: 1,
-            payload: {entities: [{contents: 'Stale draft against externally changed file'}]},
+            payload: { entities: [{ contents: 'Stale draft against externally changed file' }] },
         });
         await changedNameEditedStarted.promise;
 
         changedBytes = new TextEncoder().encode('%PDF-1.7 foreign replacement');
         changedModified = 3_000;
-        expect(await changedDoc.materialize(true)).toMatchObject({id: 1, witness: undefined});
+        expect(await changedDoc.materialize(true)).toMatchObject({ id: 1, witness: undefined });
 
         releaseChangedNameEdited.resolve();
         expect(await staleForeignWrite).toBe(false);
@@ -717,14 +717,14 @@ describe('browser recovery diagnostics', () => {
     });
 
     it('rejects stale drafts across rewrite + undo during nameEdited, and stores post-undo drafts across unchanged materialize', async () => {
-        const {repo, api, store} = await recovery();
+        const { repo, api, store } = await recovery();
         const diskBytes = new TextEncoder().encode('%PDF-1.7 picked');
         const lastModified = 1_000;
         const handle = createFileSystemFileHandle({
             name: 'undo-race.pdf',
-            getFile: async () => new File([diskBytes], 'undo-race.pdf', {lastModified}),
+            getFile: async () => new File([diskBytes], 'undo-race.pdf', { lastModified }),
         });
-        const sourceRef = await repo.registerFile(new File([diskBytes], 'undo-race.pdf', {lastModified}), {saveHandle: handle});
+        const sourceRef = await repo.registerFile(new File([diskBytes], 'undo-race.pdf', { lastModified }), { saveHandle: handle });
         const workingRef = await repo.cloneAsWorkingCopy(sourceRef);
         const entry = await repo.requireEntry(workingRef);
         const doc = entry.doc!;
@@ -750,11 +750,11 @@ describe('browser recovery diagnostics', () => {
             workingCopyRef: workingRef,
             workingByteRevision: rev1Token,
             annotationMutationGeneration: 1,
-            payload: {entities: [{contents: 'Stale draft before rewrite + undo'}]},
+            payload: { entities: [{ contents: 'Stale draft before rewrite + undo' }] },
         });
         await firstNameEditedStarted.promise;
 
-        await repo.write(workingRef, new TextEncoder().encode('%PDF-1.7 rev2'), {expectedDocumentRevisionToken: rev1Token});
+        await repo.write(workingRef, new TextEncoder().encode('%PDF-1.7 rev2'), { expectedDocumentRevisionToken: rev1Token });
         const rev2Token = repo.tokenOf(entry);
         await repo.restoreRevision(workingRef, rev1Token, rev2Token);
         expect(doc.state().current).toBeNull();
@@ -783,12 +783,12 @@ describe('browser recovery diagnostics', () => {
             workingCopyRef: workingRef,
             workingByteRevision: rev1Token,
             annotationMutationGeneration: 2,
-            payload: {entities: [{contents: 'Valid post-undo draft across materialize'}]},
+            payload: { entities: [{ contents: 'Valid post-undo draft across materialize' }] },
         };
         const postUndoWrite = api.setBrowserDocumentDrafts(postUndoDrafts);
         await secondNameEditedStarted.promise;
 
-        expect(await doc.materialize()).toMatchObject({id: 1, witness: doc.state().baseline});
+        expect(await doc.materialize()).toMatchObject({ id: 1, witness: doc.state().baseline });
         releaseSecondNameEdited.resolve();
 
         expect(await postUndoWrite).toBe(true);
@@ -800,8 +800,8 @@ describe('browser recovery diagnostics', () => {
     });
 
     it('stores drafts across ownCurrentFile moves, rejects drafts across foreign Save As staging/publication, preserves stageAppend rescue, and accepts drafts on undone untitled r1', async () => {
-        const {repo, api} = await recovery();
-        const {browserPublication, rememberFileHandle} = await import('@app/platform/browser/browserPublication');
+        const { repo, api } = await recovery();
+        const { browserPublication, rememberFileHandle } = await import('@app/platform/browser/browserPublication');
 
         // 1. S4: ownCurrentFile() moving a retained redo revision must not reject a concurrent draft write.
         const moveRef = await repo.createStoredDocument('move-copy.pdf', new TextEncoder().encode('%PDF-1.7 base'), {
@@ -811,12 +811,12 @@ describe('browser recovery diagnostics', () => {
         });
         const moveEntry = await repo.requireEntry(moveRef);
         const moveDoc = moveEntry.doc!;
-        expect(await moveDoc.mutate(1, {kind: 'append', bytes: new TextEncoder().encode('+redo'), drafts: 'clear'})).toMatchObject({
+        expect(await moveDoc.mutate(1, { kind: 'append', bytes: new TextEncoder().encode('+redo'), drafts: 'clear' })).toMatchObject({
             status: 'committed',
-            revision: {id: 2},
+            revision: { id: 2 },
         });
         await moveDoc.retain([1, 2]);
-        expect(await moveDoc.restore(2, 1)).toMatchObject({status: 'committed', revision: {id: 1}});
+        expect(await moveDoc.restore(2, 1)).toMatchObject({ status: 'committed', revision: { id: 1 } });
         const moveToken = repo.tokenOf(moveEntry);
         const moveDraft: IWorkspaceCheckpointAnnotationRecovery = {
             artifactId: 'document-drafts',
@@ -824,7 +824,7 @@ describe('browser recovery diagnostics', () => {
             workingCopyRef: moveRef,
             workingByteRevision: moveToken,
             annotationMutationGeneration: 1,
-            payload: {entities: [{contents: 'Draft across ownCurrentFile'}]},
+            payload: { entities: [{ contents: 'Draft across ownCurrentFile' }] },
         };
         const moveNameEditedStarted = Promise.withResolvers<void>();
         const releaseMoveNameEdited = Promise.withResolvers<void>();
@@ -844,11 +844,11 @@ describe('browser recovery diagnostics', () => {
 
         // 2. S5: Foreign Save As staging, pendingPublish, conflict/failure rollback, and publication token change.
         const makeWritableHandle = (name: string, initialText: string, initialModified: number) => {
-            const disk = {bytes: new TextEncoder().encode(initialText), lastModified: initialModified};
+            const disk = { bytes: new TextEncoder().encode(initialText), lastModified: initialModified };
             const handle: FileSystemFileHandle = {
                 ...createFileSystemFileHandle({
                     name,
-                    getFile: async () => new File([disk.bytes], name, {lastModified: disk.lastModified}),
+                    getFile: async () => new File([disk.bytes], name, { lastModified: disk.lastModified }),
                 }),
                 createWritable: async () => {
                     const chunks: Uint8Array<ArrayBuffer>[] = [];
@@ -869,15 +869,15 @@ describe('browser recovery diagnostics', () => {
                     }) satisfies FileSystemWritableFileStream;
                 },
             };
-            return {disk, handle};
+            return { disk, handle };
         };
 
         const picked = makeWritableHandle('foreign-browser.pdf', '%PDF-1.7 orig', 1_000);
         const copy = makeWritableHandle('foreign-browser-copy.pdf', '', 2_000);
         rememberFileHandle('foreign-browser-copy', copy.handle);
         const sourceRef = await repo.registerFile(
-            new File([picked.disk.bytes], 'foreign-browser.pdf', {lastModified: picked.disk.lastModified}),
-            {saveHandle: picked.handle},
+            new File([picked.disk.bytes], 'foreign-browser.pdf', { lastModified: picked.disk.lastModified }),
+            { saveHandle: picked.handle },
         );
         const workingRef = await repo.cloneAsWorkingCopy(sourceRef);
         const entry = await repo.requireEntry(workingRef);
@@ -909,7 +909,7 @@ describe('browser recovery diagnostics', () => {
         const revisionEvents: string[] = [];
         const stopListening = repo.onDocumentRevisionChanged((event) => revisionEvents.push(`${event.reason}:${event.token}`));
 
-        const saveAsPromise = repo.save(workingRef, rev1Token, {saveAs: 'handle:foreign-browser-copy'});
+        const saveAsPromise = repo.save(workingRef, rev1Token, { saveAs: 'handle:foreign-browser-copy' });
         await stagedStarted.promise;
 
         // While foreign-staged (including with staged pendingPublish), old `:1` draft is rejected.
@@ -921,12 +921,12 @@ describe('browser recovery diagnostics', () => {
                 workingCopyRef: workingRef,
                 workingByteRevision: rev1Token,
                 annotationMutationGeneration: 1,
-                payload: {entities: [{contents: 'Rejected during foreign pendingPublish'}]},
+                payload: { entities: [{ contents: 'Rejected during foreign pendingPublish' }] },
             }),
         ).toBe(false);
 
         releaseStaged.resolve();
-        expect(await saveAsPromise).toMatchObject({status: 'saved', revision: {id: 1, foreign: 'committed'}});
+        expect(await saveAsPromise).toMatchObject({ status: 'saved', revision: { id: 1, foreign: 'committed' } });
         publishSpy.mockRestore();
         stopListening();
 
@@ -942,7 +942,7 @@ describe('browser recovery diagnostics', () => {
                 workingCopyRef: workingRef,
                 workingByteRevision: rev1Token,
                 annotationMutationGeneration: 1,
-                payload: {entities: [{contents: 'Rejected stale pre-Save-As draft'}]},
+                payload: { entities: [{ contents: 'Rejected stale pre-Save-As draft' }] },
             }),
         ).toBe(false);
 
@@ -953,7 +953,7 @@ describe('browser recovery diagnostics', () => {
             workingCopyRef: workingRef,
             workingByteRevision: publishedToken,
             annotationMutationGeneration: 2,
-            payload: {entities: [{contents: 'Valid post-Save-As draft'}]},
+            payload: { entities: [{ contents: 'Valid post-Save-As draft' }] },
         };
         expect(await api.setBrowserDocumentDrafts(postPublishDraft)).toBe(true);
         expect(doc.state().drafts).toEqual(postPublishDraft);
@@ -970,14 +970,14 @@ describe('browser recovery diagnostics', () => {
                 workingCopyRef: workingRef,
                 workingByteRevision: rev1Token,
                 annotationMutationGeneration: 3,
-                payload: {entities: [{contents: 'Rejected stale :1 after reopen'}]},
+                payload: { entities: [{ contents: 'Rejected stale :1 after reopen' }] },
             }),
         ).toBe(false);
         expect(
             await api.setBrowserDocumentDrafts({
                 ...postPublishDraft,
                 annotationMutationGeneration: 4,
-                payload: {entities: [{contents: 'Accepted :1:f after reopen'}]},
+                payload: { entities: [{ contents: 'Accepted :1:f after reopen' }] },
             }),
         ).toBe(true);
 
@@ -994,8 +994,8 @@ describe('browser recovery diagnostics', () => {
         const prePublishCopy = makeWritableHandle('pre-publish-copy.pdf', '', 2_000);
         rememberFileHandle('pre-publish-copy', prePublishCopy.handle);
         const prePublishSource = await repo.registerFile(
-            new File([prePublishPicked.disk.bytes], 'pre-publish-foreign.pdf', {lastModified: prePublishPicked.disk.lastModified}),
-            {saveHandle: prePublishPicked.handle},
+            new File([prePublishPicked.disk.bytes], 'pre-publish-foreign.pdf', { lastModified: prePublishPicked.disk.lastModified }),
+            { saveHandle: prePublishPicked.handle },
         );
         const prePublishWorking = await repo.cloneAsWorkingCopy(prePublishSource);
         const prePublishEntry = await repo.requireEntry(prePublishWorking);
@@ -1004,7 +1004,7 @@ describe('browser recovery diagnostics', () => {
         prePublishPicked.disk.lastModified = 5_000;
 
         // (a) No pendingPublish across close & reopen.
-        expect(await prePublishEntry.doc!.materialize(true)).toMatchObject({id: 1, foreign: 'staged'});
+        expect(await prePublishEntry.doc!.materialize(true)).toMatchObject({ id: 1, foreign: 'staged' });
         await repo.release(prePublishWorking);
         const reopenedPrePublish = await repo.requireEntry(prePublishWorking);
         expect(reopenedPrePublish.doc?.state().current?.foreign).toBe('staged');
@@ -1015,7 +1015,7 @@ describe('browser recovery diagnostics', () => {
                 workingCopyRef: prePublishWorking,
                 workingByteRevision: prePublishToken,
                 annotationMutationGeneration: 1,
-                payload: {entities: [{contents: 'Rejected after pre-publish reopen'}]},
+                payload: { entities: [{ contents: 'Rejected after pre-publish reopen' }] },
             }),
         ).toBe(false);
 
@@ -1024,7 +1024,7 @@ describe('browser recovery diagnostics', () => {
             await stage('unmatched-staged-witness');
             throw new Error('crash before write');
         });
-        await expect(repo.save(prePublishWorking, prePublishToken, {saveAs: 'handle:pre-publish-copy'})).rejects.toThrow(
+        await expect(repo.save(prePublishWorking, prePublishToken, { saveAs: 'handle:pre-publish-copy' })).rejects.toThrow(
             'crash before write',
         );
         unadoptedSpy.mockRestore();
@@ -1038,7 +1038,7 @@ describe('browser recovery diagnostics', () => {
                 workingCopyRef: prePublishWorking,
                 workingByteRevision: prePublishToken,
                 annotationMutationGeneration: 2,
-                payload: {entities: [{contents: 'Rejected after unadopted reopen'}]},
+                payload: { entities: [{ contents: 'Rejected after unadopted reopen' }] },
             }),
         ).toBe(false);
 
@@ -1047,7 +1047,7 @@ describe('browser recovery diagnostics', () => {
             await realPublish(dest, src, expected, stage, reserve);
             throw new Error('crash after write before ack');
         });
-        await expect(repo.save(prePublishWorking, prePublishToken, {saveAs: 'handle:pre-publish-copy'})).rejects.toThrow(
+        await expect(repo.save(prePublishWorking, prePublishToken, { saveAs: 'handle:pre-publish-copy' })).rejects.toThrow(
             'crash after write before ack',
         );
         adoptedSpy.mockRestore();
@@ -1063,7 +1063,7 @@ describe('browser recovery diagnostics', () => {
                 workingCopyRef: prePublishWorking,
                 workingByteRevision: prePublishToken,
                 annotationMutationGeneration: 3,
-                payload: {entities: [{contents: 'Rejected old :1 after adopted reopen'}]},
+                payload: { entities: [{ contents: 'Rejected old :1 after adopted reopen' }] },
             }),
         ).toBe(false);
         expect(
@@ -1073,7 +1073,7 @@ describe('browser recovery diagnostics', () => {
                 workingCopyRef: prePublishWorking,
                 workingByteRevision: adoptedToken,
                 annotationMutationGeneration: 4,
-                payload: {entities: [{contents: 'Accepted :1:f after adopted reopen'}]},
+                payload: { entities: [{ contents: 'Accepted :1:f after adopted reopen' }] },
             }),
         ).toBe(true);
 
@@ -1082,8 +1082,8 @@ describe('browser recovery diagnostics', () => {
         const rescueCopy = makeWritableHandle('rescue-copy.pdf', '', 2_000);
         rememberFileHandle('rescue-copy', rescueCopy.handle);
         const rescueSource = await repo.registerFile(
-            new File([rescuePicked.disk.bytes], 'rescue.pdf', {lastModified: rescuePicked.disk.lastModified}),
-            {saveHandle: rescuePicked.handle},
+            new File([rescuePicked.disk.bytes], 'rescue.pdf', { lastModified: rescuePicked.disk.lastModified }),
+            { saveHandle: rescuePicked.handle },
         );
         const rescueWorking = await repo.cloneAsWorkingCopy(rescueSource);
         const rescueEntry = await repo.requireEntry(rescueWorking);
@@ -1099,7 +1099,7 @@ describe('browser recovery diagnostics', () => {
                 await file.writeAt(base, extra);
                 return base + extra.byteLength;
             },
-            {allowForeignBase: true},
+            { allowForeignBase: true },
         );
         expect(lease).not.toBeNull();
         expect(rescueEntry.doc?.state().current?.foreign).toBe('staged');
@@ -1111,14 +1111,14 @@ describe('browser recovery diagnostics', () => {
                 workingCopyRef: rescueWorking,
                 workingByteRevision: rescueToken,
                 annotationMutationGeneration: 1,
-                payload: {entities: [{contents: 'Rejected during stageAppend foreign staging'}]},
+                payload: { entities: [{ contents: 'Rejected during stageAppend foreign staging' }] },
             }),
         ).toBe(false);
-        expect(await repo.save(rescueWorking, rescueToken, {commit: lease!})).toEqual({status: 'conflict'});
+        expect(await repo.save(rescueWorking, rescueToken, { commit: lease! })).toEqual({ status: 'conflict' });
         const committedRescueToken = repo.tokenOf(rescueEntry);
         expect(committedRescueToken).not.toBe(rescueToken);
         await repo.retainRevisions(rescueWorking, [rescueToken, committedRescueToken]);
-        expect(await repo.save(rescueWorking, committedRescueToken, {saveAs: 'handle:rescue-copy'})).toMatchObject({status: 'saved'});
+        expect(await repo.save(rescueWorking, committedRescueToken, { saveAs: 'handle:rescue-copy' })).toMatchObject({ status: 'saved' });
         expect(new TextDecoder().decode(rescueCopy.disk.bytes)).toBe('%PDF-1.7 rescue-foreign +edit');
 
         // S6: Undo to r1 restores foreign bytes with token `:1:f`, rejects original `:1` drafts, and accepts `:1:f` drafts (including after reopen).
@@ -1133,7 +1133,7 @@ describe('browser recovery diagnostics', () => {
                 workingCopyRef: rescueWorking,
                 workingByteRevision: rescueToken,
                 annotationMutationGeneration: 2,
-                payload: {entities: [{contents: 'Rejected stale :1 after undo to foreign r1'}]},
+                payload: { entities: [{ contents: 'Rejected stale :1 after undo to foreign r1' }] },
             }),
         ).toBe(false);
         const restoredForeignDraft: IWorkspaceCheckpointAnnotationRecovery = {
@@ -1142,7 +1142,7 @@ describe('browser recovery diagnostics', () => {
             workingCopyRef: rescueWorking,
             workingByteRevision: restoredForeignToken,
             annotationMutationGeneration: 3,
-            payload: {entities: [{contents: 'Accepted :1:f after undo to foreign r1'}]},
+            payload: { entities: [{ contents: 'Accepted :1:f after undo to foreign r1' }] },
         };
         expect(await api.setBrowserDocumentDrafts(restoredForeignDraft)).toBe(true);
         await repo.release(rescueWorking);
@@ -1156,14 +1156,14 @@ describe('browser recovery diagnostics', () => {
                 workingCopyRef: rescueWorking,
                 workingByteRevision: rescueToken,
                 annotationMutationGeneration: 4,
-                payload: {entities: [{contents: 'Rejected stale :1 after reopen of undone foreign r1'}]},
+                payload: { entities: [{ contents: 'Rejected stale :1 after reopen of undone foreign r1' }] },
             }),
         ).toBe(false);
         expect(
             await api.setBrowserDocumentDrafts({
                 ...restoredForeignDraft,
                 annotationMutationGeneration: 5,
-                payload: {entities: [{contents: 'Accepted :1:f after reopen of undone foreign r1'}]},
+                payload: { entities: [{ contents: 'Accepted :1:f after reopen of undone foreign r1' }] },
             }),
         ).toBe(true);
 
@@ -1177,10 +1177,10 @@ describe('browser recovery diagnostics', () => {
         });
         const untitledEntry = await repo.requireEntry(untitledRef);
         const untitledR1Token = repo.tokenOf(untitledEntry);
-        await repo.write(untitledRef, new TextEncoder().encode('%PDF-1.7 untitled r2'), {expectedDocumentRevisionToken: untitledR1Token});
+        await repo.write(untitledRef, new TextEncoder().encode('%PDF-1.7 untitled r2'), { expectedDocumentRevisionToken: untitledR1Token });
         const untitledR2Token = repo.tokenOf(untitledEntry);
         await repo.retainRevisions(untitledRef, [untitledR1Token, untitledR2Token]);
-        expect(await repo.save(untitledRef, untitledR2Token, {saveAs: 'handle:untitled-copy'})).toMatchObject({status: 'saved'});
+        expect(await repo.save(untitledRef, untitledR2Token, { saveAs: 'handle:untitled-copy' })).toMatchObject({ status: 'saved' });
         await repo.restoreRevision(untitledRef, untitledR1Token, untitledR2Token);
         expect(untitledEntry.doc?.state().current?.foreign).toBeUndefined();
         const untitledDraft: IWorkspaceCheckpointAnnotationRecovery = {
@@ -1189,26 +1189,27 @@ describe('browser recovery diagnostics', () => {
             workingCopyRef: untitledRef,
             workingByteRevision: untitledR1Token,
             annotationMutationGeneration: 1,
-            payload: {entities: [{contents: 'Valid draft on undone untitled r1'}]},
+            payload: { entities: [{ contents: 'Valid draft on undone untitled r1' }] },
         };
         expect(await api.setBrowserDocumentDrafts(untitledDraft)).toBe(true);
         expect(untitledEntry.doc?.state().drafts).toEqual(untitledDraft);
     });
 
     it('withholds a pre-stageAppend :1 draft during workspace recovery when foreign bytes are staged (:1:s) while keeping ADR 0010 rescue working', async () => {
-        const {repo, api, store} = await recovery();
-        const {rememberFileHandle} = await import('@app/platform/browser/browserPublication');
-        const {nextTick, ref} = await import('vue');
-        const {useWorkspaceDocumentSessions} = await import('@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions');
-        const {restoreWorkspaceCheckpoint} = await import('@app/modules/workspace-shell/checkpoint/restoreWorkspaceCheckpoint');
-        const {createWorkspaceExposeFixture} = await import('@tests/unit/app/modules/workspace-shell/workspaceTestFixtures');
-        vi.stubGlobal('useToast', () => ({add: vi.fn()}));
+        const { repo, api, store } = await recovery();
+        const { rememberFileHandle } = await import('@app/platform/browser/browserPublication');
+        const { nextTick, ref } = await import('vue');
+        const { useWorkspaceDocumentSessions } =
+            await import('@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions');
+        const { restoreWorkspaceCheckpoint } = await import('@app/modules/workspace-shell/checkpoint/restoreWorkspaceCheckpoint');
+        const { createWorkspaceExposeFixture } = await import('@tests/unit/app/modules/workspace-shell/workspaceTestFixtures');
+        vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
 
-        const disk = {bytes: new TextEncoder().encode('%PDF-1.7 original'), lastModified: 1_000};
+        const disk = { bytes: new TextEncoder().encode('%PDF-1.7 original'), lastModified: 1_000 };
         const handle: FileSystemFileHandle = {
             ...createFileSystemFileHandle({
                 name: 'staged-recovery.pdf',
-                getFile: async () => new File([disk.bytes], 'staged-recovery.pdf', {lastModified: disk.lastModified}),
+                getFile: async () => new File([disk.bytes], 'staged-recovery.pdf', { lastModified: disk.lastModified }),
             }),
             createWritable: async () => {
                 const chunks: Uint8Array<ArrayBuffer>[] = [];
@@ -1229,7 +1230,7 @@ describe('browser recovery diagnostics', () => {
                 }) satisfies FileSystemWritableFileStream;
             },
         };
-        const sourceRef = await repo.registerFile(new File([disk.bytes], 'staged-recovery.pdf', {lastModified: disk.lastModified}), {
+        const sourceRef = await repo.registerFile(new File([disk.bytes], 'staged-recovery.pdf', { lastModified: disk.lastModified }), {
             saveHandle: handle,
         });
         const workingRef = await repo.cloneAsWorkingCopy(sourceRef);
@@ -1245,7 +1246,7 @@ describe('browser recovery diagnostics', () => {
             workingCopyRef: workingRef,
             workingByteRevision: originalToken,
             annotationMutationGeneration: 1,
-            payload: {entities: [{contents: 'Draft from original PDF before external replacement'}]},
+            payload: { entities: [{ contents: 'Draft from original PDF before external replacement' }] },
         };
         expect(await api.setBrowserDocumentDrafts(originalDraft)).toBe(true);
 
@@ -1260,7 +1261,7 @@ describe('browser recovery diagnostics', () => {
                 await file.writeAt(base, extra);
                 return base + extra.byteLength;
             },
-            {allowForeignBase: true},
+            { allowForeignBase: true },
         );
         expect(lease).not.toBeNull();
         expect(entry.doc?.state().current?.foreign).toBe('staged');
@@ -1281,15 +1282,15 @@ describe('browser recovery diagnostics', () => {
         expect(reopenedRevision.token).not.toBe(originalDraft.workingByteRevision);
 
         // 4. Exercise restoreWorkspaceCheckpoint (applyAnnotationRecovery): must reject `:1` onto `:1:s`, hold drafts on disk, and not replay.
-        const tabs = ref<Array<{id: string}>>([]);
-        const documentSessions = useWorkspaceDocumentSessions({activeTabId: ref(null), tabs});
+        const tabs = ref<Array<{ id: string }>>([]);
+        const documentSessions = useWorkspaceDocumentSessions({ activeTabId: ref(null), tabs });
         const settleDrafts = vi.fn();
         const restoreCanonicalAnnotationRecovery = vi.fn();
         const restoring = restoreWorkspaceCheckpoint(claimed!, {
             activeTabId: ref(null),
             documentSessions,
             restoreGraph: (checkpoint) => {
-                tabs.value = checkpoint.tabs.map((tab) => ({id: tab.tabId}));
+                tabs.value = checkpoint.tabs.map((tab) => ({ id: tab.tabId }));
             },
             activateTab: () => {},
         });
@@ -1304,7 +1305,7 @@ describe('browser recovery diagnostics', () => {
                     await session.runOpen(
                         {
                             kind: 'restore',
-                            target: {fileName: 'staged-recovery.pdf', originalPath: recoveredTab!.sourceRef!},
+                            target: { fileName: 'staged-recovery.pdf', originalPath: recoveredTab!.sourceRef! },
                         },
                         async () => {
                             session.commitFile({
@@ -1313,7 +1314,7 @@ describe('browser recovery diagnostics', () => {
                                 isDjvu: false,
                                 revisionInfo: reopenedRevision,
                             });
-                            return {presentation: Promise.resolve({status: 'presented' as const})};
+                            return { presentation: Promise.resolve({ status: 'presented' as const }) };
                         },
                     ).finished;
                     return true;
@@ -1340,11 +1341,11 @@ describe('browser recovery diagnostics', () => {
         expect(manifest.drafts).toBeDefined();
 
         // 5. Confirm ADR 0010 stageAppend -> save conflict -> Save As rescue still succeeds using pre-staging `:1` token.
-        const copyDisk = {bytes: new Uint8Array(), lastModified: 3_000};
+        const copyDisk = { bytes: new Uint8Array(), lastModified: 3_000 };
         const copyHandle: FileSystemFileHandle = {
             ...createFileSystemFileHandle({
                 name: 'staged-recovery-copy.pdf',
-                getFile: async () => new File([copyDisk.bytes], 'staged-recovery-copy.pdf', {lastModified: copyDisk.lastModified}),
+                getFile: async () => new File([copyDisk.bytes], 'staged-recovery-copy.pdf', { lastModified: copyDisk.lastModified }),
             }),
             createWritable: async () => {
                 const chunks: Uint8Array<ArrayBuffer>[] = [];
@@ -1374,24 +1375,24 @@ describe('browser recovery diagnostics', () => {
                 await file.writeAt(base, extra);
                 return base + extra.byteLength;
             },
-            {allowForeignBase: true},
+            { allowForeignBase: true },
         );
         expect(rescueLease).not.toBeNull();
-        expect(await repo.save(workingRef, originalToken, {commit: rescueLease!})).toEqual({status: 'conflict'});
+        expect(await repo.save(workingRef, originalToken, { commit: rescueLease! })).toEqual({ status: 'conflict' });
         const rev2Token = repo.tokenOf(reopenedEntry);
         expect(rev2Token).toBe(`drt1:browser:${docId}:2`);
-        expect(await repo.save(workingRef, rev2Token, {saveAs: 'handle:staged-recovery-copy'})).toMatchObject({status: 'saved'});
+        expect(await repo.save(workingRef, rev2Token, { saveAs: 'handle:staged-recovery-copy' })).toMatchObject({ status: 'saved' });
         expect(new TextDecoder().decode(copyDisk.bytes)).toBe('%PDF-1.7 externally replaced +rescued');
     });
 
     it('reports failed checkpoint naming honestly, retries after transient failure, and preserves an unnamed first byte edit for recovery', async () => {
-        const {store, repo, api} = await recovery();
-        const disk = {bytes: new TextEncoder().encode('%PDF-1.7 original'), lastModified: 1_000};
+        const { store, repo, api } = await recovery();
+        const disk = { bytes: new TextEncoder().encode('%PDF-1.7 original'), lastModified: 1_000 };
         const handle = createFileSystemFileHandle({
             name: 'first-edit.pdf',
-            getFile: async () => new File([disk.bytes], 'first-edit.pdf', {lastModified: disk.lastModified}),
+            getFile: async () => new File([disk.bytes], 'first-edit.pdf', { lastModified: disk.lastModified }),
         });
-        const sourceRef = await repo.registerFile(new File([disk.bytes], 'first-edit.pdf', {lastModified: disk.lastModified}), {
+        const sourceRef = await repo.registerFile(new File([disk.bytes], 'first-edit.pdf', { lastModified: disk.lastModified }), {
             saveHandle: handle,
         });
         const workingRef = await repo.cloneAsWorkingCopy(sourceRef);
@@ -1452,12 +1453,12 @@ describe('browser recovery diagnostics', () => {
     });
 
     it('keeps every recovered unsaved tab named in the checkpoint across consecutive reloads without duplicating tabs', async () => {
-        const {store, repo, api} = await recovery();
+        const { store, repo, api } = await recovery();
         const windowId = 'reload-two-tabs';
         const refA = createBrowserDocumentRef('first.pdf', 'dir-a');
         const refB = createBrowserDocumentRef('second.pdf', 'dir-b');
-        const docA = await createDocument(store, {id: 'dir-a', name: 'first.pdf', source: new Blob(['%PDF-1.7 A'])});
-        const docB = await createDocument(store, {id: 'dir-b', name: 'second.pdf', source: new Blob(['%PDF-1.7 B'])});
+        const docA = await createDocument(store, { id: 'dir-a', name: 'first.pdf', source: new Blob(['%PDF-1.7 A']) });
+        const docB = await createDocument(store, { id: 'dir-b', name: 'second.pdf', source: new Blob(['%PDF-1.7 B']) });
         await docA.close();
         await docB.close();
         const layout = {
@@ -1465,8 +1466,8 @@ describe('browser recovery diagnostics', () => {
             capturedAt: 1_000,
             activePaneId: 'pane-1',
             activeTabId: 'tab-a',
-            layout: {type: 'leaf', paneId: 'pane-1'},
-            panes: [{paneId: 'pane-1', tabIds: ['tab-a', 'tab-b'], activeTabId: 'tab-a'}],
+            layout: { type: 'leaf', paneId: 'pane-1' },
+            panes: [{ paneId: 'pane-1', tabIds: ['tab-a', 'tab-b'], activeTabId: 'tab-a' }],
             tabs: [
                 {
                     tabId: 'tab-a',
@@ -1496,8 +1497,8 @@ describe('browser recovery diagnostics', () => {
         };
         await writeWorkspaceCheckpoint(store.port, windowId, {
             tabs: {
-                'dir-a': {directory: 'dir-a', view: null},
-                'dir-b': {directory: 'dir-b', view: null},
+                'dir-a': { directory: 'dir-a', view: null },
+                'dir-b': { directory: 'dir-b', view: null },
             },
             layout,
         });
@@ -1526,11 +1527,11 @@ describe('browser recovery diagnostics', () => {
     });
 
     it('restores a two-tab browser checkpoint when one tab has malformed drafts, keeping the sibling tab, reopened document, and draft file intact', async () => {
-        const {store, repo, api, diagnostics} = await recovery();
+        const { store, repo, api, diagnostics } = await recovery();
         const windowId = 'two-tab-malformed-draft';
         const healthyRef = createBrowserDocumentRef('healthy.pdf', 'dir-healthy');
         const malformedRef = createBrowserDocumentRef('malformed.pdf', 'dir-malformed');
-        const healthyDoc = await createDocument(store, {id: 'dir-healthy', name: 'healthy.pdf', source: new Blob(['%PDF-1.7 HEALTHY'])});
+        const healthyDoc = await createDocument(store, { id: 'dir-healthy', name: 'healthy.pdf', source: new Blob(['%PDF-1.7 HEALTHY']) });
         const malformedDoc = await createDocument(store, {
             id: 'dir-malformed',
             name: 'malformed.pdf',
@@ -1543,7 +1544,7 @@ describe('browser recovery diagnostics', () => {
             workingCopyRef: healthyRef,
             workingByteRevision: 'drt1:browser:dir-healthy:1',
             annotationMutationGeneration: 3,
-            payload: {entities: [{contents: 'Healthy sibling note'}]},
+            payload: { entities: [{ contents: 'Healthy sibling note' }] },
         };
         await healthyDoc.setDrafts(1, healthyDrafts);
         await malformedDoc.setDrafts(1, {
@@ -1552,7 +1553,7 @@ describe('browser recovery diagnostics', () => {
             workingCopyRef: 42,
             workingByteRevision: '',
             annotationMutationGeneration: -5,
-            payload: {entities: [{contents: 'Kept raw draft on disk'}]},
+            payload: { entities: [{ contents: 'Kept raw draft on disk' }] },
         });
 
         const malformedManifest = JSON.parse(new TextDecoder().decode(await store.port.read('documents/dir-malformed/manifest.json'))) as {
@@ -1567,16 +1568,16 @@ describe('browser recovery diagnostics', () => {
 
         await writeWorkspaceCheckpoint(store.port, windowId, {
             tabs: {
-                'dir-healthy': {directory: 'dir-healthy', view: null},
-                'dir-malformed': {directory: 'dir-malformed', view: null},
+                'dir-healthy': { directory: 'dir-healthy', view: null },
+                'dir-malformed': { directory: 'dir-malformed', view: null },
             },
             layout: {
                 version: 1,
                 capturedAt: 2_000,
                 activePaneId: 'pane-1',
                 activeTabId: 'tab-healthy',
-                layout: {type: 'leaf', paneId: 'pane-1'},
-                panes: [{paneId: 'pane-1', tabIds: ['tab-healthy', 'tab-malformed'], activeTabId: 'tab-healthy'}],
+                layout: { type: 'leaf', paneId: 'pane-1' },
+                panes: [{ paneId: 'pane-1', tabIds: ['tab-healthy', 'tab-malformed'], activeTabId: 'tab-healthy' }],
                 tabs: [
                     {
                         tabId: 'tab-healthy',
@@ -1659,7 +1660,7 @@ describe('browser recovery diagnostics', () => {
                 workingCopyRef: malformedRef,
                 workingByteRevision: reopenedRevision,
                 annotationMutationGeneration: 1,
-                payload: {entities: [{contents: 'must not overwrite'}]},
+                payload: { entities: [{ contents: 'must not overwrite' }] },
             }),
         ).toBe(false);
         expect(await store.port.read(malformedDraftPath)).toEqual(draftBytesBefore);
@@ -1667,20 +1668,21 @@ describe('browser recovery diagnostics', () => {
         // Verify the real restoreWorkspaceCheckpoint + createWorkspaceDocumentRecovery flow installs
         // a failed draft hold for annotationRecoveryInvalid tabs, blocking BOTH page mutations
         // (commitDrafts()) and Save (commitDrafts('reported')) while keeping the draft file intact.
-        const {nextTick, ref} = await import('vue');
-        const {createWorkspaceDocumentRecovery} = await import('@app/modules/workspace-shell/checkpoint/createWorkspaceDocumentRecovery');
-        const {restoreWorkspaceCheckpoint} = await import('@app/modules/workspace-shell/checkpoint/restoreWorkspaceCheckpoint');
-        const {useWorkspaceDocumentSessions} = await import('@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions');
-        const {createWorkspaceExposeFixture} = await import('@tests/unit/app/modules/workspace-shell/workspaceTestFixtures');
-        vi.stubGlobal('useToast', () => ({add: vi.fn()}));
+        const { nextTick, ref } = await import('vue');
+        const { createWorkspaceDocumentRecovery } = await import('@app/modules/workspace-shell/checkpoint/createWorkspaceDocumentRecovery');
+        const { restoreWorkspaceCheckpoint } = await import('@app/modules/workspace-shell/checkpoint/restoreWorkspaceCheckpoint');
+        const { useWorkspaceDocumentSessions } =
+            await import('@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions');
+        const { createWorkspaceExposeFixture } = await import('@tests/unit/app/modules/workspace-shell/workspaceTestFixtures');
+        vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
         const platformWindowTabs = await import('@app/utils/platformWindowTabs');
         const setDraftsSpy = vi.fn(api.setBrowserDocumentDrafts);
         vi.spyOn(platformWindowTabs, 'getWindowTabsCapability').mockReturnValue({
             setDocumentDrafts: setDraftsSpy,
         } as never);
         const reportFailure = vi.fn();
-        const tabs = ref<Array<{id: string}>>([]);
-        const documentSessions = useWorkspaceDocumentSessions({activeTabId: ref(null), tabs});
+        const tabs = ref<Array<{ id: string }>>([]);
+        const documentSessions = useWorkspaceDocumentSessions({ activeTabId: ref(null), tabs });
         const reopenedHealthyRevision = await repo.getDocumentRevision(healthyRef);
         const reopenedMalformedRevision = await repo.getDocumentRevision(malformedRef);
         const restoreCanonicalHealthy = vi.fn();
@@ -1690,7 +1692,7 @@ describe('browser recovery diagnostics', () => {
             activeTabId: ref(null),
             documentSessions,
             restoreGraph: (checkpoint) => {
-                tabs.value = checkpoint.tabs.map((tab) => ({id: tab.tabId}));
+                tabs.value = checkpoint.tabs.map((tab) => ({ id: tab.tabId }));
             },
             activateTab: () => {},
         });
@@ -1706,7 +1708,7 @@ describe('browser recovery diagnostics', () => {
                     await healthySession.runOpen(
                         {
                             kind: 'restore',
-                            target: {fileName: 'healthy.pdf', originalPath: healthyRef},
+                            target: { fileName: 'healthy.pdf', originalPath: healthyRef },
                         },
                         async () => {
                             healthySession.commitFile({
@@ -1715,7 +1717,7 @@ describe('browser recovery diagnostics', () => {
                                 isDjvu: false,
                                 revisionInfo: reopenedHealthyRevision,
                             });
-                            return {presentation: Promise.resolve({status: 'presented' as const})};
+                            return { presentation: Promise.resolve({ status: 'presented' as const }) };
                         },
                     ).finished;
                     return true;
@@ -1741,7 +1743,7 @@ describe('browser recovery diagnostics', () => {
                     }),
                 }) as never,
             pdfDocumentAnnotations: {
-                application: ref({store: {subscribe: () => () => undefined}}),
+                application: ref({ store: { subscribe: () => () => undefined } }),
                 textBoxDrafts: new Map(),
                 joinRead: () => null,
                 commentsStatus: ref('ready'),
@@ -1752,8 +1754,8 @@ describe('browser recovery diagnostics', () => {
                 restoreAnnotationNoteDraft: () => undefined,
             },
             metadata: {
-                bookmarkState: {bookmarkItems: ref([])},
-                pageLabelState: {pageLabelRanges: ref([])},
+                bookmarkState: { bookmarkItems: ref([]) },
+                pageLabelState: { pageLabelRanges: ref([]) },
                 captureRecovery: () => ({}),
                 restoreRecovery: () => undefined,
             } as never,
@@ -1768,7 +1770,7 @@ describe('browser recovery diagnostics', () => {
                     await malformedSession.runOpen(
                         {
                             kind: 'restore',
-                            target: {fileName: 'malformed.pdf', originalPath: malformedRef},
+                            target: { fileName: 'malformed.pdf', originalPath: malformedRef },
                         },
                         async () => {
                             malformedSession.commitFile({
@@ -1777,7 +1779,7 @@ describe('browser recovery diagnostics', () => {
                                 isDjvu: false,
                                 revisionInfo: reopenedMalformedRevision,
                             });
-                            return {presentation: Promise.resolve({status: 'presented' as const})};
+                            return { presentation: Promise.resolve({ status: 'presented' as const }) };
                         },
                     ).finished;
                     return true;
@@ -1802,13 +1804,13 @@ describe('browser recovery diagnostics', () => {
     });
 
     it('persists requiresSaveAsOnFirstSave and re-arms browser signed-original overwrite guard across orphan recovery', async () => {
-        const {repo, api, store} = await recovery();
+        const { repo, api, store } = await recovery();
         const {
             getBrowserProtectedSignedOriginal,
             registerBrowserProtectedSignedOriginal,
             resetInMemoryBrowserProtectedSignedOriginalsForTests,
         } = await import('@app/platform/browser/browserSignedOriginalProtection');
-        const {savePdfAsFromWorkingCopy, saveWorkingBytesToSource} = await import('@app/platform/browser-api/browserSaveTargets');
+        const { savePdfAsFromWorkingCopy, saveWorkingBytesToSource } = await import('@app/platform/browser-api/browserSaveTargets');
 
         const originalBytes = new TextEncoder().encode('%PDF-1.7 signed-original\n%%EOF\n');
         const editedBytes = new TextEncoder().encode('%PDF-1.7 edited-copy\n%%EOF\n');
@@ -1818,7 +1820,7 @@ describe('browser recovery diagnostics', () => {
         const originalHandle = Object.assign(
             createFileSystemFileHandle({
                 name: 'signed-orphan.pdf',
-                getFile: async () => new File([originalBytes], 'signed-orphan.pdf', {type: 'application/pdf', lastModified: 1_000}),
+                getFile: async () => new File([originalBytes], 'signed-orphan.pdf', { type: 'application/pdf', lastModified: 1_000 }),
                 isSameEntry: async (other) => other === originalHandle || other === aliasHandle,
             }),
             {
@@ -1829,7 +1831,7 @@ describe('browser recovery diagnostics', () => {
         const aliasHandle = Object.assign(
             createFileSystemFileHandle({
                 name: 'signed-orphan.pdf',
-                getFile: async () => new File([originalBytes], 'signed-orphan.pdf', {type: 'application/pdf', lastModified: 1_000}),
+                getFile: async () => new File([originalBytes], 'signed-orphan.pdf', { type: 'application/pdf', lastModified: 1_000 }),
                 isSameEntry: async (other) => other === originalHandle || other === aliasHandle,
             }),
             {
@@ -1838,13 +1840,13 @@ describe('browser recovery diagnostics', () => {
             },
         ) as unknown as FileSystemFileHandle;
 
-        const sourceRef = await repo.registerFile(new File([originalBytes], 'signed-orphan.pdf', {lastModified: 1_000}), {
+        const sourceRef = await repo.registerFile(new File([originalBytes], 'signed-orphan.pdf', { lastModified: 1_000 }), {
             saveHandle: originalHandle,
         });
         const workingRef = await repo.cloneAsWorkingCopy(sourceRef);
         const workingEntry = await repo.requireEntry(workingRef);
         const token = repo.tokenOf(workingEntry);
-        await repo.write(workingRef, editedBytes, {expectedDocumentRevisionToken: token});
+        await repo.write(workingRef, editedBytes, { expectedDocumentRevisionToken: token });
         await registerBrowserProtectedSignedOriginal(workingRef);
         expect(getBrowserProtectedSignedOriginal(workingRef)).not.toBeNull();
 
@@ -1872,15 +1874,15 @@ describe('browser recovery diagnostics', () => {
         const recoveredRev = await repo.getDocumentRevision(recoveredTab.workingCopyRef!);
         // Direct Save to the original handle must be rejected.
         await expect(
-            saveWorkingBytesToSource(recoveredTab.workingCopyRef!, {expectedDocumentRevisionToken: recoveredRev.token}),
+            saveWorkingBytesToSource(recoveredTab.workingCopyRef!, { expectedDocumentRevisionToken: recoveredRev.token }),
         ).rejects.toThrow('Cannot overwrite the signed original PDF');
 
         // Save As choosing an alias of the original handle must also be rejected even without forbidOverwriteOriginal.
         const showSaveFilePicker = vi.fn(async () => aliasHandle);
-        vi.stubGlobal('window', {showSaveFilePicker});
+        vi.stubGlobal('window', { showSaveFilePicker });
         try {
             await expect(
-                savePdfAsFromWorkingCopy(recoveredTab.workingCopyRef!, undefined, {expectedDocumentRevisionToken: recoveredRev.token}),
+                savePdfAsFromWorkingCopy(recoveredTab.workingCopyRef!, undefined, { expectedDocumentRevisionToken: recoveredRev.token }),
             ).rejects.toThrow('Cannot overwrite the signed original PDF');
             expect(originalCreateWritable).not.toHaveBeenCalled();
         } finally {
@@ -1921,13 +1923,13 @@ describe('browser recovery claim interleavings', () => {
             externalHolder: fc.constantFrom<'none' | 'closing' | 'live'>('none', 'none', 'closing', 'live'),
             hasShownLayout: fc.boolean(),
         });
-        const regressionSamples = fc.sample(fc.tuple(fc.scheduler(), scenarioArb), {seed: 21_061, numRuns: 58});
+        const regressionSamples = fc.sample(fc.tuple(fc.scheduler(), scenarioArb), { seed: 21_061, numRuns: 58 });
         const closingLeaseOutlivesWindowLockExample = regressionSamples[16]!;
         const competingRestartsRaceExample = regressionSamples[57]!;
         const liveHolderKeepsCheckpointExample: [
             fc.Scheduler,
-            {windowCount: 2 | 3; externalHolder: 'none' | 'closing' | 'live'; hasShownLayout: boolean},
-        ] = [fc.sample(fc.scheduler(), {seed: 21_062, numRuns: 1})[0]!, {windowCount: 2, externalHolder: 'live', hasShownLayout: true}];
+            { windowCount: 2 | 3; externalHolder: 'none' | 'closing' | 'live'; hasShownLayout: boolean },
+        ] = [fc.sample(fc.scheduler(), { seed: 21_062, numRuns: 1 })[0]!, { windowCount: 2, externalHolder: 'live', hasShownLayout: true }];
 
         await fc.assert(
             fc.asyncProperty(fc.scheduler(), scenarioArb, async (scheduler, scenario) => {
@@ -1936,7 +1938,7 @@ describe('browser recovery claim interleavings', () => {
                 try {
                     const copyRef = createBrowserDocumentRef('copy.pdf', 'copy-directory');
                     const layout = scenario.hasShownLayout ? shownCheckpointLayout(copyRef, 1_000) : null;
-                    const {ref} = await seedClosedWindowDraft(cluster.basePort, {layout});
+                    const { ref } = await seedClosedWindowDraft(cluster.basePort, { layout });
 
                     if (scenario.externalHolder !== 'none') {
                         releaseExternal = await cluster.lockManager.acquireExternal('evb-document:copy-directory');
@@ -2003,7 +2005,7 @@ describe('browser recovery claim interleavings', () => {
                         expect(tab?.workingCopyLost).not.toBe(true);
                         expect(tab?.annotationRecovery).toMatchObject({
                             workingCopyRef: ref,
-                            payload: {entities: [{contents: 'Copy note'}]},
+                            payload: { entities: [{ contents: 'Copy note' }] },
                         });
                     } else {
                         // Persistence: an unclaimed checkpoint must remain on the port for a later window.
@@ -2036,7 +2038,7 @@ describe('browser recovery claim interleavings', () => {
             const cluster = createBrowserRecoveryCluster();
             let releaseClosingDoc = await cluster.lockManager.acquireExternal('evb-document:copy-directory');
             try {
-                const {ref} = await seedClosedWindowDraft(cluster.basePort);
+                const { ref } = await seedClosedWindowDraft(cluster.basePort);
                 const starter = await cluster.spawnWindow('201');
                 cluster.lockManager.setHooks({
                     onRequest: (name) => {
@@ -2050,7 +2052,7 @@ describe('browser recovery claim interleavings', () => {
                 expect(claimed?.tabs).toHaveLength(1);
                 expect(claimed?.tabs[0]).toMatchObject({
                     workingCopyRef: ref,
-                    annotationRecovery: {workingCopyRef: ref, payload: {entities: [{contents: 'Copy note'}]}},
+                    annotationRecovery: { workingCopyRef: ref, payload: { entities: [{ contents: 'Copy note' }] } },
                 });
             } finally {
                 releaseClosingDoc?.();
@@ -2064,13 +2066,13 @@ describe('browser recovery claim interleavings', () => {
             let releaseLiveDoc = await cluster.lockManager.acquireExternal('evb-document:copy-directory');
             try {
                 const copyRef = createBrowserDocumentRef('copy.pdf', 'copy-directory');
-                const {ref} = await seedClosedWindowDraft(cluster.basePort, {layout: shownCheckpointLayout(copyRef, 1_000)});
+                const { ref } = await seedClosedWindowDraft(cluster.basePort, { layout: shownCheckpointLayout(copyRef, 1_000) });
                 const first = await cluster.spawnWindow('202');
                 const docLeaseRequests: LockOptions[] = [];
                 cluster.lockManager.setHooks({
                     onRequest: (name, options) => {
                         if (name === 'evb-document:copy-directory') {
-                            docLeaseRequests.push({...options});
+                            docLeaseRequests.push({ ...options });
                         }
                     },
                 });
@@ -2098,28 +2100,34 @@ describe('browser recovery claim interleavings', () => {
             const cluster = createBrowserRecoveryCluster();
             const releaseHeldDoc = await cluster.lockManager.acquireExternal('evb-document:held-directory');
             try {
-                const store: IDocumentStore = {port: cluster.basePort, publication: browserPublication};
-                const {ref} = await seedClosedWindowDraft(cluster.basePort);
+                const store: IDocumentStore = { port: cluster.basePort, publication: browserPublication };
+                const { ref } = await seedClosedWindowDraft(cluster.basePort);
                 const heldRef = createBrowserDocumentRef('held.pdf', 'held-directory');
-                await (await createDocument(store, {id: 'held-directory', ext: 'pdf', source: new Blob(['%PDF-1.7'])})).close();
+                await (await createDocument(store, { id: 'held-directory', ext: 'pdf', source: new Blob(['%PDF-1.7']) })).close();
                 const copyLayout = shownCheckpointLayout(ref, 1_000);
-                const heldTab = {...copyLayout.tabs[0]!, tabId: 'tab-2', fileName: 'held.pdf', sourceRef: heldRef, workingCopyRef: heldRef};
+                const heldTab = {
+                    ...copyLayout.tabs[0]!,
+                    tabId: 'tab-2',
+                    fileName: 'held.pdf',
+                    sourceRef: heldRef,
+                    workingCopyRef: heldRef,
+                };
                 await writeWorkspaceCheckpoint(cluster.basePort, 'closed-window', {
                     tabs: {
-                        'copy-directory': {directory: 'copy-directory', view: null},
-                        'held-directory': {directory: 'held-directory', view: null},
+                        'copy-directory': { directory: 'copy-directory', view: null },
+                        'held-directory': { directory: 'held-directory', view: null },
                     },
                     layout: {
                         ...copyLayout,
-                        panes: [{paneId: 'pane-1', tabIds: ['tab-1', 'tab-2'], activeTabId: 'tab-1'}],
-                        tabs: [...copyLayout.tabs, {...heldTab, isDirty: false}],
+                        panes: [{ paneId: 'pane-1', tabIds: ['tab-1', 'tab-2'], activeTabId: 'tab-1' }],
+                        tabs: [...copyLayout.tabs, { ...heldTab, isDirty: false }],
                     },
                 });
-                const reloaded = await cluster.spawnWindow('204', {directOnly: true});
+                const reloaded = await cluster.spawnWindow('204', { directOnly: true });
                 const claimed = await reloaded.claimDirect('closed-window');
                 expect(claimed?.tabs.map((tab) => tab.workingCopyRef)).toEqual([ref, heldRef]);
                 expect(claimed?.tabs[0]).toMatchObject({
-                    annotationRecovery: {workingCopyRef: ref, payload: {entities: [{contents: 'Copy note'}]}},
+                    annotationRecovery: { workingCopyRef: ref, payload: { entities: [{ contents: 'Copy note' }] } },
                 });
             } finally {
                 releaseHeldDoc?.();
@@ -2132,12 +2140,12 @@ describe('browser recovery claim interleavings', () => {
             const cluster = createBrowserRecoveryCluster();
             let releaseGoneDoc = await cluster.lockManager.acquireExternal('evb-document:gone-directory');
             try {
-                const store: IDocumentStore = {port: cluster.basePort, publication: browserPublication};
-                const {ref} = await seedClosedWindowDraft(cluster.basePort);
+                const store: IDocumentStore = { port: cluster.basePort, publication: browserPublication };
+                const { ref } = await seedClosedWindowDraft(cluster.basePort);
                 const goneRef = createBrowserDocumentRef('copy.pdf', 'gone-directory');
-                await (await createDocument(store, {id: 'gone-directory', ext: 'pdf', source: new Blob(['%PDF-1.7'])})).close();
+                await (await createDocument(store, { id: 'gone-directory', ext: 'pdf', source: new Blob(['%PDF-1.7']) })).close();
                 await writeWorkspaceCheckpoint(cluster.basePort, 'newer-window', {
-                    tabs: {'gone-directory': {directory: 'gone-directory', view: null}},
+                    tabs: { 'gone-directory': { directory: 'gone-directory', view: null } },
                     layout: shownCheckpointLayout(goneRef, 2_000),
                 });
                 const starter = await cluster.spawnWindow('205');
@@ -2154,7 +2162,7 @@ describe('browser recovery claim interleavings', () => {
                 expect(claimed?.tabs).toHaveLength(1);
                 expect(claimed?.tabs[0]).toMatchObject({
                     workingCopyRef: ref,
-                    annotationRecovery: {workingCopyRef: ref, payload: {entities: [{contents: 'Copy note'}]}},
+                    annotationRecovery: { workingCopyRef: ref, payload: { entities: [{ contents: 'Copy note' }] } },
                 });
                 expect(claimed?.tabs.some((tab) => tab.workingCopyLost)).toBe(false);
                 expect((await readWorkspaceCheckpoints(cluster.basePort)).has('newer-window')).toBe(false);

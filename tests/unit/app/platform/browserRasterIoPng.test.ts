@@ -1,11 +1,11 @@
-import {createHash} from 'node:crypto';
-import {readFileSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {inflateSync} from 'node:zlib';
-import {beforeEach, describe, expect, it} from 'vitest';
-import {decode as decodePng, encode as encodePng} from 'fast-png';
-import {resolveWasmUrl} from '@app/platform/browser/loadWasmWithDeadline';
-import {PRECOMPILED_WASM_MODULE_MESSAGE_TYPE} from '@contracts/precompiledWasmModule';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { inflateSync } from 'node:zlib';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { decode as decodePng, encode as encodePng } from 'fast-png';
+import { resolveWasmUrl } from '@app/platform/browser/loadWasmWithDeadline';
+import { PRECOMPILED_WASM_MODULE_MESSAGE_TYPE } from '@contracts/precompiledWasmModule';
 import {
     BROWSER_RASTER_IO_WASM_PATH,
     isBrowserRasterIoWasmReady,
@@ -65,7 +65,7 @@ describe('browserRasterIoWasm preview RGB PNG (W06-1)', () => {
             expect(inflated[y * rowStride]).toBe(2);
         }
 
-        const jsPng = encodePng({width, height, data: rgb, channels: 3, depth: 8}, {zlib: {level: 1}});
+        const jsPng = encodePng({ width, height, data: rgb, channels: 3, depth: 8 }, { zlib: { level: 1 } });
         const decodedWasm = decodePng(wasmPng!);
         const decodedJs = decodePng(jsPng);
         expect(decodedWasm.width).toBe(width);
@@ -93,18 +93,18 @@ describe('browserRasterIoWasm preview RGB PNG (W06-1)', () => {
     });
 
     it('routes browserScanCleanup.worker.ts encode-png to instant JS fallback when unready and to Wasm once precompiled module arrives', async () => {
-        const posted: Array<{message: unknown; transfer: Transferable[] | undefined}> = [];
+        const posted: Array<{ message: unknown; transfer: Transferable[] | undefined }> = [];
         let messageListener: ((event: MessageEvent<unknown>) => void) | null = null;
-        let nextPostResolve: ((entry: {message: unknown; transfer: Transferable[] | undefined}) => void) | null = null;
+        let nextPostResolve: ((entry: { message: unknown; transfer: Transferable[] | undefined }) => void) | null = null;
         const fakeSelf = {
-            location: {href: 'https://viewer.test/'},
+            location: { href: 'https://viewer.test/' },
             addEventListener(type: string, listener: (event: MessageEvent<unknown>) => void) {
                 if (type === 'message') {
                     messageListener = listener;
                 }
             },
             postMessage(message: unknown, transfer?: Transferable[]) {
-                const entry = {message, transfer};
+                const entry = { message, transfer };
                 posted.push(entry);
                 const resolve = nextPostResolve;
                 nextPostResolve = null;
@@ -132,14 +132,14 @@ describe('browserRasterIoWasm preview RGB PNG (W06-1)', () => {
             };
 
             const dispatchEncode = (id: number) =>
-                new Promise<{message: unknown; transfer: Transferable[] | undefined}>((resolve) => {
+                new Promise<{ message: unknown; transfer: Transferable[] | undefined }>((resolve) => {
                     nextPostResolve = resolve;
-                    messageListener!({data: {id, type: 'encode-png', payload: {ppm: makePpm()}}} as MessageEvent<unknown>);
+                    messageListener!({ data: { id, type: 'encode-png', payload: { ppm: makePpm() } } } as MessageEvent<unknown>);
                 });
 
             // 1. Before precompiled Wasm module arrives: uses fast-png JS fallback immediately (filter type 0).
             const jsReply = await dispatchEncode(1);
-            const jsPayload = jsReply.message as {ok: boolean; data: {png: Uint8Array}};
+            const jsPayload = jsReply.message as { ok: boolean; data: { png: Uint8Array } };
             expect(jsPayload.ok).toBe(true);
             const jsInflated = inflateSync(extractIdatBytes(jsPayload.data.png));
             expect(jsInflated[0]).toBe(0);
@@ -158,7 +158,7 @@ describe('browserRasterIoWasm preview RGB PNG (W06-1)', () => {
 
             // 3. Subsequent encode-png uses Rust Wasm Up-filtered fast PNG (filter type 2) with exact pixel match.
             const wasmReply = await dispatchEncode(2);
-            const wasmPayload = wasmReply.message as {ok: boolean; data: {png: Uint8Array}};
+            const wasmPayload = wasmReply.message as { ok: boolean; data: { png: Uint8Array } };
             expect(wasmPayload.ok).toBe(true);
             const wasmInflated = inflateSync(extractIdatBytes(wasmPayload.data.png));
             expect(wasmInflated[0]).toBe(2);

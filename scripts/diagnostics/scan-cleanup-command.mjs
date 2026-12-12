@@ -1,4 +1,4 @@
-import {spawn} from 'node:child_process';
+import { spawn } from 'node:child_process';
 
 export function runDiagnosticCommand(
     command,
@@ -7,7 +7,7 @@ export function runDiagnosticCommand(
         allowFailure = false,
         cwd,
         env = process.env,
-        onFailure = ({command: failedCommand, args: failedArgs, code, stderr, stdout}) =>
+        onFailure = ({ command: failedCommand, args: failedArgs, code, stderr, stdout }) =>
             new Error(
                 [`${failedCommand} ${failedArgs.join(' ')} exited with ${String(code)}`, stderr.trim(), stdout.trim()]
                     .filter(Boolean)

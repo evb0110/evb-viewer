@@ -4,7 +4,7 @@
         :unmount-on-hide="false"
         class="settings-details flex flex-col"
     >
-        <template #default="{open}">
+        <template #default="{ open }">
             <button
                 type="button"
                 class="settings-section-title is-toggle"
@@ -58,8 +58,8 @@ defineProps<{
     items: ISettingsShortcutItem[];
 }>();
 
-const {t} = useTypedI18n();
-const shortcutsOpen = defineModel<boolean>('open', {required: true});
+const { t } = useTypedI18n();
+const shortcutsOpen = defineModel<boolean>('open', { required: true });
 </script>
 
 <style lang="scss" scoped>

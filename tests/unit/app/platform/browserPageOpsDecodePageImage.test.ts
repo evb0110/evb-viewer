@@ -1,4 +1,4 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     FILE_REQUEST_HEADER,
     OPERATION_CODES,
@@ -8,8 +8,8 @@ import {
     RESPONSE_WRITTEN,
     WRITTEN_HEADER,
 } from '@contracts/browserPageOpsWasm.generated';
-import {PDF_PAGE_IMAGE_MAX_PIXELS} from '@contracts/pdfPageImage';
-import {stubFileReaderSync} from '@tests/helpers/browserStoreFakes';
+import { PDF_PAGE_IMAGE_MAX_PIXELS } from '@contracts/pdfPageImage';
+import { stubFileReaderSync } from '@tests/helpers/browserStoreFakes';
 
 const NativeWebAssembly = WebAssembly;
 
@@ -24,14 +24,14 @@ interface IHostImports {
 }
 
 interface IRangeLog {
-    slices: Array<{start: number; end: number}>;
+    slices: Array<{ start: number; end: number }>;
     wholeReads: number;
 }
 
 class RangeTrackingBlob extends Blob {
     public constructor(
         private readonly sourceBytes: Uint8Array,
-        public readonly log: IRangeLog = {slices: [], wholeReads: 0},
+        public readonly log: IRangeLog = { slices: [], wholeReads: 0 },
         private readonly offset = 0,
         private readonly length = sourceBytes.byteLength,
     ) {
@@ -45,7 +45,7 @@ class RangeTrackingBlob extends Blob {
     public override slice(start = 0, end = this.length) {
         const from = Math.max(0, Math.min(this.length, start));
         const to = Math.max(from, Math.min(this.length, end));
-        this.log.slices.push({start: this.offset + from, end: this.offset + to});
+        this.log.slices.push({ start: this.offset + from, end: this.offset + to });
         return new RangeTrackingBlob(this.sourceBytes, this.log, this.offset + from, to - from);
     }
 
@@ -59,7 +59,7 @@ class RangeTrackingBlob extends Blob {
     }
 }
 
-function encodeWrittenFrame(options: {kind?: number; pageCount: number; length: number; reportText: string}) {
+function encodeWrittenFrame(options: { kind?: number; pageCount: number; length: number; reportText: string }) {
     const tail = new TextEncoder().encode(options.reportText);
     const frame = new Uint8Array(WRITTEN_HEADER.bytes + tail.byteLength);
     const view = new DataView(frame.buffer);
@@ -90,11 +90,11 @@ interface IFakeWasmResponder {
         request: Uint8Array;
         host: IHostImports['evb_host'];
         memory: WebAssembly.Memory;
-    }): {status: 'ok'; output: Uint8Array} | {status: 'error'; code: number; envelope: {code: string; message: string}};
+    }): { status: 'ok'; output: Uint8Array } | { status: 'error'; code: number; envelope: { code: string; message: string } };
 }
 
 function installFakePageOpsWasm(responder: IFakeWasmResponder) {
-    vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
+    vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
     vi.stubGlobal(
         'fetch',
         vi.fn(async () => new Response(new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]))),
@@ -104,7 +104,7 @@ function installFakePageOpsWasm(responder: IFakeWasmResponder) {
         RuntimeError: NativeWebAssembly.RuntimeError,
         compile: vi.fn(async () => ({}) as WebAssembly.Module),
         instantiate: vi.fn(async (_module: unknown, imports: WebAssembly.Imports) => {
-            const memory = new NativeWebAssembly.Memory({initial: 2});
+            const memory = new NativeWebAssembly.Memory({ initial: 2 });
             const host = (imports as unknown as IHostImports).evb_host;
             const requestPtr = 1024;
             const outputPtr = 8192;
@@ -121,7 +121,7 @@ function installFakePageOpsWasm(responder: IFakeWasmResponder) {
                         outputLen = 0;
                         errorLen = 0;
                         const request = new Uint8Array(memory.buffer, ptr, len).slice();
-                        const reply = responder({request, host, memory});
+                        const reply = responder({ request, host, memory });
                         if (reply.status === 'ok') {
                             new Uint8Array(memory.buffer, outputPtr, reply.output.byteLength).set(reply.output);
                             outputLen = reply.output.byteLength;
@@ -161,10 +161,10 @@ describe('browserPageOps decodePageImage WASM transport', () => {
     it('frames FileRequest op 53 with afterPage=0, sourceCount=1, pages=[], UTF-8 JSON without width/height, and reads by range', async () => {
         const pdfBytes = new TextEncoder().encode('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n');
         const source = new RangeTrackingBlob(pdfBytes);
-        const rgba = Uint8Array.from({length: 24}, (_, index) => (index * 11) & 0xff);
+        const rgba = Uint8Array.from({ length: 24 }, (_, index) => (index * 11) & 0xff);
         let capturedRequest: Uint8Array | null = null;
 
-        installFakePageOpsWasm(({request, host, memory}) => {
+        installFakePageOpsWasm(({ request, host, memory }) => {
             capturedRequest = request;
             const scratchPtr = 32768;
             expect(host.evb_host_source_len(0)).toBe(pdfBytes.byteLength);
@@ -177,18 +177,18 @@ describe('browserPageOps decodePageImage WASM transport', () => {
                 output: encodeWrittenFrame({
                     pageCount: 1,
                     length: rgba.byteLength,
-                    reportText: decodedReport({width: 3, height: 2, byteLength: 24, compatibility: 'near'}),
+                    reportText: decodedReport({ width: 3, height: 2, byteLength: 24, compatibility: 'near' }),
                 }),
             };
         });
 
-        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
         const result = await tryRunBrowserPageOpsWithWasm('decodePageImage', {
             source,
-            request: {pageNumber: 5, resource: 'Im0', width: 3, height: 2},
+            request: { pageNumber: 5, resource: 'Im0', width: 3, height: 2 },
         });
 
-        expect(result).toEqual({pixels: rgba});
+        expect(result).toEqual({ pixels: rgba });
         if ('pixels' in result && result.pixels !== null) {
             expect(result.pixels.byteOffset).toBe(0);
             expect(result.pixels.byteLength).toBe(result.pixels.buffer.byteLength);
@@ -207,18 +207,18 @@ describe('browserPageOps decodePageImage WASM transport', () => {
         expect(view.getUint32(FILE_REQUEST_HEADER.pageCount, true)).toBe(0);
 
         const tailJson = JSON.parse(new TextDecoder().decode(request.subarray(FILE_REQUEST_HEADER.bytes))) as Record<string, unknown>;
-        expect(tailJson).toEqual({pageNumber: 5, resource: 'Im0', maxPixels: 6});
+        expect(tailJson).toEqual({ pageNumber: 5, resource: 'Im0', maxPixels: 6 });
         expect('width' in tailJson).toBe(false);
         expect('height' in tailJson).toBe(false);
     });
 
     it('accepts both exact and near compatibility, explicit unsupported iff 0 bytes and 0 pages, and preserves native failures', async () => {
         const source = new RangeTrackingBlob(new TextEncoder().encode('%PDF-1.7\n%%EOF\n'));
-        const exactPixels = Uint8Array.from({length: 16}, (_, i) => i + 1);
-        const nearPixels = Uint8Array.from({length: 16}, (_, i) => 255 - i);
+        const exactPixels = Uint8Array.from({ length: 16 }, (_, i) => i + 1);
+        const nearPixels = Uint8Array.from({ length: 16 }, (_, i) => 255 - i);
         let step = 0;
 
-        installFakePageOpsWasm(({host, memory}) => {
+        installFakePageOpsWasm(({ host, memory }) => {
             step += 1;
             if (step === 1) {
                 expect(writeSinkChunk(host, memory, exactPixels, 0)).toBe(0);
@@ -227,7 +227,7 @@ describe('browserPageOps decodePageImage WASM transport', () => {
                     output: encodeWrittenFrame({
                         pageCount: 1,
                         length: 16,
-                        reportText: decodedReport({compatibility: 'exact'}),
+                        reportText: decodedReport({ compatibility: 'exact' }),
                     }),
                 };
             }
@@ -238,7 +238,7 @@ describe('browserPageOps decodePageImage WASM transport', () => {
                     output: encodeWrittenFrame({
                         pageCount: 1,
                         length: 16,
-                        reportText: decodedReport({compatibility: 'near', isMask: true, hasAlpha: true, interpolate: true}),
+                        reportText: decodedReport({ compatibility: 'near', isMask: true, hasAlpha: true, interpolate: true }),
                     }),
                 };
             }
@@ -248,26 +248,26 @@ describe('browserPageOps decodePageImage WASM transport', () => {
                     output: encodeWrittenFrame({
                         pageCount: 0,
                         length: 0,
-                        reportText: JSON.stringify({status: 'unsupported', reason: 'jbig2 symbol dictionary'}),
+                        reportText: JSON.stringify({ status: 'unsupported', reason: 'jbig2 symbol dictionary' }),
                     }),
                 };
             }
             return {
                 status: 'error',
                 code: -4,
-                envelope: {code: 'too-large', message: 'viewer image exceeds the requested pixel budget'},
+                envelope: { code: 'too-large', message: 'viewer image exceeds the requested pixel budget' },
             };
         });
 
-        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-        const request = {pageNumber: 1, resource: 'Im1', width: 2, height: 2};
+        const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        const request = { pageNumber: 1, resource: 'Im1', width: 2, height: 2 };
 
-        expect(await tryRunBrowserPageOpsWithWasm('decodePageImage', {source, request})).toEqual({pixels: exactPixels});
-        expect(await tryRunBrowserPageOpsWithWasm('decodePageImage', {source, request})).toEqual({pixels: nearPixels});
-        expect(await tryRunBrowserPageOpsWithWasm('decodePageImage', {source, request})).toEqual({pixels: null});
-        expect(await tryRunBrowserPageOpsWithWasm('decodePageImage', {source, request})).toEqual({
+        expect(await tryRunBrowserPageOpsWithWasm('decodePageImage', { source, request })).toEqual({ pixels: exactPixels });
+        expect(await tryRunBrowserPageOpsWithWasm('decodePageImage', { source, request })).toEqual({ pixels: nearPixels });
+        expect(await tryRunBrowserPageOpsWithWasm('decodePageImage', { source, request })).toEqual({ pixels: null });
+        expect(await tryRunBrowserPageOpsWithWasm('decodePageImage', { source, request })).toEqual({
             status: 'failed',
-            error: {code: 'too-large', message: 'viewer image exceeds the requested pixel budget'},
+            error: { code: 'too-large', message: 'viewer image exceeds the requested pixel budget' },
         });
         expect(source.log.wholeReads).toBe(0);
     });
@@ -279,14 +279,14 @@ describe('browserPageOps decodePageImage WASM transport', () => {
 
         const cases: Array<IFakeWasmResponder> = [
             // Unsupported with non-zero bytes and pageCount=1
-            ({host, memory}) => {
+            ({ host, memory }) => {
                 expect(writeSinkChunk(host, memory, new Uint8Array([1, 2, 3, 4]), 0)).toBe(0);
                 return {
                     status: 'ok',
                     output: encodeWrittenFrame({
                         pageCount: 1,
                         length: 4,
-                        reportText: JSON.stringify({status: 'unsupported', reason: 'wrote stray bytes'}),
+                        reportText: JSON.stringify({ status: 'unsupported', reason: 'wrote stray bytes' }),
                     }),
                 };
             },
@@ -296,7 +296,7 @@ describe('browserPageOps decodePageImage WASM transport', () => {
                 output: encodeWrittenFrame({
                     pageCount: 1,
                     length: 0,
-                    reportText: JSON.stringify({status: 'unsupported', reason: 'bad pageCount'}),
+                    reportText: JSON.stringify({ status: 'unsupported', reason: 'bad pageCount' }),
                 }),
             }),
             // Unsupported with 0 bytes but non-zero header length
@@ -305,114 +305,114 @@ describe('browserPageOps decodePageImage WASM transport', () => {
                 output: encodeWrittenFrame({
                     pageCount: 0,
                     length: 4,
-                    reportText: JSON.stringify({status: 'unsupported', reason: 'bad header length'}),
+                    reportText: JSON.stringify({ status: 'unsupported', reason: 'bad header length' }),
                 }),
             }),
             // Decoded with pageCount=0
-            ({host, memory}) => {
+            ({ host, memory }) => {
                 expect(writeSinkChunk(host, memory, fullPixels, 0)).toBe(0);
                 return {
                     status: 'ok',
                     output: encodeWrittenFrame({
                         pageCount: 0,
                         length: 32,
-                        reportText: decodedReport({width: 4, height: 2, byteLength: 32}),
+                        reportText: decodedReport({ width: 4, height: 2, byteLength: 32 }),
                     }),
                 };
             },
             // Decoded with pageCount=2
-            ({host, memory}) => {
+            ({ host, memory }) => {
                 expect(writeSinkChunk(host, memory, fullPixels, 0)).toBe(0);
                 return {
                     status: 'ok',
                     output: encodeWrittenFrame({
                         pageCount: 2,
                         length: 32,
-                        reportText: decodedReport({width: 4, height: 2, byteLength: 32}),
+                        reportText: decodedReport({ width: 4, height: 2, byteLength: 32 }),
                     }),
                 };
             },
             // Transposed dimensions (2x4 instead of requested 4x2, same byte count)
-            ({host, memory}) => {
+            ({ host, memory }) => {
                 expect(writeSinkChunk(host, memory, fullPixels, 0)).toBe(0);
                 return {
                     status: 'ok',
                     output: encodeWrittenFrame({
                         pageCount: 1,
                         length: 32,
-                        reportText: decodedReport({width: 2, height: 4, byteLength: 32}),
+                        reportText: decodedReport({ width: 2, height: 4, byteLength: 32 }),
                     }),
                 };
             },
             // Report byteLength mismatch
-            ({host, memory}) => {
+            ({ host, memory }) => {
                 expect(writeSinkChunk(host, memory, fullPixels, 0)).toBe(0);
                 return {
                     status: 'ok',
                     output: encodeWrittenFrame({
                         pageCount: 1,
                         length: 32,
-                        reportText: decodedReport({width: 4, height: 2, byteLength: 28}),
+                        reportText: decodedReport({ width: 4, height: 2, byteLength: 28 }),
                     }),
                 };
             },
             // Sink received fewer bytes than width*height*4
-            ({host, memory}) => {
+            ({ host, memory }) => {
                 expect(writeSinkChunk(host, memory, partialPixels, 0)).toBe(0);
                 return {
                     status: 'ok',
                     output: encodeWrittenFrame({
                         pageCount: 1,
                         length: 16,
-                        reportText: decodedReport({width: 4, height: 2, byteLength: 32}),
+                        reportText: decodedReport({ width: 4, height: 2, byteLength: 32 }),
                     }),
                 };
             },
             // Non-rgba8 format
-            ({host, memory}) => {
+            ({ host, memory }) => {
                 expect(writeSinkChunk(host, memory, fullPixels, 0)).toBe(0);
                 return {
                     status: 'ok',
                     output: encodeWrittenFrame({
                         pageCount: 1,
                         length: 32,
-                        reportText: decodedReport({width: 4, height: 2, byteLength: 32, format: 'rgb8'}),
+                        reportText: decodedReport({ width: 4, height: 2, byteLength: 32, format: 'rgb8' }),
                     }),
                 };
             },
             // Unknown compatibility value
-            ({host, memory}) => {
+            ({ host, memory }) => {
                 expect(writeSinkChunk(host, memory, fullPixels, 0)).toBe(0);
                 return {
                     status: 'ok',
                     output: encodeWrittenFrame({
                         pageCount: 1,
                         length: 32,
-                        reportText: decodedReport({width: 4, height: 2, byteLength: 32, compatibility: 'approx'}),
+                        reportText: decodedReport({ width: 4, height: 2, byteLength: 32, compatibility: 'approx' }),
                     }),
                 };
             },
             // Unexpected extra report field
-            ({host, memory}) => {
+            ({ host, memory }) => {
                 expect(writeSinkChunk(host, memory, fullPixels, 0)).toBe(0);
                 return {
                     status: 'ok',
                     output: encodeWrittenFrame({
                         pageCount: 1,
                         length: 32,
-                        reportText: decodedReport({width: 4, height: 2, byteLength: 32, extra: true}),
+                        reportText: decodedReport({ width: 4, height: 2, byteLength: 32, extra: true }),
                     }),
                 };
             },
             // Corrupt JSON tail
             () => ({
                 status: 'ok',
-                output: encodeWrittenFrame({pageCount: 0, length: 0, reportText: '{corrupt'}),
+                output: encodeWrittenFrame({ pageCount: 0, length: 0, reportText: '{corrupt' }),
             }),
             // Empty report tail
             () => ({
                 status: 'ok',
-                output: encodeWrittenFrame({pageCount: 0, length: 0, reportText: ''}),
+                output: encodeWrittenFrame({ pageCount: 0, length: 0, reportText: '' }),
             }),
             // Wrong response kind
             () => ({
@@ -421,7 +421,7 @@ describe('browserPageOps decodePageImage WASM transport', () => {
                     kind: RESPONSE_JSON,
                     pageCount: 0,
                     length: 0,
-                    reportText: JSON.stringify({status: 'unsupported', reason: 'wrong kind'}),
+                    reportText: JSON.stringify({ status: 'unsupported', reason: 'wrong kind' }),
                 }),
             }),
             // Truncated header
@@ -432,18 +432,18 @@ describe('browserPageOps decodePageImage WASM transport', () => {
         ];
 
         installFakePageOpsWasm((context) => cases.shift()!(context));
-        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
 
         const count = cases.length;
         for (let index = 0; index < count; index += 1) {
             expect(
                 await tryRunBrowserPageOpsWithWasm('decodePageImage', {
                     source,
-                    request: {pageNumber: 1, resource: 'Im0', width: 4, height: 2},
+                    request: { pageNumber: 1, resource: 'Im0', width: 4, height: 2 },
                 }),
             ).toEqual({
                 status: 'failed',
-                error: {code: 'invalid-request', message: 'Page operation WASM returned malformed output'},
+                error: { code: 'invalid-request', message: 'Page operation WASM returned malformed output' },
             });
         }
         expect(cases).toHaveLength(0);
@@ -455,7 +455,7 @@ describe('browserPageOps decodePageImage WASM transport', () => {
         let mode: 'overflow' | 'read' | 'negative-offset' = 'overflow';
         let sinkStatus = 0;
 
-        installFakePageOpsWasm(({host, memory}) => {
+        installFakePageOpsWasm(({ host, memory }) => {
             if (mode === 'overflow') {
                 // Request is 2x2 => 16 bytes max; writing 20 bytes exceeds budget.
                 sinkStatus = writeSinkChunk(host, memory, new Uint8Array(20), 0);
@@ -469,13 +469,13 @@ describe('browserPageOps decodePageImage WASM transport', () => {
                 output: encodeWrittenFrame({
                     pageCount: 0,
                     length: 0,
-                    reportText: JSON.stringify({status: 'unsupported', reason: 'aborted'}),
+                    reportText: JSON.stringify({ status: 'unsupported', reason: 'aborted' }),
                 }),
             };
         });
 
-        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-        const payload = {source, request: {pageNumber: 1, resource: 'Im0', width: 2, height: 2}};
+        const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        const payload = { source, request: { pageNumber: 1, resource: 'Im0', width: 2, height: 2 } };
 
         await expect(tryRunBrowserPageOpsWithWasm('decodePageImage', payload)).rejects.toThrow('exceeds its budget');
         expect(sinkStatus).toBe(-1);
@@ -503,7 +503,7 @@ describe('browserPageOps decodePageImage WASM transport', () => {
     it('transfers decoded pixel buffers in browserPageOps.worker, sends no transferables for null, and rejects invalid requests', async () => {
         const source = new RangeTrackingBlob(new TextEncoder().encode('%PDF-1.7\n%%EOF\n'));
         const listeners: Array<(event: MessageEvent<unknown>) => Promise<void>> = [];
-        const posted: Array<{message: unknown; transfer: Transferable[]}> = [];
+        const posted: Array<{ message: unknown; transfer: Transferable[] }> = [];
 
         vi.stubGlobal('self', {
             addEventListener: (type: string, listener: (event: MessageEvent<unknown>) => Promise<void>) => {
@@ -512,13 +512,13 @@ describe('browserPageOps decodePageImage WASM transport', () => {
                 }
             },
             postMessage: (message: unknown, transfer: Transferable[] = []) => {
-                posted.push({message, transfer});
+                posted.push({ message, transfer });
             },
         });
 
         const pixels = Uint8Array.from([255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 255, 10, 20, 30, 40]);
         let callIndex = 0;
-        installFakePageOpsWasm(({host, memory}) => {
+        installFakePageOpsWasm(({ host, memory }) => {
             callIndex += 1;
             if (callIndex === 1) {
                 expect(writeSinkChunk(host, memory, pixels, 0)).toBe(0);
@@ -536,7 +536,7 @@ describe('browserPageOps decodePageImage WASM transport', () => {
                 output: encodeWrittenFrame({
                     pageCount: 0,
                     length: 0,
-                    reportText: JSON.stringify({status: 'unsupported', reason: 'cmyk'}),
+                    reportText: JSON.stringify({ status: 'unsupported', reason: 'cmyk' }),
                 }),
             };
         });
@@ -551,7 +551,7 @@ describe('browserPageOps decodePageImage WASM transport', () => {
                 type: 'decodePageImage',
                 payload: {
                     source,
-                    request: {pageNumber: 2, resource: 'Im0', width: 2, height: 2},
+                    request: { pageNumber: 2, resource: 'Im0', width: 2, height: 2 },
                 },
             },
         } as MessageEvent<unknown>);
@@ -561,7 +561,7 @@ describe('browserPageOps decodePageImage WASM transport', () => {
             id: number;
             type: string;
             ok: boolean;
-            data: {pixels: Uint8Array};
+            data: { pixels: Uint8Array };
         };
         expect(decodedMessage).toMatchObject({
             id: 51,
@@ -580,7 +580,7 @@ describe('browserPageOps decodePageImage WASM transport', () => {
                 type: 'decodePageImage',
                 payload: {
                     source,
-                    request: {pageNumber: 2, resource: 'Im1', width: 2, height: 2},
+                    request: { pageNumber: 2, resource: 'Im1', width: 2, height: 2 },
                 },
             },
         } as MessageEvent<unknown>);
@@ -591,22 +591,27 @@ describe('browserPageOps decodePageImage WASM transport', () => {
                 id: 52,
                 type: 'decodePageImage',
                 ok: true,
-                data: {pixels: null},
+                data: { pixels: null },
             },
         });
 
         // Invalid worker requests (pixel budget overflow, zero page, empty resource) are rejected
         for (const badRequest of [
-            {pageNumber: 0, resource: 'Im0', width: 2, height: 2},
-            {pageNumber: 1, resource: '', width: 2, height: 2},
-            {pageNumber: 1, resource: 'Im0', width: 4097, height: 4097},
-            {pageNumber: 1, resource: 'Im0', width: Math.sqrt(PDF_PAGE_IMAGE_MAX_PIXELS) + 1, height: Math.sqrt(PDF_PAGE_IMAGE_MAX_PIXELS)},
+            { pageNumber: 0, resource: 'Im0', width: 2, height: 2 },
+            { pageNumber: 1, resource: '', width: 2, height: 2 },
+            { pageNumber: 1, resource: 'Im0', width: 4097, height: 4097 },
+            {
+                pageNumber: 1,
+                resource: 'Im0',
+                width: Math.sqrt(PDF_PAGE_IMAGE_MAX_PIXELS) + 1,
+                height: Math.sqrt(PDF_PAGE_IMAGE_MAX_PIXELS),
+            },
         ]) {
             await onMessage({
                 data: {
                     id: 53,
                     type: 'decodePageImage',
-                    payload: {source, request: badRequest},
+                    payload: { source, request: badRequest },
                 },
             } as MessageEvent<unknown>);
 

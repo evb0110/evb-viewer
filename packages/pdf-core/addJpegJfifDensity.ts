@@ -13,7 +13,7 @@ function hasJfifApp0Header(jpegBytes: Uint8Array) {
 }
 
 /** Reads the DPI density recorded in a JPEG's JFIF APP0 header, or null if absent. */
-export function readJpegJfifDensity(jpegBytes: Uint8Array): {xDpi: number; yDpi: number} | null {
+export function readJpegJfifDensity(jpegBytes: Uint8Array): { xDpi: number; yDpi: number } | null {
     if (!hasJfifApp0Header(jpegBytes)) {
         return null;
     }
@@ -25,10 +25,10 @@ export function readJpegJfifDensity(jpegBytes: Uint8Array): {xDpi: number; yDpi:
         return null;
     }
     if (units === 1) {
-        return {xDpi: xDensity, yDpi: yDensity};
+        return { xDpi: xDensity, yDpi: yDensity };
     }
     if (units === 2) {
-        return {xDpi: xDensity * 2.54, yDpi: yDensity * 2.54};
+        return { xDpi: xDensity * 2.54, yDpi: yDensity * 2.54 };
     }
     return null;
 }

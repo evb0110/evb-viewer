@@ -1,18 +1,18 @@
-import {runPdfImageCombineHostInWorker} from '@node-runtime/pdfImageCombineHostWasmRunner';
-import {PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME} from '@contracts/pdfImageCombineHostAbi';
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {copyFile, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, writeFile} from 'node:fs/promises';
-import {join, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {availableParallelism, tmpdir, totalmem} from 'node:os';
+import { runPdfImageCombineHostInWorker } from '@node-runtime/pdfImageCombineHostWasmRunner';
+import { PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME } from '@contracts/pdfImageCombineHostAbi';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { copyFile, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { availableParallelism, tmpdir, totalmem } from 'node:os';
 import type {
     IScanCleanupDetectionResult,
     IScanCleanupOptions,
     TScanCleanupOutputModeSetting,
     TScanCleanupProgress,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {IScanCleanupRuntimePolicy} from '@contracts/resourcePolicies';
-import {DEFAULT_SCAN_CLEANUP_PREFERENCES} from '@contracts/scan-cleanup/scanCleanupSettings';
+import type { IScanCleanupRuntimePolicy } from '@contracts/resourcePolicies';
+import { DEFAULT_SCAN_CLEANUP_PREFERENCES } from '@contracts/scan-cleanup/scanCleanupSettings';
 import {
     createScanCleanupDetectionSignature,
     createScanCleanupPlacementAnchorCalibrationSignature,
@@ -22,15 +22,15 @@ import {
     resolveScanCleanupDocumentPlacementAnchors,
     toScanCleanupInkSheet,
 } from '@evb/scan-cleanup/core/placementAnchors';
-import {usesScanCleanupInkAlignment} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
-import {createFileBackedScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/fileBackedResultStore';
-import {ScanCleanupPdfValidationError, ScanCleanupStreamingEvidenceError} from '@evb/scan-cleanup/core/errors';
-import {extractPdfMrcLayers, extractPdfMrcLayersBatch} from '@evb/scan-cleanup/adapters/extractPdfMrcLayers';
-import {createPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
-import {readAvailableScratchBytes} from '@evb/scan-cleanup/core/resolveRasterHandoff';
-import {createScanCleanupPageRasterSource, detectSourceDpiDetails} from '@evb/scan-cleanup/core/sourceDpiDetection';
-import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@evb/scan-cleanup/core/pageBatches';
-import {runScanCleanupDetection, type IScanCleanupDetectionDependencies} from '@evb/scan-cleanup/core/detection';
+import { usesScanCleanupInkAlignment } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
+import { createFileBackedScanCleanupDetectionResultStore } from '@evb/scan-cleanup/core/fileBackedResultStore';
+import { ScanCleanupPdfValidationError, ScanCleanupStreamingEvidenceError } from '@evb/scan-cleanup/core/errors';
+import { extractPdfMrcLayers, extractPdfMrcLayersBatch } from '@evb/scan-cleanup/adapters/extractPdfMrcLayers';
+import { createPdfPageSizeStore } from '@evb/scan-cleanup/core/pdfPageSizes';
+import { readAvailableScratchBytes } from '@evb/scan-cleanup/core/resolveRasterHandoff';
+import { createScanCleanupPageRasterSource, detectSourceDpiDetails } from '@evb/scan-cleanup/core/sourceDpiDetection';
+import { SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@evb/scan-cleanup/core/pageBatches';
+import { runScanCleanupDetection, type IScanCleanupDetectionDependencies } from '@evb/scan-cleanup/core/detection';
 import {
     runScanCleanupConversion,
     type IRunScanCleanupPipelineRequest,
@@ -53,8 +53,8 @@ import {
     type IScanCleanupRunCommandOptions,
     type TScanCleanupLog,
 } from '@evb/scan-cleanup/core/types';
-import {isScanCleanupCliFallbackSentinel} from '@evb/scan-cleanup/core/compactManifest';
-import {resolveExternalPdfOracle} from '@scripts/externalPdfOracle.mjs';
+import { isScanCleanupCliFallbackSentinel } from '@evb/scan-cleanup/core/compactManifest';
+import { resolveExternalPdfOracle } from '@scripts/externalPdfOracle.mjs';
 import {
     CLI_RUST_RASTER_IDENTITY,
     createCliRenderers,
@@ -73,8 +73,8 @@ import {
     type ICliPdfCombineWasmPage,
     type ICliRawMaskEvidence,
 } from '@scripts/scanCleanupCliAdapters';
-import {createCliRetention} from '@scripts/createCliRetention';
-import {flattenLayeredManifestPage} from '@scripts/flattenLayeredManifestPage';
+import { createCliRetention } from '@scripts/createCliRetention';
+import { flattenLayeredManifestPage } from '@scripts/flattenLayeredManifestPage';
 import {
     createScanCleanupDetectionCacheKey,
     DEFAULT_SCAN_CLEANUP_DETECTION_CACHE_PATH,
@@ -220,7 +220,7 @@ function parseMargins(value: string) {
 function parseArguments(argv: readonly string[]): IScanCleanupCliArguments {
     const options: IScanCleanupOptions = {
         ...DEFAULT_SCAN_CLEANUP_PREFERENCES,
-        marginsMm: {...DEFAULT_SCAN_CLEANUP_PREFERENCES.marginsMm},
+        marginsMm: { ...DEFAULT_SCAN_CLEANUP_PREFERENCES.marginsMm },
         outputMode: 'auto',
         pageOverrides: {},
     };
@@ -389,12 +389,12 @@ function parseArguments(argv: readonly string[]): IScanCleanupCliArguments {
     return {
         sourcePdfPath,
         outputPdfPath,
-        ...(pages === undefined ? {} : {pages}),
+        ...(pages === undefined ? {} : { pages }),
         parity,
-        ...(detectionCachePath === undefined ? {} : {detectionCachePath}),
+        ...(detectionCachePath === undefined ? {} : { detectionCachePath }),
         refreshDetection,
-        ...(diagnosticEvidenceDirectory === undefined ? {} : {diagnosticEvidenceDirectory}),
-        ...(diagnosticMaskPages === undefined ? {} : {diagnosticMaskPages}),
+        ...(diagnosticEvidenceDirectory === undefined ? {} : { diagnosticEvidenceDirectory }),
+        ...(diagnosticMaskPages === undefined ? {} : { diagnosticMaskPages }),
         options,
     };
 }
@@ -627,7 +627,7 @@ export function buildScanCleanupCliDetectionRequestFields(
     options: IScanCleanupOptions,
 ): TScanCleanupCliDetectionRequestFields {
     const placementFields =
-        detection.placementAnchorSummary === undefined ? {} : {placementAnchorSummary: detection.placementAnchorSummary};
+        detection.placementAnchorSummary === undefined ? {} : { placementAnchorSummary: detection.placementAnchorSummary };
     if (
         detection.resultStore !== undefined &&
         (detection.results.length === 0 || detection.resultStore.pageCount > SCAN_CLEANUP_STREAMING_BATCH_PAGES)
@@ -679,7 +679,7 @@ export function buildScanCleanupCliDetectionRequestFields(
         outputModeRecommendations,
         pagePlanEvidenceByPage,
         ...placementFields,
-        ...(Object.keys(placementAnchorsByPage).length === 0 ? {} : {placementAnchorsByPage}),
+        ...(Object.keys(placementAnchorsByPage).length === 0 ? {} : { placementAnchorsByPage }),
         softAlphaForegroundRecommendations,
         sourcePageMetadataByPage,
     };
@@ -692,7 +692,7 @@ export async function main() {
     const explicitPdftoppmPath = process.env.EVB_PDFTOPPM_PATH?.trim();
     const useExternalPdftoppmOracle = Boolean(explicitPdftoppmPath);
     const pdftoppmBinary = useExternalPdftoppmOracle
-        ? resolveExternalPdfOracle('pdftoppm', {override: explicitPdftoppmPath})
+        ? resolveExternalPdfOracle('pdftoppm', { override: explicitPdftoppmPath })
         : SCAN_CLEANUP_HOST_RASTER_SENTINEL;
     const scanCleanupEngine = resolveCliScanCleanupEngine();
     const scanCleanupBinary = scanCleanupEngine.binaryPath;
@@ -712,10 +712,10 @@ export async function main() {
         argumentsValue.diagnosticEvidenceDirectory === undefined
             ? conversionEvidenceDirectory
             : join(argumentsValue.diagnosticEvidenceDirectory, 'native');
-    await mkdir(detectionEvidenceDirectory, {recursive: true});
-    await mkdir(conversionEvidenceDirectory, {recursive: true});
+    await mkdir(detectionEvidenceDirectory, { recursive: true });
+    await mkdir(conversionEvidenceDirectory, { recursive: true });
     if (argumentsValue.diagnosticEvidenceDirectory !== undefined) {
-        await mkdir(join(argumentsValue.diagnosticEvidenceDirectory, 'native'), {recursive: true});
+        await mkdir(join(argumentsValue.diagnosticEvidenceDirectory, 'native'), { recursive: true });
     }
     const log = cliLog satisfies TScanCleanupLog;
     let rawMaskEvidence: ICliRawMaskEvidence[] = [];
@@ -742,7 +742,7 @@ export async function main() {
         const result = await runCommand(qpdfBinary, ['--show-npages', pdfPath], {
             allowedExitCodes: [0, 3],
             commandLabel: 'qpdf(cli-page-count)',
-            ...(options?.signal === undefined ? {} : {signal: options.signal}),
+            ...(options?.signal === undefined ? {} : { signal: options.signal }),
             log,
         });
         const pageCount = Number.parseInt(result.stdout.trim(), 10);
@@ -768,7 +768,7 @@ export async function main() {
             detectSourceDpi,
             log,
             signal,
-            documentPageCount: await getPageCount(pdfPath, {signal}),
+            documentPageCount: await getPageCount(pdfPath, { signal }),
         });
     const getPageSizeStoreForDetection = (pdfPath: string, signal: AbortSignal) =>
         Promise.resolve(
@@ -784,7 +784,7 @@ export async function main() {
     const retention = createCliRetention(
         temporaryRoot,
         argumentsValue.sourcePdfPath,
-        (pdfPath, signal) => getPageCount(pdfPath, {signal}),
+        (pdfPath, signal) => getPageCount(pdfPath, { signal }),
         detectRasterPages,
         getPageSizeStoreForDetection,
     );
@@ -814,8 +814,8 @@ export async function main() {
                 ? undefined
                 : await createScanCleanupDetectionCacheKey(argumentsValue.sourcePdfPath, argumentsValue.options, {
                       ...(useExternalPdftoppmOracle
-                          ? {pdftoppmBinaryPath: pdftoppmBinary}
-                          : {rasterIdentity: CLI_RUST_RASTER_IDENTITY, pdfPageOpsBinaryPath: nativePageOpsBinary}),
+                          ? { pdftoppmBinaryPath: pdftoppmBinary }
+                          : { rasterIdentity: CLI_RUST_RASTER_IDENTITY, pdfPageOpsBinaryPath: nativePageOpsBinary }),
                       scanCleanupEngineIdentity: scanCleanupEngine.engineIdentity,
                   });
         const documentPageCount = await getPageCount(argumentsValue.sourcePdfPath);
@@ -902,13 +902,13 @@ export async function main() {
                                 classification: result.classification,
                                 ...(result.recommendedOutputMode === undefined
                                     ? {}
-                                    : {recommendedOutputMode: result.recommendedOutputMode}),
+                                    : { recommendedOutputMode: result.recommendedOutputMode }),
                                 ...(result.recommendedOutputModeReason === undefined
                                     ? {}
-                                    : {recommendedOutputModeReason: result.recommendedOutputModeReason}),
+                                    : { recommendedOutputModeReason: result.recommendedOutputModeReason }),
                                 ...(result.outputModeDiagnostics === undefined
                                     ? {}
-                                    : {outputModeDiagnostics: result.outputModeDiagnostics}),
+                                    : { outputModeDiagnostics: result.outputModeDiagnostics }),
                             },
                             null,
                             2,
@@ -960,7 +960,7 @@ export async function main() {
             qpdfBinary,
             pdftoppmBinary,
             scanCleanupBinary,
-            ...(scanCleanupEngine.threadsBinaryPath === undefined ? {} : {scanCleanupThreadsBinary: scanCleanupEngine.threadsBinaryPath}),
+            ...(scanCleanupEngine.threadsBinaryPath === undefined ? {} : { scanCleanupThreadsBinary: scanCleanupEngine.threadsBinaryPath }),
             pdfImageCombineBinary: imageCombineBinary,
             pdfPageOpsBinary: nativePageOpsBinary,
             provenanceStampSupport: true,
@@ -970,12 +970,12 @@ export async function main() {
             sourcePdfPath: argumentsValue.sourcePdfPath,
             outputPdfPath: argumentsValue.outputPdfPath,
             options: argumentsValue.options,
-            ...(sourcePageNumbers === undefined ? {} : {sourcePageNumbers}),
+            ...(sourcePageNumbers === undefined ? {} : { sourcePageNumbers }),
             ...buildScanCleanupCliDetectionRequestFields(
                 {
                     results: detection.results,
-                    ...(detectionResultStore === undefined ? {} : {resultStore: detectionResultStore}),
-                    ...(placementAnchorSummary === undefined ? {} : {placementAnchorSummary}),
+                    ...(detectionResultStore === undefined ? {} : { resultStore: detectionResultStore }),
+                    ...(placementAnchorSummary === undefined ? {} : { placementAnchorSummary }),
                 },
                 argumentsValue.options,
             ),

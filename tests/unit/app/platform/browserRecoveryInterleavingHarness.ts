@@ -1,12 +1,12 @@
-import {createDocument, type IDocumentStore} from '@document-store/documentDirectory';
-import type {IStorePort} from '@document-store/storePort';
-import {writeWorkspaceCheckpoint} from '@document-store/workspaceCheckpoint';
-import {createBrowserDocumentRef} from '@app/platform/browser/browserDocumentRefs';
-import {browserPublication} from '@app/platform/browser/browserPublication';
-import {createMemoryStorePort} from '@app/platform/browser/browserStorePort';
-import type {IWorkspaceCheckpoint, IWorkspaceCheckpointAnnotationRecovery} from '@contracts/workspaceCheckpoint';
+import { createDocument, type IDocumentStore } from '@document-store/documentDirectory';
+import type { IStorePort } from '@document-store/storePort';
+import { writeWorkspaceCheckpoint } from '@document-store/workspaceCheckpoint';
+import { createBrowserDocumentRef } from '@app/platform/browser/browserDocumentRefs';
+import { browserPublication } from '@app/platform/browser/browserPublication';
+import { createMemoryStorePort } from '@app/platform/browser/browserStorePort';
+import type { IWorkspaceCheckpoint, IWorkspaceCheckpointAnnotationRecovery } from '@contracts/workspaceCheckpoint';
 import type fc from 'fast-check';
-import {vi} from 'vitest';
+import { vi } from 'vitest';
 
 interface ILockEntry {
     mode: LockMode;
@@ -53,7 +53,7 @@ export class TestLockManager implements LockManager {
             const heldPromise = new Promise<void>((resolveHeld) => {
                 release = resolveHeld;
             });
-            void this.request(name, {ifAvailable: true}, (lock) => {
+            void this.request(name, { ifAvailable: true }, (lock) => {
                 resolve(lock ? release : null);
                 return lock ? heldPromise : undefined;
             });
@@ -120,7 +120,7 @@ export class TestLockManager implements LockManager {
                     }
                     waiter.reject(options.signal?.reason ?? new DOMException('The lock request was aborted.', 'AbortError'));
                 };
-                options.signal.addEventListener('abort', onAbort, {once: true});
+                options.signal.addEventListener('abort', onAbort, { once: true });
                 waiter.cleanup = () => options.signal?.removeEventListener('abort', onAbort);
             }
             queue.push(waiter);
@@ -135,16 +135,16 @@ export class TestLockManager implements LockManager {
         const held: LockInfo[] = [];
         for (const [name, entry] of this.held) {
             for (let i = 0; i < entry.count; i += 1) {
-                held.push({name, mode: entry.mode});
+                held.push({ name, mode: entry.mode });
             }
         }
         const pending: LockInfo[] = [];
         for (const [name, queue] of this.waiters) {
             for (const waiter of queue) {
-                pending.push({name, mode: waiter.mode});
+                pending.push({ name, mode: waiter.mode });
             }
         }
-        return {held, pending};
+        return { held, pending };
     }
 
     private canGrant(name: string, mode: LockMode): boolean {
@@ -160,7 +160,7 @@ export class TestLockManager implements LockManager {
         if (current) {
             current.count += 1;
         } else {
-            this.held.set(name, {mode, count: 1});
+            this.held.set(name, { mode, count: 1 });
         }
     }
 
@@ -194,7 +194,7 @@ export class TestLockManager implements LockManager {
             this.acquire(name, mode);
         }
         try {
-            return (await callback({name, mode})) as T;
+            return (await callback({ name, mode })) as T;
         } finally {
             this.release(name);
         }
@@ -220,15 +220,15 @@ export function createScheduledStorePort(port: IStorePort, scheduler: fc.Schedul
 }
 
 export function shownCheckpointLayout(ref: string, capturedAt: number) {
-    const tab = {tabId: 'tab-1', paneId: 'pane-1', fileName: 'copy.pdf', sourceRef: ref, workingCopyRef: ref, isDirty: true};
+    const tab = { tabId: 'tab-1', paneId: 'pane-1', fileName: 'copy.pdf', sourceRef: ref, workingCopyRef: ref, isDirty: true };
     return {
         version: 1,
         capturedAt,
         activePaneId: 'pane-1',
         activeTabId: 'tab-1',
-        layout: {type: 'leaf', paneId: 'pane-1'},
-        panes: [{paneId: 'pane-1', tabIds: ['tab-1'], activeTabId: 'tab-1'}],
-        tabs: [{...tab, isDjvu: false, currentPage: null, zoom: null, zoomMode: null}],
+        layout: { type: 'leaf', paneId: 'pane-1' },
+        panes: [{ paneId: 'pane-1', tabIds: ['tab-1'], activeTabId: 'tab-1' }],
+        tabs: [{ ...tab, isDjvu: false, currentPage: null, zoom: null, zoomMode: null }],
     };
 }
 
@@ -246,23 +246,23 @@ export async function seedClosedWindowDraft(port: IStorePort, options: ISeedClos
     const fileName = options.fileName ?? 'copy.pdf';
     const noteContents = options.noteContents ?? 'Copy note';
     const ref = createBrowserDocumentRef(fileName, directoryId);
-    const store: IDocumentStore = {port, publication: browserPublication};
+    const store: IDocumentStore = { port, publication: browserPublication };
     const drafts: IWorkspaceCheckpointAnnotationRecovery = {
         artifactId: `${directoryId}-note`,
         documentInstanceId: `${directoryId}-instance`,
         workingCopyRef: ref,
         workingByteRevision: `drt1:browser:${directoryId}:1`,
         annotationMutationGeneration: 1,
-        payload: {entities: [{contents: noteContents}]},
+        payload: { entities: [{ contents: noteContents }] },
     };
-    const doc = await createDocument(store, {id: directoryId, ext: 'pdf', source: new Blob(['%PDF-1.7'])});
+    const doc = await createDocument(store, { id: directoryId, ext: 'pdf', source: new Blob(['%PDF-1.7']) });
     await doc.setDrafts(1, drafts);
     await doc.close();
     await writeWorkspaceCheckpoint(port, checkpointId, {
-        tabs: {[directoryId]: {directory: directoryId, view: null}},
+        tabs: { [directoryId]: { directory: directoryId, view: null } },
         layout: options.layout ?? null,
     });
-    return {ref, drafts, checkpointId, directoryId};
+    return { ref, drafts, checkpointId, directoryId };
 }
 
 export interface IBrowserRecoveryWindow {
@@ -300,7 +300,7 @@ class ClusterBroadcastChannel {
 function createWindowStub(href: string) {
     const windowStub = {
         name: '',
-        location: {href},
+        location: { href },
         history: {
             state: null,
             replaceState: (_state: unknown, _title: string, url?: string | URL | null) => {
@@ -321,7 +321,7 @@ function createWindowStub(href: string) {
 export interface IBrowserRecoveryCluster {
     readonly basePort: IStorePort;
     readonly lockManager: TestLockManager;
-    spawnWindow: (windowId: string, options?: {directOnly?: boolean}) => Promise<IBrowserRecoveryWindow>;
+    spawnWindow: (windowId: string, options?: { directOnly?: boolean }) => Promise<IBrowserRecoveryWindow>;
     setScheduler: (scheduler: fc.Scheduler | null) => void;
     dispose: () => Promise<void>;
 }
@@ -345,10 +345,10 @@ export function createBrowserRecoveryCluster(): IBrowserRecoveryCluster {
         copy: (from, to) => activePort.copy(from, to),
         remove: (path) => activePort.remove(path),
     };
-    const durableStore: IDocumentStore = {port: dynamicPort, publication: browserPublication};
+    const durableStore: IDocumentStore = { port: dynamicPort, publication: browserPublication };
 
-    vi.stubGlobal('document', {title: 'EVB Viewer Web', cookie: ''});
-    vi.stubGlobal('navigator', {locks: lockManager});
+    vi.stubGlobal('document', { title: 'EVB Viewer Web', cookie: '' });
+    vi.stubGlobal('navigator', { locks: lockManager });
     vi.stubGlobal('BroadcastChannel', ClusterBroadcastChannel);
 
     const setScheduler = (scheduler: fc.Scheduler | null) => {
@@ -365,16 +365,16 @@ export function createBrowserRecoveryCluster(): IBrowserRecoveryCluster {
         );
     };
 
-    const spawnWindow = async (windowId: string, options: {directOnly?: boolean} = {}): Promise<IBrowserRecoveryWindow> => {
+    const spawnWindow = async (windowId: string, options: { directOnly?: boolean } = {}): Promise<IBrowserRecoveryWindow> => {
         vi.resetModules();
         vi.stubGlobal('window', createWindowStub(`http://localhost:3235/?evbWindowId=${encodeURIComponent(windowId)}`));
-        const {browserDocumentStore} = await import('@app/platform/browser/browserDocumentRepository');
-        const {BrowserLogger} = await import('@app/utils/browserLogger');
+        const { browserDocumentStore } = await import('@app/platform/browser/browserDocumentRepository');
+        const { BrowserLogger } = await import('@app/utils/browserLogger');
         vi.spyOn(BrowserLogger, 'warn').mockImplementation(() => undefined);
         vi.spyOn(BrowserLogger, 'info').mockImplementation(() => undefined);
         vi.spyOn(BrowserLogger, 'debug').mockImplementation(() => undefined);
-        const memoryStore: IDocumentStore = {port: createMemoryStorePort(), publication: browserPublication};
-        vi.spyOn(browserDocumentStore, 'stores').mockResolvedValue({durable: durableStore, memory: memoryStore});
+        const memoryStore: IDocumentStore = { port: createMemoryStorePort(), publication: browserPublication };
+        vi.spyOn(browserDocumentStore, 'stores').mockResolvedValue({ durable: durableStore, memory: memoryStore });
         const recoveryApi = await import('@app/platform/browser/browserWorkspaceRecovery');
         const tabsApi = options.directOnly ? null : await import('@app/platform/browserWindowTabs');
         if (tabsApi) {
@@ -406,5 +406,5 @@ export function createBrowserRecoveryCluster(): IBrowserRecoveryCluster {
         windows.length = 0;
     };
 
-    return {basePort, lockManager, spawnWindow, setScheduler, dispose};
+    return { basePort, lockManager, spawnWindow, setScheduler, dispose };
 }

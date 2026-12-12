@@ -1,7 +1,7 @@
-import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {describe, expect, it} from 'vitest';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
 import {
     SHARED_BUILD_ARTIFACT_NAME,
     SHARED_BUILD_JOB_NAME,
@@ -37,8 +37,8 @@ interface IStubArtifact {
 }
 
 interface IHarnessFrame {
-    artifacts?: IStubArtifact[] | Array<{artifacts: IStubArtifact[]}> | Error;
-    jobs: IStubJob[] | Array<{jobs: IStubJob[]}> | Error;
+    artifacts?: IStubArtifact[] | Array<{ artifacts: IStubArtifact[] }> | Error;
+    jobs: IStubJob[] | Array<{ jobs: IStubJob[] }> | Error;
 }
 
 function createHarness(timeline: (pollIndex: number, elapsedMs: number) => IHarnessFrame) {
@@ -67,7 +67,7 @@ function createHarness(timeline: (pollIndex: number, elapsedMs: number) => IHarn
             if (Array.isArray(frame.jobs) && frame.jobs.length > 0 && 'jobs' in frame.jobs[0]!) {
                 return JSON.stringify(frame.jobs);
             }
-            return JSON.stringify([{jobs: frame.jobs}]);
+            return JSON.stringify([{ jobs: frame.jobs }]);
         }
 
         if (command === 'gh' && spec.includes(`/actions/runs/${RUN_ID}/artifacts?name=${SHARED_BUILD_ARTIFACT_NAME}&per_page=100`)) {
@@ -79,7 +79,7 @@ function createHarness(timeline: (pollIndex: number, elapsedMs: number) => IHarn
             if (Array.isArray(artifacts) && artifacts.length > 0 && 'artifacts' in artifacts[0]!) {
                 return JSON.stringify(artifacts);
             }
-            return JSON.stringify([{artifacts}]);
+            return JSON.stringify([{ artifacts }]);
         }
 
         throw new Error(`Unexpected command in harness: ${command} ${spec}`);
@@ -187,7 +187,7 @@ describe('waitForSharedBuild', () => {
             writeSharedBuildOutputs(outputPath, result);
             expect(readFileSync(outputPath, 'utf8')).toBe(`attempt=1\nsha256=${SHA256_A}\nartifact_id=16517354601\n`);
         } finally {
-            rmSync(scratch, {force: true, recursive: true});
+            rmSync(scratch, { force: true, recursive: true });
         }
     });
 
@@ -432,7 +432,7 @@ describe('waitForSharedBuild', () => {
                     name: SHARED_BUILD_ARTIFACT_NAME,
                 },
             ],
-            jobs: [{jobs: carriedForwardJobs.slice(0, 3)}, {jobs: carriedForwardJobs.slice(3)}],
+            jobs: [{ jobs: carriedForwardJobs.slice(0, 3) }, { jobs: carriedForwardJobs.slice(3) }],
         }));
 
         await expect(
@@ -555,7 +555,7 @@ describe('waitForSharedBuild', () => {
         };
         const harness = createHarness((poll) => {
             if (poll === 0) {
-                return {jobs: new Error('TLS handshake timeout')};
+                return { jobs: new Error('TLS handshake timeout') };
             }
             if (poll === 1) {
                 return {

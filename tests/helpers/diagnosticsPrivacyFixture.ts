@@ -1,5 +1,5 @@
-import {createHash} from 'node:crypto';
-import {posix, win32} from 'node:path';
+import { createHash } from 'node:crypto';
+import { posix, win32 } from 'node:path';
 
 export const privacyPaths = [
     '/private/pw02c-posix/pw02c-posix-document.pdf',
@@ -51,7 +51,7 @@ export const privacyCanaries = [
 
 export function viewerBugReportFixture() {
     const observedAt = Date.parse('2026-12-05T11:22:33.444Z');
-    const viewerState = {continuousScroll: true, viewMode: 'facing', zoomMode: 'fit-width'};
+    const viewerState = { continuousScroll: true, viewMode: 'facing', zoomMode: 'fit-width' };
     return {
         schemaVersion: 2,
         appVersion: '0.1.459',
@@ -61,10 +61,10 @@ export function viewerBugReportFixture() {
             activeTabIndex: 0,
             paneCount: 1,
             tabCount: 1,
-            tabs: [{currentPage: 3, isActive: true, isDirty: false, paneIndex: 0, zoom: 1.25, zoomMode: 'fit-width'}],
+            tabs: [{ currentPage: 3, isActive: true, isDirty: false, paneIndex: 0, zoom: 1.25, zoomMode: 'fit-width' }],
         },
         devicePixelRatio: 2,
-        document: {pageCount: 7},
+        document: { pageCount: 7 },
         invariantReport: {
             observed: {
                 annotationIds: ['annotation-1'],
@@ -73,9 +73,9 @@ export function viewerBugReportFixture() {
                 pageIndicator: 3,
             },
             observedAt,
-            skipped: [{id: 'A2-note-window-follows-anchor', reason: 'No open note'}],
-            unresolved: [{id: 'A2-anchor-offscreen'}],
-            violations: [{id: 'R1-toolbar-page-visible', message: 'Page indicator differs'}],
+            skipped: [{ id: 'A2-note-window-follows-anchor', reason: 'No open note' }],
+            unresolved: [{ id: 'A2-anchor-offscreen' }],
+            violations: [{ id: 'R1-toolbar-page-visible', message: 'Page indicator differs' }],
         },
         recentActions: [
             {
@@ -84,7 +84,7 @@ export function viewerBugReportFixture() {
                 startedAt: observedAt,
                 viewerState,
                 button: 0,
-                pointInTarget: {x: 12, y: 34},
+                pointInTarget: { x: 12, y: 34 },
                 pointInViewport: null,
             },
             {
@@ -99,7 +99,7 @@ export function viewerBugReportFixture() {
                 shiftKey: false,
             },
         ],
-        toolbar: {...viewerState, currentPage: 3, totalPages: 7},
-        windowSize: {innerHeight: 800, innerWidth: 1200, outerHeight: 840, outerWidth: 1240},
+        toolbar: { ...viewerState, currentPage: 3, totalPages: 7 },
+        windowSize: { innerHeight: 800, innerWidth: 1200, outerHeight: 840, outerWidth: 1240 },
     };
 }

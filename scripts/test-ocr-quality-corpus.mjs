@@ -1,16 +1,16 @@
-import {execFile} from 'node:child_process';
-import {access, copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile} from 'node:fs/promises';
-import {constants as fsConstants, existsSync} from 'node:fs';
-import {createHash} from 'node:crypto';
-import {basename, dirname, join, resolve} from 'node:path';
-import {fileURLToPath, pathToFileURL} from 'node:url';
-import {promisify} from 'node:util';
-import {tsImport} from 'tsx/esm/api';
-import {createCanvas, GlobalFonts} from '@napi-rs/canvas';
-import {build} from 'esbuild';
-import {PDFDocument} from 'pdf-lib';
-import {findExternalExecutableOnPath, isBundledPopplerResourcePath, resolveExternalPdfOracle} from './externalPdfOracle.mjs';
-import {readDesktopWasmManifest} from './desktopWasmManifest.mjs';
+import { execFile } from 'node:child_process';
+import { access, copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { constants as fsConstants, existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import { tsImport } from 'tsx/esm/api';
+import { createCanvas, GlobalFonts } from '@napi-rs/canvas';
+import { build } from 'esbuild';
+import { PDFDocument } from 'pdf-lib';
+import { findExternalExecutableOnPath, isBundledPopplerResourcePath, resolveExternalPdfOracle } from './externalPdfOracle.mjs';
+import { readDesktopWasmManifest } from './desktopWasmManifest.mjs';
 import {
     buildOcrQualityCaseCatalog,
     measureOcrQuality,
@@ -69,11 +69,11 @@ const scanCleanupWorkerPath = join(repositoryRoot, 'dist-electron', 'scan-cleanu
 let pdftotextResolutionError = null;
 let pdftotext = null;
 try {
-    pdftotext = resolveExternalPdfOracle('pdftotext', {required: false});
+    pdftotext = resolveExternalPdfOracle('pdftotext', { required: false });
 } catch (error) {
     pdftotextResolutionError = error instanceof Error ? error.message : String(error);
 }
-const pdftoppm = resolveExternalPdfOracle('pdftoppm', {required: false}) ?? 'pdftoppm';
+const pdftoppm = resolveExternalPdfOracle('pdftoppm', { required: false }) ?? 'pdftoppm';
 const qpdf = resolveOptionalExternalBinary('qpdf', 'EVB_QPDF_PATH');
 const pdfPageOps = process.env.EVB_PDF_PAGE_OPS_PATH ?? join(repositoryRoot, 'public', 'wasm', 'evb-pdf-page-ops.wasm');
 const required = process.env.EVB_OCR_QUALITY_REQUIRED === '1';
@@ -81,7 +81,7 @@ const degradedOptIn = required || process.env.EVB_OCR_QUALITY_DEGRADED === '1';
 const tessdataDirectory = process.env.EVB_TESSDATA_PATH ?? join(repositoryRoot, 'resources', 'tesseract', 'tessdata');
 const fontPath = join(repositoryRoot, 'tests', 'fixtures', 'fonts', 'liberation-sans', 'LiberationSans-Regular.ttf');
 const scratchRoot = join(repositoryRoot, '.devkit', 'tmp');
-await mkdir(scratchRoot, {recursive: true});
+await mkdir(scratchRoot, { recursive: true });
 const workDirectory = await mkdtemp(join(scratchRoot, 'evb-ocr-quality-'));
 // MLOCR-02/03 measure what users get: the popup defaults, or its Poor scan
 // profile when EVB_OCR_QUALITY_OPTIONS=poor-scan. Both come from the shared
@@ -107,7 +107,7 @@ function renderCorpusImage(testCase, index) {
     const height = 480;
     const canvas = createCanvas(width, height);
     const context = canvas.getContext('2d');
-    const {profile} = testCase;
+    const { profile } = testCase;
     context.fillStyle = `rgb(${profile.background}, ${profile.background - 2}, ${profile.background - 5})`;
     context.fillRect(0, 0, width, height);
     context.save();
@@ -140,7 +140,7 @@ function renderCorpusImage(testCase, index) {
 
 async function loadProductionRunner() {
     const bundlePath = join(workDirectory, 'ocr-quality-production-runner.mjs');
-    const desktopWasmManifest = readDesktopWasmManifest(repositoryRoot, {allowMissing: true});
+    const desktopWasmManifest = readDesktopWasmManifest(repositoryRoot, { allowMissing: true });
     await build({
         bundle: true,
         define: {
@@ -186,7 +186,7 @@ async function loadProductionPipeline() {
     await build({
         bundle: true,
         define: {
-            __EVB_DESKTOP_WASM_SHA256__: JSON.stringify(readDesktopWasmManifest(repositoryRoot, {allowMissing: true})),
+            __EVB_DESKTOP_WASM_SHA256__: JSON.stringify(readDesktopWasmManifest(repositoryRoot, { allowMissing: true })),
         },
         stdin: {
             contents: `
@@ -204,7 +204,7 @@ async function loadProductionPipeline() {
             resolveDir: repositoryRoot,
             sourcefile: 'ocr-quality-production-pipeline.ts',
         },
-        alias: {electron: nodeHost},
+        alias: { electron: nodeHost },
         format: 'esm',
         outfile: bundlePath,
         platform: 'node',
@@ -212,12 +212,12 @@ async function loadProductionPipeline() {
         tsconfig: join(repositoryRoot, 'tsconfig.base.json'),
     });
     const pipeline = await loadOcrBundle(bundlePath);
-    pipeline.setDesktopWasmOpenLaneForTests(pipeline.createBuiltWorkerPageOpsQpdfTestLane({workerPath: pdfPageOpsWorkerPath}));
+    pipeline.setDesktopWasmOpenLaneForTests(pipeline.createBuiltWorkerPageOpsQpdfTestLane({ workerPath: pdfPageOpsWorkerPath }));
     pipeline.setPdfTextLaneFactoryForTests(pipeline.createInProcessPdfTextLaneFactory());
     // The app configures these at startup; OCR page leases need them.
     pipeline.configureMainJobBroker(
         pipeline.initializeHostResourceProfile({
-            app: {getGPUFeatureStatus: () => ({})},
+            app: { getGPUFeatureStatus: () => ({}) },
             performanceMode: 'auto',
         }),
     );
@@ -239,12 +239,12 @@ async function writeSinglePageTextLayer(pdfPageOpsBinary, result, dpi, directory
     if (result.layerPath === null) {
         return inputPath;
     }
-    const {runCliPageOps} = await loadCliAdapters();
+    const { runCliPageOps } = await loadCliAdapters();
     await runCliPageOps(pdfPageOpsBinary, {
         kind: 'ocrTextLayer',
         inputPath,
         outputPath,
-        instructions: {pages: [{pageNumber: 1, source: result.layerPath}]},
+        instructions: { pages: [{ pageNumber: 1, source: result.layerPath }] },
     });
     return outputPath;
 }
@@ -258,37 +258,37 @@ let viewerTextExtractor;
 // The corpus PDF contains full-page scans. When direct raster extraction
 // declines an image, render it through the CLI's Rust tile path in Node.
 async function createCorpusRasterOpener(pipeline, pdfPageOpsBinary) {
-    const {createCliRustRenderers, runCliPageOps} = await loadCliAdapters();
-    return async ({sourcePath, scratchRoot, signal}) => {
+    const { createCliRustRenderers, runCliPageOps } = await loadCliAdapters();
+    return async ({ sourcePath, scratchRoot, signal }) => {
         const stagedDir = await mkdtemp(join(scratchRoot, 'ocr-corpus-'));
-        const renderers = createCliRustRenderers(repositoryRoot, {pdfPageOpsBinary});
-        const cleanupStagedOutputs = () => rm(stagedDir, {recursive: true, force: true});
+        const renderers = createCliRustRenderers(repositoryRoot, { pdfPageOpsBinary });
+        const cleanupStagedOutputs = () => rm(stagedDir, { recursive: true, force: true });
         return {
             stagedDir,
             cleanupStagedOutputs,
-            async probePage({page}) {
+            async probePage({ page }) {
                 const data = await runCliPageOps(
                     pdfPageOpsBinary,
                     {
                         kind: 'readViewerData',
                         inputPath: sourcePath,
-                        query: {kind: 'page', pageNumber: page},
+                        query: { kind: 'page', pageNumber: page },
                     },
-                    {signal},
+                    { signal },
                 );
                 if (data.kind !== 'page') {
                     throw new Error(`Cannot measure corpus page ${page}`);
                 }
-                return {view: data.view, rotate: data.rotation, userUnit: data.userUnit};
+                return { view: data.view, rotate: data.rotation, userUnit: data.userUnit };
             },
-            async renderPage({page, box, rotation, userUnit, dpi}) {
+            async renderPage({ page, box, rotation, userUnit, dpi }) {
                 // The OCR host rounds outwards. Request its exact pixel region
                 // instead of letting the scan converter round to nearest.
                 const {
                     widthPx: width,
                     heightPx: height,
                     popplerDpi,
-                } = pipeline.resolvePdfRasterDimensions({...box, rotation, userUnit}, dpi);
+                } = pipeline.resolvePdfRasterDimensions({ ...box, rotation, userUnit }, dpi);
                 const outputPath = join(stagedDir, `page-${page}.ppm`);
                 await renderers.renderPagePpm({}, () => {}, page, sourcePath, outputPath, popplerDpi, undefined, signal, {
                     x: 0,
@@ -296,9 +296,9 @@ async function createCorpusRasterOpener(pipeline, pdfPageOpsBinary) {
                     width,
                     height,
                 });
-                return {width, height, outputPath, bytes: (await stat(outputPath)).size};
+                return { width, height, outputPath, bytes: (await stat(outputPath)).size };
             },
-            async close({keepStagedOutputs = false} = {}) {
+            async close({ keepStagedOutputs = false } = {}) {
                 await renderers.dispose();
                 if (!keepStagedOutputs) {
                     await cleanupStagedOutputs();
@@ -308,8 +308,8 @@ async function createCorpusRasterOpener(pipeline, pdfPageOpsBinary) {
     };
 }
 
-async function runProductionOcrQualityDocument({pipeline, sourcePdfPath, pages, tempDirectory, pdfPageOpsBinary}) {
-    await mkdir(tempDirectory, {recursive: true});
+async function runProductionOcrQualityDocument({ pipeline, sourcePdfPath, pages, tempDirectory, pdfPageOpsBinary }) {
+    await mkdir(tempDirectory, { recursive: true });
     return pipeline.runOcrJob({
         openRasterJob: await createCorpusRasterOpener(pipeline, pdfPageOpsBinary),
         jobId: `ocr-quality-language-${Date.now()}`,
@@ -342,7 +342,7 @@ async function runProductionOcrQualityDocument({pipeline, sourcePdfPath, pages, 
             pdftotextBinary: pdftotext,
             qpdfBinary: qpdf,
             tempDir: tempDirectory,
-            ...(pdfPageOpsBinary ? {pdfPageOpsBinary} : {}),
+            ...(pdfPageOpsBinary ? { pdfPageOpsBinary } : {}),
         },
         signal: new AbortController().signal,
         publish: () => undefined,
@@ -355,7 +355,7 @@ async function collectCheckpointPageText(tempDirectory, ocrPageLayerText) {
     const checkpointRoot = join(tempDirectory, 'ocr-checkpoints');
     const pageFiles = [];
     async function visit(directory) {
-        for (const entry of await readdir(directory, {withFileTypes: true})) {
+        for (const entry of await readdir(directory, { withFileTypes: true })) {
             const path = join(directory, entry.name);
             if (entry.isDirectory()) {
                 await visit(path);
@@ -383,7 +383,7 @@ async function extractViewerPageText(pdfPath) {
 }
 
 async function extractPopplerPageText(pdfPath) {
-    const {stdout} = await execFileAsync(pdftotext, [pdfPath, '-'], {
+    const { stdout } = await execFileAsync(pdftotext, [pdfPath, '-'], {
         maxBuffer: 128 * 1024 * 1024,
         timeout: 30_000,
     });
@@ -525,7 +525,7 @@ function scoreCleanLanguageSamples(manifest, rawPages, viewerPages, popplerPages
 
 async function directoryBytes(directory) {
     let total = 0;
-    for (const entry of await readdir(directory, {withFileTypes: true})) {
+    for (const entry of await readdir(directory, { withFileTypes: true })) {
         const path = join(directory, entry.name);
         if (entry.isDirectory()) {
             total += await directoryBytes(path);
@@ -855,12 +855,12 @@ async function runMeasuredDegradedCase({
     productionRunner,
     pdfPageOpsBinary,
 }) {
-    const {raster, realized} = await realizeOcrQualityProfile({
+    const { raster, realized } = await realizeOcrQualityProfile({
         cleanRaster,
         profile,
     });
     const caseDirectory = join(outputDirectory, `${page.id}__${profile.id}`);
-    await mkdir(caseDirectory, {recursive: true});
+    await mkdir(caseDirectory, { recursive: true });
     const imagePath = join(caseDirectory, 'degraded-input.png');
     await writeFile(imagePath, raster);
     const memorySamples = [process.memoryUsage().rss];
@@ -938,7 +938,7 @@ function selectDegradedPages(manifest) {
     );
 }
 
-async function runDegradedLanguageBenchmark({fixture, productionRunner, pdfPageOpsBinary}) {
+async function runDegradedLanguageBenchmark({ fixture, productionRunner, pdfPageOpsBinary }) {
     const profileById = new Map(DEGRADATION_PROFILES.map((profile) => [profile.id, profile]));
     const cleanProfile = profileById.get('clean-300dpi');
     if (!cleanProfile) {
@@ -1040,17 +1040,17 @@ async function runDegradedLanguageBenchmark({fixture, productionRunner, pdfPageO
     };
 }
 
-async function runCleanLanguageBenchmark({productionRunner, pdfPageOpsBinary}) {
+async function runCleanLanguageBenchmark({ productionRunner, pdfPageOpsBinary }) {
     const fixtureDirectory = join(workDirectory, 'ocr-language-quality');
     const fixture = await generateOcrLanguageQualityFixture({
         repositoryRoot,
         outputDirectory: fixtureDirectory,
     });
     const workerTempDirectory = join(fixtureDirectory, 'worker-tmp');
-    await mkdir(workerTempDirectory, {recursive: true});
+    await mkdir(workerTempDirectory, { recursive: true });
     const sourcePdfPath = join(workerTempDirectory, 'source.pdf');
     await copyFile(fixture.pdfPath, sourcePdfPath);
-    const sourceText = await execFileAsync(pdftotext, [sourcePdfPath, '-'], {timeout: 30_000});
+    const sourceText = await execFileAsync(pdftotext, [sourcePdfPath, '-'], { timeout: 30_000 });
     if (sourceText.stdout.replace(/\f/gu, '').trim() !== '') {
         throw new Error('MLOCR-02 source PDF contains extractable text');
     }
@@ -1111,42 +1111,42 @@ async function runCleanLanguageBenchmark({productionRunner, pdfPageOpsBinary}) {
 // than was measured. Lower a ceiling when recognition improves, and raise one
 // only with a measured reason in the same change.
 const MLOCR_02_BASELINE_MAX_ERRORS = {
-    eng: {rawOcr: [0.0002, 0], viewerText: [0.0002, 0], popplerText: [0.0002, 0]},
-    fra: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
-    spa: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0.0002, 0.0026]},
-    por: {rawOcr: [0.0006, 0.0038], viewerText: [0.0006, 0.0038], popplerText: [0.0006, 0.0038]},
-    ita: {rawOcr: [0.0062, 0], viewerText: [0.0062, 0], popplerText: [0.0062, 0]},
-    nld: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
-    deu: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
-    pol: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0.0019, 0.0119]},
-    ces: {rawOcr: [0.0014, 0], viewerText: [0.0014, 0], popplerText: [0.0014, 0]},
-    slk: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
-    hun: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
-    ron: {rawOcr: [0.0004, 0.0029], viewerText: [0.0004, 0.0029], popplerText: [0.0004, 0.0029]},
-    swe: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
-    dan: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
-    nor: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
-    fin: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0.0422, 0.0505]},
-    hrv: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0.0391, 0.0342]},
-    ind: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
-    vie: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
-    lat: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
-    tur: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
-    ell: {rawOcr: [0.0013, 0.0085], viewerText: [0.0013, 0.0085], popplerText: [0.0013, 0.0085]},
-    grc: {rawOcr: [0.0012, 0.006], viewerText: [0.0012, 0.006], popplerText: [0.0024, 0.0084]},
-    kmr: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0.0043, 0.0183]},
-    lit: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
-    lav: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
-    isl: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
-    sqi: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0.0009, 0.0026]},
-    rus: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0.0328, 0.0289]},
-    ukr: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
-    bul: {rawOcr: [0.0003, 0.0015], viewerText: [0.0003, 0.0015], popplerText: [0.0003, 0.0015]},
-    srp: {rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0]},
-    kat: {rawOcr: [0.001, 0.0149], viewerText: [0.001, 0.0149], popplerText: [0.001, 0.0149]},
-    ara: {rawOcr: [0.0295, 0.0431], viewerText: [0.0295, 0.0431], popplerText: [0.1082, 0.0728]},
-    heb: {rawOcr: [0.0043, 0.0245], viewerText: [0.0043, 0.0245], popplerText: [0.0439, 0.0367]},
-    syr: {rawOcr: [0.0015, 0.007], viewerText: [0.0015, 0.007], popplerText: [0.07, 0.007]},
+    eng: { rawOcr: [0.0002, 0], viewerText: [0.0002, 0], popplerText: [0.0002, 0] },
+    fra: { rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0] },
+    spa: { rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0.0002, 0.0026] },
+    por: { rawOcr: [0.0006, 0.0038], viewerText: [0.0006, 0.0038], popplerText: [0.0006, 0.0038] },
+    ita: { rawOcr: [0.0062, 0], viewerText: [0.0062, 0], popplerText: [0.0062, 0] },
+    nld: { rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0] },
+    deu: { rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0] },
+    pol: { rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0.0019, 0.0119] },
+    ces: { rawOcr: [0.0014, 0], viewerText: [0.0014, 0], popplerText: [0.0014, 0] },
+    slk: { rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0] },
+    hun: { rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0] },
+    ron: { rawOcr: [0.0004, 0.0029], viewerText: [0.0004, 0.0029], popplerText: [0.0004, 0.0029] },
+    swe: { rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0] },
+    dan: { rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0] },
+    nor: { rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0] },
+    fin: { rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0.0422, 0.0505] },
+    hrv: { rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0.0391, 0.0342] },
+    ind: { rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0] },
+    vie: { rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0] },
+    lat: { rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0] },
+    tur: { rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0] },
+    ell: { rawOcr: [0.0013, 0.0085], viewerText: [0.0013, 0.0085], popplerText: [0.0013, 0.0085] },
+    grc: { rawOcr: [0.0012, 0.006], viewerText: [0.0012, 0.006], popplerText: [0.0024, 0.0084] },
+    kmr: { rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0.0043, 0.0183] },
+    lit: { rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0] },
+    lav: { rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0] },
+    isl: { rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0] },
+    sqi: { rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0.0009, 0.0026] },
+    rus: { rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0.0328, 0.0289] },
+    ukr: { rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0] },
+    bul: { rawOcr: [0.0003, 0.0015], viewerText: [0.0003, 0.0015], popplerText: [0.0003, 0.0015] },
+    srp: { rawOcr: [0, 0], viewerText: [0, 0], popplerText: [0, 0] },
+    kat: { rawOcr: [0.001, 0.0149], viewerText: [0.001, 0.0149], popplerText: [0.001, 0.0149] },
+    ara: { rawOcr: [0.0295, 0.0431], viewerText: [0.0295, 0.0431], popplerText: [0.1082, 0.0728] },
+    heb: { rawOcr: [0.0043, 0.0245], viewerText: [0.0043, 0.0245], popplerText: [0.0439, 0.0367] },
+    syr: { rawOcr: [0.0015, 0.007], viewerText: [0.0015, 0.007], popplerText: [0.07, 0.007] },
 };
 
 // The report keeps every non-zero score in `failures`; the run fails only when
@@ -1164,7 +1164,7 @@ function assertCleanLanguageReport(report) {
             .filter((code) => !reportedLanguages.includes(code))
             .map((code) => `${code}: baseline language was not measured`),
         ...report.languages.flatMap((language) => {
-            const {rawOcr, viewerText} = language.scores;
+            const { rawOcr, viewerText } = language.scores;
             const ceilings = MLOCR_02_BASELINE_MAX_ERRORS[language.language] ?? {};
             return [
                 ...(language.sampleCount === pagesPerLanguage && language.invalidFixtureCount === 0 && language.coverageGaps.length === 0
@@ -1179,7 +1179,7 @@ function assertCleanLanguageReport(report) {
                             `${language.language}: viewerText ${metric} ${viewerText.faithful[metric]} exceeds rawOcr ${rawOcr.faithful[metric]}`,
                     ),
                 ...Object.entries(ceilings).flatMap(([extractor, [maxCer, maxWer]]) =>
-                    Object.entries({cer: maxCer, wer: maxWer})
+                    Object.entries({ cer: maxCer, wer: maxWer })
                         .filter(([metric, ceiling]) => !(language.scores[extractor].faithful[metric] <= ceiling))
                         .map(
                             ([metric, ceiling]) =>
@@ -1239,7 +1239,7 @@ async function probeNativeOcrExecutables() {
     const executables = {};
     for (const [name, binary, args] of probes) {
         try {
-            const result = await execFileAsync(binary, args, {timeout: 10_000});
+            const result = await execFileAsync(binary, args, { timeout: 10_000 });
             const info = {
                 name,
                 binary,
@@ -1258,7 +1258,7 @@ async function probeNativeOcrExecutables() {
             missing.push(`${name} (${binary}): ${describeProbeError(error)}`);
         }
     }
-    return {missing, executables};
+    return { missing, executables };
 }
 
 async function probeOcrEngineAndModels(requestedModels) {
@@ -1285,7 +1285,7 @@ async function writeReportJsonIfRequested(report) {
         return;
     }
     const outputPath = resolve(cliOptions.reportJsonPath);
-    await mkdir(dirname(outputPath), {recursive: true});
+    await mkdir(dirname(outputPath), { recursive: true });
     await writeFile(outputPath, `${JSON.stringify(report, null, 2)}\n`, 'utf8');
 }
 
@@ -1331,8 +1331,8 @@ async function collectSelectedProvenance({
     const models = {};
     for (const code of requiredModels) {
         const fileName = `${code}.traineddata`;
-        const {bytes, sha256} = await hashFileWithSize(join(tessdataDirectory, fileName));
-        models[code] = {file: fileName, bytes, sha256};
+        const { bytes, sha256 } = await hashFileWithSize(join(tessdataDirectory, fileName));
+        models[code] = { file: fileName, bytes, sha256 };
     }
     const [tesseractJs, tesseractWasm, pdfPageOpsHash, scanCleanupWasm, scanCleanupWorker] = await Promise.all([
         hashFileWithSize(join(engineDirectory, 'evb-tesseract.mjs')),
@@ -1370,12 +1370,12 @@ async function collectSelectedProvenance({
             scanCleanupEngineIdentity,
         },
         fonts,
-        poppler: executables.pdftotext ?? {name: 'pdftotext', binary: pdftotext, version: 'unknown'},
+        poppler: executables.pdftotext ?? { name: 'pdftotext', binary: pdftotext, version: 'unknown' },
     };
 }
 
-async function runSelectedOcrQualityCases({selection, productionRunner, pdfPageOpsBinary, scanCleanupEngineIdentity, executables}) {
-    const legacyIndexById = new Map(corpus.map((testCase, index) => [testCase.id, {testCase, index}]));
+async function runSelectedOcrQualityCases({ selection, productionRunner, pdfPageOpsBinary, scanCleanupEngineIdentity, executables }) {
+    const legacyIndexById = new Map(corpus.map((testCase, index) => [testCase.id, { testCase, index }]));
     const fixturePageIds = selection.cases.filter((entry) => entry.kind !== 'legacy').map((entry) => entry.id);
     const selectedFixture = await generateSelectedOcrLanguageQualityPages({
         repositoryRoot,
@@ -1401,7 +1401,7 @@ async function runSelectedOcrQualityCases({selection, productionRunner, pdfPageO
     for (const entry of selection.cases) {
         const caseStartedAt = process.hrtime.bigint();
         const caseDirectory = join(workDirectory, 'selected', entry.id);
-        await mkdir(caseDirectory, {recursive: true});
+        await mkdir(caseDirectory, { recursive: true });
 
         if (entry.kind === 'legacy') {
             const legacy = legacyIndexById.get(entry.id);
@@ -1409,7 +1409,7 @@ async function runSelectedOcrQualityCases({selection, productionRunner, pdfPageO
                 throw new Error(`Missing legacy OCR quality case: ${entry.id}`);
             }
             hasLegacyCase = true;
-            const {testCase, index} = legacy;
+            const { testCase, index } = legacy;
             const imagePath = join(caseDirectory, `${testCase.id}.png`);
             await writeFile(imagePath, await renderCorpusImage(testCase, index));
             const result = await productionRunner.runProductionOcrQualityCase({
@@ -1423,7 +1423,7 @@ async function runSelectedOcrQualityCases({selection, productionRunner, pdfPageO
             });
             preprocessingCoverage.add(result.preprocessing);
             const repairedPdfPath = await writeSinglePageTextLayer(pdfPageOpsBinary, result, 300, caseDirectory);
-            const {stdout: searchablePdfText} = await execFileAsync(pdftotext, [repairedPdfPath, '-'], {timeout: 30_000});
+            const { stdout: searchablePdfText } = await execFileAsync(pdftotext, [repairedPdfPath, '-'], { timeout: 30_000 });
             const viewerText = (await extractViewerPageText(repairedPdfPath))[0] ?? '';
             const expected = testCase.lines.join('\n');
             const rawMetrics = measureOcrQuality(expected, result.text);
@@ -1484,7 +1484,7 @@ async function runSelectedOcrQualityCases({selection, productionRunner, pdfPageO
             };
             caseReports.push(caseReport);
             if (caseFailures.length > 0) {
-                allFailures.push({id: testCase.id, failures: caseFailures});
+                allFailures.push({ id: testCase.id, failures: caseFailures });
             }
             process.stdout.write(
                 `[subset] ${testCase.id}: raw CER=${rawMetrics.faithful.cer.toFixed(4)} WER=${rawMetrics.faithful.wer.toFixed(4)}, viewer CER=${viewerMetrics.faithful.cer.toFixed(4)} WER=${viewerMetrics.faithful.wer.toFixed(4)}, poppler CER=${popplerMetrics.faithful.cer.toFixed(4)} WER=${popplerMetrics.faithful.wer.toFixed(4)}, words=${result.wordCount}, durationMs=${durationMs.toFixed(1)}\n`,
@@ -1496,7 +1496,7 @@ async function runSelectedOcrQualityCases({selection, productionRunner, pdfPageO
         if (!fixtureEntry) {
             throw new Error(`Missing rendered OCR fixture page: ${entry.id}`);
         }
-        const {page, pngRaster, imageSha256} = fixtureEntry;
+        const { page, pngRaster, imageSha256 } = fixtureEntry;
         const imagePath = join(caseDirectory, `${page.id}.png`);
         await writeFile(imagePath, pngRaster);
         const result = await productionRunner.runProductionOcrQualityCase({
@@ -1509,7 +1509,7 @@ async function runSelectedOcrQualityCases({selection, productionRunner, pdfPageO
             runEngine,
         });
         const repairedPdfPath = await writeSinglePageTextLayer(pdfPageOpsBinary, result, PAGE_DPI, caseDirectory);
-        const {stdout: searchablePdfText} = await execFileAsync(pdftotext, [repairedPdfPath, '-'], {timeout: 30_000});
+        const { stdout: searchablePdfText } = await execFileAsync(pdftotext, [repairedPdfPath, '-'], { timeout: 30_000 });
         const viewerText = (await extractViewerPageText(repairedPdfPath))[0] ?? '';
         const expected = page.text ?? '';
         const rawMetrics = measureOcrQuality(expected, result.text);
@@ -1604,7 +1604,7 @@ async function runSelectedOcrQualityCases({selection, productionRunner, pdfPageO
         };
         caseReports.push(caseReport);
         if (caseFailures.length > 0) {
-            allFailures.push({id: page.id, failures: caseFailures});
+            allFailures.push({ id: page.id, failures: caseFailures });
         }
         process.stdout.write(
             `[subset] ${page.id}: raw CER=${rawMetrics.faithful.cer.toFixed(4)} WER=${rawMetrics.faithful.wer.toFixed(4)}, viewer CER=${viewerMetrics.faithful.cer.toFixed(4)} WER=${viewerMetrics.faithful.wer.toFixed(4)}, poppler CER=${popplerMetrics.faithful.cer.toFixed(4)} WER=${popplerMetrics.faithful.wer.toFixed(4)}, words=${result.wordCount}, durationMs=${durationMs.toFixed(1)}\n`,
@@ -1651,10 +1651,10 @@ try {
         ? selectedPlan.requiredModels
         : [...new Set([...LANGUAGE_CODES, ...corpus.flatMap((testCase) => testCase.language.split('+'))])];
     const needsLegacyFont = !selectedPlan || selectedPlan.cases.some((entry) => entry.kind === 'legacy');
-    const {missing: missingTools, executables} = pdftotextResolutionError
-        ? {missing: [pdftotextResolutionError], executables: {}}
+    const { missing: missingTools, executables } = pdftotextResolutionError
+        ? { missing: [pdftotextResolutionError], executables: {} }
         : !pdftotext
-          ? {missing: ['required external PDF oracle is unavailable: pdftotext'], executables: {}}
+          ? { missing: ['required external PDF oracle is unavailable: pdftotext'], executables: {} }
           : await probeNativeOcrExecutables();
     if (missingTools.length > 0) {
         await reportIncomplete(missingTools);
@@ -1680,7 +1680,7 @@ try {
                     loadModel: async (code) => new Uint8Array(await readFile(join(tessdataDirectory, `${code}.traineddata`))),
                 });
                 // The OCR job hands the engine host page rasters as files, as on desktop.
-                runEngine = async (request) => recognize({...request, image: await productionRunner.readOcrEngineImage(request.image)});
+                runEngine = async (request) => recognize({ ...request, image: await productionRunner.readOcrEngineImage(request.image) });
                 const recognitionPresets = {
                     defaults: productionRunner.DEFAULT_OCR_RECOGNITION_OPTIONS,
                     'balanced-clean': {
@@ -1757,7 +1757,7 @@ try {
                         });
                         preprocessingCoverage.add(result.preprocessing);
                         const repairedPdfPath = await writeSinglePageTextLayer(pdfPageOpsBinary, result, 300, caseDirectory);
-                        const {stdout: searchablePdfText} = await execFileAsync(pdftotext, [repairedPdfPath, '-'], {timeout: 30_000});
+                        const { stdout: searchablePdfText } = await execFileAsync(pdftotext, [repairedPdfPath, '-'], { timeout: 30_000 });
                         const expected = testCase.lines.join('\n');
                         const metrics = measureOcrQuality(expected, result.text);
                         const pdfMetrics = measureOcrQuality(expected, searchablePdfText);

@@ -1,5 +1,5 @@
-import {createPdfCombineProgressHandler} from '@evb/scan-cleanup/core/createPdfCombineProgressHandler';
-import {describe, expect, it, vi} from 'vitest';
+import { createPdfCombineProgressHandler } from '@evb/scan-cleanup/core/createPdfCombineProgressHandler';
+import { describe, expect, it, vi } from 'vitest';
 
 describe('createPdfCombineProgressHandler', () => {
     it('parses chunked NDJSON progress frames using the shared combine progress contract', () => {

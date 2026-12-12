@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {resolveVirtualRowRevealScrollTop} from '@app/modules/document-viewer/virtualization/resolveVirtualRowRevealScrollTop';
+import { describe, expect, it } from 'vitest';
+import { resolveVirtualRowRevealScrollTop } from '@app/modules/document-viewer/virtualization/resolveVirtualRowRevealScrollTop';
 
 const rowHeights = [36, 84, 36, 84] as const;
 

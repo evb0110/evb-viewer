@@ -1,6 +1,6 @@
-import {randomUUID} from 'node:crypto';
-import {mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
-import {homedir} from 'node:os';
+import { randomUUID } from 'node:crypto';
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 
 const PROJECT_ROOT_PLACEHOLDER = '<evb-project-root>';
@@ -101,12 +101,12 @@ export function readLocalCacheFile(targetPath) {
 export function writeLocalCacheFileAtomic(targetPath, content) {
     const tempPath = `${targetPath}.${process.pid}.${randomUUID()}.tmp`;
     try {
-        mkdirSync(path.dirname(targetPath), {recursive: true});
+        mkdirSync(path.dirname(targetPath), { recursive: true });
         writeFileSync(tempPath, content);
         renameSync(tempPath, targetPath);
         return true;
     } catch {
-        rmSync(tempPath, {force: true});
+        rmSync(tempPath, { force: true });
         return false;
     }
 }
@@ -118,9 +118,9 @@ export function writeLocalCacheFileAtomic(targetPath, content) {
  * @param {string} dirPath
  * @param {{keepCount?: number, relatedExtensions?: string[], suffix?: string}} [options]
  */
-export function pruneLocalCacheDirectory(dirPath, {keepCount = 3, relatedExtensions = [], suffix = ''} = {}) {
+export function pruneLocalCacheDirectory(dirPath, { keepCount = 3, relatedExtensions = [], suffix = '' } = {}) {
     try {
-        const entries = readdirSync(dirPath, {withFileTypes: true})
+        const entries = readdirSync(dirPath, { withFileTypes: true })
             .filter((entry) => entry.isFile() && !entry.name.endsWith('.tmp') && entry.name.endsWith(suffix))
             .map((entry) => {
                 const fullPath = path.join(dirPath, entry.name);
@@ -138,10 +138,10 @@ export function pruneLocalCacheDirectory(dirPath, {keepCount = 3, relatedExtensi
             .sort((left, right) => right.mtimeMs - left.mtimeMs);
 
         for (const stale of entries.slice(Math.max(0, keepCount))) {
-            rmSync(stale.fullPath, {force: true});
+            rmSync(stale.fullPath, { force: true });
             const stem = suffix ? stale.name.slice(0, -suffix.length) : stale.name;
             for (const ext of relatedExtensions) {
-                rmSync(path.join(dirPath, `${stem}${ext}`), {force: true});
+                rmSync(path.join(dirPath, `${stem}${ext}`), { force: true });
             }
         }
     } catch {

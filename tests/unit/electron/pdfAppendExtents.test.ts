@@ -11,10 +11,10 @@ import {
     writeFileSync,
     writeSync,
 } from 'node:fs';
-import {mkdtemp, rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     APPEND_EXTENT_MAX_TAIL_BYTES,
     AppendExtentSink,
@@ -24,10 +24,10 @@ import {
     readExtentWitnessAsync,
     type IAppendExtentManifest,
 } from '@node-runtime/pdfAppendExtents';
-import {isForcedCloneCapabilityMiss} from '@node-runtime/pdfPageOpsWasmRunner';
-import {runtimeConfig} from '@electron/runtimeConfig';
+import { isForcedCloneCapabilityMiss } from '@node-runtime/pdfPageOpsWasmRunner';
+import { runtimeConfig } from '@electron/runtimeConfig';
 
-vi.mock('node:fs', {spy: true});
+vi.mock('node:fs', { spy: true });
 
 const FIVE_GIB = 5 * 1024 * 1024 * 1024;
 
@@ -51,7 +51,7 @@ describe('append extent chain', () => {
 
     afterEach(async () => {
         vi.mocked(fs.writeSync).mockRestore();
-        await rm(root, {recursive: true, force: true});
+        await rm(root, { recursive: true, force: true });
     });
 
     function file(name: string, bytes: string | Uint8Array) {
@@ -61,7 +61,7 @@ describe('append extent chain', () => {
     }
 
     function manifest(...paths: string[]): IAppendExtentManifest {
-        return {segments: paths.map((path) => ({path, witness: readExtentWitness(path)}))};
+        return { segments: paths.map((path) => ({ path, witness: readExtentWitness(path) })) };
     }
 
     function readAll(chain: ReturnType<typeof openAppendExtentChain>, position: number, length: number) {
@@ -148,8 +148,8 @@ describe('append extent chain', () => {
             expect(witness).toEqual(readExtentWitness(path));
             writeSync(fd, Buffer.from('X'), 0, 1, FIVE_GIB / 2);
             const now = await readExtentWitnessAsync(path);
-            const sameTick = {...witness, mtimeNs: now.mtimeNs, ctimeNs: now.ctimeNs};
-            expect(() => openAppendExtentChain({segments: [{path, witness: sameTick}]})).toThrow('changed on disk');
+            const sameTick = { ...witness, mtimeNs: now.mtimeNs, ctimeNs: now.ctimeNs };
+            expect(() => openAppendExtentChain({ segments: [{ path, witness: sameTick }] })).toThrow('changed on disk');
         } finally {
             closeSync(fd);
         }
@@ -167,7 +167,7 @@ describe('append extent chain', () => {
         const witness = readExtentWitness(real);
         const link = join(root, 'link');
         symlinkSync(real, link);
-        expect(() => openAppendExtentChain({segments: [{path: link, witness}]})).toThrow();
+        expect(() => openAppendExtentChain({ segments: [{ path: link, witness }] })).toThrow();
     });
 });
 
@@ -180,13 +180,13 @@ describe('append extent sink', () => {
 
     afterEach(async () => {
         vi.mocked(fs.writeSync).mockRestore();
-        await rm(root, {recursive: true, force: true});
+        await rm(root, { recursive: true, force: true });
     });
 
     function prefix(text: string) {
         const path = join(root, 'base');
         writeFileSync(path, text);
-        return openAppendExtentChain({segments: [{path, witness: readExtentWitness(path)}]});
+        return openAppendExtentChain({ segments: [{ path, witness: readExtentWitness(path) }] });
     }
 
     it('stores writes at the prefix end in a tail, reads back across the join and seals its witness', () => {
@@ -203,7 +203,7 @@ describe('append extent sink', () => {
         expect(Buffer.from(view).toString()).toBe('IXRev-1+2');
         expect(() => sink.readExact(new Uint8Array(2), 12)).toThrow('past its end');
         const sealed = sink.seal();
-        expect(sealed).toEqual({path: tailPath, witness: readExtentWitness(tailPath)});
+        expect(sealed).toEqual({ path: tailPath, witness: readExtentWitness(tailPath) });
         expect(readFileSync(tailPath, 'utf8')).toBe('Rev-1+2');
         expect((fs.statSync(tailPath).mode & 0o777).toString(8)).toBe('600');
         chain.close();
@@ -223,7 +223,7 @@ describe('append extent sink', () => {
     it('completes a progressing short write and fails zero progress or a full disk, then removes the tail', async () => {
         const chain = prefix('PREFIX');
         const tailPath = join(root, 'tail');
-        const {writeSync: real} = await vi.importActual<typeof fs>('node:fs');
+        const { writeSync: real } = await vi.importActual<typeof fs>('node:fs');
         const shortWrites = vi.mocked(fs.writeSync);
         shortWrites.mockImplementationOnce(((fd: number, buffer: Uint8Array, offset: number, _length: number, position: number) =>
             real(fd, buffer, offset, 2, position)) as typeof writeSync);
@@ -234,9 +234,9 @@ describe('append extent sink', () => {
         shortWrites.mockImplementationOnce((() => 0) as typeof writeSync);
         expect(() => sink.write(Buffer.from('g'), 12)).toThrow('made no progress');
         shortWrites.mockImplementationOnce((() => {
-            throw Object.assign(new Error('ENOSPC: no space left on device'), {code: 'ENOSPC'});
+            throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
         }) as typeof writeSync);
-        expect(() => sink.write(Buffer.from('g'), 12)).toThrow(expect.objectContaining({code: 'io', name: 'AppendExtentError'}));
+        expect(() => sink.write(Buffer.from('g'), 12)).toThrow(expect.objectContaining({ code: 'io', name: 'AppendExtentError' }));
         sink.discard();
         expect(fs.existsSync(tailPath)).toBe(false);
         chain.close();
@@ -257,7 +257,7 @@ describe('append extent sink', () => {
 describe('forced clone routing', () => {
     it('routes only capability misses to append extents', () => {
         const miss = (code: string, sourceDev = 1n, stageDev = 1n) =>
-            isForcedCloneCapabilityMiss(Object.assign(new Error(code), {code}), sourceDev, stageDev);
+            isForcedCloneCapabilityMiss(Object.assign(new Error(code), { code }), sourceDev, stageDev);
         expect(miss('ENOTSUP')).toBe(true);
         expect(miss('EOPNOTSUPP')).toBe(true);
         expect(miss('ENOSYS')).toBe(true);

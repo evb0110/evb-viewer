@@ -1,5 +1,5 @@
-import {AGENT_ASSISTANT_PRESET_IDS, type TAgentAssistantPresetId} from '@contracts/agent';
-import {isOneOf} from '@contracts/runtimeGuards';
+import { AGENT_ASSISTANT_PRESET_IDS, type TAgentAssistantPresetId } from '@contracts/agent';
+import { isOneOf } from '@contracts/runtimeGuards';
 
 // Universal, edge-case-aware workflows shared by the MCP prompts (prompts/get) and the
 // in-app assistant preset chips. Each workflow is a decision tree the model follows so a

@@ -1,10 +1,10 @@
-import type {IPdfOpeningGeometry} from '@contracts/electronApiDocuments';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IPdfSemanticAnchor, IRecentReadingView} from '@contracts/recentReadingView';
-import {createPageNavigationRequest, type IDocumentOpenSurfaceSession} from '@app/modules/document-viewer/public';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getErrorMessage} from '@app/utils/error';
-import {getDocumentFilesCapability} from '@app/utils/platformDocuments';
+import type { IPdfOpeningGeometry } from '@contracts/electronApiDocuments';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IPdfSemanticAnchor, IRecentReadingView } from '@contracts/recentReadingView';
+import { createPageNavigationRequest, type IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getErrorMessage } from '@app/utils/error';
+import { getDocumentFilesCapability } from '@app/utils/platformDocuments';
 
 const RECENT_OPEN_LOG_SECTION = 'recent-open';
 

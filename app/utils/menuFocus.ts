@@ -37,6 +37,6 @@ export function keepMenuFocusWhenItemsChange(isOpen: () => boolean, items: () =>
                 (owner ?? panels.at(-1))?.focus();
             }
         },
-        {flush: 'post'},
+        { flush: 'post' },
     );
 }

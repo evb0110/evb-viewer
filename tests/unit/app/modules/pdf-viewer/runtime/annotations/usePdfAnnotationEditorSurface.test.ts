@@ -1,14 +1,14 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {computed, effectScope, shallowRef} from 'vue';
-import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
-import {AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
-import {asAnnotationId, type AnnotationEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {usePdfAnnotationEditorSurface} from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
-import type {IAnnotationMarkerRect, TAnnotationTool} from '@app/types/annotations';
-import {useAnnotationStoreSnapshot} from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
-import {requirePageIndex} from '@contracts/pageNumbers';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { computed, effectScope, shallowRef } from 'vue';
+import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
+import { AnnotationApplication } from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import { asAnnotationId, type AnnotationEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { usePdfAnnotationEditorSurface } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
+import type { IAnnotationMarkerRect, TAnnotationTool } from '@app/types/annotations';
+import { useAnnotationStoreSnapshot } from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
+import { requirePageIndex } from '@contracts/pageNumbers';
 
-vi.mock('@app/composables/useFailureToast', () => ({useFailureToast: () => ({presentNoticeToast: vi.fn()})}));
+vi.mock('@app/composables/useFailureToast', () => ({ useFailureToast: () => ({ presentNoticeToast: vi.fn() }) }));
 
 const rect: IAnnotationMarkerRect = {
     left: 0.1,
@@ -19,7 +19,7 @@ const rect: IAnnotationMarkerRect = {
 
 function baseEntity(id: string, pageIndex = 0) {
     return {
-        identity: {id: asAnnotationId(id)},
+        identity: { id: asAnnotationId(id) },
         pageIndex: requirePageIndex(pageIndex),
         revision: 0,
         persistedRevision: -1,
@@ -75,7 +75,7 @@ const activeScopes = new Set<ReturnType<typeof effectScope>>();
 
 describe('usePdfAnnotationEditorSurface', () => {
     it('completes a new text creation only after its accepted draft, never on cancellation', () => {
-        const {surface, onCreationCompleted} = createSurfaceHarness();
+        const { surface, onCreationCompleted } = createSurfaceHarness();
         const box = surface.createTextBoxAt(0, rect);
         surface.beginTextEditing(box.identity.id);
         expect(onCreationCompleted).not.toHaveBeenCalled();
@@ -85,16 +85,16 @@ describe('usePdfAnnotationEditorSurface', () => {
         });
         expect(onCreationCompleted).not.toHaveBeenCalled();
         surface.beginTextEditing(box.identity.id);
-        surface.endTextEditing(box.identity.id, {created: true});
+        surface.endTextEditing(box.identity.id, { created: true });
         expect(onCreationCompleted).toHaveBeenCalledExactlyOnceWith('text');
     });
 
     it('suspends a hidden document by committing text and cancelling its gesture without tool completion', async () => {
-        const {surface, onCreationCompleted} = createSurfaceHarness();
+        const { surface, onCreationCompleted } = createSurfaceHarness();
         const box = surface.createTextBoxAt(0, rect);
         const focus = vi.fn();
         const cancelPointerGesture = vi.fn();
-        const commitTextDraft = vi.fn(() => surface.endTextEditing(box.identity.id, {created: true}));
+        const commitTextDraft = vi.fn(() => surface.endTextEditing(box.identity.id, { created: true }));
         surface.registerPageInteraction(0, {
             commitTextDraft,
             cancelTextDraft: vi.fn(),
@@ -118,13 +118,13 @@ describe('usePdfAnnotationEditorSurface', () => {
             fontSize: number;
         }>();
         const fittingStarted = Promise.withResolvers<IAnnotationMarkerRect>();
-        const {surface, annotationApplication} = createSurfaceHarness({
+        const { surface, annotationApplication } = createSurfaceHarness({
             fitTextBox: async (_entity, proposal) => {
                 fittingStarted.resolve(proposal.rect);
                 return nativeFit.promise;
             },
         });
-        const box = surface.createTextBoxAt(0, rect, {text: 'Original'});
+        const box = surface.createTextBoxAt(0, rect, { text: 'Original' });
         await surface.beginTextEditing(box.identity.id);
         const completion = Promise.withResolvers<undefined>();
         const completedRect = {
@@ -136,7 +136,7 @@ describe('usePdfAnnotationEditorSurface', () => {
                 text: 'Completed text',
                 rect: completedRect,
             });
-            surface.endTextEditing(box.identity.id, {restoreFocus: false});
+            surface.endTextEditing(box.identity.id, { restoreFocus: false });
         });
         const interaction = {
             commitTextDraft: () => accepted,
@@ -148,8 +148,8 @@ describe('usePdfAnnotationEditorSurface', () => {
             focus: vi.fn(),
         };
         surface.registerPageInteraction(0, interaction);
-        const color = surface.updateSelectedAnnotationProperties({color: '#f59e0b'});
-        const size = surface.updateSelectedAnnotationProperties({fontSize: 18});
+        const color = surface.updateSelectedAnnotationProperties({ color: '#f59e0b' });
+        const size = surface.updateSelectedAnnotationProperties({ fontSize: 18 });
         expect(annotationApplication.value.store.get(box.identity.id)).toMatchObject({
             text: 'Original',
             color: box.color,
@@ -180,20 +180,20 @@ describe('usePdfAnnotationEditorSurface', () => {
 
     it('completes a live draft for Save after a queued style behind another viewer succeeds', async () => {
         const peerCompletion = Promise.withResolvers<undefined>();
-        const {surface, annotationApplication} = createSurfaceHarness({getPendingTextCompletion: () => peerCompletion.promise});
-        const box = surface.createTextBoxAt(0, rect, {text: 'Original'});
+        const { surface, annotationApplication } = createSurfaceHarness({ getPendingTextCompletion: () => peerCompletion.promise });
+        const box = surface.createTextBoxAt(0, rect, { text: 'Original' });
         await surface.beginTextEditing(box.identity.id);
         surface.setTextBoxDraftPending(box.identity.id, 'Live latest text');
         surface.registerPageInteraction(0, {
             commitTextDraft: () => {
-                surface.commitGesture(box.identity.id, {text: 'Live latest text'});
-                surface.endTextEditing(box.identity.id, {restoreFocus: false});
+                surface.commitGesture(box.identity.id, { text: 'Live latest text' });
+                surface.endTextEditing(box.identity.id, { restoreFocus: false });
             },
             cancelTextDraft: vi.fn(),
             cancelPointerGesture: vi.fn(),
             focus: vi.fn(),
         });
-        const command = surface.updateSelectedAnnotationProperties({color: '#f59e0b'});
+        const command = surface.updateSelectedAnnotationProperties({ color: '#f59e0b' });
         let saved: AnnotationEntity | null | undefined;
         const saving = Promise.resolve(surface.commitPendingTextBoxDraftsForSave()).then(() => {
             saved = annotationApplication.value.store.get(box.identity.id);
@@ -218,7 +218,7 @@ describe('usePdfAnnotationEditorSurface', () => {
 
     it('projects every authored kind from the store and preserves markup subtypes and geometry', () => {
         const harness = createSurfaceHarness();
-        const {store} = harness.annotationApplication.value;
+        const { store } = harness.annotationApplication.value;
         const entities: AnnotationEntity[] = [
             {
                 kind: 'text-box',
@@ -318,7 +318,7 @@ describe('usePdfAnnotationEditorSurface', () => {
         });
 
         harness.surface.select([asAnnotationId('text-markup')]);
-        harness.surface.select([asAnnotationId('shape')], {additive: true});
+        harness.surface.select([asAnnotationId('shape')], { additive: true });
         expect(harness.surface.selectedIds.value).toEqual(new Set([asAnnotationId('text-markup'), asAnnotationId('shape')]));
 
         harness.stop();
@@ -370,14 +370,14 @@ describe('usePdfAnnotationEditorSurface', () => {
 
     it('keeps the editor and its draft pending until the owning page completes protection', async () => {
         const harness = createSurfaceHarness();
-        const box = harness.surface.createTextBoxAt(0, rect, {text: 'Before'});
+        const box = harness.surface.createTextBoxAt(0, rect, { text: 'Before' });
         harness.surface.beginTextEditing(box.identity.id);
         harness.surface.setTextBoxDraftPending(box.identity.id, 'Accepted after protection');
         const protection = Promise.withResolvers<undefined>();
         const unregister = harness.surface.registerPageInteraction(0, {
             commitTextDraft: async () => {
                 await protection.promise;
-                harness.surface.commitGesture(box.identity.id, {text: 'Accepted after protection'});
+                harness.surface.commitGesture(box.identity.id, { text: 'Accepted after protection' });
                 harness.surface.endTextEditing(box.identity.id);
             },
             cancelTextDraft: vi.fn(),
@@ -385,12 +385,12 @@ describe('usePdfAnnotationEditorSurface', () => {
             focus: vi.fn(),
         });
         const saving = harness.surface.commitPendingTextBoxDraftsForSave();
-        expect(harness.surface.getEntitiesForPage(0)[0]).toMatchObject({text: 'Before'});
+        expect(harness.surface.getEntitiesForPage(0)[0]).toMatchObject({ text: 'Before' });
         expect(harness.surface.editingId.value).toBe(box.identity.id);
         expect(harness.surface.hasTextBoxDraftPending(box.identity.id)).toBe(true);
         protection.resolve(undefined);
         await saving;
-        expect(harness.surface.getEntitiesForPage(0)[0]).toMatchObject({text: 'Accepted after protection'});
+        expect(harness.surface.getEntitiesForPage(0)[0]).toMatchObject({ text: 'Accepted after protection' });
         expect(harness.surface.editingId.value).toBeNull();
         expect(harness.surface.hasTextBoxDraftPending(box.identity.id)).toBe(false);
         unregister();
@@ -398,8 +398,8 @@ describe('usePdfAnnotationEditorSurface', () => {
     });
 
     it('retains a rejected text draft when its page editor unmounts without an unhandled completion', async () => {
-        const {surface, annotationApplication} = createSurfaceHarness();
-        const box = surface.createTextBoxAt(0, rect, {text: 'Before'});
+        const { surface, annotationApplication } = createSurfaceHarness();
+        const box = surface.createTextBoxAt(0, rect, { text: 'Before' });
         await surface.beginTextEditing(box.identity.id);
         surface.setTextBoxDraftPending(box.identity.id, 'Retained draft');
         const completion = Promise.withResolvers<undefined>();
@@ -413,7 +413,7 @@ describe('usePdfAnnotationEditorSurface', () => {
         unregister();
         completion.reject(new DOMException('Text appearance source changed', 'AbortError'));
         await new Promise((resolve) => setImmediate(resolve));
-        expect(annotationApplication.value.store.get(box.identity.id)).toMatchObject({text: 'Before'});
+        expect(annotationApplication.value.store.get(box.identity.id)).toMatchObject({ text: 'Before' });
         expect(surface.hasTextBoxDraftPending(box.identity.id)).toBe(true);
     });
 });

@@ -5,16 +5,16 @@ import {
     PDF_IMAGE_COMBINE_HOST_WASM_PATH,
     type TBrowserToolPanel,
 } from '@app/platform/browser/browserToolWasmPaths';
-import {hasPrecompiledWasmModule, resolveWasmUrl, retainSpeculativeWasmModule} from '@app/platform/browser/loadWasmWithDeadline';
+import { hasPrecompiledWasmModule, resolveWasmUrl, retainSpeculativeWasmModule } from '@app/platform/browser/loadWasmWithDeadline';
 import {
     BROWSER_PARKED_LANE_FLOOR_BYTES,
     browserHeavyWorkerAdmission,
     type IBrowserWeightedLaneLease,
     type TBrowserHeavyWorkerCategory,
 } from '@app/platform/browser-api/browserWorkerAdmission';
-import {prepareScanCleanupEngine} from '@app/platform/browser-api/scanCleanupEngineVariant';
-import {scheduleIdleWork} from '@app/utils/scheduleIdleWork';
-import {parsePrecompiledWasmModuleMessage} from '@contracts/precompiledWasmModule';
+import { prepareScanCleanupEngine } from '@app/platform/browser-api/scanCleanupEngineVariant';
+import { scheduleIdleWork } from '@app/utils/scheduleIdleWork';
+import { parsePrecompiledWasmModuleMessage } from '@contracts/precompiledWasmModule';
 
 export const PANEL_PREWARM_WORKER_LIFETIME_MS = 4_500;
 const MODULE_TTL_MS = 10_000;
@@ -101,7 +101,7 @@ export function warmBrowserToolPanelEngines(panel: TBrowserToolPanel, signal: Ab
         }
 
         attempted.add(path);
-        const compiler = new Worker(new URL('./browserToolPanelCompile.worker.ts', import.meta.url), {type: 'module'});
+        const compiler = new Worker(new URL('./browserToolPanelCompile.worker.ts', import.meta.url), { type: 'module' });
         worker = compiler;
         compiler.addEventListener('error', finish);
         compiler.addEventListener('messageerror', finish);
@@ -130,10 +130,10 @@ export function warmBrowserToolPanelEngines(panel: TBrowserToolPanel, signal: Ab
     // The first animation frame paints the open transition before we ask for idle time.
     let frame = window.requestAnimationFrame(() => {
         frame = window.requestAnimationFrame(() => {
-            cancelIdle = scheduleIdleWork(() => start().catch(finish), {timeoutMs: 1_000});
+            cancelIdle = scheduleIdleWork(() => start().catch(finish), { timeoutMs: 1_000 });
         });
     });
-    signal.addEventListener('abort', finish, {once: true});
+    signal.addEventListener('abort', finish, { once: true });
     document.addEventListener('visibilitychange', visibilityChanged);
-    window.addEventListener('pagehide', finish, {once: true});
+    window.addEventListener('pagehide', finish, { once: true });
 }

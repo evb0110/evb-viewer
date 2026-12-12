@@ -1,5 +1,5 @@
-import {EventEmitter} from 'node:events';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { EventEmitter } from 'node:events';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     createDesktopEngineHostRegistry,
     DESKTOP_ENGINE_HOST_EXIT_GRACE_MS,
@@ -38,7 +38,7 @@ class FakeUtilityChild extends EventEmitter implements IDesktopEngineUtilityProc
     constructor(
         readonly modulePath: string,
         readonly args: string[],
-        readonly options: {serviceName: string; stdio: 'ignore'},
+        readonly options: { serviceName: string; stdio: 'ignore' },
     ) {
         super();
     }
@@ -56,7 +56,7 @@ class FakeUtilityChild extends EventEmitter implements IDesktopEngineUtilityProc
         const typed = request as TDesktopEngineHostRequest;
         this.requests.push(typed);
         if (typed.type === 'end' && !this.ignoredEnds.has(typed.lane)) {
-            this.sendEvent({type: 'exited', lane: typed.lane, code: 0});
+            this.sendEvent({ type: 'exited', lane: typed.lane, code: 0 });
         } else if (typed.type === 'shutdown' && this.exitOnShutdown) {
             this.exit(0);
         }
@@ -120,14 +120,14 @@ describe('desktopEngineHostClient', () => {
         const registry = createRegistry();
         const lane = registry.openLane('djvu', {
             kind: 'djvu',
-            workerData: {engineDir: '/app/wasm'},
+            workerData: { engineDir: '/app/wasm' },
         });
-        const replies: Array<{message: unknown; requestId?: number | undefined}> = [];
+        const replies: Array<{ message: unknown; requestId?: number | undefined }> = [];
         lane.on('message', (message, meta) => {
-            replies.push({message, requestId: meta.requestId});
+            replies.push({ message, requestId: meta.requestId });
         });
 
-        lane.postMessage({op: 'doc-info', path: '/work/a.djvu'}, {requestId: 7});
+        lane.postMessage({ op: 'doc-info', path: '/work/a.djvu' }, { requestId: 7 });
 
         expect(children).toHaveLength(1);
         const child = children[0]!;
@@ -146,21 +146,21 @@ describe('desktopEngineHostClient', () => {
             lane: lane.id,
             start: {
                 kind: 'djvu',
-                workerData: {engineDir: '/app/wasm'},
+                workerData: { engineDir: '/app/wasm' },
             },
         });
         expect(child.requests[1]).toEqual({
             type: 'run',
             lane: lane.id,
             requestId: 7,
-            message: {op: 'doc-info', path: '/work/a.djvu'},
+            message: { op: 'doc-info', path: '/work/a.djvu' },
         });
 
-        child.sendEvent({type: 'ready', lane: lane.id, details: {sha256: 'a'.repeat(64)}});
-        await expect(lane.ready).resolves.toEqual({details: {sha256: 'a'.repeat(64)}});
+        child.sendEvent({ type: 'ready', lane: lane.id, details: { sha256: 'a'.repeat(64) } });
+        await expect(lane.ready).resolves.toEqual({ details: { sha256: 'a'.repeat(64) } });
 
-        child.sendEvent({type: 'reply', lane: lane.id, requestId: 7, message: {pages: 12}});
-        expect(replies).toEqual([{message: {pages: 12}, requestId: 7}]);
+        child.sendEvent({ type: 'reply', lane: lane.id, requestId: 7, message: { pages: 12 } });
+        expect(replies).toEqual([{ message: { pages: 12 }, requestId: 7 }]);
 
         await expect(lane.terminate()).resolves.toBe(0);
         await expect(lane.exitProof).resolves.toBe(0);
@@ -171,15 +171,15 @@ describe('desktopEngineHostClient', () => {
         expect(child.exited).toBe(false);
 
         vi.advanceTimersByTime(1);
-        expect(child.requests.at(-1)).toEqual({type: 'shutdown'});
+        expect(child.requests.at(-1)).toEqual({ type: 'shutdown' });
         expect(child.exited).toBe(true);
         expect(child.killed).toBe(false);
     });
 
     it('fails family A with DESKTOP_ENGINE_HOST_EXITED while family B completes and respawns A only after exit proof', async () => {
         const registry = createRegistry();
-        const laneA = registry.openLane('page-ops', {kind: 'pdf-page-ops', workerData: {kind: 'page-ops'}});
-        const laneB = registry.openLane('qpdf', {kind: 'pdf-qpdf', workerData: {kind: 'qpdf', mjsPath: '/app/evb-qpdf.mjs'}});
+        const laneA = registry.openLane('page-ops', { kind: 'pdf-page-ops', workerData: { kind: 'page-ops' } });
+        const laneB = registry.openLane('qpdf', { kind: 'pdf-qpdf', workerData: { kind: 'qpdf', mjsPath: '/app/evb-qpdf.mjs' } });
 
         expect(children).toHaveLength(2);
         const childA1 = children[0]!;
@@ -191,8 +191,8 @@ describe('desktopEngineHostClient', () => {
 
         childA1.spawn();
         childB1.spawn();
-        childA1.sendEvent({type: 'ready', lane: laneA.id});
-        childB1.sendEvent({type: 'ready', lane: laneB.id});
+        childA1.sendEvent({ type: 'ready', lane: laneA.id });
+        childB1.sendEvent({ type: 'ready', lane: laneB.id });
         await Promise.all([laneA.ready, laneB.ready]);
 
         const laneAErrors: Error[] = [];
@@ -200,8 +200,8 @@ describe('desktopEngineHostClient', () => {
         laneA.on('error', (error) => laneAErrors.push(error));
         laneB.on('message', (message) => laneBReplies.push(message));
 
-        laneA.postMessage({id: 1, op: 'rotate'}, {requestId: 1});
-        laneB.postMessage({id: 1, op: 'rewrite'}, {requestId: 1});
+        laneA.postMessage({ id: 1, op: 'rotate' }, { requestId: 1 });
+        laneB.postMessage({ id: 1, op: 'rewrite' }, { requestId: 1 });
 
         childA1.emitFatalError('FatalError', 'v8::OOM');
         childA1.exit(134);
@@ -220,31 +220,31 @@ describe('desktopEngineHostClient', () => {
         });
 
         // Family B is unaffected and completes normally.
-        childB1.sendEvent({type: 'reply', lane: laneB.id, requestId: 1, message: {ok: true}});
-        expect(laneBReplies).toEqual([{ok: true}]);
+        childB1.sendEvent({ type: 'reply', lane: laneB.id, requestId: 1, message: { ok: true } });
+        expect(laneBReplies).toEqual([{ ok: true }]);
         await expect(laneB.terminate()).resolves.toBe(0);
 
         // Respawn generation 2 of family A, then hold its exit to verify successor waits for exit proof.
-        const laneA2 = registry.openLane('page-ops', {kind: 'pdf-page-ops', workerData: {kind: 'page-ops'}});
+        const laneA2 = registry.openLane('page-ops', { kind: 'pdf-page-ops', workerData: { kind: 'page-ops' } });
         expect(children).toHaveLength(3);
         const childA2 = children[2]!;
         childA2.exitOnShutdown = false;
         childA2.spawn();
-        childA2.sendEvent({type: 'ready', lane: laneA2.id});
+        childA2.sendEvent({ type: 'ready', lane: laneA2.id });
         await laneA2.ready;
 
         registry.getController('page-ops').beginShutdown();
-        expect(childA2.requests.at(-1)).toEqual({type: 'shutdown'});
+        expect(childA2.requests.at(-1)).toEqual({ type: 'shutdown' });
         expect(childA2.exited).toBe(false);
 
         const abortedWaiter = new AbortController();
         const laneA3Aborted = registry.openLane(
             'page-ops',
-            {kind: 'pdf-page-ops', workerData: {kind: 'page-ops'}},
-            {signal: abortedWaiter.signal},
+            { kind: 'pdf-page-ops', workerData: { kind: 'page-ops' } },
+            { signal: abortedWaiter.signal },
         );
-        const laneA3 = registry.openLane('page-ops', {kind: 'pdf-page-ops', workerData: {kind: 'page-ops'}});
-        laneA3.postMessage({id: 2, op: 'probe'}, {requestId: 2});
+        const laneA3 = registry.openLane('page-ops', { kind: 'pdf-page-ops', workerData: { kind: 'page-ops' } });
+        laneA3.postMessage({ id: 2, op: 'probe' }, { requestId: 2 });
 
         // Successor must not fork while predecessor exit is still unproven.
         expect(children).toHaveLength(3);
@@ -259,8 +259,8 @@ describe('desktopEngineHostClient', () => {
         const childA3 = children[3]!;
         childA3.spawn();
         expect(childA3.requests.map((request) => request.type)).toEqual(['start', 'run']);
-        expect(childA3.requests[0]).toMatchObject({type: 'start', lane: laneA3.id});
-        childA3.sendEvent({type: 'ready', lane: laneA3.id});
+        expect(childA3.requests[0]).toMatchObject({ type: 'start', lane: laneA3.id });
+        childA3.sendEvent({ type: 'ready', lane: laneA3.id });
         await expect(laneA3.ready).resolves.toEqual({});
 
         await registry.shutdown();
@@ -268,12 +268,12 @@ describe('desktopEngineHostClient', () => {
 
     it('contains attributable malformed frames to one lane, displaces siblings on 5s wedged kill, and ignores late events', async () => {
         const registry = createRegistry();
-        const lane0 = registry.openLane('search', {kind: 'pdf-search'});
-        const lane1 = registry.openLane('search', {kind: 'pdf-text', workerData: {pdfPath: '/work/doc.pdf'}});
+        const lane0 = registry.openLane('search', { kind: 'pdf-search' });
+        const lane1 = registry.openLane('search', { kind: 'pdf-text', workerData: { pdfPath: '/work/doc.pdf' } });
         const child1 = children[0]!;
         child1.spawn();
-        child1.sendEvent({type: 'ready', lane: lane0.id});
-        child1.sendEvent({type: 'ready', lane: lane1.id});
+        child1.sendEvent({ type: 'ready', lane: lane0.id });
+        child1.sendEvent({ type: 'ready', lane: lane1.id });
         await Promise.all([lane0.ready, lane1.ready]);
 
         const lane0Errors: Error[] = [];
@@ -298,17 +298,17 @@ describe('desktopEngineHostClient', () => {
             generation: 1,
             lane: lane0.id,
         });
-        expect(child1.requests).toContainEqual({type: 'end', lane: lane0.id});
+        expect(child1.requests).toContainEqual({ type: 'end', lane: lane0.id });
         expect(child1.killed).toBe(false);
         await expect(lane0.exitProof).resolves.toBe(0);
 
-        child1.sendEvent({type: 'reply', lane: lane1.id, message: {type: 'result', ok: true}});
-        expect(lane1Replies).toEqual([{type: 'result', ok: true}]);
+        child1.sendEvent({ type: 'reply', lane: lane1.id, message: { type: 'result', ok: true } });
+        expect(lane1Replies).toEqual([{ type: 'result', ok: true }]);
         expect(lane1Errors).toEqual([]);
 
         // Wedged lane2 ignores `end` past 5s grace, killing child1 and displacing sibling lane1.
-        const lane2 = registry.openLane('search', {kind: 'pdf-search'});
-        child1.sendEvent({type: 'ready', lane: lane2.id});
+        const lane2 = registry.openLane('search', { kind: 'pdf-search' });
+        child1.sendEvent({ type: 'ready', lane: lane2.id });
         await lane2.ready;
         child1.ignoredEnds.add(lane2.id);
 
@@ -347,11 +347,11 @@ describe('desktopEngineHostClient', () => {
         await expect(lane2.exitProof).resolves.toBe(15);
 
         // Generation 2 starts cleanly and ignores any late events from retired child1.
-        const lane3 = registry.openLane('search', {kind: 'pdf-search'});
+        const lane3 = registry.openLane('search', { kind: 'pdf-search' });
         expect(children).toHaveLength(2);
         const child2 = children[1]!;
         child2.spawn();
-        child2.sendEvent({type: 'ready', lane: lane3.id});
+        child2.sendEvent({ type: 'ready', lane: lane3.id });
         await lane3.ready;
 
         const lane3Errors: Error[] = [];
@@ -359,8 +359,8 @@ describe('desktopEngineHostClient', () => {
         lane3.on('error', (error) => lane3Errors.push(error));
         lane3.on('message', (message) => lane3Replies.push(message));
 
-        child1.sendRawMessage({type: 'reply', lane: lane3.id, message: {stale: true}});
-        child1.sendRawMessage({type: 'exited', lane: lane3.id, code: 99});
+        child1.sendRawMessage({ type: 'reply', lane: lane3.id, message: { stale: true } });
+        child1.sendRawMessage({ type: 'exited', lane: lane3.id, code: 99 });
         child1.sendRawMessage('corrupt-late-frame');
 
         expect(lane3.exited).toBe(false);
@@ -368,28 +368,28 @@ describe('desktopEngineHostClient', () => {
         expect(lane3Replies).toEqual([]);
         expect(child2.killed).toBe(false);
 
-        child2.sendEvent({type: 'reply', lane: lane3.id, message: {fresh: true}});
-        expect(lane3Replies).toEqual([{fresh: true}]);
+        child2.sendEvent({ type: 'reply', lane: lane3.id, message: { fresh: true } });
+        expect(lane3Replies).toEqual([{ fresh: true }]);
 
         await registry.shutdown();
     });
 
     it('accepts flat finite numeric arrays up to 120,000 elements while enforcing structural and total bounds (D4)', () => {
-        const reorder100k = Array.from({length: 100_000}, (_, index) => index + 1);
-        expect(isBoundedDesktopEnginePlainData({id: 1, request: {kind: 'reorderPages', pageOrder: reorder100k}})).toBe(true);
+        const reorder100k = Array.from({ length: 100_000 }, (_, index) => index + 1);
+        expect(isBoundedDesktopEnginePlainData({ id: 1, request: { kind: 'reorderPages', pageOrder: reorder100k } })).toBe(true);
 
-        const overSingleArrayCap = Array.from({length: 120_001}, (_, index) => index);
-        expect(isBoundedDesktopEnginePlainData({pageOrder: overSingleArrayCap})).toBe(false);
+        const overSingleArrayCap = Array.from({ length: 120_001 }, (_, index) => index);
+        expect(isBoundedDesktopEnginePlainData({ pageOrder: overSingleArrayCap })).toBe(false);
 
         const overTotalNumericCap = {
-            a: Array.from({length: 100_000}, (_, index) => index),
-            b: Array.from({length: 100_000}, (_, index) => index),
-            c: Array.from({length: 50_000}, (_, index) => index),
+            a: Array.from({ length: 100_000 }, (_, index) => index),
+            b: Array.from({ length: 100_000 }, (_, index) => index),
+            c: Array.from({ length: 50_000 }, (_, index) => index),
         };
         expect(isBoundedDesktopEnginePlainData(overTotalNumericCap)).toBe(false);
 
-        const overStructuralStringCap = Array.from({length: 20_001}, () => 'x');
-        expect(isBoundedDesktopEnginePlainData({items: overStructuralStringCap})).toBe(false);
+        const overStructuralStringCap = Array.from({ length: 20_001 }, () => 'x');
+        expect(isBoundedDesktopEnginePlainData({ items: overStructuralStringCap })).toBe(false);
     });
 
     it('shortens empty host keepalive on 2 GiB (5s) and 4 GiB (10s) while keeping >4 GiB at 30s', async () => {
@@ -409,10 +409,10 @@ describe('desktopEngineHostClient', () => {
                     return child;
                 },
             });
-            const lane = registry.openLane('djvu', {kind: 'djvu'});
+            const lane = registry.openLane('djvu', { kind: 'djvu' });
             const child = children[0]!;
             child.spawn();
-            child.sendEvent({type: 'ready', lane: lane.id});
+            child.sendEvent({ type: 'ready', lane: lane.id });
             await lane.ready;
             await lane.terminate();
 
@@ -440,30 +440,30 @@ describe('desktopEngineHostClient', () => {
         });
 
         // Open djvu at t=0 and finish it -> 1 idle family retained when healthy.
-        const djvuLane = registry.openLane('djvu', {kind: 'djvu'});
+        const djvuLane = registry.openLane('djvu', { kind: 'djvu' });
         const djvuChild = children[0]!;
         djvuChild.spawn();
-        djvuChild.sendEvent({type: 'ready', lane: djvuLane.id});
+        djvuChild.sendEvent({ type: 'ready', lane: djvuLane.id });
         await djvuLane.ready;
         await djvuLane.terminate();
         expect(djvuChild.exited).toBe(false);
 
         // Open search at t=1000 and finish it -> exceeds healthy cap (1), so older djvu exits immediately.
         vi.advanceTimersByTime(1_000);
-        const searchLane = registry.openLane('search', {kind: 'pdf-search'});
+        const searchLane = registry.openLane('search', { kind: 'pdf-search' });
         const searchChild = children[1]!;
         searchChild.spawn();
-        searchChild.sendEvent({type: 'ready', lane: searchLane.id});
+        searchChild.sendEvent({ type: 'ready', lane: searchLane.id });
         await searchLane.ready;
         await searchLane.terminate();
         expect(djvuChild.exited).toBe(true);
         expect(searchChild.exited).toBe(false);
 
         // Register protected PageOps (live session) and pinned QPDF lanes: must survive moderate & critical pressure.
-        const pageOpsLane = registry.openLane('page-ops', {kind: 'pdf-page-ops'});
+        const pageOpsLane = registry.openLane('page-ops', { kind: 'pdf-page-ops' });
         const pageOpsChild = children[2]!;
         pageOpsChild.spawn();
-        pageOpsChild.sendEvent({type: 'ready', lane: pageOpsLane.id});
+        pageOpsChild.sendEvent({ type: 'ready', lane: pageOpsLane.id });
         await pageOpsLane.ready;
         const pageOpsReclaim = vi.fn();
         registry.registerFamilyIdleLanePolicy('page-ops', {
@@ -472,10 +472,10 @@ describe('desktopEngineHostClient', () => {
             reclaimIdleLanes: pageOpsReclaim,
         });
 
-        const qpdfLane = registry.openLane('qpdf', {kind: 'pdf-qpdf'});
+        const qpdfLane = registry.openLane('qpdf', { kind: 'pdf-qpdf' });
         const qpdfChild = children[3]!;
         qpdfChild.spawn();
-        qpdfChild.sendEvent({type: 'ready', lane: qpdfLane.id});
+        qpdfChild.sendEvent({ type: 'ready', lane: qpdfLane.id });
         await qpdfLane.ready;
         let qpdfPinned = true;
         const qpdfReclaim = vi.fn(() => {
@@ -527,10 +527,10 @@ describe('desktopEngineHostClient', () => {
 
         // Case 1: release before the 10s keepalive elapses closes after the exact remaining delay from lastActivityAt.
         const releaseBeforeExpiry = registry.holdFamilyKeepalive('scan-cleanup');
-        const lane1 = registry.openLane('scan-cleanup', {kind: 'scan-cleanup-serial'});
+        const lane1 = registry.openLane('scan-cleanup', { kind: 'scan-cleanup-serial' });
         const child1 = children[0]!;
         child1.spawn();
-        child1.sendEvent({type: 'ready', lane: lane1.id});
+        child1.sendEvent({ type: 'ready', lane: lane1.id });
         await lane1.ready;
         await lane1.terminate();
         expect(controller.getIdleSnapshot().keepaliveHoldCount).toBe(1);
@@ -548,10 +548,10 @@ describe('desktopEngineHostClient', () => {
 
         // Case 2: held empty host survives past keepalive, then closes immediately on release once elapsed.
         const releaseAfterExpiry = registry.holdFamilyKeepalive('scan-cleanup');
-        const lane2 = registry.openLane('scan-cleanup', {kind: 'scan-cleanup-serial'});
+        const lane2 = registry.openLane('scan-cleanup', { kind: 'scan-cleanup-serial' });
         const child2 = children[1]!;
         child2.spawn();
-        child2.sendEvent({type: 'ready', lane: lane2.id});
+        child2.sendEvent({ type: 'ready', lane: lane2.id });
         await lane2.ready;
         await lane2.terminate();
 
@@ -560,14 +560,14 @@ describe('desktopEngineHostClient', () => {
         expect(child2.requests.some((request) => request.type === 'shutdown')).toBe(false);
 
         releaseAfterExpiry();
-        expect(child2.requests.at(-1)).toEqual({type: 'shutdown'});
+        expect(child2.requests.at(-1)).toEqual({ type: 'shutdown' });
         expect(child2.exited).toBe(true);
 
         // Case 3: acquiring a hold on an already-empty host cancels its armed idle timer until released.
-        const lane3 = registry.openLane('scan-cleanup', {kind: 'scan-cleanup-serial'});
+        const lane3 = registry.openLane('scan-cleanup', { kind: 'scan-cleanup-serial' });
         const child3 = children[2]!;
         child3.spawn();
-        child3.sendEvent({type: 'ready', lane: lane3.id});
+        child3.sendEvent({ type: 'ready', lane: lane3.id });
         await lane3.ready;
         await lane3.terminate();
 
@@ -588,10 +588,10 @@ describe('desktopEngineHostClient', () => {
         const releaseFirst = registry.holdFamilyKeepalive('scan-cleanup');
         const releaseSecond = registry.holdFamilyKeepalive('scan-cleanup');
 
-        const lane = registry.openLane('scan-cleanup', {kind: 'scan-cleanup-serial'});
+        const lane = registry.openLane('scan-cleanup', { kind: 'scan-cleanup-serial' });
         const child = children[0]!;
         child.spawn();
-        child.sendEvent({type: 'ready', lane: lane.id});
+        child.sendEvent({ type: 'ready', lane: lane.id });
         await lane.ready;
         await lane.terminate();
 
@@ -634,29 +634,29 @@ describe('desktopEngineHostClient', () => {
         const releaseHold = registry.holdFamilyKeepalive('scan-cleanup');
 
         // 1. closeIfIdle closes a held empty host immediately.
-        const lane1 = registry.openLane('scan-cleanup', {kind: 'scan-cleanup-serial'});
+        const lane1 = registry.openLane('scan-cleanup', { kind: 'scan-cleanup-serial' });
         const child1 = children[0]!;
         child1.spawn();
-        child1.sendEvent({type: 'ready', lane: lane1.id});
+        child1.sendEvent({ type: 'ready', lane: lane1.id });
         await lane1.ready;
         await lane1.terminate();
         expect(scanCleanupController.closeIfIdle()).toBe(true);
         expect(child1.exited).toBe(true);
 
         // 2. Healthy 1-idle-family cap on 4 GiB closes an older held empty host when another family becomes idle.
-        const lane2 = registry.openLane('scan-cleanup', {kind: 'scan-cleanup-serial'});
+        const lane2 = registry.openLane('scan-cleanup', { kind: 'scan-cleanup-serial' });
         const child2 = children[1]!;
         child2.spawn();
-        child2.sendEvent({type: 'ready', lane: lane2.id});
+        child2.sendEvent({ type: 'ready', lane: lane2.id });
         await lane2.ready;
         await lane2.terminate();
         vi.advanceTimersByTime(15_000);
         expect(child2.exited).toBe(false);
 
-        const djvuLane = registry.openLane('djvu', {kind: 'djvu'});
+        const djvuLane = registry.openLane('djvu', { kind: 'djvu' });
         const djvuChild = children[2]!;
         djvuChild.spawn();
-        djvuChild.sendEvent({type: 'ready', lane: djvuLane.id});
+        djvuChild.sendEvent({ type: 'ready', lane: djvuLane.id });
         await djvuLane.ready;
         await djvuLane.terminate();
         expect(child2.exited).toBe(true);
@@ -664,10 +664,10 @@ describe('desktopEngineHostClient', () => {
 
         // 3. Memory pressure drops idle cap to 0 and closes a held empty host immediately.
         vi.advanceTimersByTime(1_000);
-        const lane3 = registry.openLane('scan-cleanup', {kind: 'scan-cleanup-serial'});
+        const lane3 = registry.openLane('scan-cleanup', { kind: 'scan-cleanup-serial' });
         const child3 = children[3]!;
         child3.spawn();
-        child3.sendEvent({type: 'ready', lane: lane3.id});
+        child3.sendEvent({ type: 'ready', lane: lane3.id });
         await lane3.ready;
         await lane3.terminate();
         expect(djvuChild.exited).toBe(true);
@@ -678,10 +678,10 @@ describe('desktopEngineHostClient', () => {
         expect(child3.exited).toBe(true);
 
         // 4. Becoming empty while already under memory pressure still notifies onHostBecameIdle and closes immediately.
-        const lane4 = registry.openLane('scan-cleanup', {kind: 'scan-cleanup-serial'});
+        const lane4 = registry.openLane('scan-cleanup', { kind: 'scan-cleanup-serial' });
         const child4 = children[4]!;
         child4.spawn();
-        child4.sendEvent({type: 'ready', lane: lane4.id});
+        child4.sendEvent({ type: 'ready', lane: lane4.id });
         await lane4.ready;
         await lane4.terminate();
         expect(child4.exited).toBe(true);
@@ -689,16 +689,16 @@ describe('desktopEngineHostClient', () => {
         // 5. beginShutdown ignores active holds and closes the host immediately.
         pressure = 'none';
         registry.applyMemoryPressure('none');
-        const lane5 = registry.openLane('scan-cleanup', {kind: 'scan-cleanup-serial'});
+        const lane5 = registry.openLane('scan-cleanup', { kind: 'scan-cleanup-serial' });
         const child5 = children[5]!;
         child5.spawn();
-        child5.sendEvent({type: 'ready', lane: lane5.id});
+        child5.sendEvent({ type: 'ready', lane: lane5.id });
         await lane5.ready;
         await lane5.terminate();
         expect(child5.exited).toBe(false);
 
         scanCleanupController.beginShutdown();
-        expect(child5.requests.at(-1)).toEqual({type: 'shutdown'});
+        expect(child5.requests.at(-1)).toEqual({ type: 'shutdown' });
         expect(child5.exited).toBe(true);
 
         releaseHold();

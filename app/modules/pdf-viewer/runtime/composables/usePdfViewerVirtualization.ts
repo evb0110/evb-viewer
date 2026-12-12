@@ -1,10 +1,10 @@
-import {clampPageNumber, requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
-import type {TPageNumber} from '@contracts/pageNumbers';
+import { clampPageNumber, requirePageIndex, requirePageNumber } from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
 
-import type {ComputedRef, Ref} from 'vue';
-import {range} from 'es-toolkit/math';
-import type {IPdfPageMetric} from '@app/types/pdfUi';
-import type {TPdfViewMode, TPdfViewRotation} from '@contracts/shared';
+import type { ComputedRef, Ref } from 'vue';
+import { range } from 'es-toolkit/math';
+import type { IPdfPageMetric } from '@app/types/pdfUi';
+import type { TPdfViewMode, TPdfViewRotation } from '@contracts/shared';
 import {
     buildPageLayoutMetrics,
     getPageRowBoundsForViewMode,
@@ -33,7 +33,7 @@ import {
     resolvePdfPagePixelGrid,
     resolvePdfPageScaleRounding,
 } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
-import type {IPdfRenderPerformancePolicy} from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
+import type { IPdfRenderPerformancePolicy } from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
 
 export interface IPdfVirtualPageSegment {
     end: number;
@@ -78,7 +78,7 @@ interface IUsePdfViewerVirtualizationOptions {
 const VIRTUAL_MOUNT_BUFFER_MIN = 6;
 const PAGED_MOUNT_ROW_BUFFER_BEFORE_MIN = 1;
 const PAGED_MOUNT_ROW_BUFFER_AFTER_MIN = 2;
-export {PDF_VIEWER_SCROLL_SEGMENT_MAX_HEIGHT};
+export { PDF_VIEWER_SCROLL_SEGMENT_MAX_HEIGHT };
 
 interface IPageWindow {
     start: number;
@@ -98,7 +98,7 @@ function mergePdfRowWindows(layout: NonNullable<ReturnType<typeof buildPageLayou
         if (previous && window.start <= previous.end + 1) {
             previous.end = Math.max(previous.end, window.end);
         } else {
-            mergedWindows.push({...window});
+            mergedWindows.push({ ...window });
         }
     }
     return mergedWindows;
@@ -172,7 +172,7 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
         }
 
         const isPerRowHeight = rowScaleMode.value === 'fit-height' && targetRowHeight.value !== null && targetRowHeight.value > 0;
-        const {scaleRoundY} = resolvePdfPageScaleRounding(options.outputScale?.value);
+        const { scaleRoundY } = resolvePdfPageScaleRounding(options.outputScale?.value);
         return buildPageLayoutMetrics({
             pageMetrics: normalizedPageMetrics.value,
             pageMetricsVersion: pageMetricsSnapshot.value.version,
@@ -180,7 +180,7 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
             viewMode: viewMode.value,
             scale: effectiveScale.value,
             rowScaleMode: isPerRowHeight ? 'fit-height' : 'uniform',
-            ...(isPerRowHeight ? {targetRowHeight: targetRowHeight.value} : {}),
+            ...(isPerRowHeight ? { targetRowHeight: targetRowHeight.value } : {}),
             dimensionRoundStep: scaleRoundY,
             gap: scaledMargin.value,
             paddingTop: scaledMargin.value,
@@ -247,7 +247,7 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
                 paintedOutputScale = options.outputScale?.value;
             }
         },
-        {flush: 'post'},
+        { flush: 'post' },
     );
 
     function getPageProjectedMetric(pageNumber: TPageNumber) {
@@ -330,7 +330,7 @@ export const usePdfViewerVirtualization = (options: IUsePdfViewerVirtualizationO
         const boxScale = getPageLayoutScale(pageNumber);
         const currentOutputScale = getPageOutputScale(pageNumber);
         const pageScale = createPdfPageScale(boxScale * (metric.viewScale ?? 1), metric.userUnit, currentOutputScale);
-        const {cssWidth, cssHeight} = resolvePdfPagePixelGrid(metric.width * boxScale, metric.height * boxScale, currentOutputScale);
+        const { cssWidth, cssHeight } = resolvePdfPagePixelGrid(metric.width * boxScale, metric.height * boxScale, currentOutputScale);
 
         const width = `${cssWidth}px`;
         const height = `${cssHeight}px`;

@@ -1,23 +1,23 @@
-import type {WebContents} from 'electron';
-import {extname} from 'path';
-import type {IOcrCancelResult, IOcrJobStartResult} from '@contracts/electronApiOcr';
-import {createJobId, parseJobId, requireJobId, type IOcrLanguage} from '@contracts/shared';
-import type {IPlatformMainSenderContext} from '@contracts/platformFeature';
-import {AVAILABLE_OCR_LANGUAGES} from '@contracts/ocrLanguages';
+import type { WebContents } from 'electron';
+import { extname } from 'path';
+import type { IOcrCancelResult, IOcrJobStartResult } from '@contracts/electronApiOcr';
+import { createJobId, parseJobId, requireJobId, type IOcrLanguage } from '@contracts/shared';
+import type { IPlatformMainSenderContext } from '@contracts/platformFeature';
+import { AVAILABLE_OCR_LANGUAGES } from '@contracts/ocrLanguages';
 import {
     buildOcrErrorEnvelope,
     toOcrErrorEnvelope,
     validateCancelRequestId,
     validateCreateSearchablePdfPayload,
 } from '@electron/features/ocr/contracts';
-import {assertOcrPageSelectionWithinDocument, OcrPayloadValidationError} from '@contracts/ocrRequestValidation';
-import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
-import {handleOcrAcknowledgeResultFile, handleOcrCancel, handleOcrCreateSearchablePdfAsync} from '@electron/features/ocr/main/jobManager';
-import {createLogger} from '@electron/utils/createLogger';
-import {readDocumentTextSnapshot, readDocumentTextWindow} from '@electron/features/ocr/main/documentText';
-import {getOcrLanguageModelStates} from '@electron/features/ocr/languageModels';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import {resolveAllowedReadPath, resolveAllowedWritePath} from '@electron/utils/pathValidator';
+import { assertOcrPageSelectionWithinDocument, OcrPayloadValidationError } from '@contracts/ocrRequestValidation';
+import { getPdfPageCount } from '@electron/pdf/pdfPageCount';
+import { handleOcrAcknowledgeResultFile, handleOcrCancel, handleOcrCreateSearchablePdfAsync } from '@electron/features/ocr/main/jobManager';
+import { createLogger } from '@electron/utils/createLogger';
+import { readDocumentTextSnapshot, readDocumentTextWindow } from '@electron/features/ocr/main/documentText';
+import { getOcrLanguageModelStates } from '@electron/features/ocr/languageModels';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import { resolveAllowedReadPath, resolveAllowedWritePath } from '@electron/utils/pathValidator';
 import {
     ensureWorkingCopyMaterialized,
     getWorkingCopyBackingEntry,
@@ -25,8 +25,8 @@ import {
     runWithWorkingCopyReadBacking,
     WorkingCopyMaterializationError,
 } from '@electron/file-access/documentStore';
-import {registerMainOperation} from '@electron/operation-lifecycle/mainOperationLifecycle';
-import {getErrorMessage} from '@electron/utils/error';
+import { registerMainOperation } from '@electron/operation-lifecycle/mainOperationLifecycle';
+import { getErrorMessage } from '@electron/utils/error';
 
 const log = createLogger('ocr-ipc');
 type TOcrOperationContext = IPlatformMainSenderContext<WebContents>;
@@ -76,7 +76,7 @@ function cancelOcrRequest(senderId: number, requestId: string) {
 
 export async function handleOcrGetLanguages() {
     const modelStates = new Map((await getOcrLanguageModelStates()).map((item) => [item.code, item.state]));
-    return AVAILABLE_OCR_LANGUAGES.map(({code, script, direction}): IOcrLanguage => ({
+    return AVAILABLE_OCR_LANGUAGES.map(({ code, script, direction }): IOcrLanguage => ({
         code,
         script,
         direction,
@@ -102,7 +102,7 @@ export async function handleResolveDocumentTextCatalog(
                 runWithWorkingCopyReadBacking(
                     logicalPath,
                     (physicalPath) => readDocumentTextSnapshot(logicalPath, physicalPath, documentRevision, pageCount, signal),
-                    {ownerWebContentsId: context.senderId},
+                    { ownerWebContentsId: context.senderId },
                 ),
             request,
         );
@@ -142,7 +142,7 @@ export async function handleResolveDocumentTextCatalogWindow(
                             },
                             signal,
                         ),
-                    {ownerWebContentsId: context.senderId},
+                    { ownerWebContentsId: context.senderId },
                 ),
             request,
         );
@@ -195,7 +195,7 @@ async function runCancellableDocumentRead<T>(
         kind: 'abortable-work',
         ownerWebContentsId: context.senderId,
         workingCopyPath: logicalPath,
-        cancel: (reason) => log.debug('Document read cancelled', {reason}),
+        cancel: (reason) => log.debug('Document read cancelled', { reason }),
     });
     try {
         return await read(request ? AbortSignal.any([operation.signal, request.controller.signal]) : operation.signal);
@@ -233,12 +233,12 @@ async function validateOcrSourcePdfPath(sourcePdfPath: string, senderWebContents
 async function validateOcrPersistenceSourcePdfPath(sourcePdfPath: string, senderWebContentsId: number, signal: AbortSignal) {
     const documentRef = await validateOcrSourcePdfPath(sourcePdfPath, senderWebContentsId);
     try {
-        const {physicalWorkingCopyPath} = await ensureWorkingCopyMaterialized(documentRef, {
+        const { physicalWorkingCopyPath } = await ensureWorkingCopyMaterialized(documentRef, {
             ownerWebContentsId: senderWebContentsId,
             reason: 'ocr-persist',
             signal,
         });
-        return {documentRef, physicalWorkingCopyPath};
+        return { documentRef, physicalWorkingCopyPath };
     } catch (error) {
         if (error instanceof WorkingCopyMaterializationError) {
             throw error;
@@ -264,7 +264,7 @@ export async function handleOcrCreateSearchablePdf(
         // Registered before the working copy is prepared, so a cancel during
         // that wait stops it; the job itself exists only after preparation.
         request = beginOcrRequest(context, payload.requestId);
-        const {documentRef, physicalWorkingCopyPath: validatedSourcePdfPath} = await validateOcrPersistenceSourcePdfPath(
+        const { documentRef, physicalWorkingCopyPath: validatedSourcePdfPath } = await validateOcrPersistenceSourcePdfPath(
             payload.sourcePdfPath,
             context.senderId,
             request.controller.signal,
@@ -274,7 +274,7 @@ export async function handleOcrCreateSearchablePdf(
         const documentPageCount = await runCancellableDocumentRead(
             context,
             documentRef,
-            (signal) => getPdfPageCount(validatedSourcePdfPath, {signal}),
+            (signal) => getPdfPageCount(validatedSourcePdfPath, { signal }),
             request,
         );
         assertOcrPageSelectionWithinDocument(payload.pages, documentPageCount);
@@ -288,17 +288,17 @@ export async function handleOcrCreateSearchablePdf(
         );
 
         if (!result.started && result.error) {
-            const {errorCode, ...publicResult} = result;
+            const { errorCode, ...publicResult } = result;
             return {
                 ...publicResult,
-                errorEnvelope: buildOcrErrorEnvelope(errorCode ?? 'OCR_INTERNAL_ERROR', result.error, {retryable: true}),
+                errorEnvelope: buildOcrErrorEnvelope(errorCode ?? 'OCR_INTERNAL_ERROR', result.error, { retryable: true }),
             };
         }
 
         return result;
     } catch (error) {
         const envelope = toOcrErrorEnvelope(error, 'OCR_INTERNAL_ERROR', true);
-        log.warn('ocr:createSearchablePdf rejected', {message: envelope.message});
+        log.warn('ocr:createSearchablePdf rejected', { message: envelope.message });
         return {
             started: false,
             jobId,
@@ -315,10 +315,10 @@ export function handleOcrCancelValidated(context: TOcrOperationContext, requestI
         const requestId = validateCancelRequestId(requestIdPayload);
         const ocrRequestCanceled = cancelOcrRequest(context.senderId, requestId);
         const jobResult = handleOcrCancel(context, requestId);
-        return ocrRequestCanceled && !jobResult.canceled ? {canceled: true} : jobResult;
+        return ocrRequestCanceled && !jobResult.canceled ? { canceled: true } : jobResult;
     } catch (error) {
         const envelope = toOcrErrorEnvelope(error);
-        log.warn('ocr:cancel rejected', {message: envelope.message});
+        log.warn('ocr:cancel rejected', { message: envelope.message });
         return {
             canceled: false,
             reason: 'invalid-request',
@@ -345,7 +345,7 @@ export async function handleOcrAcknowledgeResultFileValidated(
         );
     } catch (error) {
         const envelope = toOcrErrorEnvelope(error);
-        log.warn('ocr:ackResultFile rejected', {message: envelope.message});
+        log.warn('ocr:ackResultFile rejected', { message: envelope.message });
         return {
             cleaned: false,
             error: envelope.message,

@@ -1,4 +1,4 @@
-import {BrowserLogger} from '@app/utils/browserLogger';
+import { BrowserLogger } from '@app/utils/browserLogger';
 
 export type TPdfRenderContinuationPriority = 'navigation-target' | 'visible' | 'visible-text' | 'nearby' | 'thumbnail' | 'prefetch';
 
@@ -64,7 +64,7 @@ function createImmediateMacrotaskQueuer(): {
             ? null
             : (
                   globalThis as typeof globalThis & {
-                      scheduler?: {yield?: () => Promise<void>};
+                      scheduler?: { yield?: () => Promise<void> };
                   }
               ).scheduler;
     if (typeof scheduling?.yield === 'function') {
@@ -105,8 +105,8 @@ function createImmediateMacrotaskQueuer(): {
                 }
             };
             // Avoid keeping Node/Vitest worker processes alive on idle ports.
-            (nextChannel.port1 as {unref?: () => void}).unref?.();
-            (nextChannel.port2 as {unref?: () => void}).unref?.();
+            (nextChannel.port1 as { unref?: () => void }).unref?.();
+            (nextChannel.port2 as { unref?: () => void }).unref?.();
             channel = nextChannel;
             return nextChannel;
         };
@@ -129,7 +129,7 @@ function createImmediateMacrotaskQueuer(): {
 
 function createDefaultEnvironment(): IContinuationSchedulerEnvironment {
     const scheduling =
-        typeof navigator === 'undefined' ? null : (navigator as Navigator & {scheduling?: {isInputPending?: () => boolean}}).scheduling;
+        typeof navigator === 'undefined' ? null : (navigator as Navigator & { scheduling?: { isInputPending?: () => boolean } }).scheduling;
     const macrotaskQueuer = createImmediateMacrotaskQueuer();
     return {
         isInputPending: () => scheduling?.isInputPending?.() === true,
@@ -312,7 +312,7 @@ export function createPdfRenderContinuationScheduler(
             return () => {};
         }
         const onAbort = () => cancel(request.key);
-        request.signal?.addEventListener('abort', onAbort, {once: true});
+        request.signal?.addEventListener('abort', onAbort, { once: true });
         queuedByKey.set(request.key, {
             ...request,
             sequence: nextSequence,

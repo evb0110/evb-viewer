@@ -1,12 +1,12 @@
 // fallow-ignore-file unused-file -- bundled by browserAnnotationSaveAcceptance.test.ts for Chromium.
 
-import {PDFDocument, PDFHexString, PDFName, PDFNumber, PDFString} from 'pdf-lib';
-import {layoutPdfForPrint} from '@app/platform/browser-api/browserPageOpsCore';
-import {createBrowserDocumentsFileCapability} from '@app/platform/browser-api/createBrowserDocumentsFileCapability';
-import {BROWSER_MAX_FULL_READ_BYTES, browserDocumentStore} from '@app/platform/browserDocumentStore';
-import {requireDocumentRef, type TLegacyDocumentRef} from '@contracts/documentRef';
-import {requirePdfDateString} from '@contracts/pdfDateString';
-import type {IPdfNativeMutationSet} from '@contracts/electronApiDocuments';
+import { PDFDocument, PDFHexString, PDFName, PDFNumber, PDFString } from 'pdf-lib';
+import { layoutPdfForPrint } from '@app/platform/browser-api/browserPageOpsCore';
+import { createBrowserDocumentsFileCapability } from '@app/platform/browser-api/createBrowserDocumentsFileCapability';
+import { BROWSER_MAX_FULL_READ_BYTES, browserDocumentStore } from '@app/platform/browserDocumentStore';
+import { requireDocumentRef, type TLegacyDocumentRef } from '@contracts/documentRef';
+import { requirePdfDateString } from '@contracts/pdfDateString';
+import type { IPdfNativeMutationSet } from '@contracts/electronApiDocuments';
 
 async function saveAnnotationFidelity(input: number[], mutations: IPdfNativeMutationSet) {
     const previousPicker = Reflect.get(window, 'showSaveFilePicker');
@@ -32,21 +32,21 @@ async function saveAnnotationFidelity(input: number[], mutations: IPdfNativeMuta
             workingPath,
             mutations,
             requirePdfDateString('D:20261105000000Z'),
-            {expectedDocumentRevisionToken: revision.token},
+            { expectedDocumentRevisionToken: revision.token },
         );
         if (!applied.applied || !applied.stagedOutput || !applied.nativeMutationPostconditionsVerified) {
             throw new Error('Fidelity mutations failed canonical verification');
         }
         const committed = await capability.commitStagedPdfNativeMutations!(workingPath, applied.stagedOutput, {
             expectedDocumentRevisionToken: revision.token,
-            ...(applied.identityBindings ? {identityBindings: [...applied.identityBindings]} : {}),
+            ...(applied.identityBindings ? { identityBindings: [...applied.identityBindings] } : {}),
         });
         if (!committed.applied || !committed.nativeMutationPostconditionsVerified) {
             throw new Error('Fidelity save failed');
         }
         browserDocumentStore.unload(sourcePath);
         const reopened = await browserDocumentStore.getDocumentRevision(sourcePath);
-        return await capability.parsePdfAnnotations(sourcePath, {expectedDocumentRevisionToken: reopened.token});
+        return await capability.parsePdfAnnotations(sourcePath, { expectedDocumentRevisionToken: reopened.token });
     } finally {
         if (workingPath) {
             await browserDocumentStore.remove(workingPath);
@@ -78,11 +78,11 @@ async function createAnnotatedFixture(paddingBytes = 0) {
     if (paddingBytes > 0) {
         document.catalog.set(PDFName.of('LargeFixture'), document.context.register(document.context.stream(new Uint8Array(paddingBytes))));
     }
-    return new Uint8Array(await document.save({useObjectStreams: false}));
+    return new Uint8Array(await document.save({ useObjectStreams: false }));
 }
 
 function createCapability() {
-    return createBrowserDocumentsFileCapability({clearSearchCaches: async () => undefined});
+    return createBrowserDocumentsFileCapability({ clearSearchCaches: async () => undefined });
 }
 
 async function runSaveFlow(fileName: string, paddingBytes = 0) {
@@ -108,7 +108,7 @@ async function runSaveFlow(fileName: string, paddingBytes = 0) {
         const rangeOffset = fixture.byteLength - 40;
         const range = await capability.readFileRange(workingPath, rangeOffset, 32);
         const openedRevision = await browserDocumentStore.getDocumentRevision(workingPath);
-        const parsedBefore = await capability.parsePdfAnnotations(workingPath, {expectedDocumentRevisionToken: openedRevision.token});
+        const parsedBefore = await capability.parsePdfAnnotations(workingPath, { expectedDocumentRevisionToken: openedRevision.token });
         const note = parsedBefore.entities.find((entity) => entity.kind === 'note');
         if (!note) {
             throw new Error('Browser annotation acceptance fixture did not open with a note');
@@ -136,7 +136,7 @@ async function runSaveFlow(fileName: string, paddingBytes = 0) {
                 ],
             },
             requirePdfDateString('D:20260102000000Z'),
-            {expectedDocumentRevisionToken: openedRevision.token},
+            { expectedDocumentRevisionToken: openedRevision.token },
         );
         if (!applied.applied || !applied.stagedOutput || !applied.nativeMutationPostconditionsVerified) {
             throw new Error('Browser annotation acceptance save did not produce a verified staged result');
@@ -144,7 +144,7 @@ async function runSaveFlow(fileName: string, paddingBytes = 0) {
 
         const committed = await capability.commitStagedPdfNativeMutations!(workingPath, applied.stagedOutput, {
             expectedDocumentRevisionToken: openedRevision.token,
-            ...(applied.identityBindings ? {identityBindings: [...applied.identityBindings]} : {}),
+            ...(applied.identityBindings ? { identityBindings: [...applied.identityBindings] } : {}),
         });
         if (!committed.applied || !committed.nativeMutationPostconditionsVerified) {
             throw new Error('Browser annotation acceptance save did not commit the canonical writer result');
@@ -152,7 +152,7 @@ async function runSaveFlow(fileName: string, paddingBytes = 0) {
 
         browserDocumentStore.unload(sourcePath);
         const reopenedRevision = await browserDocumentStore.getDocumentRevision(sourcePath);
-        const parsedAfter = await capability.parsePdfAnnotations(sourcePath, {expectedDocumentRevisionToken: reopenedRevision.token});
+        const parsedAfter = await capability.parsePdfAnnotations(sourcePath, { expectedDocumentRevisionToken: reopenedRevision.token });
         const reopenedNote = parsedAfter.entities.find((entity) => entity.kind === 'note');
         return {
             inputBytes: fixture.byteLength,
@@ -200,7 +200,7 @@ async function preparePrintResponsivenessAcceptance(input: Uint8Array) {
                 const observer = new PerformanceObserver((entries) => {
                     longTasks.push(...entries.getEntries().map((entry) => entry.duration));
                 });
-                observer.observe({type: 'longtask'});
+                observer.observe({ type: 'longtask' });
                 void layoutPdfForPrint(input, {
                     viewMode: 'facing',
                     orientation: 'landscape',
@@ -219,7 +219,7 @@ async function preparePrintResponsivenessAcceptance(input: Uint8Array) {
                     })
                     .catch(rejectResult);
             },
-            {once: true},
+            { once: true },
         );
     });
     Reflect.set(globalThis, '__evbPrintResponsivenessResult', response);

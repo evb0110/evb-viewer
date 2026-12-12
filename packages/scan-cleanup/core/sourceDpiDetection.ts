@@ -1,6 +1,6 @@
-import {existsSync} from 'node:fs';
-import {dirname, join, resolve as resolvePath} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import { existsSync } from 'node:fs';
+import { dirname, join, resolve as resolvePath } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type {
     IDetectedPageRaster,
     ISourceDpiDetectionResult,
@@ -9,11 +9,11 @@ import type {
     TScanCleanupLog,
     TScanCleanupRunPageOps,
 } from '@evb/scan-cleanup/core/types';
-import type {TScanCleanupInspectSelector} from '@contracts/desktopPdfPageOps';
-import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
-import {isScanCleanupCompactLayeredRaster} from '@evb/scan-cleanup/core/types';
-import {decodeInspectedScanCleanupDocument, type IInspectedScanCleanupDocument} from '@evb/scan-cleanup/core/pdfMrcLayerSelection';
-import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@evb/scan-cleanup/core/pageBatches';
+import type { TScanCleanupInspectSelector } from '@contracts/desktopPdfPageOps';
+import { getUnprovenNativeTerminationDetail } from '@contracts/nativeErrors';
+import { isScanCleanupCompactLayeredRaster } from '@evb/scan-cleanup/core/types';
+import { decodeInspectedScanCleanupDocument, type IInspectedScanCleanupDocument } from '@evb/scan-cleanup/core/pdfMrcLayerSelection';
+import { SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@evb/scan-cleanup/core/pageBatches';
 import {
     reduceScanCleanupRasterRows,
     toScanCleanupPageRasterSource,
@@ -21,8 +21,8 @@ import {
 } from '@evb/scan-cleanup/core/sourceRasterFacts';
 
 export type TSourceDpiLog = (level: 'debug' | 'warn' | 'error', message: string) => void;
-export type {IDetectedPageRaster, ISourceDpiDetectionResult} from '@evb/scan-cleanup/core/types';
-export {detectSourceDpiFromPageSizes, resolveSourceDpi} from '@evb/scan-cleanup/core/types';
+export type { IDetectedPageRaster, ISourceDpiDetectionResult } from '@evb/scan-cleanup/core/types';
+export { detectSourceDpiFromPageSizes, resolveSourceDpi } from '@evb/scan-cleanup/core/types';
 
 export interface IDetectSourceDpiOptions {
     /**
@@ -54,7 +54,7 @@ export function resolveDefaultPdfPageOpsWasmPath(): string | undefined {
     const currentDir = dirname(fileURLToPath(import.meta.url));
     const isPackaged = currentDir.includes('app.asar');
     if (isPackaged) {
-        const resourcesPath = (process as NodeJS.Process & {resourcesPath?: string}).resourcesPath;
+        const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
         const packagedCandidates = [
             ...(resourcesPath
                 ? [
@@ -146,7 +146,7 @@ export function createScanCleanupPageRasterSource({
                     pageNumbers,
                     undefined,
                     undefined,
-                    resolvedPageOpsWasmPath === undefined ? undefined : {pdfPageOpsBinary: resolvedPageOpsWasmPath},
+                    resolvedPageOpsWasmPath === undefined ? undefined : { pdfPageOpsBinary: resolvedPageOpsWasmPath },
                 );
                 if (
                     (result.incompleteRasterInventoryPages?.length ?? 0) > 0 ||
@@ -231,12 +231,12 @@ async function inspectSourceDpiWithPageOps(input: {
         openedSession = true;
         const inspected = await input.runPageOps(
             input.pageOpsBinary,
-            {kind: 'inspectScanCleanupPdf', inputPath: input.pdfPath, selector, sessionId},
+            { kind: 'inspectScanCleanupPdf', inputPath: input.pdfPath, selector, sessionId },
             {
                 commandLabel: `evb-pdf-page-ops(${label})`,
                 timeoutMs: PAGE_OPS_INSPECT_TIMEOUT_MS,
                 maxResponseBytes: PAGE_OPS_INSPECT_MAX_RESPONSE_BYTES,
-                ...(input.signal === undefined ? {} : {signal: input.signal}),
+                ...(input.signal === undefined ? {} : { signal: input.signal }),
             },
         );
         return decodeInspectedScanCleanupDocument(inspected);
@@ -276,7 +276,7 @@ async function inspectSourceDpiWithPageOps(input: {
                         ? firstPage + PAGE_OPS_INSPECT_WINDOW_PAGES - 1
                         : Math.min(totalPages, firstPage + PAGE_OPS_INSPECT_WINDOW_PAGES - 1);
                 const inspected = await runWindow(
-                    {kind: 'range', first: firstPage, last: lastPage},
+                    { kind: 'range', first: firstPage, last: lastPage },
                     `inspect-scan-cleanup-pdf,pages=${String(firstPage)}-${String(lastPage)}`,
                 );
                 totalPages = inspected.pageCount;
@@ -300,7 +300,7 @@ async function inspectSourceDpiWithPageOps(input: {
             for (let offset = 0; offset < validPages.length; offset += PAGE_OPS_INSPECT_WINDOW_PAGES) {
                 const windowPages = validPages.slice(offset, offset + PAGE_OPS_INSPECT_WINDOW_PAGES);
                 const inspected = await runWindow(
-                    {kind: 'pages', pages: windowPages},
+                    { kind: 'pages', pages: windowPages },
                     `inspect-scan-cleanup-pdf,pages=${String(windowPages[0])}-${String(windowPages.at(-1))}`,
                 );
                 totalPages = inspected.pageCount;
@@ -324,7 +324,7 @@ async function inspectSourceDpiWithPageOps(input: {
             await Promise.resolve(
                 input.runPageOps(
                     input.pageOpsBinary,
-                    {kind: 'closeScanCleanupSession', sessionId},
+                    { kind: 'closeScanCleanupSession', sessionId },
                     {
                         commandLabel: 'evb-pdf-page-ops(inspect-scan-cleanup-pdf:close)',
                         timeoutMs: 5_000,
@@ -379,9 +379,9 @@ export async function detectSourceDpiDetails(
     const inspected = await inspectSourceDpiWithPageOps({
         pdfPath,
         pageOpsBinary,
-        ...(signal === undefined ? {} : {signal}),
-        ...(pages === undefined ? {} : {pages}),
-        ...(onProgress === undefined ? {} : {onProgress}),
+        ...(signal === undefined ? {} : { signal }),
+        ...(pages === undefined ? {} : { pages }),
+        ...(onProgress === undefined ? {} : { onProgress }),
         runPageOps,
     });
     const reduced = reduceScanCleanupRasterRows(inspected.rows);
@@ -393,7 +393,7 @@ export async function detectSourceDpiDetails(
             : pages === undefined && (inspected.totalPages ?? 0) === 0
               ? [1]
               : [];
-    return incompleteRasterInventoryPages.length === 0 ? result : {...result, incompleteRasterInventoryPages};
+    return incompleteRasterInventoryPages.length === 0 ? result : { ...result, incompleteRasterInventoryPages };
 }
 
 export async function detectSourceDpi(

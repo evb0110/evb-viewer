@@ -16,7 +16,7 @@
              control, rewraps this bar and moves the preview under the pointer. -->
         <div
             class="zone-editor-layer"
-            :class="{'is-reserved': selectedLayer === null}"
+            :class="{ 'is-reserved': selectedLayer === null }"
             :aria-hidden="selectedLayer === null ? 'true' : undefined"
             :inert="selectedLayer === null"
             data-testid="scan-cleanup-zone-layer-slot"
@@ -53,11 +53,11 @@
 </template>
 
 <script setup lang="ts">
-import type {TScanCleanupOutputMode, TScanCleanupPictureZoneLayer} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type { TScanCleanupOutputMode, TScanCleanupPictureZoneLayer } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import ScanCleanupSegmented from '@app/modules/scan-cleanup/components/ScanCleanupSegmented.vue';
-import type {TScanCleanupZoneKind} from '@app/modules/scan-cleanup/geometry/zoneGeometry';
+import type { TScanCleanupZoneKind } from '@app/modules/scan-cleanup/geometry/zoneGeometry';
 
-const {outputMode, selectedLayer, zoneCount, zoneKind} = defineProps<{
+const { outputMode, selectedLayer, zoneCount, zoneKind } = defineProps<{
     /** Undefined while the page's output mode is still being resolved. */
     outputMode: TScanCleanupOutputMode | undefined;
     selectedLayer: TScanCleanupPictureZoneLayer | null;
@@ -69,7 +69,7 @@ const emit = defineEmits<{
     'update:zoneKind': [value: TScanCleanupZoneKind];
     'use-mixed-output': [];
 }>();
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const kindItems = computed(() => [
     {
         label: t('scanCleanup.zones.picture'),

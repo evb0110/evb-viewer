@@ -1,5 +1,5 @@
-const {readdirSync} = require('node:fs');
-const {posix} = require('node:path');
+const { readdirSync } = require('node:fs');
+const { posix } = require('node:path');
 
 const moduleEntrypoints = [
     'public',
@@ -31,7 +31,7 @@ const addZone = (target, from, except = []) =>
         name: `boundary-${boundaryRules.length + 1}`,
         severity: 'error',
         comment: `Keep ${[].concat(target).join(', ')} out of ${[].concat(from).join(', ')} internals.`,
-        from: {path: pathsPattern(target)},
+        from: { path: pathsPattern(target) },
         to: {
             path: pathsPattern(from),
             ...(except.length > 0
@@ -128,7 +128,7 @@ for (const [prefix, allowed] of [
     ['app/modules', moduleEntrypoints],
     ['electron/features', [...moduleEntrypoints, 'contract.ts']],
 ]) {
-    const owners = readdirSync(prefix, {withFileTypes: true})
+    const owners = readdirSync(prefix, { withFileTypes: true })
         .filter((entry) => entry.isDirectory())
         .map((entry) => entry.name);
     for (const sourceOwner of owners) {
@@ -142,10 +142,10 @@ for (const [prefix, allowed] of [
 }
 addZone(['app/modules/pdf-viewer', 'app/modules/document-viewer'], 'app/modules/workspace-shell');
 addZone('app/modules', 'app/platform/browser');
-for (const owner of readdirSync('electron/features', {withFileTypes: true})
+for (const owner of readdirSync('electron/features', { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)) {
-    for (const importer of readdirSync('electron/features', {withFileTypes: true})
+    for (const importer of readdirSync('electron/features', { withFileTypes: true })
         .filter((entry) => entry.isDirectory())
         .map((entry) => entry.name)) {
         if (owner !== importer) {
@@ -155,7 +155,7 @@ for (const owner of readdirSync('electron/features', {withFileTypes: true})
 }
 
 for (const ownerRoot of ['app/platform/browser-api', 'app/modules/document-viewer']) {
-    const appChildren = readdirSync('app', {withFileTypes: true})
+    const appChildren = readdirSync('app', { withFileTypes: true })
         .filter((entry) => entry.isDirectory())
         .map((entry) => entry.name);
     for (const child of appChildren) {
@@ -167,7 +167,7 @@ for (const ownerRoot of ['app/platform/browser-api', 'app/modules/document-viewe
         }
     }
 }
-for (const owner of readdirSync('app/modules', {withFileTypes: true})
+for (const owner of readdirSync('app/modules', { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)) {
     addZone(['app/pages', 'app/components', 'app/composables'], `app/modules/${owner}`, moduleEntrypoints);
@@ -181,7 +181,7 @@ const featureMainBindingEntrypoints = {
     settings: ['createSettingsMainBindings.ts'],
     shell: ['shellMainBindings.ts'],
 };
-for (const owner of readdirSync('electron/features', {withFileTypes: true})
+for (const owner of readdirSync('electron/features', { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)) {
     const featureRoot = `electron/features/${owner}`;
@@ -226,7 +226,7 @@ addZone(['app', 'packages'], 'packages/contracts/platformApi.ts');
 boundaryRules.at(-1).from.pathNot = '^(app/utils/platform\\.ts|app/platform/browserPlatformApi\\.ts|packages/contracts/electronApi\\.ts)$';
 addZone('electron/native-tools', ['electron/pdf', 'electron/features/djvu']);
 const ocrNativeToolPaths = ['electron/features/ocr/main/paths.ts', 'electron/features/ocr/main/resolveOcrResourcesBase.ts'];
-for (const entry of readdirSync('electron/features', {withFileTypes: true})
+for (const entry of readdirSync('electron/features', { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)) {
     if (entry !== 'ocr') {
@@ -245,7 +245,7 @@ boundaryRules.push(
     {
         name: 'browser-platform-no-desktop-imports',
         severity: 'error',
-        from: {path: browserPlatform},
+        from: { path: browserPlatform },
         to: {
             // App-to-electron is already covered by the global app boundary.
             path: pathsPattern([
@@ -260,14 +260,14 @@ boundaryRules.push(
     {
         name: 'browser-platform-no-node-builtins',
         severity: 'error',
-        from: {path: browserPlatform},
-        to: {dependencyTypes: ['core']},
+        from: { path: browserPlatform },
+        to: { dependencyTypes: ['core'] },
     },
     {
         name: 'browser-capabilities-no-composition-root',
         severity: 'error',
-        from: {path: browserCapabilities.source},
-        to: {path: browserComposition.source},
+        from: { path: browserCapabilities.source },
+        to: { path: browserComposition.source },
     },
 );
 
@@ -281,12 +281,12 @@ boundaryRules.push(
             path: '^(app|electron|landing|packages|scripts|server)/',
             pathNot: '^scripts/generate-interop-corpus\\.mjs$',
         },
-        to: {path: '(^|/)node_modules/pdfjs-dist(?:-codex-preview)?(/|$)'},
+        to: { path: '(^|/)node_modules/pdfjs-dist(?:-codex-preview)?(/|$)' },
     },
     {
         name: 'contracts-no-node-runtime',
         severity: 'error',
-        from: {path: '^packages/contracts/'},
+        from: { path: '^packages/contracts/' },
         to: {
             dependencyTypes: ['core'],
             dependencyTypesNot: ['type-only'],
@@ -295,8 +295,8 @@ boundaryRules.push(
     {
         name: 'contracts-no-electron-runtime',
         severity: 'error',
-        from: {path: '^packages/contracts/'},
-        to: {path: '(^|/)node_modules/electron(/|$)', dependencyTypesNot: ['type-only']},
+        from: { path: '^packages/contracts/' },
+        to: { path: '(^|/)node_modules/electron(/|$)', dependencyTypesNot: ['type-only'] },
     },
 );
 
@@ -305,14 +305,14 @@ boundaryRules.push(
     {
         name: 'wasm-runtime-no-node-builtins',
         severity: 'error',
-        from: {path: '^packages/wasm-runtime/'},
-        to: {dependencyTypes: ['core']},
+        from: { path: '^packages/wasm-runtime/' },
+        to: { dependencyTypes: ['core'] },
     },
     {
         name: 'wasm-runtime-no-electron',
         severity: 'error',
-        from: {path: '^packages/wasm-runtime/'},
-        to: {path: '(^|/)node_modules/electron(/|$)'},
+        from: { path: '^packages/wasm-runtime/' },
+        to: { path: '(^|/)node_modules/electron(/|$)' },
     },
     {
         name: 'wasm-runtime-host-importers',
@@ -323,7 +323,7 @@ boundaryRules.push(
                 '^(?:packages/wasm-runtime/|app/platform/browser/nativeWasmTool\\.ts$|packages/node-runtime/pdfPageOpsWasmRunner\\.ts$|app/platform/browser-api/(?:tryRunBrowserPageOpsWithWasm|rangePdf\\.worker)\\.ts$|electron/features/search/pdfSearchWasmRunner\\.ts$)',
         },
         // Every WASM host owner keeps its own local job telemetry.
-        to: {path: '^packages/wasm-runtime/', pathNot: '^packages/wasm-runtime/wasmJobTelemetry\\.ts$'},
+        to: { path: '^packages/wasm-runtime/', pathNot: '^packages/wasm-runtime/wasmJobTelemetry\\.ts$' },
     },
 );
 
@@ -331,8 +331,8 @@ boundaryRules.push(
 boundaryRules.push({
     name: 'page-ops-argv-cli-only',
     severity: 'error',
-    from: {path: '^(app|electron|landing|packages|scripts|server)/', pathNot: '^scripts/runPdfPageOpsWasmCli\\.ts$'},
-    to: {path: '^scripts/desktopPageOpsCliAdapter\\.ts$'},
+    from: { path: '^(app|electron|landing|packages|scripts|server)/', pathNot: '^scripts/runPdfPageOpsWasmCli\\.ts$' },
+    to: { path: '^scripts/desktopPageOpsCliAdapter\\.ts$' },
 });
 module.exports = {
     forbidden: [
@@ -340,16 +340,16 @@ module.exports = {
         {
             name: 'no-circular-dependencies',
             severity: 'error',
-            from: {path: '^(app|electron|landing|packages|scripts|server)/'},
+            from: { path: '^(app|electron|landing|packages|scripts|server)/' },
             // Preserve the existing runtime cycle check while also cruising erased imports
             // for boundaries. A cycle containing an erased edge has no runtime cycle.
-            to: {circular: true, viaOnly: {dependencyTypesNot: ['type-only']}},
+            to: { circular: true, viaOnly: { dependencyTypesNot: ['type-only'] } },
         },
     ],
     options: {
-        exclude: {path: '(^|/)\\.(nuxt|output|vercel)/'},
-        doNotFollow: {path: '(^|/)node_modules/'},
-        tsConfig: {fileName: 'tsconfig.json'},
+        exclude: { path: '(^|/)\\.(nuxt|output|vercel)/' },
+        doNotFollow: { path: '(^|/)node_modules/' },
+        tsConfig: { fileName: 'tsconfig.json' },
         tsPreCompilationDeps: true,
     },
 };

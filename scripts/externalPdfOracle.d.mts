@@ -25,11 +25,11 @@ export function isBundledPopplerResourcePath(candidatePath: string): boolean;
 export function findExternalExecutableOnPath(tool: string, options?: IFindExternalExecutableOptions): string | null;
 export function resolveExternalPdfOracle(
     tool: TExternalPdfOracleTool,
-    options?: Omit<IResolveExternalPdfOracleOptions, 'required'> & {required?: true | undefined},
+    options?: Omit<IResolveExternalPdfOracleOptions, 'required'> & { required?: true | undefined },
 ): string;
 export function resolveExternalPdfOracle(
     tool: TExternalPdfOracleTool,
-    options: Omit<IResolveExternalPdfOracleOptions, 'required'> & {required: false},
+    options: Omit<IResolveExternalPdfOracleOptions, 'required'> & { required: false },
 ): string | null;
 export function resolveExternalPdfOracle(tool: TExternalPdfOracleTool, options?: IResolveExternalPdfOracleOptions): string | null;
 export function createProductEnvWithoutPopplerOracle(

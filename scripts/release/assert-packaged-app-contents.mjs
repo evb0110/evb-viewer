@@ -1,19 +1,19 @@
 #!/usr/bin/env node
 
-import {readdirSync, readFileSync, statSync} from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import {pathToFileURL} from 'node:url';
+import { pathToFileURL } from 'node:url';
 import {
     collectPublicArtifactContentViolations,
     isForbiddenPublicArtifactPath,
     shouldScanPublicArtifactContent,
 } from '../check-build-artifacts-hygiene.mjs';
-import {assertPackagedBrowserWasmAliases, assertPackagedDesktopWasm, readDesktopWasmManifest} from '../desktopWasmManifest.mjs';
-import {WASM_ARTIFACTS} from '../wasm-artifacts.mjs';
+import { assertPackagedBrowserWasmAliases, assertPackagedDesktopWasm, readDesktopWasmManifest } from '../desktopWasmManifest.mjs';
+import { WASM_ARTIFACTS } from '../wasm-artifacts.mjs';
 
 /** @typedef {{fileName: string}} IWorkerBundle */
 
-const {WORKER_BUNDLES} = /** @type {{WORKER_BUNDLES: IWorkerBundle[]}} */ (
+const { WORKER_BUNDLES } = /** @type {{WORKER_BUNDLES: IWorkerBundle[]}} */ (
     await import(new URL('../../packages/electron-worker-bundles/electronWorkerBundles.js', import.meta.url).href)
 );
 
@@ -90,7 +90,7 @@ function findAsarArchives(rootDir) {
         }
         let entries;
         try {
-            entries = readdirSync(current, {withFileTypes: true});
+            entries = readdirSync(current, { withFileTypes: true });
         } catch {
             continue;
         }
@@ -225,7 +225,7 @@ export function collectUnpackedViolations(asarPath) {
             const filePath = path.join(unpackedDistElectron, present);
             try {
                 const content = readFileSync(filePath);
-                for (const problem of collectPublicArtifactContentViolations(content, {target: 'desktop'})) {
+                for (const problem of collectPublicArtifactContentViolations(content, { target: 'desktop' })) {
                     problems.push(`forbidden unpacked content in dist-electron/${present}: ${problem}`);
                 }
             } catch {
@@ -292,7 +292,7 @@ export async function main() {
     for (const asarPath of archives) {
         assertPackagedDesktopWasm(asarPath, wasmManifest, asar);
         assertPackagedBrowserWasmAliases(asarPath, process.cwd(), asar);
-        const entries = normalizeAsarEntries(asar.listPackage(asarPath, {isPack: false}));
+        const entries = normalizeAsarEntries(asar.listPackage(asarPath, { isPack: false }));
         const contentProblems = [];
         for (const entry of entries) {
             if (!shouldScanPublicArtifactContent(entry)) {
@@ -305,7 +305,7 @@ export async function main() {
                 continue;
             }
             const target = entry.startsWith('/nuxt-output/public/') ? 'desktop-renderer' : 'desktop';
-            for (const problem of collectPublicArtifactContentViolations(content, {target})) {
+            for (const problem of collectPublicArtifactContentViolations(content, { target })) {
                 contentProblems.push(`forbidden ASAR content in ${entry}: ${problem}`);
             }
         }

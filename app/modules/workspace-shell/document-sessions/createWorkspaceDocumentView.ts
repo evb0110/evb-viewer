@@ -1,9 +1,9 @@
-import type {Ref, ShallowRef} from 'vue';
-import type {IPdfSemanticAnchor} from '@contracts/recentReadingView';
-import {isEqual} from 'es-toolkit/predicate';
-import {createDefaultWorkspaceToolbarSnapshot, type IWorkspaceExpose, type IWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
-import type {ITabViewSessionState} from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
-import {createTabViewSessionState} from '@app/modules/workspace-shell/tabs/createTabViewSessionState';
+import type { Ref, ShallowRef } from 'vue';
+import type { IPdfSemanticAnchor } from '@contracts/recentReadingView';
+import { isEqual } from 'es-toolkit/predicate';
+import { createDefaultWorkspaceToolbarSnapshot, type IWorkspaceExpose, type IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
+import type { ITabViewSessionState } from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
+import { createTabViewSessionState } from '@app/modules/workspace-shell/tabs/createTabViewSessionState';
 import {
     createEmptyViewNavigationHistoryState,
     type IViewNavigationHistoryState,
@@ -79,7 +79,7 @@ export function createWorkspaceDocumentView(
     const toolbarSnapshot = computed<IWorkspaceToolbarSnapshot>((previous) => {
         const own = mountedWorkspace.value?.getToolbarSnapshot() ?? retainedToolbarSnapshot.value;
         const editState = options.editState.value;
-        const next = editState ? {...own, ...editState} : own;
+        const next = editState ? { ...own, ...editState } : own;
         return previous && isEqual(previous, next) ? previous : next;
     });
     const viewState = shallowRef(options.seed?.viewState ?? createTabViewSessionState(toolbarSnapshot.value));

@@ -1,27 +1,27 @@
-import {isAbortError} from '@contracts/isAbortError';
-import type {TTranslateFn} from '@i18n-app';
+import { isAbortError } from '@contracts/isAbortError';
+import type { TTranslateFn } from '@i18n-app';
 import type {
     IDocumentPageMetrics,
     IDocumentPageSource,
     IDocumentRenderLease,
     TDocumentRenderPriority,
 } from '@app/modules/document-viewer/source/documentPageSource';
-import type {IDocumentViewerRuntime} from '@app/modules/document-viewer/runtime/documentViewerRuntime';
-import type {IDocumentViewerRenderSession} from '@app/modules/document-viewer/runtime/createDocumentViewerRenderCoordinator';
-import type {IDocumentOpenSurfaceRenderOwner} from '@app/modules/document-viewer/runtime/documentOpenSurfaceSessionContract';
+import type { IDocumentViewerRuntime } from '@app/modules/document-viewer/runtime/documentViewerRuntime';
+import type { IDocumentViewerRenderSession } from '@app/modules/document-viewer/runtime/createDocumentViewerRenderCoordinator';
+import type { IDocumentOpenSurfaceRenderOwner } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSessionContract';
 import type {
     IDocumentPageSourceTransition,
     IDocumentPageSourceFence,
     IDocumentPageSourceFeaturePackEmit,
     TDocumentPageSourceOpenJob,
 } from '@app/modules/document-viewer/page-source-renderer/documentPageSourceFeaturePackState';
-import {getFailureReceipt, type FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import type {IFailurePresentation} from '@app/composables/useFailureToast';
-import {DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA} from '@contracts/documentOpenErrors';
-import {findSerializableErrorEnvelope} from '@contracts/serializableError';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {DOCUMENT_PAGE_GUTTER_PX} from '@app/modules/document-viewer/layout/documentPageGutterPx';
-import {reportDocumentViewportPlacement} from '@app/modules/document-viewer/runtime/reportDocumentViewportPlacement';
+import { getFailureReceipt, type FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailurePresentation } from '@app/composables/useFailureToast';
+import { DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA } from '@contracts/documentOpenErrors';
+import { findSerializableErrorEnvelope } from '@contracts/serializableError';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { DOCUMENT_PAGE_GUTTER_PX } from '@app/modules/document-viewer/layout/documentPageGutterPx';
+import { reportDocumentViewportPlacement } from '@app/modules/document-viewer/runtime/reportDocumentViewportPlacement';
 const DOCUMENT_RENDER_PRIORITY_RANK: Record<TDocumentRenderPriority, number> = {
     navigation: 5,
     visible: 4,
@@ -102,7 +102,7 @@ function waitForDocumentPageImagePaint(image: HTMLImageElement, signal: AbortSig
                 finish(true);
             }
         };
-        signal.addEventListener('abort', handleAbort, {once: true});
+        signal.addEventListener('abort', handleAbort, { once: true });
         document.addEventListener('visibilitychange', handleVisibilityChange);
         animationFrame = requestAnimationFrame(() => finish(true));
     });
@@ -265,7 +265,7 @@ export function createDocumentPageSourcePresentation(options: {
                 'pdf-page-source',
                 'Failed to render document page',
                 cause ?? `Unable to display page ${String(pageNumber)}`,
-                getFailureReceipt(cause) ?? {code: 'RENDERER_PDF_PAGE_RENDER_FAILED'},
+                getFailureReceipt(cause) ?? { code: 'RENDERER_PDF_PAGE_RENDER_FAILED' },
             );
         state.failurePresentation = {
             failure: receipt,
@@ -404,7 +404,7 @@ export function createDocumentPageSourcePresentation(options: {
         state.failurePresentation = null;
         state.retryCount = 0;
         if (commitReady(pageNumber, state) && initialOpen) {
-            options.emit('initial-visual-ready', {pageNumber});
+            options.emit('initial-visual-ready', { pageNumber });
         }
         options.scheduleRender();
     }
@@ -509,9 +509,9 @@ export function createDocumentPageSourcePresentation(options: {
         }
         const renderController = new AbortController();
         renderControllers.set(pageNumber, renderController);
-        const renderAttempt: {generation: number | null} = {generation: null};
+        const renderAttempt: { generation: number | null } = { generation: null };
         try {
-            const outcome = await options.renderSession?.runPageRender(pageNumber, async ({requestId: renderGeneration}) => {
+            const outcome = await options.renderSession?.runPageRender(pageNumber, async ({ requestId: renderGeneration }) => {
                 renderAttempt.generation = renderGeneration;
                 const nextState = previous ?? createVisualState(renderGeneration, priority, widthPx);
                 if (!preserveExistingVisual) {
@@ -536,7 +536,7 @@ export function createDocumentPageSourcePresentation(options: {
                 return;
             }
             const {
-                attempt: {requestId: renderGeneration},
+                attempt: { requestId: renderGeneration },
                 value: lease,
             } = outcome;
             let candidate: HTMLImageElement | null = null;

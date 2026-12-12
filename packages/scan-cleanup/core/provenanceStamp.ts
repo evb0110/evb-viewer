@@ -5,7 +5,7 @@
  * sha256ScanCleanupFile on Node, WebCrypto in the browser.
  */
 import * as v from 'valibot';
-import {sha256Utf8Hex} from '@evb/scan-cleanup/core/sha256Utf8Hex';
+import { sha256Utf8Hex } from '@evb/scan-cleanup/core/sha256Utf8Hex';
 import type {
     INativeScanCleanupOptionsV3,
     IScanCleanupManualZones,
@@ -16,9 +16,9 @@ import type {
     TScanCleanupPageRotation,
     TScanCleanupOutputModeSetting,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {IScanCleanupNormalizedRect, IScanCleanupNormalizedSplit} from '@contracts/scan-cleanup/geometry';
-import {SCAN_CLEANUP_OUTPUT_HALVES} from '@contracts/scan-cleanup/domain';
-import {getErrorMessage} from '@contracts/getErrorMessage';
+import type { IScanCleanupNormalizedRect, IScanCleanupNormalizedSplit } from '@contracts/scan-cleanup/geometry';
+import { SCAN_CLEANUP_OUTPUT_HALVES } from '@contracts/scan-cleanup/domain';
+import { getErrorMessage } from '@contracts/getErrorMessage';
 import {
     SCAN_CLEANUP_ASSEMBLER_BACKENDS,
     SCAN_CLEANUP_TRANSPORT_MODES,
@@ -26,8 +26,8 @@ import {
     type TScanCleanupAssemblerBackend,
     type TScanCleanupTransportMode,
 } from '@evb/scan-cleanup/core/types';
-import {embeddedScanCleanupBuildGitSha} from '@evb/scan-cleanup/core/buildGitSha';
-import type {IEffectiveNativeScanCleanupOptionsV3, TScanCleanupQualityPath} from '@evb/scan-cleanup/core/policy/effectiveOptions';
+import { embeddedScanCleanupBuildGitSha } from '@evb/scan-cleanup/core/buildGitSha';
+import type { IEffectiveNativeScanCleanupOptionsV3, TScanCleanupQualityPath } from '@evb/scan-cleanup/core/policy/effectiveOptions';
 
 export const SCAN_CLEANUP_STAMP_SCHEMA_VERSION_V1 = 1 as const;
 export const SCAN_CLEANUP_STAMP_SCHEMA_ID_V1 = 'urn:evb:scan-cleanup:stamp:v1';
@@ -195,8 +195,8 @@ const stampShapeSchema = v.variant('schemaVersion', [
 export type TScanCleanupProvenanceStamp = v.InferOutput<typeof stampShapeSchema>;
 export type IScanCleanupProvenanceStamp = TScanCleanupProvenanceStamp;
 export type TScanCleanupStampBuildIds = TScanCleanupProvenanceStamp['buildIds'];
-type IScanCleanupStampBuildIdsV1 = Extract<TScanCleanupStampBuildIds, {coreSchemaId: typeof SCAN_CLEANUP_STAMP_SCHEMA_ID_V1}>;
-type IScanCleanupStampBuildIdsV2 = Extract<TScanCleanupStampBuildIds, {coreSchemaId: typeof SCAN_CLEANUP_STAMP_SCHEMA_ID}>;
+type IScanCleanupStampBuildIdsV1 = Extract<TScanCleanupStampBuildIds, { coreSchemaId: typeof SCAN_CLEANUP_STAMP_SCHEMA_ID_V1 }>;
+type IScanCleanupStampBuildIdsV2 = Extract<TScanCleanupStampBuildIds, { coreSchemaId: typeof SCAN_CLEANUP_STAMP_SCHEMA_ID }>;
 export type IScanCleanupStampEffectiveOptionsRecord = TScanCleanupProvenanceStamp['effectiveOptions']['perSourcePage'][number];
 export type IScanCleanupStampPagePlanDigest = TScanCleanupProvenanceStamp['pagePlanDigests'][number];
 
@@ -289,8 +289,8 @@ export function composeScanCleanupStampBuildIds({
         coreBuildId: SCAN_CLEANUP_CORE_BUILD_ID,
         nativeBinarySha256s:
             Object.keys(nativeBinarySha256s).length === 0
-                ? {assembler: sha256Utf8Hex(`assembler:${assemblerBackend}`)}
-                : {...nativeBinarySha256s},
+                ? { assembler: sha256Utf8Hex(`assembler:${assemblerBackend}`) }
+                : { ...nativeBinarySha256s },
         assemblerBackend,
         transportMode,
     };
@@ -349,8 +349,8 @@ export function materializeScanCleanupStampOptions({
         automaticContentBoxes: nativeOptions.automaticContentBoxes ?? {},
         ...(nativeOptions.placementAnchors === undefined || Object.keys(nativeOptions.placementAnchors).length === 0
             ? {}
-            : {placementAnchors: nativeOptions.placementAnchors}),
-        ...(sourceCleanupGeometry == null ? {} : {sourceCleanupGeometry: digestScanCleanupSourceCleanupGeometry(sourceCleanupGeometry)}),
+            : { placementAnchors: nativeOptions.placementAnchors }),
+        ...(sourceCleanupGeometry == null ? {} : { sourceCleanupGeometry: digestScanCleanupSourceCleanupGeometry(sourceCleanupGeometry) }),
         manualZones: nativeOptions.manualZones ?? {
             picture: [],
             fill: [],
@@ -359,7 +359,7 @@ export function materializeScanCleanupStampOptions({
         matchPageSize: nativeOptions.matchPageSize ?? options.matchPageSize,
         pageAlignment: nativeOptions.pageAlignment ?? options.pageAlignment,
         placementOverrides: nativeOptions.placementOverrides ?? {},
-        margins: nativeOptions.margins ?? {...options.marginsMm},
+        margins: nativeOptions.margins ?? { ...options.marginsMm },
         experimental: {
             autoDewarp: nativeOptions.experimental?.autoDewarp ?? false,
             autoDewarpDepth: nativeOptions.experimental?.autoDewarpDepth ?? null,
@@ -381,11 +381,11 @@ export function buildScanCleanupProvenanceStamp({
 }: IBuildScanCleanupProvenanceStampInput): TScanCleanupProvenanceStamp {
     const normalizedEffectiveOptions = [...effectiveOptions].sort(compareSourcePage);
     const normalizedPagePlanDigests = [...pagePlanDigests].sort(compareSourcePage);
-    const normalizedMappings = [...outputMappings].map((mapping) => ({...mapping})).sort(compareOutputMapping);
+    const normalizedMappings = [...outputMappings].map((mapping) => ({ ...mapping })).sort(compareOutputMapping);
     const gitSha = readBuildIdsGitSha(buildIds);
     const resolvedPlanSha256 = sha256ScanCleanupJson({
         sourceSha256,
-        effectiveOptions: {perSourcePage: normalizedEffectiveOptions},
+        effectiveOptions: { perSourcePage: normalizedEffectiveOptions },
         outputMappings: normalizedMappings,
         pagePlanDigests: normalizedPagePlanDigests,
         buildIds: buildResolvedPlanBuildIds(buildIds),
@@ -393,7 +393,7 @@ export function buildScanCleanupProvenanceStamp({
     const commonPayload = {
         sourceSha256,
         resolvedPlanSha256,
-        effectiveOptions: {perSourcePage: normalizedEffectiveOptions},
+        effectiveOptions: { perSourcePage: normalizedEffectiveOptions },
         outputMappings: normalizedMappings,
         pagePlanDigests: normalizedPagePlanDigests,
     };
@@ -440,7 +440,7 @@ export function decodeScanCleanupProvenanceStampHex(hex: string): TScanCleanupPr
     if (canonicalScanCleanupJson(parsed) !== json) {
         throw new Error('provenance stamp JSON is not canonical sorted-key JSON');
     }
-    return v.parse(SCAN_CLEANUP_PROVENANCE_STAMP_SCHEMA, parsed, {abortEarly: true});
+    return v.parse(SCAN_CLEANUP_PROVENANCE_STAMP_SCHEMA, parsed, { abortEarly: true });
 }
 
 export function verifyScanCleanupProvenanceStampHex(
@@ -492,7 +492,7 @@ function buildV1BuildIds(buildIds: TScanCleanupStampBuildIds): IScanCleanupStamp
     return {
         coreSchemaId: SCAN_CLEANUP_STAMP_SCHEMA_ID_V1,
         coreBuildId: buildIds.coreBuildId,
-        nativeBinarySha256s: {...buildIds.nativeBinarySha256s},
+        nativeBinarySha256s: { ...buildIds.nativeBinarySha256s },
         assemblerBackend: buildIds.assemblerBackend,
         transportMode: buildIds.transportMode,
     };
@@ -502,7 +502,7 @@ function buildV2BuildIds(buildIds: TScanCleanupStampBuildIds, gitSha: string): I
     return {
         coreSchemaId: SCAN_CLEANUP_STAMP_SCHEMA_ID,
         coreBuildId: buildIds.coreBuildId,
-        nativeBinarySha256s: {...buildIds.nativeBinarySha256s},
+        nativeBinarySha256s: { ...buildIds.nativeBinarySha256s },
         assemblerBackend: buildIds.assemblerBackend,
         transportMode: buildIds.transportMode,
         gitSha,
@@ -525,7 +525,7 @@ export function buildScanCleanupPagePlanDigest(
     };
 }
 
-function compareSourcePage(left: {sourcePage: number}, right: {sourcePage: number}) {
+function compareSourcePage(left: { sourcePage: number }, right: { sourcePage: number }) {
     return left.sourcePage - right.sourcePage;
 }
 

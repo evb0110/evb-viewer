@@ -1,11 +1,11 @@
 import type * as TFsModule from 'node:fs';
 import type * as TFsPromisesModule from 'node:fs/promises';
-import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {encodePdfSearchWasmRequest, PDF_SEARCH_WASM_MAX_INDEX_BYTES} from '@contracts/searchIndexWire';
-import {PdfSearchNativeError, type createPdfSearchWasmRunner} from '@electron/features/search/pdfSearchWasmRunner';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { encodePdfSearchWasmRequest, PDF_SEARCH_WASM_MAX_INDEX_BYTES } from '@contracts/searchIndexWire';
+import { PdfSearchNativeError, type createPdfSearchWasmRunner } from '@electron/features/search/pdfSearchWasmRunner';
 
 interface IFakeHandleScenario {
     statSize: number;
@@ -95,7 +95,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     };
 });
 
-const {createPdfSearchWorkerIndexCache, executePdfSearchWorkerCommand} = await import('@electron/features/search/pdfSearchWorkerOps');
+const { createPdfSearchWorkerIndexCache, executePdfSearchWorkerCommand } = await import('@electron/features/search/pdfSearchWorkerOps');
 
 function createStubRunner(): Omit<ReturnType<typeof createPdfSearchWasmRunner>, 'beginRequest' | 'finishRequest'> {
     return {
@@ -174,7 +174,7 @@ describe('pdfSearchWorkerOps bounded index reads', () => {
                 indexPath: missingPath,
                 documentRevision: 'rev-1',
             }),
-        ).resolves.toEqual({stale: true});
+        ).resolves.toEqual({ stale: true });
 
         const dirError = await executePdfSearchWorkerCommand(runner, {
             op: 'stat',
@@ -223,11 +223,11 @@ describe('pdfSearchWorkerOps bounded index reads', () => {
                 indexPath,
                 documentRevision: 'rev-1',
             },
-            {maxIndexBytes: 128},
+            { maxIndexBytes: 128 },
         );
         expect(scenario.closed).toBe(true);
         expect(capturedRequest).not.toBeNull();
-        const expectedPayload = Uint8Array.from({length: 80}, (_, i) => i & 0xff);
+        const expectedPayload = Uint8Array.from({ length: 80 }, (_, i) => i & 0xff);
         expect(Buffer.from(capturedRequest!)).toEqual(
             Buffer.from(
                 encodePdfSearchWasmRequest(
@@ -247,7 +247,7 @@ describe('pdfSearchWorkerOps bounded index reads', () => {
                 indexPath,
                 documentRevision: 'rev-1',
             },
-            {maxIndexBytes: Number.NaN},
+            { maxIndexBytes: Number.NaN },
         ).catch((err: unknown) => err);
         expect(invalidCapError).toBeInstanceOf(PdfSearchNativeError);
         expect((invalidCapError as PdfSearchNativeError).code).toBe('invalid-request');
@@ -255,7 +255,7 @@ describe('pdfSearchWorkerOps bounded index reads', () => {
 
     it('suppresses a cache fill when eviction arrives while disk I/O is in flight', async () => {
         const indexPath = '/virtual/evict-during-io.evb-search-index';
-        const indexCache = createPdfSearchWorkerIndexCache({maxBytes: 1024, idleTtlMs: 0});
+        const indexCache = createPdfSearchWorkerIndexCache({ maxBytes: 1024, idleTtlMs: 0 });
         const runner: Omit<ReturnType<typeof createPdfSearchWasmRunner>, 'beginRequest' | 'finishRequest'> = {
             run: vi.fn(() => {
                 // Simulate an eviction control arriving after disk I/O started and before set().
@@ -288,9 +288,9 @@ describe('pdfSearchWorkerOps bounded index reads', () => {
                 indexPath,
                 documentRevision: 'rev-1',
             },
-            {indexCache},
+            { indexCache },
         );
-        expect(indexCache.stats()).toEqual({entryCount: 0, totalBytes: 0});
+        expect(indexCache.stats()).toEqual({ entryCount: 0, totalBytes: 0 });
     });
 
     it('re-reads when an index file is replaced on disk with the same revision and returns stale when deleted', async () => {
@@ -322,7 +322,7 @@ describe('pdfSearchWorkerOps bounded index reads', () => {
             dispose: vi.fn(),
             memoryBytes: () => 1024,
         };
-        const indexCache = createPdfSearchWorkerIndexCache({maxBytes: 4096, idleTtlMs: 0});
+        const indexCache = createPdfSearchWorkerIndexCache({ maxBytes: 4096, idleTtlMs: 0 });
         const searchCmd = {
             op: 'search' as const,
             indexPath,
@@ -335,18 +335,18 @@ describe('pdfSearchWorkerOps bounded index reads', () => {
             useRegex: false,
         };
 
-        await executePdfSearchWorkerCommand(runner, searchCmd, {indexCache});
+        await executePdfSearchWorkerCommand(runner, searchCmd, { indexCache });
         expect(seenPayloads.at(-1)).toEqual(initialBytes);
 
         // Overwrite the index file on disk with a different payload under the same documentRevision.
         const replacedBytes = Buffer.from('replaced-partial-index');
         await writeFile(indexPath, replacedBytes);
-        await executePdfSearchWorkerCommand(runner, searchCmd, {indexCache});
+        await executePdfSearchWorkerCommand(runner, searchCmd, { indexCache });
         expect(seenPayloads.at(-1)).toEqual(replacedBytes);
 
         // Deleting the index file on disk invalidates the worker cache and returns stale.
         await rm(indexPath);
-        await expect(executePdfSearchWorkerCommand(runner, searchCmd, {indexCache})).resolves.toEqual({stale: true});
-        expect(indexCache.stats()).toEqual({entryCount: 0, totalBytes: 0});
+        await expect(executePdfSearchWorkerCommand(runner, searchCmd, { indexCache })).resolves.toEqual({ stale: true });
+        expect(indexCache.stats()).toEqual({ entryCount: 0, totalBytes: 0 });
     });
 });

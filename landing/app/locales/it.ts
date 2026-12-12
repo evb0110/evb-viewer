@@ -3,7 +3,7 @@ export default {
         title: 'EVB Viewer',
         description:
             "Strumenti offline per pulire scansioni grezze e file DjVu, eseguire l'OCR, aggiungere annotazioni ed esportare PDF su macOS, Windows e Linux. Gratis e con licenza MIT.",
-        seo: {titleTemplate: '{title} · EVB Viewer'},
+        seo: { titleTemplate: '{title} · EVB Viewer' },
     },
     header: {
         nav: {

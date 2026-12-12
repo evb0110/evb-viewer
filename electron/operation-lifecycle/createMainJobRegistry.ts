@@ -1,10 +1,10 @@
-import {getErrorMessage} from '@electron/utils/error';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
-import {randomUUID} from 'node:crypto';
-import type {WebContents} from 'electron';
-import type {TDocumentInstanceId} from '@contracts/documentInstanceId';
-import type {ISerializableErrorEnvelope} from '@contracts/serializableError';
+import { getErrorMessage } from '@electron/utils/error';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { onSenderLifetimeEnd } from '@electron/utils/onSenderLifetimeEnd';
+import { randomUUID } from 'node:crypto';
+import type { WebContents } from 'electron';
+import type { TDocumentInstanceId } from '@contracts/documentInstanceId';
+import type { ISerializableErrorEnvelope } from '@contracts/serializableError';
 import {
     registerMainOperation,
     type IMainOperationRegistration,
@@ -12,8 +12,8 @@ import {
     type IMainOperationOwnerLifecyclePolicy as IMainOperationLifecyclePolicy,
     type TMainOperationKind,
 } from '@electron/operation-lifecycle/mainOperationLifecycle';
-import {createIpcProgressPump, type IProgressPumpTarget} from '@electron/utils/createIpcProgressPump';
-import {type TManagedScratchPrefix, usingManagedScratchScope} from '@electron/utils/managedScratchTemp';
+import { createIpcProgressPump, type IProgressPumpTarget } from '@electron/utils/createIpcProgressPump';
+import { type TManagedScratchPrefix, usingManagedScratchScope } from '@electron/utils/managedScratchTemp';
 
 export const RENDERER_DESTROYED_CANCELLATION_REASON = 'Renderer destroyed';
 export const RENDER_PROCESS_GONE_CANCELLATION_REASON = 'Renderer process gone';
@@ -50,7 +50,7 @@ interface IMainJobSnapshotBase<TProgress> {
     updatedAtMs: number;
 }
 export type TMainJobSnapshot<TProgress, TResult, TError extends ISerializableErrorEnvelope> =
-    | (IMainJobSnapshotBase<TProgress> & {status: 'queued' | 'running' | 'canceling' | 'committing'})
+    | (IMainJobSnapshotBase<TProgress> & { status: 'queued' | 'running' | 'canceling' | 'committing' })
     | (IMainJobSnapshotBase<TProgress> & {
           status: 'handoff';
           handoffResult: TResult;
@@ -66,7 +66,7 @@ export type TMainJobSnapshot<TProgress, TResult, TError extends ISerializableErr
       });
 export type TMainJobTerminalSnapshot<TProgress, TResult, TError extends ISerializableErrorEnvelope> = Extract<
     TMainJobSnapshot<TProgress, TResult, TError>,
-    {status: 'completed' | 'canceled' | 'failed'}
+    { status: 'completed' | 'canceled' | 'failed' }
 >;
 export type TMainJobErrorKind = 'canceled' | 'failed' | 'duplicate-job-id' | 'not-found-or-unauthorized';
 /** Why the registry ended a subscription; a subscriber's own unsubscribe has none. */
@@ -134,7 +134,7 @@ export interface IMainJobRegistryOptions<
         channel: string;
         intervalMs?: number;
         getEventKey(progress: TProgress): string | null;
-        send?(sender: TSender, channel: string, progress: TProgress, meta?: {readonly replay: boolean}): void;
+        send?(sender: TSender, channel: string, progress: TProgress, meta?: { readonly replay: boolean }): void;
     };
     toError(cause: unknown, kind: TMainJobErrorKind): TError;
     terminalProgress: {
@@ -224,9 +224,9 @@ export function createMainJobRegistry<
         ]);
     const ownerOf = (actor: IMainJobActor<TSender>): IMainJobOwnerKey => ({
         webContentsId: actor.sender.id,
-        ...(actor.ownerId === undefined ? {} : {ownerId: actor.ownerId}),
-        ...(actor.documentInstanceId === undefined ? {} : {documentInstanceId: actor.documentInstanceId}),
-        ...(actor.documentRevision === undefined ? {} : {documentRevision: actor.documentRevision}),
+        ...(actor.ownerId === undefined ? {} : { ownerId: actor.ownerId }),
+        ...(actor.documentInstanceId === undefined ? {} : { documentInstanceId: actor.documentInstanceId }),
+        ...(actor.documentRevision === undefined ? {} : { documentRevision: actor.documentRevision }),
     });
     const throwable = (error: TError) => Object.assign(new Error(error.message), error);
     const pump = options.progress
@@ -235,7 +235,7 @@ export function createMainJobRegistry<
               getTarget: () => deliveryTarget,
               getKey: (progress) => options.progress?.getEventKey(progress) ?? '',
               isTerminal: () => publishingTerminal,
-              ...(options.progress.intervalMs === undefined ? {} : {intervalMs: options.progress.intervalMs}),
+              ...(options.progress.intervalMs === undefined ? {} : { intervalMs: options.progress.intervalMs }),
               replayMode: {
                   kind: 'external',
                   getReplayPayloads: (target) => {
@@ -272,7 +272,7 @@ export function createMainJobRegistry<
             isDestroyed: () => record.actor.sender.isDestroyed(),
             send: (channel, progress) =>
                 options.progress?.send
-                    ? options.progress.send(record.actor.sender, channel, progress, {replay: false})
+                    ? options.progress.send(record.actor.sender, channel, progress, { replay: false })
                     : record.actor.sender.send(channel, progress),
         };
         publishingTerminal = terminal;
@@ -376,7 +376,7 @@ export function createMainJobRegistry<
         ) {
             return false;
         }
-        update(record, {status: 'canceling'});
+        update(record, { status: 'canceling' });
         record.operation.abort(reason);
         record.cancelPromise = Promise.resolve()
             .then(() => cancelHooks.get(record)?.(reason, record.operation.signal))
@@ -415,7 +415,7 @@ export function createMainJobRegistry<
                             dispatch('mainFrameNavigation', 'Renderer main frame navigated');
                         }
                     },
-                    {navigation: true},
+                    { navigation: true },
                 ),
             };
             bindings.set(sender.id, binding);
@@ -442,7 +442,7 @@ export function createMainJobRegistry<
             cancel: () => undefined,
             ownerLifecycle: startOptions.ownerLifecycle,
         });
-        const {signal} = operation;
+        const { signal } = operation;
         let resolveTerminal!: (snapshot: TTerminal) => void;
         let resolveSettled!: () => void;
         const terminal = new Promise<TTerminal>((resolve) => {
@@ -464,13 +464,15 @@ export function createMainJobRegistry<
             actor: startOptions.owner,
             owner,
             ownerKey: ownerKeyOf(owner),
-            lifecycle: startOptions.ownerLifecycle ?? {destroyed: 'cancel'},
+            lifecycle: startOptions.ownerLifecycle ?? { destroyed: 'cancel' },
             operation,
             snapshot: {
                 jobId,
                 owner,
                 operationKind: startOptions.operation.kind,
-                ...(startOptions.operation.workingCopyPath === undefined ? {} : {workingCopyPath: startOptions.operation.workingCopyPath}),
+                ...(startOptions.operation.workingCopyPath === undefined
+                    ? {}
+                    : { workingCopyPath: startOptions.operation.workingCopyPath }),
                 status: 'queued',
                 progress: startOptions.initialProgress,
                 createdAtMs,
@@ -495,7 +497,7 @@ export function createMainJobRegistry<
             if (source.aborted) {
                 abort();
             } else {
-                source.addEventListener('abort', abort, {once: true});
+                source.addEventListener('abort', abort, { once: true });
                 record.cleanupSignals.push(() => source.removeEventListener('abort', abort));
             }
         }
@@ -508,7 +510,7 @@ export function createMainJobRegistry<
         const context: IMainJobRunContext<TProgress, TResult, TError> = {
             jobId,
             signal,
-            scratch: options.scratch ?? {using: (prefix, run) => usingManagedScratchScope(prefix, getAppTempDir(), run)},
+            scratch: options.scratch ?? { using: (prefix, run) => usingManagedScratchScope(prefix, getAppTempDir(), run) },
             publish: (progress) => {
                 if (record.terminalAtMs === null) {
                     const previousKey = options.progress?.getEventKey(record.snapshot.progress);
@@ -516,7 +518,7 @@ export function createMainJobRegistry<
                     const flushKey = previousKey && nextKey && previousKey !== nextKey ? previousKey : undefined;
                     update(record, {
                         progress,
-                        ...(record.snapshot.status === 'queued' ? {status: 'running'} : {}),
+                        ...(record.snapshot.status === 'queued' ? { status: 'running' } : {}),
                     });
                     emit(record, false, flushKey);
                 }
@@ -526,7 +528,7 @@ export function createMainJobRegistry<
                     update(record, {
                         status: 'handoff',
                         handoffResult: result,
-                        ...(progress === undefined ? {} : {progress}),
+                        ...(progress === undefined ? {} : { progress }),
                     });
                 }
             },
@@ -539,7 +541,7 @@ export function createMainJobRegistry<
                     operation.markCommitStarted();
                     update(record, {
                         status: 'committing',
-                        ...(progress === undefined ? {} : {progress}),
+                        ...(progress === undefined ? {} : { progress }),
                     });
                 }
             },
@@ -622,7 +624,7 @@ export function createMainJobRegistry<
                 isDestroyed: () => actor.sender.isDestroyed(),
                 send: (channel, progress) =>
                     options.progress?.send
-                        ? options.progress.send(actor.sender, channel, progress, {replay: true})
+                        ? options.progress.send(actor.sender, channel, progress, { replay: true })
                         : actor.sender.send(channel, progress),
             });
         },

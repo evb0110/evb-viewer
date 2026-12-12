@@ -1,4 +1,4 @@
-import {writeFileSync} from 'node:fs';
+import { writeFileSync } from 'node:fs';
 
 export function writePageOpsWorkerHook(hookPath: string, body: string) {
     writeFileSync(
@@ -39,5 +39,5 @@ if (process.versions.electron && (process.type === 'browser' || process.type ===
 }
 `,
     );
-    return {NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require=${JSON.stringify(hookPath)}`};
+    return { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require=${JSON.stringify(hookPath)}` };
 }

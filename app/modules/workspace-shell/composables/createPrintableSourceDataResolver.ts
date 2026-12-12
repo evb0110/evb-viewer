@@ -1,14 +1,14 @@
-import type {Ref} from 'vue';
-import {NativePdfSaveRequiredError} from '@app/modules/pdf-viewer/public';
-import {getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
-import type {INativePdfSaveTransactionOptions} from '@app/modules/workspace-shell/composables/consumeNativePdfMutationProjection';
-import type {IPdfViewerNativeMaterializationRequest, IPdfViewerSaveTransactionResult} from '@app/modules/pdf-viewer/public';
-import {isBrowserLegacyDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {TDocumentOperationKind} from '@app/types/documentOperationKind';
-import {runWithoutDocumentOperationLease} from '@app/utils/runWithoutDocumentOperationLease';
-import {readDocumentBytes} from '@app/utils/documentBytes';
-import {consumeNativePdfMutationProjection} from '@app/modules/workspace-shell/composables/consumeNativePdfMutationProjection';
+import type { Ref } from 'vue';
+import { NativePdfSaveRequiredError } from '@app/modules/pdf-viewer/public';
+import { getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
+import type { INativePdfSaveTransactionOptions } from '@app/modules/workspace-shell/composables/consumeNativePdfMutationProjection';
+import type { IPdfViewerNativeMaterializationRequest, IPdfViewerSaveTransactionResult } from '@app/modules/pdf-viewer/public';
+import { isBrowserLegacyDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { TDocumentOperationKind } from '@app/types/documentOperationKind';
+import { runWithoutDocumentOperationLease } from '@app/utils/runWithoutDocumentOperationLease';
+import { readDocumentBytes } from '@app/utils/documentBytes';
+import { consumeNativePdfMutationProjection } from '@app/modules/workspace-shell/composables/consumeNativePdfMutationProjection';
 
 interface IPrintSaveViewer {
     runSaveTransaction(request: IPdfViewerNativeMaterializationRequest): Promise<IPdfViewerSaveTransactionResult>;
@@ -71,7 +71,7 @@ export function createPrintableSourceDataResolver(deps: ICreatePrintableSourceDa
             ...deps.save.getNativeSaveTransactionOptions(),
             includeManagedShapes: true,
             rewriteShapeState: true,
-            source: {getSourcePdfData: deps.save.getSourcePdfData},
+            source: { getSourcePdfData: deps.save.getSourcePdfData },
         });
         if (!printTransaction.verifiedUnchangedWorkingCopy && printTransaction.nativeRequiredFailure) {
             throw new NativePdfSaveRequiredError(printTransaction.nativeRequiredFailure);
@@ -96,9 +96,11 @@ export function createPrintableSourceDataResolver(deps: ICreatePrintableSourceDa
                   projection: printTransaction.nativeMutationProjection!,
                   operation: 'clone',
                   originalPath: deps.originalPath.value,
-                  ...(printTransaction.verifyAnnotationSavePath ? {verifyPathBeforeExpose: printTransaction.verifyAnnotationSavePath} : {}),
+                  ...(printTransaction.verifyAnnotationSavePath
+                      ? { verifyPathBeforeExpose: printTransaction.verifyAnnotationSavePath }
+                      : {}),
                   ...(printTransaction.assertAnnotationSaveCurrent
-                      ? {assertBeforeExpose: printTransaction.assertAnnotationSaveCurrent}
+                      ? { assertBeforeExpose: printTransaction.assertAnnotationSaveCurrent }
                       : {}),
               });
         if (!snapshotRef) {
@@ -117,7 +119,7 @@ export function createPrintableSourceDataResolver(deps: ICreatePrintableSourceDa
         }
     }
 
-    async function getPrintableSourceData(options?: {signal?: AbortSignal}) {
+    async function getPrintableSourceData(options?: { signal?: AbortSignal }) {
         if (!deps.hasPendingUnsavedChanges.value) {
             return readPersistedPrintableBytes();
         }
@@ -149,7 +151,7 @@ export function createPrintableSourceDataResolver(deps: ICreatePrintableSourceDa
         });
     }
 
-    async function createPrintableSourcePath(options?: {signal?: AbortSignal}): Promise<IPrintableSourcePath | null> {
+    async function createPrintableSourcePath(options?: { signal?: AbortSignal }): Promise<IPrintableSourcePath | null> {
         if (options?.signal?.aborted) {
             return null;
         }
@@ -177,7 +179,7 @@ export function createPrintableSourceDataResolver(deps: ICreatePrintableSourceDa
         });
     }
 
-    async function resolveCleanPrintableSourceBlob(options?: {signal?: AbortSignal}): Promise<IPrintableSourceBlob | null> {
+    async function resolveCleanPrintableSourceBlob(options?: { signal?: AbortSignal }): Promise<IPrintableSourceBlob | null> {
         if (options?.signal?.aborted) {
             return null;
         }
@@ -188,7 +190,7 @@ export function createPrintableSourceDataResolver(deps: ICreatePrintableSourceDa
         };
         const workingPath = deps.workingCopyPath.value;
         if (workingPath && isBrowserLegacyDocumentRef(workingPath)) {
-            const {openBrowserPrintableRevision} = await import('@app/platform/browser-api/public');
+            const { openBrowserPrintableRevision } = await import('@app/platform/browser-api/public');
             if (options?.signal?.aborted) {
                 return null;
             }
@@ -220,7 +222,7 @@ export function createPrintableSourceDataResolver(deps: ICreatePrintableSourceDa
         };
     }
 
-    async function createPrintableSourceBlob(options?: {signal?: AbortSignal}): Promise<IPrintableSourceBlob | null> {
+    async function createPrintableSourceBlob(options?: { signal?: AbortSignal }): Promise<IPrintableSourceBlob | null> {
         if (options?.signal?.aborted) {
             return null;
         }
@@ -244,7 +246,7 @@ export function createPrintableSourceDataResolver(deps: ICreatePrintableSourceDa
             }
             if (isBrowserLegacyDocumentRef(snapshot.path)) {
                 try {
-                    const {openBrowserPrintableRevision} = await import('@app/platform/browser-api/public');
+                    const { openBrowserPrintableRevision } = await import('@app/platform/browser-api/public');
                     const revision = await openBrowserPrintableRevision(snapshot.path);
                     await snapshot.assertCurrent();
                     if (options?.signal?.aborted) {
@@ -265,7 +267,7 @@ export function createPrintableSourceDataResolver(deps: ICreatePrintableSourceDa
                 }
             }
             try {
-                const bytes = await readDocumentBytes(snapshot.path, options?.signal ? {signal: options.signal} : {});
+                const bytes = await readDocumentBytes(snapshot.path, options?.signal ? { signal: options.signal } : {});
                 await snapshot.assertCurrent();
                 if (options?.signal?.aborted) {
                     return null;

@@ -1,10 +1,10 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {IDocumentsBatchProgress} from '@contracts/electronApiDocuments';
-import {combinePdfFiles} from '@app/modules/combine/combinePdfFiles';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {SerializableError} from '@contracts/serializableError';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
-import type {IPlatformApiFixtureEventMethod} from '@tests/helpers/createDefaultPlatformApiFixtureMethod';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { IDocumentsBatchProgress } from '@contracts/electronApiDocuments';
+import { combinePdfFiles } from '@app/modules/combine/combinePdfFiles';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { SerializableError } from '@contracts/serializableError';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import type { IPlatformApiFixtureEventMethod } from '@tests/helpers/createDefaultPlatformApiFixtureMethod';
 
 interface IMenuProgress {
     operation: 'document-open';
@@ -52,7 +52,7 @@ vi.mock('@app/utils/platform', () => ({
     getPlatformAPI: () => platformApi,
     hasElectronAPI: () => mocks.hasElectronAPI(),
 }));
-vi.mock('@app/utils/browserLogger', () => ({BrowserLogger: {error: mocks.logError}}));
+vi.mock('@app/utils/browserLogger', () => ({ BrowserLogger: { error: mocks.logError } }));
 
 function createFile(name: string, size = 1) {
     return {
@@ -64,7 +64,7 @@ function createFile(name: string, size = 1) {
 describe('combinePdfFiles', () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        vi.stubGlobal('crypto', {randomUUID: () => 'combine-request-1'});
+        vi.stubGlobal('crypto', { randomUUID: () => 'combine-request-1' });
         progressEvent.dispose();
         mocks.hasElectronAPI.mockReturnValue(true);
         mocks.documentPicker.getPathsForFiles.mockReturnValue([]);
@@ -87,7 +87,7 @@ describe('combinePdfFiles', () => {
         const firstFile = createFile('first.pdf');
         const secondFile = createFile('second.png');
         mocks.documentPicker.createCombinedPdfWorkingCopyFromFiles.mockImplementation(
-            async (_files: File[], _fileName: string, options: {onProgress?: (progress: IDocumentsBatchProgress) => void}) => {
+            async (_files: File[], _fileName: string, options: { onProgress?: (progress: IDocumentsBatchProgress) => void }) => {
                 options.onProgress?.({
                     processed: 1,
                     total: 2,
@@ -100,7 +100,7 @@ describe('combinePdfFiles', () => {
         );
 
         const result = await combinePdfFiles({
-            files: [{file: firstFile}, {file: secondFile}],
+            files: [{ file: firstFile }, { file: secondFile }],
             outputName: 'combined.pdf',
             openErrorMessage: 'Could not open combined PDF',
         });
@@ -122,7 +122,7 @@ describe('combinePdfFiles', () => {
         mocks.documentPicker.getPathsForFiles.mockReturnValue(['/tmp/photo.jpg']);
 
         await combinePdfFiles({
-            files: [{file: firstFile}],
+            files: [{ file: firstFile }],
             outputName: 'photo.pdf',
             openErrorMessage: 'open failed',
             matchImagePageWidths: true,
@@ -133,7 +133,7 @@ describe('combinePdfFiles', () => {
         });
 
         await combinePdfFiles({
-            files: [{file: firstFile}],
+            files: [{ file: firstFile }],
             outputName: 'photo.pdf',
             openErrorMessage: 'open failed',
         });
@@ -143,7 +143,7 @@ describe('combinePdfFiles', () => {
 
         mocks.hasElectronAPI.mockReturnValue(false);
         await combinePdfFiles({
-            files: [{file: firstFile}],
+            files: [{ file: firstFile }],
             outputName: 'photo.pdf',
             openErrorMessage: 'open failed',
             matchImagePageWidths: true,
@@ -178,7 +178,7 @@ describe('combinePdfFiles', () => {
         });
 
         await combinePdfFiles({
-            files: [{file: createFile('first.pdf')}],
+            files: [{ file: createFile('first.pdf') }],
             outputName: 'combined.pdf',
             openErrorMessage: 'open failed',
             onProgress,
@@ -203,7 +203,7 @@ describe('combinePdfFiles', () => {
             return true;
         });
         const pending = combinePdfFiles({
-            files: [{file: createFile('first.pdf')}],
+            files: [{ file: createFile('first.pdf') }],
             outputName: 'combined.pdf',
             openErrorMessage: 'open failed',
             signal: controller.signal,
@@ -212,14 +212,14 @@ describe('combinePdfFiles', () => {
 
         controller.abort(new DOMException('Canceled', 'AbortError'));
 
-        await expect(pending).rejects.toMatchObject({code: 'canceled'});
+        await expect(pending).rejects.toMatchObject({ code: 'canceled' });
         expect(mocks.documentOpen.cancelOpenDocumentDirectBatch).toHaveBeenCalledWith('pdf-combine-combine-request-1');
     });
 
     it('discards a desktop combine that finished after the user canceled', async () => {
         const controller = new AbortController();
         mocks.documentPicker.getPathsForFiles.mockReturnValue(['/tmp/first.pdf']);
-        const reply: {resolve?: (result: unknown) => void} = {};
+        const reply: { resolve?: (result: unknown) => void } = {};
         mocks.documentOpen.openDocumentDirectBatch.mockImplementation(
             () =>
                 new Promise((resolve) => {
@@ -229,7 +229,7 @@ describe('combinePdfFiles', () => {
         // Main has already finished, so there is no request left to cancel.
         mocks.documentOpen.cancelOpenDocumentDirectBatch.mockResolvedValue(false);
         const pending = combinePdfFiles({
-            files: [{file: createFile('first.pdf')}],
+            files: [{ file: createFile('first.pdf') }],
             outputName: 'combined.pdf',
             openErrorMessage: 'open failed',
             signal: controller.signal,
@@ -246,7 +246,7 @@ describe('combinePdfFiles', () => {
             isGenerated: true,
         });
 
-        await expect(pending).rejects.toMatchObject({code: 'canceled'});
+        await expect(pending).rejects.toMatchObject({ code: 'canceled' });
         expect(mocks.documentWorkingCopy.cleanupFile).toHaveBeenCalledWith('/tmp/managed/combined.pdf');
     });
 
@@ -255,7 +255,7 @@ describe('combinePdfFiles', () => {
         mocks.documentOpen.openDocumentDirectBatch.mockRejectedValue(new Error('native operation aborted unexpectedly'));
 
         const error = await combinePdfFiles({
-            files: [{file: createFile('first.pdf')}],
+            files: [{ file: createFile('first.pdf') }],
             outputName: 'combined.pdf',
             openErrorMessage: 'open failed',
         }).catch((cause: unknown) => cause);
@@ -278,18 +278,18 @@ describe('combinePdfFiles', () => {
 
         await expect(
             combinePdfFiles({
-                files: [{file: createFile('first.pdf')}],
+                files: [{ file: createFile('first.pdf') }],
                 outputName: 'combined.pdf',
                 openErrorMessage: 'open failed',
             }),
-        ).rejects.toMatchObject({code: 'limit'});
+        ).rejects.toMatchObject({ code: 'limit' });
         expect(mocks.logError).not.toHaveBeenCalled();
     });
 
     it('cleans up a browser working copy when cancellation lands during materialization', async () => {
         mocks.hasElectronAPI.mockReturnValue(false);
         const controller = new AbortController();
-        const workingCopyDeferred: {resolve?: (path: string) => void} = {};
+        const workingCopyDeferred: { resolve?: (path: string) => void } = {};
         mocks.documentPicker.createCombinedPdfWorkingCopyFromFiles.mockImplementationOnce(
             () =>
                 new Promise((resolve) => {
@@ -298,7 +298,7 @@ describe('combinePdfFiles', () => {
         );
 
         const pending = combinePdfFiles({
-            files: [{file: createFile('first.pdf')}],
+            files: [{ file: createFile('first.pdf') }],
             outputName: 'combined.pdf',
             openErrorMessage: 'open failed',
             signal: controller.signal,
@@ -310,7 +310,7 @@ describe('combinePdfFiles', () => {
         controller.abort(new DOMException('Canceled', 'AbortError'));
         workingCopyDeferred.resolve?.('browser://documents/working/combined.pdf');
 
-        await expect(pending).rejects.toMatchObject({code: 'canceled'});
+        await expect(pending).rejects.toMatchObject({ code: 'canceled' });
         expect(mocks.documentWorkingCopy.cleanupFile).toHaveBeenCalledWith('browser://documents/working/combined.pdf');
     });
 });

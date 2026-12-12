@@ -30,7 +30,7 @@ export function observePdfOpeningPageGeometry(options: {
                 stop();
             }
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
     function stop() {
         observer.disconnect();

@@ -4,13 +4,13 @@ import {
     PDF_ANNOTATION_SHAPE_PDF_SUBTYPES,
     PDF_ANNOTATION_SHAPE_TYPES,
 } from '@contracts/annotations';
-import {PDF_ANNOTATION_PARSE_MAX_ENTRIES, PDF_ANNOTATION_PARSE_MAX_LINE_BYTES} from '@contracts/pdfAnnotationParseTypes';
-import type {TPageIndex} from '@contracts/pageNumbers';
-import {parseDocumentRevisionToken} from '@contracts/documentRevision';
-import {parseDocumentRef} from '@contracts/documentRef';
-import {isPdfNativeNormalizedRectInsidePageBounds} from '@contracts/nativePdfPageBounds';
-import {isRecord} from '@contracts/runtimeGuards';
-import {PDF_NATIVE_TEXT_BOX_SOURCE_DESCRIPTOR_SCHEMA} from '@contracts/nativePdfTextBoxAppearance';
+import { PDF_ANNOTATION_PARSE_MAX_ENTRIES, PDF_ANNOTATION_PARSE_MAX_LINE_BYTES } from '@contracts/pdfAnnotationParseTypes';
+import type { TPageIndex } from '@contracts/pageNumbers';
+import { parseDocumentRevisionToken } from '@contracts/documentRevision';
+import { parseDocumentRef } from '@contracts/documentRef';
+import { isPdfNativeNormalizedRectInsidePageBounds } from '@contracts/nativePdfPageBounds';
+import { isRecord } from '@contracts/runtimeGuards';
+import { PDF_NATIVE_TEXT_BOX_SOURCE_DESCRIPTOR_SCHEMA } from '@contracts/nativePdfTextBoxAppearance';
 import * as v from 'valibot';
 
 const SHA256_PATTERN = /^[0-9a-f]{64}$/iu;
@@ -202,7 +202,7 @@ const textBoxSchema = v.pipe(
         },
         'contains unsupported field',
     ),
-    v.check(({rect, rotation}) => {
+    v.check(({ rect, rotation }) => {
         if (rotation % 180 === 0) {
             return isPdfNativeNormalizedRectInsidePageBounds(rect);
         }
@@ -358,7 +358,7 @@ const pageIndicesSchema = v.pipe(
         'annotation parse pageIndices must ascend without repeats',
     ),
 );
-export {pageIndicesSchema as PDF_ANNOTATION_PARSE_PAGE_INDICES_SCHEMA};
+export { pageIndicesSchema as PDF_ANNOTATION_PARSE_PAGE_INDICES_SCHEMA };
 export const PDF_ANNOTATION_PARSE_OPTIONS_SCHEMA = v.pipe(
     v.unknown(),
     v.check((value) => isRecord(value) && typeof value.expectedDocumentRevisionToken === 'string', 'invalid document revision options'),
@@ -374,9 +374,9 @@ export const PDF_ANNOTATION_PARSE_OPTIONS_SCHEMA = v.pipe(
         workingCopyOnly: v.optional(v.literal(true)),
         pageIndices: v.optional(pageIndicesSchema),
     }),
-    v.transform(({expectedDocumentRevisionToken, pageIndices}) => ({
+    v.transform(({ expectedDocumentRevisionToken, pageIndices }) => ({
         expectedDocumentRevisionToken,
-        ...(pageIndices === undefined ? {} : {pageIndices}),
+        ...(pageIndices === undefined ? {} : { pageIndices }),
     })),
 );
 
@@ -421,7 +421,7 @@ export type IPdfAnnotationShapeEntry = v.InferOutput<typeof shapeSchema>;
 const pdfAnnotationParseResult = PDF_ANNOTATION_PARSE_RESULT_SCHEMA;
 const parsePdfAnnotationsArgs = v.strictTuple([documentRefSchema, PDF_ANNOTATION_PARSE_OPTIONS_SCHEMA]);
 
-export {pdfAnnotationParseResult, parsePdfAnnotationsArgs};
+export { pdfAnnotationParseResult, parsePdfAnnotationsArgs };
 
 /** The first line of `evb-pdf-page-ops parse-annotations` JSONL output. */
 export const PDF_ANNOTATION_PARSE_SIDECAR_HEADER_SCHEMA = v.strictObject({

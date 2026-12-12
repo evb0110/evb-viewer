@@ -1,5 +1,5 @@
-import {runNativeCommand} from '@electron/native-tools/runNativeCommand';
-import {resolveMacOsPdfPrintDialogBinary} from '@electron/utils/resolveMacOsPdfPrintDialogBinary';
+import { runNativeCommand } from '@electron/native-tools/runNativeCommand';
+import { resolveMacOsPdfPrintDialogBinary } from '@electron/utils/resolveMacOsPdfPrintDialogBinary';
 
 const MACOS_PRINT_DIALOG_TIMEOUT_MS = 30 * 60_000;
 
@@ -23,11 +23,11 @@ export async function openMacOsPdfPrintDialog(
         maxStderrBytes: 64 * 1024,
         maxStdoutBytes: 64 * 1024,
         onSpawn: () => options.onNativeDialogOpened?.(),
-        ...(options.signal ? {signal: options.signal} : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
         timeoutMs: MACOS_PRINT_DIALOG_TIMEOUT_MS,
     });
     return result.exitCode === 0
-        ? {success: true}
+        ? { success: true }
         : {
               success: false,
               canceled: true,

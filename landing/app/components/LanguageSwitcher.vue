@@ -2,7 +2,7 @@
   <div class="language-switcher">
     <UPopover
       v-model:open="open"
-      :content="{align: 'end', sideOffset: 8}"
+      :content="{ align: 'end', sideOffset: 8 }"
     >
       <!-- The flag alone marks the current language; the menu lists the names. -->
       <UButton
@@ -13,7 +13,7 @@
         variant="ghost"
         size="md"
         square
-        :ui="{leadingIcon: 'size-4'}"
+        :ui="{ leadingIcon: 'size-4' }"
       />
 
       <template #content>
@@ -37,7 +37,7 @@
 </template>
 
 <script setup lang="ts">
-import {DEFAULT_LOCALE, LOCALE_CODES, LOCALE_DEFINITIONS, type TLocale} from '~/i18n/locales';
+import { DEFAULT_LOCALE, LOCALE_CODES, LOCALE_DEFINITIONS, type TLocale } from '~/i18n/locales';
 
 interface ILanguageOption {
   code: TLocale;
@@ -65,7 +65,7 @@ const fallbackLanguageOption: ILanguageOption = {
 
 const open = ref(false);
 
-const {locale, setLocale} = useTypedI18n();
+const { locale, setLocale } = useTypedI18n();
 
 const languageOptions = computed<ILanguageOption[]>(() =>
   LOCALE_DEFINITIONS.map((localeDefinition) => ({

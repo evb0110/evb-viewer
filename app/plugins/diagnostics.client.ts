@@ -1,5 +1,5 @@
-import {isRecord} from '@contracts/runtimeGuards';
-import {initializeRendererDiagnostics} from '@app/utils/failureReporter';
+import { isRecord } from '@contracts/runtimeGuards';
+import { initializeRendererDiagnostics } from '@app/utils/failureReporter';
 
 export default defineNuxtPlugin(() => {
     const sentry: unknown = useRuntimeConfig().public.sentry;

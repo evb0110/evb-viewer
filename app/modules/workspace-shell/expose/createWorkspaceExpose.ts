@@ -1,18 +1,18 @@
-import type {Ref} from 'vue';
-import {cloneDeep} from 'es-toolkit/object';
-import type {TPageSelection} from '@pdf-core/pdfPageSelection';
-import {pageSelectionCount, parsePageNumber} from '@pdf-core/pdfPageSelection';
+import type { Ref } from 'vue';
+import { cloneDeep } from 'es-toolkit/object';
+import type { TPageSelection } from '@pdf-core/pdfPageSelection';
+import { pageSelectionCount, parsePageNumber } from '@pdf-core/pdfPageSelection';
 import type {
     IWorkspaceExpose,
     IWorkspaceAutomationStateSnapshot,
     IWorkspaceToolbarSnapshot,
     IWorkspaceViewerCapabilities,
 } from '@app/types/workspaceExpose';
-import type {IDocumentNavigationTicket} from '@app/modules/document-viewer/public';
-import type {IScrollToPageOptions} from '@app/modules/pdf-viewer/public';
-import type {TDocumentContext} from '@app/modules/workspace-shell/documentContext';
-import type {TDocumentViewContext} from '@app/modules/workspace-shell/documentViewContext';
-import {stepPdfViewRotation} from '@app/utils/pdfViewRotation';
+import type { IDocumentNavigationTicket } from '@app/modules/document-viewer/public';
+import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public';
+import type { TDocumentContext } from '@app/modules/workspace-shell/documentContext';
+import type { TDocumentViewContext } from '@app/modules/workspace-shell/documentViewContext';
+import { stepPdfViewRotation } from '@app/utils/pdfViewRotation';
 
 /** Commands and display state the workspace owns beyond the document context. */
 export interface IWorkspaceExposeOwners extends Pick<
@@ -61,18 +61,18 @@ export function createWorkspaceExpose(
     viewContext: TDocumentViewContext,
     owners: IWorkspaceExposeOwners,
 ): IWorkspaceExpose {
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
     const {
         file,
         save,
         history,
         isOpeningDocument,
         annotations,
-        metadata: {pageLabelState, bookmarkState},
+        metadata: { pageLabelState, bookmarkState },
         exportWorkflow,
     } = document;
     // The document's commands as this view starts them, with its page and selection.
-    const {view, search, navigation, openSurface, viewerDefaults, pageOps, fileOps, print} = viewContext;
+    const { view, search, navigation, openSurface, viewerDefaults, pageOps, fileOps, print } = viewContext;
     const viewerCapabilities = () => owners.viewerCapabilities.value;
     const hasOpenError = () => Boolean(file.pdfError.value) || Boolean(file.djvuError.value);
     const pdfViewer = () => view.pdfViewerRef.value;
@@ -188,7 +188,7 @@ export function createWorkspaceExpose(
             requiresSaveAsOnFirstSave: file.requiresSaveAsOnFirstSave.value,
             sortedAnnotationNoteWindows: annotations.sortedAnnotationNoteWindows.value.map((note) => ({
                 ...note,
-                markerRect: note.markerRect ? {...note.markerRect} : null,
+                markerRect: note.markerRect ? { ...note.markerRect } : null,
             })),
             workingCopyPath: file.workingCopyPath.value,
         };
@@ -240,7 +240,7 @@ export function createWorkspaceExpose(
             search.openSearch();
         },
         handleEnableDragMode: () => {
-            void viewContext.annotationToolState.handleAnnotationToolChange('none', {dragMode: true});
+            void viewContext.annotationToolState.handleAnnotationToolChange('none', { dragMode: true });
         },
         handleDisableDragMode: () => {
             void viewContext.annotationToolState.handleAnnotationToolChange('none');
@@ -413,8 +413,8 @@ export function createWorkspaceExpose(
                 ? {
                       message: presentation?.description ?? String(message),
                       failure: presentation?.failure ?? null,
-                      ...(presentation?.technicalDetails ? {technicalDetails: presentation.technicalDetails} : {}),
-                      ...(presentation?.actions ? {actions: presentation.actions} : {}),
+                      ...(presentation?.technicalDetails ? { technicalDetails: presentation.technicalDetails } : {}),
+                      ...(presentation?.actions ? { actions: presentation.actions } : {}),
                   }
                 : null;
         },

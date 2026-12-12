@@ -1,15 +1,15 @@
-import type {IAgentOcrRunOptions} from '@contracts/agentOcr';
-import type {TOcrQualityProfile} from '@contracts/electronApiOcr';
+import type { IAgentOcrRunOptions } from '@contracts/agentOcr';
+import type { TOcrQualityProfile } from '@contracts/electronApiOcr';
 import {
     DEFAULT_OCR_RECOGNITION_OPTIONS,
     isOcrSupersessionAcknowledged,
     OCR_REPLACE_ALL_UNACKNOWLEDGED_PROBLEM,
     POOR_SCAN_OCR_RECOGNITION_OPTIONS,
 } from '@contracts/electronApiOcr';
-import {isAvailableOcrLanguageCode, OCR_MAX_LANGUAGES_PER_PAGE, type TOcrLanguageCode} from '@contracts/ocrLanguages';
-import type {IOcrSettings} from '@app/utils/ocr/ocrTypes';
-import {findOcrCustomRangeProblem} from '@app/utils/ocr/parsePageRange';
-import {uniq} from 'es-toolkit/array';
+import { isAvailableOcrLanguageCode, OCR_MAX_LANGUAGES_PER_PAGE, type TOcrLanguageCode } from '@contracts/ocrLanguages';
+import type { IOcrSettings } from '@app/utils/ocr/ocrTypes';
+import { findOcrCustomRangeProblem } from '@app/utils/ocr/parsePageRange';
+import { uniq } from 'es-toolkit/array';
 
 export const OCR_PAGE_SEGMENTATION_AUTOMATIC_VALUE = '__automatic_page_segmentation__';
 

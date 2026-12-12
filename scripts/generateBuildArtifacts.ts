@@ -1,8 +1,8 @@
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {generateElectronBuilderResources} from '@scripts/generateElectronBuilderResources';
-import {generateFirstUnsupportedAnnotationCharacter} from '@scripts/generateFirstUnsupportedAnnotationCharacter';
-import {generateReleaseTargetManifest} from '@scripts/generateReleaseTargetManifest';
+import { fileURLToPath } from 'node:url';
+import { generateElectronBuilderResources } from '@scripts/generateElectronBuilderResources';
+import { generateFirstUnsupportedAnnotationCharacter } from '@scripts/generateFirstUnsupportedAnnotationCharacter';
+import { generateReleaseTargetManifest } from '@scripts/generateReleaseTargetManifest';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -25,8 +25,8 @@ export async function generateBuildArtifacts({
                       projectRoot: targetRoot,
                       bundledTessdataOnly: env.EVB_RELEASE_BUNDLED_TESSDATA === '1',
                   }),
-                  generateFirstUnsupportedAnnotationCharacter({projectRoot: targetRoot}),
-                  generateReleaseTargetManifest({projectRoot: targetRoot}),
+                  generateFirstUnsupportedAnnotationCharacter({ projectRoot: targetRoot }),
+                  generateReleaseTargetManifest({ projectRoot: targetRoot }),
               ]),
     ]);
     return changed.some(Boolean);

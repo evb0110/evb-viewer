@@ -1,6 +1,6 @@
-import {describe, expect, it} from 'vitest';
-import {OCR_PAGE_LAYOUT_CHANNEL, OCR_PAGE_LAYOUT_GRID_CHANNELS, type IOcrPageLayoutAnalysis} from '@contracts/ocrPageLayout';
-import type {IOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
+import { describe, expect, it } from 'vitest';
+import { OCR_PAGE_LAYOUT_CHANNEL, OCR_PAGE_LAYOUT_GRID_CHANNELS, type IOcrPageLayoutAnalysis } from '@contracts/ocrPageLayout';
+import type { IOcrStructuredPageLayer } from '@contracts/ocrStructuredPageLayer';
 import {
     applyPageLayoutToStructuredLayer,
     filterFigureNoiseHocrPages,
@@ -9,8 +9,8 @@ import {
     offsetHocrPages,
     replaceBridgedGutterLines,
 } from '@ocr-core/applyPageLayout';
-import {cropPnmBytes, encodePnm, parsePnmHeader} from '@ocr-core/ppmRaster';
-import type {IHocrPage} from '@ocr-core/hocrReading';
+import { cropPnmBytes, encodePnm, parsePnmHeader } from '@ocr-core/ppmRaster';
+import type { IHocrPage } from '@ocr-core/hocrReading';
 
 function makeLayoutAnalysis(
     gridW: number,
@@ -56,7 +56,7 @@ describe('applyPageLayout (Option B layout-guided OCR)', () => {
                 setRect(OCR_PAGE_LAYOUT_CHANNEL.figure, 0.1, 0.1, 0.9, 0.6, 0.95);
                 setRect(OCR_PAGE_LAYOUT_CHANNEL.caption, 0.1, 0.62, 0.9, 0.72, 0.92);
             },
-            {figureBoxes: [{bbox: [0.1, 0.1, 0.9, 0.6], confidence: 0.95}]},
+            { figureBoxes: [{ bbox: [0.1, 0.1, 0.9, 0.6], confidence: 0.95 }] },
         );
         const pages: IHocrPage[] = [
             {
@@ -77,8 +77,8 @@ describe('applyPageLayout (Option B layout-guided OCR)', () => {
                                         box: [200, 200, 450, 240],
                                         direction: 'ltr',
                                         words: [
-                                            {text: '.;~^', box: [200, 200, 310, 240], confidence: 22, direction: 'ltr'},
-                                            {text: 'il1', box: [320, 200, 450, 240], confidence: 40, direction: 'ltr'},
+                                            { text: '.;~^', box: [200, 200, 310, 240], confidence: 22, direction: 'ltr' },
+                                            { text: 'il1', box: [320, 200, 450, 240], confidence: 40, direction: 'ltr' },
                                         ],
                                     },
                                     // High-confidence legible map label inside figure -> preserved
@@ -86,14 +86,14 @@ describe('applyPageLayout (Option B layout-guided OCR)', () => {
                                         kind: 'line',
                                         box: [300, 380, 600, 420],
                                         direction: 'ltr',
-                                        words: [{text: 'Damascus', box: [300, 380, 600, 420], confidence: 92, direction: 'ltr'}],
+                                        words: [{ text: 'Damascus', box: [300, 380, 600, 420], confidence: 92, direction: 'ltr' }],
                                     },
                                     // Caption below figure -> preserved
                                     {
                                         kind: 'line',
                                         box: [150, 640, 750, 690],
                                         direction: 'ltr',
-                                        words: [{text: 'Fig. 1', box: [150, 640, 320, 690], confidence: 55, direction: 'ltr'}],
+                                        words: [{ text: 'Fig. 1', box: [150, 640, 320, 690], confidence: 55, direction: 'ltr' }],
                                     },
                                 ],
                             },
@@ -118,9 +118,9 @@ describe('applyPageLayout (Option B layout-guided OCR)', () => {
                 setRect(OCR_PAGE_LAYOUT_CHANNEL.heading, 0.1, 0.05, 0.9, 0.14, 0.92);
                 setRect(OCR_PAGE_LAYOUT_CHANNEL.body, 0.08, 0.2, 0.92, 0.88, 0.9);
             },
-            {columnGutters: [{x: 0.5, yTop: 0.18, yBottom: 0.9, confidence: 0.82}]},
+            { columnGutters: [{ x: 0.5, yTop: 0.18, yBottom: 0.9, confidence: 0.82 }] },
         );
-        const makePage = (lines: Array<{box: [number, number, number, number]; text: string}>): IHocrPage[] => [
+        const makePage = (lines: Array<{ box: [number, number, number, number]; text: string }>): IHocrPage[] => [
             {
                 box: [0, 0, 1000, 1000],
                 width: 1000,
@@ -136,7 +136,7 @@ describe('applyPageLayout (Option B layout-guided OCR)', () => {
                                     kind: 'line' as const,
                                     box: entry.box,
                                     direction: 'ltr' as const,
-                                    words: [{text: entry.text, box: entry.box, confidence: 90, direction: 'ltr' as const}],
+                                    words: [{ text: entry.text, box: entry.box, confidence: 90, direction: 'ltr' as const }],
                                 })),
                             },
                         ],
@@ -146,13 +146,13 @@ describe('applyPageLayout (Option B layout-guided OCR)', () => {
         ];
 
         // Spanning heading alone does not trigger column re-OCR.
-        expect(findBridgedColumnGutter(makePage([{box: [120, 60, 880, 120], text: 'TITLE'}]), analysis, 1000, 1000)).toBeNull();
+        expect(findBridgedColumnGutter(makePage([{ box: [120, 60, 880, 120], text: 'TITLE' }]), analysis, 1000, 1000)).toBeNull();
 
         // Two body lines bridging x=500 trigger selective column re-OCR.
         const bridged = findBridgedColumnGutter(
             makePage([
-                {box: [100, 260, 900, 290], text: 'left col right col'},
-                {box: [100, 310, 900, 340], text: 'left two right two'},
+                { box: [100, 260, 900, 290], text: 'left col right col' },
+                { box: [100, 310, 900, 340], text: 'left two right two' },
             ]),
             analysis,
             1000,
@@ -171,14 +171,14 @@ describe('applyPageLayout (Option B layout-guided OCR)', () => {
                 setRect(OCR_PAGE_LAYOUT_CHANNEL.body, 0.05, 0.24, 0.95, 0.78, 0.9);
                 setRect(OCR_PAGE_LAYOUT_CHANNEL.note, 0.08, 0.82, 0.92, 0.95, 0.93);
             },
-            {columnGutters: [{x: 0.5, yTop: 0.22, yBottom: 0.78, confidence: 0.85}]},
+            { columnGutters: [{ x: 0.5, yTop: 0.22, yBottom: 0.78, confidence: 0.85 }] },
         );
         const mkBlock = (text: string, bbox: [number, number, number, number], direction: 'ltr' | 'rtl' = 'rtl') => ({
             lines: [
                 {
                     bbox,
                     direction,
-                    words: [{text, bbox, direction, spaceAfter: true}],
+                    words: [{ text, bbox, direction, spaceAfter: true }],
                 },
             ],
         });
@@ -215,7 +215,7 @@ describe('applyPageLayout (Option B layout-guided OCR)', () => {
                 setRect(OCR_PAGE_LAYOUT_CHANNEL.figure, 0.1, 0.1, 0.9, 0.5, 0.95);
                 setRect(OCR_PAGE_LAYOUT_CHANNEL.body, 0.1, 0.55, 0.9, 0.9, 0.92);
             },
-            {figureBoxes: [{bbox: [0.1, 0.1, 0.9, 0.5], confidence: 0.95}]},
+            { figureBoxes: [{ bbox: [0.1, 0.1, 0.9, 0.5], confidence: 0.95 }] },
         );
         const pages: IHocrPage[] = [
             {
@@ -235,8 +235,8 @@ describe('applyPageLayout (Option B layout-guided OCR)', () => {
                                         box: [200, 200, 450, 240],
                                         direction: 'ltr',
                                         words: [
-                                            {text: '.;~^', box: [200, 200, 310, 240], confidence: 20, direction: 'ltr'},
-                                            {text: 'il1', box: [320, 200, 450, 240], confidence: 35, direction: 'ltr'},
+                                            { text: '.;~^', box: [200, 200, 310, 240], confidence: 20, direction: 'ltr' },
+                                            { text: 'il1', box: [320, 200, 450, 240], confidence: 35, direction: 'ltr' },
                                         ],
                                     },
                                     {
@@ -244,8 +244,8 @@ describe('applyPageLayout (Option B layout-guided OCR)', () => {
                                         box: [120, 620, 800, 660],
                                         direction: 'ltr',
                                         words: [
-                                            {text: 'fame', box: [120, 620, 300, 660], confidence: 90, direction: 'ltr'},
-                                            {text: 'fign', box: [320, 620, 500, 660], confidence: 91, direction: 'ltr'},
+                                            { text: 'fame', box: [120, 620, 300, 660], confidence: 90, direction: 'ltr' },
+                                            { text: 'fign', box: [320, 620, 500, 660], confidence: 91, direction: 'ltr' },
                                         ],
                                     },
                                 ],
@@ -270,7 +270,7 @@ describe('applyPageLayout (Option B layout-guided OCR)', () => {
     });
 
     it('replaces bridged gutter lines with translated column crops and aborts replacement on severe recall drop', () => {
-        const gutter = {x: 0.5, yTop: 0.2, yBottom: 0.8, confidence: 0.85};
+        const gutter = { x: 0.5, yTop: 0.2, yBottom: 0.8, confidence: 0.85 };
         const full: IHocrPage[] = [
             {
                 box: [0, 0, 1000, 1000],
@@ -288,15 +288,15 @@ describe('applyPageLayout (Option B layout-guided OCR)', () => {
                                         kind: 'line',
                                         box: [200, 50, 800, 90],
                                         direction: 'ltr',
-                                        words: [{text: 'Heading', box: [200, 50, 800, 90], confidence: 95, direction: 'ltr'}],
+                                        words: [{ text: 'Heading', box: [200, 50, 800, 90], confidence: 95, direction: 'ltr' }],
                                     },
                                     {
                                         kind: 'line',
                                         box: [100, 300, 900, 340],
                                         direction: 'ltr',
                                         words: [
-                                            {text: 'Alpha', box: [100, 300, 260, 340], confidence: 90, direction: 'ltr'},
-                                            {text: 'Beta', box: [600, 300, 760, 340], confidence: 90, direction: 'ltr'},
+                                            { text: 'Alpha', box: [100, 300, 260, 340], confidence: 90, direction: 'ltr' },
+                                            { text: 'Beta', box: [600, 300, 760, 340], confidence: 90, direction: 'ltr' },
                                         ],
                                     },
                                 ],
@@ -324,7 +324,7 @@ describe('applyPageLayout (Option B layout-guided OCR)', () => {
                                             kind: 'line',
                                             box: [100, 100, 260, 140],
                                             direction: 'ltr',
-                                            words: [{text: 'Alpha', box: [100, 100, 260, 140], confidence: 92, direction: 'ltr'}],
+                                            words: [{ text: 'Alpha', box: [100, 100, 260, 140], confidence: 92, direction: 'ltr' }],
                                         },
                                     ],
                                 },
@@ -354,7 +354,7 @@ describe('applyPageLayout (Option B layout-guided OCR)', () => {
                                             kind: 'line',
                                             box: [110, 100, 270, 140],
                                             direction: 'ltr',
-                                            words: [{text: 'Beta', box: [110, 100, 270, 140], confidence: 92, direction: 'ltr'}],
+                                            words: [{ text: 'Beta', box: [110, 100, 270, 140], confidence: 92, direction: 'ltr' }],
                                         },
                                     ],
                                 },

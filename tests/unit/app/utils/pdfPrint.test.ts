@@ -1,10 +1,10 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {renderPdfDocumentPagesForBrowserPrint, renderPdfPagesForBrowserPrint, shouldPrintPageMetricsDirectly} from '@app/utils/pdfPrint';
-import {buildBrowserPrintFrameMarkup, parsePrintPageRangeInput, type IBrowserPrintDocument} from '@app/utils/pdfPrintShared';
-import {cast} from '@tests/helpers/cast';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { renderPdfDocumentPagesForBrowserPrint, renderPdfPagesForBrowserPrint, shouldPrintPageMetricsDirectly } from '@app/utils/pdfPrint';
+import { buildBrowserPrintFrameMarkup, parsePrintPageRangeInput, type IBrowserPrintDocument } from '@app/utils/pdfPrintShared';
+import { cast } from '@tests/helpers/cast';
 
 const openDocument = vi.hoisted(() => vi.fn());
-vi.mock('@app/platform/browser-api/public', () => ({loadBrowserPdfDocument: openDocument}));
+vi.mock('@app/platform/browser-api/public', () => ({ loadBrowserPdfDocument: openDocument }));
 
 describe('pdfPrint', () => {
     beforeEach(() => {
@@ -55,12 +55,12 @@ describe('pdfPrint', () => {
 
     // A fake print frame: canvases hold pixels up to `maxCanvasPixels`, as a
     // browser past its canvas limit hands out a context that draws nothing.
-    function createPrintEnvironment({maxCanvasPixels = Number.POSITIVE_INFINITY} = {}) {
+    function createPrintEnvironment({ maxCanvasPixels = Number.POSITIVE_INFINITY } = {}) {
         const root = {
             append: vi.fn(),
             replaceChildren: vi.fn(),
         };
-        const head = {appendChild: vi.fn()};
+        const head = { appendChild: vi.fn() };
         const sections: Array<{
             children: unknown[];
             className: string;
@@ -86,7 +86,7 @@ describe('pdfPrint', () => {
                 height: 0,
                 style: {},
                 toBlob: (callback: (blob: Blob | null) => void) =>
-                    queueMicrotask(() => callback(new Blob([`${canvas.width}x${canvas.height}`], {type: 'image/png'}))),
+                    queueMicrotask(() => callback(new Blob([`${canvas.width}x${canvas.height}`], { type: 'image/png' }))),
                 getContext: () => ({
                     canvas,
                     fillRect: () => {
@@ -94,7 +94,7 @@ describe('pdfPrint', () => {
                             corner = [255, 0, 0, 255];
                         }
                     },
-                    getImageData: () => ({data: Uint8ClampedArray.from(corner)}),
+                    getImageData: () => ({ data: Uint8ClampedArray.from(corner) }),
                 }),
             };
             canvases.push(canvas);
@@ -102,7 +102,7 @@ describe('pdfPrint', () => {
         }
         const createdObjectUrls: string[] = [];
         const revokedObjectUrls: string[] = [];
-        const targetDocument = cast<IBrowserPrintDocument & {head: typeof head}>({
+        const targetDocument = cast<IBrowserPrintDocument & { head: typeof head }>({
             defaultView: {
                 URL: {
                     createObjectURL: (blob: Blob) => {
@@ -119,7 +119,7 @@ describe('pdfPrint', () => {
             querySelector: () => root,
             createElement: (tag: 'canvas' | 'section' | 'img' | 'style') => {
                 if (tag === 'style') {
-                    return {textContent: ''};
+                    return { textContent: '' };
                 }
                 if (tag === 'canvas') {
                     return createCanvas();
@@ -156,7 +156,7 @@ describe('pdfPrint', () => {
         });
         const createPage = (width: number, height: number) => ({
             cleanup: vi.fn(),
-            getViewport: ({scale}: {scale: number}) => ({
+            getViewport: ({ scale }: { scale: number }) => ({
                 width: width * scale,
                 height: height * scale,
                 scale,
@@ -204,10 +204,10 @@ describe('pdfPrint', () => {
         vi.stubGlobal('document', undefined);
         const environment = createPrintEnvironment();
         // Forty letter pages at 300 DPI: 1.3 GB of RGBA if every canvas stayed resident.
-        const pages = Array.from({length: 40}, () => environment.createPage(612, 792));
+        const pages = Array.from({ length: 40 }, () => environment.createPage(612, 792));
         const destroy = vi.fn(async () => {});
         openDocument.mockResolvedValueOnce({
-            loadingTask: {destroy},
+            loadingTask: { destroy },
             getPage: async (pageNumber: number) => pages[pageNumber - 1],
             numPages: pages.length,
         });
@@ -233,14 +233,14 @@ describe('pdfPrint', () => {
         const [input] = openDocument.mock.calls[0]!;
         expect(input).toBeInstanceOf(Blob);
         expect(new Uint8Array(await input.arrayBuffer())).toEqual(Uint8Array.of(1, 2, 3));
-        expect(pages[0]!.render).toHaveBeenCalledWith(expect.objectContaining({intent: 'print'}));
+        expect(pages[0]!.render).toHaveBeenCalledWith(expect.objectContaining({ intent: 'print' }));
         vi.unstubAllGlobals();
     });
 
     it('prints a page larger than the browser can back at the largest scale it holds', async () => {
         vi.stubGlobal('document', undefined);
         const maxCanvasPixels = 64 * 1024 * 1024;
-        const environment = createPrintEnvironment({maxCanvasPixels});
+        const environment = createPrintEnvironment({ maxCanvasPixels });
         // A 100-inch square page needs 30,000 px per edge at 300 DPI.
         const page = environment.createPage(7200, 7200);
 
@@ -272,7 +272,7 @@ describe('pdfPrint', () => {
         vi.stubGlobal('document', undefined);
         const environment = createPrintEnvironment();
         const controller = new AbortController();
-        const pages = Array.from({length: 5}, () => environment.createPage(612, 792));
+        const pages = Array.from({ length: 5 }, () => environment.createPage(612, 792));
 
         await expect(
             renderPdfDocumentPagesForBrowserPrint(
@@ -287,9 +287,9 @@ describe('pdfPrint', () => {
                     numPages: pages.length,
                 } as never,
                 [1, 2, 3, 4, 5],
-                {signal: controller.signal},
+                { signal: controller.signal },
             ),
-        ).rejects.toMatchObject({name: 'AbortError'});
+        ).rejects.toMatchObject({ name: 'AbortError' });
 
         expect(environment.createdObjectUrls).toHaveLength(3);
         expect(environment.revokedObjectUrls).toEqual(environment.createdObjectUrls);
@@ -315,11 +315,11 @@ describe('pdfPrint', () => {
                     }
                     return page;
                 },
-                loadingTask: {destroy},
+                loadingTask: { destroy },
             };
         });
 
-        await expect(renderPdfPagesForBrowserPrint(environment.targetDocument, source, {pageNumbers: [1, 3]})).rejects.toBe(failure);
+        await expect(renderPdfPagesForBrowserPrint(environment.targetDocument, source, { pageNumbers: [1, 3] })).rejects.toBe(failure);
         expect(readWhole).not.toHaveBeenCalled();
         expect(page.render).toHaveBeenCalledOnce();
         expect(page.cleanup).toHaveBeenCalledOnce();
@@ -337,7 +337,7 @@ describe('pdfPrint', () => {
         const started = Promise.withResolvers<void>();
         const pending = Promise.withResolvers<typeof page>();
         const events: string[] = [];
-        openDocument.mockImplementationOnce(async (blob: Blob, {signal}: {signal: AbortSignal}) => {
+        openDocument.mockImplementationOnce(async (blob: Blob, { signal }: { signal: AbortSignal }) => {
             expect(blob).toBe(source);
             return {
                 numPages: 1,
@@ -348,7 +348,7 @@ describe('pdfPrint', () => {
                             events.push('read canceled');
                             pending.reject(signal.reason);
                         },
-                        {once: true},
+                        { once: true },
                     );
                     started.resolve();
                     return pending.promise;
@@ -360,12 +360,12 @@ describe('pdfPrint', () => {
                 },
             };
         });
-        const print = renderPdfPagesForBrowserPrint(environment.targetDocument, source, {signal: controller.signal}).finally(() =>
+        const print = renderPdfPagesForBrowserPrint(environment.targetDocument, source, { signal: controller.signal }).finally(() =>
             events.push('caller released'),
         );
         await started.promise;
         controller.abort();
-        await expect(print).rejects.toMatchObject({name: 'AbortError'});
+        await expect(print).rejects.toMatchObject({ name: 'AbortError' });
         expect(events).toEqual(['read canceled', 'document closed', 'caller released']);
         expect(readWhole).not.toHaveBeenCalled();
         expect(page.render).not.toHaveBeenCalled();
@@ -379,8 +379,8 @@ describe('pdfPrint', () => {
         openDocument.mockRejectedValueOnce(failure);
         await expect(renderPdfPagesForBrowserPrint(environment.targetDocument, source)).rejects.toBe(failure);
         await expect(
-            renderPdfPagesForBrowserPrint(environment.targetDocument, source, {signal: AbortSignal.abort()}),
-        ).rejects.toMatchObject({name: 'AbortError'});
+            renderPdfPagesForBrowserPrint(environment.targetDocument, source, { signal: AbortSignal.abort() }),
+        ).rejects.toMatchObject({ name: 'AbortError' });
         expect(openDocument).toHaveBeenCalledOnce();
         expect(environment.createdObjectUrls).toHaveLength(0);
     });

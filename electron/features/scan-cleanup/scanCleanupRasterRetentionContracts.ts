@@ -1,4 +1,4 @@
-import type {copyFile, mkdir, mkdtemp, open, rename, rm, stat, writeFile} from 'fs/promises';
+import type { copyFile, mkdir, mkdtemp, open, rename, rm, stat, writeFile } from 'fs/promises';
 import type {
     IScanCleanupDetectionRequest,
     IScanCleanupErrorEnvelope,
@@ -6,18 +6,18 @@ import type {
     IScanCleanupPreviewRequest,
     TScanCleanupDetectionJobState,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
-import type {ensureWorkingCopyMaterialized} from '@electron/file-access/documentStore';
-import type {createScanCleanupHostRasterBatchRenderer} from '@electron/features/scan-cleanup/public/createScanCleanupRasterBatchRenderer';
-import type {runScanCleanupEngineManifest} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
-import type {IScanCleanupRasterAdmissionPolicy} from '@electron/features/scan-cleanup/scanCleanupRasterAdmission';
-import type {TWorkerLog} from '@electron/features/ocr/publicNative';
-import type {IMainJobScratch, IMainJobSender, TMainJobSnapshot} from '@electron/operation-lifecycle/createMainJobRegistry';
-import type {getPdfPageCount} from '@electron/pdf/pdfPageCount';
-import type {createPdfPageSizeStore, IPdfPageSize, IPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
-import type {IPdfJobDecryptScope} from '@electron/pdf/sourceDpiDetection';
-import {chainJobBrokerRunContext, type IJobBrokerRunContext, type TTerminationProofSink} from '@electron/resources/jobBroker';
-import type {atomicReplace} from '@electron/utils/atomicReplace';
+import { SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@contracts/scan-cleanup/inputLimits';
+import type { ensureWorkingCopyMaterialized } from '@electron/file-access/documentStore';
+import type { createScanCleanupHostRasterBatchRenderer } from '@electron/features/scan-cleanup/public/createScanCleanupRasterBatchRenderer';
+import type { runScanCleanupEngineManifest } from '@electron/features/scan-cleanup/public/scanCleanupEngine';
+import type { IScanCleanupRasterAdmissionPolicy } from '@electron/features/scan-cleanup/scanCleanupRasterAdmission';
+import type { TWorkerLog } from '@electron/features/ocr/publicNative';
+import type { IMainJobScratch, IMainJobSender, TMainJobSnapshot } from '@electron/operation-lifecycle/createMainJobRegistry';
+import type { getPdfPageCount } from '@electron/pdf/pdfPageCount';
+import type { createPdfPageSizeStore, IPdfPageSize, IPdfPageSizeStore } from '@electron/pdf/pdfPageSizes';
+import type { IPdfJobDecryptScope } from '@electron/pdf/sourceDpiDetection';
+import { chainJobBrokerRunContext, type IJobBrokerRunContext, type TTerminationProofSink } from '@electron/resources/jobBroker';
+import type { atomicReplace } from '@electron/utils/atomicReplace';
 import type {
     IScanCleanupDocumentCanvasAccumulator,
     resolveScanCleanupDocumentCanvasFromAccumulator,
@@ -115,7 +115,7 @@ export interface IScanCleanupRasterRetention {
     evictRaster(document: IRetainedDocument, pageNumber: number, dpi: number, claimId?: string): Promise<void>;
     claimRaster(document: IRetainedDocument, pageNumber: number, dpi: number, claimId: string, view?: 'mediabox'): boolean;
     retainedPaths(document: IRetainedDocument, pageNumbers: readonly number[], dpi: number): Promise<Map<number, IRetainedRawRaster>>;
-    retain(rendered: Omit<IRetainedRawRaster, 'path'> & {scratchPath: string}, claimId?: string): Promise<IRetainedRawRaster>;
+    retain(rendered: Omit<IRetainedRawRaster, 'path'> & { scratchPath: string }, claimId?: string): Promise<IRetainedRawRaster>;
     remove(path: string): void;
     release(document: IRetainedDocument, claimId?: string): Promise<void>;
     invalidate(sourcePdfPath: string, documentRevision: string, claimId?: string): void;
@@ -202,7 +202,7 @@ export interface IScanCleanupFileSystem {
     readFile: IScanCleanupReadFile;
     readdir: (
         path: string,
-        options: {withFileTypes: true},
+        options: { withFileTypes: true },
     ) => Promise<
         ReadonlyArray<{
             isFile: () => boolean;
@@ -395,7 +395,7 @@ export function bindScanCleanupTerminationProof<
         if (structured === undefined) {
             return undefined;
         }
-        const withBrokerRun = (structured as {withBrokerRun?: (run: IJobBrokerRunContext) => TScanCleanupRenderPageStructured})
+        const withBrokerRun = (structured as { withBrokerRun?: (run: IJobBrokerRunContext) => TScanCleanupRenderPageStructured })
             .withBrokerRun;
         const bound = withBrokerRun !== undefined ? withBrokerRun(brokerRun) : structured;
         return (request) =>
@@ -444,12 +444,12 @@ export function bindScanCleanupTerminationProof<
         ...dependencies,
         renderPage: wrapRenderPage(dependencies.renderPage),
         renderPagePpm: wrapRenderPage(dependencies.renderPagePpm),
-        ...(boundRenderScanPage === undefined ? {} : {renderScanPage: boundRenderScanPage}),
+        ...(boundRenderScanPage === undefined ? {} : { renderScanPage: boundRenderScanPage }),
         ...(dependencies.renderPageBatch === undefined
             ? {}
             : {
                   renderPageBatch: (input) => {
-                      const {onTerminationProof: innerProof, brokerRun: innerBrokerRun, ...restInput} = input;
+                      const { onTerminationProof: innerProof, brokerRun: innerBrokerRun, ...restInput } = input;
                       return dependencies.renderPageBatch!({
                           ...restInput,
                           brokerRun: mergeBoundBrokerRun(brokerRun, innerBrokerRun, innerProof),
@@ -483,10 +483,10 @@ export function bindScanCleanupTerminationProof<
                       ),
               }),
         runSidecar: (binaryPath, manifestPath, signal, log, onProgress, options) => {
-            const {onTerminationProof: innerProof, brokerRun: innerBrokerRun, ...restOptions} = options ?? {};
+            const { onTerminationProof: innerProof, brokerRun: innerBrokerRun, ...restOptions } = options ?? {};
             return dependencies.runSidecar(binaryPath, manifestPath, signal, log, onProgress, {
                 allowedPathRoot: dependencies.nativeAllowedPathRoot ?? dependencies.getTempDir(),
-                ...(dependencies.isPreviewPending === undefined ? {} : {isPreviewPending: dependencies.isPreviewPending}),
+                ...(dependencies.isPreviewPending === undefined ? {} : { isPreviewPending: dependencies.isPreviewPending }),
                 ...restOptions,
                 brokerRun: mergeBoundBrokerRun(brokerRun, innerBrokerRun, innerProof),
             });

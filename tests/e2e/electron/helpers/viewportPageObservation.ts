@@ -1,5 +1,5 @@
-import type {Page} from 'puppeteer-core';
-import {evaluateInPage} from '@tests/e2e/electron/helpers/pageRuntime';
+import type { Page } from 'puppeteer-core';
+import { evaluateInPage } from '@tests/e2e/electron/helpers/pageRuntime';
 
 // Everything here is read the way a person reads the window: the text the
 // toolbar renders and the layout rectangles the pages actually occupy. No
@@ -186,7 +186,7 @@ export async function readViewportPageObservation(page: Page): Promise<IViewport
 export async function waitForViewportQuiet(page: Page, quietMs = 600, timeoutMs = 20_000) {
     await evaluateInPage(
         page,
-        async (input: {quietMs: number; timeoutMs: number}) => {
+        async (input: { quietMs: number; timeoutMs: number }) => {
             const resolveViewport = () => {
                 const host =
                     document.querySelector<HTMLElement>('.editor-pane.is-active .workspace-host[data-workspace-active="true"]') ??

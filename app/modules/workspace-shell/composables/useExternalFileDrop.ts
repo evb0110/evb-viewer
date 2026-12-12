@@ -1,13 +1,13 @@
-import {useEventListener} from '@vueuse/core';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {classifyDocumentOpenError} from '@app/modules/workspace-shell/composables/document-session/classifyDocumentOpenError';
-import {getDocumentPickerCapability, getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
-import {isSupportedWorkspaceDocumentPath} from '@app/utils/supportedDocumentPaths';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getFailureReceipt, type ExpectedOutcome} from '@contracts/diagnostics/failureReceipt';
-import {useFailureToast} from '@app/composables/useFailureToast';
-import {isBrowserPlatformActive} from '@app/utils/platform';
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
+import { useEventListener } from '@vueuse/core';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { classifyDocumentOpenError } from '@app/modules/workspace-shell/composables/document-session/classifyDocumentOpenError';
+import { getDocumentPickerCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
+import { isSupportedWorkspaceDocumentPath } from '@app/utils/supportedDocumentPaths';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getFailureReceipt, type ExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
+import { useFailureToast } from '@app/composables/useFailureToast';
+import { isBrowserPlatformActive } from '@app/utils/platform';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 
 interface IUseExternalFileDropOptions {
     openPathsInAppropriateTab: (paths: TDocumentRef[]) => Promise<void>;
@@ -81,7 +81,7 @@ async function getDroppedDocumentPaths(
             continue;
         }
 
-        for (const {path, owned} of droppedPaths) {
+        for (const { path, owned } of droppedPaths) {
             if (!path || seen.has(path)) {
                 continue;
             }
@@ -111,9 +111,9 @@ async function getDroppedDocumentPaths(
 }
 
 export const useExternalFileDrop = (options: IUseExternalFileDropOptions) => {
-    const {openPathsInAppropriateTab} = options;
-    const {t} = useTypedI18n();
-    const {presentFailureToast} = useFailureToast();
+    const { openPathsInAppropriateTab } = options;
+    const { t } = useTypedI18n();
+    const { presentFailureToast } = useFailureToast();
     let queue: Promise<void> = Promise.resolve();
     let lifecycleToken = 0;
     let disposed = false;
@@ -123,7 +123,7 @@ export const useExternalFileDrop = (options: IUseExternalFileDropOptions) => {
             'external-file-drop',
             'Failed to register dropped file',
             error,
-            getFailureReceipt(error) ?? {code: 'RENDERER_WORKSPACE_OPERATION_FAILED'},
+            getFailureReceipt(error) ?? { code: 'RENDERER_WORKSPACE_OPERATION_FAILED' },
         );
         presentFailureToast({
             failure,
@@ -190,7 +190,7 @@ export const useExternalFileDrop = (options: IUseExternalFileDropOptions) => {
                     'external-file-drop',
                     'Failed to process dropped files',
                     error,
-                    getFailureReceipt(error) ?? {code: 'RENDERER_WORKSPACE_OPERATION_FAILED'},
+                    getFailureReceipt(error) ?? { code: 'RENDERER_WORKSPACE_OPERATION_FAILED' },
                 );
                 presentFailureToast({
                     failure,
@@ -213,7 +213,7 @@ export const useExternalFileDrop = (options: IUseExternalFileDropOptions) => {
                 event.dataTransfer.dropEffect = 'copy';
             }
         },
-        {capture: true},
+        { capture: true },
     );
 
     const stopDrop = useEventListener(
@@ -227,7 +227,7 @@ export const useExternalFileDrop = (options: IUseExternalFileDropOptions) => {
             event.preventDefault();
             enqueueDroppedFiles(Array.from(event.dataTransfer?.files ?? []));
         },
-        {capture: true},
+        { capture: true },
     );
 
     function cleanup() {
@@ -241,5 +241,5 @@ export const useExternalFileDrop = (options: IUseExternalFileDropOptions) => {
         stopDrop();
     }
 
-    return {cleanup};
+    return { cleanup };
 };

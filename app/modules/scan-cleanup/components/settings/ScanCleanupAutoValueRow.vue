@@ -12,7 +12,7 @@
             <span
                 v-else
                 class="scan-cleanup-auto-value-state"
-                :class="{'is-mixed': state === 'mixed'}"
+                :class="{ 'is-mixed': state === 'mixed' }"
                 :data-auto-value-state="state"
             >
                 <span>{{ state === 'mixed' ? mixedLabel : (valueText ?? t('scanCleanup.settings.manual')) }}</span>
@@ -50,9 +50,9 @@ defineProps<{
     state: 'auto' | 'manual' | 'mixed';
     valueText?: string | undefined;
 }>();
-const emit = defineEmits<{reset: []}>();
+const emit = defineEmits<{ reset: [] }>();
 const slots = useSlots();
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const mixedLabel = computed(() => t('scanCleanup.settings.mixed').replace(/^—\s*/, ''));
 </script>
 

@@ -1,4 +1,4 @@
-import {BUNDLED_OCR_LANGUAGE_CODES} from '@contracts/ocrLanguages';
+import { BUNDLED_OCR_LANGUAGE_CODES } from '@contracts/ocrLanguages';
 
 const NATIVE_RESOURCE_PLATFORMS = ['darwin', 'linux', 'win32'] as const;
 
@@ -85,7 +85,7 @@ function packagedBinary(id: string, platforms?: readonly TNativeResourcePlatform
         id,
         label: `${id} binary`,
         pathSegments: ['bin', `${id}{exeSuffix}`],
-        ...(platforms ? {platforms} : {}),
+        ...(platforms ? { platforms } : {}),
         type: 'file',
     };
 }
@@ -155,7 +155,7 @@ export function getPackagedNativeToolFamilies() {
             id: family.id,
             label: family.label,
             packagedEntries: family.packagedEntries,
-            ...('packageFiltersByPlatform' in family ? {packageFiltersByPlatform: family.packageFiltersByPlatform} : {}),
+            ...('packageFiltersByPlatform' in family ? { packageFiltersByPlatform: family.packageFiltersByPlatform } : {}),
             sourceRootSegments: family.sourceRootSegments,
             stagedRootSegments: family.stagedRootSegments,
         };

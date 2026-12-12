@@ -1,9 +1,9 @@
-import type {IPdfBookmarkAction} from '@contracts/pdfBookmarkEntry';
-import {normalizeAllowedExternalUrl} from '@contracts/externalUrl';
-import {isRecord} from '@contracts/runtimeGuards';
-import type {IBookmarkItem, TBookmarkExternalAction} from '@app/types/pdfOutline';
-import type {IScrollToPageOptions} from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/scrollToPageOptions';
-import {createPdfPageNavigationRequest} from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/createPdfPageNavigationRequest';
+import type { IPdfBookmarkAction } from '@contracts/pdfBookmarkEntry';
+import { normalizeAllowedExternalUrl } from '@contracts/externalUrl';
+import { isRecord } from '@contracts/runtimeGuards';
+import type { IBookmarkItem, TBookmarkExternalAction } from '@app/types/pdfOutline';
+import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/scrollToPageOptions';
+import { createPdfPageNavigationRequest } from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/createPdfPageNavigationRequest';
 
 interface INavigateToBookmarkDestinationOptions {
     item: IBookmarkItem;
@@ -13,7 +13,7 @@ interface INavigateToBookmarkDestinationOptions {
     openExternalUrl?: (url: string) => void;
 }
 
-const utf8FatalDecoder = new TextDecoder('utf-8', {fatal: true});
+const utf8FatalDecoder = new TextDecoder('utf-8', { fatal: true });
 const latin1Decoder = new TextDecoder('latin1');
 const utf16BeDecoder = new TextDecoder('utf-16be');
 const utf16LeDecoder = new TextDecoder('utf-16le');
@@ -176,5 +176,5 @@ export function navigateToBookmarkDestination(options: INavigateToBookmarkDestin
             destination: options.item.dest,
         };
     }
-    options.emitGoToPage(fallbackPage, {navigationRequest: request});
+    options.emitGoToPage(fallbackPage, { navigationRequest: request });
 }

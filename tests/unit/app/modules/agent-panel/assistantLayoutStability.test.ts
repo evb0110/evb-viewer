@@ -1,16 +1,16 @@
 // @vitest-environment happy-dom
-import {readFileSync} from 'node:fs';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, ref, type Component} from 'vue';
-import type {IAssistantItem, IAssistantSelection} from '@contracts/assistant';
-import {requireIsoTimestamp} from '@contracts/timestamps';
-import {createAssistantInstance} from '@tests/helpers/createAgentAssistantStatus';
+import { readFileSync } from 'node:fs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, ref, type Component } from 'vue';
+import type { IAssistantItem, IAssistantSelection } from '@contracts/assistant';
+import { requireIsoTimestamp } from '@contracts/timestamps';
+import { createAssistantInstance } from '@tests/helpers/createAgentAssistantStatus';
 import AssistantModelPickerContent from '@app/modules/agent-panel/components/AssistantModelPickerContent.vue';
 import AssistantProviderModelPicker from '@app/modules/agent-panel/components/AssistantProviderModelPicker.vue';
 import AssistantTimeline from '@app/modules/agent-panel/components/AssistantTimeline.vue';
 
 vi.mock('@app/composables/useTypedI18n', () => ({
-    useTypedI18n: () => ({t: (key: string) => key}),
+    useTypedI18n: () => ({ t: (key: string) => key }),
 }));
 
 // The body of one top-level rule, exactly as written in an SFC style block.
@@ -23,15 +23,15 @@ function cssRule(file: string, selector: string) {
 
 const Button = defineComponent({
     inheritAttrs: false,
-    props: {label: String, icon: String},
+    props: { label: String, icon: String },
     setup:
-        (props, {attrs}) =>
+        (props, { attrs }) =>
         () =>
-            h('button', {...attrs, type: 'button', 'data-icon': props.icon}, props.label),
+            h('button', { ...attrs, type: 'button', 'data-icon': props.icon }, props.label),
 });
 const Slot = defineComponent({
     setup:
-        (_props, {slots}) =>
+        (_props, { slots }) =>
         () =>
             h('div', [slots.default?.(), slots.content?.()]),
 });
@@ -45,9 +45,9 @@ afterEach(() => {
 function mount(component: Component, props: () => Record<string, unknown>) {
     const host = document.createElement('div');
     document.body.append(host);
-    const app = createApp(defineComponent({setup: () => () => h(component, props())}));
+    const app = createApp(defineComponent({ setup: () => () => h(component, props()) }));
     app.component('UButton', Button);
-    app.component('UIcon', defineComponent({setup: () => () => h('span')}));
+    app.component('UIcon', defineComponent({ setup: () => () => h('span') }));
     app.component('AppTooltip', Slot);
     app.component('UPopover', Slot);
     app.mount(host);
@@ -79,23 +79,23 @@ function item(id: string, kind: IAssistantItem['kind'], text: string, extra: Par
 const instances = [
     createAssistantInstance({
         models: [
-            {id: 'gpt', label: 'GPT', serviceTiers: [{id: 'priority', label: 'Fast'}]},
-            {id: 'gpt-mini', label: 'GPT Mini'},
+            { id: 'gpt', label: 'GPT', serviceTiers: [{ id: 'priority', label: 'Fast' }] },
+            { id: 'gpt-mini', label: 'GPT Mini' },
         ],
     }),
-    createAssistantInstance({id: 'claude', driver: 'claude', label: 'Claude', models: [{id: 'sonnet', label: 'Sonnet'}]}),
+    createAssistantInstance({ id: 'claude', driver: 'claude', label: 'Claude', models: [{ id: 'sonnet', label: 'Sonnet' }] }),
 ];
 
 describe('UI-29 the upward model picker keeps one block size', () => {
     it('reserves the footer whether or not the selected model offers Fast', async () => {
-        const selection = ref<IAssistantSelection>({instanceId: 'codex', model: 'gpt-mini', effort: '', speedMode: 'standard'});
-        const host = mount(AssistantProviderModelPicker, () => ({instances, selection: selection.value}));
+        const selection = ref<IAssistantSelection>({ instanceId: 'codex', model: 'gpt-mini', effort: '', speedMode: 'standard' });
+        const host = mount(AssistantProviderModelPicker, () => ({ instances, selection: selection.value }));
         await settle();
         const footer = host.querySelector('[data-model-picker-footer]');
         expect(footer).not.toBeNull();
         expect(footer?.querySelector('[role="radiogroup"]')).toBeNull();
 
-        selection.value = {...selection.value, model: 'gpt'};
+        selection.value = { ...selection.value, model: 'gpt' };
         await settle();
         expect(host.querySelector('[data-model-picker-footer]')).toBe(footer);
         expect(footer?.querySelector('[role="radiogroup"]')?.getAttribute('aria-label')).toBe('assistant.speedMode');
@@ -125,15 +125,15 @@ describe('UI-70 the picker rail keeps its footprint during search', () => {
         const provider = createAssistantInstance({
             hiddenModels: ['hidden'],
             models: [
-                {id: 'old', label: 'Alpha', isLegacy: true},
-                {id: 'hidden', label: 'Alpha Hidden'},
-                {id: 'new', label: 'Alpha Plus'},
+                { id: 'old', label: 'Alpha', isLegacy: true },
+                { id: 'hidden', label: 'Alpha Hidden' },
+                { id: 'new', label: 'Alpha Plus' },
             ],
         });
-        const empty = createAssistantInstance({id: 'empty', models: []});
-        const host = mount(AssistantModelPickerContent, () => ({instances: [empty, provider], selection: null, onPick}));
+        const empty = createAssistantInstance({ id: 'empty', models: [] });
+        const host = mount(AssistantModelPickerContent, () => ({ instances: [empty, provider], selection: null, onPick }));
         const labels = () => [...host.querySelectorAll('.row-name')].map((node) => node.textContent);
-        const jump = (code: string) => window.dispatchEvent(new KeyboardEvent('keydown', {code, ctrlKey: true, cancelable: true}));
+        const jump = (code: string) => window.dispatchEvent(new KeyboardEvent('keydown', { code, ctrlKey: true, cancelable: true }));
         await settle();
         expect(labels()).toEqual(['Alpha Plus']);
         jump('Digit2');
@@ -156,7 +156,7 @@ describe('UI-70 the picker rail keeps its footprint during search', () => {
     it('keeps the rail with no tab pressed while searching, and a rail tab returns to its list', async () => {
         const host = mount(AssistantModelPickerContent, () => ({
             instances,
-            selection: {instanceId: 'codex', model: 'gpt', effort: '', speedMode: 'standard'},
+            selection: { instanceId: 'codex', model: 'gpt', effort: '', speedMode: 'standard' },
         }));
         await settle();
         const rail = host.querySelector('.picker-rail');
@@ -183,11 +183,11 @@ describe('UI-70 the picker rail keeps its footprint during search', () => {
 });
 
 describe('assistant timeline', () => {
-    function stubViewport(viewport: HTMLElement, size: {scrollHeight: number; clientHeight: number}) {
+    function stubViewport(viewport: HTMLElement, size: { scrollHeight: number; clientHeight: number }) {
         let top = 0;
         Object.defineProperties(viewport, {
-            scrollHeight: {configurable: true, get: () => size.scrollHeight},
-            clientHeight: {configurable: true, get: () => size.clientHeight},
+            scrollHeight: { configurable: true, get: () => size.scrollHeight },
+            clientHeight: { configurable: true, get: () => size.clientHeight },
             scrollTop: {
                 configurable: true,
                 get: () => top,
@@ -213,7 +213,7 @@ describe('assistant timeline', () => {
             copiedId: copiedId.value,
             onCopy: copied,
         }));
-        return {host, copied};
+        return { host, copied };
     }
 
     it('UI-71 stays following after a disclosure when everything still fits', async () => {
@@ -221,9 +221,9 @@ describe('assistant timeline', () => {
             queueMicrotask(() => callback(0));
             return 0;
         });
-        const {host} = mountTimeline([item('user', 'user', 'Question'), item('tool', 'tool', '', {toolName: 'read_page'})]);
+        const { host } = mountTimeline([item('user', 'user', 'Question'), item('tool', 'tool', '', { toolName: 'read_page' })]);
         await settle();
-        const size = {scrollHeight: 400, clientHeight: 400};
+        const size = { scrollHeight: 400, clientHeight: 400 };
         stubViewport(host.querySelector<HTMLElement>('.assistant-timeline')!, size);
 
         host.querySelector<HTMLElement>('.work-summary')!.click();
@@ -250,7 +250,7 @@ describe('assistant timeline', () => {
         });
         const timelineItems = ref<IAssistantItem[]>([
             item('user-1', 'user', 'Question'),
-            item('tool-1', 'tool', '', {toolName: 'read_page'}),
+            item('tool-1', 'tool', '', { toolName: 'read_page' }),
         ]);
         const host = mount(AssistantTimeline, () => ({
             sessionKey: 'codex:a',
@@ -264,7 +264,7 @@ describe('assistant timeline', () => {
         }));
         await settle();
         const viewport = host.querySelector<HTMLElement>('.assistant-timeline')!;
-        const size = {scrollHeight: 400, clientHeight: 400};
+        const size = { scrollHeight: 400, clientHeight: 400 };
         stubViewport(viewport, size);
 
         // Clicking the disclosure schedules a follow-check on the next animation frame.
@@ -273,7 +273,7 @@ describe('assistant timeline', () => {
 
         // Before that frame runs, a new user message arrives and grows the timeline below the viewport.
         size.scrollHeight = 900;
-        timelineItems.value = [...timelineItems.value, item('user-2', 'user', 'Follow-up', {turnId: 'turn-2'})];
+        timelineItems.value = [...timelineItems.value, item('user-2', 'user', 'Follow-up', { turnId: 'turn-2' })];
         await settle();
         for (const frame of frames.splice(0)) {
             frame(0);
@@ -286,7 +286,10 @@ describe('assistant timeline', () => {
 
     it('UI-73 swaps the icon and name of the same code-block Copy button once copied', async () => {
         const fence = 'Run:\n\n```sh\nls -la\n```';
-        const {host, copied} = mountTimeline([item('answer', 'assistant', fence), item('think', 'reasoning', fence, {turnId: 'turn-2'})]);
+        const { host, copied } = mountTimeline([
+            item('answer', 'assistant', fence),
+            item('think', 'reasoning', fence, { turnId: 'turn-2' }),
+        ]);
         await settle();
         const codeButtons = () => [...host.querySelectorAll<HTMLButtonElement>('.markdown-code-header button')];
         const [messageButton, reasoningButton] = codeButtons();

@@ -4,8 +4,8 @@ import {
     BROWSER_OCR_ENGINE_RESULT_SCHEMA,
     OCR_PASS_PLANS_SCHEMA,
 } from '@contracts/browserOcrEngine';
-import type {IOcrEngineRequest} from '@ocr-core/tesseractEngine';
-import type {IOcrEngineWorkerData} from '@electron/features/ocr/main/ocrEngineWorker';
+import type { IOcrEngineRequest } from '@ocr-core/tesseractEngine';
+import type { IOcrEngineWorkerData } from '@electron/features/ocr/main/ocrEngineWorker';
 
 /** A file-backed PNM raster passed by path across the utility-process IPC boundary. */
 export interface IOcrEngineImageFile {
@@ -62,7 +62,7 @@ export type TOcrEngineHostRequest =
           type: 'end';
           lane: number;
       }
-    | {type: 'shutdown'};
+    | { type: 'shutdown' };
 
 const laneSchema = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
 const nonNegativeBytesSchema = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
@@ -104,7 +104,7 @@ const hostRequestSchema = v.variant('type', [
                 if (typeof value !== 'object' || value === null) {
                     return false;
                 }
-                const {image, passes} = value as {image?: unknown; passes?: unknown};
+                const { image, passes } = value as { image?: unknown; passes?: unknown };
                 return (image instanceof Uint8Array || isOcrEngineImageFile(image)) && v.is(OCR_PASS_PLANS_SCHEMA, passes);
             }),
         }),
@@ -113,7 +113,7 @@ const hostRequestSchema = v.variant('type', [
         type: v.literal('end'),
         lane: laneSchema,
     }),
-    v.object({type: v.literal('shutdown')}),
+    v.object({ type: v.literal('shutdown') }),
 ]);
 
 const hostEventSchema = v.variant('type', [
@@ -141,11 +141,11 @@ export type IOcrEngineLaneReply = v.InferOutput<typeof laneReplySchema>;
 export type TOcrEngineHostEvent = v.InferOutput<typeof hostEventSchema>;
 
 export function decodeOcrEngineHostRequest(value: unknown): TOcrEngineHostRequest | null {
-    const parsed = v.safeParse(hostRequestSchema, value, {abortEarly: true});
+    const parsed = v.safeParse(hostRequestSchema, value, { abortEarly: true });
     return parsed.success ? parsed.output : null;
 }
 
 export function decodeOcrEngineHostEvent(value: unknown): TOcrEngineHostEvent | null {
-    const parsed = v.safeParse(hostEventSchema, value, {abortEarly: true});
+    const parsed = v.safeParse(hostEventSchema, value, { abortEarly: true });
     return parsed.success ? parsed.output : null;
 }

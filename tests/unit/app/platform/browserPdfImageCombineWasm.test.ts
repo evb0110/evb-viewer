@@ -1,16 +1,16 @@
-import {readFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {deflateSync} from 'node:zlib';
-import {PDFDocument} from 'pdf-lib';
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {encodeMultiPageTiffHeader} from '@pdf-core/tiffEncoding';
-import {PDF_IMAGE_COMBINE_HOST_ABI_VERSION} from '@contracts/pdfImageCombineHostAbi';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { deflateSync } from 'node:zlib';
+import { PDFDocument } from 'pdf-lib';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { encodeMultiPageTiffHeader } from '@pdf-core/tiffEncoding';
+import { PDF_IMAGE_COMBINE_HOST_ABI_VERSION } from '@contracts/pdfImageCombineHostAbi';
 
 const NativeWebAssembly = WebAssembly;
-const wasmGlobalMockBase = {Memory: NativeWebAssembly.Memory};
+const wasmGlobalMockBase = { Memory: NativeWebAssembly.Memory };
 const loggerWarn = vi.hoisted(() => vi.fn());
 
-vi.mock('@app/utils/browserLogger', () => ({BrowserLogger: {warn: loggerWarn}}));
+vi.mock('@app/utils/browserLogger', () => ({ BrowserLogger: { warn: loggerWarn } }));
 
 function createFetchMock() {
     return vi.fn(async () => new Response(new ArrayBuffer(8)));
@@ -23,7 +23,7 @@ function toArrayBuffer(data: Uint8Array): ArrayBuffer {
 }
 
 async function stubSuccessfulImageCombineWasmFetch() {
-    vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
+    vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
     vi.stubGlobal('WebAssembly', NativeWebAssembly);
     const wasmBytes = await readFile(join(process.cwd(), 'public/wasm/evb-pdf-image-combine-host.wasm'));
     const fetchMock = vi.fn(async () => new Response(toArrayBuffer(wasmBytes)));
@@ -165,8 +165,8 @@ async function runBrowserPdfCombineWorker(
             type: 'combinePdfs',
             payload: {
                 inputs,
-                ...(wasmImagePreprocessing ? {wasmImagePreprocessing} : {}),
-                ...(imagePageWidthPoints === undefined ? {} : {imagePageWidthPoints}),
+                ...(wasmImagePreprocessing ? { wasmImagePreprocessing } : {}),
+                ...(imagePageWidthPoints === undefined ? {} : { imagePageWidthPoints }),
             },
         },
     } as MessageEvent<unknown>);
@@ -183,7 +183,7 @@ function createWasmExportsMock(
         errorText?: string;
     } = {},
 ) {
-    const memory = new NativeWebAssembly.Memory({initial: 1});
+    const memory = new NativeWebAssembly.Memory({ initial: 1 });
     const output = options.output ?? new Uint8Array([0x25, 0x50, 0x44, 0x46]);
     let cursor = 1024;
     let capturedRequest = new Uint8Array();
@@ -262,7 +262,7 @@ describe('tryCombineImageInputsWithWasm', () => {
         vi.resetModules();
         vi.clearAllMocks();
         vi.unstubAllGlobals();
-        vi.stubGlobal('location', {href: 'https://viewer.test/electron'});
+        vi.stubGlobal('location', { href: 'https://viewer.test/electron' });
     });
 
     it.each([
@@ -270,7 +270,7 @@ describe('tryCombineImageInputsWithWasm', () => {
         ['gray', 1, 'page.pgm'],
     ] as const)('writes Optimize %s pages as JPEG or Flate, whichever desktop would keep', async (_label, channels, fileName) => {
         await stubSuccessfulImageCombineWasmFetch();
-        const {tryCombineImageInputsWithWasm} = await import('@app/platform/browser-api/tryCombineImageInputsWithWasm');
+        const { tryCombineImageInputsWithWasm } = await import('@app/platform/browser-api/tryCombineImageInputsWithWasm');
         const pageSize = {
             widthPoints: 48,
             heightPoints: 48,
@@ -310,7 +310,7 @@ describe('tryCombineImageInputsWithWasm', () => {
 
     it('writes an Optimize black-and-white page as one bilevel image', async () => {
         await stubSuccessfulImageCombineWasmFetch();
-        const {tryCombineImageInputsWithWasm} = await import('@app/platform/browser-api/tryCombineImageInputsWithWasm');
+        const { tryCombineImageInputsWithWasm } = await import('@app/platform/browser-api/tryCombineImageInputsWithWasm');
         const square = createNetpbmBytes(1, 96, 96, (x, y) => (x >= 24 && x < 72 && y >= 24 && y < 72 ? 20 : 235));
 
         const outcome = await tryCombineImageInputsWithWasm([], {
@@ -345,7 +345,7 @@ describe('tryCombineImageInputsWithWasm', () => {
 
     it('builds Scan Cleanup pages from the desktop manifest lines and named planes', async () => {
         await stubSuccessfulImageCombineWasmFetch();
-        const {tryCombineImageInputsWithWasm} = await import('@app/platform/browser-api/tryCombineImageInputsWithWasm');
+        const { tryCombineImageInputsWithWasm } = await import('@app/platform/browser-api/tryCombineImageInputsWithWasm');
         const page = createNetpbmBytes(1, 96, 96, (x, y) => (x >= 24 && x < 72 && y >= 24 && y < 72 ? 20 : 235));
         const bilevel = new Uint8Array([...new TextEncoder().encode('P4\n8 1\n'), 0x80]);
 
@@ -388,7 +388,7 @@ describe('tryCombineImageInputsWithWasm', () => {
 
     it('keeps the Optimize kinds to the renders desktop gives them', async () => {
         await stubSuccessfulImageCombineWasmFetch();
-        const {tryCombineImageInputsWithWasm} = await import('@app/platform/browser-api/tryCombineImageInputsWithWasm');
+        const { tryCombineImageInputsWithWasm } = await import('@app/platform/browser-api/tryCombineImageInputsWithWasm');
         const pageSize = {
             widthPoints: 72,
             heightPoints: 72,
@@ -408,7 +408,7 @@ describe('tryCombineImageInputsWithWasm', () => {
                     },
                 ],
             }),
-        ).resolves.toEqual({status: 'unsupported'});
+        ).resolves.toEqual({ status: 'unsupported' });
         await expect(
             tryCombineImageInputsWithWasm([], {
                 pageSpecs: [
@@ -423,7 +423,7 @@ describe('tryCombineImageInputsWithWasm', () => {
                     },
                 ],
             }),
-        ).resolves.toEqual({status: 'unsupported'});
+        ).resolves.toEqual({ status: 'unsupported' });
         // A misnamed render still reaches the engine, which checks its bytes.
         await expect(
             tryCombineImageInputsWithWasm([], {
@@ -440,7 +440,7 @@ describe('tryCombineImageInputsWithWasm', () => {
             }),
         ).resolves.toMatchObject({
             status: 'fatal',
-            error: {message: expect.stringContaining('binary Netpbm render')},
+            error: { message: expect.stringContaining('binary Netpbm render') },
         });
     });
 
@@ -462,7 +462,7 @@ describe('tryCombineImageInputsWithWasm', () => {
                 dpiY: 72,
             },
         ];
-        const {header, firstDataOffset, totalByteLength} = encodeMultiPageTiffHeader(pages);
+        const { header, firstDataOffset, totalByteLength } = encodeMultiPageTiffHeader(pages);
         const tiff = new Uint8Array(totalByteLength);
         tiff.set(header);
         tiff.set(Uint8Array.of(220, 30, 40, 255, 20, 180, 50, 255), firstDataOffset);
@@ -512,7 +512,7 @@ describe('tryCombineImageInputsWithWasm', () => {
                 data: createPgmBytes(80),
             },
         ]);
-        expect(response).toMatchObject({ok: true});
+        expect(response).toMatchObject({ ok: true });
         if (!response || typeof response !== 'object' || !('data' in response) || !(response.data instanceof Uint8Array)) {
             throw new Error('Expected JP2 PDF bytes');
         }
@@ -638,14 +638,14 @@ describe('tryCombineImageInputsWithWasm', () => {
 
     it('stops before WASM allocation when admission is canceled after module loading', async () => {
         const wasmMock = createWasmExportsMock();
-        const admission = Promise.withResolvers<{instance: {exports: object}}>();
+        const admission = Promise.withResolvers<{ instance: { exports: object } }>();
         const instantiateMock = vi.fn(() => admission.promise);
         vi.stubGlobal('fetch', createFetchMock());
         vi.stubGlobal('WebAssembly', {
             ...wasmGlobalMockBase,
             instantiate: instantiateMock,
         });
-        const {tryCombineImageInputsWithWasm} = await import('@app/platform/browser-api/tryCombineImageInputsWithWasm');
+        const { tryCombineImageInputsWithWasm } = await import('@app/platform/browser-api/tryCombineImageInputsWithWasm');
         const controller = new AbortController();
         const combining = tryCombineImageInputsWithWasm(
             [
@@ -660,9 +660,9 @@ describe('tryCombineImageInputsWithWasm', () => {
 
         await vi.waitFor(() => expect(instantiateMock).toHaveBeenCalledOnce());
         controller.abort();
-        admission.resolve({instance: {exports: wasmMock.exports}});
+        admission.resolve({ instance: { exports: wasmMock.exports } });
 
-        await expect(combining).rejects.toMatchObject({name: 'AbortError'});
+        await expect(combining).rejects.toMatchObject({ name: 'AbortError' });
         expect(wasmMock.alloc).not.toHaveBeenCalled();
         expect(wasmMock.exports.evb_pdf_image_combine_build_pdf).not.toHaveBeenCalled();
     });
@@ -673,9 +673,9 @@ describe('tryCombineImageInputsWithWasm', () => {
         vi.stubGlobal('fetch', createFetchMock());
         vi.stubGlobal('WebAssembly', {
             ...wasmGlobalMockBase,
-            instantiate: vi.fn(async () => ({instance: {exports: wasmMock.exports}})),
+            instantiate: vi.fn(async () => ({ instance: { exports: wasmMock.exports } })),
         });
-        const {tryCombineImageInputsWithWasm} = await import('@app/platform/browser-api/tryCombineImageInputsWithWasm');
+        const { tryCombineImageInputsWithWasm } = await import('@app/platform/browser-api/tryCombineImageInputsWithWasm');
 
         await expect(
             tryCombineImageInputsWithWasm([
@@ -684,7 +684,7 @@ describe('tryCombineImageInputsWithWasm', () => {
                     data: new Uint8Array([1]),
                 },
             ]),
-        ).resolves.toEqual({status: 'unavailable'});
+        ).resolves.toEqual({ status: 'unavailable' });
         expect(wasmMock.exports.evb_pdf_image_combine_alloc).not.toHaveBeenCalled();
     });
 
@@ -699,9 +699,9 @@ describe('tryCombineImageInputsWithWasm', () => {
         vi.stubGlobal('fetch', createFetchMock());
         vi.stubGlobal('WebAssembly', {
             ...wasmGlobalMockBase,
-            instantiate: vi.fn(async () => ({instance: {exports: wasmMock.exports}})),
+            instantiate: vi.fn(async () => ({ instance: { exports: wasmMock.exports } })),
         });
-        const {tryCombineImageInputsWithWasm} = await import('@app/platform/browser-api/tryCombineImageInputsWithWasm');
+        const { tryCombineImageInputsWithWasm } = await import('@app/platform/browser-api/tryCombineImageInputsWithWasm');
 
         const result = await tryCombineImageInputsWithWasm([
             {
@@ -725,7 +725,7 @@ describe('tryCombineImageInputsWithWasm', () => {
     });
 
     it.each(['allocation', 'combine'])('allows the next image import after a WASM %s trap', async (phase) => {
-        const wasmMock = createWasmExportsMock({allocThrows: phase === 'allocation'});
+        const wasmMock = createWasmExportsMock({ allocThrows: phase === 'allocation' });
         if (phase === 'combine') {
             wasmMock.exports.evb_pdf_image_combine_build_pdf.mockImplementation(() => {
                 throw new NativeWebAssembly.RuntimeError('unreachable');
@@ -737,10 +737,10 @@ describe('tryCombineImageInputsWithWasm', () => {
             ...wasmGlobalMockBase,
             instantiate: vi
                 .fn()
-                .mockResolvedValueOnce({instance: {exports: wasmMock.exports}})
-                .mockResolvedValue({instance: {exports: healthyWasm.exports}}),
+                .mockResolvedValueOnce({ instance: { exports: wasmMock.exports } })
+                .mockResolvedValue({ instance: { exports: healthyWasm.exports } }),
         });
-        const {tryCombineImageInputsWithWasm} = await import('@app/platform/browser-api/tryCombineImageInputsWithWasm');
+        const { tryCombineImageInputsWithWasm } = await import('@app/platform/browser-api/tryCombineImageInputsWithWasm');
 
         const result = await tryCombineImageInputsWithWasm([
             {
@@ -751,7 +751,7 @@ describe('tryCombineImageInputsWithWasm', () => {
 
         expect(result).toMatchObject({
             status: 'fatal',
-            error: {code: 'too-large'},
+            error: { code: 'too-large' },
         });
         await expect(
             tryCombineImageInputsWithWasm([
@@ -770,14 +770,14 @@ describe('tryCombineImageInputsWithWasm', () => {
         const wasmMock = createWasmExportsMock();
         const fetchMock = createFetchMock();
         vi.stubGlobal('fetch', fetchMock);
-        const instantiateMock = vi.fn(async () => ({instance: {exports: wasmMock.exports}}));
+        const instantiateMock = vi.fn(async () => ({ instance: { exports: wasmMock.exports } }));
         vi.stubGlobal('WebAssembly', {
             ...wasmGlobalMockBase,
             instantiate: instantiateMock,
         });
-        const {tryCombineImageInputsWithWasm} = await import('@app/platform/browser-api/tryCombineImageInputsWithWasm');
+        const { tryCombineImageInputsWithWasm } = await import('@app/platform/browser-api/tryCombineImageInputsWithWasm');
         const data = new Uint8Array([1]);
-        Object.defineProperty(data, 'byteLength', {value: 0x8000_0000});
+        Object.defineProperty(data, 'byteLength', { value: 0x8000_0000 });
 
         await expect(
             tryCombineImageInputsWithWasm([
@@ -807,27 +807,27 @@ describe('tryCombineImageInputsWithWasm', () => {
         });
 
         const directCases = [
-            ['bmp-24-no-density.bmp', {width: 24, height: 16}],
-            ['bmp-24-300dpi.bmp', {width: 24, height: 16}],
-            ['bmp-24-unequal-dpi.bmp', {width: 24, height: 16}],
-            ['bmp-bitfields-16.bmp', {width: 24, height: 16}],
-            ['bmp-32-no-alpha-mask.bmp', {width: 24, height: 16}],
-            ['bmp-32-with-alpha-mask.bmp', {width: 24, height: 16}],
-            ['gif-static.gif', {width: 24, height: 16}],
-            ['gif-transparent.gif', {width: 24, height: 16}],
-            ['gif-animated-subframe.gif', {width: 24, height: 16}],
-            ['webp-lossy.webp', {width: 24, height: 16}],
-            ['webp-lossless.webp', {width: 24, height: 16}],
-            ['webp-alpha.webp', {width: 24, height: 16}],
-            ['webp-animated.webp', {width: 24, height: 16}],
-            ['webp-odd-dims.webp', {width: 23, height: 17}],
+            ['bmp-24-no-density.bmp', { width: 24, height: 16 }],
+            ['bmp-24-300dpi.bmp', { width: 24, height: 16 }],
+            ['bmp-24-unequal-dpi.bmp', { width: 24, height: 16 }],
+            ['bmp-bitfields-16.bmp', { width: 24, height: 16 }],
+            ['bmp-32-no-alpha-mask.bmp', { width: 24, height: 16 }],
+            ['bmp-32-with-alpha-mask.bmp', { width: 24, height: 16 }],
+            ['gif-static.gif', { width: 24, height: 16 }],
+            ['gif-transparent.gif', { width: 24, height: 16 }],
+            ['gif-animated-subframe.gif', { width: 24, height: 16 }],
+            ['webp-lossy.webp', { width: 24, height: 16 }],
+            ['webp-lossless.webp', { width: 24, height: 16 }],
+            ['webp-alpha.webp', { width: 24, height: 16 }],
+            ['webp-animated.webp', { width: 24, height: 16 }],
+            ['webp-odd-dims.webp', { width: 23, height: 17 }],
         ] as const;
 
         for (const [fileName, expectedSize] of directCases) {
             vi.resetModules();
             await stubSuccessfulImageCombineWasmFetch();
             const response = await runBrowserPdfCombineWorker([await loadFixture(fileName)]);
-            expect(response, fileName).toMatchObject({ok: true});
+            expect(response, fileName).toMatchObject({ ok: true });
             if (!response || typeof response !== 'object' || !('data' in response) || !(response.data instanceof Uint8Array)) {
                 throw new Error(`Expected PDF output for ${fileName}`);
             }
@@ -848,7 +848,7 @@ describe('tryCombineImageInputsWithWasm', () => {
             await loadFixture('bmp-24-300dpi.bmp'),
             await loadFixture('tiff-two-frame.tif'),
         ]);
-        expect(bmpBesideTiff).toMatchObject({ok: true});
+        expect(bmpBesideTiff).toMatchObject({ ok: true });
         if (
             !bmpBesideTiff ||
             typeof bmpBesideTiff !== 'object' ||
@@ -859,9 +859,9 @@ describe('tryCombineImageInputsWithWasm', () => {
         }
         const tiffPdf = await PDFDocument.load(bmpBesideTiff.data);
         expect(tiffPdf.getPages().map((page) => page.getSize())).toEqual([
-            {width: 24, height: 16},
-            {width: 20, height: 12},
-            {width: 14, height: 18},
+            { width: 24, height: 16 },
+            { width: 20, height: 12 },
+            { width: 14, height: 18 },
         ]);
 
         vi.resetModules();
@@ -870,7 +870,7 @@ describe('tryCombineImageInputsWithWasm', () => {
             await loadFixture('bmp-24-300dpi.bmp'),
             await loadFixture('jpeg-exif-orient6.jpg'),
         ]);
-        expect(bmpBesideOrient6).toMatchObject({ok: true});
+        expect(bmpBesideOrient6).toMatchObject({ ok: true });
         if (
             !bmpBesideOrient6 ||
             typeof bmpBesideOrient6 !== 'object' ||
@@ -886,8 +886,8 @@ describe('tryCombineImageInputsWithWasm', () => {
                 rotate: page.getRotation().angle,
             })),
         ).toEqual([
-            {size: {width: 24, height: 16}, rotate: 0},
-            {size: {width: 24, height: 12}, rotate: 90},
+            { size: { width: 24, height: 16 }, rotate: 0 },
+            { size: { width: 24, height: 12 }, rotate: 90 },
         ]);
     });
 
@@ -915,7 +915,7 @@ describe('tryCombineImageInputsWithWasm', () => {
             const response = await runBrowserPdfCombineWorker([await loadFixture(truncated)]);
             expect(response, truncated).toMatchObject({
                 ok: false,
-                errorEnvelope: {code: 'native-failure'},
+                errorEnvelope: { code: 'native-failure' },
             });
             expect(response).not.toHaveProperty('data');
             expect(fetchMock).toHaveBeenCalledOnce();
@@ -929,9 +929,9 @@ describe('tryCombineImageInputsWithWasm', () => {
         });
 
         // Verify binary framing directly: unset emits V1 (version 1 at offset 4), set wraps in V7 (7, innerVersion, f64 width, then identical header/body).
-        const wasmMock = createWasmExportsMock({output: new TextEncoder().encode('%PDF-1.4\n%%EOF\n')});
+        const wasmMock = createWasmExportsMock({ output: new TextEncoder().encode('%PDF-1.4\n%%EOF\n') });
         vi.resetModules();
-        vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
+        vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
         vi.stubGlobal('fetch', createFetchMock());
         vi.stubGlobal('WebAssembly', {
             ...wasmGlobalMockBase,
@@ -941,12 +941,12 @@ describe('tryCombineImageInputsWithWasm', () => {
                 },
             })),
         });
-        const {tryCombineImageInputsWithWasm} = await import('@app/platform/browser-api/tryCombineImageInputsWithWasm');
-        const pngInput = {fileName: 'tiny.png', data: createPngBytes(4, 2, 0x80)};
+        const { tryCombineImageInputsWithWasm } = await import('@app/platform/browser-api/tryCombineImageInputsWithWasm');
+        const pngInput = { fileName: 'tiny.png', data: createPngBytes(4, 2, 0x80) };
         const plainOutcome = await tryCombineImageInputsWithWasm([pngInput]);
         expect(plainOutcome.status).toBe('success');
         const plainReq = wasmMock.capturedRequest();
-        const matchedOutcome = await tryCombineImageInputsWithWasm([pngInput], {imagePageWidthPoints: 595.276});
+        const matchedOutcome = await tryCombineImageInputsWithWasm([pngInput], { imagePageWidthPoints: 595.276 });
         expect(matchedOutcome.status).toBe('success');
         const v7Req = wasmMock.capturedRequest();
 
@@ -967,22 +967,22 @@ describe('tryCombineImageInputsWithWasm', () => {
                 compactManifestLines: ['image\t10\t10\ttiny.png'],
                 imagePageWidthPoints: 595.276,
             }),
-        ).toEqual({status: 'unsupported'});
-        expect(await tryCombineImageInputsWithWasm([pngInput], {imagePageWidthPoints: 0})).toMatchObject({
+        ).toEqual({ status: 'unsupported' });
+        expect(await tryCombineImageInputsWithWasm([pngInput], { imagePageWidthPoints: 0 })).toMatchObject({
             status: 'fatal',
-            error: {code: 'invalid-request'},
+            error: { code: 'invalid-request' },
         });
-        expect(await tryCombineImageInputsWithWasm([pngInput], {imagePageWidthPoints: Number.NaN})).toMatchObject({
+        expect(await tryCombineImageInputsWithWasm([pngInput], { imagePageWidthPoints: Number.NaN })).toMatchObject({
             status: 'fatal',
-            error: {code: 'invalid-request'},
+            error: { code: 'invalid-request' },
         });
 
         // End-to-end against real shipped WASM through the worker for V1, V2 (BMP+TIFF), and V5 (BMP+EXIF-rotated JPEG).
         vi.resetModules();
         await stubSuccessfulImageCombineWasmFetch();
         const v1Res = await runBrowserPdfCombineWorker([pngInput], undefined, 595.276);
-        expect(v1Res).toMatchObject({ok: true});
-        const v1Pdf = await PDFDocument.load((v1Res as {data: Uint8Array}).data);
+        expect(v1Res).toMatchObject({ ok: true });
+        const v1Pdf = await PDFDocument.load((v1Res as { data: Uint8Array }).data);
         expect(v1Pdf.getPage(0).getSize()).toEqual({
             width: expect.closeTo(595.276, 3),
             height: expect.closeTo(297.638, 3),
@@ -995,12 +995,12 @@ describe('tryCombineImageInputsWithWasm', () => {
             undefined,
             595.276,
         );
-        expect(v2Res).toMatchObject({ok: true});
-        const v2Pdf = await PDFDocument.load((v2Res as {data: Uint8Array}).data);
+        expect(v2Res).toMatchObject({ ok: true });
+        const v2Pdf = await PDFDocument.load((v2Res as { data: Uint8Array }).data);
         expect(v2Pdf.getPages().map((page) => page.getSize())).toEqual([
-            {width: expect.closeTo(595.276, 3), height: expect.closeTo((595.276 * 16) / 24, 2)},
-            {width: expect.closeTo(595.276, 3), height: expect.closeTo((595.276 * 12) / 20, 2)},
-            {width: expect.closeTo(595.276, 3), height: expect.closeTo((595.276 * 18) / 14, 2)},
+            { width: expect.closeTo(595.276, 3), height: expect.closeTo((595.276 * 16) / 24, 2) },
+            { width: expect.closeTo(595.276, 3), height: expect.closeTo((595.276 * 12) / 20, 2) },
+            { width: expect.closeTo(595.276, 3), height: expect.closeTo((595.276 * 18) / 14, 2) },
         ]);
 
         vi.resetModules();
@@ -1010,17 +1010,17 @@ describe('tryCombineImageInputsWithWasm', () => {
             undefined,
             595.276,
         );
-        expect(v5Res).toMatchObject({ok: true});
-        const v5Pdf = await PDFDocument.load((v5Res as {data: Uint8Array}).data);
+        expect(v5Res).toMatchObject({ ok: true });
+        const v5Pdf = await PDFDocument.load((v5Res as { data: Uint8Array }).data);
         expect(
             v5Pdf.getPages().map((page) => ({
                 size: page.getSize(),
                 rotate: page.getRotation().angle,
             })),
         ).toEqual([
-            {size: {width: expect.closeTo(595.276, 3), height: expect.closeTo((595.276 * 16) / 24, 2)}, rotate: 0},
+            { size: { width: expect.closeTo(595.276, 3), height: expect.closeTo((595.276 * 16) / 24, 2) }, rotate: 0 },
             // Orientation 6 rotates 90 degrees so displayed width is unrotated height (595.276) and unrotated width is 2 * 595.276.
-            {size: {width: expect.closeTo(595.276 * 2, 2), height: expect.closeTo(595.276, 3)}, rotate: 90},
+            { size: { width: expect.closeTo(595.276 * 2, 2), height: expect.closeTo(595.276, 3) }, rotate: 90 },
         ]);
     });
 });

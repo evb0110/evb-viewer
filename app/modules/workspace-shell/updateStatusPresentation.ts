@@ -1,6 +1,6 @@
-import {clamp} from 'es-toolkit/math';
-import type {IAppUpdateStatus} from '@contracts/updatesPlatformFeature';
-import {formatBytes} from '@app/utils/formatters';
+import { clamp } from 'es-toolkit/math';
+import type { IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
+import { formatBytes } from '@app/utils/formatters';
 
 export type TUpdateStatusKind = 'checking' | 'available' | 'preparing' | 'downloading' | 'ready' | 'restarting' | 'failed';
 
@@ -72,7 +72,7 @@ export function resolveUpdateStatusPresentation(status: IAppUpdateStatus, t: TTr
                 actionable: true,
                 icon: 'i-ph-download-simple',
                 label: t('updates.availableTitle'),
-                tooltip: t('updates.toolbarAvailableTooltip', {version}),
+                tooltip: t('updates.toolbarAvailableTooltip', { version }),
                 announcement: t('updates.availableTitle'),
                 downloadPercent: null,
             };
@@ -90,11 +90,11 @@ export function resolveUpdateStatusPresentation(status: IAppUpdateStatus, t: TTr
         }
         case 'downloading': {
             const label = t('updates.downloadingTitle');
-            const detail = t('updates.downloadingStatus', {version, percent});
+            const detail = t('updates.downloadingStatus', { version, percent });
             const tooltip = status.bytes
                 ? `${detail} · ${t('updates.downloadedBytes', {
-                      transferred: formatBytes(status.bytes.transferred, {t, locale}),
-                      total: formatBytes(status.bytes.total, {t, locale}),
+                      transferred: formatBytes(status.bytes.transferred, { t, locale }),
+                      total: formatBytes(status.bytes.total, { t, locale }),
                   })}`
                 : detail;
             return {
@@ -113,7 +113,7 @@ export function resolveUpdateStatusPresentation(status: IAppUpdateStatus, t: TTr
                 actionable: true,
                 icon: 'i-ph-arrows-clockwise',
                 label: t('updates.restartStatus'),
-                tooltip: t('updates.toolbarReadyTooltip', {version}),
+                tooltip: t('updates.toolbarReadyTooltip', { version }),
                 announcement: t('updates.readyTitle'),
                 downloadPercent: null,
             };
@@ -135,7 +135,7 @@ export function resolveUpdateStatusPresentation(status: IAppUpdateStatus, t: TTr
                 actionable: true,
                 icon: 'i-ph-warning',
                 label: t('updates.retryStatus'),
-                tooltip: t('updates.toolbarDownloadFailedTooltip', {version}),
+                tooltip: t('updates.toolbarDownloadFailedTooltip', { version }),
                 announcement: t('updates.errorTitle'),
                 downloadPercent: null,
             };

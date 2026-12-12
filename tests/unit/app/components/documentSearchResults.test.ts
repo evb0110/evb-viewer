@@ -2,18 +2,18 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, reactive} from 'vue';
-import type {ISearchIndexCoverage} from '@contracts/search';
-import type {IDocumentSearchMatch} from '@app/modules/document-viewer/search/documentSearch';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, reactive } from 'vue';
+import type { ISearchIndexCoverage } from '@contracts/search';
+import type { IDocumentSearchMatch } from '@app/modules/document-viewer/search/documentSearch';
 import DocumentSearchResults from '@app/components/document-viewer/DocumentSearchResults.vue';
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
-    useTypedI18n: () => ({t: (key: string, values?: Record<string, unknown>) => `${key}:${JSON.stringify(values ?? {})}`}),
+    useTypedI18n: () => ({ t: (key: string, values?: Record<string, unknown>) => `${key}:${JSON.stringify(values ?? {})}` }),
 }));
 
-const Stub = defineComponent({setup: () => () => h('i')});
+const Stub = defineComponent({ setup: () => () => h('i') });
 
 interface ISearchResultsHarnessState {
     results: IDocumentSearchMatch[];
@@ -100,7 +100,7 @@ describe('DocumentSearchResults', () => {
             currentResultIndex: -1,
             currentResultNavigationId: 0,
         });
-        const {host} = await mountResults(state);
+        const { host } = await mountResults(state);
         await nextTick();
         expect(host.textContent).toContain('searchResults.noResultsInCoverage');
         expect(host.textContent).toContain('searchResults.incompleteCoverageHint');

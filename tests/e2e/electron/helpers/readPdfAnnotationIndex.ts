@@ -1,6 +1,6 @@
-import {mkdtempSync, readFileSync, rmSync} from 'fs';
-import {tmpdir} from 'os';
-import {join} from 'path';
+import { mkdtempSync, readFileSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 
 interface IPdfAnnotationObjectRef {
     objectNumber: number;
@@ -50,8 +50,8 @@ function parseObjectRef(value: unknown): IPdfAnnotationObjectRef | null {
  * `annotation-index` verb, the same scanner the app's annotation saves use.
  */
 export async function readPdfAnnotationIndex(filePath: string): Promise<IPdfAnnotationIndex> {
-    const {resolveNativePageOpsPath} = await import('@electron/features/page-ops/public/nativePageOpsPath');
-    const {runDesktopPageOpsWasm} = await import('@electron/native-tools/pdfPageOpsWorkerClient');
+    const { resolveNativePageOpsPath } = await import('@electron/features/page-ops/public/nativePageOpsPath');
+    const { runDesktopPageOpsWasm } = await import('@electron/native-tools/pdfPageOpsWorkerClient');
     const pageOps = resolveNativePageOpsPath();
     if (!pageOps) {
         throw new Error('pdf-page-ops is required to read a PDF annotation index');
@@ -61,8 +61,8 @@ export async function readPdfAnnotationIndex(filePath: string): Promise<IPdfAnno
     try {
         await runDesktopPageOpsWasm(
             pageOps,
-            {kind: 'annotationNameIndex', inputPath: filePath, outputPath},
-            {commandLabel: 'pdf-page-ops E2E annotation index'},
+            { kind: 'annotationNameIndex', inputPath: filePath, outputPath },
+            { commandLabel: 'pdf-page-ops E2E annotation index' },
         );
         const [header, ...lines] = readFileSync(outputPath, 'utf8')
             .split('\n')

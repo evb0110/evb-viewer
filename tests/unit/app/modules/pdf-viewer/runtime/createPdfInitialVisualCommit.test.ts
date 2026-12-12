@@ -1,12 +1,12 @@
 // @vitest-environment happy-dom
 
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {describe, expect, it, vi} from 'vitest';
-import {ref, watch, type Ref} from 'vue';
-import {createPdfInitialVisualCommit} from '@app/modules/pdf-viewer/runtime/lifecycle/createPdfInitialVisualCommit';
-import type {TPdfViewportSession} from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
-import {createDocumentOpenSurfaceSession} from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
-import type {IDocumentViewerRuntime} from '@app/modules/document-viewer/runtime/documentViewerRuntime';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { describe, expect, it, vi } from 'vitest';
+import { ref, watch, type Ref } from 'vue';
+import { createPdfInitialVisualCommit } from '@app/modules/pdf-viewer/runtime/lifecycle/createPdfInitialVisualCommit';
+import type { TPdfViewportSession } from '@app/modules/pdf-viewer/runtime/sessions/createPdfViewportSession';
+import { createDocumentOpenSurfaceSession } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
+import type { IDocumentViewerRuntime } from '@app/modules/document-viewer/runtime/documentViewerRuntime';
 
 function createDomRect(shape: object): DOMRect {
     // The visual handshake reads only measured rectangle fields from these
@@ -18,14 +18,14 @@ function createViewportFixture(currentPage: Ref<number>): TPdfViewportSession {
     // The handshake uses only the page, scale and opening extent.
     return Object.assign(Object.create(null), {
         currentPage,
-        scale: {scaledMargin: ref(20)},
-        openVirtualSurfaceGeometry: {openingVirtualExtentMinimumScrollHeight: ref<number | null>(null)},
+        scale: { scaledMargin: ref(20) },
+        openVirtualSurfaceGeometry: { openingVirtualExtentMinimumScrollHeight: ref<number | null>(null) },
     });
 }
 
 function createChassisAuthority(openSurface: ReturnType<typeof createDocumentOpenSurfaceSession>): IDocumentViewerRuntime {
     // The lifecycle reads the open-surface session from the full authority.
-    return {openSurface} as IDocumentViewerRuntime;
+    return { openSurface } as IDocumentViewerRuntime;
 }
 
 function createResidentCanvasFixture(connectCanvas = true, canvasRect: Partial<DOMRect> = {}) {
@@ -122,7 +122,7 @@ function createResidentCanvasFixture(connectCanvas = true, canvasRect: Partial<D
                 initialVisual.reconcileInitialVisual();
             }
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
 
     function mountPageCanvas(pageNumber: number) {
@@ -202,7 +202,7 @@ describe('createPdfInitialVisualCommit', () => {
             requestedPage: 2,
             committedPage: 2,
         });
-        expect(fixture.emitInitialVisualReady).toHaveBeenCalledExactlyOnceWith({pageNumber: 2});
+        expect(fixture.emitInitialVisualReady).toHaveBeenCalledExactlyOnceWith({ pageNumber: 2 });
 
         fixture.initialVisual.adoptResidentCanvas(requirePageNumber(2));
         expect(fixture.emitInitialVisualReady).toHaveBeenCalledOnce();
@@ -262,7 +262,7 @@ describe('createPdfInitialVisualCommit', () => {
                 presentation: 'canvas',
             },
         });
-        expect(fixture.emitInitialVisualReady).toHaveBeenCalledExactlyOnceWith({pageNumber: 2});
+        expect(fixture.emitInitialVisualReady).toHaveBeenCalledExactlyOnceWith({ pageNumber: 2 });
 
         fixture.viewerContainer.remove();
     });

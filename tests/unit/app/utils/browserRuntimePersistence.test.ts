@@ -1,4 +1,4 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     BROWSER_CAPABILITIES_COOKIE_KEY,
     parseBrowserCapabilitiesCookie,

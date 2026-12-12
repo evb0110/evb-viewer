@@ -1,13 +1,13 @@
-import {closeBrowserWorkingCopyWork} from '@app/platform/browser-api/browserWorkingCopyClose';
-import type {IDocumentMutationRevisionOptions, IDocumentsFileCapability, IPdfNativeSaveResult} from '@contracts/electronApiDocuments';
-import {readBrowserPdfCatalogPart} from '@contracts/browserPdfCatalog';
-import {PDF_PAGE_LABEL_STYLE_VALUES, type IPdfPageLabelRange} from '@contracts/pdfPageLabels';
-import type {IPdfValidationResult} from '@contracts/pdfConformance';
-import {createSessionId, type IRecentFile, type TSessionId} from '@contracts/shared';
-import type {IDocxExportFileCapability} from '@contracts/docxExport';
-import {browserDocumentStore, getBrowserDocumentFileName, isBrowserDocumentRef} from '@app/platform/browserDocumentStore';
-import {syncBrowserWindowTitle} from '@app/platform/browserWindowTabs';
-import {BrowserDocumentSourceChangedError} from '@app/platform/browser/browserDocumentRepository';
+import { closeBrowserWorkingCopyWork } from '@app/platform/browser-api/browserWorkingCopyClose';
+import type { IDocumentMutationRevisionOptions, IDocumentsFileCapability, IPdfNativeSaveResult } from '@contracts/electronApiDocuments';
+import { readBrowserPdfCatalogPart } from '@contracts/browserPdfCatalog';
+import { PDF_PAGE_LABEL_STYLE_VALUES, type IPdfPageLabelRange } from '@contracts/pdfPageLabels';
+import type { IPdfValidationResult } from '@contracts/pdfConformance';
+import { createSessionId, type IRecentFile, type TSessionId } from '@contracts/shared';
+import type { IDocxExportFileCapability } from '@contracts/docxExport';
+import { browserDocumentStore, getBrowserDocumentFileName, isBrowserDocumentRef } from '@app/platform/browserDocumentStore';
+import { syncBrowserWindowTitle } from '@app/platform/browserWindowTabs';
+import { BrowserDocumentSourceChangedError } from '@app/platform/browser/browserDocumentRepository';
 import {
     OPEN_IMAGE_ACCEPT,
     OPEN_INPUT_ACCEPT,
@@ -16,16 +16,20 @@ import {
     buildOpenPdfPickerTypes,
     buildPdfSaveTypes,
 } from '@app/platform/browser-api/browserFileAccepts';
-import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
+import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
 import {
     ensureDocxExtension,
     ensurePdfExtension,
     isDjvuFileName,
     isSupportedBrowserOpenFileName,
 } from '@app/platform/browser-api/browserFileName';
-import {browserOptimizeMethods} from '@app/platform/browser-api/browserOptimizeMethods';
-import {notifyDocumentPickerSelection} from '@app/utils/documentPickerSelection';
-import {analyzeBrowserPdfConformance, validateBrowserPdfData, validateBrowserPdfPath} from '@app/platform/browser-api/browserPdfValidation';
+import { browserOptimizeMethods } from '@app/platform/browser-api/browserOptimizeMethods';
+import { notifyDocumentPickerSelection } from '@app/utils/documentPickerSelection';
+import {
+    analyzeBrowserPdfConformance,
+    validateBrowserPdfData,
+    validateBrowserPdfPath,
+} from '@app/platform/browser-api/browserPdfValidation';
 import {
     openBrowserOutputSink,
     type IPickedBrowserFile,
@@ -34,7 +38,7 @@ import {
     pickSingleFile,
     type IBrowserOutputSink,
 } from '@app/platform/browser-api/browserFilePickerAdapter';
-import {showBrowserDocumentInDownloads} from '@app/platform/browser-api/showBrowserDocumentInDownloads';
+import { showBrowserDocumentInDownloads } from '@app/platform/browser-api/showBrowserDocumentInDownloads';
 import {
     assertBrowserWorkingCopyDecrypted,
     createBrowserWorkingCopyFromBytes,
@@ -46,29 +50,29 @@ import {
     saveWorkingBytesToSource,
     saveWorkingBytesToSourceStructured,
 } from '@app/platform/browser-api/browserSaveTargets';
-import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import { runBrowserPageOpsWorkerRequest } from '@app/platform/browser-api/browserPageOpsWorkerClient';
 import {
     acquireBrowserDjvuDirectOpenLease,
     findIndirectDjvuSelection,
     openPickedIndirectDjvu,
 } from '@app/platform/browser-api/browserDjvuComponents';
-import {isBrowserPageOpsWasmFailure, type IBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
-import {appendPdfMutationsToStoreFile} from '@app/platform/browser/browserStorePort';
-import {decodeBrowserPdfAnnotationsOutput} from '@app/platform/browser-api/decodeBrowserPdfAnnotationsOutput';
-import {browserSettingsCapability} from '@app/platform/browser-api/browserSettingsCapability';
-import {createBrowserStoreStagedArtifact} from '@app/platform/browser/browserStagedArtifact';
-import {nativePdfSemanticScope} from '@contracts/nativePdfSemanticScope';
-import {parseDocumentRef, requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import {createAbortError} from '@contracts/isAbortError';
+import { isBrowserPageOpsWasmFailure, type IBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
+import { appendPdfMutationsToStoreFile } from '@app/platform/browser/browserStorePort';
+import { decodeBrowserPdfAnnotationsOutput } from '@app/platform/browser-api/decodeBrowserPdfAnnotationsOutput';
+import { browserSettingsCapability } from '@app/platform/browser-api/browserSettingsCapability';
+import { createBrowserStoreStagedArtifact } from '@app/platform/browser/browserStagedArtifact';
+import { nativePdfSemanticScope } from '@contracts/nativePdfSemanticScope';
+import { parseDocumentRef, requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import { createAbortError } from '@contracts/isAbortError';
 import {
     PDF_NATIVE_PAGE_SIZES_EXACT_OPTIONS_SCHEMA,
     PDF_PAGE_DISPLAY_LIST_OPTIONS_SCHEMA,
     PDF_PAGE_IMAGE_OPTIONS_SCHEMA,
     PDF_VIEWER_DATA_OPTIONS_SCHEMA,
 } from '@contracts/documentsPlatformFeatureNativePageSchemas';
-import {createEpochMs} from '@contracts/timestamps';
-import {isOneOf} from '@contracts/runtimeGuards';
+import { createEpochMs } from '@contracts/timestamps';
+import { isOneOf } from '@contracts/runtimeGuards';
 import * as v from 'valibot';
 
 const BROWSER_NATIVE_PRINT_UNSUPPORTED = 'Printing via the native desktop dialog is unavailable in the browser capability';
@@ -107,7 +111,7 @@ function createValidBrowserOutputResult(): IPdfValidationResult {
 export function createBrowserDocumentsFileCapability(
     options: ICreateBrowserDocumentsFileCapabilityOptions,
 ): TCanonicalDocumentsFileCapability {
-    const {clearSearchCaches} = options;
+    const { clearSearchCaches } = options;
     const browserNativeMutationLeases = new Map<string, IBrowserNativeMutationLease>();
     const docxStreams = new Map<TSessionId, IBrowserOutputSink>();
 
@@ -135,7 +139,7 @@ export function createBrowserDocumentsFileCapability(
     }
 
     /** The lease of a receipt this capability staged for `path`. */
-    function requireNativeMutationLease(path: TDocumentRef, stagedOutput: {path: string; leaseId: string}) {
+    function requireNativeMutationLease(path: TDocumentRef, stagedOutput: { path: string; leaseId: string }) {
         if (stagedOutput.path !== path || !browserNativeMutationLeases.has(stagedOutput.leaseId)) {
             throw new Error('The staged edit does not belong to this document');
         }
@@ -178,14 +182,14 @@ export function createBrowserDocumentsFileCapability(
     // One picked file opens as itself, saved back to its handle and kept in Recent.
     async function openPickedDocument(picked: IPickedBrowserFile) {
         assertSupportedPickedFiles([picked]);
-        notifyDocumentPickerSelection({fileName: picked.file.name, fileCount: 1});
+        notifyDocumentPickerSelection({ fileName: picked.file.name, fileCount: 1 });
         const registered = await browserDocumentStore.registerFileWithOwnership(picked.file, {
             kind: 'source',
             saveKind: 'pdf',
             saveHandle: picked.handle ?? null,
         });
 
-        const keepOpenSource = (result: {kind?: string} | null | undefined) =>
+        const keepOpenSource = (result: { kind?: string } | null | undefined) =>
             result?.kind === 'pdf-needs-password' || result?.kind === 'djvu';
 
         try {
@@ -229,11 +233,11 @@ export function createBrowserDocumentsFileCapability(
     }
 
     async function runRevisionFencedPageRead<
-        TSchema extends v.GenericSchema<unknown, {expectedDocumentRevisionToken: TDocumentRevisionToken}>,
+        TSchema extends v.GenericSchema<unknown, { expectedDocumentRevisionToken: TDocumentRevisionToken }>,
         TWorkerResult,
     >(
         path: TDocumentRef,
-        options: (v.InferOutput<TSchema> & {signal?: AbortSignal}) | undefined,
+        options: (v.InferOutput<TSchema> & { signal?: AbortSignal }) | undefined,
         schema: TSchema,
         run: (
             source: Blob,
@@ -245,7 +249,7 @@ export function createBrowserDocumentsFileCapability(
         if (signal?.aborted) {
             throw abortErrorFromSignal(signal);
         }
-        const parsedOptions = v.parse(schema, options, {abortEarly: true});
+        const parsedOptions = v.parse(schema, options, { abortEarly: true });
         const {
             blob: source,
             token,
@@ -267,7 +271,7 @@ export function createBrowserDocumentsFileCapability(
         await browserDocumentStore.assertDocumentRevisionCurrent(path, token, {
             strict: true,
             expectedInstance: instance,
-            ...(byteRevision === undefined ? {} : {expectedByteRevision: byteRevision}),
+            ...(byteRevision === undefined ? {} : { expectedByteRevision: byteRevision }),
         });
         if (signal?.aborted) {
             throw abortErrorFromSignal(signal);
@@ -287,7 +291,7 @@ export function createBrowserDocumentsFileCapability(
             });
             const indirectDjvu = await findIndirectDjvuSelection<IPickedBrowserFile>(pickedFiles);
             if (indirectDjvu) {
-                notifyDocumentPickerSelection({fileName: indirectDjvu.index.file.name, fileCount: pickedFiles.length});
+                notifyDocumentPickerSelection({ fileName: indirectDjvu.index.file.name, fileCount: pickedFiles.length });
                 return openPickedIndirectDjvu(indirectDjvu.index, indirectDjvu.components, openDocumentPaths);
             }
             if (pickedFiles.length > 1) {
@@ -348,7 +352,7 @@ export function createBrowserDocumentsFileCapability(
             return paths.every((path) => isBrowserDocumentRef(path))
                 ? browserDocumentStore.withPendingOpen(
                       paths,
-                      () => openDocumentPaths(paths, requestId ? {requestId} : undefined),
+                      () => openDocumentPaths(paths, requestId ? { requestId } : undefined),
                       (result) => result?.kind === 'pdf-needs-password' || result?.kind === 'djvu',
                   )
                 : null;
@@ -363,7 +367,7 @@ export function createBrowserDocumentsFileCapability(
         readFile: (path) => browserDocumentStore.read(path),
         async readPdfPageLabelRanges(path) {
             const source = await browserDocumentStore.readableBlob(path);
-            const catalog = await runBrowserPageOpsWorkerRequest('readCatalog', {source}, {dedicated: true});
+            const catalog = await runBrowserPageOpsWorkerRequest('readCatalog', { source }, { dedicated: true });
             return readBrowserPdfCatalogPart(catalog, 'pageLabels').map((range): IPdfPageLabelRange => ({
                 startPage: range.pageIndex + 1,
                 style: range.style !== undefined && isOneOf(PDF_PAGE_LABEL_STYLE_VALUES, range.style) ? range.style : null,
@@ -386,7 +390,7 @@ export function createBrowserDocumentsFileCapability(
                     const result = await appendPdfMutationsToStoreFile(file, base, {
                         mutations,
                         modifiedAt,
-                        ...(appearanceSource ? {appearanceSource} : {}),
+                        ...(appearanceSource ? { appearanceSource } : {}),
                     });
                     if (isBrowserPageOpsWasmFailure(result)) {
                         failure = result;
@@ -395,7 +399,7 @@ export function createBrowserDocumentsFileCapability(
                     appended = result;
                     return result.length;
                 },
-                {allowForeignBase: true},
+                { allowForeignBase: true },
             );
             if (lease === null || !appended) {
                 return {
@@ -407,7 +411,7 @@ export function createBrowserDocumentsFileCapability(
                     },
                 } satisfies IPdfNativeSaveResult;
             }
-            const staged = {...appended, lease};
+            const staged = { ...appended, lease };
             try {
                 const stagedOutput = await createBrowserStoreStagedArtifact(browserDocumentStore, path, {
                     leaseId: staged.lease,
@@ -443,7 +447,7 @@ export function createBrowserDocumentsFileCapability(
                 return await createBrowserWorkingCopyFromBytes({
                     fileName: getBrowserDocumentFileName(stagedOutput.path),
                     data: await browserDocumentStore.appendedContent(stagedOutput.path, stagedOutput.leaseId),
-                    ...(originalPath ? {sourceRef: originalPath} : {}),
+                    ...(originalPath ? { sourceRef: originalPath } : {}),
                 });
             } finally {
                 await releaseNativeMutationLease(stagedOutput.leaseId);
@@ -506,7 +510,7 @@ export function createBrowserDocumentsFileCapability(
                 validation: createValidBrowserOutputResult(),
                 nativeMutationPostconditionsVerified: true,
                 documentRevision: committed,
-                ...(identityBindings ? {identityBindings} : {}),
+                ...(identityBindings ? { identityBindings } : {}),
             } satisfies IPdfNativeSaveResult;
         },
         async parsePdfAnnotations(path, options) {
@@ -515,10 +519,10 @@ export function createBrowserDocumentsFileCapability(
             const source = await browserDocumentStore.readableBlob(path);
             const wasmResult = await runBrowserPageOpsWorkerRequest(
                 'parseAnnotations',
-                {source},
+                { source },
                 {
                     dedicated: true,
-                    ...(options.signal ? {signal: options.signal} : {}),
+                    ...(options.signal ? { signal: options.signal } : {}),
                 },
             );
             const parsed = decodeBrowserPdfAnnotationsOutput(wasmResult.data);
@@ -530,17 +534,17 @@ export function createBrowserDocumentsFileCapability(
         },
         async statFile(path) {
             const stat = await browserDocumentStore.stat(path);
-            const {modifiedAt, ...rest} = stat;
+            const { modifiedAt, ...rest } = stat;
             return {
                 ...rest,
-                ...(modifiedAt === undefined ? {} : {modifiedAt: createEpochMs(modifiedAt)}),
+                ...(modifiedAt === undefined ? {} : { modifiedAt: createEpochMs(modifiedAt) }),
             };
         },
         readFileRange(path, offset, length) {
             return browserDocumentStore.readRange(path, offset, length);
         },
         async getPdfNativePageSizes(path, options) {
-            const parsedOptions = v.parse(PDF_NATIVE_PAGE_SIZES_EXACT_OPTIONS_SCHEMA, options, {abortEarly: true});
+            const parsedOptions = v.parse(PDF_NATIVE_PAGE_SIZES_EXACT_OPTIONS_SCHEMA, options, { abortEarly: true });
             const {
                 blob: source,
                 token,
@@ -551,7 +555,7 @@ export function createBrowserDocumentsFileCapability(
             });
             const result = await runBrowserPageOpsWorkerRequest(
                 'readPageSizes',
-                {source},
+                { source },
                 {
                     dedicated: true,
                     requireWorker: true,
@@ -563,7 +567,7 @@ export function createBrowserDocumentsFileCapability(
             await browserDocumentStore.assertDocumentRevisionCurrent(path, token, {
                 strict: true,
                 expectedInstance: instance,
-                ...(byteRevision === undefined ? {} : {expectedByteRevision: byteRevision}),
+                ...(byteRevision === undefined ? {} : { expectedByteRevision: byteRevision }),
             });
             return {
                 kind: 'exact',
@@ -581,36 +585,36 @@ export function createBrowserDocumentsFileCapability(
                 (source, parsedOptions, signal) =>
                     runBrowserPageOpsWorkerRequest(
                         'readPageDisplayList',
-                        {source, pageNumber: parsedOptions.pageNumber},
+                        { source, pageNumber: parsedOptions.pageNumber },
                         {
                             requireWorker: true,
-                            ...(signal ? {signal} : {}),
+                            ...(signal ? { signal } : {}),
                         },
                     ),
             );
-            return {commands: result.commands};
+            return { commands: result.commands };
         },
         async getPdfPageImage(path, options) {
             const result = await runRevisionFencedPageRead(path, options, PDF_PAGE_IMAGE_OPTIONS_SCHEMA, (source, parsedOptions, signal) =>
                 runBrowserPageOpsWorkerRequest(
                     'decodePageImage',
-                    {source, request: parsedOptions.request},
+                    { source, request: parsedOptions.request },
                     {
                         requireWorker: true,
-                        ...(signal ? {signal} : {}),
+                        ...(signal ? { signal } : {}),
                     },
                 ),
             );
-            return {pixels: result.pixels};
+            return { pixels: result.pixels };
         },
         getPdfViewerData(path, options) {
             return runRevisionFencedPageRead(path, options, PDF_VIEWER_DATA_OPTIONS_SCHEMA, (source, parsedOptions, signal) =>
                 runBrowserPageOpsWorkerRequest(
                     'readViewerData',
-                    {source, query: parsedOptions.query},
+                    { source, query: parsedOptions.query },
                     {
                         requireWorker: true,
-                        ...(signal ? {signal} : {}),
+                        ...(signal ? { signal } : {}),
                     },
                 ),
             );
@@ -644,14 +648,14 @@ export function createBrowserDocumentsFileCapability(
         // Only an OCR result replaces a working copy; it is applied through
         // the receipt staged for that document and revision.
         async replaceWorkingCopyFromPath(workingCopyPath, sourcePath, options) {
-            const {commitBrowserOcrResult} = await import('@app/platform/browser-api/browserOcrCapability');
+            const { commitBrowserOcrResult } = await import('@app/platform/browser-api/browserOcrCapability');
             const committed = await commitBrowserOcrResult(workingCopyPath, sourcePath, options?.expectedDocumentRevisionToken);
             await clearSearchCaches(workingCopyPath);
             return committed;
         },
         async savePdfData(path, data, options, commitCallbacks) {
-            const {saveName} = await browserDocumentStore.getSaveTarget(path);
-            const validation = await validateBrowserPdfData(data, {fileName: saveName});
+            const { saveName } = await browserDocumentStore.getSaveTarget(path);
+            const validation = await validateBrowserPdfData(data, { fileName: saveName });
             if (!validation.isValid) {
                 return validation;
             }
@@ -664,7 +668,7 @@ export function createBrowserDocumentsFileCapability(
                 return validation;
             }
             const revision = await browserDocumentStore.getDocumentRevision(path);
-            const saved = await saveWorkingBytesToSource(path, {expectedDocumentRevisionToken: revision.token});
+            const saved = await saveWorkingBytesToSource(path, { expectedDocumentRevisionToken: revision.token });
             if (!saved) {
                 return {
                     ...validation,
@@ -678,17 +682,17 @@ export function createBrowserDocumentsFileCapability(
         // Streams a DOCX into the file chosen for `path`, or, without a file
         // handle, into `path`'s own record and then a download.
         async beginDocxFileStream(path) {
-            const {saveHandle: handle, saveName} = await browserDocumentStore.getSaveTarget(path);
+            const { saveHandle: handle, saveName } = await browserDocumentStore.getSaveTarget(path);
             const sink = await openBrowserOutputSink(
                 {
                     fileName: handle?.name ?? ensureDocxExtension(saveName),
-                    ...(handle ? {handle} : {stagingRef: path}),
+                    ...(handle ? { handle } : { stagingRef: path }),
                 },
-                {mimeType: DOCX_MIME_TYPE},
+                { mimeType: DOCX_MIME_TYPE },
             );
             const sessionId = createSessionId('browser-docx');
             docxStreams.set(sessionId, sink);
-            return {sessionId};
+            return { sessionId };
         },
         async writeDocxFileStreamChunk(sessionId, chunk) {
             await requireDocxStream(sessionId).write(chunk);
@@ -710,8 +714,8 @@ export function createBrowserDocumentsFileCapability(
                 fileName,
                 data,
                 mimeType: 'application/pdf',
-                ...(password === undefined ? {} : {password}),
-                ...(originalPath && isBrowserDocumentRef(originalPath) ? {sourceRef: originalPath} : {}),
+                ...(password === undefined ? {} : { password }),
+                ...(originalPath && isBrowserDocumentRef(originalPath) ? { sourceRef: originalPath } : {}),
             });
         },
         async createWorkingCopyFromPath(sourcePath, originalPath, password) {
@@ -843,7 +847,7 @@ export function createBrowserDocumentsFileCapability(
 
             try {
                 // The combine writes the working copy where it is stored, so its pages are never read back whole.
-                const workingPath = await createBrowserCombinedPdfFromPaths(refs, options, {fileName, kind: 'working'});
+                const workingPath = await createBrowserCombinedPdfFromPaths(refs, options, { fileName, kind: 'working' });
                 try {
                     assertBrowserWorkingCopyDecrypted(await decryptBrowserWorkingCopy(workingPath));
                     return workingPath;

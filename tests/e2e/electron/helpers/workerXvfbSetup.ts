@@ -2,15 +2,15 @@
 // once (scripts/test-electron-e2e-headless.sh sets EVB_E2E_PER_WORKER_XVFB),
 // each Vitest worker starts its own X server, so concurrent files never share
 // a clipboard, keyboard focus, xdotool window search or screen.
-import {spawn} from 'node:child_process';
-import type {Readable} from 'node:stream';
+import { spawn } from 'node:child_process';
+import type { Readable } from 'node:stream';
 
 // Electron E2E specs run in Node Vitest and invoke QPDF/PageOps helpers directly
 // for fixture setup and verification while the Electron app runs in a child process.
 // Native integration specs install the test lane inside their own `beforeAll`
 // after `vi.mock('node:fs', ...)` declarations, so skip eager static loading there.
 if (process.env.EVB_E2E_SKIP_PAGE_OPS_TEST_LANE !== '1') {
-    const {installPageOpsQpdfTestLane} = await import('@tests/helpers/pageOpsQpdfTestLane');
+    const { installPageOpsQpdfTestLane } = await import('@tests/helpers/pageOpsQpdfTestLane');
     installPageOpsQpdfTestLane();
 }
 
@@ -64,7 +64,7 @@ async function startWorkerXvfb(): Promise<IWorkerXvfb> {
         stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
         detached: true,
     });
-    const {stdin, stdout, stderr} = watchdog;
+    const { stdin, stdout, stderr } = watchdog;
     const displayFd = watchdog.stdio[3] as Readable;
 
     let stderrTail = '';
@@ -93,7 +93,7 @@ async function startWorkerXvfb(): Promise<IWorkerXvfb> {
         // The X server lives until this process exits; none of these handles
         // may keep the worker's event loop alive.
         watchdog.unref();
-        for (const stream of [stdin, stdout, stderr, displayFd] as Array<{unref?: () => void}>) {
+        for (const stream of [stdin, stdout, stderr, displayFd] as Array<{ unref?: () => void }>) {
             stream.unref?.();
         }
         stdout.resume();
@@ -105,7 +105,7 @@ async function startWorkerXvfb(): Promise<IWorkerXvfb> {
                 // Already gone.
             }
         });
-        return {display: `:${displayLine}`, pid};
+        return { display: `:${displayLine}`, pid };
     } catch (error) {
         try {
             if (watchdog.pid) {
@@ -124,7 +124,7 @@ async function startWorkerXvfb(): Promise<IWorkerXvfb> {
 }
 
 if (process.platform === 'linux' && process.env.EVB_E2E_PER_WORKER_XVFB === '1') {
-    const state = globalThis as typeof globalThis & {[WORKER_XVFB]?: IWorkerXvfb};
+    const state = globalThis as typeof globalThis & { [WORKER_XVFB]?: IWorkerXvfb };
     state[WORKER_XVFB] ??= await startWorkerXvfb();
     process.env.DISPLAY = state[WORKER_XVFB].display;
     // Chromium's Ozone layer prefers a Wayland compositor over DISPLAY.

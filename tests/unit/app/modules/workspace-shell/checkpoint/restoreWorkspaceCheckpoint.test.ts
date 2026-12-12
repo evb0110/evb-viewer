@@ -1,16 +1,16 @@
-import {nextTick, ref} from 'vue';
-import {describe, expect, it, vi} from 'vitest';
-import type {IWorkspaceCheckpoint} from '@contracts/workspaceCheckpoint';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requirePaneId} from '@contracts/editorPanes';
-import {requireTabId} from '@contracts/windowTabs';
-import {requireEpochMs} from '@contracts/timestamps';
-import type {ITab} from '@app/types/tabs';
-import {useWorkspaceDocumentSessions} from '@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions';
-import {restoreWorkspaceCheckpoint} from '@app/modules/workspace-shell/checkpoint/restoreWorkspaceCheckpoint';
-import {cast} from '@tests/helpers/cast';
-import {createWorkspaceExposeFixture} from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
+import { nextTick, ref } from 'vue';
+import { describe, expect, it, vi } from 'vitest';
+import type { IWorkspaceCheckpoint } from '@contracts/workspaceCheckpoint';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { requirePaneId } from '@contracts/editorPanes';
+import { requireTabId } from '@contracts/windowTabs';
+import { requireEpochMs } from '@contracts/timestamps';
+import type { ITab } from '@app/types/tabs';
+import { useWorkspaceDocumentSessions } from '@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions';
+import { restoreWorkspaceCheckpoint } from '@app/modules/workspace-shell/checkpoint/restoreWorkspaceCheckpoint';
+import { cast } from '@tests/helpers/cast';
+import { createWorkspaceExposeFixture } from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
 
 const originalPath = requireDocumentRef('/documents/shared.pdf');
 const workingCopyRef = requireDocumentRef('/managed/working.pdf');
@@ -39,7 +39,7 @@ function checkpointTab(
     };
 }
 
-vi.stubGlobal('useToast', () => ({add: vi.fn()}));
+vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
 
 describe('restoreWorkspaceCheckpoint', () => {
     it('restores hidden linked and clean tabs at their own page, zoom and layout before they mount', async () => {
@@ -106,7 +106,7 @@ describe('restoreWorkspaceCheckpoint', () => {
             activeTabId: ref(null),
             documentSessions,
             restoreGraph: () => {
-                tabs.value = [{id: 'tab-1'}, {id: 'tab-2'}, {id: 'tab-3'}, {id: 'tab-4'}];
+                tabs.value = [{ id: 'tab-1' }, { id: 'tab-2' }, { id: 'tab-3' }, { id: 'tab-4' }];
             },
             activateTab: () => {},
         });
@@ -137,7 +137,7 @@ describe('restoreWorkspaceCheckpoint', () => {
                                     mintedAt: requireEpochMs(1),
                                 },
                             });
-                            return {presentation: Promise.resolve({status: 'presented'})};
+                            return { presentation: Promise.resolve({ status: 'presented' }) };
                         },
                     ).finished;
                 },
@@ -211,7 +211,7 @@ describe('restoreWorkspaceCheckpoint', () => {
             activeTabId: ref(null),
             documentSessions,
             restoreGraph: () => {
-                tabs.value = [{id: 'tab-1'}];
+                tabs.value = [{ id: 'tab-1' }];
             },
             activateTab: () => {},
         });
@@ -237,7 +237,7 @@ describe('restoreWorkspaceCheckpoint', () => {
                                 isDjvu: false,
                                 revisionInfo: null,
                             });
-                            return {presentation: Promise.resolve({status: 'presented' as const})};
+                            return { presentation: Promise.resolve({ status: 'presented' as const }) };
                         },
                     ).finished;
                     return true;
@@ -283,14 +283,14 @@ describe('restoreWorkspaceCheckpoint', () => {
             tabs: [
                 // Background dirty tab appears BEFORE the active tab in checkpoint order.
                 {
-                    ...checkpointTab('tab-bg', 'pane-1', {currentPage: 1, zoom: 1, zoomMode: 'fit-width'}),
+                    ...checkpointTab('tab-bg', 'pane-1', { currentPage: 1, zoom: 1, zoomMode: 'fit-width' }),
                     fileName: 'background.pdf',
                     sourceRef: bgPath,
                     workingCopyRef: bgWorking,
                     isDirty: true,
                 },
                 {
-                    ...checkpointTab('tab-active', 'pane-1', {currentPage: 3, zoom: 1.25, zoomMode: 'custom'}),
+                    ...checkpointTab('tab-active', 'pane-1', { currentPage: 3, zoom: 1.25, zoomMode: 'custom' }),
                     fileName: 'active.pdf',
                     sourceRef: activePath,
                     workingCopyRef: requireDocumentRef('/managed/active.pdf'),
@@ -308,7 +308,7 @@ describe('restoreWorkspaceCheckpoint', () => {
             activeTabId: ref(null),
             documentSessions,
             restoreGraph: () => {
-                tabs.value = [{id: 'tab-bg'}, {id: 'tab-active'}];
+                tabs.value = [{ id: 'tab-bg' }, { id: 'tab-active' }];
             },
             activateTab: () => {},
             sequential: true,
@@ -326,10 +326,13 @@ describe('restoreWorkspaceCheckpoint', () => {
                 waitForDocumentOpenSettled: async () => {
                     events.push('active-start');
                     await activeGate.promise;
-                    await activeSession.runOpen({kind: 'open', target: {fileName: 'active.pdf', originalPath: activePath}}, async () => {
-                        activeSession.commitFile({originalPath: activePath, isDjvu: false, revisionInfo: null});
-                        return {presentation: Promise.resolve({status: 'presented' as const})};
-                    }).finished;
+                    await activeSession.runOpen(
+                        { kind: 'open', target: { fileName: 'active.pdf', originalPath: activePath } },
+                        async () => {
+                            activeSession.commitFile({ originalPath: activePath, isDjvu: false, revisionInfo: null });
+                            return { presentation: Promise.resolve({ status: 'presented' as const }) };
+                        },
+                    ).finished;
                     events.push('active-done');
                 },
             }),
@@ -341,9 +344,9 @@ describe('restoreWorkspaceCheckpoint', () => {
                 handleOpenFileWithResult: async () => {
                     events.push('bg-start');
                     await bgGate.promise;
-                    await bgSession.runOpen({kind: 'restore', target: {fileName: 'background.pdf', originalPath: bgPath}}, async () => {
-                        bgSession.commitFile({originalPath: bgPath, workingCopyPath: bgWorking, isDjvu: false, revisionInfo: null});
-                        return {presentation: Promise.resolve({status: 'presented' as const})};
+                    await bgSession.runOpen({ kind: 'restore', target: { fileName: 'background.pdf', originalPath: bgPath } }, async () => {
+                        bgSession.commitFile({ originalPath: bgPath, workingCopyPath: bgWorking, isDjvu: false, revisionInfo: null });
+                        return { presentation: Promise.resolve({ status: 'presented' as const }) };
                     }).finished;
                     events.push('bg-done');
                     return true;
@@ -392,14 +395,14 @@ describe('restoreWorkspaceCheckpoint', () => {
             ],
             tabs: [
                 {
-                    ...checkpointTab('tab-1', 'pane-1', {currentPage: 1, zoom: 1, zoomMode: 'fit-width'}),
+                    ...checkpointTab('tab-1', 'pane-1', { currentPage: 1, zoom: 1, zoomMode: 'fit-width' }),
                     fileName: 'pane-1.pdf',
                     sourceRef: pane1Path,
                     workingCopyRef: requireDocumentRef('/managed/pane-1.pdf'),
                     isDirty: false,
                 },
                 {
-                    ...checkpointTab('tab-2', 'pane-2', {currentPage: 2, zoom: 1, zoomMode: 'fit-width'}),
+                    ...checkpointTab('tab-2', 'pane-2', { currentPage: 2, zoom: 1, zoomMode: 'fit-width' }),
                     fileName: 'pane-2.pdf',
                     sourceRef: pane2Path,
                     workingCopyRef: requireDocumentRef('/managed/pane-2.pdf'),
@@ -416,7 +419,7 @@ describe('restoreWorkspaceCheckpoint', () => {
             activeTabId: ref(null),
             documentSessions,
             restoreGraph: () => {
-                tabs.value = [{id: 'tab-1'}, {id: 'tab-2'}];
+                tabs.value = [{ id: 'tab-1' }, { id: 'tab-2' }];
             },
             activateTab: () => {},
             sequential: true,
@@ -436,9 +439,9 @@ describe('restoreWorkspaceCheckpoint', () => {
                     openedOrder.push('pane-1-start');
                     expect(session2.snapshot.value.deferredRestore).toBe(true);
                     await gate1.promise;
-                    await session1.runOpen({kind: 'restore', target: {fileName: 'pane-1.pdf', originalPath: pane1Path}}, async () => {
-                        session1.commitFile({originalPath: pane1Path, isDjvu: false, revisionInfo: null});
-                        return {presentation: Promise.resolve({status: 'presented' as const})};
+                    await session1.runOpen({ kind: 'restore', target: { fileName: 'pane-1.pdf', originalPath: pane1Path } }, async () => {
+                        session1.commitFile({ originalPath: pane1Path, isDjvu: false, revisionInfo: null });
+                        return { presentation: Promise.resolve({ status: 'presented' as const }) };
                     }).finished;
                     openedOrder.push('pane-1-done');
                 },
@@ -451,9 +454,9 @@ describe('restoreWorkspaceCheckpoint', () => {
                     expect(session2.snapshot.value.deferredRestore).toBe(false);
                     openedOrder.push('pane-2-start');
                     await gate2.promise;
-                    await session2.runOpen({kind: 'restore', target: {fileName: 'pane-2.pdf', originalPath: pane2Path}}, async () => {
-                        session2.commitFile({originalPath: pane2Path, isDjvu: false, revisionInfo: null});
-                        return {presentation: Promise.resolve({status: 'presented' as const})};
+                    await session2.runOpen({ kind: 'restore', target: { fileName: 'pane-2.pdf', originalPath: pane2Path } }, async () => {
+                        session2.commitFile({ originalPath: pane2Path, isDjvu: false, revisionInfo: null });
+                        return { presentation: Promise.resolve({ status: 'presented' as const }) };
                     }).finished;
                     openedOrder.push('pane-2-done');
                 },
@@ -501,21 +504,21 @@ describe('restoreWorkspaceCheckpoint', () => {
             ],
             tabs: [
                 {
-                    ...checkpointTab('tab-1', 'pane-1', {currentPage: 1, zoom: 1, zoomMode: 'fit-width'}),
+                    ...checkpointTab('tab-1', 'pane-1', { currentPage: 1, zoom: 1, zoomMode: 'fit-width' }),
                     fileName: 'active.pdf',
                     sourceRef: pane1Path,
                     workingCopyRef: requireDocumentRef('/managed/active.pdf'),
                     isDirty: false,
                 },
                 {
-                    ...checkpointTab('tab-hidden', 'pane-1', {currentPage: 4, zoom: 1, zoomMode: 'fit-width'}),
+                    ...checkpointTab('tab-hidden', 'pane-1', { currentPage: 4, zoom: 1, zoomMode: 'fit-width' }),
                     fileName: 'selected-hidden.pdf',
                     sourceRef: selectedHiddenPath,
                     workingCopyRef: requireDocumentRef('/managed/selected-hidden.pdf'),
                     isDirty: false,
                 },
                 {
-                    ...checkpointTab('tab-2', 'pane-2', {currentPage: 2, zoom: 1, zoomMode: 'fit-width'}),
+                    ...checkpointTab('tab-2', 'pane-2', { currentPage: 2, zoom: 1, zoomMode: 'fit-width' }),
                     fileName: 'pane-2.pdf',
                     sourceRef: pane2Path,
                     workingCopyRef: requireDocumentRef('/managed/pane-2.pdf'),
@@ -532,7 +535,7 @@ describe('restoreWorkspaceCheckpoint', () => {
             activeTabId: ref(null),
             documentSessions,
             restoreGraph: () => {
-                tabs.value = [{id: 'tab-1'}, {id: 'tab-hidden'}, {id: 'tab-2'}];
+                tabs.value = [{ id: 'tab-1' }, { id: 'tab-hidden' }, { id: 'tab-2' }];
             },
             activateTab: () => {},
             sequential: true,
@@ -550,11 +553,11 @@ describe('restoreWorkspaceCheckpoint', () => {
             if (!hiddenOpenPromise) {
                 events.push('hidden-start');
                 hiddenOpenPromise = hiddenSession.runOpen(
-                    {kind: 'restore', target: {fileName: 'selected-hidden.pdf', originalPath: selectedHiddenPath}},
+                    { kind: 'restore', target: { fileName: 'selected-hidden.pdf', originalPath: selectedHiddenPath } },
                     async () => {
                         await hiddenGate.promise;
-                        hiddenSession.commitFile({originalPath: selectedHiddenPath, isDjvu: false, revisionInfo: null});
-                        return {presentation: Promise.resolve({status: 'presented' as const})};
+                        hiddenSession.commitFile({ originalPath: selectedHiddenPath, isDjvu: false, revisionInfo: null });
+                        return { presentation: Promise.resolve({ status: 'presented' as const }) };
                     },
                 ).finished;
             }
@@ -625,21 +628,21 @@ describe('restoreWorkspaceCheckpoint', () => {
             ],
             tabs: [
                 {
-                    ...checkpointTab('tab-1', 'pane-1', {currentPage: 1, zoom: 1, zoomMode: 'fit-width'}),
+                    ...checkpointTab('tab-1', 'pane-1', { currentPage: 1, zoom: 1, zoomMode: 'fit-width' }),
                     fileName: 'pane-1.pdf',
                     sourceRef: pane1Path,
                     workingCopyRef: requireDocumentRef('/managed/pane-1.pdf'),
                     isDirty: false,
                 },
                 {
-                    ...checkpointTab('tab-2-clean', 'pane-2', {currentPage: 3, zoom: 1, zoomMode: 'fit-width'}),
+                    ...checkpointTab('tab-2-clean', 'pane-2', { currentPage: 3, zoom: 1, zoomMode: 'fit-width' }),
                     fileName: 'pane-2-clean.pdf',
                     sourceRef: pane2CleanPath,
                     workingCopyRef: requireDocumentRef('/managed/pane-2-clean.pdf'),
                     isDirty: false,
                 },
                 {
-                    ...checkpointTab('tab-3-dirty', 'pane-2', {currentPage: 2, zoom: 1, zoomMode: 'fit-width'}),
+                    ...checkpointTab('tab-3-dirty', 'pane-2', { currentPage: 2, zoom: 1, zoomMode: 'fit-width' }),
                     fileName: 'dirty.pdf',
                     sourceRef: dirtyPath,
                     workingCopyRef: dirtyWorking,
@@ -656,7 +659,7 @@ describe('restoreWorkspaceCheckpoint', () => {
             activeTabId: ref(null),
             documentSessions,
             restoreGraph: () => {
-                tabs.value = [{id: 'tab-1'}, {id: 'tab-2-clean'}, {id: 'tab-3-dirty'}];
+                tabs.value = [{ id: 'tab-1' }, { id: 'tab-2-clean' }, { id: 'tab-3-dirty' }];
             },
             activateTab: () => {},
             isTabShown: (tabId) => liveShown.has(tabId),
@@ -680,9 +683,9 @@ describe('restoreWorkspaceCheckpoint', () => {
             createWorkspaceExposeFixture({
                 handleOpenFileWithResult: async () => {
                     events.push('dirty-restored');
-                    await session3.runOpen({kind: 'restore', target: {fileName: 'dirty.pdf', originalPath: dirtyPath}}, async () => {
-                        session3.commitFile({originalPath: dirtyPath, workingCopyPath: dirtyWorking, isDjvu: false, revisionInfo: null});
-                        return {presentation: Promise.resolve({status: 'presented' as const})};
+                    await session3.runOpen({ kind: 'restore', target: { fileName: 'dirty.pdf', originalPath: dirtyPath } }, async () => {
+                        session3.commitFile({ originalPath: dirtyPath, workingCopyPath: dirtyWorking, isDjvu: false, revisionInfo: null });
+                        return { presentation: Promise.resolve({ status: 'presented' as const }) };
                     }).finished;
                     return true;
                 },

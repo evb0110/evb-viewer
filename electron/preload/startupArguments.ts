@@ -1,4 +1,4 @@
-import {HOST_RESOURCE_PROFILE_ARGUMENT_PREFIX, decodeHostResourceProfileSnapshot} from '@contracts/hostResourceProfile';
+import { HOST_RESOURCE_PROFILE_ARGUMENT_PREFIX, decodeHostResourceProfileSnapshot } from '@contracts/hostResourceProfile';
 import {
     STARTUP_THEME_ARGUMENT_PREFIX,
     UI_SCALE_PREFERENCE_ARGUMENT_PREFIX,
@@ -10,8 +10,8 @@ import {
     createDiagnosticsStartupPolicy,
     type IDiagnosticsStartupPolicy,
 } from '@electron/platform-ipc/coreContract';
-import {decodeBase64UrlUtf8} from '@electron/preload/decodeBase64UrlUtf8';
-import {HOST_ENVIRONMENT_ARGUMENT_PREFIX, decodePreloadHostEnvironmentSnapshot} from '@electron/preload/preloadDecoders';
+import { decodeBase64UrlUtf8 } from '@electron/preload/decodeBase64UrlUtf8';
+import { HOST_ENVIRONMENT_ARGUMENT_PREFIX, decodePreloadHostEnvironmentSnapshot } from '@electron/preload/preloadDecoders';
 
 /**
  * Parses the one `<prefix><base64url JSON>` argument main passed to this
@@ -64,5 +64,5 @@ export function readDiagnosticsPolicyArgument(argv: readonly string[] = process.
     ) {
         return createDiagnosticsStartupPolicy('unknown');
     }
-    return createDiagnosticsStartupPolicy((parsed as {mode?: unknown}).mode);
+    return createDiagnosticsStartupPolicy((parsed as { mode?: unknown }).mode);
 }

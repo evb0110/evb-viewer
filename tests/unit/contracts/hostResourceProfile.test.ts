@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     createMemoryPressureHysteresis,
     decodeHostResourceProfileSnapshot,
@@ -57,9 +57,9 @@ describe('host resource profile contract', () => {
     });
 
     it.each([
-        {detectedTier: 'future'},
-        {logicalCpus: 1.5},
-        {tier: 'medium'},
+        { detectedTier: 'future' },
+        { logicalCpus: 1.5 },
+        { tier: 'medium' },
         {
             performanceMode: 'low',
             tier: 'high',
@@ -70,7 +70,7 @@ describe('host resource profile contract', () => {
                 logicalCpus: 8,
                 totalRamBytes: 16 * GIB,
                 safeMode: false,
-                gpuStatus: {webgl: 'enabled'},
+                gpuStatus: { webgl: 'enabled' },
                 detectedTier: 'high',
                 performanceMode: 'auto',
                 tier: 'high',
@@ -97,9 +97,9 @@ describe('host resource profile contract', () => {
         expect(isConstrainedHostMemory(0)).toBe(false);
 
         // Existing tier classification for 8-12 GiB hosts stays unchanged.
-        expect(resolveDetectedHostResourceTier({logicalCpus: 4, totalRamBytes: 8 * GIB})).toBe('low');
-        expect(resolveDetectedHostResourceTier({logicalCpus: 4, totalRamBytes: 12 * GIB})).toBe('low');
-        expect(resolveDetectedHostResourceTier({logicalCpus: 8, totalRamBytes: 12 * GIB})).toBe('medium');
+        expect(resolveDetectedHostResourceTier({ logicalCpus: 4, totalRamBytes: 8 * GIB })).toBe('low');
+        expect(resolveDetectedHostResourceTier({ logicalCpus: 4, totalRamBytes: 12 * GIB })).toBe('low');
+        expect(resolveDetectedHostResourceTier({ logicalCpus: 8, totalRamBytes: 12 * GIB })).toBe('medium');
 
         // Raster pool before pressure scaling.
         expect(resolveHostRasterPoolBytes(2 * GIB)).toBe(128 * MIB);
@@ -128,7 +128,7 @@ describe('host resource profile contract', () => {
     });
 
     it('applies hysteresis for moderate entry, immediate critical entry, and +64 MiB recovery', () => {
-        const hysteresis = createMemoryPressureHysteresis({moderateThresholdBytes: 512 * MIB});
+        const hysteresis = createMemoryPressureHysteresis({ moderateThresholdBytes: 512 * MIB });
 
         // Single dip below moderate does not trigger; healthy sample resets counter.
         expect(hysteresis.sample(450 * MIB)).toBe('none');

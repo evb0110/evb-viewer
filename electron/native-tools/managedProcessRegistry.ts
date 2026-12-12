@@ -1,8 +1,8 @@
-import {randomUUID} from 'node:crypto';
-import {realpathSync} from 'node:fs';
-import {mkdir, readFile, readdir, unlink, writeFile} from 'node:fs/promises';
-import {isAbsolute, join, resolve} from 'node:path';
-import {removeManagedScratchTempDir} from '@electron/utils/managedScratchTemp';
+import { randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
+import { mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
+import { isAbsolute, join, resolve } from 'node:path';
+import { removeManagedScratchTempDir } from '@electron/utils/managedScratchTemp';
 import {
     getOwnStartTime,
     isExactStartTime,
@@ -13,7 +13,7 @@ import {
     startTimesMatch,
     type IProcessIdentity,
 } from '@electron/utils/processIdentity';
-import {isProcessTreeAlive, terminateProcessTree} from '@electron/utils/processTree';
+import { isProcessTreeAlive, terminateProcessTree } from '@electron/utils/processTree';
 import * as v from 'valibot';
 
 // Keep the marker path stable so newer builds can reap children recorded by older builds.
@@ -143,17 +143,17 @@ export async function registerManagedProcess(
     }
     const ownerStartTime = await getOwnStartTime();
     const registryDirectory = getManagedProcessRegistryDirectory(namespacePath);
-    await mkdir(registryDirectory, {recursive: true});
+    await mkdir(registryDirectory, { recursive: true });
     const entryPath = join(registryDirectory, `${MANAGED_PROCESS_REGISTRY_ENTRY_PREFIX}${randomUUID()}.json`);
     const entry: IManagedProcessRegistryEntry = {
         version: 1,
         pid: input.pid,
         ownerPid: process.pid,
         binaryPath: resolve(input.binaryPath),
-        ...(input.scratchPath === undefined ? {} : {scratchPath: resolve(input.scratchPath)}),
-        ...(input.manifestPath === undefined ? {} : {manifestPath: resolve(input.manifestPath)}),
+        ...(input.scratchPath === undefined ? {} : { scratchPath: resolve(input.scratchPath) }),
+        ...(input.manifestPath === undefined ? {} : { manifestPath: resolve(input.manifestPath) }),
         processStartTime,
-        ...(ownerStartTime === null ? {} : {ownerStartTime}),
+        ...(ownerStartTime === null ? {} : { ownerStartTime }),
     };
     await writeFile(entryPath, `${JSON.stringify(entry)}\n`, {
         encoding: 'utf8',
@@ -174,7 +174,7 @@ export async function registerManagedProcess(
 async function readRegistryEntries(registryDirectory: string) {
     let directoryEntries;
     try {
-        directoryEntries = await readdir(registryDirectory, {withFileTypes: true});
+        directoryEntries = await readdir(registryDirectory, { withFileTypes: true });
     } catch (error) {
         if (isNotFound(error)) {
             return [] as Array<{
@@ -232,7 +232,7 @@ export async function reapOrphanedManagedProcesses(namespacePath: string, option
     const terminate = options.terminateProcessTree ?? terminateProcessTree;
     const entries = await readRegistryEntries(registryDirectory);
     let reapedCount = 0;
-    for (const {entryPath, entry} of entries) {
+    for (const { entryPath, entry } of entries) {
         // A child whose process tree is gone gives back its scratch, then its entry.
         const release = async () => {
             if (entry.scratchPath && !(await removeManagedScratchTempDir(entry.scratchPath, 'native-command-', namespacePath))) {

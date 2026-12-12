@@ -1,9 +1,9 @@
-import {createHash} from 'node:crypto';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {basename, join} from 'node:path';
-import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {assertImmutableAsset, ensureGithubReleaseAssets, UPLOAD_CONCURRENCY} from '@scripts/release/ensure-github-release-assets.mjs';
+import { createHash } from 'node:crypto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { basename, join } from 'node:path';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { assertImmutableAsset, ensureGithubReleaseAssets, UPLOAD_CONCURRENCY } from '@scripts/release/ensure-github-release-assets.mjs';
 
 const directories: string[] = [];
 
@@ -46,7 +46,7 @@ describe('immutable GitHub release assets', () => {
         const runAsync = vi.fn(async (args: string[]) => {
             if (args[0] === 'release' && args[1] === 'view') {
                 return JSON.stringify({
-                    assets: [...uploaded.entries()].map(([name, digest]) => ({name, digest: `sha256:${digest}`})),
+                    assets: [...uploaded.entries()].map(([name, digest]) => ({ name, digest: `sha256:${digest}` })),
                 });
             }
             if (args[0] === 'release' && args[1] === 'upload') {
@@ -90,7 +90,7 @@ describe('immutable GitHub release assets', () => {
             const runAsync = vi.fn(async (args: string[]) => {
                 if (args[0] === 'release' && args[1] === 'view') {
                     return JSON.stringify({
-                        assets: [...uploaded.entries()].map(([name, digest]) => ({name, digest: `sha256:${digest}`})),
+                        assets: [...uploaded.entries()].map(([name, digest]) => ({ name, digest: `sha256:${digest}` })),
                     });
                 }
                 if (args[0] === 'release' && args[1] === 'upload') {

@@ -1,8 +1,8 @@
-import {describe, expect, it, vi} from 'vitest';
-import {effectScope, ref} from 'vue';
-import {createPageNavigationRequest} from '@app/modules/document-viewer/public';
-import {createDocumentOpenSurfaceSession} from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
-import {useWorkspaceToolbarPageModel} from '@app/modules/workspace-shell/composables/useWorkspaceToolbarPageModel';
+import { describe, expect, it, vi } from 'vitest';
+import { effectScope, ref } from 'vue';
+import { createPageNavigationRequest } from '@app/modules/document-viewer/public';
+import { createDocumentOpenSurfaceSession } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
+import { useWorkspaceToolbarPageModel } from '@app/modules/workspace-shell/composables/useWorkspaceToolbarPageModel';
 
 describe('useWorkspaceToolbarPageModel', () => {
     it('keeps the physical indicator separate from the pending command cursor', () => {

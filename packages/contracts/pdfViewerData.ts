@@ -16,9 +16,9 @@ export const PDF_VIEWER_REFERENCE_SCHEMA = v.strictObject({
 });
 
 export const PDF_VIEWER_QUERY_SCHEMA = v.variant('kind', [
-    v.strictObject({kind: v.literal('document')}),
-    v.strictObject({kind: v.literal('page'), pageNumber}),
-    v.strictObject({kind: v.literal('labels')}),
+    v.strictObject({ kind: v.literal('document') }),
+    v.strictObject({ kind: v.literal('page'), pageNumber }),
+    v.strictObject({ kind: v.literal('labels') }),
     v.strictObject({
         kind: v.literal('annotations'),
         pageNumber,
@@ -26,11 +26,11 @@ export const PDF_VIEWER_QUERY_SCHEMA = v.variant('kind', [
         includeLinkText: v.exactOptional(v.boolean()),
         startIndex: v.exactOptional(PDF_VIEWER_ANNOTATION_INDEX_SCHEMA),
     }),
-    v.strictObject({kind: v.literal('structure'), pageNumber}),
-    v.strictObject({kind: v.literal('sourceDpi'), pageNumber}),
-    v.strictObject({kind: v.literal('stampSize'), pageNumber, ref: PDF_VIEWER_REFERENCE_SCHEMA}),
-    v.strictObject({kind: v.literal('destination'), name: v.pipe(v.string(), v.maxLength(65535))}),
-    v.strictObject({kind: v.literal('pageIndex'), ref: PDF_VIEWER_REFERENCE_SCHEMA}),
+    v.strictObject({ kind: v.literal('structure'), pageNumber }),
+    v.strictObject({ kind: v.literal('sourceDpi'), pageNumber }),
+    v.strictObject({ kind: v.literal('stampSize'), pageNumber, ref: PDF_VIEWER_REFERENCE_SCHEMA }),
+    v.strictObject({ kind: v.literal('destination'), name: v.pipe(v.string(), v.maxLength(65535)) }),
+    v.strictObject({ kind: v.literal('pageIndex'), ref: PDF_VIEWER_REFERENCE_SCHEMA }),
     v.strictObject({
         kind: v.literal('text'),
         pageNumber,
@@ -77,7 +77,7 @@ export const PDF_VIEWER_TEXT_CONTENT_SCHEMA = v.strictObject({
 const explicitDestination = v.tupleWithRest(
     [
         v.union([PDF_VIEWER_REFERENCE_SCHEMA, pageIndex]),
-        v.strictObject({name: v.picklist(['XYZ', 'Fit', 'FitH', 'FitV', 'FitR', 'FitB', 'FitBH', 'FitBV'])}),
+        v.strictObject({ name: v.picklist(['XYZ', 'Fit', 'FitH', 'FitV', 'FitR', 'FitB', 'FitBH', 'FitBV']) }),
     ],
     v.nullable(finite),
 );
@@ -104,10 +104,10 @@ const structureElement = v.strictObject({
 
 // Validate each node once, without recursive descent through untrusted IPC data.
 const structureTree = v.custom<v.InferOutput<typeof structureElement>>((tree) => {
-    const pending = [{value: tree, depth: 0}];
+    const pending = [{ value: tree, depth: 0 }];
     let visited = 0;
     while (pending.length) {
-        const {value, depth} = pending.pop()!;
+        const { value, depth } = pending.pop()!;
         if (++visited > 32_768 || depth > 129) {
             return false;
         }
@@ -122,14 +122,14 @@ const structureTree = v.custom<v.InferOutput<typeof structureElement>>((tree) =>
             return false;
         }
         for (const child of value.children) {
-            pending.push({value: child, depth: depth + 1});
+            pending.push({ value: child, depth: depth + 1 });
         }
     }
     return true;
 });
 
 export const PDF_VIEWER_DATA_SCHEMA = v.variant('kind', [
-    v.strictObject({kind: v.literal('document'), pageCount: pageNumber, hasLabels: v.boolean(), hasDestinations: v.boolean()}),
+    v.strictObject({ kind: v.literal('document'), pageCount: pageNumber, hasLabels: v.boolean(), hasDestinations: v.boolean() }),
     v.strictObject({
         kind: v.literal('page'),
         pageNumber,
@@ -141,14 +141,14 @@ export const PDF_VIEWER_DATA_SCHEMA = v.variant('kind', [
         hasStructure: v.boolean(),
     }),
     PDF_VIEWER_ANNOTATIONS_SCHEMA,
-    v.strictObject({kind: v.literal('structure'), tree: v.nullable(structureTree)}),
-    v.strictObject({kind: v.literal('sourceDpi'), dpi: v.nullable(v.pipe(finite, v.minValue(0)))}),
-    v.strictObject({kind: v.literal('stampSize'), width: pageNumber, height: pageNumber}),
-    v.strictObject({kind: v.literal('labels'), labels: v.nullable(v.array(v.string()))}),
-    v.strictObject({kind: v.literal('destination'), destination: v.nullable(explicitDestination)}),
-    v.strictObject({kind: v.literal('pageIndex'), pageIndex: v.nullable(pageIndex)}),
-    v.strictObject({kind: v.literal('text'), content: PDF_VIEWER_TEXT_CONTENT_SCHEMA}),
-    v.strictObject({kind: v.literal('unsupported')}),
+    v.strictObject({ kind: v.literal('structure'), tree: v.nullable(structureTree) }),
+    v.strictObject({ kind: v.literal('sourceDpi'), dpi: v.nullable(v.pipe(finite, v.minValue(0))) }),
+    v.strictObject({ kind: v.literal('stampSize'), width: pageNumber, height: pageNumber }),
+    v.strictObject({ kind: v.literal('labels'), labels: v.nullable(v.array(v.string())) }),
+    v.strictObject({ kind: v.literal('destination'), destination: v.nullable(explicitDestination) }),
+    v.strictObject({ kind: v.literal('pageIndex'), pageIndex: v.nullable(pageIndex) }),
+    v.strictObject({ kind: v.literal('text'), content: PDF_VIEWER_TEXT_CONTENT_SCHEMA }),
+    v.strictObject({ kind: v.literal('unsupported') }),
 ]);
 
 export type TPdfViewerQuery = v.InferOutput<typeof PDF_VIEWER_QUERY_SCHEMA>;

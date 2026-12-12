@@ -1,6 +1,6 @@
-import {isAbortError} from '@contracts/isAbortError';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getErrorMessage} from '@app/utils/error';
+import { isAbortError } from '@contracts/isAbortError';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getErrorMessage } from '@app/utils/error';
 
 export type TGuardAsyncCategory = 'background-diagnostic' | 'user-visible-operation';
 
@@ -26,7 +26,7 @@ function isExpectedCancellation(error: unknown, options: IGuardAsyncOptions) {
     }
 
     if (error && typeof error === 'object' && 'code' in error) {
-        const code = (error as {code?: unknown}).code;
+        const code = (error as { code?: unknown }).code;
         return code === 'ERR_CANCELED';
     }
 
@@ -73,7 +73,7 @@ function logGuardAsyncError(error: unknown, options: IGuardAsyncOptions) {
             category: options.category,
             error,
         },
-        {code: 'RENDERER_ASYNC_GUARD_FAILED'},
+        { code: 'RENDERER_ASYNC_GUARD_FAILED' },
     );
 }
 

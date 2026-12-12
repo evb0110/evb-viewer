@@ -1,4 +1,4 @@
-import {isRecord} from '@contracts/runtimeGuards';
+import { isRecord } from '@contracts/runtimeGuards';
 import {
     pdfSearchResultSchema,
     SEARCH_INDEX_COVERAGE_SCHEMA,
@@ -169,7 +169,7 @@ export function decodePdfSearchIndexWasmOutput(output: Uint8Array): {
         throw new Error('evb-pdf-search index returned a truncated coverage report');
     }
     const rawCoverage: unknown = JSON.parse(textDecoder.decode(output.subarray(4, 4 + coverageLen)));
-    const parsed = v.safeParse(SEARCH_INDEX_COVERAGE_SCHEMA, rawCoverage, {abortEarly: true});
+    const parsed = v.safeParse(SEARCH_INDEX_COVERAGE_SCHEMA, rawCoverage, { abortEarly: true });
     if (!parsed.success) {
         throw new Error('evb-pdf-search index returned an invalid coverage report');
     }
@@ -182,7 +182,7 @@ export function decodePdfSearchIndexWasmOutput(output: Uint8Array): {
     };
 }
 
-export {SEARCH_INDEX_COVERAGE_SCHEMA, type ISearchIndexCoverage} from '@contracts/search';
+export { SEARCH_INDEX_COVERAGE_SCHEMA, type ISearchIndexCoverage } from '@contracts/search';
 
 /** `evb-pdf-search` search output; the page count also appears at the top level. */
 export const SEARCH_INDEX_RESPONSE_SCHEMA = v.pipe(
@@ -191,7 +191,7 @@ export const SEARCH_INDEX_RESPONSE_SCHEMA = v.pipe(
         truncated: v.boolean(),
         coverage: SEARCH_INDEX_COVERAGE_SCHEMA,
     }),
-    v.transform(({results, truncated, coverage}) => ({
+    v.transform(({ results, truncated, coverage }) => ({
         results,
         truncated,
         pageCount: coverage.pageCount,
@@ -224,6 +224,6 @@ export type IPdfSearchMatchPageResponse = v.InferOutput<typeof PDF_SEARCH_MATCH_
  * Every `evb-pdf-search` index read answers `{"stale":true}` when the index is
  * missing, unreadable, or describes another revision or format.
  */
-export function isStaleSearchIndexAnswer(value: unknown): value is {stale: true} {
+export function isStaleSearchIndexAnswer(value: unknown): value is { stale: true } {
     return isRecord(value) && value.stale === true;
 }

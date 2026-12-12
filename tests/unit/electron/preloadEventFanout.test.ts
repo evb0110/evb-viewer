@@ -1,7 +1,7 @@
-import type {IpcRenderer} from 'electron';
-import {describe, expect, it, vi} from 'vitest';
-import {DJVU_PLATFORM_FEATURE} from '@contracts/djvuPlatformFeature';
-import {createPlatformFeaturePreloadClient} from '@electron/preload/ipcClient';
+import type { IpcRenderer } from 'electron';
+import { describe, expect, it, vi } from 'vitest';
+import { DJVU_PLATFORM_FEATURE } from '@contracts/djvuPlatformFeature';
+import { createPlatformFeaturePreloadClient } from '@electron/preload/ipcClient';
 
 type TEventHandler = (event: unknown, payload: unknown) => void;
 type TTestIpcRenderer = Pick<IpcRenderer, 'invoke' | 'on' | 'postMessage' | 'removeListener' | 'send'>;
@@ -37,7 +37,7 @@ function createIpcRendererHarness() {
 
 describe('preload global event fan-out', () => {
     it('retries a failed DjVu subscription for a later consumer', async () => {
-        const {ipcRenderer, invoke} = createIpcRendererHarness();
+        const { ipcRenderer, invoke } = createIpcRendererHarness();
         invoke.mockRejectedValueOnce(new Error('lazy feature is reloading'));
         const client = createPlatformFeaturePreloadClient(ipcRenderer, DJVU_PLATFORM_FEATURE);
 

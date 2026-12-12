@@ -1,23 +1,23 @@
-import {decodeJson, decodeManifest, DOCUMENTS_DIR, MANIFEST_NAME} from '@document-store/documentDirectory';
-import type {IDocumentStore} from '@document-store/documentDirectory';
-import {browserDocumentRefId, createBrowserDocumentRef, getBrowserDocumentFileName} from '@app/platform/browser/browserDocumentRefs';
-import {browserDocumentStore} from '@app/platform/browser/browserDocumentRepository';
-import {fileHandleStore} from '@app/platform/browser/browserFileHandleStore';
-import {destinationFileName, handleKeyOf} from '@app/platform/browser/browserPublication';
+import { decodeJson, decodeManifest, DOCUMENTS_DIR, MANIFEST_NAME } from '@document-store/documentDirectory';
+import type { IDocumentStore } from '@document-store/documentDirectory';
+import { browserDocumentRefId, createBrowserDocumentRef, getBrowserDocumentFileName } from '@app/platform/browser/browserDocumentRefs';
+import { browserDocumentStore } from '@app/platform/browser/browserDocumentRepository';
+import { fileHandleStore } from '@app/platform/browser/browserFileHandleStore';
+import { destinationFileName, handleKeyOf } from '@app/platform/browser/browserPublication';
 import {
     readPersistedBrowserProtectedSignedOriginal,
     restoreBrowserProtectedSignedOriginal,
 } from '@app/platform/browser/browserSignedOriginalProtection';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {createTabId} from '@contracts/windowTabs';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { createTabId } from '@contracts/windowTabs';
 import {
     createBlankWorkspaceCheckpointTab,
     decodeWorkspaceAnnotationRecovery,
     decodeWorkspaceTabDrafts,
     type IWorkspaceCheckpointTab,
 } from '@contracts/workspaceCheckpoint';
-import {isRecord} from '@contracts/runtimeGuards';
-import {BrowserLogger} from '@app/utils/browserLogger';
+import { isRecord } from '@contracts/runtimeGuards';
+import { BrowserLogger } from '@app/utils/browserLogger';
 
 const LOG_SECTION = 'workspace-recovery';
 export const isAbsent = (error: unknown) => isRecord(error) && (error.code === 'ENOENT' || error.name === 'NotFoundError');
@@ -50,12 +50,12 @@ export async function buildOrphanBrowserRecoveryTab(
                 if (isAbsent(error)) {
                     return null;
                 }
-                BrowserLogger.warn(LOG_SECTION, 'Unsaved work no workspace shows cannot be read', {path, error});
+                BrowserLogger.warn(LOG_SECTION, 'Unsaved work no workspace shows cannot be read', { path, error });
                 return undefined;
             }));
     const base = createBlankWorkspaceCheckpointTab(createTabId(), paneId);
     if (manifest === undefined) {
-        return {...base, fileName: 'Recovered document.pdf', workingCopyLost: true};
+        return { ...base, fileName: 'Recovered document.pdf', workingCopyLost: true };
     }
     if (!durable || manifest?.ext !== 'pdf') {
         return null;
@@ -95,22 +95,22 @@ export async function buildOrphanBrowserRecoveryTab(
 
 /** Opens a tab's unsaved directory here, re-arms any persisted signed-original guard, and puts its drafts back on the tab. */
 export async function restoreUnsavedBrowserRecoveryTab(
-    {annotationRecovery: _, annotationRecoveryInvalid: _i, ...tab}: IWorkspaceCheckpointTab,
+    { annotationRecovery: _, annotationRecoveryInvalid: _i, ...tab }: IWorkspaceCheckpointTab,
     ref: TDocumentRef,
     durable: IDocumentStore | null,
 ): Promise<IWorkspaceCheckpointTab> {
     browserDocumentStore.nameSource(ref, tab.sourceRef ?? ref);
     const doc = await browserDocumentStore.documentOf(ref);
     if (!doc) {
-        return {...tab, workingCopyLost: true};
+        return { ...tab, workingCopyLost: true };
     }
     const protectedSignedOriginal = await restoreBrowserProtectedSignedOriginal(ref, doc.id, tab, durable?.port ?? null);
     return {
         ...tab,
-        ...(protectedSignedOriginal ? {requiresSaveAsOnFirstSave: true} : {}),
+        ...(protectedSignedOriginal ? { requiresSaveAsOnFirstSave: true } : {}),
         isDirty: true,
         ...decodeWorkspaceTabDrafts(doc.state().drafts, (issue) =>
-            BrowserLogger.warn(LOG_SECTION, 'Ignored malformed drafts', {directory: doc.id, ref, issue}),
+            BrowserLogger.warn(LOG_SECTION, 'Ignored malformed drafts', { directory: doc.id, ref, issue }),
         ),
     };
 }

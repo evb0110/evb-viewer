@@ -7,11 +7,11 @@ import type {
     IPdfNativeShapesMutation,
     IPdfNativeTextBoxMutation,
 } from '@contracts/electronApiDocuments';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import {parseCompactPdfAnnotationRef} from '@contracts/pdfAnnotationRefs';
-import {PDF_NATIVE_MUTATION_LIMITS} from '@contracts/nativePdfMutations';
-import {PDF_NATIVE_IDENTITY_BINDING_LIMITS} from '@contracts/nativePdfIdentityBindings';
-import type {IPdfNativeMutationContinuation, TPdfNativeMutationContinuationFamily} from '@contracts/nativePdfMutations';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import { parseCompactPdfAnnotationRef } from '@contracts/pdfAnnotationRefs';
+import { PDF_NATIVE_MUTATION_LIMITS } from '@contracts/nativePdfMutations';
+import { PDF_NATIVE_IDENTITY_BINDING_LIMITS } from '@contracts/nativePdfIdentityBindings';
+import type { IPdfNativeMutationContinuation, TPdfNativeMutationContinuationFamily } from '@contracts/nativePdfMutations';
 
 function fail(message: string, _options?: unknown): never {
     throw new Error(message);
@@ -103,7 +103,7 @@ export function collectExpectedNativeIdentityIds(mutations: IPdfNativeMutationSe
     }
     return [...ids];
 }
-export type TPdfNativeMutationChunk = IPdfNativeMutationSet & {continuation?: IPdfNativeMutationContinuation};
+export type TPdfNativeMutationChunk = IPdfNativeMutationSet & { continuation?: IPdfNativeMutationContinuation };
 
 function sliceIntoChunks<T>(value: readonly T[], chunkSize: number): T[][] {
     if (value.length === 0) {
@@ -131,7 +131,7 @@ function splitBookmarkItems(items: readonly IPdfBookmarkEntry[]): IBookmarkMutat
         }
         chunks.push({
             items: current,
-            ...(bookmarkPath.length === 0 ? {} : {bookmarkPath}),
+            ...(bookmarkPath.length === 0 ? {} : { bookmarkPath }),
         });
         current = [];
         currentCount = 0;
@@ -176,7 +176,7 @@ function splitBookmarkItems(items: readonly IPdfBookmarkEntry[]): IBookmarkMutat
     };
 
     if (items.length === 0) {
-        return [{items: []}];
+        return [{ items: [] }];
     }
     emitLevel(items, []);
     return chunks;
@@ -252,11 +252,11 @@ function splitShapeMutation(shapes: IPdfNativeShapesMutation, identityChunkItems
         while (shapeIndex < shapes.shapes.length && chunkShapes.length < Math.min(PDF_NATIVE_MUTATION_LIMITS.shapes, identityChunkItems)) {
             const shape = shapes.shapes[shapeIndex];
             if (shape === undefined) {
-                fail('shape mutations contain an invalid shape entry', {errorKind: 'error'});
+                fail('shape mutations contain an invalid shape entry', { errorKind: 'error' });
             }
             const points = shapePointCount(shape);
             if (points > PDF_NATIVE_MUTATION_LIMITS.shapePoints) {
-                fail('shape mutations contain a shape that exceeds the point limit', {errorKind: 'error'});
+                fail('shape mutations contain a shape that exceeds the point limit', { errorKind: 'error' });
             }
             const nextPointCount = pointCount + points;
             const nextChunkItemCount = chunkItemCount + shapeNativeChunkItemCount(shape);
@@ -271,7 +271,7 @@ function splitShapeMutation(shapes: IPdfNativeShapesMutation, identityChunkItems
                 nextPointCount > PDF_NATIVE_MUTATION_LIMITS.shapeChunkPoints ||
                 nextChunkItemCount > PDF_NATIVE_MUTATION_LIMITS.collectionItems
             ) {
-                fail('shape mutations contain a chunk that exceeds the point limit', {errorKind: 'error'});
+                fail('shape mutations contain a chunk that exceeds the point limit', { errorKind: 'error' });
             }
             chunkShapes.push(shape);
             pointCount = nextPointCount;
@@ -307,16 +307,16 @@ function splitMarkupMutation(markup: IPdfNativeMarkupMutation, identityChunkItem
                 break;
             }
             if (nextGeometryCount > PDF_NATIVE_MUTATION_LIMITS.markupGeometryItems) {
-                fail('text-markup mutations contain a hint that exceeds the geometry limit', {errorKind: 'error'});
+                fail('text-markup mutations contain a hint that exceeds the geometry limit', { errorKind: 'error' });
             }
             hints.push(hint);
             geometryCount = nextGeometryCount;
             hintIndex += 1;
         }
         if (hints.length === 0) {
-            fail('text-markup mutations could not be split into bounded chunks', {errorKind: 'error'});
+            fail('text-markup mutations could not be split into bounded chunks', { errorKind: 'error' });
         }
-        chunks.push({hints});
+        chunks.push({ hints });
     }
     return chunks;
 }
@@ -391,11 +391,11 @@ export function splitPdfNativeMutationSetIntoBoundedChunks(mutations: IPdfNative
             break;
         }
         noteChunks.push({
-            ...(updates.length > 0 ? {updates} : {}),
-            ...(geometryUpdates.length > 0 ? {geometryUpdates} : {}),
-            ...(placedImageGeometryUpdates.length > 0 ? {placedImageGeometryUpdates} : {}),
-            ...(freeTextNotes.length > 0 ? {freeTextNotes} : {}),
-            ...(deletes.length > 0 ? {deletes} : {}),
+            ...(updates.length > 0 ? { updates } : {}),
+            ...(geometryUpdates.length > 0 ? { geometryUpdates } : {}),
+            ...(placedImageGeometryUpdates.length > 0 ? { placedImageGeometryUpdates } : {}),
+            ...(freeTextNotes.length > 0 ? { freeTextNotes } : {}),
+            ...(deletes.length > 0 ? { deletes } : {}),
         });
     }
 
@@ -410,7 +410,7 @@ export function splitPdfNativeMutationSetIntoBoundedChunks(mutations: IPdfNative
     const pageCropRemovalChunks = mutations.pageCropRemovals?.length
         ? sliceIntoChunks(mutations.pageCropRemovals, PDF_NATIVE_MUTATION_LIMITS.pageGeometryMutations)
         : [];
-    const {pageLabels: pageLabelsMutation, bookmarks: bookmarksMutation, shapes: shapesMutation} = mutations;
+    const { pageLabels: pageLabelsMutation, bookmarks: bookmarksMutation, shapes: shapesMutation } = mutations;
     const pageLabelChunks =
         pageLabelsMutation === undefined
             ? []
@@ -421,10 +421,10 @@ export function splitPdfNativeMutationSetIntoBoundedChunks(mutations: IPdfNative
     const bookmarkChunks =
         bookmarksMutation === undefined
             ? []
-            : splitBookmarkItems(bookmarksMutation.items).map(({items, bookmarkPath}) => ({
+            : splitBookmarkItems(bookmarksMutation.items).map(({ items, bookmarkPath }) => ({
                   ...bookmarksMutation,
                   items,
-                  ...(bookmarkPath === undefined ? {} : {bookmarkPath}),
+                  ...(bookmarkPath === undefined ? {} : { bookmarkPath }),
               }));
     const shapeChunks = shapesMutation === undefined ? [] : splitShapeMutation(shapesMutation, identityChunkItems);
     const markupChunks = mutations.markup === undefined ? [] : splitMarkupMutation(mutations.markup, identityChunkItems);
@@ -512,12 +512,12 @@ export function splitPdfNativeMutationSetIntoBoundedChunks(mutations: IPdfNative
         'bookmarks',
         bookmarkChunks,
         (chunk, value) => {
-            const {bookmarkPath: _bookmarkPath, ...bookmarks} = value as typeof value & {bookmarkPath?: number[]};
+            const { bookmarkPath: _bookmarkPath, ...bookmarks } = value as typeof value & { bookmarkPath?: number[] };
             chunk.bookmarks = bookmarks;
         },
         (value) => {
-            const bookmarkPath = (value as typeof value & {bookmarkPath?: number[]}).bookmarkPath;
-            return bookmarkPath === undefined ? {} : {bookmarkPath};
+            const bookmarkPath = (value as typeof value & { bookmarkPath?: number[] }).bookmarkPath;
+            return bookmarkPath === undefined ? {} : { bookmarkPath };
         },
     );
     if (shapesMutation !== undefined) {

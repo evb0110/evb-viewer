@@ -1,11 +1,11 @@
-import type {ComputedRef, Ref} from 'vue';
-import {whenever} from '@vueuse/core';
-import {clamp} from 'es-toolkit/math';
-import {usePdfDrag} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfDrag';
-import {isSelectionInteractionTool, isSelectionMarkupTool} from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
-import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
-import type {IAnnotationSettings, TAnnotationTool} from '@app/types/annotations';
-import type {IPdfViewportWritePort} from '@app/modules/pdf-viewer/runtime/viewport/pdfViewportWritePort';
+import type { ComputedRef, Ref } from 'vue';
+import { whenever } from '@vueuse/core';
+import { clamp } from 'es-toolkit/math';
+import { usePdfDrag } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfDrag';
+import { isSelectionInteractionTool, isSelectionMarkupTool } from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
+import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
+import type { IAnnotationSettings, TAnnotationTool } from '@app/types/annotations';
+import type { IPdfViewportWritePort } from '@app/modules/pdf-viewer/runtime/viewport/pdfViewportWritePort';
 
 interface IUsePdfViewerSelectionToolStateOptions {
     dragMode: ComputedRef<boolean>;
@@ -30,7 +30,7 @@ export const usePdfViewerSelectionToolState = (options: IUsePdfViewerSelectionTo
             return null;
         }
         const settings = options.annotationSettings.value ?? DEFAULT_ANNOTATION_SETTINGS;
-        const {color, opacity} = (() => {
+        const { color, opacity } = (() => {
             if (options.annotationTool.value === 'underline') {
                 return {
                     color: settings.underlineColor,
@@ -55,7 +55,7 @@ export const usePdfViewerSelectionToolState = (options: IUsePdfViewerSelectionTo
             };
         })();
         const opacityPercent = Math.round(clamp(opacity, 0, 1) * 100);
-        return {'--app-pdf-text-selection-bg': `color-mix(in srgb, ${color} ${opacityPercent}%, transparent)`};
+        return { '--app-pdf-text-selection-bg': `color-mix(in srgb, ${color} ${opacityPercent}%, transparent)` };
     });
 
     const drag = usePdfDrag(() => isViewerPanDragModeActive.value, options.viewportWritePort);

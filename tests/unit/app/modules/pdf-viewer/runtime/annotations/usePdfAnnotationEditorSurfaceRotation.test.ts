@@ -1,15 +1,15 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {computed, effectScope, shallowRef} from 'vue';
-import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
-import {AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
-import {AnnotationStore} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
-import {usePdfAppAnnotationHistory} from '@app/modules/pdf-viewer/runtime/annotations/usePdfAppAnnotationHistory';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { computed, effectScope, shallowRef } from 'vue';
+import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
+import { AnnotationApplication } from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import { AnnotationStore } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+import { usePdfAppAnnotationHistory } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAppAnnotationHistory';
 import {
     usePdfAnnotationEditorSurface,
     type IAnnotationEditorSurface,
 } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
-import {useAnnotationStoreSnapshot} from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
-import type {IAnnotationMarkerRect, TAnnotationTool} from '@app/types/annotations';
+import { useAnnotationStoreSnapshot } from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
+import type { IAnnotationMarkerRect, TAnnotationTool } from '@app/types/annotations';
 
 const rect: IAnnotationMarkerRect = {
     left: 0.1,
@@ -75,8 +75,8 @@ function createSurfaceHarness(
             onCreationCompleted,
             onTextBoxDraftChanged,
             getTextBoxDraftText: (id) => draftTexts.get(id) ?? null,
-            ...(options.getPageGeometry ? {getPageGeometry: options.getPageGeometry} : {}),
-            ...(history ? {runHistoryTransaction: history.runTransaction} : {}),
+            ...(options.getPageGeometry ? { getPageGeometry: options.getPageGeometry } : {}),
+            ...(history ? { runHistoryTransaction: history.runTransaction } : {}),
         }),
     )!;
     return {
@@ -94,7 +94,7 @@ describe('usePdfAnnotationEditorSurface rotation', () => {
     };
 
     it('rotates each selected text and image by its own angle in one undoable operation', () => {
-        const {surface, annotationApplication} = createSurfaceHarness({
+        const { surface, annotationApplication } = createSurfaceHarness({
             getPageGeometry: () => portraitGeometry,
             withHistory: true,
         });
@@ -105,7 +105,7 @@ describe('usePdfAnnotationEditorSurface rotation', () => {
                 left: 0.4,
                 top: 0.4,
             },
-            {rotation: 270},
+            { rotation: 270 },
         );
         const image = surface.createStampAt(
             0,
@@ -120,13 +120,13 @@ describe('usePdfAnnotationEditorSurface rotation', () => {
                 byteLength: 4,
                 sha256: 'a'.repeat(64),
             },
-            {rotation: 37},
+            { rotation: 37 },
         );
         surface.select([box.identity.id, image.identity.id]);
         const original = annotationApplication.value.store.list();
         expect(surface.canRotateSelectedAnnotations(90)).toBe(true);
         expect(annotationApplication.value.store.list()).toEqual(original);
-        expect(surface.updateSelectedAnnotationProperties({rotationDelta: 90})).toBe(true);
+        expect(surface.updateSelectedAnnotationProperties({ rotationDelta: 90 })).toBe(true);
         expect(annotationApplication.value.store.get(box.identity.id)).toMatchObject({
             rotation: 0,
             rect: box.rect,
@@ -148,11 +148,11 @@ describe('usePdfAnnotationEditorSurface rotation', () => {
     });
 
     it('checks pending text read-only and commits before rotation', async () => {
-        const {surface, annotationApplication, history} = createSurfaceHarness({
+        const { surface, annotationApplication, history } = createSurfaceHarness({
             getPageGeometry: () => portraitGeometry,
             withHistory: true,
         });
-        const box = surface.createTextBoxAt(0, rect, {text: 'Existing text'});
+        const box = surface.createTextBoxAt(0, rect, { text: 'Existing text' });
         const draftRect = shallowRef({
             left: 0.01,
             top: 0.01,
@@ -170,7 +170,7 @@ describe('usePdfAnnotationEditorSurface rotation', () => {
                 text: 'Pending text',
                 rect: draftRect.value,
             });
-            surface.endTextEditing(box.identity.id, {restoreFocus: false});
+            surface.endTextEditing(box.identity.id, { restoreFocus: false });
         };
         surface.registerPageInteraction(0, {
             commitTextDraft: commitDraft,
@@ -190,7 +190,7 @@ describe('usePdfAnnotationEditorSurface rotation', () => {
             height: 0.15,
         };
         expect(surface.canRotateSelectedAnnotations(90)).toBe(false);
-        expect(surface.updateSelectedAnnotationProperties({rotationDelta: 90})).toBe(false);
+        expect(surface.updateSelectedAnnotationProperties({ rotationDelta: 90 })).toBe(false);
         completion.resolve(undefined);
         await Promise.resolve();
         expect(annotationApplication.value.store.list()).toEqual(original);
@@ -207,7 +207,7 @@ describe('usePdfAnnotationEditorSurface rotation', () => {
         // Unchanged text with a measured nonempty rectangle is still unaccepted geometry.
         surface.setTextBoxDraftPending(box.identity.id, box.text);
         expect(surface.canRotateSelectedAnnotations(90)).toBe(false);
-        expect(surface.updateSelectedAnnotationProperties({rotationDelta: 90})).toBe(false);
+        expect(surface.updateSelectedAnnotationProperties({ rotationDelta: 90 })).toBe(false);
         expect(annotationApplication.value.store.list()).toEqual(original);
         surface.setTextBoxDraftPending(box.identity.id, 'Pending text');
         refuseCompletion = false;
@@ -219,7 +219,7 @@ describe('usePdfAnnotationEditorSurface rotation', () => {
             rotation: 0,
         });
         expect(surface.canRotateSelectedAnnotations(90)).toBe(true);
-        expect(surface.updateSelectedAnnotationProperties({rotationDelta: 90})).toBe(true);
+        expect(surface.updateSelectedAnnotationProperties({ rotationDelta: 90 })).toBe(true);
         const updated = annotationApplication.value.store.get(box.identity.id);
         expect(updated).toMatchObject({
             text: 'Pending text',

@@ -1,4 +1,4 @@
-import type {IDocumentViewportSessionState} from '@app/modules/document-viewer/runtime/documentOpenSurfaceReducer';
+import type { IDocumentViewportSessionState } from '@app/modules/document-viewer/runtime/documentOpenSurfaceReducer';
 
 interface IDocumentOpenSurfaceProjectionSnapshot {
     readonly phase: string;

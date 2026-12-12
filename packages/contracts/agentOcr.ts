@@ -5,7 +5,7 @@ import {
     OCR_REPLACE_ALL_UNACKNOWLEDGED_PROBLEM,
     OCR_TEXT_SUPERSESSION_POLICIES,
 } from '@contracts/electronApiOcr';
-import {AVAILABLE_OCR_LANGUAGES, OCR_MAX_LANGUAGES_PER_PAGE, validateOcrLanguageSelection} from '@contracts/ocrLanguages';
+import { AVAILABLE_OCR_LANGUAGES, OCR_MAX_LANGUAGES_PER_PAGE, validateOcrLanguageSelection } from '@contracts/ocrLanguages';
 import * as v from 'valibot';
 
 const AGENT_OCR_PAGE_RANGES = ['all', 'current', 'custom'] as const;
@@ -69,7 +69,7 @@ const advertisedPageSegmentationModeField = sharedRuleField(
 );
 const advertisedReplaceAllAcknowledgedField = sharedRuleField(
     (value) => (typeof value === 'boolean' ? null : REPLACE_ALL_ACKNOWLEDGED_NOT_BOOLEAN_PROBLEM),
-    {type: 'boolean'},
+    { type: 'boolean' },
     'Required and must be true when the run replaces all existing text, whether supersessionPolicy says replace-all or the OCR popup is already set to it.',
 );
 
@@ -117,11 +117,11 @@ export const AGENT_OCR_RUN_INPUT_SCHEMA = v.pipe(
     ),
     v.metadata({
         if: {
-            properties: {supersessionPolicy: {const: 'replace-all'}},
+            properties: { supersessionPolicy: { const: 'replace-all' } },
             required: ['supersessionPolicy'],
         },
         then: {
-            properties: {replaceAllAcknowledged: {const: true}},
+            properties: { replaceAllAcknowledged: { const: true } },
             required: ['replaceAllAcknowledged'],
         },
     }),
@@ -147,38 +147,38 @@ const agentOcrRunOptionsSchema = v.fallback(
 
 export const AGENT_OCR_RUN_OPTIONS_SCHEMA = v.pipe(
     agentOcrRunOptionsSchema,
-    v.rawTransform(({dataset, addIssue, NEVER}) => {
+    v.rawTransform(({ dataset, addIssue, NEVER }) => {
         const options: v.InferOutput<typeof agentOcrRunOptionsSchema> = dataset.value;
         const languageSelection = options.languages === undefined ? undefined : validateOcrLanguageSelection(options.languages);
         if (languageSelection?.ok === false) {
-            addIssue({message: languageSelection.problem});
+            addIssue({ message: languageSelection.problem });
             return NEVER;
         }
-        const {pageSegmentationMode} = options;
+        const { pageSegmentationMode } = options;
         if (pageSegmentationMode !== undefined && !isSupportedPageSegmentationMode(pageSegmentationMode)) {
-            addIssue({message: `pageSegmentationMode ${UNSUPPORTED_PAGE_SEGMENTATION_MODE_PROBLEM}`});
+            addIssue({ message: `pageSegmentationMode ${UNSUPPORTED_PAGE_SEGMENTATION_MODE_PROBLEM}` });
             return NEVER;
         }
-        const {replaceAllAcknowledged} = options;
+        const { replaceAllAcknowledged } = options;
         if (replaceAllAcknowledged !== undefined && typeof replaceAllAcknowledged !== 'boolean') {
-            addIssue({message: REPLACE_ALL_ACKNOWLEDGED_NOT_BOOLEAN_PROBLEM});
+            addIssue({ message: REPLACE_ALL_ACKNOWLEDGED_NOT_BOOLEAN_PROBLEM });
             return NEVER;
         }
         if (!isOcrSupersessionAcknowledged(options.supersessionPolicy, replaceAllAcknowledged)) {
-            addIssue({message: OCR_REPLACE_ALL_UNACKNOWLEDGED_PROBLEM});
+            addIssue({ message: OCR_REPLACE_ALL_UNACKNOWLEDGED_PROBLEM });
             return NEVER;
         }
         const customRange = options.customRange?.trim();
         return {
-            ...(options.pageRange === undefined ? {} : {pageRange: options.pageRange}),
-            ...(customRange ? {customRange} : {}),
-            ...(languageSelection === undefined ? {} : {languages: languageSelection.languages}),
-            ...(options.qualityProfile === undefined ? {} : {qualityProfile: options.qualityProfile}),
-            ...(options.preprocessingMode === undefined ? {} : {preprocessingMode: options.preprocessingMode}),
-            ...(pageSegmentationMode === undefined ? {} : {pageSegmentationMode}),
-            ...(options.supersessionPolicy === undefined ? {} : {supersessionPolicy: options.supersessionPolicy}),
-            ...(replaceAllAcknowledged === undefined ? {} : {replaceAllAcknowledged}),
-            ...(options.open === undefined ? {} : {open: options.open}),
+            ...(options.pageRange === undefined ? {} : { pageRange: options.pageRange }),
+            ...(customRange ? { customRange } : {}),
+            ...(languageSelection === undefined ? {} : { languages: languageSelection.languages }),
+            ...(options.qualityProfile === undefined ? {} : { qualityProfile: options.qualityProfile }),
+            ...(options.preprocessingMode === undefined ? {} : { preprocessingMode: options.preprocessingMode }),
+            ...(pageSegmentationMode === undefined ? {} : { pageSegmentationMode }),
+            ...(options.supersessionPolicy === undefined ? {} : { supersessionPolicy: options.supersessionPolicy }),
+            ...(replaceAllAcknowledged === undefined ? {} : { replaceAllAcknowledged }),
+            ...(options.open === undefined ? {} : { open: options.open }),
         };
     }),
 );

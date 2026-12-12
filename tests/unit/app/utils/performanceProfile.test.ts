@@ -1,4 +1,4 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     PDF_BUFFER_MAX_CANVAS_PIXELS_DEFAULT,
     PDF_BUFFER_MAX_CANVAS_PIXELS_LOW_MEMORY,
@@ -19,10 +19,10 @@ import {
     resolveBrowserEstimatedMemoryGiB,
     resolvePerformanceProfile,
 } from '@app/utils/performanceProfile';
-import {resolvePdfRenderPerformancePolicy} from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
+import { resolvePdfRenderPerformancePolicy } from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
 
-vi.mock('@app/utils/electronPlatformBridge', () => ({getRawElectronPlatformApi: () => undefined}));
-vi.mock('@app/utils/browserSettingsPersistence', () => ({readBrowserPerformanceModeSnapshot: () => 'auto'}));
+vi.mock('@app/utils/electronPlatformBridge', () => ({ getRawElectronPlatformApi: () => undefined }));
+vi.mock('@app/utils/browserSettingsPersistence', () => ({ readBrowserPerformanceModeSnapshot: () => 'auto' }));
 
 afterEach(() => {
     resetPerformanceProfileCacheForTests();
@@ -50,11 +50,11 @@ describe('resolvePerformanceProfile', () => {
             performanceMode: 'low',
             tier: 'low',
         });
-        expect(resolvePerformanceProfile({})).toMatchObject({performanceMode: 'auto'});
+        expect(resolvePerformanceProfile({})).toMatchObject({ performanceMode: 'auto' });
     });
 
     it('classifies small browsers as low on evidence of few cores, little memory or a mobile device', () => {
-        expect(resolvePerformanceProfile({hardwareConcurrency: 2}).tier).toBe('low');
+        expect(resolvePerformanceProfile({ hardwareConcurrency: 2 }).tier).toBe('low');
         expect(
             resolvePerformanceProfile({
                 deviceMemory: 4,
@@ -95,7 +95,7 @@ describe('resolvePerformanceProfile', () => {
             maxTouchPoints: 0,
             mobile: false,
         },
-    ])('reads $name from the browser navigator', ({userAgent, maxTouchPoints, mobile}) => {
+    ])('reads $name from the browser navigator', ({ userAgent, maxTouchPoints, mobile }) => {
         vi.stubGlobal('window', {});
         vi.stubGlobal('document', {});
         vi.stubGlobal('navigator', {
@@ -147,8 +147,8 @@ describe('resolvePerformanceProfile', () => {
             tier: 'low',
             mobile: true,
         });
-        expect(resolveBrowserEstimatedMemoryGiB({hardwareConcurrency: 16, userAgent: firefoxDesktopUa})).toBe(8);
-        expect(resolveBrowserEstimatedMemoryGiB({hardwareConcurrency: 4, userAgent: firefoxDesktopUa})).toBe(6);
+        expect(resolveBrowserEstimatedMemoryGiB({ hardwareConcurrency: 16, userAgent: firefoxDesktopUa })).toBe(8);
+        expect(resolveBrowserEstimatedMemoryGiB({ hardwareConcurrency: 4, userAgent: firefoxDesktopUa })).toBe(6);
 
         // High-core macOS Safari omits deviceMemory: avoids low tier (not throttled to 4 GiB / 1-render mode)
         // while staying at medium tier (6 GiB estimate) to protect WebKit's tighter linear-memory/canvas ceiling.
@@ -164,14 +164,14 @@ describe('resolvePerformanceProfile', () => {
             concurrentPdfRenders: PDF_RENDER_CONCURRENCY_DEFAULT,
             settledMaxCanvasPixels: PDF_SETTLED_MAX_CANVAS_PIXELS_DEFAULT,
         });
-        expect(resolveBrowserEstimatedMemoryGiB({hardwareConcurrency: 16, userAgent: safariMacUa})).toBe(6);
+        expect(resolveBrowserEstimatedMemoryGiB({ hardwareConcurrency: 16, userAgent: safariMacUa })).toBe(6);
 
         // Mobile WebKit, low-CPU Firefox, and explicit deviceMemory <= 4 stay constrained.
-        expect(resolveBrowserEstimatedMemoryGiB({hardwareConcurrency: 6, userAgent: safariIosUa})).toBe(4);
-        expect(resolveBrowserEstimatedMemoryGiB({hardwareConcurrency: 2, userAgent: firefoxDesktopUa})).toBe(4);
-        expect(resolvePerformanceProfile({hardwareConcurrency: 2, userAgent: firefoxDesktopUa}).tier).toBe('low');
-        expect(resolveBrowserEstimatedMemoryGiB({deviceMemory: 4, hardwareConcurrency: 16, userAgent: chromeDesktopUa})).toBe(4);
-        expect(resolveBrowserEstimatedMemoryGiB({deviceMemory: 8, hardwareConcurrency: 16, userAgent: chromeDesktopUa})).toBe(8);
+        expect(resolveBrowserEstimatedMemoryGiB({ hardwareConcurrency: 6, userAgent: safariIosUa })).toBe(4);
+        expect(resolveBrowserEstimatedMemoryGiB({ hardwareConcurrency: 2, userAgent: firefoxDesktopUa })).toBe(4);
+        expect(resolvePerformanceProfile({ hardwareConcurrency: 2, userAgent: firefoxDesktopUa }).tier).toBe('low');
+        expect(resolveBrowserEstimatedMemoryGiB({ deviceMemory: 4, hardwareConcurrency: 16, userAgent: chromeDesktopUa })).toBe(4);
+        expect(resolveBrowserEstimatedMemoryGiB({ deviceMemory: 8, hardwareConcurrency: 16, userAgent: chromeDesktopUa })).toBe(8);
     });
 
     it('does not classify the server by its own CPUs while rendering without a document', () => {
@@ -269,12 +269,12 @@ describe('resolvePerformanceProfile', () => {
             fallback: 'WebKit WebGL',
             expected: false,
         },
-    ])('probes detached WebGL once for $name, releases context, and never logs raw strings', ({unmasked, fallback, expected}) => {
+    ])('probes detached WebGL once for $name, releases context, and never logs raw strings', ({ unmasked, fallback, expected }) => {
         const loseContext = vi.fn();
         const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
         const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
         const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
-        const createdCanvases: Array<{width: number; height: number}> = [];
+        const createdCanvases: Array<{ width: number; height: number }> = [];
         const mockDocument = {
             createElement: vi.fn(() => {
                 const canvas = {
@@ -288,10 +288,10 @@ describe('resolvePerformanceProfile', () => {
                             RENDERER: 0x1f01,
                             getExtension: (name: string) => {
                                 if (name === 'WEBGL_debug_renderer_info' && unmasked !== null) {
-                                    return {UNMASKED_RENDERER_WEBGL: 0x9246};
+                                    return { UNMASKED_RENDERER_WEBGL: 0x9246 };
                                 }
                                 if (name === 'WEBGL_lose_context') {
-                                    return {loseContext};
+                                    return { loseContext };
                                 }
                                 return null;
                             },
@@ -315,7 +315,7 @@ describe('resolvePerformanceProfile', () => {
         expect(probeBrowserSoftwareWebGl(mockDocument)).toBe(expected);
         expect(loseContext).toHaveBeenCalledOnce();
         expect(createdCanvases).toHaveLength(1);
-        expect(createdCanvases[0]).toMatchObject({width: 0, height: 0});
+        expect(createdCanvases[0]).toMatchObject({ width: 0, height: 0 });
         expect(logSpy).not.toHaveBeenCalled();
         expect(warnSpy).not.toHaveBeenCalled();
         expect(infoSpy).not.toHaveBeenCalled();

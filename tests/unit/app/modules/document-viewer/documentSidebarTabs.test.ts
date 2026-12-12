@@ -1,9 +1,9 @@
-import {describe, expect, it} from 'vitest';
-import type {Ref} from 'vue';
-import type {IDocumentSidebarCapabilities, TDocumentSidebarTab} from '@app/modules/document-viewer/sidebar/documentSidebarTabs';
-import {reconcileDocumentSidebarTab, resolveDocumentSidebarTabs} from '@app/modules/document-viewer/sidebar/documentSidebarTabs';
-import {useDocumentSidebarCapabilitySession} from '@app/modules/document-viewer/sidebar/useDocumentSidebarCapabilitySession';
-import {computed, ref} from 'vue';
+import { describe, expect, it } from 'vitest';
+import type { Ref } from 'vue';
+import type { IDocumentSidebarCapabilities, TDocumentSidebarTab } from '@app/modules/document-viewer/sidebar/documentSidebarTabs';
+import { reconcileDocumentSidebarTab, resolveDocumentSidebarTabs } from '@app/modules/document-viewer/sidebar/documentSidebarTabs';
+import { useDocumentSidebarCapabilitySession } from '@app/modules/document-viewer/sidebar/useDocumentSidebarCapabilitySession';
+import { computed, ref } from 'vue';
 
 function createSession(options: {
     capabilities?: Ref<IDocumentSidebarCapabilities>;

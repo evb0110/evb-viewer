@@ -1,7 +1,7 @@
-import {createHash} from 'node:crypto';
-import {closeSync, openSync, readSync, statSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {getUpdaterMetadataFileNames} from './policy.mjs';
+import { createHash } from 'node:crypto';
+import { closeSync, openSync, readSync, statSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { getUpdaterMetadataFileNames } from './policy.mjs';
 
 const HASH_BUFFER_BYTES = 1024 * 1024;
 
@@ -71,7 +71,7 @@ function readMetadataEntries(metadataFileName, metadataText) {
     for (const line of metadataText.split(/\r?\n/u)) {
         const url = line.match(/^\s*-\s+url:\s*(.+?)\s*$/u)?.[1];
         if (url !== undefined) {
-            current = {url: url.replace(/^['"]|['"]$/gu, '')};
+            current = { url: url.replace(/^['"]|['"]$/gu, '') };
             entries.push(current);
             continue;
         }
@@ -111,10 +111,10 @@ function readMetadataEntries(metadataFileName, metadataText) {
 }
 
 /** @param {IUpdaterArtifactIntegrityOptions} options */
-export function assertUpdaterArtifactIntegrity({artifactNames, artifactsDir, readArtifactInfo, readMetadataText}) {
+export function assertUpdaterArtifactIntegrity({ artifactNames, artifactsDir, readArtifactInfo, readMetadataText }) {
     const readCachedArtifactInfo = createCachedArtifactInfoReader(artifactsDir, readArtifactInfo);
     for (const metadataFileName of getUpdaterMetadataFileNames(artifactNames)) {
-        const {entries, topLevelEntry} = readMetadataEntries(metadataFileName, readMetadataText(metadataFileName));
+        const { entries, topLevelEntry } = readMetadataEntries(metadataFileName, readMetadataText(metadataFileName));
         if (topLevelEntry) {
             const matchingEntry = entries.find((entry) => entry.url === topLevelEntry.url);
             if (

@@ -1,6 +1,6 @@
-import type {TAnnotationTool, TMarkupSubtype} from '@app/types/annotations';
-import type {IAnnotationTextSelectionSnapshot} from '@app/modules/pdf-viewer/runtime/annotations/useAnnotationTextSelectionCache';
-import type {TAnnotationCreationOutcome} from '@app/modules/pdf-viewer/engine/annotations/annotationCreationOutcome';
+import type { TAnnotationTool, TMarkupSubtype } from '@app/types/annotations';
+import type { IAnnotationTextSelectionSnapshot } from '@app/modules/pdf-viewer/runtime/annotations/useAnnotationTextSelectionCache';
+import type { TAnnotationCreationOutcome } from '@app/modules/pdf-viewer/engine/annotations/annotationCreationOutcome';
 
 export interface IAnnotationMarkupStyle {
     color: string | null;
@@ -20,7 +20,7 @@ interface ICreateAnnotationSelectionLifecycleOptions {
     getActiveTool: () => TAnnotationTool;
     // Live until the commit: an explicit command that joins replaces its intent.
     create: (
-        request: IAnnotationSelectionCreationRequest & {range: Range},
+        request: IAnnotationSelectionCreationRequest & { range: Range },
         isRequestCurrent: () => boolean,
     ) => Promise<TAnnotationCreationOutcome>;
     consumeSelection: (selection: IAnnotationTextSelectionSnapshot) => void;
@@ -36,7 +36,7 @@ export const createAnnotationSelectionLifecycle = (options: ICreateAnnotationSel
     const pending = new Map<
         string,
         {
-            request: IAnnotationSelectionCreationRequest & {range: Range};
+            request: IAnnotationSelectionCreationRequest & { range: Range };
             outcome: Promise<TAnnotationCreationOutcome>;
         }
     >();
@@ -83,7 +83,7 @@ export const createAnnotationSelectionLifecycle = (options: ICreateAnnotationSel
         const isRequestCurrent = () => !live.requireActiveTool || (options.getActiveTool() === request.tool && requestEpoch === toolEpoch);
         const outcome = (async () => {
             if (!isRequestCurrent()) {
-                return {status: 'cancelled'} as const;
+                return { status: 'cancelled' } as const;
             }
             const result = await options.create(live, isRequestCurrent);
             // `create` checks the request before the canonical transaction.

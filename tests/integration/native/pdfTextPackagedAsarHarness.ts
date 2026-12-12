@@ -6,23 +6,23 @@
 // locates the staged `evb-pdf-page-ops.wasm` inside `app.asar.unpacked`, and
 // the real search/OCR code drives the unpacked `pdf-text` worker bundle
 // through an injected hosted lane transport with zero PDF.js assets packaged.
-import {EventEmitter} from 'node:events';
-import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {Worker} from 'node:worker_threads';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
+import { EventEmitter } from 'node:events';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
 import {
     extractPdfAppendedPageTextBoxes,
     probePdfOcrPageBatches,
     setPdfTextLaneFactoryForTests,
     streamPdfWorkerPageTexts,
 } from '@electron/features/search/pdfPageTexts';
-import type {IDesktopEngineLane, IDesktopEngineLaneReadyInfo} from '@electron/utils/desktopEngineHostClient';
-import {getErrorMessage} from '@electron/utils/error';
-import {resolveUnpackedWorkerPath, runResultWorkerTask} from '@electron/utils/workerTask';
-import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
+import type { IDesktopEngineLane, IDesktopEngineLaneReadyInfo } from '@electron/utils/desktopEngineHostClient';
+import { getErrorMessage } from '@electron/utils/error';
+import { resolveUnpackedWorkerPath, runResultWorkerTask } from '@electron/utils/workerTask';
+import { WORKER_BUNDLES_BY_ID } from '@electron-worker-bundles/electronWorkerBundles.js';
 
 interface IHarnessInput {
     resourcesPath: string;
@@ -57,7 +57,7 @@ function createPackagedPdfTextLane(
     let failure: Error | undefined;
     const worker = new Worker(workerPath, {
         workerData,
-        ...(resourceLimits !== undefined ? {resourceLimits} : {}),
+        ...(resourceLimits !== undefined ? { resourceLimits } : {}),
     });
     worker.once('online', () => readyDeferred.resolve({}));
     worker.on('message', (payload: unknown) => emitter.emit('message', payload, {}));
@@ -99,8 +99,8 @@ function createPackagedPdfTextLane(
 
 async function readPages(pdfPath: string): Promise<IHarnessPage[]> {
     const pages: IHarnessPage[] = [];
-    for await (const page of streamPdfWorkerPageTexts(pdfPath, {}, undefined, {purpose: 'catalog'})) {
-        pages.push({pageNumber: page.pageNumber, text: page.text});
+    for await (const page of streamPdfWorkerPageTexts(pdfPath, {}, undefined, { purpose: 'catalog' })) {
+        pages.push({ pageNumber: page.pageNumber, text: page.text });
     }
     return pages;
 }
@@ -128,7 +128,7 @@ async function run() {
     }
     const input = JSON.parse(await readFile(inputPath, 'utf8')) as IHarnessInput;
     // Electron sets this to its own Resources folder; the fixture archive stands in for the app's.
-    Object.defineProperty(process, 'resourcesPath', {value: input.resourcesPath, configurable: true, writable: true});
+    Object.defineProperty(process, 'resourcesPath', { value: input.resourcesPath, configurable: true, writable: true });
     const bundleDir = dirname(fileURLToPath(import.meta.url));
     const observedPdfjsAssetRoots: unknown[] = [];
     const report: Record<string, unknown> = {
@@ -157,13 +157,13 @@ async function run() {
             const warnings: string[] = [];
             const probe = await probePdfOcrPageBatches({
                 pdfPath: input.textPdfPath,
-                batches: [{firstPage: 1, lastPage: 1}],
+                batches: [{ firstPage: 1, lastPage: 1 }],
                 timeoutMs: 60_000,
                 maxOutputBytes: 1024 * 1024,
                 signal: new AbortController().signal,
                 onWarning: (message) => warnings.push(message),
             });
-            report.probe = {entries: [...probe.entries()], warnings};
+            report.probe = { entries: [...probe.entries()], warnings };
             const boxes = await extractPdfAppendedPageTextBoxes({
                 pdfPath: input.textPdfPath,
                 increment: new Uint8Array(0),
@@ -195,7 +195,7 @@ async function run() {
                 report.wrongShaPinError = await captureWorkerError(workerPath, {
                     op: 'extract-pages',
                     pdfPath: input.textPdfPath,
-                    ...(pageOpsWasmPath === null ? {} : {pageOpsWasmPath}),
+                    ...(pageOpsWasmPath === null ? {} : { pageOpsWasmPath }),
                     pageOpsWasmSha256: '0'.repeat(64),
                     outputPath: join(errorScratchDir, 'bad-sha.bin'),
                     purpose: 'catalog',
@@ -216,7 +216,7 @@ async function run() {
     } finally {
         setPdfTextLaneFactoryForTests(null);
         if (errorScratchDir !== null) {
-            await rm(errorScratchDir, {recursive: true, force: true}).catch(() => undefined);
+            await rm(errorScratchDir, { recursive: true, force: true }).catch(() => undefined);
         }
     }
     await writeFile(input.outputPath, JSON.stringify(report));

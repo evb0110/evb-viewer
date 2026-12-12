@@ -4,13 +4,13 @@ import type {
     IShapeEntity,
     ITextBoxEntity,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {asAnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import type {IAnnotationEditorSurface} from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
-import type {IAnnotationMarkerRect, TAnnotationTool, TDrawableShapeType} from '@app/types/annotations';
-import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {beginShapeDrawing, finishDrawingShape, type IShapeDrawing} from '@app/modules/pdf-viewer/tools/annotationShapeDrawing';
-import {toCanonicalShapeEntity} from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import { asAnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type { IAnnotationEditorSurface } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
+import type { IAnnotationMarkerRect, TAnnotationTool, TDrawableShapeType } from '@app/types/annotations';
+import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { beginShapeDrawing, finishDrawingShape, type IShapeDrawing } from '@app/modules/pdf-viewer/tools/annotationShapeDrawing';
+import { toCanonicalShapeEntity } from '@app/modules/pdf-viewer/annotations/annotationApplication';
 
 interface IUseAnnotationCreationToolsOptions {
     surface: IAnnotationEditorSurface;
@@ -42,7 +42,7 @@ export const useAnnotationCreationTools = (options: IUseAnnotationCreationToolsO
                 const entity =
                     rotation === undefined || rotation === 0
                         ? options.surface.createTextBoxAt(pageIndex, rect)
-                        : options.surface.createTextBoxAt(pageIndex, rect, {rotation});
+                        : options.surface.createTextBoxAt(pageIndex, rect, { rotation });
                 options.surface.select([entity.identity.id]);
                 return entity;
             }

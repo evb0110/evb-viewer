@@ -1,11 +1,11 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {ref} from 'vue';
-import type {IEditorPaneState} from '@contracts/editorPanes';
-import {requirePaneId} from '@contracts/editorPanes';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireEpochMs} from '@contracts/timestamps';
-import {requireTabId} from '@contracts/windowTabs';
-import {useEditorPanesManager} from '@app/modules/workspace-shell/composables/useEditorPanesManager';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ref } from 'vue';
+import type { IEditorPaneState } from '@contracts/editorPanes';
+import { requirePaneId } from '@contracts/editorPanes';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireEpochMs } from '@contracts/timestamps';
+import { requireTabId } from '@contracts/windowTabs';
+import { useEditorPanesManager } from '@app/modules/workspace-shell/composables/useEditorPanesManager';
 
 const stateStore = new Map<string, ReturnType<typeof ref>>();
 const occupiedTabIds = new Set<string>();
@@ -37,16 +37,16 @@ describe('useEditorPanesManager', () => {
     });
 
     it.each([
-        {presented: true, shownTab: 'staged'},
-        {presented: false, shownTab: 'outgoing'},
-    ])('stages a tab behind the shown one until its open settles (presented: $presented)', async ({presented, shownTab}) => {
-        const manager = useEditorPanesManager({isTabEmpty});
+        { presented: true, shownTab: 'staged' },
+        { presented: false, shownTab: 'outgoing' },
+    ])('stages a tab behind the shown one until its open settles (presented: $presented)', async ({ presented, shownTab }) => {
+        const manager = useEditorPanesManager({ isTabEmpty });
         manager.ensureAtLeastOneTab();
         const pane = manager.panes.value[0]!;
-        const outgoing = manager.createTab({paneId: pane.paneId, activate: true});
+        const outgoing = manager.createTab({ paneId: pane.paneId, activate: true });
         const open = Promise.withResolvers<boolean>();
 
-        const staged = manager.createTab({paneId: pane.paneId, activate: open.promise});
+        const staged = manager.createTab({ paneId: pane.paneId, activate: open.promise });
 
         expect({
             activeTabId: manager.activeTabId.value,
@@ -71,13 +71,13 @@ describe('useEditorPanesManager', () => {
     });
 
     it('keeps a staged tab out of selection and close replacement until it is shown', async () => {
-        const manager = useEditorPanesManager({isTabEmpty});
+        const manager = useEditorPanesManager({ isTabEmpty });
         manager.ensureAtLeastOneTab();
         const pane = manager.panes.value[0]!;
         const left = manager.activeTabId.value!;
-        const outgoing = manager.createTab({paneId: pane.paneId, activate: true});
+        const outgoing = manager.createTab({ paneId: pane.paneId, activate: true });
         const open = Promise.withResolvers<boolean>();
-        const staged = manager.createTab({paneId: pane.paneId, activate: open.promise});
+        const staged = manager.createTab({ paneId: pane.paneId, activate: open.promise });
 
         manager.activateTab(pane.paneId, staged.id);
         expect(manager.activeTabId.value).toBe(outgoing.id);
@@ -106,22 +106,22 @@ describe('useEditorPanesManager', () => {
     it.each(['tab', 'pane'] as const)(
         'publishes a staged tab without taking focus from a %s the reader selected before it was shown',
         async (selected) => {
-            const manager = useEditorPanesManager({isTabEmpty});
+            const manager = useEditorPanesManager({ isTabEmpty });
             manager.ensureAtLeastOneTab();
             const pane = manager.panes.value[0]!;
             const other = manager.activeTabId.value!;
-            manager.createTab({paneId: pane.paneId, activate: true});
+            manager.createTab({ paneId: pane.paneId, activate: true });
             // The opener captures what is in front when its open begins.
             const isForegroundKept = manager.captureForeground();
             const open = Promise.withResolvers<boolean>();
-            const staged = manager.createTab({paneId: pane.paneId, activate: open.promise.then((shown) => shown && isForegroundKept())});
+            const staged = manager.createTab({ paneId: pane.paneId, activate: open.promise.then((shown) => shown && isForegroundKept()) });
 
             let selectedPaneId = pane.paneId;
             if (selected === 'tab') {
                 manager.activateTab(pane.paneId, other);
             } else {
                 selectedPaneId = manager.splitPane(pane.paneId, 'right')!;
-                manager.createTab({paneId: selectedPaneId, activate: true});
+                manager.createTab({ paneId: selectedPaneId, activate: true });
             }
             const selectedTabId = manager.activeTabId.value;
 
@@ -147,17 +147,17 @@ describe('useEditorPanesManager', () => {
     it.each(['close', 'move'] as const)(
         'keeps the pane in front when the shown tab of another pane with a staged tab leaves it (%s)',
         (leave) => {
-            const manager = useEditorPanesManager({isTabEmpty});
+            const manager = useEditorPanesManager({ isTabEmpty });
             manager.ensureAtLeastOneTab();
             const background = manager.panes.value[0]!;
             const shown = manager.activeTabId.value!;
             const open = Promise.withResolvers<boolean>();
-            const staged = manager.createTab({paneId: background.paneId, activate: open.promise});
+            const staged = manager.createTab({ paneId: background.paneId, activate: open.promise });
             const frontPaneId = manager.splitPane(background.paneId, 'right')!;
-            const frontTab = manager.createTab({paneId: frontPaneId, activate: true});
+            const frontTab = manager.createTab({ paneId: frontPaneId, activate: true });
             occupiedTabIds.add(frontTab.id);
             const thirdPaneId = manager.splitPane(frontPaneId, 'down')!;
-            occupiedTabIds.add(manager.createTab({paneId: thirdPaneId, activate: false}).id);
+            occupiedTabIds.add(manager.createTab({ paneId: thirdPaneId, activate: false }).id);
             manager.activateTab(frontPaneId, frontTab.id);
 
             if (leave === 'close') {
@@ -167,7 +167,7 @@ describe('useEditorPanesManager', () => {
             }
 
             const backgroundPane = manager.getPaneById(background.paneId);
-            expect({activePaneId: manager.activePaneId.value, activeTabId: manager.activeTabId.value}).toEqual({
+            expect({ activePaneId: manager.activePaneId.value, activeTabId: manager.activeTabId.value }).toEqual({
                 activePaneId: frontPaneId,
                 activeTabId: frontTab.id,
             });
@@ -177,7 +177,7 @@ describe('useEditorPanesManager', () => {
     );
 
     it('repairs duplicate tab assignment and invalid active tab references', async () => {
-        const manager = useEditorPanesManager({isTabEmpty});
+        const manager = useEditorPanesManager({ isTabEmpty });
         manager.ensureAtLeastOneTab();
 
         const firstPane = manager.panes.value[0]!;
@@ -196,7 +196,7 @@ describe('useEditorPanesManager', () => {
             secondPane.activeTabId = requireTabId('missing-tab-id');
         }
         firstPane.activeTabId = requireTabId('missing-tab-id');
-        manager.tabs.value.push({...firstTab});
+        manager.tabs.value.push({ ...firstTab });
         const panesWithLegacyState = manager.panes.value as Array<IEditorPaneState | ILegacyEditorPaneState>;
         panesWithLegacyState.push({
             id: firstPane.paneId,
@@ -229,7 +229,7 @@ describe('useEditorPanesManager', () => {
     });
 
     it('replaces a singleton destination placeholder when moving a tab between panes', async () => {
-        const manager = useEditorPanesManager({isTabEmpty});
+        const manager = useEditorPanesManager({ isTabEmpty });
         manager.ensureAtLeastOneTab();
 
         const sourcePane = manager.activePane.value!;
@@ -259,7 +259,7 @@ describe('useEditorPanesManager', () => {
     });
 
     it('closes active tabs by selecting the next neighbor and removes empty panes', async () => {
-        const manager = useEditorPanesManager({isTabEmpty});
+        const manager = useEditorPanesManager({ isTabEmpty });
         manager.ensureAtLeastOneTab();
 
         const sourcePane = manager.activePane.value!;
@@ -297,7 +297,7 @@ describe('useEditorPanesManager', () => {
     });
 
     it('restores the exact checkpoint pane, tab, layout, and active graph', async () => {
-        const manager = useEditorPanesManager({isTabEmpty});
+        const manager = useEditorPanesManager({ isTabEmpty });
         manager.ensureAtLeastOneTab();
 
         manager.restoreWorkspaceCheckpointGraph({

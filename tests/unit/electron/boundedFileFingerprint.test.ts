@@ -1,11 +1,11 @@
-import {createHash} from 'node:crypto';
-import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, describe, expect, it} from 'vitest';
-import {createOriginalFileContentFingerprintHash} from '@electron/file-access/createOriginalFileContentFingerprintHash';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createOriginalFileContentFingerprintHash } from '@electron/file-access/createOriginalFileContentFingerprintHash';
 
-const {fingerprintFileBounded} = await import('@electron/features/documents/main/fingerprintFileBounded');
+const { fingerprintFileBounded } = await import('@electron/features/documents/main/fingerprintFileBounded');
 
 describe('bounded file fingerprint', () => {
     const directories: string[] = [];

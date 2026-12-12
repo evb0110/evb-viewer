@@ -1,9 +1,9 @@
-import {describe, expect, it} from 'vitest';
-import {readTiffFrameDimensions, readTiffFrameDimensionsFromBytes} from '@pdf-core/iterateDecodedTiffFrames';
-import {createTiffBytes} from './createTiffBytes';
+import { describe, expect, it } from 'vitest';
+import { readTiffFrameDimensions, readTiffFrameDimensionsFromBytes } from '@pdf-core/iterateDecodedTiffFrames';
+import { createTiffBytes } from './createTiffBytes';
 
 function createByteReader(bytes: Uint8Array) {
-    const reads = {bytes: 0};
+    const reads = { bytes: 0 };
     return {
         reads,
         read: async (offset: number, length: number) => {
@@ -31,11 +31,11 @@ describe('readTiffFrameDimensions', () => {
                     height: 2550,
                 },
             ],
-            {pixelBytesPerFrame: 256 * 1024},
+            { pixelBytesPerFrame: 256 * 1024 },
         );
         const reader = createByteReader(bytes);
 
-        await expect(readTiffFrameDimensions(reader.read, {sourceLabel: 'scan.tif'})).resolves.toEqual([
+        await expect(readTiffFrameDimensions(reader.read, { sourceLabel: 'scan.tif' })).resolves.toEqual([
             {
                 width: 2550,
                 height: 3300,
@@ -54,8 +54,8 @@ describe('readTiffFrameDimensions', () => {
     });
 
     it.each([
-        ['big-endian', {bigEndian: true}],
-        ['BigTIFF', {bigTiff: true}],
+        ['big-endian', { bigEndian: true }],
+        ['BigTIFF', { bigTiff: true }],
         [
             'big-endian BigTIFF',
             {
@@ -92,7 +92,7 @@ describe('readTiffFrameDimensions', () => {
 
     it('skips a directory without an image width and finds no frames in a file that is not a TIFF', async () => {
         const withoutWidth = createTiffBytes([
-            {height: 10},
+            { height: 10 },
             {
                 width: 20,
                 height: 30,
@@ -112,7 +112,7 @@ describe('readTiffFrameDimensions', () => {
 
     it('enforces the frame cap while walking the directory chain', async () => {
         const bytes = createTiffBytes(
-            Array.from({length: 4}, () => ({
+            Array.from({ length: 4 }, () => ({
                 width: 10,
                 height: 10,
             })),
@@ -156,7 +156,7 @@ describe('readTiffFrameDimensions', () => {
                         height: 10,
                     },
                 ],
-                {loopLastDirectoryToFirst: true},
+                { loopLastDirectoryToFirst: true },
             ),
         ],
         [
@@ -172,12 +172,12 @@ describe('readTiffFrameDimensions', () => {
                         height: 10,
                     },
                 ],
-                {pixelBytesPerFrame: 1024},
+                { pixelBytesPerFrame: 1024 },
             ).slice(0, 1500),
         ],
-        ['gives a width without a height', createTiffBytes([{width: 10}])],
+        ['gives a width without a height', createTiffBytes([{ width: 10 }])],
     ])('reports a page directory chain that %s as damaged', async (_damage, bytes) => {
-        await expect(readTiffFrameDimensions(createByteReader(bytes).read, {sourceLabel: 'damaged.tif'})).rejects.toThrow(
+        await expect(readTiffFrameDimensions(createByteReader(bytes).read, { sourceLabel: 'damaged.tif' })).rejects.toThrow(
             'TIFF page directory is damaged or truncated: damaged.tif',
         );
     });

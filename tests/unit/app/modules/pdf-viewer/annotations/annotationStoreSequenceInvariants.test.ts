@@ -1,11 +1,11 @@
-import {describe, expect, it} from 'vitest';
-import {AnnotationStore} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
-import {asAnnotationId, type INoteEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {requirePageIndex} from '@contracts/pageNumbers';
+import { describe, expect, it } from 'vitest';
+import { AnnotationStore } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+import { asAnnotationId, type INoteEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { requirePageIndex } from '@contracts/pageNumbers';
 
 function note(id: string): INoteEntity {
     return {
-        identity: {id: asAnnotationId(id)},
+        identity: { id: asAnnotationId(id) },
         pageIndex: requirePageIndex(0),
         revision: 0,
         persistedRevision: -1,
@@ -44,7 +44,7 @@ describe('AnnotationStore interleaved sequence invariants', () => {
         store.markPersisted(store.beginSave(), [], null, true);
         expect(store.hasChangesSinceSavedBaseline()).toBe(true);
         expect(store.pendingChanges()).toEqual([]);
-        store.updateNote(created.identity.id, {contents: 'edited after the write'});
+        store.updateNote(created.identity.id, { contents: 'edited after the write' });
         expect(unwritten(store)).toEqual(['working-note']);
         store.undo();
         // Back at what the working bytes hold, which the saved file does not.
@@ -59,7 +59,7 @@ describe('AnnotationStore interleaved sequence invariants', () => {
             throw new Error('Expected the saved note');
         }
         recovered.replaceFromDocument([persisted], []);
-        recovered.import({...persisted, contents: 'recovered edit', revision: persisted.revision + 1}, {preserveSavedBaseline: true});
+        recovered.import({ ...persisted, contents: 'recovered edit', revision: persisted.revision + 1 }, { preserveSavedBaseline: true });
         expect(unwritten(recovered)).toEqual(['working-note']);
         recovered.markPersisted(recovered.beginSave());
         expect(recovered.pendingChanges()).toEqual([]);
@@ -68,8 +68,8 @@ describe('AnnotationStore interleaved sequence invariants', () => {
 
     it("plans an edit undone to the saved file's state after a write put it in the working bytes", () => {
         const store = new AnnotationStore();
-        store.replaceFromDocument([{...note('saved'), persistedRevision: 0}], []);
-        store.updateNote(asAnnotationId('saved'), {contents: 'written'});
+        store.replaceFromDocument([{ ...note('saved'), persistedRevision: 0 }], []);
+        store.updateNote(asAnnotationId('saved'), { contents: 'written' });
         store.markPersisted(store.beginSave(), [], null, true);
         expect(store.pendingChanges()).toEqual([]);
         store.undo();
@@ -77,14 +77,14 @@ describe('AnnotationStore interleaved sequence invariants', () => {
         // Its revision counts as saved, as the file holds it, yet the working bytes Save writes from do not.
         expect(store.dirtyEntities()).toEqual([]);
         expect(store.pendingChanges()).toEqual([
-            {entity: expect.objectContaining({contents: 'saved'}), changedFields: ['contents'], heldFields: {contents: 'written'}},
+            { entity: expect.objectContaining({ contents: 'saved' }), changedFields: ['contents'], heldFields: { contents: 'written' } },
         ]);
     });
 
     it('treats a saved deletion as empty through undo-edit and undo-create', () => {
         const store = new AnnotationStore();
         const entity = store.createNote(note('saved'));
-        store.updateNote(entity.identity.id, {contents: 'edited'});
+        store.updateNote(entity.identity.id, { contents: 'edited' });
         store.markPersisted(store.beginSave(), [
             {
                 annotationId: entity.identity.id,

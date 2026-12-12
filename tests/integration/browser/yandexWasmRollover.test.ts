@@ -1,18 +1,18 @@
-import {createHash} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
-import {createServer} from 'node:http';
-import {once} from 'node:events';
-import {build} from 'esbuild';
-import {PDFDocument} from 'pdf-lib';
-import {expect, it} from 'vitest';
-import type {Page} from 'playwright';
-import {createMirrorPublisher, isPublishedToMirror, publicVerificationAssets, publishBuild} from '@scripts/deployYandex';
-import {BROWSER_WASM_IMMUTABLE_CACHE, browserWasmCohorts} from '@scripts/stage-browser-wasm.mjs';
-import {closeChromiumBrowser, connectOrLaunchChromium} from './browserIntegrationChromium';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { build } from 'esbuild';
+import { PDFDocument } from 'pdf-lib';
+import { expect, it } from 'vitest';
+import type { Page } from 'playwright';
+import { createMirrorPublisher, isPublishedToMirror, publicVerificationAssets, publishBuild } from '@scripts/deployYandex';
+import { BROWSER_WASM_IMMUTABLE_CACHE, browserWasmCohorts } from '@scripts/stage-browser-wasm.mjs';
+import { closeChromiumBrowser, connectOrLaunchChromium } from './browserIntegrationChromium';
 
 const bucket = 'pw10c';
 const digest = (body: Buffer) => createHash('sha256').update(body).digest('hex');
-const asset = (key: string, body: Buffer<ArrayBuffer>) => ({key, body, sha256: digest(body)});
+const asset = (key: string, body: Buffer<ArrayBuffer>) => ({ key, body, sha256: digest(body) });
 
 async function browserBuild(name: string, binary: Buffer<ArrayBuffer>, glue: Buffer<ArrayBuffer>, pageOps: Buffer<ArrayBuffer>) {
     const cohorts = browserWasmCohorts((source) => {
@@ -27,9 +27,9 @@ async function browserBuild(name: string, binary: Buffer<ArrayBuffer>, glue: Buf
                 return digest(Buffer.from(source));
         }
     });
-    const engineKeys = new Set(cohorts.filter(({mirror}) => mirror).flatMap(({members}) => members.map(({key}) => key)));
-    const allMembers = cohorts.flatMap(({members}) => members);
-    const keyFor = (file: string) => allMembers.find(({name}) => name === file)!.key;
+    const engineKeys = new Set(cohorts.filter(({ mirror }) => mirror).flatMap(({ members }) => members.map(({ key }) => key)));
+    const allMembers = cohorts.flatMap(({ members }) => members);
+    const keyFor = (file: string) => allMembers.find(({ name }) => name === file)!.key;
     const wasm = asset(keyFor('evb-qpdf.wasm'), binary);
     const factory = asset(keyFor('evb-qpdf.mjs'), glue);
     const pageEngine = asset(keyFor('evb-pdf-page-ops.wasm'), pageOps);
@@ -38,7 +38,7 @@ async function browserBuild(name: string, binary: Buffer<ArrayBuffer>, glue: Buf
 
     const bundle = async (contents: string) => {
         const result = await build({
-            stdin: {contents, resolveDir: process.cwd(), loader: 'ts'},
+            stdin: { contents, resolveDir: process.cwd(), loader: 'ts' },
             bundle: true,
             format: 'esm',
             write: false,
@@ -46,9 +46,9 @@ async function browserBuild(name: string, binary: Buffer<ArrayBuffer>, glue: Buf
                 {
                     name: 'fixture-wasm-cohort',
                     setup(builder) {
-                        builder.onLoad({filter: /browserWasmAssets\.generated\.json$/}, () => ({
+                        builder.onLoad({ filter: /browserWasmAssets\.generated\.json$/ }, () => ({
                             loader: 'json',
-                            contents: JSON.stringify(Object.fromEntries(allMembers.map(({name, key}) => [name, {path: `/${key}`}]))),
+                            contents: JSON.stringify(Object.fromEntries(allMembers.map(({ name, key }) => [name, { path: `/${key}` }]))),
                         }));
                     },
                 },
@@ -77,7 +77,7 @@ async function browserBuild(name: string, binary: Buffer<ArrayBuffer>, glue: Buf
             factory,
             pageEngine,
             asset(threaded, binary),
-        ].filter(({key}) => isPublishedToMirror(key, engineKeys)),
+        ].filter(({ key }) => isPublishedToMirror(key, engineKeys)),
         wasm,
         factory,
         threaded,
@@ -88,7 +88,7 @@ async function browserBuild(name: string, binary: Buffer<ArrayBuffer>, glue: Buf
 async function runQpdf(page: Page, pdf: Uint8Array) {
     return page.evaluate(
         async (input) => {
-            const worker = (window as Window & {startQpdf?: () => Worker}).startQpdf?.();
+            const worker = (window as Window & { startQpdf?: () => Worker }).startQpdf?.();
             if (!worker) {
                 throw new Error('The viewer fixture did not load.');
             }
@@ -96,14 +96,14 @@ async function runQpdf(page: Page, pdf: Uint8Array) {
             try {
                 return await new Promise((resolve, reject) => {
                     worker.onerror = (event) => reject(new Error(event.message));
-                    worker.onmessage = ({data}) => {
+                    worker.onmessage = ({ data }) => {
                         if ('isolated' in data) {
                             isolated = data.isolated;
                         } else if (data.id === 1) {
-                            resolve({isolated, reply: data});
+                            resolve({ isolated, reply: data });
                         }
                     };
-                    worker.postMessage({id: 1, type: 'run', payload: {command: 'page-count', input: new Uint8Array(input)}});
+                    worker.postMessage({ id: 1, type: 'run', payload: { command: 'page-count', input: new Uint8Array(input) } });
                 });
             } finally {
                 worker.terminate();
@@ -130,7 +130,7 @@ it('keeps both real qpdf workers usable across mirror rollover, failed updates a
     expect(a.wasm.key).not.toBe(b.wasm.key);
     expect(a.factory.key).not.toBe(b.factory.key);
 
-    const objects = new Map<string, {body: Buffer; headers: Record<string, string>}>();
+    const objects = new Map<string, { body: Buffer; headers: Record<string, string> }>();
     const writes: string[] = [];
     let conflict = '';
     let corrupt = '';
@@ -153,7 +153,7 @@ it('keeps both real qpdf workers usable across mirror rollover, failed updates a
                 return;
             }
             writes.push(key);
-            objects.set(key, {body, headers});
+            objects.set(key, { body, headers });
             if (key === 'index.html' && failIndex) {
                 failIndex = false;
                 response.writeHead(500).end();
@@ -180,7 +180,7 @@ it('keeps both real qpdf workers usable across mirror rollover, failed updates a
     }
     const origin = `http://127.0.0.1:${address.port}`;
     const publisher = createMirrorPublisher(
-        (method, key, options) => fetch(`${origin}/${key}`, {method, headers: options?.headers ?? {}, body: options?.body ?? null}),
+        (method, key, options) => fetch(`${origin}/${key}`, { method, headers: options?.headers ?? {}, body: options?.body ?? null }),
         bucket,
         origin,
     );
@@ -190,7 +190,7 @@ it('keeps both real qpdf workers usable across mirror rollover, failed updates a
             upload: (entry) => publisher.put(entry),
             verify: publisher.verify,
             publishIndex: async (index) => {
-                receipt = await publisher.publishIndex(index, publicVerificationAssets(build.assets), {source_sha: build.wasm.sha256});
+                receipt = await publisher.publishIndex(index, publicVerificationAssets(build.assets), { source_sha: build.wasm.sha256 });
             },
         }).then(() => receipt);
     };
@@ -240,7 +240,7 @@ it('keeps both real qpdf workers usable across mirror rollover, failed updates a
         const oldWorker = tabA.waitForRequest(`${origin}/${a.worker}`);
         const oldWasm = tabA.waitForRequest(`${origin}/${a.wasm.key}`);
         const oldGlue = tabA.waitForRequest(`${origin}/${a.factory.key}`);
-        const result = {isolated: false, reply: {ok: true, data: {exitCode: 0, stdout: '1\n'}}};
+        const result = { isolated: false, reply: { ok: true, data: { exitCode: 0, stdout: '1\n' } } };
         expect(await runQpdf(tabA, input)).toMatchObject(result);
         expect((await oldWasm).url()).toBe(warmed.url());
         await Promise.all([oldWorker, oldGlue]);

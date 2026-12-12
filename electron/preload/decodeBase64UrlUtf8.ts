@@ -23,7 +23,7 @@ export function decodeBase64UrlUtf8(value: string) {
 
     try {
         const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
-        return new TextDecoder('utf-8', {fatal: true}).decode(bytes);
+        return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
     } catch {
         return null;
     }

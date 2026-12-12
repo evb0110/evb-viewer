@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 
-import {afterEach, beforeEach, describe, expect, it} from 'vitest';
-import {effectScope, nextTick} from 'vue';
-import {usePositionedMenu} from '@app/composables/usePositionedMenu';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { effectScope, nextTick } from 'vue';
+import { usePositionedMenu } from '@app/composables/usePositionedMenu';
 
 interface ITestPositionedMenuState {
     visible: boolean;
@@ -54,7 +54,7 @@ describe('usePositionedMenu', () => {
         const scope = effectScope();
         const positionedMenu = scope.run(() =>
             usePositionedMenu<ITestPositionedMenuState>('.test-positioned-menu', createInitialMenuState, {
-                autoDismiss: {onOutsideClick: true},
+                autoDismiss: { onOutsideClick: true },
             }),
         );
 
@@ -87,8 +87,8 @@ describe('usePositionedMenu', () => {
         expect(positionedMenu.menu.value.x).toBe(42);
         expect(positionedMenu.menu.value.y).toBe(52);
 
-        document.body.dispatchEvent(new Event('pointerdown', {bubbles: true}));
-        document.body.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+        document.body.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+        document.body.dispatchEvent(new MouseEvent('click', { bubbles: true }));
         await nextTick();
 
         expect(positionedMenu.menu.value.visible).toBe(false);
@@ -98,7 +98,7 @@ describe('usePositionedMenu', () => {
         const scope = effectScope();
         const positionedMenu = scope.run(() =>
             usePositionedMenu<ITestPositionedMenuState>('.test-positioned-menu', createInitialMenuState, {
-                autoDismiss: {onScroll: true},
+                autoDismiss: { onScroll: true },
             }),
         )!;
         const menuElement = document.createElement('div');

@@ -1,7 +1,7 @@
-import {ZOOM} from '@app/constants/pdfLayout';
-import {isMacClientPlatform} from '@app/utils/clientPlatform';
-import {clampDocumentManualZoom} from '@app/modules/document-viewer/zoomPolicy';
-import type {IZoomStateAccess, TPdfZoomState} from '@contracts/shared';
+import { ZOOM } from '@app/constants/pdfLayout';
+import { isMacClientPlatform } from '@app/utils/clientPlatform';
+import { clampDocumentManualZoom } from '@app/modules/document-viewer/zoomPolicy';
+import type { IZoomStateAccess, TPdfZoomState } from '@contracts/shared';
 
 const DOCUMENT_WHEEL_ZOOM_SENSITIVITY = 0.0016;
 const WHEEL_ZOOM_CLAMP_REBASE_EPSILON = 0.001;
@@ -320,9 +320,9 @@ export function createDocumentWheelZoomHandler(
                 accumulator: activeSession,
                 packetAt,
                 startsNewSession,
-                ...(options.beforeZoom ? {beforeZoom: options.beforeZoom} : {}),
+                ...(options.beforeZoom ? { beforeZoom: options.beforeZoom } : {}),
             },
         );
     };
-    return Object.assign(handleInteraction, {reset});
+    return Object.assign(handleInteraction, { reset });
 }

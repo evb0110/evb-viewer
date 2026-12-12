@@ -1,6 +1,6 @@
-import {randomUUID} from 'node:crypto';
-import type {FailureReceipt, FailureSeverity} from '@contracts/diagnostics/failureReceipt';
-import {createEpochMs} from '@contracts/timestamps';
+import { randomUUID } from 'node:crypto';
+import type { FailureReceipt, FailureSeverity } from '@contracts/diagnostics/failureReceipt';
+import { createEpochMs } from '@contracts/timestamps';
 
 export interface IMainFailureInput {
     code: string;
@@ -15,7 +15,7 @@ export type TMainFailureCaptureSender = (
         event_id: string;
         captureContext: {
             level: FailureSeverity;
-            tags: {diagnostic_code: string};
+            tags: { diagnostic_code: string };
             fingerprint: string[];
         };
     },
@@ -40,7 +40,7 @@ function dispatchCapture(sender: TMainFailureCaptureSender, input: IMainFailureI
         event_id: eventId,
         captureContext: {
             level: severity,
-            tags: {diagnostic_code: input.code},
+            tags: { diagnostic_code: input.code },
             fingerprint: ['{{ default }}', input.code],
         },
     });

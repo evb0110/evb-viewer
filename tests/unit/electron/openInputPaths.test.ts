@@ -1,14 +1,14 @@
-import {EventEmitter} from 'node:events';
+import { EventEmitter } from 'node:events';
 import type * as TJobBrokerModule from '@electron/resources/jobBroker';
-import {MAX_DOCUMENT_ALLOCATION_BYTES} from '@contracts/electronApiDocuments';
-import {PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS} from '@contracts/pdfCombineOutputPolicy';
-import {beforeEach, describe, expect, it, vi} from 'vitest';
+import { MAX_DOCUMENT_ALLOCATION_BYTES } from '@contracts/electronApiDocuments';
+import { PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS } from '@contracts/pdfCombineOutputPolicy';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
-    broker: {current: null as TJobBrokerModule.JobBroker | null},
+    broker: { current: null as TJobBrokerModule.JobBroker | null },
     readPdfNativePageGeometry: vi.fn(),
     openFileAsDocument: vi.fn(),
-    createDocumentFromFile: vi.fn(async (..._args: unknown[]) => ({ref: '/tmp/working-combined.pdf'})),
+    createDocumentFromFile: vi.fn(async (..._args: unknown[]) => ({ ref: '/tmp/working-combined.pdf' })),
     createPdfFileFromInputPaths: vi.fn(async (..._args: unknown[]) => '/tmp/combined.pdf'),
     getWorkingCopyBackingEntry: vi.fn(),
     addRecentInputs: vi.fn(async (..._args: unknown[]) => undefined),
@@ -20,7 +20,7 @@ vi.mock('fs', async (importOriginal) => ({
     existsSync: () => true,
 }));
 vi.mock('fs/promises', () => ({
-    stat: vi.fn(async () => ({size: MAX_DOCUMENT_ALLOCATION_BYTES + 1})),
+    stat: vi.fn(async () => ({ size: MAX_DOCUMENT_ALLOCATION_BYTES + 1 })),
 }));
 vi.mock('@electron/resources/jobBroker', async (importOriginal) => {
     const actual = await importOriginal<typeof TJobBrokerModule>();
@@ -108,8 +108,8 @@ vi.mock('@electron/utils/createLogger', () => ({
     }),
 }));
 
-const {openInputPaths} = await import('@electron/features/documents/main/openInputPaths.service');
-const {resetOpeningPageGeometryOwnerForTests, waitForOpeningPageGeometrySettledForTests} =
+const { openInputPaths } = await import('@electron/features/documents/main/openInputPaths.service');
+const { resetOpeningPageGeometryOwnerForTests, waitForOpeningPageGeometrySettledForTests } =
     await import('@electron/features/documents/main/openingPageGeometryOwner');
 
 function createMockSender(id: number) {
@@ -168,13 +168,13 @@ describe('openInputPaths broker admission', () => {
         >();
         let observedBrokerRun: unknown;
         let observedSignal: AbortSignal | undefined;
-        mocks.readPdfNativePageGeometry.mockImplementationOnce((_path: string, opts: {brokerRun?: unknown; signal?: AbortSignal}) => {
+        mocks.readPdfNativePageGeometry.mockImplementationOnce((_path: string, opts: { brokerRun?: unknown; signal?: AbortSignal }) => {
             observedBrokerRun = opts.brokerRun;
             observedSignal = opts.signal;
             return pendingGeometry.promise;
         });
 
-        const result = await openInputPaths(['/tmp/large-book.pdf'], {recordRecent: false}, createMockSender(7));
+        const result = await openInputPaths(['/tmp/large-book.pdf'], { recordRecent: false }, createMockSender(7));
 
         expect(result).toEqual({
             kind: 'pdf',
@@ -225,15 +225,15 @@ describe('openInputPaths broker admission', () => {
         mocks.getWorkingCopyBackingEntry.mockReturnValue(entry);
         let capturedSignal: AbortSignal | undefined;
         mocks.readPdfNativePageGeometry.mockImplementationOnce(
-            (_path: string, opts: {signal?: AbortSignal}) =>
+            (_path: string, opts: { signal?: AbortSignal }) =>
                 new Promise((_resolve, reject) => {
                     capturedSignal = opts.signal;
-                    opts.signal?.addEventListener('abort', () => reject(opts.signal?.reason ?? new Error('aborted')), {once: true});
+                    opts.signal?.addEventListener('abort', () => reject(opts.signal?.reason ?? new Error('aborted')), { once: true });
                 }),
         );
         mocks.findKeptOriginal.mockRejectedValueOnce(new Error('kept original lookup failed'));
 
-        await expect(openInputPaths(['/tmp/large-book.pdf'], {recordRecent: false}, createMockSender(7))).rejects.toThrow(
+        await expect(openInputPaths(['/tmp/large-book.pdf'], { recordRecent: false }, createMockSender(7))).rejects.toThrow(
             'kept original lookup failed',
         );
 
@@ -257,7 +257,7 @@ describe('openInputPaths broker admission', () => {
         mocks.getWorkingCopyBackingEntry.mockReturnValue(entry);
         mocks.readPdfNativePageGeometry.mockResolvedValueOnce([]);
 
-        const result = await openInputPaths(['/tmp/signed-repaired.pdf'], {recordRecent: false}, createMockSender(7));
+        const result = await openInputPaths(['/tmp/signed-repaired.pdf'], { recordRecent: false }, createMockSender(7));
         await waitForOpeningPageGeometrySettledForTests(entry as never);
 
         expect(result).toEqual({
@@ -269,16 +269,16 @@ describe('openInputPaths broker admission', () => {
     });
 
     it('maps matchImagePageWidths to the target width constant only when forceCombine is true', async () => {
-        await openInputPaths(['/tmp/a.png', '/tmp/b.png'], {forceCombine: true, matchImagePageWidths: true}, createMockSender(7));
+        await openInputPaths(['/tmp/a.png', '/tmp/b.png'], { forceCombine: true, matchImagePageWidths: true }, createMockSender(7));
 
         expect(mocks.createPdfFileFromInputPaths).toHaveBeenCalledWith(
             ['/tmp/a.png', '/tmp/b.png'],
             expect.any(String),
-            expect.objectContaining({imagePageWidthPoints: PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS}),
+            expect.objectContaining({ imagePageWidthPoints: PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS }),
         );
 
         mocks.createPdfFileFromInputPaths.mockClear();
-        await openInputPaths(['/tmp/a.png', '/tmp/b.png'], {matchImagePageWidths: true}, createMockSender(7));
+        await openInputPaths(['/tmp/a.png', '/tmp/b.png'], { matchImagePageWidths: true }, createMockSender(7));
 
         expect(mocks.createPdfFileFromInputPaths).toHaveBeenCalledOnce();
         expect(mocks.createPdfFileFromInputPaths.mock.calls[0]?.[2]).not.toHaveProperty('imagePageWidthPoints');

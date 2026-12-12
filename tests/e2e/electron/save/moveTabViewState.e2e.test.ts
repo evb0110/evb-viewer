@@ -1,20 +1,20 @@
-import {copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
-import {join} from 'node:path';
-import {deflateSync} from 'node:zlib';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {createFreeTextAnnotationWithPointer} from '@tests/e2e/electron/helpers/viewerAnnotations';
-import {readPdfTextAnnotationRecords} from '@tests/e2e/electron/helpers/fixtures';
-import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {openPdfInApp, waitForPdfLoaded, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
-import type {Page} from 'puppeteer-core';
-import {LOCALE_MESSAGES} from '@i18n-app';
-import {electronAppTempDirPath} from '@scripts/electron-run/electronRunSessionPaths';
+import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { deflateSync } from 'node:zlib';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { createFreeTextAnnotationWithPointer } from '@tests/e2e/electron/helpers/viewerAnnotations';
+import { readPdfTextAnnotationRecords } from '@tests/e2e/electron/helpers/fixtures';
+import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { openPdfInApp, waitForPdfLoaded, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
+import type { Page } from 'puppeteer-core';
+import { LOCALE_MESSAGES } from '@i18n-app';
+import { electronAppTempDirPath } from '@scripts/electron-run/electronRunSessionPaths';
 const sessionName = `e2e-move-tab-view-state-${Date.now()}`;
 const replacementDialogPath = join(electronAppTempDirPath(sessionName), 'cancelled-transfer-replacement.pdf');
 const sessions = createElectronE2ESessionFixture({
     sessionName,
-    extraEnv: {EVB_E2E_OPEN_DIALOG_PATH: replacementDialogPath},
+    extraEnv: { EVB_E2E_OPEN_DIALOG_PATH: replacementDialogPath },
 });
 let outputDirectory: string | null = null;
 
@@ -101,7 +101,7 @@ function createTransferFixture(filePath: string) {
     parts.push(
         text(
             `xref\n0 ${size}\n0000000000 65535 f \n` +
-                Array.from({length: size - 1}, (_, i) => `${String(offsets[i + 1]).padStart(10, '0')} 00000 n \n`).join('') +
+                Array.from({ length: size - 1 }, (_, i) => `${String(offsets[i + 1]).padStart(10, '0')} 00000 n \n`).join('') +
                 `trailer\n<< /Size ${size} /Root 1 0 R >>\nstartxref\n${length}\n%%EOF\n`,
         ),
     );
@@ -110,9 +110,9 @@ function createTransferFixture(filePath: string) {
 
 describe('Move Tab to New Window view state', () => {
     it.each(['annotation', 'save'] as const)('keeps accepted work when a person attempts %s during a move', async (action) => {
-        const {page: source} = sessions.getSession();
+        const { page: source } = sessions.getSession();
         const appTempDirectory = electronAppTempDirPath(sessions.getSession().name);
-        mkdirSync(appTempDirectory, {recursive: true});
+        mkdirSync(appTempDirectory, { recursive: true });
         outputDirectory = realpathSync(mkdtempSync(join(appTempDirectory, `transfer-${action}-`)));
         const fixture = join(outputDirectory, `pending-${action}.pdf`);
         createTransferFixture(fixture);
@@ -131,7 +131,7 @@ describe('Move Tab to New Window view state', () => {
         await waitForPdfLoaded(source, 120_000);
         await waitForViewerInteractive(source);
         const oldPages = new Set(await source.browser().pages());
-        await clickAsUser(source, '.tab.is-active', {button: 'right'});
+        await clickAsUser(source, '.tab.is-active', { button: 'right' });
         await clickAsUser(source, '[role="menuitem"][data-tab-command="move-to-new-window"]');
         let destination: Page | undefined;
         await vi.waitFor(
@@ -139,7 +139,7 @@ describe('Move Tab to New Window view state', () => {
                 destination = (await source.browser().pages()).find((page) => !oldPages.has(page));
                 expect(destination).toBeDefined();
             },
-            {timeout: 30_000},
+            { timeout: 30_000 },
         );
         const annotationTexts = (page: Page) =>
             page.$$eval('.pdf-annotation-editor-text-box[data-annotation-kind="text-box"]', (nodes) =>
@@ -153,7 +153,7 @@ describe('Move Tab to New Window view state', () => {
                         (button) => /^Save(?: \(|$)/u.test(button.getAttribute('aria-label') ?? '') && !button.disabled,
                     ),
                 undefined,
-                {description: 'Save'},
+                { description: 'Save' },
             );
         // On the old app these ordinary controls remain editable. Exercise that
         // same opportunity; accepted work must survive in the moved PDF.
@@ -171,7 +171,7 @@ describe('Move Tab to New Window view state', () => {
                 ),
             ).toBe(false);
             if (process.env.EVB_R3_EVIDENCE_DIR) {
-                await source.screenshot({path: join(process.env.EVB_R3_EVIDENCE_DIR, `${action}-moving.png`)});
+                await source.screenshot({ path: join(process.env.EVB_R3_EVIDENCE_DIR, `${action}-moving.png`) });
             }
             // Trusted input hits the moving surface, which shields the editor.
             await clickAsUser(source, '.workspace-transfer-state');
@@ -201,7 +201,7 @@ describe('Move Tab to New Window view state', () => {
                         `pending-${action}.pdf`,
                     );
                 },
-                {timeout: 10_000},
+                { timeout: 10_000 },
             )
             .catch(() => undefined);
         const sourceLabels = await source.$$eval('.tab-label', (nodes) => nodes.map((node) => node.textContent?.trim()));
@@ -224,7 +224,7 @@ describe('Move Tab to New Window view state', () => {
             async () => {
                 expect(await destination!.$('.tab.is-active.is-dirty')).toBeNull();
             },
-            {timeout: 30_000},
+            { timeout: 30_000 },
         );
         const saved = await readPdfTextAnnotationRecords(fixture);
         console.log(
@@ -240,15 +240,15 @@ describe('Move Tab to New Window view state', () => {
         );
         if (process.env.EVB_R3_EVIDENCE_DIR) {
             copyFileSync(fixture, join(process.env.EVB_R3_EVIDENCE_DIR, `${action}-saved.pdf`));
-            await source.screenshot({path: join(process.env.EVB_R3_EVIDENCE_DIR, `${action}-source.png`)});
-            await destination!.screenshot({path: join(process.env.EVB_R3_EVIDENCE_DIR, `${action}-destination.png`)});
+            await source.screenshot({ path: join(process.env.EVB_R3_EVIDENCE_DIR, `${action}-source.png`) });
+            await destination!.screenshot({ path: join(process.env.EVB_R3_EVIDENCE_DIR, `${action}-destination.png`) });
         }
         expect(sourceLabels).not.toContain(`pending-${action}.pdf`);
         expect(destinationTexts).toContain('Captured edit');
-        expect(saved).toEqual(expect.arrayContaining([expect.objectContaining({contents: 'Captured edit'})]));
+        expect(saved).toEqual(expect.arrayContaining([expect.objectContaining({ contents: 'Captured edit' })]));
         for (const text of acceptedInSource) {
             expect(destinationTexts).toContain(text);
-            expect(saved).toEqual(expect.arrayContaining([expect.objectContaining({contents: text})]));
+            expect(saved).toEqual(expect.arrayContaining([expect.objectContaining({ contents: text })]));
         }
         expect(moving).not.toBeNull();
     });

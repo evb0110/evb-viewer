@@ -1,6 +1,6 @@
 import * as v from 'valibot';
-import {PDF_RASTER_LAYER_POLICIES} from './pdfRasterJob';
-import {PDF_VIEWER_REFERENCE_SCHEMA} from './pdfViewerData';
+import { PDF_RASTER_LAYER_POLICIES } from './pdfRasterJob';
+import { PDF_VIEWER_REFERENCE_SCHEMA } from './pdfViewerData';
 
 export const PDF_PAGE_IMAGE_MAX_PIXELS = 16_777_216;
 const dimension = v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(32_768));
@@ -22,7 +22,7 @@ const edits = v.strictObject({
     entries: v.pipe(
         v.array(
             v.union([
-                v.strictObject({action: v.picklist(['retain', 'delete']), id: annotationId}),
+                v.strictObject({ action: v.picklist(['retain', 'delete']), id: annotationId }),
                 v.strictObject({
                     action: v.picklist(['append', 'replace']),
                     id: annotationId,
@@ -52,8 +52,8 @@ const tile = v.strictObject({
 export type TPdfPageTileRequest = v.InferOutput<typeof tile>;
 export const PDF_VIEWER_SLICE_MAX_BYTES = 64 * 1024 * 1024;
 export const PDF_PAGE_IMAGE_REQUEST_SCHEMA = v.pipe(
-    v.union([v.strictObject({pageNumber, ...PDF_PAGE_IMAGE_FIELDS}), tile]),
-    v.check(({width, height}) => width * height <= PDF_PAGE_IMAGE_MAX_PIXELS),
+    v.union([v.strictObject({ pageNumber, ...PDF_PAGE_IMAGE_FIELDS }), tile]),
+    v.check(({ width, height }) => width * height <= PDF_PAGE_IMAGE_MAX_PIXELS),
     v.check((request) => {
         if ('resource' in request) {
             return true;
@@ -79,7 +79,7 @@ export const PDF_PAGE_IMAGE_REPORT_SCHEMA = v.variant('status', [
         interpolate: v.boolean(),
         compatibility: v.picklist(['exact', 'near']),
     }),
-    v.strictObject({status: v.literal('unsupported'), reason: v.string()}),
+    v.strictObject({ status: v.literal('unsupported'), reason: v.string() }),
 ]);
 export type TPdfPageImageReport = v.InferOutput<typeof PDF_PAGE_IMAGE_REPORT_SCHEMA>;
 

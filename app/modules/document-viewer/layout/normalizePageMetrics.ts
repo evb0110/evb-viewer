@@ -1,7 +1,7 @@
-import {clamp} from 'es-toolkit/math';
-import {isFinitePositive} from '@contracts/runtimeGuards';
-import type {TPdfViewRotation} from '@contracts/shared';
-import type {IPdfPageMetric} from '@app/types/pdfUi';
+import { clamp } from 'es-toolkit/math';
+import { isFinitePositive } from '@contracts/runtimeGuards';
+import type { TPdfViewRotation } from '@contracts/shared';
+import type { IPdfPageMetric } from '@app/types/pdfUi';
 import {
     createLazyIndexedCollection,
     isLazyIndexedCollection,
@@ -9,7 +9,7 @@ import {
 } from '@app/modules/document-viewer/virtualization/pageVirtualization';
 
 type IPdfLazyIndexedCollection<T> = ILazyIndexedCollection<T>;
-export type {IPdfLazyIndexedCollection};
+export type { IPdfLazyIndexedCollection };
 
 /**
  * A page metric collection is deliberately small at the interface. Callers
@@ -78,9 +78,9 @@ function clonePageMetric(metric: IPdfPageMetric): IPdfPageMetric {
     return {
         width: metric.width,
         height: metric.height,
-        ...(metric.rotation !== undefined ? {rotation: metric.rotation} : {}),
-        ...(metric.userUnit !== undefined ? {userUnit: metric.userUnit} : {}),
-        ...(metric.viewScale !== undefined ? {viewScale: metric.viewScale} : {}),
+        ...(metric.rotation !== undefined ? { rotation: metric.rotation } : {}),
+        ...(metric.userUnit !== undefined ? { userUnit: metric.userUnit } : {}),
+        ...(metric.viewScale !== undefined ? { viewScale: metric.viewScale } : {}),
     };
 }
 
@@ -414,7 +414,7 @@ export function normalizePageMetrics(options: {
     equalizeWidths?: boolean;
     sparse?: boolean;
 }): IPdfPageMetric[] {
-    const {pageMetrics, totalPages, fallbackWidth, fallbackHeight, viewRotation = 0, equalizeWidths = false, sparse = false} = options;
+    const { pageMetrics, totalPages, fallbackWidth, fallbackHeight, viewRotation = 0, equalizeWidths = false, sparse = false } = options;
 
     if (totalPages <= 0) {
         return [];
@@ -475,7 +475,7 @@ export function normalizePageMetrics(options: {
         }
     }
 
-    const nearestBefore: Array<IKnownMetricEntry | null> = Array.from({length: totalPages}, () => null);
+    const nearestBefore: Array<IKnownMetricEntry | null> = Array.from({ length: totalPages }, () => null);
     let previousKnownMetric: IKnownMetricEntry | null = null;
 
     for (let index = 0; index < totalPages; index += 1) {

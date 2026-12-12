@@ -1,10 +1,10 @@
-import {spawnSync} from 'node:child_process';
-import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import {pathToFileURL} from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 interface IAssertPackagedAppContentsModule {
     EXPECTED_UNPACKED_DIST_ELECTRON: string[];
@@ -17,7 +17,7 @@ interface IAssertPackagedAppContentsModule {
 }
 
 interface IBuildArtifactHygieneModule {
-    collectPublicArtifactContentViolations: (content: string | Buffer, options: {target: string}) => string[];
+    collectPublicArtifactContentViolations: (content: string | Buffer, options: { target: string }) => string[];
 }
 
 async function loadPackagedContentsModule(): Promise<IAssertPackagedAppContentsModule> {
@@ -73,21 +73,21 @@ describe('assert-packaged-app-contents', () => {
             expect(result.status, result.stderr).toBe(1);
             expect(result.stderr).toContain('forbidden ASAR content in /dist-electron/main.js: remote auth credential');
         } finally {
-            await rm(root, {recursive: true, force: true});
+            await rm(root, { recursive: true, force: true });
         }
     });
 
     it('reports missing unpacked evb-qpdf.mjs under app.asar.unpacked/nuxt-output/public/wasm', async () => {
-        const {EXPECTED_UNPACKED_DIST_ELECTRON, collectUnpackedViolations} = await loadPackagedContentsModule();
+        const { EXPECTED_UNPACKED_DIST_ELECTRON, collectUnpackedViolations } = await loadPackagedContentsModule();
         const root = await mkdtemp(join(tmpdir(), 'evb-packaged-qpdf-unpacked-'));
         const asarPath = join(root, 'app.asar');
         const unpackedDistElectron = join(`${asarPath}.unpacked`, 'dist-electron');
         const unpackedWasmDir = join(`${asarPath}.unpacked`, 'nuxt-output', 'public', 'wasm');
         const unpackedDesktopWasmDir = join(`${asarPath}.unpacked`, 'resources', 'wasm');
         try {
-            await mkdir(unpackedDistElectron, {recursive: true});
-            await mkdir(unpackedWasmDir, {recursive: true});
-            await mkdir(unpackedDesktopWasmDir, {recursive: true});
+            await mkdir(unpackedDistElectron, { recursive: true });
+            await mkdir(unpackedWasmDir, { recursive: true });
+            await mkdir(unpackedDesktopWasmDir, { recursive: true });
             await Promise.all(
                 EXPECTED_UNPACKED_DIST_ELECTRON.map((file) =>
                     writeFile(join(unpackedDistElectron, file), file === 'package.json' ? '{"type":"module"}' : ''),
@@ -130,7 +130,7 @@ describe('assert-packaged-app-contents', () => {
     });
 
     it('requires both Rust raster workers and rejects legacy worker and asset snapshots', async () => {
-        const {collectEntryViolations, REQUIRED_ASAR_ENTRIES} = await loadPackagedContentsModule();
+        const { collectEntryViolations, REQUIRED_ASAR_ENTRIES } = await loadPackagedContentsModule();
         const notices = '/nuxt-output/public/licenses/THIRD-PARTY-NOTICES.txt';
         expect(collectEntryViolations(REQUIRED_ASAR_ENTRIES.filter((entry) => entry !== notices))).toContain(
             'missing required entry: ' + notices,
@@ -156,7 +156,7 @@ describe('assert-packaged-app-contents', () => {
     });
 
     it('rejects duplicate browser wasm/by-content entries from desktop app.asar', async () => {
-        const {collectEntryViolations} = await loadPackagedContentsModule();
+        const { collectEntryViolations } = await loadPackagedContentsModule();
 
         expect(collectEntryViolations([`/nuxt-output/public/wasm/by-content/${'a'.repeat(64)}/evb-qpdf.wasm`])).toContain(
             `forbidden entry present: /nuxt-output/public/wasm/by-content/${'a'.repeat(64)}/evb-qpdf.wasm`,
@@ -164,7 +164,7 @@ describe('assert-packaged-app-contents', () => {
     });
 
     it('rejects source maps and bundle metafiles', async () => {
-        const {collectEntryViolations} = await loadPackagedContentsModule();
+        const { collectEntryViolations } = await loadPackagedContentsModule();
 
         expect(collectEntryViolations(['/dist-electron/main.js.map', '/dist-electron/preload.meta.json'])).toEqual(
             expect.arrayContaining([
@@ -175,7 +175,7 @@ describe('assert-packaged-app-contents', () => {
     });
 
     it('rejects staged private source directories by bounded path matching', async () => {
-        const {collectEntryViolations} = await loadPackagedContentsModule();
+        const { collectEntryViolations } = await loadPackagedContentsModule();
 
         expect(
             collectEntryViolations([
@@ -191,22 +191,22 @@ describe('assert-packaged-app-contents', () => {
     });
 
     it('rejects tokens without returning their values', async () => {
-        const {collectPublicArtifactContentViolations} = await loadBuildArtifactHygieneModule();
+        const { collectPublicArtifactContentViolations } = await loadBuildArtifactHygieneModule();
         const token = `sntrys_${'a'.repeat(24)}`;
-        const violations = collectPublicArtifactContentViolations(`const token=${token};`, {target: 'desktop'});
+        const violations = collectPublicArtifactContentViolations(`const token=${token};`, { target: 'desktop' });
 
         expect(violations).toContain('remote auth credential');
         expect(JSON.stringify(violations)).not.toContain(token);
     });
 
     it('rejects every Sentry DSN from the desktop renderer', async () => {
-        const {collectPublicArtifactContentViolations} = await loadBuildArtifactHygieneModule();
+        const { collectPublicArtifactContentViolations } = await loadBuildArtifactHygieneModule();
 
         expect(
             collectPublicArtifactContentViolations('fetch("https://browserkey@o123.ingest.us.sentry.io/456")', {
                 target: 'desktop-renderer',
             }),
         ).toContain('web Sentry ingest endpoint in desktop renderer');
-        expect(collectPublicArtifactContentViolations('export const clean = true;', {target: 'desktop-renderer'})).toEqual([]);
+        expect(collectPublicArtifactContentViolations('export const clean = true;', { target: 'desktop-renderer' })).toEqual([]);
     });
 });

@@ -1,4 +1,4 @@
-import type {AnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type { AnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 
 export type TAnnotationMutationOperation =
     | 'prepare-free-text-appearance'

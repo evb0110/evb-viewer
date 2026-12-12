@@ -1,12 +1,12 @@
-import {randomUUID} from 'node:crypto';
-import {rm} from 'node:fs/promises';
-import {dirname, join} from 'node:path';
-import {DamagedDocumentError, SavePublicationError, type TSaveResult} from '@document-store/documentDirectory';
-import {copyNewWorkingFile} from '@document-store/nodeStorePort';
-import type {IPdfValidationResult} from '@contracts/pdfConformance';
-import type {IDocumentMutationRevisionOptions, TDocumentSaveResult} from '@contracts/electronApiDocuments';
-import {encodeSerializableErrorEnvelope} from '@contracts/serializableError';
-import {getErrorMessage} from '@electron/utils/error';
+import { randomUUID } from 'node:crypto';
+import { rm } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { DamagedDocumentError, SavePublicationError, type TSaveResult } from '@document-store/documentDirectory';
+import { copyNewWorkingFile } from '@document-store/nodeStorePort';
+import type { IPdfValidationResult } from '@contracts/pdfConformance';
+import type { IDocumentMutationRevisionOptions, TDocumentSaveResult } from '@contracts/electronApiDocuments';
+import { encodeSerializableErrorEnvelope } from '@contracts/serializableError';
+import { getErrorMessage } from '@electron/utils/error';
 import {
     assertQueuedWorkingCopyMutationPreconditions,
     getDocumentRevisionInfo,
@@ -16,13 +16,13 @@ import {
     saveOpenDocument,
     type IOpenDocument,
 } from '@electron/file-access/documentStore';
-import {explainWriteRefusal} from '@electron/file-access/explainWriteRefusal';
-import {validatePdfFile, validatePdfFileForSave} from '@electron/features/documents/main/pdfConformance';
-import {enqueueWorkingCopyMutation} from '@electron/file-access/workingCopyMutationQueue';
-import {rewritePdfWithQpdf} from '@electron/pdf/pdfAppendBase';
-import {createLogger} from '@electron/utils/createLogger';
-import {optimizeLargePdfForOrdinarySave, optimizePdfForSave} from '@electron/features/documents/main/pdfSaveAsOptimization';
-import type {IDocumentsSenderIdContext} from '@electron/features/documents/documentsContexts';
+import { explainWriteRefusal } from '@electron/file-access/explainWriteRefusal';
+import { validatePdfFile, validatePdfFileForSave } from '@electron/features/documents/main/pdfConformance';
+import { enqueueWorkingCopyMutation } from '@electron/file-access/workingCopyMutationQueue';
+import { rewritePdfWithQpdf } from '@electron/pdf/pdfAppendBase';
+import { createLogger } from '@electron/utils/createLogger';
+import { optimizeLargePdfForOrdinarySave, optimizePdfForSave } from '@electron/features/documents/main/pdfSaveAsOptimization';
+import type { IDocumentsSenderIdContext } from '@electron/features/documents/documentsContexts';
 
 const logger = createLogger('working-copy-save');
 
@@ -98,12 +98,12 @@ export function toDocumentSaveResult(
             return {
                 ok: false,
                 reason: 'original-changed',
-                ...(result.keptOriginal === undefined ? {} : {keptFilePath: result.keptOriginal}),
+                ...(result.keptOriginal === undefined ? {} : { keptFilePath: result.keptOriginal }),
                 externalWriteCommitted: false,
                 validation: null,
             };
         case 'stale-revision':
-            return {ok: false, reason: 'stale', externalWriteCommitted: false, validation: null};
+            return { ok: false, reason: 'stale', externalWriteCommitted: false, validation: null };
         case 'needs-save-as':
             return {
                 ok: false,
@@ -136,7 +136,7 @@ async function saveRewritten(
         if (!validation.isValid) {
             return validation;
         }
-        const saved = await saveOpenDocument(entry, token, {commit: {kind: 'move', file: tempPath}});
+        const saved = await saveOpenDocument(entry, token, { commit: { kind: 'move', file: tempPath } });
         if (saved.status === 'saved' && saved.acknowledgmentError !== undefined) {
             logger.warn('Rewritten working-copy save published with an unacknowledged manifest', {
                 phase: 'acknowledge',
@@ -147,7 +147,7 @@ async function saveRewritten(
         }
         return saved.status === 'saved' && saved.keptOriginal === undefined ? validation : createOriginalChangedValidationResult();
     } finally {
-        await rm(tempPath, {force: true}).catch(() => undefined);
+        await rm(tempPath, { force: true }).catch(() => undefined);
     }
 }
 
@@ -173,12 +173,12 @@ async function runNativePdfSaveMutation(
                 encodeSerializableErrorEnvelope({
                     code: 'save-publication-outcome',
                     message: explainedMessage,
-                    details: {externalWriteCommitted: err.externalWriteCommitted},
+                    details: { externalWriteCommitted: err.externalWriteCommitted },
                 }),
-                {cause: err},
+                { cause: err },
             );
         }
-        throw new Error(explainedMessage, {cause: err});
+        throw new Error(explainedMessage, { cause: err });
     }
 }
 
@@ -194,7 +194,7 @@ export async function handleFileSaveStructured(
     try {
         return await enqueueWorkingCopyMutation(entry.ref, async () => {
             await assertQueuedWorkingCopyMutationPreconditions(entry.ref, token);
-            const {current, dirty} = entry.doc.state();
+            const { current, dirty } = entry.doc.state();
             const validation = current && dirty ? await validatePdfFileForSave(await requireDocumentFile(entry)) : null;
             if (validation && !validation.isValid) {
                 logger.warn('Structured working-copy save rejected', {
@@ -202,7 +202,7 @@ export async function handleFileSaveStructured(
                     phase: 'validate-before-publish',
                     error: validation.errors[0] ?? null,
                 });
-                return {ok: false, reason: 'validation-failed', externalWriteCommitted: false, validation};
+                return { ok: false, reason: 'validation-failed', externalWriteCommitted: false, validation };
             }
             return toDocumentSaveResult(entry, await saveOpenDocument(entry, token), validation);
         });

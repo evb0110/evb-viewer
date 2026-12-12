@@ -3,8 +3,8 @@ import {
     PDF_ANNOTATION_PARSE_MAX_LINE_BYTES,
     type IPdfAnnotationParseResult,
 } from '@contracts/pdfAnnotationParseTypes';
-import {PDF_ANNOTATION_PARSE_ENTRY_SCHEMA} from '@contracts/pdfAnnotationParseSchemas';
-import {isRecord} from '@contracts/runtimeGuards';
+import { PDF_ANNOTATION_PARSE_ENTRY_SCHEMA } from '@contracts/pdfAnnotationParseSchemas';
+import { isRecord } from '@contracts/runtimeGuards';
 import * as v from 'valibot';
 
 const headerSchema = v.strictObject({
@@ -23,7 +23,7 @@ function parseJsonLine(line: string, lineNumber: number) {
     try {
         return JSON.parse(line) as unknown;
     } catch (error) {
-        throw new Error(`PDF annotation parse WASM output contains invalid JSON on line ${lineNumber}`, {cause: error});
+        throw new Error(`PDF annotation parse WASM output contains invalid JSON on line ${lineNumber}`, { cause: error });
     }
 }
 
@@ -31,7 +31,7 @@ function decodeHeader(value: unknown) {
     if (!isRecord(value)) {
         throw new Error('PDF annotation parse WASM output is missing its header');
     }
-    const result = v.safeParse(headerSchema, value, {abortEarly: true});
+    const result = v.safeParse(headerSchema, value, { abortEarly: true });
     if (!result.success) {
         throw new Error('PDF annotation parse WASM output has an unsupported header');
     }
@@ -42,7 +42,7 @@ function decodeChunk(value: unknown, expectedChunkIndex: number, lineNumber: num
     if (!isRecord(value)) {
         throw new Error(`PDF annotation parse WASM output line ${lineNumber} is not an object`);
     }
-    const result = v.safeParse(chunkSchema, value, {abortEarly: true});
+    const result = v.safeParse(chunkSchema, value, { abortEarly: true });
     if (!result.success || result.output.chunkIndex !== expectedChunkIndex) {
         throw new Error(`PDF annotation parse WASM output line ${lineNumber} has an invalid chunk`);
     }
@@ -59,7 +59,7 @@ export function decodeBrowserPdfAnnotationsOutput(data: Uint8Array): Pick<IPdfAn
         throw new Error('PDF annotation parse WASM output is empty');
     }
     // A UTF-8 multi-byte sequence never contains 0x0A, so lines split on bytes.
-    const decoder = new TextDecoder('utf-8', {fatal: true});
+    const decoder = new TextDecoder('utf-8', { fatal: true });
     let pageCount: number | null = null;
     const entities: IPdfAnnotationParseResult['entities'] = [];
     const foreign: IPdfAnnotationParseResult['foreign'] = [];
@@ -73,7 +73,7 @@ export function decodeBrowserPdfAnnotationsOutput(data: Uint8Array): Pick<IPdfAn
         try {
             line = decoder.decode(data.subarray(start, end));
         } catch (error) {
-            throw new Error('PDF annotation parse WASM output is not valid UTF-8', {cause: error});
+            throw new Error('PDF annotation parse WASM output is not valid UTF-8', { cause: error });
         }
         start = end + 1;
         const value = parseJsonLine(line.endsWith('\r') ? line.slice(0, -1) : line, lineNumber);

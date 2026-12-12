@@ -1,4 +1,4 @@
-import type {IPlatformApiDescriptor, IPlatformMethodDescriptor, TPlatformBackend} from '@contracts/platformDescriptorTypes';
+import type { IPlatformApiDescriptor, IPlatformMethodDescriptor, TPlatformBackend } from '@contracts/platformDescriptorTypes';
 import {
     PLATFORM_FEATURE_TRANSPORTS,
     type IPlatformFeatureTransport,
@@ -15,21 +15,21 @@ export type TPlatformFeatureSchema<TOutput = unknown> = v.GenericSchema<unknown,
  */
 export interface IPlatformResultType<TOutput = unknown> {
     readonly kind: 'type-only-result';
-    readonly '~types'?: {readonly output: TOutput};
+    readonly '~types'?: { readonly output: TOutput };
 }
 export type TPlatformResultSpec<TOutput = unknown> = TPlatformFeatureSchema<TOutput> | IPlatformResultType<TOutput>;
 type TInferPlatformResult<TResult extends TPlatformResultSpec> =
     TResult extends IPlatformResultType<infer TOutput> ? TOutput : TResult extends TPlatformFeatureSchema ? v.InferOutput<TResult> : never;
 
 export function platformResultType<TOutput>(): IPlatformResultType<TOutput> {
-    return {kind: 'type-only-result'};
+    return { kind: 'type-only-result' };
 }
 /** contextBridge proxies callbacks, but cannot transfer an AbortSignal. */
 export type TPlatformIpcAbortSubscription = (onAbort: () => void) => () => void;
 type TSchemaValue = ReturnType<JSON['parse']>;
 
 type TPlatformBrowserSpec =
-    | {method: string}
+    | { method: string }
     | {
           unsupported: 'omitted';
           reason: 'unsupported-backend' | 'requires-native-backend' | 'not-implemented';
@@ -66,7 +66,7 @@ function assertFeatureTupleArity<T>(schema: TPlatformFeatureSchema<T>, value: un
 
 function parseFeatureSchema<T>(schema: TPlatformFeatureSchema<T>, value: unknown): T {
     assertFeatureTupleArity(schema, value);
-    return v.parse(schema, value, {abortEarly: true});
+    return v.parse(schema, value, { abortEarly: true });
 }
 
 function parseFeatureResult(spec: TPlatformResultSpec, value: unknown): unknown {
@@ -92,9 +92,9 @@ type TForwardedPlatformMethod<
         readonly method: TMain;
         readonly context: 'sender';
     };
-    readonly browser: {readonly method: TName};
+    readonly browser: { readonly method: TName };
     readonly lazy: 'forwarded';
-} & (TOptional extends true ? {readonly optionalWhenImplemented: true} : Record<never, never>);
+} & (TOptional extends true ? { readonly optionalWhenImplemented: true } : Record<never, never>);
 
 interface IForwardedPlatformMethodDefinition {
     name: string;
@@ -114,7 +114,7 @@ interface IWideForwardedPlatformMethod {
         method: string;
         context: 'sender';
     };
-    browser: {method: string};
+    browser: { method: string };
     lazy: 'forwarded';
     optionalWhenImplemented?: boolean;
 }
@@ -144,8 +144,8 @@ export function defineForwardedPlatformMethod(definition: IForwardedPlatformMeth
             method: definition.main,
             context: 'sender',
         },
-        browser: {method: definition.name},
-        ...(definition.optionalWhenImplemented === true ? {optionalWhenImplemented: true} : {}),
+        browser: { method: definition.name },
+        ...(definition.optionalWhenImplemented === true ? { optionalWhenImplemented: true } : {}),
         lazy: 'forwarded',
     };
 }
@@ -157,7 +157,7 @@ export function defineForwardedPlatformEvent<const TName extends string, const T
     return {
         kind: 'event',
         payload: definition.payload,
-        browser: {method: definition.name},
+        browser: { method: definition.name },
         lazy: 'forwarded',
     } as const;
 }
@@ -176,7 +176,7 @@ export interface IPlatformIpcMethodDefinition<
         args: TArgs;
         result: TResult;
     };
-    client?: {mapArgs: (...args: never[]) => TPlatformIpcClientArgs<TArgs>};
+    client?: { mapArgs: (...args: never[]) => TPlatformIpcClientArgs<TArgs> };
     main: {
         method: string;
         context: 'none' | 'sender';
@@ -255,7 +255,7 @@ export interface IPlatformEventSpec<
     TPayload extends TPlatformFeatureSchema<TSchemaValue> = TPlatformFeatureSchema<TSchemaValue>,
 > extends IPlatformEventDefinition<TPayload> {
     channel: string;
-    subscription?: NonNullable<IPlatformEventDefinition<TPayload>['subscription']> & {channel: string};
+    subscription?: NonNullable<IPlatformEventDefinition<TPayload>['subscription']> & { channel: string };
 }
 
 type TMethods = Record<string, TPlatformMethodSpec>;
@@ -272,19 +272,19 @@ interface IFeatureInput<TKey extends TPlatformFeatureKey, TMethodMap extends TMe
 
 type TTransportMember<TKey extends TPlatformFeatureKey, TName> = TPlatformFeatureTransports[TKey]['members'][TName &
     keyof TPlatformFeatureTransports[TKey]['members']];
-type TMethodChannel<TEntry> = TEntry extends string ? TEntry : TEntry extends {readonly channel: infer C extends string} ? C : never;
+type TMethodChannel<TEntry> = TEntry extends string ? TEntry : TEntry extends { readonly channel: infer C extends string } ? C : never;
 type TBoundMethods<TKey extends TPlatformFeatureKey, M extends TMethodDefinitions> = {
     [K in keyof M]: M[K] extends IPlatformIpcMethodDefinition
-        ? M[K] & {readonly channel: TMethodChannel<TTransportMember<TKey, K>>}
+        ? M[K] & { readonly channel: TMethodChannel<TTransportMember<TKey, K>> }
         : Extract<M[K], IPlatformLocalMethodSpec | IPlatformSyncMethodSpec>;
 };
 type TAsEvents<T> = T extends TEvents ? T : never;
 type TBoundEvents<TKey extends TPlatformFeatureKey, E extends TEventDefinitions> = {
     [K in keyof E]: E[K] &
-        (TTransportMember<TKey, K> extends {readonly event: infer C extends string} ? {readonly channel: C} : never) &
-        (E[K] extends {subscription: object}
-            ? TTransportMember<TKey, K> extends {readonly subscription: infer C extends string}
-                ? {readonly subscription: {readonly channel: C}}
+        (TTransportMember<TKey, K> extends { readonly event: infer C extends string } ? { readonly channel: C } : never) &
+        (E[K] extends { subscription: object }
+            ? TTransportMember<TKey, K> extends { readonly subscription: infer C extends string }
+                ? { readonly subscription: { readonly channel: C } }
                 : never
             : unknown);
 };
@@ -293,10 +293,10 @@ type TPublicIpcMethodArgs<TSpec extends IPlatformIpcMethodSpec> = 'client' exten
     ? undefined extends TSpec['client']
         ? [NonNullable<TSpec['client']>] extends [never]
             ? Extract<v.InferOutput<TSpec['ipc']['args']>, unknown[]>
-            : NonNullable<TSpec['client']> extends {mapArgs: (...args: infer TArgs) => unknown}
+            : NonNullable<TSpec['client']> extends { mapArgs: (...args: infer TArgs) => unknown }
               ? TArgs & TPlatformIpcClientArgs<TSpec['ipc']['args']>
               : Extract<v.InferOutput<TSpec['ipc']['args']>, unknown[]>
-        : TSpec['client'] extends {mapArgs: (...args: infer TArgs) => unknown}
+        : TSpec['client'] extends { mapArgs: (...args: infer TArgs) => unknown }
           ? TArgs
           : Extract<v.InferOutput<TSpec['ipc']['args']>, unknown[]>
     : Extract<v.InferOutput<TSpec['ipc']['args']>, unknown[]>;
@@ -317,18 +317,22 @@ type TPublicMethod<TSpec extends TPlatformMethodSpec> =
             : never;
 
 type TRequiredCapabilityMethods<TMethodMap extends TMethods> = {
-    [TKey in keyof TMethodMap as TMethodMap[TKey] extends {optionalWhenImplemented: true} ? never : TKey]: TPublicMethod<TMethodMap[TKey]>;
+    [TKey in keyof TMethodMap as TMethodMap[TKey] extends { optionalWhenImplemented: true } ? never : TKey]: TPublicMethod<
+        TMethodMap[TKey]
+    >;
 };
 type TOptionalCapabilityMethods<TMethodMap extends TMethods> = {
-    [TKey in keyof TMethodMap as TMethodMap[TKey] extends {optionalWhenImplemented: true} ? TKey : never]?: TPublicMethod<TMethodMap[TKey]>;
+    [TKey in keyof TMethodMap as TMethodMap[TKey] extends { optionalWhenImplemented: true } ? TKey : never]?: TPublicMethod<
+        TMethodMap[TKey]
+    >;
 };
 type TRequiredCapabilityEvents<TEventMap extends TEvents> = {
-    [TKey in keyof TEventMap as TEventMap[TKey] extends {optionalWhenImplemented: true} ? never : TKey]: (
+    [TKey in keyof TEventMap as TEventMap[TKey] extends { optionalWhenImplemented: true } ? never : TKey]: (
         callback: (payload: v.InferOutput<TEventMap[TKey]['payload']>) => void,
     ) => () => void;
 };
 type TOptionalCapabilityEvents<TEventMap extends TEvents> = {
-    [TKey in keyof TEventMap as TEventMap[TKey] extends {optionalWhenImplemented: true} ? TKey : never]?: (
+    [TKey in keyof TEventMap as TEventMap[TKey] extends { optionalWhenImplemented: true } ? TKey : never]?: (
         callback: (payload: v.InferOutput<TEventMap[TKey]['payload']>) => void,
     ) => () => void;
 };
@@ -361,7 +365,7 @@ type TDecodedMethodResultMap<M extends TMethods> = {
 };
 
 type TSubscriptionInvokeMap<E extends TEvents> = {
-    [K in keyof E as E[K]['subscription'] extends {channel: infer C extends string} ? C : never]: {
+    [K in keyof E as E[K]['subscription'] extends { channel: infer C extends string } ? C : never]: {
         args: [];
         result: undefined;
     };
@@ -391,8 +395,8 @@ type TFeatureCodecMap<M extends TMethods, E extends TEvents> = {
 export type TFeatureInvokeMap<T> =
     T extends IDefinedPlatformFeature<infer M, infer E> ? TMethodInvokeMap<M> & TSubscriptionInvokeMap<E> : never;
 
-export type TFeatureEventMap<T> = T extends {events: infer E extends TEvents}
-    ? {[K in keyof E as E[K]['channel']]: v.InferOutput<E[K]['payload']>}
+export type TFeatureEventMap<T> = T extends { events: infer E extends TEvents }
+    ? { [K in keyof E as E[K]['channel']]: v.InferOutput<E[K]['payload']> }
     : never;
 
 export interface IPlatformMainSenderContext<TSender, TSenderFrame = unknown> {
@@ -401,9 +405,9 @@ export interface IPlatformMainSenderContext<TSender, TSenderFrame = unknown> {
     senderFrame?: TSenderFrame;
 }
 
-type TSender<TEvent> = TEvent extends {sender: infer S; senderFrame?: infer F}
+type TSender<TEvent> = TEvent extends { sender: infer S; senderFrame?: infer F }
     ? IPlatformMainSenderContext<S, F>
-    : TEvent extends {sender: infer S}
+    : TEvent extends { sender: infer S }
       ? IPlatformMainSenderContext<S>
       : never;
 
@@ -420,13 +424,13 @@ export type TFeatureMainBindings<T, TEvent> = T extends {
     ? {
           [
               K in keyof M as M[K] extends IPlatformIpcMethodSpec
-                  ? M[K] extends {main: {method: infer Name extends string}}
+                  ? M[K] extends { main: { method: infer Name extends string } }
                       ? Name
                       : never
                   : never
           ]: M[K] extends IPlatformIpcMethodSpec ? TMainMethod<M[K], TEvent> : never;
       } & {
-          [K in keyof E as E[K]['subscription'] extends {main: {method: infer Name extends string}} ? Name : never]: (
+          [K in keyof E as E[K]['subscription'] extends { main: { method: infer Name extends string } } ? Name : never]: (
               context: TSender<TEvent>,
           ) => void;
       }
@@ -436,7 +440,7 @@ export type TFeatureBrowserBindings<T> = TFeatureCapability<T>;
 type TRequiredDirectBindings<M extends TMethods> = {
     [
         K in keyof M as M[K] extends IPlatformSyncMethodSpec | IPlatformLocalMethodSpec
-            ? M[K] extends {optionalWhenImplemented: true}
+            ? M[K] extends { optionalWhenImplemented: true }
                 ? never
                 : K
             : never
@@ -445,13 +449,13 @@ type TRequiredDirectBindings<M extends TMethods> = {
 type TOptionalDirectBindings<M extends TMethods> = {
     [
         K in keyof M as M[K] extends IPlatformSyncMethodSpec | IPlatformLocalMethodSpec
-            ? M[K] extends {optionalWhenImplemented: true}
+            ? M[K] extends { optionalWhenImplemented: true }
                 ? K
                 : never
             : never
     ]?: TPublicMethod<M[K]>;
 };
-export type TFeatureDirectBindings<T> = T extends {methods: infer M extends TMethods}
+export type TFeatureDirectBindings<T> = T extends { methods: infer M extends TMethods }
     ? TRequiredDirectBindings<M> & TOptionalDirectBindings<M>
     : never;
 export type TFeatureSyncBindings<T> = TFeatureDirectBindings<T>;
@@ -461,10 +465,10 @@ type TFeatureInvokeChannels<M extends TMethods, E extends TEvents> = {
         ? M[K]['channel']
         : never;
 } & {
-    readonly [K in keyof E as E[K]['subscription'] extends {main: {method: infer Name extends string}} ? Name : never]: string;
+    readonly [K in keyof E as E[K]['subscription'] extends { main: { method: infer Name extends string } } ? Name : never]: string;
 };
 
-type TFeatureEventChannels<E extends TEvents> = {readonly [K in keyof E]: E[K]['channel']};
+type TFeatureEventChannels<E extends TEvents> = { readonly [K in keyof E]: E[K]['channel'] };
 
 interface IPlatformFeatureCodec {
     encodeArgs: (value: readonly unknown[]) => unknown[];
@@ -494,12 +498,12 @@ export type TAnyDefinedPlatformFeature = IDefinedPlatformFeature<TMethods, TEven
 type TIsUnion<T, TCopy = T> = T extends unknown ? ([TCopy] extends [T] ? false : true) : never;
 
 type TInvalidPlatformMethodClient<TSpec> = TSpec extends {
-    ipc: {args: infer TArgs extends TPlatformFeatureSchema<unknown[]>};
+    ipc: { args: infer TArgs extends TPlatformFeatureSchema<unknown[]> };
 }
     ? 'client' extends keyof TSpec
-        ? NonNullable<TSpec['client']> extends {mapArgs: (...args: never[]) => TPlatformIpcClientArgs<TArgs>}
+        ? NonNullable<TSpec['client']> extends { mapArgs: (...args: never[]) => TPlatformIpcClientArgs<TArgs> }
             ? never
-            : {client?: {mapArgs: (...args: never[]) => TPlatformIpcClientArgs<TArgs>} | undefined}
+            : { client?: { mapArgs: (...args: never[]) => TPlatformIpcClientArgs<TArgs> } | undefined }
         : never
     : never;
 
@@ -558,7 +562,7 @@ export function definePlatformFeature(
                 ...definition.required,
                 ...spec.required,
             },
-            ...(spec.optionalWhenImplemented ? {optionalWhenImplemented: true} : {}),
+            ...(spec.optionalWhenImplemented ? { optionalWhenImplemented: true } : {}),
             browserLazy: spec.lazy,
         });
     };
@@ -577,7 +581,7 @@ export function definePlatformFeature(
             continue;
         }
         const channel = typeof entry === 'string' ? entry : 'channel' in entry ? entry.channel : mismatch(name);
-        boundMethods[name] = {...spec, channel};
+        boundMethods[name] = { ...spec, channel };
         invokeChannels[name] = channel;
         ipcCodecs[channel] = {
             encodeArgs: (value) => parseFeatureSchema(spec.ipc.args, value),
@@ -592,12 +596,12 @@ export function definePlatformFeature(
         }
         addDescriptor(name, spec);
         eventChannels[name] = entry.event;
-        const {subscription, ...eventSpec} = spec;
+        const { subscription, ...eventSpec } = spec;
         if (subscription === undefined || entry.subscription === undefined) {
-            events[name] = {...eventSpec, channel: entry.event};
+            events[name] = { ...eventSpec, channel: entry.event };
             continue;
         }
-        events[name] = {...eventSpec, channel: entry.event, subscription: {...subscription, channel: entry.subscription}};
+        events[name] = { ...eventSpec, channel: entry.event, subscription: { ...subscription, channel: entry.subscription } };
         invokeChannels[subscription.main.method] = entry.subscription;
         const noArgs = v.strictTuple([]);
         const undefinedResult = v.undefined();
@@ -612,7 +616,7 @@ export function definePlatformFeature(
         required: definition.required,
         methods: boundMethods,
         events,
-        platformDescriptors: {methods},
+        platformDescriptors: { methods },
         invokeChannels,
         invokeChannelSet: new Set(Object.values(invokeChannels)),
         eventChannels,

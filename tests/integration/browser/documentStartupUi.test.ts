@@ -1,8 +1,8 @@
-import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {PDFDocument, PDFName, PDFString, StandardFonts} from 'pdf-lib';
-import {describe, expect, it} from 'vitest';
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { PDFDocument, PDFName, PDFString, StandardFonts } from 'pdf-lib';
+import { describe, expect, it } from 'vitest';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import {
     lifecycle,
     waitForOpenFileReady,
@@ -17,7 +17,7 @@ import {
 describe('browser document lifecycle UI', () => {
     it('keeps the pinned Rust PDF engines and unsaved work when a deployment changes in an open tab', async () => {
         const evidenceDir = resolve(process.cwd(), '.devkit/browser-pdf-deployment');
-        mkdirSync(evidenceDir, {recursive: true});
+        mkdirSync(evidenceDir, { recursive: true });
         const reader = browserWasmPath('evb-pdf-page-ops.wasm');
         const tile = browserWasmPath('evb-pdf-tile.wasm');
         for (const path of [reader, tile]) {
@@ -41,14 +41,14 @@ describe('browser document lifecycle UI', () => {
             // Old immutable cohorts remain available across deploys. Simulate a new
             // deployment replacing both mutable paths with incompatible bytes.
             await page.context().route(
-                ({pathname}) => /^\/pdf(?:js)?\//u.test(pathname) || /\/evb-pdf-(?:page-ops|tile)\.wasm$/u.test(pathname),
+                ({ pathname }) => /^\/pdf(?:js)?\//u.test(pathname) || /\/evb-pdf-(?:page-ops|tile)\.wasm$/u.test(pathname),
                 async (route) => {
                     const path = new URL(route.request().url()).pathname;
-                    requests.push({path, afterDeployment: deployed});
+                    requests.push({ path, afterDeployment: deployed });
                     if (/^\/pdf(?:js)?\//u.test(path)) {
                         await route.abort();
                     } else if (deployed && path !== reader && path !== tile) {
-                        await route.fulfill({contentType: 'application/wasm', body: 'new deployment'});
+                        await route.fulfill({ contentType: 'application/wasm', body: 'new deployment' });
                     } else {
                         await route.continue();
                     }
@@ -59,7 +59,7 @@ describe('browser document lifecycle UI', () => {
                 const source = pdf.addPage([400, 600]);
                 if (knockout) {
                     // A knockout group needs the separate, lazily loaded tile engine.
-                    source.node.set(PDFName.of('Group'), pdf.context.obj({S: 'Transparency', K: true}));
+                    source.node.set(PDFName.of('Group'), pdf.context.obj({ S: 'Transparency', K: true }));
                 }
                 source.drawText(label, {
                     x: 40,
@@ -78,7 +78,7 @@ describe('browser document lifecycle UI', () => {
                 x: 100,
                 y: 150,
             });
-            const firstTab = page.getByRole('tab').filter({hasText: 'Before deployment.pdf'});
+            const firstTab = page.getByRole('tab').filter({ hasText: 'Before deployment.pdf' });
             await expect.poll(() => firstTab.getAttribute('class')).toContain('is-dirty');
             const documentToken = await page.evaluate(() => {
                 const token = crypto.randomUUID();
@@ -92,14 +92,14 @@ describe('browser document lifecycle UI', () => {
                 Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
                 window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
             });
-            await coldPage.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+            await coldPage.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
             await waitForOpenFileReady(coldPage);
             keepFileChooserInterceptionEnabled(coldPage);
             deployed = true;
             const coldChooser = coldPage.waitForEvent('filechooser');
-            await coldPage.getByRole('button', {name: 'Open File', exact: true}).first().click();
+            await coldPage.getByRole('button', { name: 'Open File', exact: true }).first().click();
             await (await coldChooser).setFiles(await makePdf('Cold tile', true));
-            await coldPage.locator('.page_container--rendered canvas').first().waitFor({state: 'visible'});
+            await coldPage.locator('.page_container--rendered canvas').first().waitFor({ state: 'visible' });
             await expect.poll(() => coldPage.locator('.textLayer').first().textContent()).toContain('Cold tile');
             await coldPage.close();
             await page
@@ -118,22 +118,22 @@ describe('browser document lifecycle UI', () => {
                 .click();
             await (await chooser).setFiles(await makePdf('After deployment', true));
             await expect.poll(() => active.locator('.textLayer').first().textContent()).toContain('After deployment');
-            await active.locator('.page_container--rendered canvas').first().waitFor({state: 'visible'});
+            await active.locator('.page_container--rendered canvas').first().waitFor({ state: 'visible' });
             await settleActiveOpen(page);
-            expect(requests).toContainEqual({path: reader, afterDeployment: false});
-            expect(requests).toContainEqual({path: tile, afterDeployment: true});
-            expect(new Set(requests.map(({path}) => path))).toEqual(new Set([reader, tile]));
+            expect(requests).toContainEqual({ path: reader, afterDeployment: false });
+            expect(requests).toContainEqual({ path: tile, afterDeployment: true });
+            expect(new Set(requests.map(({ path }) => path))).toEqual(new Set([reader, tile]));
             expect(await page.evaluate(() => Reflect.get(window, '__pdfDeploymentDocument'))).toBe(documentToken);
             await firstTab.click();
             await expect.poll(() => active.locator('.textLayer').first().textContent()).toContain('Before deployment');
-            await active.locator('.page_container--rendered canvas').first().waitFor({state: 'visible'});
+            await active.locator('.page_container--rendered canvas').first().waitFor({ state: 'visible' });
             expect(await firstTab.getAttribute('class')).toContain('is-dirty');
             const download = page.waitForEvent('download');
             await page.locator('.save-split-primary:visible').first().click();
             const savedPath = resolve(evidenceDir, 'preserved.pdf');
             await (await download).saveAs(savedPath);
             expect(noteTexts(await PDFDocument.load(readFileSync(savedPath)))).toContain('Unsaved across deployment');
-            await page.screenshot({path: resolve(evidenceDir, 'preserved.png')});
+            await page.screenshot({ path: resolve(evidenceDir, 'preserved.png') });
             expect(problems).toEqual([]);
         } finally {
             writeFileSync(resolve(evidenceDir, 'requests.json'), JSON.stringify(requests, null, 2));
@@ -177,7 +177,7 @@ describe('browser document lifecycle UI', () => {
                         interceptedWorkers.push(pathname);
                         const response = await route.fetch();
                         const workerSource = await response.text();
-                        const headers = {...response.headers()};
+                        const headers = { ...response.headers() };
                         delete headers['content-length'];
                         delete headers['content-encoding'];
                         await route.fulfill({
@@ -201,7 +201,7 @@ describe('browser document lifecycle UI', () => {
                     if (!canvas || !context || canvas.width === 0 || canvas.height === 0) {
                         return false;
                     }
-                    const {data} = context.getImageData(0, 0, canvas.width, canvas.height);
+                    const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
                     for (let index = 0; index < data.length; index += 4) {
                         if (data[index + 3]! > 0 && (data[index]! < 240 || data[index + 1]! < 240 || data[index + 2]! < 240)) {
                             return true;
@@ -220,7 +220,7 @@ describe('browser document lifecycle UI', () => {
 
     it('opens URI destinations by pointer and Enter with no opener or console failure', async () => {
         const evidenceDir = resolve(process.cwd(), `.devkit/browser-external-url-${process.pid}`);
-        mkdirSync(evidenceDir, {recursive: true});
+        mkdirSync(evidenceDir, { recursive: true });
         const destination = `${lifecycle.origin}/privacy-policy`;
         const pdf = await PDFDocument.create();
         const font = await pdf.embedFont(StandardFonts.Helvetica);
@@ -308,7 +308,7 @@ describe('browser document lifecycle UI', () => {
                 Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
                 window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
             });
-            await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+            await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
             await waitForOpenFileReady(page);
             keepFileChooserInterceptionEnabled(page);
             const chooserPromise = page.waitForEvent('filechooser');
@@ -336,7 +336,7 @@ describe('browser document lifecycle UI', () => {
                 name: 'Open privacy policy',
                 exact: true,
             });
-            await link.waitFor({state: 'visible'});
+            await link.waitFor({ state: 'visible' });
             for (const input of ['pointer', 'Enter']) {
                 const countBefore = openedCount;
                 const openedPage = context.waitForEvent('page');
@@ -391,7 +391,7 @@ describe('browser document lifecycle UI', () => {
                 name: `Link to ${destination}`,
                 exact: true,
             });
-            await fallbackLink.waitFor({state: 'visible'});
+            await fallbackLink.waitFor({ state: 'visible' });
             const fallbackCountBefore = openedCount;
             const fallbackOpenedPage = context.waitForEvent('page');
             await fallbackLink.click();
@@ -404,7 +404,7 @@ describe('browser document lifecycle UI', () => {
                 name: 'Link to ftp://example.com/disallowed',
                 exact: true,
             });
-            await blockedLink.waitFor({state: 'visible'});
+            await blockedLink.waitFor({ state: 'visible' });
             const blockedCountBefore = openedCount;
             await blockedLink.click();
             await page.waitForTimeout(300);
@@ -435,7 +435,7 @@ describe('browser document lifecycle UI', () => {
     async function verifyNativePdfLinks() {
         const pdf = await PDFDocument.create();
         const font = await pdf.embedFont(StandardFonts.Helvetica);
-        const pages = Array.from({length: 10}, () => pdf.addPage([520, 740]));
+        const pages = Array.from({ length: 10 }, () => pdf.addPage([520, 740]));
         pages.forEach((pdfPage, index) => {
             pdfPage.drawText(`Reading navigation fixture, page ${String(index + 1)}`, {
                 font,
@@ -553,7 +553,7 @@ describe('browser document lifecycle UI', () => {
                 Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
                 window.sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
             });
-            await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+            await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
             await waitForOpenFileReady(page);
             keepFileChooserInterceptionEnabled(page);
             const chooserPromise = page.waitForEvent('filechooser');
@@ -696,9 +696,9 @@ describe('browser document lifecycle UI', () => {
             // and dragging >5px then returning near start also suppresses navigation.
             await page1
                 .locator('.text-layer span, .textLayer span')
-                .filter({hasText: 'Read Chapter Two'})
+                .filter({ hasText: 'Read Chapter Two' })
                 .first()
-                .waitFor({state: 'visible'});
+                .waitFor({ state: 'visible' });
             const linkedSpanRect = await page.evaluate(() => {
                 const span = Array.from(
                     document.querySelectorAll<HTMLElement>(
@@ -717,7 +717,7 @@ describe('browser document lifecycle UI', () => {
             });
             await page.mouse.move(linkedSpanRect.left + 4, linkedSpanRect.midY);
             await page.mouse.down();
-            await page.mouse.move(linkedSpanRect.right - 4, linkedSpanRect.midY, {steps: 12});
+            await page.mouse.move(linkedSpanRect.right - 4, linkedSpanRect.midY, { steps: 12 });
             await page.mouse.up();
             const selectedLinkText = await page.evaluate(() => window.getSelection()?.toString().trim() ?? '');
             expect(selectedLinkText).toContain('Read Chapter');
@@ -725,8 +725,8 @@ describe('browser document lifecycle UI', () => {
 
             await page.mouse.move(linkedSpanRect.left + 8, linkedSpanRect.midY);
             await page.mouse.down();
-            await page.mouse.move(linkedSpanRect.left + 48, linkedSpanRect.midY, {steps: 6});
-            await page.mouse.move(linkedSpanRect.left + 9, linkedSpanRect.midY, {steps: 6});
+            await page.mouse.move(linkedSpanRect.left + 48, linkedSpanRect.midY, { steps: 6 });
+            await page.mouse.move(linkedSpanRect.left + 9, linkedSpanRect.midY, { steps: 6 });
             await page.mouse.up();
             await page.waitForTimeout(200);
             expect(await readPageIndicator()).toBe('1');

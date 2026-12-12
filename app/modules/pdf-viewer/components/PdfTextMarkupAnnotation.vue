@@ -39,7 +39,7 @@
         >
             <g
                 class="pdf-annotation-editor-text-markup"
-                :class="{'is-original-appearance': originalAppearance}"
+                :class="{ 'is-original-appearance': originalAppearance }"
                 :style="markupStyle"
             >
                 <path
@@ -82,10 +82,10 @@
 </template>
 
 <script setup lang="ts">
-import type {ITextMarkupEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import type {IAnnotationMarkerRect} from '@app/types/annotations';
-import type {IAnnotationPageDimensions} from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
-import {toPdfScaledCssLength} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
+import type { ITextMarkupEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type { IAnnotationMarkerRect } from '@app/types/annotations';
+import type { IAnnotationPageDimensions } from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
+import { toPdfScaledCssLength } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
 const {
     entity,
     selected,
@@ -142,7 +142,7 @@ function squiggleFor(quad: IAnnotationMarkerRect) {
         return '';
     }
     const steps = Math.max(2, Math.ceil(length / 2));
-    return Array.from({length: steps + 1}, (_, index) => {
+    return Array.from({ length: steps + 1 }, (_, index) => {
         const fraction = index / steps;
         const offset = index === 0 || index === steps ? 0 : index % 2 ? 0.8 : -0.8;
         const x = line.x1 + (dx * fraction - (dy / length) * offset) / page.width;

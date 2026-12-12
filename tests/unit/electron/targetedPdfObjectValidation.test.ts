@@ -1,5 +1,5 @@
-import {describe, expect, it, vi} from 'vitest';
-import {validateTargetedPdfObjects} from '@electron/features/documents/main/validateTargetedPdfObjects';
+import { describe, expect, it, vi } from 'vitest';
+import { validateTargetedPdfObjects } from '@electron/features/documents/main/validateTargetedPdfObjects';
 
 describe('targeted PDF object validation', () => {
     it('rejects a missing changed object', async () => {

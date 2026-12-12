@@ -1,4 +1,4 @@
-import {basename, isAbsolute, relative, resolve, sep} from 'path';
+import { basename, isAbsolute, relative, resolve, sep } from 'path';
 
 /**
  * Validates that a DjVu temporary PDF path stays inside the OS temp directory

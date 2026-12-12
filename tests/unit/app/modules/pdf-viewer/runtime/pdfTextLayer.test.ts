@@ -1,16 +1,16 @@
 // @vitest-environment happy-dom
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import type {IPdfTextContent, IPdfTextContentChunk, IPdfViewport} from '@app/types/pdfDocument';
-import {createPdfPageViewport} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { IPdfTextContent, IPdfTextContentChunk, IPdfViewport } from '@app/types/pdfDocument';
+import { createPdfPageViewport } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
 import {
     clearTextLayerTextMapping,
     createTextLayerRangeForSearchOccurrence,
     getCachedTextLayerIndex,
     registerTextLayerTextMapping,
 } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightDom';
-import {buildTextLineBoxesFromTextContent} from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/buildTextLineBoxesFromTextContent';
-import {createPdfTextLayer, type ICreatePdfTextLayerOptions} from '@app/modules/pdf-viewer/runtime/rendering/createPdfTextLayer';
-import {isAbortError} from '@contracts/isAbortError';
+import { buildTextLineBoxesFromTextContent } from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/buildTextLineBoxesFromTextContent';
+import { createPdfTextLayer, type ICreatePdfTextLayerOptions } from '@app/modules/pdf-viewer/runtime/rendering/createPdfTextLayer';
+import { isAbortError } from '@contracts/isAbortError';
 
 function createViewport(
     overrides: {
@@ -45,7 +45,7 @@ function createTextLayerContainer(withInheritedScale = false): {
     container.className = 'text-layer textLayer';
     host.append(container);
     document.body.append(host);
-    return {host, container};
+    return { host, container };
 }
 
 function installCanvasMeasureStub(charWidthAt30Px = 15) {
@@ -75,12 +75,12 @@ describe('createPdfTextLayer', () => {
     });
 
     it('keeps span text, language, line endings and rotation on the page container', async () => {
-        const {container} = createTextLayerContainer();
+        const { container } = createTextLayerContainer();
         const options: ICreatePdfTextLayerOptions = {
             textContentSource: {
                 lang: 'en-US',
                 styles: {
-                    f1: {fontFamily: 'sans-serif', ascent: 0.8, descent: -0.2, vertical: false},
+                    f1: { fontFamily: 'sans-serif', ascent: 0.8, descent: -0.2, vertical: false },
                 },
                 items: [
                     {
@@ -111,15 +111,15 @@ describe('createPdfTextLayer', () => {
 
     it('positions horizontal, rotated, vertical, and non-zero viewBox text items accurately', async () => {
         installCanvasMeasureStub(15);
-        const {container} = createTextLayerContainer();
-        const viewport = createViewport({viewBox: [50, 100, 650, 900], scale: 2, rotation: 0});
+        const { container } = createTextLayerContainer();
+        const viewport = createViewport({ viewBox: [50, 100, 650, 900], scale: 2, rotation: 0 });
         // pageWidth = 600, pageHeight = 800, pageX = 50, pageY = 100, y1 = 900
         const textContent: IPdfTextContent = {
             lang: null,
             styles: {
-                horiz: {fontFamily: 'sans-serif', ascent: 0.8, descent: -0.2, vertical: false},
-                vert: {fontFamily: 'serif', ascent: 0.75, descent: -0.25, vertical: true},
-                descentOnly: {fontFamily: 'monospace', descent: -0.25, vertical: false},
+                horiz: { fontFamily: 'sans-serif', ascent: 0.8, descent: -0.2, vertical: false },
+                vert: { fontFamily: 'serif', ascent: 0.75, descent: -0.25, vertical: true },
+                descentOnly: { fontFamily: 'monospace', descent: -0.25, vertical: false },
             },
             items: [
                 // Horizontal: x=110 -> (110-50)=60 (10%), y=820 -> (900-820)-10*0.8=72 (9%)
@@ -180,7 +180,7 @@ describe('createPdfTextLayer', () => {
             ],
         };
 
-        const layer = createPdfTextLayer({textContentSource: textContent, container, viewport});
+        const layer = createPdfTextLayer({ textContentSource: textContent, container, viewport });
         await layer.render();
 
         const [horizSpan, upSpan, vertSpan, spaceSpan, singleGlyphSpan] = layer.textDivs;
@@ -210,14 +210,14 @@ describe('createPdfTextLayer', () => {
     });
 
     it('falls back to style ascent, style descent, and default 0.8 when Canvas 2D is unavailable', async () => {
-        const {container} = createTextLayerContainer();
-        const viewport = createViewport({viewBox: [0, 0, 600, 800], scale: 1, rotation: 0});
+        const { container } = createTextLayerContainer();
+        const viewport = createViewport({ viewBox: [0, 0, 600, 800], scale: 1, rotation: 0 });
         const textContent: IPdfTextContent = {
             lang: null,
             styles: {
-                explicitAscent: {fontFamily: 'sans-serif', ascent: 0.9},
-                descentOnly: {fontFamily: 'monospace', descent: -0.25},
-                bare: {fontFamily: 'serif'},
+                explicitAscent: { fontFamily: 'sans-serif', ascent: 0.9 },
+                descentOnly: { fontFamily: 'monospace', descent: -0.25 },
+                bare: { fontFamily: 'serif' },
             },
             items: [
                 // y=700 -> m5=100; 10*0.9=9 -> top=91/800 = 11.38%
@@ -231,13 +231,13 @@ describe('createPdfTextLayer', () => {
                     hasEOL: false,
                 },
                 // y=700 -> m5=100; 16*(1-0.25)=12 -> top=88/800 = 11%
-                {str: 'B', dir: 'ltr', transform: [16, 0, 0, 16, 60, 700], width: 10, height: 16, fontName: 'descentOnly', hasEOL: false},
+                { str: 'B', dir: 'ltr', transform: [16, 0, 0, 16, 60, 700], width: 10, height: 16, fontName: 'descentOnly', hasEOL: false },
                 // y=700 -> m5=100; 10*0.8=8 -> top=92/800 = 11.5%
-                {str: 'C', dir: 'ltr', transform: [10, 0, 0, 10, 60, 700], width: 10, height: 10, fontName: 'bare', hasEOL: false},
+                { str: 'C', dir: 'ltr', transform: [10, 0, 0, 10, 60, 700], width: 10, height: 10, fontName: 'bare', hasEOL: false },
             ],
         };
 
-        const layer = createPdfTextLayer({textContentSource: textContent, container, viewport});
+        const layer = createPdfTextLayer({ textContentSource: textContent, container, viewport });
         await layer.render();
 
         expect(layer.textDivs[0]!.style.top).toBe('11.38%');
@@ -246,11 +246,11 @@ describe('createPdfTextLayer', () => {
     });
 
     it('preserves negative --scale-x for mirrored RTL glyphs without 180deg rotation even without Canvas 2D', async () => {
-        const {container} = createTextLayerContainer();
+        const { container } = createTextLayerContainer();
         const textContent: IPdfTextContent = {
             lang: 'he',
             styles: {
-                rtlFont: {fontFamily: 'sans-serif', ascent: 0.8, descent: -0.2},
+                rtlFont: { fontFamily: 'sans-serif', ascent: 0.8, descent: -0.2 },
             },
             items: [
                 {
@@ -279,22 +279,22 @@ describe('createPdfTextLayer', () => {
     });
 
     it('maintains 1:1 textDivs/textContentItemsStr alignment across empty items, BRs, and nested marked content', async () => {
-        const {container} = createTextLayerContainer();
+        const { container } = createTextLayerContainer();
         const textContent: IPdfTextContent = {
             lang: 'en',
             styles: {
-                f1: {fontFamily: 'sans-serif', ascent: 0.8},
+                f1: { fontFamily: 'sans-serif', ascent: 0.8 },
             },
             items: [
-                {type: 'endMarkedContent'}, // Unmatched stray endMarkedContent must not throw
-                {type: 'beginMarkedContentProps', id: 'p1_mc0'},
-                {str: 'First', dir: 'ltr', transform: [12, 0, 0, 12, 72, 720], width: 30, height: 12, fontName: 'f1', hasEOL: false},
-                {str: '', dir: 'ltr', transform: [12, 0, 0, 12, 102, 720], width: 0, height: 12, fontName: 'f1', hasEOL: false},
-                {str: '', dir: 'ltr', transform: [12, 0, 0, 12, 102, 720], width: 0, height: 12, fontName: 'f1', hasEOL: true},
-                {type: 'beginMarkedContent', id: 'p1_mc1'},
-                {str: 'Second', dir: 'ltr', transform: [12, 0, 0, 12, 72, 700], width: 36, height: 12, fontName: 'f1', hasEOL: true},
-                {type: 'endMarkedContent'},
-                {type: 'endMarkedContent'},
+                { type: 'endMarkedContent' }, // Unmatched stray endMarkedContent must not throw
+                { type: 'beginMarkedContentProps', id: 'p1_mc0' },
+                { str: 'First', dir: 'ltr', transform: [12, 0, 0, 12, 72, 720], width: 30, height: 12, fontName: 'f1', hasEOL: false },
+                { str: '', dir: 'ltr', transform: [12, 0, 0, 12, 102, 720], width: 0, height: 12, fontName: 'f1', hasEOL: false },
+                { str: '', dir: 'ltr', transform: [12, 0, 0, 12, 102, 720], width: 0, height: 12, fontName: 'f1', hasEOL: true },
+                { type: 'beginMarkedContent', id: 'p1_mc1' },
+                { str: 'Second', dir: 'ltr', transform: [12, 0, 0, 12, 72, 700], width: 36, height: 12, fontName: 'f1', hasEOL: true },
+                { type: 'endMarkedContent' },
+                { type: 'endMarkedContent' },
             ],
         };
 
@@ -349,11 +349,11 @@ describe('createPdfTextLayer', () => {
     });
 
     it('updates rotation and scale in place without replacing spans or breaking active DOM ranges', async () => {
-        const {container: inheritedContainer} = createTextLayerContainer(true);
-        const {container: standaloneContainer} = createTextLayerContainer(false);
+        const { container: inheritedContainer } = createTextLayerContainer(true);
+        const { container: standaloneContainer } = createTextLayerContainer(false);
         const textContent: IPdfTextContent = {
             lang: null,
-            styles: {f1: {fontFamily: 'sans-serif', ascent: 0.8}},
+            styles: { f1: { fontFamily: 'sans-serif', ascent: 0.8 } },
             items: [
                 {
                     str: 'Stable selection',
@@ -370,7 +370,7 @@ describe('createPdfTextLayer', () => {
         const inheritedLayer = createPdfTextLayer({
             textContentSource: textContent,
             container: inheritedContainer,
-            viewport: createViewport({scale: 1.5, rotation: 0}),
+            viewport: createViewport({ scale: 1.5, rotation: 0 }),
         });
         await inheritedLayer.render();
 
@@ -384,7 +384,7 @@ describe('createPdfTextLayer', () => {
 
         const onBefore = vi.fn();
         inheritedLayer.update({
-            viewport: createViewport({scale: 2.5, rotation: 90}),
+            viewport: createViewport({ scale: 2.5, rotation: 90 }),
             onBefore,
         });
         expect(onBefore).toHaveBeenCalledTimes(1);
@@ -396,7 +396,7 @@ describe('createPdfTextLayer', () => {
         const standaloneLayer = createPdfTextLayer({
             textContentSource: textContent,
             container: standaloneContainer,
-            viewport: createViewport({scale: 1.25, userUnit: 2, rotation: 180}),
+            viewport: createViewport({ scale: 1.25, userUnit: 2, rotation: 180 }),
         });
         await standaloneLayer.render();
         expect(standaloneContainer.getAttribute('data-main-rotation')).toBe('180');
@@ -404,14 +404,14 @@ describe('createPdfTextLayer', () => {
         expect(standaloneContainer.style.getPropertyValue('--user-unit')).toBe('2');
         expect(standaloneContainer.style.getPropertyValue('--total-scale-factor')).toBe('2.5');
 
-        standaloneLayer.update({viewport: createViewport({scale: 2, userUnit: 2, rotation: 270})});
+        standaloneLayer.update({ viewport: createViewport({ scale: 2, userUnit: 2, rotation: 270 }) });
         expect(standaloneContainer.getAttribute('data-main-rotation')).toBe('270');
         expect(standaloneContainer.style.getPropertyValue('--scale-factor')).toBe('2');
         expect(standaloneContainer.style.getPropertyValue('--total-scale-factor')).toBe('4');
     });
 
     it('streams chunks with cross-chunk styles and marked content, and cancels cleanly mid-stream', async () => {
-        const {container} = createTextLayerContainer();
+        const { container } = createTextLayerContainer();
         let controllerRef!: ReadableStreamDefaultController<IPdfTextContentChunk>;
         const stream = new ReadableStream<IPdfTextContentChunk>({
             start(controller) {
@@ -428,18 +428,18 @@ describe('createPdfTextLayer', () => {
 
         controllerRef.enqueue({
             lang: 'en',
-            styles: {f1: {fontFamily: 'serif', ascent: 0.8}},
+            styles: { f1: { fontFamily: 'serif', ascent: 0.8 } },
             items: [
-                {type: 'beginMarkedContentProps', id: 'stream_mc'},
-                {str: 'Chunk1', dir: 'ltr', transform: [12, 0, 0, 12, 72, 720], width: 40, height: 12, fontName: 'f1', hasEOL: false},
+                { type: 'beginMarkedContentProps', id: 'stream_mc' },
+                { str: 'Chunk1', dir: 'ltr', transform: [12, 0, 0, 12, 72, 720], width: 40, height: 12, fontName: 'f1', hasEOL: false },
             ],
         });
         controllerRef.enqueue({
             lang: null,
             styles: {},
             items: [
-                {str: 'Chunk2', dir: 'ltr', transform: [12, 0, 0, 12, 120, 720], width: 40, height: 12, fontName: 'f1', hasEOL: true},
-                {type: 'endMarkedContent'},
+                { str: 'Chunk2', dir: 'ltr', transform: [12, 0, 0, 12, 120, 720], width: 40, height: 12, fontName: 'f1', hasEOL: true },
+                { type: 'endMarkedContent' },
             ],
             last: true,
         });
@@ -452,7 +452,7 @@ describe('createPdfTextLayer', () => {
         expect(layer.textDivs[1]!.style.fontFamily).toBe('serif');
 
         // Mid-stream cancellation
-        const {container: cancelContainer} = createTextLayerContainer();
+        const { container: cancelContainer } = createTextLayerContainer();
         const cancelSpy = vi.fn();
         let cancelController!: ReadableStreamDefaultController<IPdfTextContentChunk>;
         const cancellableStream = new ReadableStream<IPdfTextContentChunk>({
@@ -472,8 +472,10 @@ describe('createPdfTextLayer', () => {
         const cancelledPromise = cancelledLayer.render();
         cancelController.enqueue({
             lang: null,
-            styles: {f1: {fontFamily: 'sans-serif'}},
-            items: [{str: 'Partial', dir: 'ltr', transform: [12, 0, 0, 12, 72, 720], width: 40, height: 12, fontName: 'f1', hasEOL: false}],
+            styles: { f1: { fontFamily: 'sans-serif' } },
+            items: [
+                { str: 'Partial', dir: 'ltr', transform: [12, 0, 0, 12, 72, 720], width: 40, height: 12, fontName: 'f1', hasEOL: false },
+            ],
         });
 
         cancelledLayer.cancel();
@@ -482,12 +484,12 @@ describe('createPdfTextLayer', () => {
 
         // Update after cancel is a no-op
         const rotationBefore = cancelContainer.getAttribute('data-main-rotation');
-        cancelledLayer.update({viewport: createViewport({rotation: 90})});
+        cancelledLayer.update({ viewport: createViewport({ rotation: 90 }) });
         expect(cancelContainer.getAttribute('data-main-rotation')).toBe(rotationBefore);
 
         // Pre-cancelled render rejects immediately
         const preCancelled = createPdfTextLayer({
-            textContentSource: {lang: null, styles: {}, items: []},
+            textContentSource: { lang: null, styles: {}, items: [] },
             container: cancelContainer,
             viewport: createViewport(),
         });

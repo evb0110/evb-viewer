@@ -1,10 +1,10 @@
-import {randomUUID} from 'node:crypto';
-import {mkdir, mkdtemp, readFile, rm, symlink, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {TOpenPath} from '@electron/file-access/openPathCapabilities';
-import type {IDocumentsDialogContext} from '@electron/features/documents/documentsContexts';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TOpenPath } from '@electron/file-access/openPathCapabilities';
+import type { IDocumentsDialogContext } from '@electron/features/documents/documentsContexts';
 
 const mocks = vi.hoisted(() => ({
     analyzePdfConformancePath: vi.fn(),
@@ -16,8 +16,8 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({
-    app: {getPath: vi.fn(() => tempRoot)},
-    webContents: {fromId: vi.fn(() => undefined)},
+    app: { getPath: vi.fn(() => tempRoot) },
+    webContents: { fromId: vi.fn(() => undefined) },
 }));
 vi.mock('@electron/utils/createLogger', () => ({
     createLogger: () => ({
@@ -46,7 +46,7 @@ vi.mock('@electron/pdf/pdfAppendBase', () => ({
     rewritePdfWithQpdf: vi.fn(async () => undefined),
 }));
 vi.mock('@electron/features/documents/main/pdfConformance', () => ({
-    validatePdfFile: vi.fn(async () => ({isValid: true, tool: 'qpdf', errors: [], warnings: []})),
+    validatePdfFile: vi.fn(async () => ({ isValid: true, tool: 'qpdf', errors: [], warnings: [] })),
 }));
 vi.mock('@electron/features/documents/public/pdfSaveAsOptimization', () => ({
     optimizePdfForSaveAs: vi.fn(async () => null),
@@ -62,10 +62,10 @@ vi.mock('@electron/file-access/openPathCapabilities', () => ({
 }));
 
 const store = await import('@electron/file-access/documentStore');
-const {openFileAsDocument} = await import('@electron/features/documents/main/documentWorkingCopyHandlers');
-const {savePdfAs} = await import('@electron/features/documents/main/documentSave.service');
-const {getAppTempDirPath} = await import('@electron/utils/appTempDir');
-const {resetPathValidatorCachesForTests} = await import('@electron/utils/pathValidator');
+const { openFileAsDocument } = await import('@electron/features/documents/main/documentWorkingCopyHandlers');
+const { savePdfAs } = await import('@electron/features/documents/main/documentSave.service');
+const { getAppTempDirPath } = await import('@electron/utils/appTempDir');
+const { resetPathValidatorCachesForTests } = await import('@electron/utils/pathValidator');
 
 const SAMPLE_PDF = new TextEncoder().encode('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n');
 
@@ -90,11 +90,11 @@ describe('desktop openFileAsDocument signed-original provenance (WS-08a)', () =>
         vi.clearAllMocks();
         tempRoot = await mkdtemp(join(tmpdir(), 'evb-ws08a-unit-'));
         testStoreRoot = join(getAppTempDirPath(), `ws08a-unit-${randomUUID()}`);
-        await mkdir(testStoreRoot, {recursive: true});
+        await mkdir(testStoreRoot, { recursive: true });
         resetPathValidatorCachesForTests();
         await store.setDocumentStoreRootForTests(testStoreRoot);
         mocks.isPdfFileEncrypted.mockResolvedValue(false);
-        mocks.probePdfAppendAdmission.mockResolvedValue({verdict: 'appendable', reason: null});
+        mocks.probePdfAppendAdmission.mockResolvedValue({ verdict: 'appendable', reason: null });
         mocks.normalizePdfAppendBase.mockResolvedValue(false);
         mocks.decryptWorkingCopyWithWriter.mockResolvedValue({
             outcome: 'plain',
@@ -107,14 +107,14 @@ describe('desktop openFileAsDocument signed-original provenance (WS-08a)', () =>
     afterEach(async () => {
         await store.setDocumentStoreRootForTests(null);
         resetPathValidatorCachesForTests();
-        await rm(testStoreRoot, {recursive: true, force: true});
-        await rm(tempRoot, {recursive: true, force: true});
+        await rm(testStoreRoot, { recursive: true, force: true });
+        await rm(tempRoot, { recursive: true, force: true });
     });
 
     it('fails closed with requiresSaveAsOnFirstSave when the pre-rewrite signature probe is inconclusive', async () => {
         const pdfPath = join(tempRoot, 'inconclusive.pdf') as TOpenPath;
         await writeFile(pdfPath, SAMPLE_PDF);
-        const repairableAdmission = {verdict: 'repairable' as const, repairKind: 'xref' as const, reason: 'damaged xref'};
+        const repairableAdmission = { verdict: 'repairable' as const, repairKind: 'xref' as const, reason: 'damaged xref' };
         mocks.probePdfAppendAdmission.mockResolvedValueOnce(repairableAdmission);
         mocks.normalizePdfAppendBase.mockResolvedValueOnce(true);
         mocks.analyzePdfConformancePath.mockRejectedValueOnce(new Error('conformance reader failed'));
@@ -127,12 +127,12 @@ describe('desktop openFileAsDocument signed-original provenance (WS-08a)', () =>
         expect(mocks.normalizePdfAppendBase).toHaveBeenCalledWith(
             expect.any(String),
             expect.any(String),
-            expect.objectContaining({initialAdmission: repairableAdmission}),
+            expect.objectContaining({ initialAdmission: repairableAdmission }),
         );
-        expect(mocks.analyzePdfConformancePath).toHaveBeenCalledWith(pdfPath, {markerEvidence: 'structural-only'});
+        expect(mocks.analyzePdfConformancePath).toHaveBeenCalledWith(pdfPath, { markerEvidence: 'structural-only' });
         expect(mocks.loggerWarn).toHaveBeenCalledWith(
             'Pre-rewrite PDF signature probe was inconclusive; requiring Save As on first save',
-            expect.objectContaining({error: 'conformance reader failed'}),
+            expect.objectContaining({ error: 'conformance reader failed' }),
         );
     });
 
@@ -219,7 +219,7 @@ describe('desktop openFileAsDocument signed-original provenance (WS-08a)', () =>
     });
 
     it('does not reuse initialAdmission when source bytes are rewritten in place with preserved length and restored mtime before staging', async () => {
-        const {utimes} = await import('node:fs/promises');
+        const { utimes } = await import('node:fs/promises');
         const initialBytes = new TextEncoder().encode('%PDF-1.7\n% DAMAGED-V1\n1 0 obj\n<<>>\nendobj\n%%EOF\n');
         const modifiedBytes = new TextEncoder().encode('%PDF-1.7\n% CHANGED-V2\n1 0 obj\n<<>>\nendobj\n%%EOF\n');
         expect(modifiedBytes.byteLength).toBe(initialBytes.byteLength);

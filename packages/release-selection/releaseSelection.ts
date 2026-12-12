@@ -1,5 +1,5 @@
-import type {IReleaseInstaller, IUserAgentProfile, TReleaseArch, TReleasePlatform} from '@contracts/release';
-import {groupBy, orderBy, uniq} from 'es-toolkit/array';
+import type { IReleaseInstaller, IUserAgentProfile, TReleaseArch, TReleasePlatform } from '@contracts/release';
+import { groupBy, orderBy, uniq } from 'es-toolkit/array';
 
 // The shipped installers: macOS DMG, Windows NSIS EXE and Linux DEB. Older
 // releases also carry AppImage, Intel ZIP and Windows 7 legacy assets, which

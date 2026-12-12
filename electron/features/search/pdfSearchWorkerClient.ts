@@ -1,22 +1,22 @@
-import {readWasmFileIdentity} from '@node-runtime/verifiedWasmLoader';
-import {randomUUID} from 'node:crypto';
-import {renameSync, rmSync, statSync} from 'node:fs';
-import {lstat, mkdtemp, open, rm, type FileHandle} from 'node:fs/promises';
-import {join} from 'node:path';
-import {isConstrainedHostMemory, resolveConstrainedIdleStatefulLaneTtlMs} from '@contracts/hostResourceProfile';
-import {isAbortError} from '@contracts/isAbortError';
-import {NATIVE_ERROR_CODES, type TNativeErrorCode} from '@contracts/nativeErrors';
-import {PDF_SEARCH_WASM_MAX_INDEX_BYTES} from '@contracts/searchIndexWire';
-import {PdfSearchNativeError} from '@electron/features/search/pdfSearchNativeError';
-import {resolvePdfSearchWasmPath} from '@electron/features/search/pdfSearchWasmArtifact';
+import { readWasmFileIdentity } from '@node-runtime/verifiedWasmLoader';
+import { randomUUID } from 'node:crypto';
+import { renameSync, rmSync, statSync } from 'node:fs';
+import { lstat, mkdtemp, open, rm, type FileHandle } from 'node:fs/promises';
+import { join } from 'node:path';
+import { isConstrainedHostMemory, resolveConstrainedIdleStatefulLaneTtlMs } from '@contracts/hostResourceProfile';
+import { isAbortError } from '@contracts/isAbortError';
+import { NATIVE_ERROR_CODES, type TNativeErrorCode } from '@contracts/nativeErrors';
+import { PDF_SEARCH_WASM_MAX_INDEX_BYTES } from '@contracts/searchIndexWire';
+import { PdfSearchNativeError } from '@electron/features/search/pdfSearchNativeError';
+import { resolvePdfSearchWasmPath } from '@electron/features/search/pdfSearchWasmArtifact';
 import type {
     IPdfSearchStagedIndexResult,
     IPdfSearchStagedResponseResult,
     IWorkerIndexFileStamp,
     TPdfSearchWorkerCommand,
 } from '@electron/features/search/pdfSearchWorkerOps';
-import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
-import {getAppTempDir} from '@electron/utils/appTempDir';
+import { getHostResourceProfileSnapshot } from '@electron/resources/hostResourceProfile';
+import { getAppTempDir } from '@electron/utils/appTempDir';
 import {
     notifyDesktopEngineFamilyLaneIdle,
     openDesktopEngineLane,
@@ -24,10 +24,10 @@ import {
     type IDesktopEngineLane,
     type IOpenDesktopEngineLaneOptions,
 } from '@electron/utils/desktopEngineHostClient';
-import {isDesktopEngineHostError, type IDesktopEngineLaneStartDescriptor} from '@electron/utils/desktopEngineHostProtocol';
-import {getErrorMessage} from '@electron/utils/error';
-import {isSameFileIdentity, readFileIdentity, type IFileIdentity} from '@electron/utils/fileIdentity';
-import {WasmJob} from '@wasm-runtime/wasmJobTelemetry';
+import { isDesktopEngineHostError, type IDesktopEngineLaneStartDescriptor } from '@electron/utils/desktopEngineHostProtocol';
+import { getErrorMessage } from '@electron/utils/error';
+import { isSameFileIdentity, readFileIdentity, type IFileIdentity } from '@electron/utils/fileIdentity';
+import { WasmJob } from '@wasm-runtime/wasmJobTelemetry';
 
 const MAX_WARM_WORKERS = 2;
 const WORKER_IDLE_TTL_MS = 30_000;
@@ -181,12 +181,12 @@ async function readAuthorizedStagedSearchResponse(
     }
     let handle: FileHandle | null = null;
     try {
-        const entryStat = await lstat(expectedPath, {bigint: true});
+        const entryStat = await lstat(expectedPath, { bigint: true });
         if (entryStat.isSymbolicLink() || !entryStat.isFile()) {
             throw new PdfSearchNativeError('io', 'Search staged response path is not a regular file');
         }
         handle = await open(expectedPath, 'r');
-        const fdStat = await handle.stat({bigint: true});
+        const fdStat = await handle.stat({ bigint: true });
         if (!fdStat.isFile()) {
             throw new PdfSearchNativeError('io', 'Search staged response handle is not a regular file');
         }
@@ -203,7 +203,7 @@ async function readAuthorizedStagedSearchResponse(
         let offset = 0;
         while (offset < staged.bytes) {
             const toRead = Math.min(RESPONSE_READ_CHUNK_BYTES, staged.bytes - offset);
-            const {bytesRead} = await handle.read(buffer, offset, toRead, offset);
+            const { bytesRead } = await handle.read(buffer, offset, toRead, offset);
             if (bytesRead <= 0) {
                 throw new PdfSearchNativeError('io', 'Search staged response ended unexpectedly');
             }
@@ -212,7 +212,7 @@ async function readAuthorizedStagedSearchResponse(
         return JSON.parse(buffer.toString('utf8')) as unknown;
     } finally {
         await handle?.close().catch(() => undefined);
-        await rm(expectedPath, {force: true}).catch(() => undefined);
+        await rm(expectedPath, { force: true }).catch(() => undefined);
     }
 }
 
@@ -278,7 +278,7 @@ function createSearchWorkerPool() {
         }
         for (const stagedPath of pendingStagedIndexPaths) {
             try {
-                rmSync(stagedPath, {force: true});
+                rmSync(stagedPath, { force: true });
             } catch {
                 // Best-effort synchronous cleanup during process exit.
             }
@@ -334,7 +334,7 @@ function createSearchWorkerPool() {
     function scheduleStagedPathCleanup(exitConfirmed: Promise<void>, stagedPath: string, trackedStagedIndex: boolean): Promise<void> {
         return trackTeardown(
             exitConfirmed
-                .then(() => rm(stagedPath, {force: true}).catch(() => undefined))
+                .then(() => rm(stagedPath, { force: true }).catch(() => undefined))
                 .finally(() => {
                     if (trackedStagedIndex) {
                         untrackPendingStagedPath(stagedPath);
@@ -343,18 +343,18 @@ function createSearchWorkerPool() {
         );
     }
 
-    function bumpPathCommitSeq(indexPath?: string): {globalSeq: number; pathSeq: number} {
+    function bumpPathCommitSeq(indexPath?: string): { globalSeq: number; pathSeq: number } {
         if (indexPath === undefined) {
             globalCommitSeq += 1;
             pathCommitSeq.clear();
-            return {globalSeq: globalCommitSeq, pathSeq: 0};
+            return { globalSeq: globalCommitSeq, pathSeq: 0 };
         }
         const nextSeq = (pathCommitSeq.get(indexPath) ?? 0) + 1;
         pathCommitSeq.set(indexPath, nextSeq);
-        return {globalSeq: globalCommitSeq, pathSeq: nextSeq};
+        return { globalSeq: globalCommitSeq, pathSeq: nextSeq };
     }
 
-    function isCommitSeqCurrent(indexPath: string, snapshot: {globalSeq: number; pathSeq: number}) {
+    function isCommitSeqCurrent(indexPath: string, snapshot: { globalSeq: number; pathSeq: number }) {
         return snapshot.globalSeq === globalCommitSeq && snapshot.pathSeq === (pathCommitSeq.get(indexPath) ?? 0);
     }
 
@@ -434,7 +434,7 @@ function createSearchWorkerPool() {
     }
 
     function sendEvictControlToWorkers(indexPath: string | undefined, exclude?: IWarmSearchWorker) {
-        const message = indexPath === undefined ? {control: 'evict' as const} : {control: 'evict' as const, indexPath};
+        const message = indexPath === undefined ? { control: 'evict' as const } : { control: 'evict' as const, indexPath };
         for (const entry of workers) {
             if (entry === exclude || entry.closed) {
                 continue;
@@ -489,7 +489,7 @@ function createSearchWorkerPool() {
     }
 
     function startWorkerAndDispatch(initialTask: IQueuedTask) {
-        const {job} = initialTask;
+        const { job } = initialTask;
         job.end('queueMs');
         // Hold the pending task in a single clearable cell so canceling during
         // startup releases references immediately.
@@ -553,7 +553,7 @@ function createSearchWorkerPool() {
                 onStartupAbort();
                 return;
             }
-            pendingTask.signal.addEventListener('abort', onStartupAbort, {once: true});
+            pendingTask.signal.addEventListener('abort', onStartupAbort, { once: true });
         }
 
         const openLane = customSearchLaneFactory ?? defaultOpenSearchLane;
@@ -575,13 +575,13 @@ function createSearchWorkerPool() {
                     wasm: {
                         role: 'search',
                         filePath: wasmPath,
-                        ...(expectedFileIdentity !== null ? {expectedFileIdentity} : {}),
+                        ...(expectedFileIdentity !== null ? { expectedFileIdentity } : {}),
                         cache: true,
                     },
                 };
                 const lane = openLane(startDescriptor, {
-                    ...(task.signal === undefined ? {} : {signal: task.signal}),
-                    ...(task.timeoutMs !== undefined && task.timeoutMs > 0 ? {startupTimeoutMs: task.timeoutMs} : {}),
+                    ...(task.signal === undefined ? {} : { signal: task.signal }),
+                    ...(task.timeoutMs !== undefined && task.timeoutMs > 0 ? { startupTimeoutMs: task.timeoutMs } : {}),
                 });
                 createdLane = lane;
                 return lane.ready.then(() => lane);
@@ -642,7 +642,7 @@ function createSearchWorkerPool() {
     function dispatchToWorker(entry: IWarmSearchWorker, task: IQueuedTask) {
         entry.busy = true;
         clearIdleTimer(entry);
-        const {job} = task;
+        const { job } = task;
         job.end('queueMs');
         job.setIfUnset('compileReadyMs', 0);
         const targetIndexPath = commandIndexPath(task.command);
@@ -656,7 +656,7 @@ function createSearchWorkerPool() {
         const requestId = ++nextRequestId;
         let settled = false;
         let timeoutHandle: NodeJS.Timeout | null = null;
-        const {signal, timeoutMs, onTerminationProof, resolve, reject} = task;
+        const { signal, timeoutMs, onTerminationProof, resolve, reject } = task;
         const stagedIndexPath = task.command.op === 'index' ? `${task.command.indexPath}.tmp-${process.pid}-${randomUUID()}` : null;
         const pendingCacheToken = task.command.op === 'index' ? randomUUID() : null;
         if (stagedIndexPath !== null) {
@@ -721,14 +721,14 @@ function createSearchWorkerPool() {
             if (stagedIndexPath !== null) {
                 const pathToClean = stagedIndexPath;
                 untrackPendingStagedPath(pathToClean);
-                void rm(pathToClean, {force: true}).catch(() => undefined);
+                void rm(pathToClean, { force: true }).catch(() => undefined);
             }
             if (responsePath !== null) {
                 const replyPathToClean = responsePath;
-                void rm(replyPathToClean, {force: true}).catch(() => undefined);
+                void rm(replyPathToClean, { force: true }).catch(() => undefined);
             }
             if (pendingCacheToken !== null) {
-                postControlMessage(entry, {control: 'discardPending', pendingCacheToken});
+                postControlMessage(entry, { control: 'discardPending', pendingCacheToken });
             }
             entry.busy = false;
             job.end('releaseMs');
@@ -787,7 +787,7 @@ function createSearchWorkerPool() {
                     control: 'commitPending',
                     pendingCacheToken,
                     indexPath,
-                    ...(fileStamp !== undefined ? {fileStamp} : {}),
+                    ...(fileStamp !== undefined ? { fileStamp } : {}),
                 });
             }
             return staged.coverage;
@@ -855,7 +855,7 @@ function createSearchWorkerPool() {
                     ? hostFailure
                     : new Error(
                           `evb-pdf-search worker exited unexpectedly with code ${code}`,
-                          hostFailure ? {cause: hostFailure} : undefined,
+                          hostFailure ? { cause: hostFailure } : undefined,
                       ),
                 true,
                 true,
@@ -879,7 +879,7 @@ function createSearchWorkerPool() {
                 finishError(getAbortReason(signal), false);
                 return;
             }
-            signal.addEventListener('abort', onAbort, {once: true});
+            signal.addEventListener('abort', onAbort, { once: true });
         }
         const effectiveTimeoutMs = timeoutMs ?? DEFAULT_SEARCH_WORKER_TIMEOUT_MS;
         if (effectiveTimeoutMs > 0) {
@@ -925,7 +925,7 @@ function createSearchWorkerPool() {
                         id: requestId,
                         command: dispatchPayload,
                     },
-                    {requestId},
+                    { requestId },
                 );
             } catch (error) {
                 finishError(error, true);
@@ -989,7 +989,7 @@ function createSearchWorkerPool() {
                         reject(getAbortReason(signal));
                     }
                 };
-                signal.addEventListener('abort', task.onAbort, {once: true});
+                signal.addEventListener('abort', task.onAbort, { once: true });
             }
             queue.push(task);
             pumpQueue();
@@ -1025,7 +1025,7 @@ function createSearchWorkerPool() {
         return Promise.allSettled([...pendingTeardowns]).then(async () => {
             const resolvedDir = dirToRemove ?? (pendingDir ? await pendingDir.catch(() => null) : null);
             if (resolvedDir !== null) {
-                await rm(resolvedDir, {recursive: true, force: true}).catch(() => undefined);
+                await rm(resolvedDir, { recursive: true, force: true }).catch(() => undefined);
             }
         });
     }

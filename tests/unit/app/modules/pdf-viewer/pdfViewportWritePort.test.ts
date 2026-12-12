@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
-import {describe, expect, it} from 'vitest';
-import {createDocumentViewportWritePort} from '@app/modules/document-viewer/runtime/documentViewportWritePort';
+import { describe, expect, it } from 'vitest';
+import { createDocumentViewportWritePort } from '@app/modules/document-viewer/runtime/documentViewportWritePort';
 
 describe('PDF viewport write port ownership tags', () => {
     it('consumes an authority-authored scroll burst and rejects drift as user input', () => {
@@ -54,12 +54,12 @@ function createScrollContainer() {
 
 describe('PDF viewport write port source identity', () => {
     it('rejects an intent begun for a source that has since been replaced', () => {
-        let source: object | null = {name: 'first'};
-        const port = createDocumentViewportWritePort({readSource: () => source});
+        let source: object | null = { name: 'first' };
+        const port = createDocumentViewportWritePort({ readSource: () => source });
         const container = createScrollContainer();
         const beforeSwap = port.beginIntent('restore-before-swap');
 
-        source = {name: 'second'};
+        source = { name: 'second' };
 
         expect(
             port.apply(container, {

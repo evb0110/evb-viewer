@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {getDocument, PDFDataRangeTransport} from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { describe, expect, it } from 'vitest';
+import { getDocument, PDFDataRangeTransport } from 'pdfjs-dist/legacy/build/pdf.mjs';
 
 interface ISparseSegment {
     offset: number;
@@ -191,8 +191,8 @@ describe('vendored pdfjs-dist wide XRef stream offsets', () => {
             pageWidth: 210,
             pageHeight: 110,
         },
-    ])('opens range-backed PDF 1.5 XRef stream with $label', async ({catalogOffset, offsetFieldWidth, pageWidth, pageHeight}) => {
-        const {segments, totalLength} = buildSparseWideXrefPdf({
+    ])('opens range-backed PDF 1.5 XRef stream with $label', async ({ catalogOffset, offsetFieldWidth, pageWidth, pageHeight }) => {
+        const { segments, totalLength } = buildSparseWideXrefPdf({
             catalogOffset,
             offsetFieldWidth,
             pageWidth,
@@ -218,7 +218,7 @@ describe('vendored pdfjs-dist wide XRef stream offsets', () => {
             expect(range.requestedBytes).toBeLessThanOrEqual(MAX_REQUESTED_BYTES);
             expect(pdfDocument.numPages).toBe(1);
             const page = await Promise.race([pdfDocument.getPage(1), budgetFailure]);
-            const viewport = page.getViewport({scale: 1});
+            const viewport = page.getViewport({ scale: 1 });
             expect(viewport.width).toBe(pageWidth);
             expect(viewport.height).toBe(pageHeight);
         } finally {

@@ -1,7 +1,7 @@
-import type {IAgentAssistantEffortOption, IAgentAssistantModelOption, IAgentAssistantServiceTierOption} from '@contracts/agent';
-import {getAssistantEffortFallbackLabel, normalizeAssistantEffortId} from '@contracts/agentModels';
-import {isRecord} from '@contracts/runtimeGuards';
-import {describeManifestModel} from '@electron/features/agent/assistantModelManifest';
+import type { IAgentAssistantEffortOption, IAgentAssistantModelOption, IAgentAssistantServiceTierOption } from '@contracts/agent';
+import { getAssistantEffortFallbackLabel, normalizeAssistantEffortId } from '@contracts/agentModels';
+import { isRecord } from '@contracts/runtimeGuards';
+import { describeManifestModel } from '@electron/features/agent/assistantModelManifest';
 
 interface ICodexReasoningEffortMetadata {
     reasoningEfforts: IAgentAssistantEffortOption[] | null;
@@ -44,8 +44,8 @@ function normalizeCodexServiceTier(rawTier: unknown): IAgentAssistantServiceTier
     return {
         id,
         label,
-        ...(typeof rawTier.description === 'string' && rawTier.description.trim() ? {description: rawTier.description.trim()} : {}),
-        ...(rawTier.isDefault === true ? {isDefault: true} : {}),
+        ...(typeof rawTier.description === 'string' && rawTier.description.trim() ? { description: rawTier.description.trim() } : {}),
+        ...(rawTier.isDefault === true ? { isDefault: true } : {}),
     };
 }
 
@@ -85,9 +85,9 @@ function normalizeCodexReasoningEffort(
         id,
         label,
         ...(isRecord(rawEffort) && typeof rawEffort.description === 'string' && rawEffort.description.trim()
-            ? {description: rawEffort.description.trim()}
+            ? { description: rawEffort.description.trim() }
             : {}),
-        ...((isRecord(rawEffort) && rawEffort.isDefault === true) || defaultReasoningEffort === id ? {isDefault: true} : {}),
+        ...((isRecord(rawEffort) && rawEffort.isDefault === true) || defaultReasoningEffort === id ? { isDefault: true } : {}),
     };
 }
 
@@ -136,7 +136,7 @@ function normalizeCodexModelOption(rawModel: unknown): IAgentAssistantModelOptio
     }
 
     const label = typeof rawModel.displayName === 'string' && rawModel.displayName.trim() ? rawModel.displayName.trim() : id;
-    const {reasoningEfforts, defaultReasoningEffort} = normalizeCodexReasoningEfforts(rawModel);
+    const { reasoningEfforts, defaultReasoningEffort } = normalizeCodexReasoningEfforts(rawModel);
     const serviceTiers = normalizeCodexServiceTiers(rawModel);
     const defaultServiceTier =
         typeof rawModel.defaultServiceTier === 'string' && rawModel.defaultServiceTier.trim()
@@ -145,12 +145,12 @@ function normalizeCodexModelOption(rawModel: unknown): IAgentAssistantModelOptio
     return {
         id,
         label,
-        ...(describeManifestModel('codex', [id])?.isLegacy ? {isLegacy: true} : {}),
-        ...(reasoningEfforts ? {reasoningEfforts} : {}),
-        ...(defaultReasoningEffort ? {defaultReasoningEffort} : {}),
-        ...(serviceTiers.length > 0 ? {serviceTiers} : {}),
-        ...(defaultServiceTier ? {defaultServiceTier} : {}),
-        ...(rawModel.isDefault === true ? {isDefault: true} : {}),
+        ...(describeManifestModel('codex', [id])?.isLegacy ? { isLegacy: true } : {}),
+        ...(reasoningEfforts ? { reasoningEfforts } : {}),
+        ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
+        ...(serviceTiers.length > 0 ? { serviceTiers } : {}),
+        ...(defaultServiceTier ? { defaultServiceTier } : {}),
+        ...(rawModel.isDefault === true ? { isDefault: true } : {}),
     };
 }
 

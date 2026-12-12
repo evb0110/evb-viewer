@@ -1,14 +1,14 @@
-import {getErrorMessage} from '@app/utils/error';
-import type {DJVU_PLATFORM_FEATURE} from '@contracts/djvuPlatformFeature';
-import type {IDjvuConvertResult, IDjvuOpenResult} from '@contracts/electronApiDjvu';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA} from '@contracts/documentOpenErrors';
-import {findSerializableErrorEnvelope, SerializableError} from '@contracts/serializableError';
-import {createJobId, createRequestId, requireJobId, type TJobId} from '@contracts/shared';
-import type {TFeatureBrowserBindings} from '@contracts/platformFeature';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {createEpochMs} from '@contracts/timestamps';
-import {browserDocumentStore, isBrowserDocumentRef} from '@app/platform/browserDocumentStore';
+import { getErrorMessage } from '@app/utils/error';
+import type { DJVU_PLATFORM_FEATURE } from '@contracts/djvuPlatformFeature';
+import type { IDjvuConvertResult, IDjvuOpenResult } from '@contracts/electronApiDjvu';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA } from '@contracts/documentOpenErrors';
+import { findSerializableErrorEnvelope, SerializableError } from '@contracts/serializableError';
+import { createJobId, createRequestId, requireJobId, type TJobId } from '@contracts/shared';
+import type { TFeatureBrowserBindings } from '@contracts/platformFeature';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { createEpochMs } from '@contracts/timestamps';
+import { browserDocumentStore, isBrowserDocumentRef } from '@app/platform/browserDocumentStore';
 import {
     releaseBrowserDjvuViewingWorker,
     resolveDjvuPreviewTargetWidth,
@@ -16,12 +16,12 @@ import {
     getBrowserDjvuWorkerSource,
     getDjvuWorkerPageSizes,
 } from '@app/platform/browser-api/createDjvuWorkerFromPath';
-import {completeBrowserDjvuOpeningLease, failBrowserDjvuOpeningLease} from '@app/platform/browser-api/browserDjvuComponents';
-import {renderDjvuPagePreviewPng} from '@app/platform/browser-api/browserDjvuRasterizer';
-import {cancelBrowserDjvuPrint, prepareBrowserDjvuPrint} from '@app/platform/browser-api/prepareBrowserDjvuPrint';
-import {browserDjvuTextSearchCapability} from '@app/platform/browser-api/browserDjvuTextSearchCapability';
-import {noopUnsubscribe} from '@app/platform/browser-api/browserMenuHelpers';
-import {browserDurableDjvuJobs} from '@app/platform/browser-api/browserDurableDjvuJobs';
+import { completeBrowserDjvuOpeningLease, failBrowserDjvuOpeningLease } from '@app/platform/browser-api/browserDjvuComponents';
+import { renderDjvuPagePreviewPng } from '@app/platform/browser-api/browserDjvuRasterizer';
+import { cancelBrowserDjvuPrint, prepareBrowserDjvuPrint } from '@app/platform/browser-api/prepareBrowserDjvuPrint';
+import { browserDjvuTextSearchCapability } from '@app/platform/browser-api/browserDjvuTextSearchCapability';
+import { noopUnsubscribe } from '@app/platform/browser-api/browserMenuHelpers';
+import { browserDurableDjvuJobs } from '@app/platform/browser-api/browserDurableDjvuJobs';
 import {
     cancelBrowserDjvuConversion,
     estimateBrowserDjvuSizes,
@@ -80,7 +80,7 @@ async function openBrowserDjvuForViewing(djvuPath: TDocumentRef): Promise<IDjvuO
         return {
             success: false,
             error: getErrorMessage(error),
-            ...(errorEnvelope ? {errorEnvelope} : {}),
+            ...(errorEnvelope ? { errorEnvelope } : {}),
         };
     }
 }
@@ -110,7 +110,7 @@ export const browserDjvuCapability = {
         return Promise.resolve();
     },
     cancelPagePreview(_requestId) {
-        return Promise.resolve({canceled: false});
+        return Promise.resolve({ canceled: false });
     },
     ...browserDjvuTextSearchCapability,
     startConvertToPdf(djvuPath, outputPath, options) {
@@ -126,7 +126,7 @@ export const browserDjvuCapability = {
                     requestId,
                 },
                 undefined,
-                {reportSourceText: true},
+                { reportSourceText: true },
             ),
         );
         void browserDurableDjvuJobs.awaitConvert(jobId).then((result) => {
@@ -147,7 +147,7 @@ export const browserDjvuCapability = {
     cancel(jobId) {
         const printCanceled = cancelBrowserDjvuPrint(jobId);
         const conversion = cancelBrowserDjvuConversion(jobId);
-        return Promise.resolve({canceled: printCanceled || conversion.canceled});
+        return Promise.resolve({ canceled: printCanceled || conversion.canceled });
     },
     getJobState(jobId) {
         return Promise.resolve(browserDurableDjvuJobs.getState(jobId));

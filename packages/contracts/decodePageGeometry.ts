@@ -1,4 +1,4 @@
-import {isFiniteNumber, isRecord} from '@contracts/runtimeGuards';
+import { isFiniteNumber, isRecord } from '@contracts/runtimeGuards';
 import * as v from 'valibot';
 
 export const PDF_BOX_SCHEMA = v.object({
@@ -33,6 +33,6 @@ export type IPdfBox = v.InferOutput<typeof PDF_BOX_SCHEMA>;
 export type IPageGeometry = v.InferOutput<typeof PAGE_GEOMETRY_SCHEMA>;
 
 export function decodePageGeometry(value: unknown): IPageGeometry | null {
-    const result = v.safeParse(PAGE_GEOMETRY_SCHEMA, value, {abortEarly: true});
+    const result = v.safeParse(PAGE_GEOMETRY_SCHEMA, value, { abortEarly: true });
     return result.success ? result.output : null;
 }

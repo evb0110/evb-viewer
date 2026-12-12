@@ -1,5 +1,5 @@
-import {parentPort, workerData} from 'worker_threads';
-import {admitNativeWasmTool} from '@contracts/admitNativeWasmTool';
+import { parentPort, workerData } from 'worker_threads';
+import { admitNativeWasmTool } from '@contracts/admitNativeWasmTool';
 import {
     createNativeWasmLineWriter,
     createNativeWasmThreadImports,
@@ -7,9 +7,9 @@ import {
     NATIVE_WASM_THREADS_INITIAL_MEMORY_PAGES,
     NATIVE_WASM_THREADS_MAXIMUM_MEMORY_PAGES,
 } from '@contracts/nativeWasmThreadHost';
-import {isRecord} from '@contracts/runtimeGuards';
-import {SCAN_CLEANUP_ENGINE_MAX_THREADS} from '@electron/features/scan-cleanup/engine/scanCleanupEngineBudget';
-import {createScanCleanupEngineCallServer} from '@electron/features/scan-cleanup/engine/scanCleanupEngineCallCore';
+import { isRecord } from '@contracts/runtimeGuards';
+import { SCAN_CLEANUP_ENGINE_MAX_THREADS } from '@electron/features/scan-cleanup/engine/scanCleanupEngineBudget';
+import { createScanCleanupEngineCallServer } from '@electron/features/scan-cleanup/engine/scanCleanupEngineCallCore';
 import {
     ScanCleanupEngineError,
     type IScanCleanupEngineThreadsControllerWorkerData,
@@ -63,7 +63,7 @@ function startControllerWorker(): void {
     }
 
     try {
-        const {moduleSha256} = workerData;
+        const { moduleSha256 } = workerData;
         const memory = createNativeWasmThreadMemory(workerData.maximumMemoryPages);
         const pendingSpawns: IScanCleanupEngineThreadSpawnDescriptor[] = [];
         const writeOutput = createNativeWasmLineWriter((line) => {
@@ -80,7 +80,7 @@ function startControllerWorker(): void {
                         return -1;
                     }
                     const threadId = pendingSpawns.length + 1;
-                    pendingSpawns.push({threadId, startArg});
+                    pendingSpawns.push({ threadId, startArg });
                     return threadId;
                 },
                 onProgress: server.reportProgress,
@@ -91,7 +91,7 @@ function startControllerWorker(): void {
             prefix: 'evb_scan_cleanup',
             runExport: 'run',
             expectedMemory: memory,
-            extraFunctions: {_initialize: 0, evb_scan_cleanup_start_threads: 1, evb_scan_cleanup_thread_fault_ptr: 0},
+            extraFunctions: { _initialize: 0, evb_scan_cleanup_start_threads: 1, evb_scan_cleanup_thread_fault_ptr: 0 },
         });
         if (!admitted.ok) {
             throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', admitted.reason);

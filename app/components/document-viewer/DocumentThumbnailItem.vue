@@ -16,7 +16,7 @@
         <span
             class="document-thumbnail-item__frame"
             data-document-thumbnail-frame
-            :style="aspectRatio === undefined ? undefined : {aspectRatio}"
+            :style="aspectRatio === undefined ? undefined : { aspectRatio }"
         >
             <slot />
         </span>

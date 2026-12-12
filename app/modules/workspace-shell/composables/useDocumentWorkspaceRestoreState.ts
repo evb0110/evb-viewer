@@ -1,5 +1,5 @@
-import type {ComputedRef} from 'vue';
-import type {IWorkspaceRestoreTrackerLike} from '@app/modules/workspace-shell/composables/useWorkspaceRestoreTracker';
+import type { ComputedRef } from 'vue';
+import type { IWorkspaceRestoreTrackerLike } from '@app/modules/workspace-shell/composables/useWorkspaceRestoreTracker';
 
 interface IUseDocumentWorkspaceRestoreStateOptions {
     tabId: string;
@@ -14,7 +14,7 @@ interface IUseDocumentWorkspaceRestoreStateOptions {
  */
 export const useDocumentWorkspaceRestoreState = (
     options: IUseDocumentWorkspaceRestoreStateOptions,
-): {isExternallyRestoring: ComputedRef<boolean>} => {
+): { isExternallyRestoring: ComputedRef<boolean> } => {
     const isExternallyRestoring = computed(() => options.workspaceRestoreTracker.has(options.tabId));
 
     onMounted(() => {
@@ -25,5 +25,5 @@ export const useDocumentWorkspaceRestoreState = (
         options.cleanupSidebarResizeListeners();
     });
 
-    return {isExternallyRestoring};
+    return { isExternallyRestoring };
 };

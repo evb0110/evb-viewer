@@ -1,15 +1,15 @@
-import {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
+import { WasmJobCollector } from '@wasm-runtime/wasmJobTelemetry';
 import * as fs from 'node:fs';
-import {closeSync, ftruncateSync, linkSync, openSync, readFileSync, symlinkSync, writeFileSync, writeSync} from 'node:fs';
-import {mkdtemp, rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {RESPONSE_WRITTEN, WRITTEN_HEADER} from '@contracts/browserPageOpsWasm.generated';
-import {WASM_REQUEST_ALLOCATION_ABI_VERSION} from '@contracts/getCheckedWasmMemoryView';
-import {createPdfPageOpsWasmRunner, executeDesktopPageOpsRequest, type IHostIoContext} from '@node-runtime/pdfPageOpsWasmRunner';
+import { closeSync, ftruncateSync, linkSync, openSync, readFileSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RESPONSE_WRITTEN, WRITTEN_HEADER } from '@contracts/browserPageOpsWasm.generated';
+import { WASM_REQUEST_ALLOCATION_ABI_VERSION } from '@contracts/getCheckedWasmMemoryView';
+import { createPdfPageOpsWasmRunner, executeDesktopPageOpsRequest, type IHostIoContext } from '@node-runtime/pdfPageOpsWasmRunner';
 
-vi.mock('node:fs', {spy: true});
+vi.mock('node:fs', { spy: true });
 
 /**
  * Minimal hand-assembled WebAssembly module that implements the EVB allocation
@@ -420,11 +420,11 @@ function buildHostIoProbeWasmModule(): WebAssembly.Module {
 }
 
 type TProbeInstruction =
-    | {op: 'source_read'; sourceIndex: number; offset: number; len: number}
-    | {op: 'sink_write'; at: number; bytes: Uint8Array}
-    | {op: 'source_copy'; sourceIndex: number; offset: number; len: number; at: number}
-    | {op: 'sink_read'; offset: number; len: number}
-    | {op: 'source_len'; sourceIndex: number};
+    | { op: 'source_read'; sourceIndex: number; offset: number; len: number }
+    | { op: 'sink_write'; at: number; bytes: Uint8Array }
+    | { op: 'source_copy'; sourceIndex: number; offset: number; len: number; at: number }
+    | { op: 'sink_read'; offset: number; len: number }
+    | { op: 'source_len'; sourceIndex: number };
 
 function encodeProbeScript(instructions: readonly TProbeInstruction[]): Uint8Array {
     const headerBytes = 4 + instructions.length * 24;
@@ -487,16 +487,16 @@ function decodeProbeOutput(instructions: readonly TProbeInstruction[], output: U
             if (status === 0) {
                 const bytes = output.slice(cursor, cursor + inst.len);
                 cursor += inst.len;
-                return {op: inst.op, status, bytes};
+                return { op: inst.op, status, bytes };
             }
-            return {op: inst.op, status, bytes: new Uint8Array(0)};
+            return { op: inst.op, status, bytes: new Uint8Array(0) };
         }
         if (inst.op === 'source_len') {
             const length = view.getFloat64(cursor, true);
             cursor += 8;
-            return {op: inst.op, status, length};
+            return { op: inst.op, status, length };
         }
-        return {op: inst.op, status};
+        return { op: inst.op, status };
     });
 }
 
@@ -506,7 +506,7 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
 
     afterEach(async () => {
         if (tempDir) {
-            await rm(tempDir, {recursive: true, force: true});
+            await rm(tempDir, { recursive: true, force: true });
             tempDir = '';
         }
     });
@@ -515,19 +515,19 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
         tempDir = await mkdtemp(join(tmpdir(), 'evb-read-cache-telemetry-'));
         const path = join(tempDir, 'input.bin');
         writeFileSync(path, Buffer.alloc(70, 0x41));
-        const runner = createPdfPageOpsWasmRunner(probeModule, {readCacheBlockBytes: 64, readCacheMaxBlocks: 4});
+        const runner = createPdfPageOpsWasmRunner(probeModule, { readCacheBlockBytes: 64, readCacheMaxBlocks: 4 });
         const fd = openSync(path, 'r');
         const telemetry = new WasmJobCollector();
         runner.attachRequestTelemetry?.(telemetry);
         try {
-            const io: IHostIoContext = {sources: [{path, fd, len: 70}], extraOpenOrder: [], sink: null, memory: null};
+            const io: IHostIoContext = { sources: [{ path, fd, len: 70 }], extraOpenOrder: [], sink: null, memory: null };
             const script: TProbeInstruction[] = [
-                {op: 'source_read', sourceIndex: 0, offset: 4, len: 16},
-                {op: 'source_read', sourceIndex: 0, offset: 12, len: 16},
-                {op: 'source_read', sourceIndex: 0, offset: 64, len: 6},
+                { op: 'source_read', sourceIndex: 0, offset: 4, len: 16 },
+                { op: 'source_read', sourceIndex: 0, offset: 12, len: 16 },
+                { op: 'source_read', sourceIndex: 0, offset: 64, len: 6 },
             ];
             const results = decodeProbeOutput(script, runner.runFileRequest(encodeProbeScript(script), io));
-            expect(results.map(({status, bytes}) => [status, bytes?.byteLength])).toEqual([
+            expect(results.map(({ status, bytes }) => [status, bytes?.byteLength])).toEqual([
                 [0, 16],
                 [0, 16],
                 [0, 6],
@@ -555,16 +555,16 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
         const filePath = join(tempDir, 'doc.bin');
         writeFileSync(filePath, Buffer.from('AAAA-1111-initial-content', 'ascii'));
 
-        const runner = createPdfPageOpsWasmRunner(probeModule, {readCacheBlockBytes: 64, readCacheMaxBlocks: 4});
+        const runner = createPdfPageOpsWasmRunner(probeModule, { readCacheBlockBytes: 64, readCacheMaxBlocks: 4 });
         const fd = openSync(filePath, 'r');
         try {
             const io: IHostIoContext = {
-                sources: [{fd, len: 25, path: filePath}],
+                sources: [{ fd, len: 25, path: filePath }],
                 extraOpenOrder: [],
                 sink: null,
                 memory: null,
             };
-            const script: TProbeInstruction[] = [{op: 'source_read', sourceIndex: 0, offset: 0, len: 9}];
+            const script: TProbeInstruction[] = [{ op: 'source_read', sourceIndex: 0, offset: 0, len: 9 }];
             const r1 = decodeProbeOutput(script, runner.runFileRequest(encodeProbeScript(script), io));
             expect(new TextDecoder().decode(r1[0]!.bytes)).toBe('AAAA-1111');
 
@@ -589,7 +589,7 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
         linkSync(realPath, hardlinkPath);
         symlinkSync(realPath, symlinkPath);
 
-        const runner = createPdfPageOpsWasmRunner(probeModule, {readCacheBlockBytes: 64, readCacheMaxBlocks: 8});
+        const runner = createPdfPageOpsWasmRunner(probeModule, { readCacheBlockBytes: 64, readCacheMaxBlocks: 8 });
         try {
             for (const sourceAliasPath of [realPath, hardlinkPath, symlinkPath]) {
                 writeFileSync(realPath, Buffer.alloc(256, 0x41));
@@ -597,7 +597,7 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
                 const sinkFd = openSync(realPath, 'r+');
                 try {
                     const io: IHostIoContext = {
-                        sources: [{fd: srcFd, len: 256, path: sourceAliasPath}],
+                        sources: [{ fd: srcFd, len: 256, path: sourceAliasPath }],
                         extraOpenOrder: [],
                         sink: {
                             fd: sinkFd,
@@ -614,9 +614,9 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
                     const patch = new TextEncoder().encode('PATCHED-ACROSS-64B-BOUNDARY!!');
                     // Overlap spans block 0 [0..64) and block 1 [64..128) at offset 50..79.
                     const script: TProbeInstruction[] = [
-                        {op: 'source_read', sourceIndex: 0, offset: 48, len: 36},
-                        {op: 'sink_write', at: 50, bytes: patch},
-                        {op: 'source_read', sourceIndex: 0, offset: 48, len: 36},
+                        { op: 'source_read', sourceIndex: 0, offset: 48, len: 36 },
+                        { op: 'sink_write', at: 50, bytes: patch },
+                        { op: 'source_read', sourceIndex: 0, offset: 48, len: 36 },
                     ];
                     const results = decodeProbeOutput(script, runner.runFileRequest(encodeProbeScript(script), io));
                     expect(new TextDecoder().decode(results[0]!.bytes)).toBe('A'.repeat(36));
@@ -637,12 +637,12 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
         const filePath = join(tempDir, 'extend.bin');
         writeFileSync(filePath, Buffer.from('0123456789', 'ascii')); // 10 bytes
 
-        const runner = createPdfPageOpsWasmRunner(probeModule, {readCacheBlockBytes: 64, readCacheMaxBlocks: 4});
+        const runner = createPdfPageOpsWasmRunner(probeModule, { readCacheBlockBytes: 64, readCacheMaxBlocks: 4 });
         const srcFd = openSync(filePath, 'r');
         const sinkFd = openSync(filePath, 'r+');
         try {
             const io: IHostIoContext = {
-                sources: [{fd: srcFd, len: 10, path: filePath}],
+                sources: [{ fd: srcFd, len: 10, path: filePath }],
                 extraOpenOrder: [],
                 sink: {
                     fd: sinkFd,
@@ -659,13 +659,13 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
             const tail = new TextEncoder().encode('TAIL!');
             const script: TProbeInstruction[] = [
                 // Populates partial tail block 0 (validLen=10).
-                {op: 'source_read', sourceIndex: 0, offset: 0, len: 10},
+                { op: 'source_read', sourceIndex: 0, offset: 0, len: 10 },
                 // Write at offset 20 (extends with zero-fill [10..20) + 'TAIL!' [20..25)).
-                {op: 'sink_write', at: 20, bytes: tail},
+                { op: 'sink_write', at: 20, bytes: tail },
                 // Length must reflect new 25-byte size.
-                {op: 'source_len', sourceIndex: 0},
+                { op: 'source_len', sourceIndex: 0 },
                 // Reading across [8..25) must see '89' + 10 NULs + 'TAIL!'.
-                {op: 'source_read', sourceIndex: 0, offset: 8, len: 17},
+                { op: 'source_read', sourceIndex: 0, offset: 8, len: 17 },
             ];
             const results = decodeProbeOutput(script, runner.runFileRequest(encodeProbeScript(script), io));
             expect(new TextDecoder().decode(results[0]!.bytes)).toBe('0123456789');
@@ -685,11 +685,11 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
         const filePath = join(tempDir, 'trunc.bin');
         writeFileSync(filePath, Buffer.from('OLD-CONTENT-LONGER-THAN-NEW-BYTES', 'ascii'));
 
-        const runner = createPdfPageOpsWasmRunner(probeModule, {readCacheBlockBytes: 64, readCacheMaxBlocks: 4});
+        const runner = createPdfPageOpsWasmRunner(probeModule, { readCacheBlockBytes: 64, readCacheMaxBlocks: 4 });
         const srcFd = openSync(filePath, 'r');
         try {
             const io: IHostIoContext = {
-                sources: [{fd: srcFd, len: 33, path: filePath}],
+                sources: [{ fd: srcFd, len: 33, path: filePath }],
                 extraOpenOrder: [],
                 sink: {
                     fd: null, // lazily opened with 'w+' (truncates filePath to 0!)
@@ -705,12 +705,12 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
             };
             const replacement = new TextEncoder().encode('SHORT');
             const script: TProbeInstruction[] = [
-                {op: 'source_read', sourceIndex: 0, offset: 0, len: 11},
-                {op: 'sink_write', at: 0, bytes: replacement},
+                { op: 'source_read', sourceIndex: 0, offset: 0, len: 11 },
+                { op: 'sink_write', at: 0, bytes: replacement },
                 // Reading past new 5-byte EOF must fail (-1), never return stale cached bytes.
-                {op: 'source_read', sourceIndex: 0, offset: 5, len: 6},
-                {op: 'source_read', sourceIndex: 0, offset: 0, len: 5},
-                {op: 'source_len', sourceIndex: 0},
+                { op: 'source_read', sourceIndex: 0, offset: 5, len: 6 },
+                { op: 'source_read', sourceIndex: 0, offset: 0, len: 5 },
+                { op: 'source_len', sourceIndex: 0 },
             ];
             const results = decodeProbeOutput(script, runner.runFileRequest(encodeProbeScript(script), io));
             expect(new TextDecoder().decode(results[0]!.bytes)).toBe('OLD-CONTENT');
@@ -735,12 +735,12 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
         writeFileSync(sourcePath, Buffer.from('SOURCE-CONFLICT-BYTES-0123456789', 'ascii'));
         writeFileSync(sinkPath, Buffer.from('SINK-ORIGINAL-BYTES-9876543210!!', 'ascii'));
 
-        const runner = createPdfPageOpsWasmRunner(probeModule, {readCacheBlockBytes: 64, readCacheMaxBlocks: 4});
+        const runner = createPdfPageOpsWasmRunner(probeModule, { readCacheBlockBytes: 64, readCacheMaxBlocks: 4 });
         const srcFd = openSync(sourcePath, 'r');
         const sinkFd = openSync(sinkPath, 'r+');
         try {
             const io: IHostIoContext = {
-                sources: [{fd: srcFd, len: 32, path: sourcePath}],
+                sources: [{ fd: srcFd, len: 32, path: sourcePath }],
                 extraOpenOrder: [],
                 sink: {
                     fd: sinkFd,
@@ -757,12 +757,12 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
             const revision = new TextEncoder().encode('\n%INCREMENTAL-REVISION\n%%EOF\n');
             const script: TProbeInstruction[] = [
                 // Warm source block 0 with conflicting bytes at offset 0 (no write invalidation!).
-                {op: 'source_read', sourceIndex: 0, offset: 0, len: 32},
+                { op: 'source_read', sourceIndex: 0, offset: 0, len: 32 },
                 // Reading offset 0 from sink must return sink's own OS bytes, never source's cache.
-                {op: 'sink_read', offset: 0, len: 32},
+                { op: 'sink_read', offset: 0, len: 32 },
                 // Append to sink and read back via evb_host_sink_read.
-                {op: 'sink_write', at: 32, bytes: revision},
-                {op: 'sink_read', offset: 32, len: revision.byteLength},
+                { op: 'sink_write', at: 32, bytes: revision },
+                { op: 'sink_read', offset: 32, len: revision.byteLength },
             ];
             const results = decodeProbeOutput(script, runner.runFileRequest(encodeProbeScript(script), io));
             expect(new TextDecoder().decode(results[0]!.bytes)).toBe('SOURCE-CONFLICT-BYTES-0123456789');
@@ -785,12 +785,12 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
         for (let i = 0; i <= 18; i += 1) {
             const p = join(tempDir, `src-${i}.bin`);
             writeFileSync(p, Buffer.from(`SRC-${String(i).padStart(2, '0')}-INITIAL`, 'ascii'));
-            sources.push({fd: i === 0 ? openSync(p, 'r') : null, len: null, path: p});
+            sources.push({ fd: i === 0 ? openSync(p, 'r') : null, len: null, path: p });
         }
         // Sink aliases source 1 so mutating sink after source 1 is evicted must still leave
         // source 1 reading fresh bytes when source 1 is reopened later in the same command.
         const sinkFd = openSync(sources[1]!.path, 'r+');
-        const runner = createPdfPageOpsWasmRunner(probeModule, {readCacheBlockBytes: 64, readCacheMaxBlocks: 32});
+        const runner = createPdfPageOpsWasmRunner(probeModule, { readCacheBlockBytes: 64, readCacheMaxBlocks: 32 });
         const io: IHostIoContext = {
             sources,
             extraOpenOrder: [],
@@ -809,14 +809,14 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
         try {
             // Read source 1 (opens fd, caches block), then read sources 2..18 (evicts source 1 fd
             // and invalidates source 1 cache), mutate source 1 via sink_write, then re-read source 1.
-            const script: TProbeInstruction[] = [{op: 'source_read', sourceIndex: 1, offset: 0, len: 14}];
+            const script: TProbeInstruction[] = [{ op: 'source_read', sourceIndex: 1, offset: 0, len: 14 }];
             for (let i = 2; i <= 18; i += 1) {
-                script.push({op: 'source_read', sourceIndex: i, offset: 0, len: 14});
+                script.push({ op: 'source_read', sourceIndex: i, offset: 0, len: 14 });
             }
             const updated = new TextEncoder().encode('SRC-01-UPDATED');
-            script.push({op: 'sink_write', at: 0, bytes: updated});
-            script.push({op: 'source_len', sourceIndex: 1});
-            script.push({op: 'source_read', sourceIndex: 1, offset: 0, len: 14});
+            script.push({ op: 'sink_write', at: 0, bytes: updated });
+            script.push({ op: 'source_len', sourceIndex: 1 });
+            script.push({ op: 'source_read', sourceIndex: 1, offset: 0, len: 14 });
 
             const results = decodeProbeOutput(script, runner.runFileRequest(encodeProbeScript(script), io));
             expect(new TextDecoder().decode(results[0]!.bytes)).toBe('SRC-01-INITIAL');
@@ -841,15 +841,15 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
         writeFileSync(targetPath, Buffer.alloc(chunkBytes + 16, 0x41)); // 'A'
         writeFileSync(donorPath, Buffer.alloc(chunkBytes + 16, 0x5a)); // 'Z'
 
-        const runner = createPdfPageOpsWasmRunner(probeModule, {readCacheBlockBytes: 64, readCacheMaxBlocks: 8});
+        const runner = createPdfPageOpsWasmRunner(probeModule, { readCacheBlockBytes: 64, readCacheMaxBlocks: 8 });
         const telemetry = new WasmJobCollector();
         runner.attachRequestTelemetry?.(telemetry);
         const targetFd = openSync(targetPath, 'r');
         const sinkFd = openSync(targetPath, 'r+');
         const io: IHostIoContext = {
             sources: [
-                {fd: targetFd, len: chunkBytes + 16, path: targetPath},
-                {fd: null, len: null, path: donorPath},
+                { fd: targetFd, len: chunkBytes + 16, path: targetPath },
+                { fd: null, len: null, path: donorPath },
             ],
             extraOpenOrder: [],
             sink: {
@@ -866,12 +866,12 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
         };
         try {
             const script: TProbeInstruction[] = [
-                {op: 'source_read', sourceIndex: 0, offset: 0, len: 16},
+                { op: 'source_read', sourceIndex: 0, offset: 0, len: 16 },
                 // Request more bytes than donor has so chunk 1 (4 MiB of 'Z') writes to aliased sink
                 // and chunk 2 fails EOF (-1).
-                {op: 'source_copy', sourceIndex: 1, offset: 0, len: chunkBytes + 64, at: 0},
+                { op: 'source_copy', sourceIndex: 1, offset: 0, len: chunkBytes + 64, at: 0 },
                 // Must read the partially written 'Z' bytes from OS, never stale cached 'A's.
-                {op: 'source_read', sourceIndex: 0, offset: 0, len: 16},
+                { op: 'source_read', sourceIndex: 0, offset: 0, len: 16 },
             ];
             const results = decodeProbeOutput(script, runner.runFileRequest(encodeProbeScript(script), io));
             expect(new TextDecoder().decode(results[0]!.bytes)).toBe('A'.repeat(16));
@@ -911,7 +911,7 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
         const telemetry = new WasmJobCollector();
         runner.attachRequestTelemetry?.(telemetry);
         const io: IHostIoContext = {
-            sources: [{fd, len: baseBytes, path: join(tempDir, 'unavailable-reflink-source.bin')}],
+            sources: [{ fd, len: baseBytes, path: join(tempDir, 'unavailable-reflink-source.bin') }],
             extraOpenOrder: [],
             memory: null,
             sink: {
@@ -926,7 +926,7 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
             },
         };
         try {
-            const writes: TProbeInstruction[] = [{op: 'sink_write', at: baseBytes, bytes: new TextEncoder().encode('TAIL')}];
+            const writes: TProbeInstruction[] = [{ op: 'sink_write', at: baseBytes, bytes: new TextEncoder().encode('TAIL') }];
             const result = decodeProbeOutput(writes, runner.runFileRequest(encodeProbeScript(writes), io));
             expect(result[0]?.status).toBe(0);
             const bytes = readFileSync(outputPath);
@@ -958,10 +958,10 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
         writeFileSync(sourcePath, Buffer.from('PRESERVE-ORIGINAL-SOURCE', 'ascii'));
         linkSync(sourcePath, hardlinkSinkPath);
 
-        const runner = createPdfPageOpsWasmRunner(probeModule, {readCacheBlockBytes: 64, readCacheMaxBlocks: 4});
+        const runner = createPdfPageOpsWasmRunner(probeModule, { readCacheBlockBytes: 64, readCacheMaxBlocks: 4 });
         const srcFd = openSync(sourcePath, 'r');
         const io: IHostIoContext = {
-            sources: [{fd: srcFd, len: 24, path: sourcePath}],
+            sources: [{ fd: srcFd, len: 24, path: sourcePath }],
             extraOpenOrder: [],
             sink: {
                 fd: null,
@@ -977,10 +977,10 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
         };
         try {
             const script: TProbeInstruction[] = [
-                {op: 'source_read', sourceIndex: 0, offset: 0, len: 24},
-                {op: 'sink_write', at: 24, bytes: new TextEncoder().encode('APPEND')},
-                {op: 'source_len', sourceIndex: 0},
-                {op: 'source_read', sourceIndex: 0, offset: 0, len: 24},
+                { op: 'source_read', sourceIndex: 0, offset: 0, len: 24 },
+                { op: 'sink_write', at: 24, bytes: new TextEncoder().encode('APPEND') },
+                { op: 'source_len', sourceIndex: 0 },
+                { op: 'source_read', sourceIndex: 0, offset: 0, len: 24 },
             ];
             const results = decodeProbeOutput(script, runner.runFileRequest(encodeProbeScript(script), io));
             expect(new TextDecoder().decode(results[0]!.bytes)).toBe('PRESERVE-ORIGINAL-SOURCE');
@@ -998,15 +998,15 @@ describe('pdfPageOpsWasmRunner command-local LRU read block cache & invalidation
     });
     it('zeroes the live guest input allocation for a sensitive frame', () => {
         const runner = createPdfPageOpsWasmRunner(probeModule);
-        const io: IHostIoContext = {sources: [], extraOpenOrder: [], sink: null, memory: null};
-        const script: TProbeInstruction[] = [{op: 'source_len', sourceIndex: 0}];
+        const io: IHostIoContext = { sources: [], extraOpenOrder: [], sink: null, memory: null };
+        const script: TProbeInstruction[] = [{ op: 'source_len', sourceIndex: 0 }];
         const frame = encodeProbeScript(script);
         try {
             runner.runFileRequest(frame, io);
             // The probe uses a fixed input address and its free is a no-op.
             const readAllocation = () => new Uint8Array(io.memory!.buffer, 4096, frame.byteLength);
             expect(readAllocation()).toEqual(frame);
-            runner.runFileRequest(frame, io, {wipeInput: true});
+            runner.runFileRequest(frame, io, { wipeInput: true });
             expect(readAllocation()).toEqual(new Uint8Array(frame.byteLength));
         } finally {
             runner.dispose();
@@ -1026,27 +1026,27 @@ describe('Windows page-ops publication', () => {
         const directory = await mkdtemp(join(tmpdir(), 'page-ops-win-alias-'));
         const inputPath = join(directory, 'Document.pdf');
         const outputPath = join(directory, 'document.PDF');
-        vi.stubGlobal('process', {...process, platform: 'win32'});
+        vi.stubGlobal('process', { ...process, platform: 'win32' });
         vi.mocked(fs.statSync).mockImplementationOnce(() => {
-            throw Object.assign(new Error('unavailable file identity'), {code: 'ENOENT'});
+            throw Object.assign(new Error('unavailable file identity'), { code: 'ENOENT' });
         });
         vi.mocked(fs.realpathSync).mockReturnValueOnce(inputPath).mockReturnValueOnce(outputPath);
         const runner = createPdfPageOpsWasmRunner(probeModule);
         try {
-            expect(() => executeDesktopPageOpsRequest(runner, {kind: 'parseAnnotations', inputPath, outputPath, modifiedAt: ''})).toThrow(
+            expect(() => executeDesktopPageOpsRequest(runner, { kind: 'parseAnnotations', inputPath, outputPath, modifiedAt: '' })).toThrow(
                 'Output path must not overwrite the input PDF',
             );
         } finally {
             runner.dispose();
-            await rm(directory, {recursive: true, force: true});
+            await rm(directory, { recursive: true, force: true });
         }
     });
 
     it.each([
-        {name: 'succeeds on the fifth rename', codes: ['EPERM', 'EACCES', 'EBUSY', 'EPERM'], failure: undefined, attempts: 5},
-        {name: 'stops after five sharing violations', codes: Array<string>(5).fill('EBUSY'), failure: 'EBUSY', attempts: 5},
-        {name: 'fails immediately on a non-retryable rename', codes: ['EXDEV'], failure: 'EXDEV', attempts: 1},
-    ])('$name', async ({codes, failure, attempts}) => {
+        { name: 'succeeds on the fifth rename', codes: ['EPERM', 'EACCES', 'EBUSY', 'EPERM'], failure: undefined, attempts: 5 },
+        { name: 'stops after five sharing violations', codes: Array<string>(5).fill('EBUSY'), failure: 'EBUSY', attempts: 5 },
+        { name: 'fails immediately on a non-retryable rename', codes: ['EXDEV'], failure: 'EXDEV', attempts: 1 },
+    ])('$name', async ({ codes, failure, attempts }) => {
         const tempDir = await mkdtemp(join(tmpdir(), 'page-ops-win-publish-'));
         const runner = createPdfPageOpsWasmRunner(probeModule);
         try {
@@ -1055,7 +1055,7 @@ describe('Windows page-ops publication', () => {
             const stagedOutputPath = join(tempDir, 'stage.json');
             writeFileSync(inputPath, 'source PDF bytes');
             writeFileSync(outputPath, 'previous output');
-            const script: TProbeInstruction[] = [{op: 'sink_write', at: 0, bytes: new TextEncoder().encode('[]')}];
+            const script: TProbeInstruction[] = [{ op: 'sink_write', at: 0, bytes: new TextEncoder().encode('[]') }];
             const runProbe = runner.runFileRequest.bind(runner);
             vi.spyOn(runner, 'runFileRequest').mockImplementation((_request, io) => {
                 const result = decodeProbeOutput(script, runProbe(encodeProbeScript(script), io));
@@ -1067,13 +1067,13 @@ describe('Windows page-ops publication', () => {
                 return receipt;
             });
 
-            vi.stubGlobal('process', {...process, platform: 'win32'});
+            vi.stubGlobal('process', { ...process, platform: 'win32' });
             vi.spyOn(Atomics, 'wait').mockReturnValue('timed-out');
             const rename = vi.mocked(fs.renameSync);
             rename.mockClear();
             for (const code of codes) {
                 rename.mockImplementationOnce(() => {
-                    throw Object.assign(new Error(code), {code});
+                    throw Object.assign(new Error(code), { code });
                 });
             }
             const publish = () =>
@@ -1085,13 +1085,13 @@ describe('Windows page-ops publication', () => {
                         outputPath,
                         modifiedAt: '',
                     },
-                    {stagedOutputPath},
+                    { stagedOutputPath },
                 );
             if (failure) {
                 expect(publish).toThrow(failure);
                 expect(readFileSync(outputPath, 'utf8')).toBe('previous output');
             } else {
-                expect(publish()).toEqual({written: true});
+                expect(publish()).toEqual({ written: true });
                 expect(readFileSync(outputPath, 'utf8')).toBe('[]');
             }
             expect(rename).toHaveBeenCalledTimes(attempts);
@@ -1099,15 +1099,15 @@ describe('Windows page-ops publication', () => {
             expect(readFileSync(inputPath, 'utf8')).toBe('source PDF bytes');
         } finally {
             runner.dispose();
-            await rm(tempDir, {recursive: true, force: true});
+            await rm(tempDir, { recursive: true, force: true });
         }
     });
 });
 
 it.each([
-    {baseMiB: 128, sessionId: 2, retainedMiB: 192},
-    {baseMiB: 256, sessionId: 3, retainedMiB: 320},
-])('keeps a session warm above the $baseMiB MiB base until close', async ({baseMiB, sessionId, retainedMiB}) => {
+    { baseMiB: 128, sessionId: 2, retainedMiB: 192 },
+    { baseMiB: 256, sessionId: 3, retainedMiB: 320 },
+])('keeps a session warm above the $baseMiB MiB base until close', async ({ baseMiB, sessionId, retainedMiB }) => {
     const MiB = 1024 * 1024;
     const path = new URL('../../fixtures/wasm/page-ops-missing-decoded.wasm', import.meta.url);
     const runner = createPdfPageOpsWasmRunner(new WebAssembly.Module(readFileSync(path)), {
@@ -1119,7 +1119,12 @@ it.each([
     try {
         writeFileSync(inputPath, 'fixture source for session identity');
         runner.beginRequestMemorySample();
-        executeDesktopPageOpsRequest(runner, {kind: 'inspectScanCleanupPdf', inputPath, sessionId, selector: {kind: 'pages', pages: [1]}});
+        executeDesktopPageOpsRequest(runner, {
+            kind: 'inspectScanCleanupPdf',
+            inputPath,
+            sessionId,
+            selector: { kind: 'pages', pages: [1] },
+        });
         expect(runner.readWorkerMemoryDisposition()).toMatchObject({
             generation: 1,
             retainedLinearBytes: retainedMiB * MiB,
@@ -1128,7 +1133,7 @@ it.each([
         });
 
         runner.beginRequestMemorySample();
-        executeDesktopPageOpsRequest(runner, {kind: 'closeScanCleanupSession', sessionId});
+        executeDesktopPageOpsRequest(runner, { kind: 'closeScanCleanupSession', sessionId });
         expect(runner.readWorkerMemoryDisposition()).toMatchObject({
             generation: 1,
             retainedLinearBytes: retainedMiB * MiB,
@@ -1137,6 +1142,6 @@ it.each([
         });
     } finally {
         runner.dispose();
-        await rm(root, {recursive: true, force: true});
+        await rm(root, { recursive: true, force: true });
     }
 });

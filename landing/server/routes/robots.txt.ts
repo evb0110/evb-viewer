@@ -1,4 +1,4 @@
-import {buildAbsoluteUrl, normalizeSiteUrl} from '~~/shared/seo';
+import { buildAbsoluteUrl, normalizeSiteUrl } from '~~/shared/seo';
 
 const AI_CRAWLERS = [
     'GPTBot',

@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     assertNoReleaseInFlight,
     assertReleaseCandidate,
@@ -74,7 +74,7 @@ describe('tag release cutter', () => {
             }),
         ).toMatchObject({
             sha: 'tip',
-            run: {id: 9},
+            run: { id: 9 },
         });
         expect(
             selectReleaseCandidate({
@@ -83,7 +83,7 @@ describe('tag release cutter', () => {
                 listRuns: () => [olderRun],
                 gates: () => 'success',
             }),
-        ).toMatchObject({sha: 'older'});
+        ).toMatchObject({ sha: 'older' });
     });
 
     it('chooses the newest exact green CI commit descended from the last release', () => {
@@ -213,7 +213,7 @@ describe('tag release cutter', () => {
         const plan = await planReleaseWithWait('patch', {
             runCommand,
             listWorkflowRunsFn: () => [],
-            stderr: {write: (chunk) => stderrChunks.push(chunk)},
+            stderr: { write: (chunk) => stderrChunks.push(chunk) },
             waitForCiFn: async (sha) => {
                 waitedShas.push(sha);
                 if (sha === 'sha-first') {
@@ -254,7 +254,7 @@ describe('tag release cutter', () => {
             planReleaseWithWait('patch', {
                 runCommand: makeRunCommand('sha-tag', 'sha-tag'),
                 listWorkflowRunsFn: () => [],
-                waitForCiFn: async () => ({id: 1, url: ''}),
+                waitForCiFn: async () => ({ id: 1, url: '' }),
             }),
         ).rejects.toThrow('already tagged as v1.2.3');
 
@@ -318,7 +318,7 @@ describe('tag release cutter', () => {
         const mainSha = 'b'.repeat(40);
         const tagSha = 'a'.repeat(40);
         const makeRunCommand =
-            ({mainTip = mainSha, lastTagSha = tagSha, isAncestor = true} = {}) =>
+            ({ mainTip = mainSha, lastTagSha = tagSha, isAncestor = true } = {}) =>
             (command: string, args: string[]) => {
                 commands.push([command, args]);
                 if (args[0] === 'fetch') {
@@ -355,14 +355,14 @@ describe('tag release cutter', () => {
 
         expect(() =>
             planReleaseCandidate('patch', {
-                runCommand: makeRunCommand({mainTip: tagSha, lastTagSha: tagSha}),
+                runCommand: makeRunCommand({ mainTip: tagSha, lastTagSha: tagSha }),
                 listWorkflowRunsFn: () => [],
             }),
         ).toThrow('already tagged as v1.2.3');
 
         expect(() =>
             planReleaseCandidate('patch', {
-                runCommand: makeRunCommand({isAncestor: false}),
+                runCommand: makeRunCommand({ isAncestor: false }),
                 listWorkflowRunsFn: () => [],
             }),
         ).toThrow('not an ancestor of origin/main');
@@ -421,7 +421,7 @@ describe('tag release cutter', () => {
 
         expect(
             assertReleaseCandidate(
-                {candidateSha, version: '1.10.0'},
+                { candidateSha, version: '1.10.0' },
                 {
                     runCommand: makeRunCommand(),
                 },
@@ -435,11 +435,11 @@ describe('tag release cutter', () => {
 
         expect(
             assertReleaseCandidate(
-                {candidateSha, version: '1.10.0'},
+                { candidateSha, version: '1.10.0' },
                 {
                     runCommand: makeRunCommand({
                         tags: ['v1.9.0', 'v1.10.0'],
-                        tagCommits: {'v1.9.0': lastTagSha, 'v1.10.0': candidateSha},
+                        tagCommits: { 'v1.9.0': lastTagSha, 'v1.10.0': candidateSha },
                     }),
                 },
             ),
@@ -452,11 +452,11 @@ describe('tag release cutter', () => {
 
         expect(() =>
             assertReleaseCandidate(
-                {candidateSha, version: '1.10.0'},
+                { candidateSha, version: '1.10.0' },
                 {
                     runCommand: makeRunCommand({
                         tags: ['v1.9.0', 'v1.10.0'],
-                        tagCommits: {'v1.9.0': lastTagSha, 'v1.10.0': otherSha},
+                        tagCommits: { 'v1.9.0': lastTagSha, 'v1.10.0': otherSha },
                     }),
                 },
             ),
@@ -464,7 +464,7 @@ describe('tag release cutter', () => {
 
         expect(() =>
             assertReleaseCandidate(
-                {candidateSha, version: '1.8.9'},
+                { candidateSha, version: '1.8.9' },
                 {
                     runCommand: makeRunCommand(),
                 },
@@ -473,29 +473,29 @@ describe('tag release cutter', () => {
 
         expect(() =>
             assertReleaseCandidate(
-                {candidateSha, version: '1.10.0'},
+                { candidateSha, version: '1.10.0' },
                 {
-                    runCommand: makeRunCommand({isAncestor: false}),
+                    runCommand: makeRunCommand({ isAncestor: false }),
                 },
             ),
         ).toThrow('is not an ancestor of candidate');
 
         expect(() =>
             assertReleaseCandidate(
-                {candidateSha: lastTagSha, version: '1.10.0'},
+                { candidateSha: lastTagSha, version: '1.10.0' },
                 {
                     runCommand: makeRunCommand(),
                 },
             ),
         ).toThrow('already tagged as v1.9.0');
 
-        expect(() => assertReleaseCandidate({candidateSha: 'not-a-sha', version: '1.10.0'}, {runCommand: makeRunCommand()})).toThrow(
+        expect(() => assertReleaseCandidate({ candidateSha: 'not-a-sha', version: '1.10.0' }, { runCommand: makeRunCommand() })).toThrow(
             'Invalid release candidate SHA',
         );
-        expect(() => assertReleaseCandidate({candidateSha, version: 'v1.10.0'}, {runCommand: makeRunCommand()})).toThrow(
+        expect(() => assertReleaseCandidate({ candidateSha, version: 'v1.10.0' }, { runCommand: makeRunCommand() })).toThrow(
             'Invalid release candidate version',
         );
-        expect(() => assertReleaseCandidate({candidateSha, version: '0.01.573'}, {runCommand: makeRunCommand()})).toThrow(
+        expect(() => assertReleaseCandidate({ candidateSha, version: '0.01.573' }, { runCommand: makeRunCommand() })).toThrow(
             'Invalid release candidate version',
         );
     });
@@ -504,7 +504,7 @@ describe('tag release cutter', () => {
         const candidateSha = 'e'.repeat(40);
         const commands: string[][] = [];
         const stdoutChunks: string[] = [];
-        let asserted: {candidateSha: string; version: string} | null = null;
+        let asserted: { candidateSha: string; version: string } | null = null;
         let checkedInFlight = false;
         const originalWrite = process.stdout.write.bind(process.stdout);
         process.stdout.write = ((chunk: string | Uint8Array) => {

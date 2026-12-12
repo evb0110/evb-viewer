@@ -1,10 +1,10 @@
-import {dirname, join} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {Worker} from 'node:worker_threads';
-import {WORKER_BUNDLES_BY_ID, type TWorkerBundleId} from '@electron-worker-bundles/electronWorkerBundles.js';
-import {loadVerifiedWasmModule, type TDesktopWasmRole} from '@node-runtime/verifiedWasmLoader';
-import {scanCleanupEngineHostAdapter} from '@electron/features/scan-cleanup/engine/scanCleanupEngineHostAdapter';
-import {pdfImageCombineHostAdapter} from '@electron/native-tools/pdfImageCombineHostAdapter';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
+import { WORKER_BUNDLES_BY_ID, type TWorkerBundleId } from '@electron-worker-bundles/electronWorkerBundles.js';
+import { loadVerifiedWasmModule, type TDesktopWasmRole } from '@node-runtime/verifiedWasmLoader';
+import { scanCleanupEngineHostAdapter } from '@electron/features/scan-cleanup/engine/scanCleanupEngineHostAdapter';
+import { pdfImageCombineHostAdapter } from '@electron/native-tools/pdfImageCombineHostAdapter';
 import {
     DesktopEngineHostProtocolError,
     decodeDesktopEngineHostRequest,
@@ -31,7 +31,7 @@ import {
  * has stopped.
  */
 interface IUtilityParentPort {
-    on(eventName: 'message', listener: (event: {data: unknown}) => void): unknown;
+    on(eventName: 'message', listener: (event: { data: unknown }) => void): unknown;
     postMessage(value: unknown): void;
 }
 
@@ -52,11 +52,11 @@ interface ISingleWorkerLaneSpec {
 }
 
 const SINGLE_WORKER_LANE_SPECS: Readonly<Record<TDesktopEngineSingleWorkerLaneKind, ISingleWorkerLaneSpec>> = {
-    djvu: {bundleId: 'djvu-engine', wasmRole: 'djvu'},
-    'pdf-search': {bundleId: 'pdf-search', wasmRole: 'search'},
-    'pdf-text': {bundleId: 'pdf-text'},
-    'pdf-page-ops': {bundleId: 'pdf-page-ops', wasmRole: 'page-ops'},
-    'pdf-qpdf': {bundleId: 'pdf-page-ops', wasmRole: 'qpdf'},
+    djvu: { bundleId: 'djvu-engine', wasmRole: 'djvu' },
+    'pdf-search': { bundleId: 'pdf-search', wasmRole: 'search' },
+    'pdf-text': { bundleId: 'pdf-text' },
+    'pdf-page-ops': { bundleId: 'pdf-page-ops', wasmRole: 'page-ops' },
+    'pdf-qpdf': { bundleId: 'pdf-page-ops', wasmRole: 'qpdf' },
 };
 
 const GROUP_ADAPTERS: TDesktopEngineGroupAdapterMap = {
@@ -78,7 +78,7 @@ function readMessageRequestId(payload: unknown): number | undefined {
     if (typeof payload !== 'object' || payload === null || !('id' in payload)) {
         return undefined;
     }
-    const candidate = (payload as {id?: unknown}).id;
+    const candidate = (payload as { id?: unknown }).id;
     return isValidDesktopEngineSafeId(candidate) ? candidate : undefined;
 }
 
@@ -96,8 +96,8 @@ const family: TDesktopEngineFamily = rawFamily;
 const hostDir = dirname(fileURLToPath(import.meta.url));
 
 type TQueuedLaneAction =
-    | {type: 'run'; requestId?: number | undefined; message: unknown}
-    | {type: 'cancel'; requestId?: number | undefined; reason?: string | undefined; message?: unknown};
+    | { type: 'run'; requestId?: number | undefined; message: unknown }
+    | { type: 'cancel'; requestId?: number | undefined; reason?: string | undefined; message?: unknown };
 
 interface IHostedLaneState {
     readonly id: number;
@@ -151,7 +151,7 @@ function sendLaneError(lane: number, error: unknown, requestId?: number) {
     send({
         type: 'error',
         lane,
-        ...(requestId !== undefined ? {requestId} : {}),
+        ...(requestId !== undefined ? { requestId } : {}),
         error: serializeDesktopEngineError(error),
     });
 }
@@ -185,14 +185,14 @@ function failLaneBeforeStart(state: IHostedLaneState, error: unknown) {
 function dispatchActionToController(state: IHostedLaneState, controller: IDesktopEngineGroupLaneInstance, action: TQueuedLaneAction) {
     try {
         if (action.type === 'run') {
-            controller.run(action.message, action.requestId !== undefined ? {requestId: action.requestId} : undefined);
+            controller.run(action.message, action.requestId !== undefined ? { requestId: action.requestId } : undefined);
             return;
         }
         if (controller.cancel) {
             controller.cancel({
-                ...(action.requestId !== undefined ? {requestId: action.requestId} : {}),
-                ...(action.reason !== undefined ? {reason: action.reason} : {}),
-                ...(action.message !== undefined ? {message: action.message} : {}),
+                ...(action.requestId !== undefined ? { requestId: action.requestId } : {}),
+                ...(action.reason !== undefined ? { reason: action.reason } : {}),
+                ...(action.message !== undefined ? { message: action.message } : {}),
             });
         }
     } catch (error) {
@@ -218,10 +218,10 @@ function attachController(state: IHostedLaneState, controller: IDesktopEngineGro
 
 async function startSingleWorkerLane(
     state: IHostedLaneState,
-    start: Extract<TDesktopEngineHostRequest, {type: 'start'}>['start'],
+    start: Extract<TDesktopEngineHostRequest, { type: 'start' }>['start'],
     spec: ISingleWorkerLaneSpec,
 ) {
-    let compiled: {module: WebAssembly.Module; sha256: string} | undefined;
+    let compiled: { module: WebAssembly.Module; sha256: string } | undefined;
     if (start.wasm !== undefined) {
         if (spec.wasmRole === undefined || start.wasm.role !== spec.wasmRole) {
             failLaneBeforeStart(
@@ -229,7 +229,7 @@ async function startSingleWorkerLane(
                 new DesktopEngineHostProtocolError(
                     family,
                     `WASM role "${start.wasm.role}" is not permitted for lane kind "${start.kind}"`,
-                    {lane: state.id},
+                    { lane: state.id },
                 ),
             );
             return;
@@ -254,12 +254,12 @@ async function startSingleWorkerLane(
     }
 
     const workerPath = resolveAdjacentWorkerPath(hostDir, spec.bundleId);
-    const workerData = compiled ? {...(start.workerData ?? {}), wasmModule: compiled.module} : (start.workerData ?? {});
+    const workerData = compiled ? { ...(start.workerData ?? {}), wasmModule: compiled.module } : (start.workerData ?? {});
     let worker: Worker;
     try {
         worker = new Worker(workerPath, {
             workerData,
-            ...(start.resourceLimits !== undefined ? {resourceLimits: start.resourceLimits} : {}),
+            ...(start.resourceLimits !== undefined ? { resourceLimits: start.resourceLimits } : {}),
         });
     } catch (error) {
         failLaneBeforeStart(state, error);
@@ -274,7 +274,7 @@ async function startSingleWorkerLane(
         send({
             type: 'reply',
             lane: state.id,
-            ...(requestId !== undefined ? {requestId} : {}),
+            ...(requestId !== undefined ? { requestId } : {}),
             message: payload,
         });
     });
@@ -300,8 +300,8 @@ async function startSingleWorkerLane(
             }
             worker.postMessage({
                 type: 'cancel',
-                ...(options?.requestId !== undefined ? {requestId: options.requestId} : {}),
-                ...(options?.reason !== undefined ? {reason: options.reason} : {}),
+                ...(options?.requestId !== undefined ? { requestId: options.requestId } : {}),
+                ...(options?.reason !== undefined ? { reason: options.reason } : {}),
             });
         },
         async terminate() {
@@ -316,21 +316,21 @@ async function startSingleWorkerLane(
     send({
         type: 'ready',
         lane: state.id,
-        ...(compiled !== undefined ? {details: {sha256: compiled.sha256}} : {}),
+        ...(compiled !== undefined ? { details: { sha256: compiled.sha256 } } : {}),
     });
     attachController(state, controller);
 }
 
 async function startGroupLane(
     state: IHostedLaneState,
-    start: Extract<TDesktopEngineHostRequest, {type: 'start'}>['start'],
+    start: Extract<TDesktopEngineHostRequest, { type: 'start' }>['start'],
     kind: TDesktopEngineGroupLaneKind,
 ) {
     const adapter = GROUP_ADAPTERS[kind];
     if (!adapter) {
         failLaneBeforeStart(
             state,
-            new DesktopEngineHostProtocolError(family, `No group adapter registered for lane kind "${kind}"`, {lane: state.id}),
+            new DesktopEngineHostProtocolError(family, `No group adapter registered for lane kind "${kind}"`, { lane: state.id }),
         );
         return;
     }
@@ -347,7 +347,7 @@ async function startGroupLane(
                         send({
                             type: 'ready',
                             lane: state.id,
-                            ...(details !== undefined ? {details} : {}),
+                            ...(details !== undefined ? { details } : {}),
                         });
                     }
                 },
@@ -356,8 +356,8 @@ async function startGroupLane(
                         send({
                             type: 'reply',
                             lane: state.id,
-                            ...(options?.requestId !== undefined ? {requestId: options.requestId} : {}),
-                            ...(options?.progress !== undefined ? {progress: options.progress} : {}),
+                            ...(options?.requestId !== undefined ? { requestId: options.requestId } : {}),
+                            ...(options?.progress !== undefined ? { progress: options.progress } : {}),
                             message,
                         });
                     }
@@ -379,14 +379,14 @@ async function startGroupLane(
 }
 
 function rejectMalformedRequest(data: unknown) {
-    const {lane, requestId} = readAttributableDesktopEngineFrameIds(data);
+    const { lane, requestId } = readAttributableDesktopEngineFrameIds(data);
     if (lane === undefined) {
         return;
     }
-    sendLaneError(lane, new DesktopEngineHostProtocolError(family, 'Rejected a malformed host request', {lane}), requestId);
+    sendLaneError(lane, new DesktopEngineHostProtocolError(family, 'Rejected a malformed host request', { lane }), requestId);
 }
 
-parentPort.on('message', ({data}) => {
+parentPort.on('message', ({ data }) => {
     if (shuttingDown) {
         return;
     }
@@ -398,7 +398,7 @@ parentPort.on('message', ({data}) => {
 
     switch (request.type) {
         case 'start': {
-            const {lane, start} = request;
+            const { lane, start } = request;
             if (lanes.has(lane)) {
                 return;
             }

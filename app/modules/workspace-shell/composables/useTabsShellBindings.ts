@@ -1,48 +1,48 @@
-import type {Ref} from 'vue';
-import type {TPaneDirection} from '@contracts/editorPanes';
-import {isMacClientPlatform} from '@app/utils/clientPlatform';
-import {useEventListener} from '@vueuse/core';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {isConstrainedHostMemory} from '@contracts/hostResourceProfile';
-import type {IWorkspaceCheckpoint} from '@contracts/workspaceCheckpoint';
-import type {IEvbTestCommandResult, IEvbTestApi, IEvbTestWorkspaceDebugState} from '@app/types/evbTestApi';
-import type {IWorkspaceAutomationStateSnapshot, IWorkspaceExpose, IWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
-import {getRawElectronPlatformApi} from '@app/utils/electronPlatformBridge';
-import {isBrowserPlatformActive, shouldPreferDesktopPlatform} from '@app/utils/platform';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {useFatalRuntimeError} from '@app/composables/useFatalRuntimeError';
-import {useFailureToast} from '@app/composables/useFailureToast';
-import {getOrCaptureRendererBootstrapFailure} from '@app/utils/getOrCaptureRendererBootstrapFailure';
-import {traceRendererStartup} from '@app/utils/traceRendererStartup';
-import {registerTabsMenuBindings} from '@app/modules/workspace-shell/menu/registerTabsMenuBindings';
-import type {ITabsMenuBindingDeps} from '@app/modules/workspace-shell/menu/registerTabsMenuBindings';
-import {isEditingText} from '@app/modules/workspace-shell/composables/usePageShortcuts';
-import {getDocumentFilesCapability, getDocumentMenuCapability, getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
-import {getScanCleanupCapability} from '@app/utils/getScanCleanupCapability';
-import {getSettingsCapability} from '@app/utils/getSettingsCapability';
-import {getUpdatesCapability} from '@app/utils/platformUpdates';
-import {getDjvuCapability} from '@app/utils/getDjvuCapability';
-import {getWindowTabsCapability} from '@app/utils/platformWindowTabs';
-import {guardAsync} from '@app/utils/asyncGuard';
-import type {ITab} from '@app/types/tabs';
-import {preserveBrowserExtensionLaunchForRecovery} from '@app/platform/browserExtensionLaunch';
-import {restoreWorkspaceCheckpoint} from '@app/modules/workspace-shell/checkpoint/restoreWorkspaceCheckpoint';
-import type {TWorkspaceDocumentSessions} from '@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions';
+import type { Ref } from 'vue';
+import type { TPaneDirection } from '@contracts/editorPanes';
+import { isMacClientPlatform } from '@app/utils/clientPlatform';
+import { useEventListener } from '@vueuse/core';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { isConstrainedHostMemory } from '@contracts/hostResourceProfile';
+import type { IWorkspaceCheckpoint } from '@contracts/workspaceCheckpoint';
+import type { IEvbTestCommandResult, IEvbTestApi, IEvbTestWorkspaceDebugState } from '@app/types/evbTestApi';
+import type { IWorkspaceAutomationStateSnapshot, IWorkspaceExpose, IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
+import { getRawElectronPlatformApi } from '@app/utils/electronPlatformBridge';
+import { isBrowserPlatformActive, shouldPreferDesktopPlatform } from '@app/utils/platform';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { useFatalRuntimeError } from '@app/composables/useFatalRuntimeError';
+import { useFailureToast } from '@app/composables/useFailureToast';
+import { getOrCaptureRendererBootstrapFailure } from '@app/utils/getOrCaptureRendererBootstrapFailure';
+import { traceRendererStartup } from '@app/utils/traceRendererStartup';
+import { registerTabsMenuBindings } from '@app/modules/workspace-shell/menu/registerTabsMenuBindings';
+import type { ITabsMenuBindingDeps } from '@app/modules/workspace-shell/menu/registerTabsMenuBindings';
+import { isEditingText } from '@app/modules/workspace-shell/composables/usePageShortcuts';
+import { getDocumentFilesCapability, getDocumentMenuCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
+import { getScanCleanupCapability } from '@app/utils/getScanCleanupCapability';
+import { getSettingsCapability } from '@app/utils/getSettingsCapability';
+import { getUpdatesCapability } from '@app/utils/platformUpdates';
+import { getDjvuCapability } from '@app/utils/getDjvuCapability';
+import { getWindowTabsCapability } from '@app/utils/platformWindowTabs';
+import { guardAsync } from '@app/utils/asyncGuard';
+import type { ITab } from '@app/types/tabs';
+import { preserveBrowserExtensionLaunchForRecovery } from '@app/platform/browserExtensionLaunch';
+import { restoreWorkspaceCheckpoint } from '@app/modules/workspace-shell/checkpoint/restoreWorkspaceCheckpoint';
+import type { TWorkspaceDocumentSessions } from '@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions';
 import {
     getWorkspaceViewerChunkTargetsForPaths,
     scheduleDesktopViewerWarmup,
     warmupDesktopViewerChunkForPaths,
     type IDesktopViewerWarmupHandle,
 } from '@app/modules/workspace-shell/viewers/warmupDesktopViewerChunks';
-import {resolveStartupWorkProfile} from '@app/utils/startupWorkProfile';
-import {registerDirectOpenAutomationDelegate} from '@app/modules/workspace-shell/automation/directOpenAutomationDispatcher';
+import { resolveStartupWorkProfile } from '@app/utils/startupWorkProfile';
+import { registerDirectOpenAutomationDelegate } from '@app/modules/workspace-shell/automation/directOpenAutomationDispatcher';
 import {
     getAutomationEvents,
     onAutomationEvent,
     waitForAutomationEvent,
 } from '@app/modules/workspace-shell/automation/automationReadinessEvents';
-import {isAutomationSession} from '@app/utils/isAutomationSession';
-import {hasCommandShortcutModifiers, readShortcutKey} from '@app/utils/shortcutKey';
+import { isAutomationSession } from '@app/utils/isAutomationSession';
+import { hasCommandShortcutModifiers, readShortcutKey } from '@app/utils/shortcutKey';
 
 const STARTUP_OPEN_CLAIMED_EVENT_NAME = 'evb:startup-open-claimed';
 const STARTUP_FAILED_EVENT_NAME = 'evb:startup-failed';
@@ -77,9 +77,9 @@ interface IUseTabsShellBindingsOptions extends ITabsMenuBindingDeps {
 
 export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
     const route = useRoute();
-    const {t} = useTypedI18n();
-    const {setFatalRuntimeError} = useFatalRuntimeError();
-    const {presentFailureToast, presentNoticeToast} = useFailureToast();
+    const { t } = useTypedI18n();
+    const { setFatalRuntimeError } = useFatalRuntimeError();
+    const { presentFailureToast, presentNoticeToast } = useFailureToast();
     const {
         isActive,
         tabs,
@@ -134,7 +134,7 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
     }
 
     function unwrapAutomationValue(value: unknown) {
-        const unwrapped = value && typeof value === 'object' && 'value' in value ? (value as {value?: unknown}).value : value;
+        const unwrapped = value && typeof value === 'object' && 'value' in value ? (value as { value?: unknown }).value : value;
         return unwrapped instanceof Set ? Array.from(unwrapped) : unwrapped;
     }
 
@@ -265,7 +265,7 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
             return;
         }
 
-        window.dispatchEvent(new CustomEvent(STARTUP_OPEN_CLAIMED_EVENT_NAME, {detail: {pathCount}}));
+        window.dispatchEvent(new CustomEvent(STARTUP_OPEN_CLAIMED_EVENT_NAME, { detail: { pathCount } }));
     }
 
     function cycleTab(direction: number) {
@@ -315,7 +315,7 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
             return null;
         }
 
-        if (hasCommandShortcutModifiers(event, {shift: true})) {
+        if (hasCommandShortcutModifiers(event, { shift: true })) {
             if (key === 's') {
                 return 'save-as';
             }
@@ -420,14 +420,14 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
         computed(() => (isActive.value && typeof window !== 'undefined' ? window : undefined)),
         'keydown',
         handleTabKeyboardShortcut,
-        {capture: true},
+        { capture: true },
     );
-    const lifecycle: {isDisposed: boolean} = {isDisposed: false};
+    const lifecycle: { isDisposed: boolean } = { isDisposed: false };
     let desktopViewerWarmupHandle: IDesktopViewerWarmupHandle | null = null;
 
     function notifyRendererReadyAndScheduleViewerWarmup() {
         traceRendererStartup('tabs shell dispatching app:rendererReady');
-        getWindowTabsCapability().notifyRendererReady({phase: 'shell-interactive'});
+        getWindowTabsCapability().notifyRendererReady({ phase: 'shell-interactive' });
         const profile = resolveStartupWorkProfile();
         desktopViewerWarmupHandle = scheduleDesktopViewerWarmup({
             isDesktopRuntime: shouldPreferDesktopPlatform(route.path),
@@ -449,7 +449,7 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
                 presentNoticeToast({
                     tone: 'warning',
                     title: t('errors.workspace.documentNotReopenedTitle'),
-                    description: t('errors.workspace.documentNotReopenedDescription', {fileName}),
+                    description: t('errors.workspace.documentNotReopenedDescription', { fileName }),
                     // Startup can still be covered by its overlay.
                     duration: Number.POSITIVE_INFINITY,
                     progress: false,
@@ -461,7 +461,7 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
             presentNoticeToast({
                 tone: 'warning',
                 title: t('errors.workspace.workingCopyLostTitle'),
-                description: t('errors.workspace.workingCopyLostDescription', {fileName: tab.fileName ?? tab.sourceRef ?? ''}),
+                description: t('errors.workspace.workingCopyLostDescription', { fileName: tab.fileName ?? tab.sourceRef ?? '' }),
                 duration: Number.POSITIVE_INFINITY,
                 progress: false,
             });
@@ -492,7 +492,7 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
                     return;
                 }
                 if (workspaceCheckpoint) {
-                    traceRendererStartup('tabs shell restoring workspace checkpoint', {tabCount: workspaceCheckpoint.tabs.length});
+                    traceRendererStartup('tabs shell restoring workspace checkpoint', { tabCount: workspaceCheckpoint.tabs.length });
                     preservedExtensionLaunch = preserveBrowserExtensionLaunchForRecovery();
                     const failedCheckpointPaths = await restoreWorkspaceCheckpoint(
                         {
@@ -504,7 +504,7 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
                             documentSessions,
                             restoreGraph: restoreWorkspaceCheckpointGraph,
                             activateTab,
-                            ...(isTabShown ? {isTabShown} : {}),
+                            ...(isTabShown ? { isTabShown } : {}),
                             ...(isConstrainedHost
                                 ? {
                                       sequential: true,
@@ -563,11 +563,11 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
         const onMountedStart = performance.now();
         traceRendererStartup('tabs shell onMounted start');
         isStartupOpenClaimPending.value = true;
-        traceRendererStartup('tabs shell initial tab available', {tabCount: tabs.value.length});
+        traceRendererStartup('tabs shell initial tab available', { tabCount: tabs.value.length });
 
         if (typeof window !== 'undefined') {
             cleanupDirectOpenDelegate = registerDirectOpenAutomationDelegate(openPathInAppropriateTab);
-            (window as Window & {__handleSave?: () => Promise<unknown>}).__handleSave = debugHandleSave;
+            (window as Window & { __handleSave?: () => Promise<unknown> }).__handleSave = debugHandleSave;
             installAutomationTestApi();
         }
 
@@ -624,7 +624,7 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
                 if (lifecycle.isDisposed.valueOf()) {
                     return;
                 }
-                traceRendererStartup('tabs shell claimed startup external paths', {pathCount: startupExternalPaths.length});
+                traceRendererStartup('tabs shell claimed startup external paths', { pathCount: startupExternalPaths.length });
                 const targets = getWorkspaceViewerChunkTargetsForPaths(startupExternalPaths);
                 const matchingWarmupTraceData = {
                     pathCount: startupExternalPaths.length,
@@ -669,7 +669,7 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
             });
         });
 
-        traceRendererStartup('tabs shell onMounted finished', {durationMs: Math.round(performance.now() - onMountedStart)});
+        traceRendererStartup('tabs shell onMounted finished', { durationMs: Math.round(performance.now() - onMountedStart) });
     });
 
     onUnmounted(() => {
@@ -678,8 +678,8 @@ export const useTabsShellBindings = (options: IUseTabsShellBindingsOptions) => {
         desktopViewerWarmupHandle = null;
         cleanupDirectOpenDelegate?.();
         cleanupDirectOpenDelegate = null;
-        if (typeof window !== 'undefined' && (window as Window & {__handleSave?: unknown}).__handleSave === debugHandleSave) {
-            delete (window as Window & {__handleSave?: () => Promise<unknown>}).__handleSave;
+        if (typeof window !== 'undefined' && (window as Window & { __handleSave?: unknown }).__handleSave === debugHandleSave) {
+            delete (window as Window & { __handleSave?: () => Promise<unknown> }).__handleSave;
         }
         if (typeof window !== 'undefined' && window.__evbTestApi === installedTestApi) {
             delete window.__evbTestApi;

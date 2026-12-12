@@ -1,25 +1,25 @@
-import {getErrorMessage} from '@app/utils/error';
-import type {IRecentFile} from '@contracts/shared';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {useRuntimeEnvironment} from '@app/composables/useRuntimeEnvironment';
-import {hasElectronAPI, shouldPreferDesktopPlatform} from '@app/utils/platform';
-import {take} from 'es-toolkit/array';
-import {safeDecodeURIComponent} from '@app/utils/browserSafe';
-import {readBrowserRecentFilesSnapshot, RECENT_FILES_COOKIE_KEY, RECENT_FILES_LIMIT} from '@app/utils/recentFilesPersistence';
-import {usePlatformHydratedState} from '@app/composables/usePlatformHydratedState';
-import {useFailureToast} from '@app/composables/useFailureToast';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getFailureReceipt, type ExpectedOutcome} from '@contracts/diagnostics/failureReceipt';
-import {getDocumentRecentFilesCapability as getPlatformDocumentRecentFilesCapability} from '@app/utils/platformDocuments';
-import {getDocumentRefBaseName} from '@app/utils/documentRef';
+import { getErrorMessage } from '@app/utils/error';
+import type { IRecentFile } from '@contracts/shared';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { useRuntimeEnvironment } from '@app/composables/useRuntimeEnvironment';
+import { hasElectronAPI, shouldPreferDesktopPlatform } from '@app/utils/platform';
+import { take } from 'es-toolkit/array';
+import { safeDecodeURIComponent } from '@app/utils/browserSafe';
+import { readBrowserRecentFilesSnapshot, RECENT_FILES_COOKIE_KEY, RECENT_FILES_LIMIT } from '@app/utils/recentFilesPersistence';
+import { usePlatformHydratedState } from '@app/composables/usePlatformHydratedState';
+import { useFailureToast } from '@app/composables/useFailureToast';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getFailureReceipt, type ExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
+import { getDocumentRecentFilesCapability as getPlatformDocumentRecentFilesCapability } from '@app/utils/platformDocuments';
+import { getDocumentRefBaseName } from '@app/utils/documentRef';
 
 const ELECTRON_RECENT_FILES_RETRY_DELAY_MS = 750;
 const ELECTRON_RECENT_FILES_MAX_AUTOMATIC_RETRIES = 5;
 
 export const useRecentFiles = () => {
-    const {t} = useTypedI18n();
-    const {presentFailureToast, presentNoticeToast} = useFailureToast();
-    const {isDesktopRuntime} = useRuntimeEnvironment();
+    const { t } = useTypedI18n();
+    const { presentFailureToast, presentNoticeToast } = useFailureToast();
+    const { isDesktopRuntime } = useRuntimeEnvironment();
     const route = useRoute();
     // DO NOT REMOVE this SSR cookie read: it lets the server render the browser's
     // Recent Files table on the first byte without skeleton rows or layout shift.
@@ -88,10 +88,10 @@ export const useRecentFiles = () => {
                 'recent-files',
                 title,
                 editError,
-                getFailureReceipt(editError) ?? {code: 'RENDERER_WORKSPACE_OPERATION_FAILED'},
+                getFailureReceipt(editError) ?? { code: 'RENDERER_WORKSPACE_OPERATION_FAILED' },
             ),
             title,
-            ...(editError instanceof Error ? {description: getErrorMessage(editError)} : {}),
+            ...(editError instanceof Error ? { description: getErrorMessage(editError) } : {}),
         });
     }
 
@@ -128,7 +128,7 @@ export const useRecentFiles = () => {
         presentNoticeToast({
             tone: 'warning',
             title: t('errors.recent.notFoundTitle'),
-            description: t('errors.recent.notFoundDescription', {name: fileName}),
+            description: t('errors.recent.notFoundDescription', { name: fileName }),
         });
         return true;
     }

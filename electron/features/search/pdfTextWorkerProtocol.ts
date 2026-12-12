@@ -1,10 +1,10 @@
-import {closeSync, lstatSync, openSync, unlinkSync, writeSync} from 'node:fs';
-import {lstat, open, type FileHandle} from 'node:fs/promises';
-import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
-import type {IPageText} from '@electron/features/search/pageText';
-import {DesktopEngineHostProtocolError} from '@electron/utils/desktopEngineHostProtocol';
-import {isSameFileIdentity, type IFileIdentity} from '@electron/utils/fileIdentity';
-import type {TPdfPageTextResult} from '@pdf-core/pdfPageText';
+import { closeSync, lstatSync, openSync, unlinkSync, writeSync } from 'node:fs';
+import { lstat, open, type FileHandle } from 'node:fs/promises';
+import type { TPdfOcrNormalizedBox } from '@contracts/pdfOcrTextVisibility';
+import type { IPageText } from '@electron/features/search/pageText';
+import { DesktopEngineHostProtocolError } from '@electron/utils/desktopEngineHostProtocol';
+import { isSameFileIdentity, type IFileIdentity } from '@electron/utils/fileIdentity';
+import type { TPdfPageTextResult } from '@pdf-core/pdfPageText';
 import * as v from 'valibot';
 
 export const PDF_TEXT_BATCH_FRAMING_OVERHEAD_BYTES = 1024 * 1024;
@@ -176,7 +176,7 @@ export function createPdfTextBatchWriter(outputPath: string, maxBytes: number) {
                 fd = null;
                 closeSync(activeFd);
             }
-            const fileStat = lstatSync(outputPath, {bigint: true});
+            const fileStat = lstatSync(outputPath, { bigint: true });
             return {
                 resultPath: outputPath,
                 resultBytes: bytesWritten,
@@ -212,7 +212,7 @@ async function readExactRange(handle: FileHandle, target: Buffer, position: numb
     let offset = 0;
     while (offset < target.byteLength) {
         const toRead = Math.min(MAX_READ_CHUNK_BYTES, target.byteLength - offset);
-        const {bytesRead} = await handle.read(target, offset, toRead, position + offset);
+        const { bytesRead } = await handle.read(target, offset, toRead, position + offset);
         if (bytesRead <= 0) {
             return offset;
         }
@@ -242,12 +242,12 @@ async function readAuthorizedBatchRecords(
 
     let handle: FileHandle | null = null;
     try {
-        const entryStat = await lstat(expectedPath, {bigint: true});
+        const entryStat = await lstat(expectedPath, { bigint: true });
         if (entryStat.isSymbolicLink() || !entryStat.isFile()) {
             throw new DesktopEngineHostProtocolError('search', 'PDF text batch result path is not a regular file');
         }
         handle = await open(expectedPath, 'r');
-        const fdStat = await handle.stat({bigint: true});
+        const fdStat = await handle.stat({ bigint: true });
         if (!fdStat.isFile()) {
             throw new DesktopEngineHostProtocolError('search', 'PDF text batch result handle is not a regular file');
         }
@@ -342,7 +342,7 @@ export function createAuthorizedPdfTextExtractReader(
     bounds: IAuthorizedPdfTextExtractBounds,
 ): IAuthorizedPdfTextExtractReader {
     let handle: FileHandle | null = null;
-    let openedIdentity: {readonly dev: string; readonly ino: string} | null = null;
+    let openedIdentity: { readonly dev: string; readonly ino: string } | null = null;
     let position = 0;
     let highestTargetBytes = 0;
     let seenRecords = 0;
@@ -368,7 +368,7 @@ export function createAuthorizedPdfTextExtractReader(
         }
         let entryStat;
         try {
-            entryStat = await lstat(expectedPath, {bigint: true});
+            entryStat = await lstat(expectedPath, { bigint: true });
         } catch (error) {
             if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
                 return null;
@@ -388,7 +388,7 @@ export function createAuthorizedPdfTextExtractReader(
             throw error;
         }
         try {
-            const fdStat = await opened.stat({bigint: true});
+            const fdStat = await opened.stat({ bigint: true });
             if (!fdStat.isFile()) {
                 throw new DesktopEngineHostProtocolError('search', 'PDF text batch result handle is not a regular file');
             }
@@ -408,7 +408,7 @@ export function createAuthorizedPdfTextExtractReader(
     };
 
     const decodePageRecord = (rawRecord: unknown): IPageText => {
-        const parsed = v.safeParse(PDF_TEXT_BATCH_PAGE_RECORD_SCHEMA, rawRecord, {abortEarly: true});
+        const parsed = v.safeParse(PDF_TEXT_BATCH_PAGE_RECORD_SCHEMA, rawRecord, { abortEarly: true });
         if (!parsed.success) {
             throw new DesktopEngineHostProtocolError('search', 'PDF text batch contained an invalid page record');
         }
@@ -460,9 +460,9 @@ export function createAuthorizedPdfTextExtractReader(
         return {
             pageNumber: page.pageNumber,
             text: page.text,
-            ...(page.overBudget === true ? {overBudget: true as const} : {}),
-            ...(page.textUnavailable === true ? {textUnavailable: true as const} : {}),
-            ...(page.incompleteText === true ? {incompleteText: true as const} : {}),
+            ...(page.overBudget === true ? { overBudget: true as const } : {}),
+            ...(page.textUnavailable === true ? { textUnavailable: true as const } : {}),
+            ...(page.incompleteText === true ? { incompleteText: true as const } : {}),
         };
     };
 
@@ -574,14 +574,14 @@ export function createAuthorizedPdfTextExtractReader(
                 );
             }
             try {
-                const entryStat = await lstat(expectedPath, {bigint: true});
+                const entryStat = await lstat(expectedPath, { bigint: true });
                 if (entryStat.isSymbolicLink() || !entryStat.isFile()) {
                     throw new DesktopEngineHostProtocolError('search', 'PDF text batch result path is not a regular file');
                 }
                 if (handle === null) {
                     handle = await open(expectedPath, 'r');
                 }
-                const fdStat = await handle.stat({bigint: true});
+                const fdStat = await handle.stat({ bigint: true });
                 if (!fdStat.isFile()) {
                     throw new DesktopEngineHostProtocolError('search', 'PDF text batch result handle is not a regular file');
                 }
@@ -634,7 +634,7 @@ export async function readAuthorizedPdfTextExtractBatch(
     maxResultBytes: number,
     result: IPdfTextWorkerExtractResult,
     bounds: IAuthorizedPdfTextExtractBounds,
-): Promise<{pages: Array<IPageText | undefined>; lastPageNumber: number; sawOverBudget: boolean}> {
+): Promise<{ pages: Array<IPageText | undefined>; lastPageNumber: number; sawOverBudget: boolean }> {
     const reader = createAuthorizedPdfTextExtractReader(expectedPath, maxResultBytes, bounds);
     try {
         const finished = await reader.finish(result);
@@ -656,7 +656,7 @@ export async function readAuthorizedPdfTextOcrProbeBatch(
         firstPage: number;
         lastPage: number;
     },
-): Promise<{entries: Array<[number, TPdfPageTextResult]>; warnings: string[]}> {
+): Promise<{ entries: Array<[number, TPdfPageTextResult]>; warnings: string[] }> {
     const maxPages = Math.max(0, bounds.lastPage - bounds.firstPage + 1);
     if (result.entryCount > maxPages) {
         throw new DesktopEngineHostProtocolError(
@@ -675,7 +675,7 @@ export async function readAuthorizedPdfTextOcrProbeBatch(
         result.resultIdentity,
         result.entryCount + result.warningCount,
         (rawRecord) => {
-            const parsed = v.safeParse(PDF_TEXT_OCR_PROBE_BATCH_RECORD_SCHEMA, rawRecord, {abortEarly: true});
+            const parsed = v.safeParse(PDF_TEXT_OCR_PROBE_BATCH_RECORD_SCHEMA, rawRecord, { abortEarly: true });
             if (!parsed.success) {
                 throw new DesktopEngineHostProtocolError('search', 'PDF OCR probe batch contained an invalid record');
             }
@@ -683,7 +683,7 @@ export async function readAuthorizedPdfTextOcrProbeBatch(
                 warnings.push(parsed.output.message);
                 return;
             }
-            const {pageNumber, result: pageResult} = parsed.output;
+            const { pageNumber, result: pageResult } = parsed.output;
             if (pageNumber < bounds.firstPage || pageNumber > bounds.lastPage) {
                 throw new DesktopEngineHostProtocolError('search', `PDF OCR probe page ${pageNumber} is out of bounds`);
             }
@@ -695,7 +695,7 @@ export async function readAuthorizedPdfTextOcrProbeBatch(
         throw new DesktopEngineHostProtocolError('search', 'PDF OCR probe batch record breakdown mismatch');
     }
 
-    return {entries, warnings};
+    return { entries, warnings };
 }
 
 export async function readAuthorizedPdfTextAppendedBoxesBatch(
@@ -719,11 +719,11 @@ export async function readAuthorizedPdfTextAppendedBoxesBatch(
         result.resultIdentity,
         result.pageCount,
         (rawRecord) => {
-            const parsed = v.safeParse(PDF_TEXT_APPENDED_BOXES_BATCH_RECORD_SCHEMA, rawRecord, {abortEarly: true});
+            const parsed = v.safeParse(PDF_TEXT_APPENDED_BOXES_BATCH_RECORD_SCHEMA, rawRecord, { abortEarly: true });
             if (!parsed.success) {
                 throw new DesktopEngineHostProtocolError('search', 'PDF appended text-box batch contained an invalid record');
             }
-            const {pageNumber, boxes} = parsed.output;
+            const { pageNumber, boxes } = parsed.output;
             if (!allowedPages.has(pageNumber) || boxesByPage.has(pageNumber)) {
                 throw new DesktopEngineHostProtocolError('search', `PDF appended text-box page ${pageNumber} is unexpected or duplicate`);
             }
@@ -745,12 +745,12 @@ export async function writePdfTextAppendedBoxesBatch(
     outputPath: string,
     maxResultBytes: number,
     extract: (onPage: (pageNumber: number, boxes: TPdfOcrNormalizedBox[]) => boolean) => Promise<void>,
-): Promise<{witness: IPdfTextBatchWitness; nextPage?: number}> {
+): Promise<{ witness: IPdfTextBatchWitness; nextPage?: number }> {
     const writer = createPdfTextBatchWriter(outputPath, maxResultBytes);
     let nextPage: number | undefined;
     try {
         await extract((pageNumber, boxes) => {
-            const record: TPdfTextAppendedBoxesBatchRecord = {pageNumber, boxes};
+            const record: TPdfTextAppendedBoxesBatchRecord = { pageNumber, boxes };
             if (writer.tryWriteRecord(record)) {
                 return true;
             }
@@ -763,7 +763,7 @@ export async function writePdfTextAppendedBoxesBatch(
         const witness = writer.closeAndWitness();
         return {
             witness,
-            ...(nextPage === undefined ? {} : {nextPage}),
+            ...(nextPage === undefined ? {} : { nextPage }),
         };
     } catch (writeError) {
         writer.abortAndCleanup();

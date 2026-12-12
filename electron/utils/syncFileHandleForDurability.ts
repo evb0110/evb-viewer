@@ -1,5 +1,5 @@
-import type {FileHandle} from 'node:fs/promises';
-import {isErrnoException, type IErrnoLikeException} from '@contracts/runtimeGuards';
+import type { FileHandle } from 'node:fs/promises';
+import { isErrnoException, type IErrnoLikeException } from '@contracts/runtimeGuards';
 
 export interface IFileDurabilitySyncOptions {
     platform?: NodeJS.Platform;

@@ -1,5 +1,5 @@
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {fsyncFile} from '@electron/utils/fsyncPath';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { fsyncFile } from '@electron/utils/fsyncPath';
 import {
     executeDesktopQpdfCommand,
     loadQpdfModuleFactory,
@@ -9,14 +9,14 @@ import {
     type IDesktopQpdfResult,
     type TQpdfEmscriptenFactory,
 } from '@node-runtime/qpdfWasmRunner';
-import {createHash, randomUUID} from 'node:crypto';
-import {constants as fsConstants, createReadStream, createWriteStream, existsSync} from 'node:fs';
-import {copyFile, mkdir, rename, stat, unlink} from 'node:fs/promises';
-import {Transform} from 'node:stream';
-import {pipeline} from 'node:stream/promises';
-import {dirname, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {Worker} from 'node:worker_threads';
+import { createHash, randomUUID } from 'node:crypto';
+import { constants as fsConstants, createReadStream, createWriteStream, existsSync } from 'node:fs';
+import { copyFile, mkdir, rename, stat, unlink } from 'node:fs/promises';
+import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
 
 export type TExactPdfFixtureCopyMode = 'clone' | 'stream';
 
@@ -110,7 +110,7 @@ function parseErrnoCode(error: unknown) {
     if (!error || typeof error !== 'object') {
         return undefined;
     }
-    const code = (error as {code?: unknown}).code;
+    const code = (error as { code?: unknown }).code;
     return typeof code === 'string' ? code : undefined;
 }
 
@@ -168,7 +168,7 @@ async function raceWithAbort<T>(operation: Promise<T>, signal?: AbortSignal): Pr
             rejectPromise(error);
         };
         const onAbort = () => rejectOperation(abortError(signal));
-        signal.addEventListener('abort', onAbort, {once: true});
+        signal.addEventListener('abort', onAbort, { once: true });
         operation.then(resolve, rejectOperation);
         if (signal.aborted) {
             onAbort();
@@ -180,7 +180,7 @@ function createStageAbortController(timeoutMs: number, parentSignal?: AbortSigna
     assertTimeout(timeoutMs);
     const controller = new AbortController();
     const onParentAbort = () => controller.abort(parentSignal?.reason);
-    parentSignal?.addEventListener('abort', onParentAbort, {once: true});
+    parentSignal?.addEventListener('abort', onParentAbort, { once: true });
     const timer = setTimeout(() => {
         controller.abort(new Error(`Exact fixture staging exceeded ${timeoutMs}ms`));
     }, timeoutMs);
@@ -225,10 +225,10 @@ async function streamCopyFile(sourcePath: string, targetPath: string, maxBytes: 
     assertMaxBytes(maxBytes);
     throwIfAborted(signal);
     await pipeline(
-        createReadStream(sourcePath, {highWaterMark: 1024 * 1024}),
+        createReadStream(sourcePath, { highWaterMark: 1024 * 1024 }),
         createMaxBytesTransform(maxBytes),
-        createWriteStream(targetPath, {flags: 'wx'}),
-        {signal},
+        createWriteStream(targetPath, { flags: 'wx' }),
+        { signal },
     );
 }
 
@@ -241,7 +241,7 @@ export async function copyExactPdfFixture(
     sourcePath: string,
     targetPath: string,
     options: IExactPdfCopyOptions = {},
-): Promise<{mode: TExactPdfFixtureCopyMode}> {
+): Promise<{ mode: TExactPdfFixtureCopyMode }> {
     const copyFileImpl = options.copyFileImpl ?? copyFile;
     const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
     assertMaxBytes(maxBytes);
@@ -252,7 +252,7 @@ export async function copyExactPdfFixture(
     const mode = options.mode ?? 'auto';
     const temporaryPath = `${targetPath}.${process.pid}.${randomUUID()}.tmp`;
 
-    await mkdir(dirname(targetPath), {recursive: true});
+    await mkdir(dirname(targetPath), { recursive: true });
     throwIfAborted(options.signal);
     try {
         let copyMode: TExactPdfFixtureCopyMode;
@@ -270,7 +270,7 @@ export async function copyExactPdfFixture(
                     throw error;
                 }
                 if (mode === 'clone' || !isCloneUnsupportedError(error)) {
-                    throw new Error(`Exact PDF fixture clone staging failed for ${sourcePath}`, {cause: error});
+                    throw new Error(`Exact PDF fixture clone staging failed for ${sourcePath}`, { cause: error });
                 }
                 // A failed clone may have left a partial destination behind.
                 // Remove it before the streaming implementation opens the same
@@ -286,7 +286,7 @@ export async function copyExactPdfFixture(
         await raceWithAbort(syncFileImpl(temporaryPath), options.signal);
         throwIfAborted(options.signal);
         await raceWithAbort(rename(temporaryPath, targetPath), options.signal);
-        return {mode: copyMode};
+        return { mode: copyMode };
     } catch (error) {
         await unlink(temporaryPath).catch(() => undefined);
         throw error;
@@ -304,7 +304,7 @@ async function hashFile(path: string, timeoutMs: number, signal?: AbortSignal) {
     throwIfAborted(signal);
     return new Promise<string>((resolvePromise, reject) => {
         const digest = createHash('sha256');
-        const stream = createReadStream(path, {highWaterMark: 1024 * 1024});
+        const stream = createReadStream(path, { highWaterMark: 1024 * 1024 });
         let settled = false;
         const timer = setTimeout(() => {
             fail(new Error(`SHA-256 for ${path} exceeded ${timeoutMs}ms`));
@@ -328,7 +328,7 @@ async function hashFile(path: string, timeoutMs: number, signal?: AbortSignal) {
             const error = reason instanceof Error ? reason : new Error(`SHA-256 for ${path} was aborted`);
             fail(error);
         };
-        signal?.addEventListener('abort', onAbort, {once: true});
+        signal?.addEventListener('abort', onAbort, { once: true });
         stream.on('data', (chunk) => digest.update(chunk));
         stream.on('error', (error) => settle(() => reject(error)));
         stream.on('end', () => settle(() => resolvePromise(digest.digest('hex'))));
@@ -338,8 +338,8 @@ async function hashFile(path: string, timeoutMs: number, signal?: AbortSignal) {
     });
 }
 
-let standaloneQpdfWasmPromise: Promise<{wasmModule: WebAssembly.Module; mjsPath: string}> | null = null;
-let standaloneQpdfRuntimePromise: Promise<{wasmModule: WebAssembly.Module; factory: TQpdfEmscriptenFactory}> | null = null;
+let standaloneQpdfWasmPromise: Promise<{ wasmModule: WebAssembly.Module; mjsPath: string }> | null = null;
+let standaloneQpdfRuntimePromise: Promise<{ wasmModule: WebAssembly.Module; factory: TQpdfEmscriptenFactory }> | null = null;
 
 function resolveBuiltQpdfWorkerPath(): string | null {
     const currentDir = dirname(fileURLToPath(import.meta.url));
@@ -350,12 +350,12 @@ function resolveBuiltQpdfWorkerPath(): string | null {
 function getStandaloneQpdfWasm() {
     if (standaloneQpdfWasmPromise === null) {
         const currentDir = dirname(fileURLToPath(import.meta.url));
-        const wasmPath = resolveDesktopQpdfWasmPath({currentDir, isPackaged: false});
+        const wasmPath = resolveDesktopQpdfWasmPath({ currentDir, isPackaged: false });
         if (wasmPath === null) {
             return Promise.reject(new Error('evb-qpdf.wasm was not found'));
         }
         const mjsPath = resolveDesktopQpdfMjsPath(wasmPath);
-        const pending = loadQpdfWasmModule(wasmPath).then((wasmModule) => ({wasmModule, mjsPath}));
+        const pending = loadQpdfWasmModule(wasmPath).then((wasmModule) => ({ wasmModule, mjsPath }));
         standaloneQpdfWasmPromise = pending;
         void pending.catch(() => {
             if (standaloneQpdfWasmPromise === pending) {
@@ -368,7 +368,7 @@ function getStandaloneQpdfWasm() {
 
 function getStandaloneQpdfRuntime() {
     if (standaloneQpdfRuntimePromise === null) {
-        const pending = getStandaloneQpdfWasm().then(async ({wasmModule, mjsPath}) => ({
+        const pending = getStandaloneQpdfWasm().then(async ({ wasmModule, mjsPath }) => ({
             wasmModule,
             factory: await loadQpdfModuleFactory(mjsPath),
         }));
@@ -386,7 +386,7 @@ async function runQpdfInWorker(
     workerPath: string,
     wasmModule: WebAssembly.Module,
     mjsPath: string,
-    command: {command: 'check' | 'page-count'; inputPath: string},
+    command: { command: 'check' | 'page-count'; inputPath: string },
     signal: AbortSignal,
 ): Promise<IDesktopQpdfResult> {
     throwIfAborted(signal);
@@ -411,12 +411,12 @@ async function runQpdfInWorker(
         const onAbort = () => {
             finish(() => rejectResult(abortError(signal)));
         };
-        signal.addEventListener('abort', onAbort, {once: true});
+        signal.addEventListener('abort', onAbort, { once: true });
         worker.on('message', (rawReply: unknown) => {
             if (settled || typeof rawReply !== 'object' || rawReply === null) {
                 return;
             }
-            const reply = rawReply as {id?: unknown; ok?: unknown; data?: IDesktopQpdfResult; error?: unknown};
+            const reply = rawReply as { id?: unknown; ok?: unknown; data?: IDesktopQpdfResult; error?: unknown };
             if (reply.id !== 1) {
                 return;
             }
@@ -456,7 +456,7 @@ async function runQpdfInWorker(
     });
 }
 
-async function runQpdf(command: {command: 'check' | 'page-count'; inputPath: string}, timeoutMs: number, signal?: AbortSignal) {
+async function runQpdf(command: { command: 'check' | 'page-count'; inputPath: string }, timeoutMs: number, signal?: AbortSignal) {
     const deadlineMs = Date.now() + timeoutMs;
     const operation = createStageAbortController(timeoutMs, signal);
     try {
@@ -464,11 +464,11 @@ async function runQpdf(command: {command: 'check' | 'page-count'; inputPath: str
         const workerPath = resolveBuiltQpdfWorkerPath();
         let result: IDesktopQpdfResult;
         if (workerPath !== null) {
-            const {wasmModule, mjsPath} = await raceWithAbort(getStandaloneQpdfWasm(), operation.signal);
+            const { wasmModule, mjsPath } = await raceWithAbort(getStandaloneQpdfWasm(), operation.signal);
             throwIfAborted(operation.signal);
             result = await runQpdfInWorker(workerPath, wasmModule, mjsPath, command, operation.signal);
         } else {
-            const {wasmModule, factory} = await raceWithAbort(getStandaloneQpdfRuntime(), operation.signal);
+            const { wasmModule, factory } = await raceWithAbort(getStandaloneQpdfRuntime(), operation.signal);
             throwIfAborted(operation.signal);
             result = await raceWithAbort(
                 executeDesktopQpdfCommand(wasmModule, factory, command, {
@@ -485,7 +485,7 @@ async function runQpdf(command: {command: 'check' | 'page-count'; inputPath: str
         }
         return result;
     } catch (error) {
-        throw new Error(`qpdf failed for ${command.inputPath}`, {cause: error});
+        throw new Error(`qpdf failed for ${command.inputPath}`, { cause: error });
     } finally {
         operation.dispose();
     }
@@ -506,12 +506,12 @@ export async function readExactPdfFixtureIdentity(path: string, options: IExactP
     }
     const siblingController = new AbortController();
     const onAbort = () => siblingController.abort(options.signal?.reason);
-    options.signal?.addEventListener('abort', onAbort, {once: true});
+    options.signal?.addEventListener('abort', onAbort, { once: true });
     let pageCountOutput: string;
     let sha256: string;
     try {
-        [{stdout: pageCountOutput}, sha256] = await Promise.all([
-            runQpdf({command: 'page-count', inputPath: path}, timeoutMs, siblingController.signal),
+        [{ stdout: pageCountOutput }, sha256] = await Promise.all([
+            runQpdf({ command: 'page-count', inputPath: path }, timeoutMs, siblingController.signal),
             hashFile(path, timeoutMs, siblingController.signal),
         ]);
     } catch (error) {
@@ -520,7 +520,7 @@ export async function readExactPdfFixtureIdentity(path: string, options: IExactP
     } finally {
         options.signal?.removeEventListener('abort', onAbort);
     }
-    await runQpdf({command: 'check', inputPath: path}, timeoutMs, options.signal);
+    await runQpdf({ command: 'check', inputPath: path }, timeoutMs, options.signal);
     const pages = Number.parseInt(pageCountOutput.trim(), 10);
     if (!Number.isSafeInteger(pages) || pages <= 0) {
         throw new Error(`qpdf returned an invalid page count for ${path}: ${pageCountOutput}`);
@@ -582,7 +582,7 @@ export function resolveExactPdfFixtureExpectation(env: NodeJS.ProcessEnv = proce
                     `to one of ${Object.keys(EXACT_PDF_FIXTURE_MANIFEST).join(', ')}; ` +
                     'fixture absence cannot produce a green exact-fixture lane',
             ),
-            {code: EXACT_FIXTURE_OPT_IN_REQUIRED},
+            { code: EXACT_FIXTURE_OPT_IN_REQUIRED },
         );
     }
     const profileName = configuredProfile;

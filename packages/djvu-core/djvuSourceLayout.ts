@@ -1,7 +1,7 @@
-import {DEFAULT_DJVU_SOURCE_DPI} from '@contracts/djvuConversionPolicy';
-import {SerializableError} from '@contracts/serializableError';
-import type {IDjvuPageSize} from '@contracts/electronApiDjvu';
-import type {IDjvuComponentRequest} from '@djvu-core/djvuLibreTypes';
+import { DEFAULT_DJVU_SOURCE_DPI } from '@contracts/djvuConversionPolicy';
+import { SerializableError } from '@contracts/serializableError';
+import type { IDjvuPageSize } from '@contracts/electronApiDjvu';
+import type { IDjvuComponentRequest } from '@djvu-core/djvuLibreTypes';
 
 /**
  * Streaming range-backed DjVu source layout shared across browser and desktop.
@@ -123,7 +123,7 @@ function awaitWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<
             void promise.catch(() => undefined);
             reject(abortReason(signal));
         };
-        signal.addEventListener('abort', onAbort, {once: true});
+        signal.addEventListener('abort', onAbort, { once: true });
         promise.then(
             (value) => {
                 signal.removeEventListener('abort', onAbort);
@@ -438,7 +438,7 @@ export async function readDjvuSourceLayout(options: {
     maxIndexBytes?: number;
     maxLegacyBundledBytes?: number;
 }): Promise<IDjvuSourceLayout> {
-    const {fileSize} = options;
+    const { fileSize } = options;
     const maxComponentBytes = options.maxComponentBytes ?? DJVU_MAX_COMPONENT_BYTES;
     const maxIndexBytes = options.maxIndexBytes ?? DJVU_MAX_INDEX_BYTES;
     const maxLegacyBundledBytes = options.maxLegacyBundledBytes ?? DJVU_MAX_LEGACY_BUNDLED_BYTES;
@@ -446,7 +446,7 @@ export async function readDjvuSourceLayout(options: {
         invalidDjvu('The file is too short to be a DjVu document');
     }
     const rangeStore = createWindowedRangeStore(options.readRange, fileSize);
-    const {readRange} = rangeStore;
+    const { readRange } = rangeStore;
     const header = await readRange(0, FILE_HEADER_BYTES);
     if (readAscii(header, 0, 8) !== 'AT&TFORM') {
         invalidDjvu('The file is not a DjVu document');
@@ -488,7 +488,7 @@ export async function readDjvuSourceLayout(options: {
         }
         const documentBytes = await awaitWithSignal(options.readRange(0, fileSize), options.signal);
         options.signal?.throwIfAborted();
-        const {entriesByName, firstPageOffset} = parseDir0Entries(documentBytes);
+        const { entriesByName, firstPageOffset } = parseDir0Entries(documentBytes);
         return {
             documentBytes,
             // Expose the multi-page DIR0 directory so shared preview openers fetch
@@ -497,7 +497,7 @@ export async function readDjvuSourceLayout(options: {
             isIndirect: false,
             bundledOffsets: null,
             fileSize,
-            async readComponent({name}) {
+            async readComponent({ name }) {
                 const entry = entriesByName.get(name);
                 if (!entry || entry.offset + entry.size > documentBytes.byteLength) {
                     invalidDjvu(`Legacy DIR0 component ${name} has no valid offset`);
@@ -543,7 +543,7 @@ export async function readDjvuSourceLayout(options: {
         if (fileSize > maxIndexBytes) {
             componentTooLarge(`Indirect DjVu index (${fileSize} bytes) exceeds the ${maxIndexBytes}-byte limit`);
         }
-        const readIndirectHead = async ({name}: IDjvuComponentRequest) =>
+        const readIndirectHead = async ({ name }: IDjvuComponentRequest) =>
             (await componentFiles.readComponent(name, IFF_MAGIC.length + DJVU_COMPONENT_HEAD_BYTES)).subarray(IFF_MAGIC.length);
         const documentBytes = await awaitWithSignal(readRange(0, fileSize), options.signal);
         options.signal?.throwIfAborted();
@@ -553,7 +553,7 @@ export async function readDjvuSourceLayout(options: {
             isIndirect: true,
             bundledOffsets: null,
             fileSize,
-            async readComponent({name}) {
+            async readComponent({ name }) {
                 const head = await componentFiles.readComponent(name, FILE_HEADER_BYTES);
                 let formLen: number;
                 let prefixBytes: number;
@@ -604,7 +604,7 @@ export async function readDjvuSourceLayout(options: {
     if (3 + offsetTableBytes > dirmData.byteLength) {
         invalidDjvu('The DjVu DIRM offset table is truncated');
     }
-    const offsets = Array.from({length: fileCount}, (_, index) => readUint32(dirmData, 3 + index * recordBytes));
+    const offsets = Array.from({ length: fileCount }, (_, index) => readUint32(dirmData, 3 + index * recordBytes));
     const indirectDirm = new Uint8Array(dirmData.byteLength - offsetTableBytes);
     indirectDirm[0] = dflags & ~DIRM_BUNDLED_FLAG;
     indirectDirm.set(dirmData.subarray(1, 3), 1);
@@ -624,7 +624,7 @@ export async function readDjvuSourceLayout(options: {
         isIndirect: false,
         bundledOffsets: offsets,
         fileSize,
-        async readComponent({index}) {
+        async readComponent({ index }) {
             const offset = componentOffset(index);
             const formHeader = await readRange(offset, CHUNK_HEADER_BYTES);
             if (readAscii(formHeader, 0) !== 'FORM') {

@@ -1,29 +1,29 @@
-import type {TAnnotationTool} from '@app/types/annotations';
-import {isNoteEligibleComment} from '@app/modules/pdf-viewer/public';
-import {isRecord} from '@contracts/runtimeGuards';
-import {createAgentCommandAbortError} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
+import type { TAnnotationTool } from '@app/types/annotations';
+import { isNoteEligibleComment } from '@app/modules/pdf-viewer/public';
+import { isRecord } from '@contracts/runtimeGuards';
+import { createAgentCommandAbortError } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
 import type {
     IAgentOcrRunOptions,
     IUseDocumentWorkspaceAgentOptions,
     TWorkspaceAgentSidebarTab,
 } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentTypes';
-import type {TDocumentContext} from '@app/modules/workspace-shell/documentContext';
-import type {TDocumentViewContext} from '@app/modules/workspace-shell/documentViewContext';
-import {createDefaultWorkspaceViewerCapabilities, type IWorkspaceAgentCommandContext} from '@app/types/workspaceExpose';
-import {createDocumentAgentAnnotations} from '@app/modules/workspace-shell/agent/createDocumentAgentAnnotations';
-import {createDocumentAgentAnnotationNoteActions} from '@app/modules/workspace-shell/agent/createDocumentAgentAnnotationNoteActions';
-import {createDocumentAgentBookmarks} from '@app/modules/workspace-shell/agent/createDocumentAgentBookmarks';
-import {createDocumentAgentFilePageHistoryActions} from '@app/modules/workspace-shell/agent/createDocumentAgentFilePageHistoryActions';
-import {createDocumentAgentPageImageCapture} from '@app/modules/workspace-shell/agent/createDocumentAgentPageImageCapture';
-import {createDocumentAgentPageLabels} from '@app/modules/workspace-shell/agent/createDocumentAgentPageLabels';
-import {createDocumentAgentResources} from '@app/modules/workspace-shell/agent/createDocumentAgentResources';
+import type { TDocumentContext } from '@app/modules/workspace-shell/documentContext';
+import type { TDocumentViewContext } from '@app/modules/workspace-shell/documentViewContext';
+import { createDefaultWorkspaceViewerCapabilities, type IWorkspaceAgentCommandContext } from '@app/types/workspaceExpose';
+import { createDocumentAgentAnnotations } from '@app/modules/workspace-shell/agent/createDocumentAgentAnnotations';
+import { createDocumentAgentAnnotationNoteActions } from '@app/modules/workspace-shell/agent/createDocumentAgentAnnotationNoteActions';
+import { createDocumentAgentBookmarks } from '@app/modules/workspace-shell/agent/createDocumentAgentBookmarks';
+import { createDocumentAgentFilePageHistoryActions } from '@app/modules/workspace-shell/agent/createDocumentAgentFilePageHistoryActions';
+import { createDocumentAgentPageImageCapture } from '@app/modules/workspace-shell/agent/createDocumentAgentPageImageCapture';
+import { createDocumentAgentPageLabels } from '@app/modules/workspace-shell/agent/createDocumentAgentPageLabels';
+import { createDocumentAgentResources } from '@app/modules/workspace-shell/agent/createDocumentAgentResources';
 import {
     createAgentActionHandlerRegistry,
     type IAgentActionExecutionPolicy,
 } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentActionRegistry';
-import {createDocumentWorkspaceAgentParsers} from '@app/modules/workspace-shell/agent/createDocumentWorkspaceAgentParsers';
-import {pageSelectionCount, requirePageNumber} from '@pdf-core/pdfPageSelection';
-export type {IOcrPopupAgentExpose} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentTypes';
+import { createDocumentWorkspaceAgentParsers } from '@app/modules/workspace-shell/agent/createDocumentWorkspaceAgentParsers';
+import { pageSelectionCount, requirePageNumber } from '@pdf-core/pdfPageSelection';
+export type { IOcrPopupAgentExpose } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentTypes';
 
 export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgentOptions) => {
     const {
@@ -114,7 +114,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
 
     function describeSelectedPagePayload(payload: ReturnType<typeof getSelectedPagePayload>) {
         return Array.isArray(payload)
-            ? {selectedPages: payload}
+            ? { selectedPages: payload }
             : {
                   selectedPageCount: pageSelectionCount(payload),
                   selectedPageSelection: payload,
@@ -170,7 +170,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         setAgentBookmarkTree,
         updateAgentBookmark,
     } = bookmarksAgent;
-    const {captureAgentPageImage} = pageImageAgent;
+    const { captureAgentPageImage } = pageImageAgent;
     const {
         findAgentAnnotationComment,
         getAgentPointNoteCreateOptions,
@@ -179,7 +179,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         normalizeAgentAnnotationComment,
         patchLatestAgentPointNoteMarkerRect,
     } = annotationsAgent;
-    const {readAgentResource: readDocumentAgentResource} = createDocumentAgentResources({
+    const { readAgentResource: readDocumentAgentResource } = createDocumentAgentResources({
         annotationComments,
         annotationCommentsStatus,
         annotationInventory,
@@ -214,7 +214,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         parseAgentSidebarTab,
         parseAgentViewModeInput,
         parseEmptyAgentActionInput,
-    } = createDocumentWorkspaceAgentParsers({totalPages});
+    } = createDocumentWorkspaceAgentParsers({ totalPages });
 
     async function waitForAgentMutationStateSettled() {
         await nextTick();
@@ -273,14 +273,14 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         if (policy?.cancelsOnDocumentChange === false) {
             return;
         }
-        context.assertCurrentDocument({allowRevisionChange});
+        context.assertCurrentDocument({ allowRevisionChange });
         assertDocumentIdentityMatches(context.documentIdentity, allowRevisionChange);
     }
 
     // An operation refused, canceled or failed did not change the pages, so
     // the agent is told so rather than shown success.
     async function runPdfPageOperationAgentAction(
-        run: () => Promise<{completed: boolean} & object>,
+        run: () => Promise<{ completed: boolean } & object>,
         context?: IWorkspaceAgentCommandContext,
     ) {
         if (isDjvuMode.value) {
@@ -292,7 +292,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
             };
         }
         context?.assertCurrentDocument();
-        const {completed, ...result} = await run();
+        const { completed, ...result } = await run();
         if (!completed) {
             throw new Error('The page operation did not complete.');
         }
@@ -337,7 +337,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
             async run() {
                 showSidebar.value = !showSidebar.value;
                 await nextTick();
-                return {showSidebar: showSidebar.value};
+                return { showSidebar: showSidebar.value };
             },
         },
         {
@@ -355,7 +355,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
             async run() {
                 handleDropdownOpen('ocr', true);
                 await nextTick();
-                return {ocrPopupOpen: ocrPopupOpen.value};
+                return { ocrPopupOpen: ocrPopupOpen.value };
             },
         },
         {
@@ -371,7 +371,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         },
         {
             ids: ['ocr.start'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: getAgentOcrRunOptions,
             async run(runOptions: IAgentOcrRunOptions, _actionId, context) {
                 if (runOptions.open !== false) {
@@ -384,7 +384,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
                     context && {
                         signal: context.signal,
                         assertCurrentDocument: () => context.assertCurrentDocument(),
-                        ...(context.recordDocumentCommit ? {recordDocumentCommit: context.recordDocumentCommit} : {}),
+                        ...(context.recordDocumentCommit ? { recordDocumentCommit: context.recordDocumentCommit } : {}),
                     },
                 );
             },
@@ -392,7 +392,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         {
             ids: ['ocr.cancel'],
             // Cancelling the job that holds the document is what the lock leaves open.
-            policy: {mutatesDocument: true, refusedWhileMutationLocked: false},
+            policy: { mutatesDocument: true, refusedWhileMutationLocked: false },
             parse: parseEmptyAgentActionInput,
             async run(_input, _actionId, context) {
                 context?.assertCurrentDocument();
@@ -425,7 +425,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         },
         {
             ids: ['page_labels.apply_plan', 'page_numbering.apply_plan'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             async parse(planInput: Record<string, unknown>, actionId, context, dryRun) {
                 if (dryRun) {
                     await whenPageLabelsSettled?.();
@@ -439,28 +439,28 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         },
         {
             ids: ['page_labels.set_ranges', 'page_numbering.set_ranges'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: (input, actionId) => getAgentPageLabelRangesInput(input, actionId),
             run: (ranges: ReturnType<typeof getAgentPageLabelRangesInput>, _actionId, context) =>
                 runPageLabelMutationAfterSettled(() => updateAgentPageLabelRanges(ranges), context),
         },
         {
             ids: ['page_labels.apply_range', 'page_numbering.apply_range'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseAgentPageLabelApplyRangeInput,
             run: (rangeInput: Record<string, unknown>, actionId, context) =>
                 runPageLabelMutationAfterSettled(() => applyAgentPageLabelsToRange(rangeInput, actionId), context),
         },
         {
             ids: ['page_labels.set_labels', 'page_numbering.set_labels'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseAgentPageLabelSetLabelsInput,
             run: (labelsInput: Record<string, unknown>, actionId, context) =>
                 runPageLabelMutationAfterSettled(() => setAgentPageLabels(labelsInput, actionId), context),
         },
         {
             ids: ['page_labels.clear', 'page_numbering.clear'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseEmptyAgentActionInput,
             async run() {
                 const snapshot = updateAgentPageLabelRanges([
@@ -491,7 +491,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         },
         {
             ids: ['bookmarks.apply_plan', 'toc.apply_plan'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseAgentActionInput,
             async run(planInput: Record<string, unknown>, actionId, context) {
                 await waitForDocumentOpenSettled();
@@ -503,7 +503,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         },
         {
             ids: ['bookmarks.set_tree', 'toc.set_tree'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseAgentActionInput,
             async run(treeInput: Record<string, unknown>, actionId, context) {
                 await waitForDocumentOpenSettled();
@@ -515,37 +515,37 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         },
         {
             ids: ['bookmarks.add', 'toc.add'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseAgentActionInput,
             run: createSettledMutationRunner(addAgentBookmark),
         },
         {
             ids: ['bookmarks.add_batch', 'toc.add_batch'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseAgentBookmarkBatchInput,
             run: createSettledMutationRunner(addAgentBookmarks),
         },
         {
             ids: ['bookmarks.update', 'toc.update'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseAgentBookmarkPathInput,
             run: createSettledMutationRunner(updateAgentBookmark),
         },
         {
             ids: ['bookmarks.delete', 'toc.delete'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseAgentBookmarkPathInput,
             run: createSettledMutationRunner(deleteAgentBookmark),
         },
         {
             ids: ['bookmarks.delete_batch', 'toc.delete_batch'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseAgentBookmarkPathBatchInput,
             run: createSettledMutationRunner(deleteAgentBookmarks),
         },
         {
             ids: ['bookmarks.set_style', 'toc.set_style'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseAgentBookmarkStyleInput,
             run: createSettledMutationRunner(setAgentBookmarkStyle),
         },
@@ -558,7 +558,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
                     throw new Error('This annotation does not support a separate note.');
                 }
                 handleOpenAnnotationNote(comment);
-                return {comment: normalizeAgentAnnotationComment(comment)};
+                return { comment: normalizeAgentAnnotationComment(comment) };
             },
         },
         {
@@ -567,7 +567,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
             async run(annotationInput: Record<string, unknown>) {
                 const comment = findAgentAnnotationComment(annotationInput);
                 await handleAnnotationFocusComment(comment);
-                return {comment: normalizeAgentAnnotationComment(comment)};
+                return { comment: normalizeAgentAnnotationComment(comment) };
             },
         },
         ...createDocumentAgentAnnotationNoteActions({
@@ -582,7 +582,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         }),
         {
             ids: ['annotation.delete'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseAgentAnnotationRef,
             async run(annotationInput: Record<string, unknown>, _actionId, context) {
                 const comment = findAgentAnnotationComment(annotationInput);
@@ -591,12 +591,12 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
                 if (!deleted) {
                     throw new Error('Annotation could not be deleted.');
                 }
-                return {deletedStableKey: comment.stableKey};
+                return { deletedStableKey: comment.stableKey };
             },
         },
         {
             ids: ['annotation.create_note', 'annotation.start_note_placement'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseEmptyAgentActionInput,
             async run(_input, _actionId, context) {
                 context?.assertCurrentDocument();
@@ -606,12 +606,12 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
                         annotationTool: annotationTool.value,
                     };
                 }
-                return {annotationTool: annotationTool.value};
+                return { annotationTool: annotationTool.value };
             },
         },
         {
             ids: ['annotation.create_note_at_point', 'annotation.place_note'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: getAgentPointNoteCreateOptions,
             async run(createOptions: ReturnType<typeof getAgentPointNoteCreateOptions>, _actionId, context) {
                 context?.assertCurrentDocument();
@@ -641,12 +641,12 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
                         annotationTool: annotationTool.value,
                     };
                 }
-                return {annotationTool: annotationTool.value};
+                return { annotationTool: annotationTool.value };
             },
         },
         {
             ids: ['annotation.create_text_markup', 'annotation.mark_text'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: getAgentTextMarkupCreateOptions,
             async run(createOptions: ReturnType<typeof getAgentTextMarkupCreateOptions>, _actionId, context) {
                 context?.assertCurrentDocument();
@@ -657,12 +657,12 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
                 if (!result) {
                     throw new Error('PDF viewer is not ready for annotation.create_text_markup.');
                 }
-                return {...result};
+                return { ...result };
             },
         },
         {
             ids: ['annotation.create_shape', 'annotation.draw_shape'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: getAgentShapeCreateOptions,
             async run(createOptions: ReturnType<typeof getAgentShapeCreateOptions>, _actionId, context) {
                 context?.assertCurrentDocument();
@@ -681,7 +681,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         },
         {
             ids: ['file.save'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseEmptyAgentActionInput,
             async run(_input, _actionId, context) {
                 await waitForAgentMutationStateSettled();
@@ -710,7 +710,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         },
         {
             ids: ['file.save_as'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseEmptyAgentActionInput,
             async run(_input, _actionId, context) {
                 context?.assertCurrentDocument();
@@ -754,7 +754,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         },
         {
             ids: ['export.docx'],
-            policy: {refusedWhileMutationLocked: true},
+            policy: { refusedWhileMutationLocked: true },
             parse: parseEmptyAgentActionInput,
             async run(_input, _actionId, context) {
                 context?.assertCurrentDocument();
@@ -764,7 +764,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         },
         {
             ids: ['export.images'],
-            policy: {refusedWhileMutationLocked: true},
+            policy: { refusedWhileMutationLocked: true },
             parse: parseEmptyAgentActionInput,
             async run(_input, _actionId, context) {
                 context?.assertCurrentDocument();
@@ -774,7 +774,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         },
         {
             ids: ['export.multi_page_tiff'],
-            policy: {refusedWhileMutationLocked: true},
+            policy: { refusedWhileMutationLocked: true },
             parse: parseEmptyAgentActionInput,
             async run(_input, _actionId, context) {
                 context?.assertCurrentDocument();
@@ -787,7 +787,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
             parse: parseEmptyAgentActionInput,
             run() {
                 handleZoomIn();
-                return {zoom: zoom.value};
+                return { zoom: zoom.value };
             },
         },
         {
@@ -795,7 +795,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
             parse: parseEmptyAgentActionInput,
             run() {
                 handleZoomOut();
-                return {zoom: zoom.value};
+                return { zoom: zoom.value };
             },
         },
         {
@@ -803,7 +803,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
             parse: parseEmptyAgentActionInput,
             run() {
                 handleFitMode('width');
-                return {fitMode: fitMode.value};
+                return { fitMode: fitMode.value };
             },
         },
         {
@@ -811,7 +811,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
             parse: parseEmptyAgentActionInput,
             run() {
                 handleFitMode('height');
-                return {fitMode: fitMode.value};
+                return { fitMode: fitMode.value };
             },
         },
         {
@@ -819,7 +819,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
             parse: parseEmptyAgentActionInput,
             run() {
                 handleActualSize();
-                return {zoom: zoom.value};
+                return { zoom: zoom.value };
             },
         },
         {
@@ -835,7 +835,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
                     };
                 }
                 continuousScroll.value = !continuousScroll.value;
-                return {continuousScroll: continuousScroll.value};
+                return { continuousScroll: continuousScroll.value };
             },
         },
         {
@@ -851,12 +851,12 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
                     };
                 }
                 viewMode.value = mode;
-                return {viewMode: viewMode.value};
+                return { viewMode: viewMode.value };
             },
         },
         {
             ids: ['page_ops.delete_selected'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseEmptyAgentActionInput,
             async run(_input, _actionId, context) {
                 return runPdfPageOperationAgentAction(async () => {
@@ -874,7 +874,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         },
         {
             ids: ['page_ops.extract_selected'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseEmptyAgentActionInput,
             async run(_input, _actionId, context) {
                 return runPdfPageOperationAgentAction(async () => {
@@ -888,7 +888,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         },
         {
             ids: ['page_ops.rotate_cw_selected'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseEmptyAgentActionInput,
             async run(_input, _actionId, context) {
                 return runPdfPageOperationAgentAction(async () => {
@@ -906,7 +906,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         },
         {
             ids: ['page_ops.rotate_ccw_selected'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseEmptyAgentActionInput,
             async run(_input, _actionId, context) {
                 return runPdfPageOperationAgentAction(async () => {
@@ -924,7 +924,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         },
         {
             ids: ['page_ops.insert_pages'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseAgentInsertPagesInput,
             async run(afterPage: number, _actionId, context) {
                 return runPdfPageOperationAgentAction(async () => {
@@ -940,7 +940,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
         },
         {
             ids: ['page_ops.convert_to_pdf'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseEmptyAgentActionInput,
             async run(_input, _actionId, context) {
                 context?.assertCurrentDocument();
@@ -949,7 +949,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
                 } else {
                     await handleOpenFileFromUi();
                 }
-                return {showConvertDialog: showConvertDialog.value};
+                return { showConvertDialog: showConvertDialog.value };
             },
         },
     ]);
@@ -957,7 +957,7 @@ export const createDocumentWorkspaceAgent = (options: IUseDocumentWorkspaceAgent
     async function runAgentAction(
         actionId: string,
         input: Record<string, unknown> | undefined = {},
-        actionOptions: {dryRun?: boolean} = {},
+        actionOptions: { dryRun?: boolean } = {},
         context?: IWorkspaceAgentCommandContext,
     ): Promise<Record<string, unknown>> {
         assertAgentCommandContext(context);
@@ -1013,7 +1013,7 @@ export const useDocumentWorkspaceAgent = (
     viewContext: TDocumentViewContext,
     waitForDocumentOpenSettled: () => Promise<void>,
 ) => {
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
     const viewerCapabilities = computed(() => document.viewerCapabilities.value ?? createDefaultWorkspaceViewerCapabilities());
 
     return createDocumentWorkspaceAgent({

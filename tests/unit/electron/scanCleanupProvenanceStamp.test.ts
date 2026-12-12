@@ -1,15 +1,15 @@
-import {decodeNativeScanCleanupPageMetadata} from '@contracts/scan-cleanup/nativeArtifactCodecs';
-import {scanCleanupSourceGeometry, railKnots} from '@tests/helpers/scanCleanupGeometryFixture';
-import {buildScanCleanupConversionProvenanceStamp} from '@evb/scan-cleanup/core/coordinateScanCleanupConversion';
-import {digestScanCleanupSourceCleanupGeometry} from '@evb/scan-cleanup/core/provenanceStamp';
-import {createHash} from 'node:crypto';
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import type {IScanCleanupOptions} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {createScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import type {TScanCleanupStampBuildIds} from '@evb/scan-cleanup/core/index';
+import { decodeNativeScanCleanupPageMetadata } from '@contracts/scan-cleanup/nativeArtifactCodecs';
+import { scanCleanupSourceGeometry, railKnots } from '@tests/helpers/scanCleanupGeometryFixture';
+import { buildScanCleanupConversionProvenanceStamp } from '@evb/scan-cleanup/core/coordinateScanCleanupConversion';
+import { digestScanCleanupSourceCleanupGeometry } from '@evb/scan-cleanup/core/provenanceStamp';
+import { createHash } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { IScanCleanupOptions } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { createScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import type { TScanCleanupStampBuildIds } from '@evb/scan-cleanup/core/index';
 import {
     SCAN_CLEANUP_CORE_BUILD_ID,
     SCAN_CLEANUP_STAMP_SCHEMA_ID,
@@ -77,7 +77,7 @@ function buildFixtureBuildIds(gitSha?: string): TScanCleanupStampBuildIds {
         return {
             coreSchemaId: SCAN_CLEANUP_STAMP_SCHEMA_ID_V1,
             coreBuildId: SCAN_CLEANUP_CORE_BUILD_ID,
-            nativeBinarySha256s: {scanCleanup: 'b'.repeat(64)},
+            nativeBinarySha256s: { scanCleanup: 'b'.repeat(64) },
             assemblerBackend: 'source-preserved',
             transportMode: 'source-preserved',
         };
@@ -85,7 +85,7 @@ function buildFixtureBuildIds(gitSha?: string): TScanCleanupStampBuildIds {
     return {
         coreSchemaId: SCAN_CLEANUP_STAMP_SCHEMA_ID,
         coreBuildId: SCAN_CLEANUP_CORE_BUILD_ID,
-        nativeBinarySha256s: {scanCleanup: 'b'.repeat(64)},
+        nativeBinarySha256s: { scanCleanup: 'b'.repeat(64) },
         assemblerBackend: 'source-preserved',
         transportMode: 'source-preserved',
         gitSha,
@@ -164,7 +164,7 @@ describe('scan-cleanup provenance stamp contract', () => {
             effectiveOptions: perSourcePage,
             outputMappings,
             pagePlanDigests: perSourcePage.map((record) =>
-                buildScanCleanupPagePlanDigest(record.sourcePage, record.options, {sourcePage: record.sourcePage}),
+                buildScanCleanupPagePlanDigest(record.sourcePage, record.options, { sourcePage: record.sourcePage }),
             ),
             buildIds: buildFixtureBuildIds(),
         });
@@ -174,9 +174,9 @@ describe('scan-cleanup provenance stamp contract', () => {
         expect(stamp.buildIds).not.toHaveProperty('gitSha');
         expect(hex).toMatch(/^[0-9a-f]+$/u);
         expect(decodeScanCleanupProvenanceStampHex(hex)).toEqual(stamp);
-        expect(verifyScanCleanupProvenanceStampHex(hex, {expectedSourceSha256: 'a'.repeat(64)})).toMatchObject({status: 'valid'});
-        expect(verifyScanCleanupProvenanceStampHex(hex, {expectedSourceSha256: 'c'.repeat(64)})).toMatchObject({status: 'invalid'});
-        expect(verifyScanCleanupProvenanceStampHex(null)).toMatchObject({status: 'unstamped'});
+        expect(verifyScanCleanupProvenanceStampHex(hex, { expectedSourceSha256: 'a'.repeat(64) })).toMatchObject({ status: 'valid' });
+        expect(verifyScanCleanupProvenanceStampHex(hex, { expectedSourceSha256: 'c'.repeat(64) })).toMatchObject({ status: 'invalid' });
+        expect(verifyScanCleanupProvenanceStampHex(null)).toMatchObject({ status: 'unstamped' });
         expect(() => decodeScanCleanupProvenanceStampHex(hex.toUpperCase())).toThrow('lowercase hexadecimal');
     });
 
@@ -198,7 +198,7 @@ describe('scan-cleanup provenance stamp contract', () => {
                         effectiveOptions: perSourcePage,
                         outputMappings,
                         pagePlanDigests: perSourcePage.map((record) =>
-                            buildScanCleanupPagePlanDigest(record.sourcePage, record.options, {sourcePage: record.sourcePage}),
+                            buildScanCleanupPagePlanDigest(record.sourcePage, record.options, { sourcePage: record.sourcePage }),
                         ),
                         buildIds: buildFixtureBuildIds(),
                     }),
@@ -209,7 +209,7 @@ describe('scan-cleanup provenance stamp contract', () => {
             [half('left', 1), half('right', null)],
             [half('left', null), half('right', 1)],
         ]) {
-            expect(verifyScanCleanupProvenanceStampHex(stampFor(mappings)())).toMatchObject({status: 'valid'});
+            expect(verifyScanCleanupProvenanceStampHex(stampFor(mappings)())).toMatchObject({ status: 'valid' });
         }
     });
 
@@ -220,7 +220,7 @@ describe('scan-cleanup provenance stamp contract', () => {
 
         expect(encoded).toBe(FROZEN_V1_STAMP_HEX);
         expect(decoded).toEqual(expected);
-        expect(verifyScanCleanupProvenanceStampHex(FROZEN_V1_STAMP_HEX)).toMatchObject({status: 'valid'});
+        expect(verifyScanCleanupProvenanceStampHex(FROZEN_V1_STAMP_HEX)).toMatchObject({ status: 'valid' });
         expect(Object.keys(decoded.buildIds).sort()).toEqual([
             'assemblerBackend',
             'coreBuildId',
@@ -231,24 +231,24 @@ describe('scan-cleanup provenance stamp contract', () => {
     });
 
     it('stamps the render-resolved boundaries and ownership digest, and hashes X and cut changes', () => {
-        const leafBoundaries = {leftEndXNormalized: 0.48, rightStartXNormalized: 0.51, certification: 'repaired' as const};
-        const planned = scanCleanupSourceGeometry({leafBoundaries, verticalOwnership: []});
+        const leafBoundaries = { leftEndXNormalized: 0.48, rightStartXNormalized: 0.51, certification: 'repaired' as const };
+        const planned = scanCleanupSourceGeometry({ leafBoundaries, verticalOwnership: [] });
         const rendered = scanCleanupSourceGeometry({
-            leafBoundaries: {...leafBoundaries, leftEndXNormalized: 0.49},
+            leafBoundaries: { ...leafBoundaries, leftEndXNormalized: 0.49 },
         });
         const createStamp = (targetOffsetPoints: number, resolvedGeometry = rendered) => {
             const nativeOptions = resolveEffectiveScanCleanupOptions({
-                options: {...options, pageAlignment: 'ink'},
+                options: { ...options, pageAlignment: 'ink' },
                 pageOverride: createScanCleanupPageOverride(),
                 dpi: 300,
                 qualityPath: 'raster',
                 observedLayout: 'two-page-spread',
-                automaticSplit: {xNormalized: 0.5, rotationDegrees: 0},
+                automaticSplit: { xNormalized: 0.5, rotationDegrees: 0 },
                 sourceCleanupGeometry: planned,
                 placementAnchors: {
                     left: {
                         x: {
-                            source: {xNormalized: 0.18, yNormalized: 0.3},
+                            source: { xNormalized: 0.18, yNormalized: 0.3 },
                             targetOffsetPoints,
                             landmark: 'body-left',
                         },
@@ -282,13 +282,13 @@ describe('scan-cleanup provenance stamp contract', () => {
             });
         };
 
-        const {stampHex, stamp} = createStamp(-75);
+        const { stampHex, stamp } = createStamp(-75);
         const decoded = decodeScanCleanupProvenanceStampHex(stampHex);
         const geometry = decoded.effectiveOptions.perSourcePage[0]?.options.sourceCleanupGeometry;
         expect(geometry).toEqual(digestScanCleanupSourceCleanupGeometry(rendered));
         expect(JSON.stringify(decoded)).not.toContain(railKnots);
         expect(createStamp(-70).stamp.resolvedPlanSha256).not.toBe(stamp.resolvedPlanSha256);
-        expect(createStamp(-75, {...rendered, leafBoundaries}).stamp.resolvedPlanSha256).not.toBe(stamp.resolvedPlanSha256);
+        expect(createStamp(-75, { ...rendered, leafBoundaries }).stamp.resolvedPlanSha256).not.toBe(stamp.resolvedPlanSha256);
     });
 
     it('rejects a stamp read back with a wrong schema pairing or altered content', () => {
@@ -356,7 +356,7 @@ describe('scan-cleanup provenance stamp contract', () => {
 
     it('refuses to canonicalize non-finite provenance options', () => {
         const nonFiniteRecord = effectiveOptions(1);
-        nonFiniteRecord.options.automaticSkewDegrees = {full: Number.POSITIVE_INFINITY};
+        nonFiniteRecord.options.automaticSkewDegrees = { full: Number.POSITIVE_INFINITY };
         expect(() =>
             buildScanCleanupProvenanceStamp({
                 sourceSha256: 'a'.repeat(64),

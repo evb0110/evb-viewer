@@ -1,7 +1,7 @@
-import type {IAgentAssistantErrorEnvelope, TAgentAssistantErrorCode} from '@contracts/agent';
-import {isRecord} from '@contracts/runtimeGuards';
-import {createEpochMs} from '@contracts/timestamps';
-import {te} from '@electron/te';
+import type { IAgentAssistantErrorEnvelope, TAgentAssistantErrorCode } from '@contracts/agent';
+import { isRecord } from '@contracts/runtimeGuards';
+import { createEpochMs } from '@contracts/timestamps';
+import { te } from '@electron/te';
 
 // Adapted from T3 Code provider-core/server/failure.ts (0b6f482dc5), MIT.
 // EVB additionally removes hosts and whole URLs, including endpoint paths.
@@ -94,7 +94,7 @@ function providerFailure(value: unknown) {
         }
         value = record.error ?? record.cause ?? record.data ?? record.message;
     }
-    return {message, code, status, retryable, failureClass, parsedJson};
+    return { message, code, status, retryable, failureClass, parsedJson };
 }
 
 export function createAssistantErrorEnvelope(value: unknown): IAgentAssistantErrorEnvelope {
@@ -153,12 +153,12 @@ export function createAssistantErrorEnvelope(value: unknown): IAgentAssistantErr
         code,
         class: native.failureClass ?? failureClass,
         ...(native.code && /^[a-z0-9_.-]{1,128}$/iu.test(native.code)
-            ? {providerCode: sanitizeAssistantProviderText(native.code, 128)}
+            ? { providerCode: sanitizeAssistantProviderText(native.code, 128) }
             : {}),
         message:
             sanitizeAssistantProviderText(message.trim().startsWith('{') ? '' : message) ||
             te('dialogs.agentAssistant.providerFailureFallback'),
         retryable,
-        details: {timestamp: createEpochMs()},
+        details: { timestamp: createEpochMs() },
     };
 }

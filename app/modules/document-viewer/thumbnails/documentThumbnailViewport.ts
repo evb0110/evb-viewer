@@ -1,4 +1,4 @@
-import {clamp} from 'es-toolkit/math';
+import { clamp } from 'es-toolkit/math';
 
 const COMFORT_PADDING_MIN_PX = 16;
 const COMFORT_PADDING_MAX_PX = 48;

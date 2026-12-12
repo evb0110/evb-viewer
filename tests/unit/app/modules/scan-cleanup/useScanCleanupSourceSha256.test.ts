@@ -2,9 +2,9 @@
 
 import type * as TViMockOriginalModule from '@app/utils/platformDocuments';
 
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, inject, provide, ref} from 'vue';
-import {requireDocumentRef} from '@contracts/documentRef';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, inject, provide, ref } from 'vue';
+import { requireDocumentRef } from '@contracts/documentRef';
 import {
     scanCleanupSourceIdentityKey,
     useScanCleanupSourceSha256,
@@ -16,7 +16,7 @@ const files = vi.hoisted(() => ({
     releaseManagedTempFileHandle: vi.fn(),
 }));
 
-vi.mock('@app/utils/platform', () => ({isDesktopPlatformActive: () => true}));
+vi.mock('@app/utils/platform', () => ({ isDesktopPlatformActive: () => true }));
 vi.mock('@app/utils/platformDocuments', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     getDocumentFilesCapability: () => files,

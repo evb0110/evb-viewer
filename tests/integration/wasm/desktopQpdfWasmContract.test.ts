@@ -1,18 +1,18 @@
-import {wasmJobTelemetryRing} from '@wasm-runtime/wasmJobTelemetry';
-import {access, mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import {decodePDFRawStream, PDFArray, PDFDocument, PDFRawStream} from 'pdf-lib';
-import {afterAll, afterEach, beforeAll, describe, expect, it} from 'vitest';
-import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
-import {executeDesktopQpdfCommand, loadQpdfModuleFactory, loadQpdfWasmModule} from '@node-runtime/qpdfWasmRunner';
-import {extractQpdfWarnings, QPDF_SUCCESS_EXIT_CODES} from '@pdf-core/qpdfCommands';
-import {runQpdfCommand, verifyPdfStructureStrict} from '@electron/features/page-ops/main/qpdf';
-import {runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
-import {createMultiPagePdf} from '../pdfPageOpsWasmFixture';
-import {loadStagedWasmFixture, resolvePinnedWasmGlue} from '../stagedWasmFixture';
+import { wasmJobTelemetryRing } from '@wasm-runtime/wasmJobTelemetry';
+import { access, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { decodePDFRawStream, PDFArray, PDFDocument, PDFRawStream } from 'pdf-lib';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
+import { executeDesktopQpdfCommand, loadQpdfModuleFactory, loadQpdfWasmModule } from '@node-runtime/qpdfWasmRunner';
+import { extractQpdfWarnings, QPDF_SUCCESS_EXIT_CODES } from '@pdf-core/qpdfCommands';
+import { runQpdfCommand, verifyPdfStructureStrict } from '@electron/features/page-ops/main/qpdf';
+import { runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { runDesktopQpdfWasm, shutdownQpdfWasmWorkers } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { getPdfPageCount } from '@electron/pdf/pdfPageCount';
+import { createMultiPagePdf } from '../pdfPageOpsWasmFixture';
+import { loadStagedWasmFixture, resolvePinnedWasmGlue } from '../stagedWasmFixture';
 
 const TIMEOUT_MS = 120_000;
 
@@ -31,7 +31,7 @@ async function readPages(filePath: string) {
             .join(' ')
             .trim()
             .replace(/\s+/gu, ' ');
-        return {size: page.getSize(), content};
+        return { size: page.getSize(), content };
     });
 }
 
@@ -66,7 +66,7 @@ describe('desktop qpdf WASM contract', () => {
         const inputPath = join(tempRoot, 'PW02b-private.pdf');
         const outputPath = join(tempRoot, 'output.pdf');
         await createMultiPagePdf(inputPath, 2);
-        const result = await runDesktopQpdfWasm({command: 'rewrite', inputPath, outputPath});
+        const result = await runDesktopQpdfWasm({ command: 'rewrite', inputPath, outputPath });
         expect(result.exitCode).toBe(0);
         expect(result).not.toHaveProperty('telemetry');
         expect(await readPages(outputPath)).toHaveLength(2);
@@ -96,7 +96,7 @@ describe('desktop qpdf WASM contract', () => {
         async () => {
             loadStagedWasmFixture('public/wasm/evb-qpdf.wasm');
             resolvePinnedWasmGlue('public/wasm/evb-qpdf.mjs');
-            const {path: pageOpsPath} = loadStagedWasmFixture('public/wasm/evb-pdf-page-ops.wasm');
+            const { path: pageOpsPath } = loadStagedWasmFixture('public/wasm/evb-pdf-page-ops.wasm');
             tempRoot = await mkdtemp(join(tmpdir(), 'evb-qpdf-wasm-'));
             const unicodeInput = join(tempRoot, '日本語 файл with spaces.pdf');
             await createMultiPagePdf(unicodeInput, 3);
@@ -137,7 +137,7 @@ describe('desktop qpdf WASM contract', () => {
             const rawStreamResult = await runDesktopQpdfWasm(
                 {
                     command: 'inspect',
-                    inspect: {kind: 'object', inputPath: binaryStreamPdf, objectNumber: '4', stream: 'raw'},
+                    inspect: { kind: 'object', inputPath: binaryStreamPdf, objectNumber: '4', stream: 'raw' },
                 },
                 {
                     timeoutMs: TIMEOUT_MS,
@@ -153,7 +153,7 @@ describe('desktop qpdf WASM contract', () => {
             await expect(
                 runDesktopPageOpsWasm(
                     pageOpsPath,
-                    {kind: 'conformance', inputPath: duplicateDatesFixture, strict: true},
+                    { kind: 'conformance', inputPath: duplicateDatesFixture, strict: true },
                     {
                         timeoutMs: TIMEOUT_MS,
                     },
@@ -167,14 +167,14 @@ describe('desktop qpdf WASM contract', () => {
             await writeFile(corruptPath, Buffer.from('%PDF-1.4\nnot-a-valid-pdf\n', 'ascii'));
             await expect(
                 runDesktopQpdfWasm(
-                    {command: 'rewrite', inputPath: corruptPath, outputPath: refusedOutput},
+                    { command: 'rewrite', inputPath: corruptPath, outputPath: refusedOutput },
                     {
                         timeoutMs: TIMEOUT_MS,
                         allowedExitCodes: QPDF_SUCCESS_EXIT_CODES,
                     },
                 ),
-            ).rejects.toMatchObject({exitCode: 2});
-            await expect(access(refusedOutput)).rejects.toMatchObject({code: 'ENOENT'});
+            ).rejects.toMatchObject({ exitCode: 2 });
+            await expect(access(refusedOutput)).rejects.toMatchObject({ code: 'ENOENT' });
             expect((await readdir(tempRoot)).sort()).toEqual(['binary-stream.pdf', 'corrupt.pdf', '日本語 файл with spaces.pdf'].sort());
 
             // Subsequent command on the same worker pool succeeds cleanly.
@@ -187,7 +187,7 @@ describe('desktop qpdf WASM contract', () => {
             const damagedBytes = Buffer.from(rawBytes.toString('latin1').replace(/startxref\s+\d+/u, 'startxref\n1'), 'latin1');
             await writeFile(damagedPath, damagedBytes);
             const repairedResult = await runDesktopQpdfWasm(
-                {command: 'default-rewrite', inputPath: damagedPath, outputPath: repairedPath},
+                { command: 'default-rewrite', inputPath: damagedPath, outputPath: repairedPath },
                 {
                     timeoutMs: TIMEOUT_MS,
                     allowedExitCodes: QPDF_SUCCESS_EXIT_CODES,
@@ -204,7 +204,7 @@ describe('desktop qpdf WASM contract', () => {
     it(
         'matches incumbent page-subset argv on Unicode paths and preserves ordering across files',
         async () => {
-            const {path: wasmPath} = loadStagedWasmFixture('public/wasm/evb-qpdf.wasm');
+            const { path: wasmPath } = loadStagedWasmFixture('public/wasm/evb-qpdf.wasm');
             const gluePath = resolvePinnedWasmGlue('public/wasm/evb-qpdf.mjs');
             tempRoot = await mkdtemp(join(tmpdir(), 'evb-qpdf-page-selection-'));
             const inputPath = join(tempRoot, '日本語 файл with spaces.pdf');
@@ -221,8 +221,8 @@ describe('desktop qpdf WASM contract', () => {
                 [410, 590],
                 [420, 590],
             ]);
-            const options = {timeoutMs: TIMEOUT_MS, allowedExitCodes: QPDF_SUCCESS_EXIT_CODES};
-            const subset = {command: 'page-subset', inputPath, outputPath, range: '3,1'} as const;
+            const options = { timeoutMs: TIMEOUT_MS, allowedExitCodes: QPDF_SUCCESS_EXIT_CODES };
+            const subset = { command: 'page-subset', inputPath, outputPath, range: '3,1' } as const;
             await runQpdfCommand(subset, options);
 
             const [wasmModule, factory] = await Promise.all([loadQpdfWasmModule(wasmPath), loadQpdfModuleFactory(gluePath)]);
@@ -235,7 +235,7 @@ describe('desktop qpdf WASM contract', () => {
                         callMain: () => instance.callMain(['/in/0.pdf', '--pages', '/in/0.pdf', '3,1', '--', '/out/0.pdf']),
                     };
                 },
-                {command: 'default-rewrite', inputPath, outputPath: incumbentPath},
+                { command: 'default-rewrite', inputPath, outputPath: incumbentPath },
             );
             const primaryPages = await readPages(inputPath);
             const secondaryPages = await readPages(otherPath);
@@ -250,9 +250,9 @@ describe('desktop qpdf WASM contract', () => {
                     primaryInputPath: inputPath,
                     coalesceContents: true,
                     pages: [
-                        {source: 'file', inputPath: otherPath, range: '2'},
-                        {source: 'primary', range: '2'},
-                        {source: 'file', inputPath: otherPath, range: '1'},
+                        { source: 'file', inputPath: otherPath, range: '2' },
+                        { source: 'primary', range: '2' },
+                        { source: 'file', inputPath: otherPath, range: '1' },
                     ],
                     outputPath: assembledPath,
                 },

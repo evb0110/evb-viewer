@@ -1,7 +1,7 @@
 export type TDjvuCanvas = OffscreenCanvas | HTMLCanvasElement;
 
 export class DjvuCanvasAllocationError extends Error {
-    constructor(message: string, options?: {cause?: unknown}) {
+    constructor(message: string, options?: { cause?: unknown }) {
         super(message, options);
         this.name = 'DjvuCanvasAllocationError';
     }
@@ -12,7 +12,7 @@ function isRecoverableCanvasEncodeError(error: unknown): boolean {
         return true;
     }
     if (typeof error === 'object' && error !== null && 'name' in error) {
-        const name = String((error as {name?: unknown}).name ?? '');
+        const name = String((error as { name?: unknown }).name ?? '');
         if (name === 'EncodingError' || name === 'InvalidStateError' || name === 'RangeError' || name === 'QuotaExceededError') {
             return true;
         }
@@ -51,7 +51,7 @@ export function toOwnedArrayBuffer(bytes: Uint8Array) {
 
 export async function encodeDjvuCanvasBlob(canvas: TDjvuCanvas, type: 'image/jpeg' | 'image/png', quality?: number): Promise<Blob> {
     if (typeof OffscreenCanvas !== 'undefined' && canvas instanceof OffscreenCanvas) {
-        const encodeOptions: ImageEncodeOptions = {type};
+        const encodeOptions: ImageEncodeOptions = { type };
         if (quality !== undefined) {
             encodeOptions.quality = quality;
         }
@@ -59,7 +59,7 @@ export async function encodeDjvuCanvasBlob(canvas: TDjvuCanvas, type: 'image/jpe
             return await canvas.convertToBlob(encodeOptions);
         } catch (error) {
             if (isRecoverableCanvasEncodeError(error)) {
-                throw new DjvuCanvasAllocationError(`Failed to encode canvas as ${type}`, {cause: error});
+                throw new DjvuCanvasAllocationError(`Failed to encode canvas as ${type}`, { cause: error });
             }
             throw error;
         }
@@ -127,11 +127,11 @@ const DJVU_TILE_EDGE = 4096;
 // edge samples real pixels instead of the transparent canvas border.
 const DJVU_TILE_OVERLAP = 2;
 
-function readCanvasRuntimeUserAgent(options?: {userAgent?: string}): string {
+function readCanvasRuntimeUserAgent(options?: { userAgent?: string }): string {
     return options?.userAgent ?? (typeof navigator !== 'undefined' && typeof navigator.userAgent === 'string' ? navigator.userAgent : '');
 }
 
-function isIosWebKitCanvasRuntime(options?: {userAgent?: string; maxTouchPoints?: number}): boolean {
+function isIosWebKitCanvasRuntime(options?: { userAgent?: string; maxTouchPoints?: number }): boolean {
     const userAgent = readCanvasRuntimeUserAgent(options);
     if (!userAgent) {
         return false;
@@ -145,7 +145,7 @@ function isIosWebKitCanvasRuntime(options?: {userAgent?: string; maxTouchPoints?
     return /Macintosh/u.test(userAgent) && maxTouchPoints > 1;
 }
 
-function isFirefoxCanvasRuntime(options?: {userAgent?: string}): boolean {
+function isFirefoxCanvasRuntime(options?: { userAgent?: string }): boolean {
     const userAgent = readCanvasRuntimeUserAgent(options);
     return /Firefox\//u.test(userAgent) && !/Seamonkey\//u.test(userAgent);
 }
@@ -154,7 +154,7 @@ function isFirefoxCanvasRuntime(options?: {userAgent?: string}): boolean {
  * Whether `width x height` fits within supported browser canvas bounds without
  * allocating or reading back a probe canvas.
  */
-export function canAllocateDjvuCanvas(width: number, height: number, options?: {userAgent?: string; maxTouchPoints?: number}) {
+export function canAllocateDjvuCanvas(width: number, height: number, options?: { userAgent?: string; maxTouchPoints?: number }) {
     const iosWebKit = isIosWebKitCanvasRuntime(options);
     const maxEdge = iosWebKit
         ? MAX_IOS_WEBKIT_DJVU_CANVAS_EDGE

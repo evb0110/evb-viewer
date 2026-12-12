@@ -1,5 +1,5 @@
-import type {THostResourceTier} from '@contracts/hostResourceProfile';
-import {getPerformanceProfile} from '@app/utils/performanceProfile';
+import type { THostResourceTier } from '@contracts/hostResourceProfile';
+import { getPerformanceProfile } from '@app/utils/performanceProfile';
 
 const PERFORMANCE_TIER_CLASSES = ['performance-tier-low', 'performance-tier-medium', 'performance-tier-high'] as const;
 const LOW_GRAPHICS_CLASS = 'app-low-graphics';

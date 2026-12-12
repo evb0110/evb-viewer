@@ -1,12 +1,16 @@
-import {createHash} from 'node:crypto';
-import {access, copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile} from 'node:fs/promises';
-import {existsSync, readdirSync, statSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {encode as encodePng} from 'fast-png';
-import {join, relative, sep} from 'node:path';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import type {IScanCleanupDetectionResult, IScanCleanupOptions, TScanCleanupProgress} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {IScanCleanupRuntimePolicy} from '@contracts/resourcePolicies';
+import { createHash } from 'node:crypto';
+import { access, copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { existsSync, readdirSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { encode as encodePng } from 'fast-png';
+import { join, relative, sep } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type {
+    IScanCleanupDetectionResult,
+    IScanCleanupOptions,
+    TScanCleanupProgress,
+} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type { IScanCleanupRuntimePolicy } from '@contracts/resourcePolicies';
 import {
     createArrayBackedPdfPageSizeStore,
     PDF_PAGE_SIZE_SIDECAR_FORMAT,
@@ -16,11 +20,11 @@ import {
     type IPdfPageSize,
     type IPdfPageSizeStore,
 } from '@evb/scan-cleanup/core/pdfPageSizes';
-import {createFileBackedScanCleanupResultStore} from '@evb/scan-cleanup/core/fileBackedResultStore';
-import {decodeScanCleanupProvenanceStampHex} from '@evb/scan-cleanup/core/provenanceStamp';
-import {sha256Utf8Hex} from '@evb/scan-cleanup/core/sha256Utf8Hex';
-import {mergeScanCleanupPdfPathSidecar} from '@evb/scan-cleanup/core/streamingSidecars';
-import {overlayScanCleanupTextLayerAndMeasure} from '@evb/scan-cleanup/core/overlayScanCleanupTextLayerAndMeasure';
+import { createFileBackedScanCleanupResultStore } from '@evb/scan-cleanup/core/fileBackedResultStore';
+import { decodeScanCleanupProvenanceStampHex } from '@evb/scan-cleanup/core/provenanceStamp';
+import { sha256Utf8Hex } from '@evb/scan-cleanup/core/sha256Utf8Hex';
+import { mergeScanCleanupPdfPathSidecar } from '@evb/scan-cleanup/core/streamingSidecars';
+import { overlayScanCleanupTextLayerAndMeasure } from '@evb/scan-cleanup/core/overlayScanCleanupTextLayerAndMeasure';
 import {
     runScanCleanupConversion,
     validateScanCleanupBatchSummarySidecar,
@@ -28,14 +32,14 @@ import {
     type IRunScanCleanupPipelineDependencies,
     type IScanCleanupWorkerPaths,
 } from '@evb/scan-cleanup/core/runScanCleanupConversion';
-import type {ScanCleanupStreamingEvidenceError} from '@evb/scan-cleanup/core/errors';
-import type {IScanCleanupDetectionResultStore, IPdfPageSizeChunk, TScanCleanupLog} from '@evb/scan-cleanup/core/types';
-import {resolveSourceDpi} from '@evb/scan-cleanup/core/types';
-import {type TPageOpsTestDouble, pageOpsPort, writingPageOps, writingQpdf} from '@tests/helpers/scanCleanupTestPorts';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {loadScanCleanupPipelineWithBatchPages} from '@tests/helpers/loadScanCleanupPipelineWithBatchPages';
-import {SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES, SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
-import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
+import type { ScanCleanupStreamingEvidenceError } from '@evb/scan-cleanup/core/errors';
+import type { IScanCleanupDetectionResultStore, IPdfPageSizeChunk, TScanCleanupLog } from '@evb/scan-cleanup/core/types';
+import { resolveSourceDpi } from '@evb/scan-cleanup/core/types';
+import { type TPageOpsTestDouble, pageOpsPort, writingPageOps, writingQpdf } from '@tests/helpers/scanCleanupTestPorts';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { loadScanCleanupPipelineWithBatchPages } from '@tests/helpers/loadScanCleanupPipelineWithBatchPages';
+import { SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES, SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@contracts/scan-cleanup/inputLimits';
+import { markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
 
 const roots: string[] = [];
 const PNG = Buffer.from(
@@ -118,7 +122,7 @@ function detectionResultForPage(pageNumber: number): IScanCleanupDetectionResult
 
 function createBoundedDetectionResultStore(pageCount: number): IScanCleanupDetectionResultStore {
     const records = (firstPageNumber: number, lastPageNumberExclusive: number) =>
-        Array.from({length: lastPageNumberExclusive - firstPageNumber}, (_, index) => detectionResultForPage(firstPageNumber + index));
+        Array.from({ length: lastPageNumberExclusive - firstPageNumber }, (_, index) => detectionResultForPage(firstPageNumber + index));
     return {
         pageCount,
         resultCount: pageCount,
@@ -260,7 +264,7 @@ async function conversionRegressionFixture(
     const sourcePdfPath = join(root, 'source.pdf');
     const outputPdfPath = join(root, 'output.pdf');
     await writeFile(sourcePdfPath, '%PDF-source');
-    const pageSizes = Array.from({length: documentPageCount}, (_, index) => pageGeometry(index + 1));
+    const pageSizes = Array.from({ length: documentPageCount }, (_, index) => pageGeometry(index + 1));
     const render: IRunScanCleanupPipelineDependencies['renderPage'] = async (_paths, _log, _page, _source, outputPath) => {
         await writeFile(outputPath, outputPath.endsWith('.ppm') ? PPM : PNG);
     };
@@ -287,7 +291,7 @@ async function conversionRegressionFixture(
                 pages: Array<{
                     sourcePageIndex: number;
                     pageMetadataPath: string;
-                    options: {excluded: boolean};
+                    options: { excluded: boolean };
                     outputs: Array<{
                         outputPath: string;
                         metadataPath: string;
@@ -457,10 +461,10 @@ describe('scan-cleanup-core conversion coverage', () => {
             }
             return baseRunPageOps(wasmPath, request, commandOptions);
         });
-        const summary = await fixture.run({sourcePageNumbers: [1, 2, 1_025]});
+        const summary = await fixture.run({ sourcePageNumbers: [1, 2, 1_025] });
         expect(summary.outputPages).toBe(3);
         expect(overlay).not.toBeNull();
-        const {pages, provenanceStampHex} = overlay!;
+        const { pages, provenanceStampHex } = overlay!;
         expect(pages.map((page) => [page.sourcePageIndex + 1, page.outputPageIndex + 1]).sort(([left], [right]) => left! - right!)).toEqual(
             [
                 [1, 1],
@@ -489,7 +493,7 @@ describe('scan-cleanup-core conversion coverage', () => {
         const finishedPages = new Set<number>();
         // Each batch stages its rasters in its own directory under scratch.
         const retainedRasters = async (root: string) =>
-            (await readdir(root, {recursive: true})).filter((path) => {
+            (await readdir(root, { recursive: true })).filter((path) => {
                 const sourcePage = /(?:^|[\\/])(?:source|clean)-(\d+)[^\\/]*\.(?:png|ppm|pgm|pbm)$/u.exec(path);
                 return sourcePage !== null && finishedPages.has(Number(sourcePage[1]));
             });
@@ -498,13 +502,13 @@ describe('scan-cleanup-core conversion coverage', () => {
             // At the next native invocation, earlier child PDFs have been
             // assembled. Ignore this invocation's active raster inputs.
             filesAfterBatch.push(await retainedRasters(fixture.scratch));
-            const manifest = JSON.parse(await readFile(args[1], 'utf8')) as {pages: Array<{sourcePageIndex: number}>};
+            const manifest = JSON.parse(await readFile(args[1], 'utf8')) as { pages: Array<{ sourcePageIndex: number }> };
             await native(...args);
             for (const page of manifest.pages) {
                 finishedPages.add(page.sourcePageIndex + 1);
             }
         };
-        const summary = await fixture.run({sourcePageNumbers: [1, 2, 1_025]});
+        const summary = await fixture.run({ sourcePageNumbers: [1, 2, 1_025] });
         expect(summary.outputPages).toBe(3);
         // Caller-owned scratch keeps the last child's physical occupancy
         // observable after the coordinator settles.
@@ -559,7 +563,7 @@ describe('scan-cleanup-core conversion coverage', () => {
         };
         store.getPage = async () => result;
         store.readRange = async () => [result];
-        await fixture.run({detectionResultStore: store});
+        await fixture.run({ detectionResultStore: store });
         const manifest = JSON.parse(await readFile(join(fixture.scratch, 'cleanup-manifest-0.json'), 'utf8'));
         expect(manifest.pages[0].pdfPage).toMatchObject({
             widthPoints: 144,
@@ -580,13 +584,13 @@ describe('scan-cleanup-core conversion coverage', () => {
         await expect(
             createFileBackedScanCleanupResultStore({
                 pageCount: -1,
-                pageNumberOf: (record: {pageNumber: number}) => record.pageNumber,
+                pageNumberOf: (record: { pageNumber: number }) => record.pageNumber,
                 rootDir: root,
             }),
         ).rejects.toThrow('non-negative safe integer');
         const invalidPageNumberReaderOptions = {
             pageCount: 2,
-            pageNumberOf: (record: {pageNumber: number}) => record.pageNumber,
+            pageNumberOf: (record: { pageNumber: number }) => record.pageNumber,
             rootDir: root,
         };
         Reflect.set(invalidPageNumberReaderOptions, 'pageNumberOf', undefined);
@@ -595,19 +599,19 @@ describe('scan-cleanup-core conversion coverage', () => {
         const store = await createFileBackedScanCleanupResultStore({
             maxReadPages: 1,
             pageCount: 2,
-            pageNumberOf: (record: {pageNumber: number}) => record.pageNumber,
+            pageNumberOf: (record: { pageNumber: number }) => record.pageNumber,
             rootDir: root,
         });
-        await expect(store.append({pageNumber: 0})).rejects.toThrow('has no page 0');
-        await expect(store.append({pageNumber: 1})).resolves.toBeUndefined();
-        await expect(store.append({pageNumber: 1})).rejects.toThrow('already contains page 1');
-        await expect(store.replace(2, {pageNumber: 1})).rejects.toThrow('received page 1 for page 2');
-        await expect(store.replace(2, {pageNumber: 2})).rejects.toThrow('replace missing page 2');
+        await expect(store.append({ pageNumber: 0 })).rejects.toThrow('has no page 0');
+        await expect(store.append({ pageNumber: 1 })).resolves.toBeUndefined();
+        await expect(store.append({ pageNumber: 1 })).rejects.toThrow('already contains page 1');
+        await expect(store.replace(2, { pageNumber: 1 })).rejects.toThrow('received page 1 for page 2');
+        await expect(store.replace(2, { pageNumber: 2 })).rejects.toThrow('replace missing page 2');
         await expect(store.getPage(3)).rejects.toThrow('has no page 3');
         await expect(store.readRange(0, 1)).rejects.toThrow('read range is invalid');
         await expect(store.readRange(1, 3)).rejects.toThrow('bounded window');
         await store.close();
-        await expect(store.append({pageNumber: 2})).rejects.toThrow('result store is closed');
+        await expect(store.append({ pageNumber: 2 })).rejects.toThrow('result store is closed');
     });
 
     it.each([
@@ -618,10 +622,10 @@ describe('scan-cleanup-core conversion coverage', () => {
         roots.push(root);
         const store = await createFileBackedScanCleanupResultStore({
             pageCount: 1,
-            pageNumberOf: (record: {pageNumber: number}) => record.pageNumber,
+            pageNumberOf: (record: { pageNumber: number }) => record.pageNumber,
             rootDir: root,
         });
-        await store.append({pageNumber: 1});
+        await store.append({ pageNumber: 1 });
         const [directory] = await readdir(root);
         await writeFile(join(root, directory!, 'records.jsonl'), contents);
         await expect(store.getPage(1)).rejects.toThrow(message);
@@ -686,7 +690,7 @@ describe('scan-cleanup-core conversion coverage', () => {
         const root = await mkdtemp(join(tmpdir(), 'scan-cleanup-summary-order-test-'));
         roots.push(root);
         const sidecarPath = join(root, 'batch-summaries.jsonl');
-        const expectedPageScope = Array.from({length: SCAN_CLEANUP_STREAMING_BATCH_PAGES + 1}, (_, index) => index + 1);
+        const expectedPageScope = Array.from({ length: SCAN_CLEANUP_STREAMING_BATCH_PAGES + 1 }, (_, index) => index + 1);
         await writeFile(
             sidecarPath,
             records
@@ -832,7 +836,7 @@ describe('scan-cleanup-core conversion coverage', () => {
                 throw new Error(`Unexpected PageOps request ${request.kind}`);
             }
             await writePageSizeSidecar(request.outputPath, [sidecarPage(1), sidecarPage(2)]);
-            return {written: true} as never;
+            return { written: true } as never;
         });
         const chunks: IPdfPageSizeChunk[] = [];
         for await (const chunk of readPdfPageSizeChunks(sourcePdfPath, {
@@ -879,12 +883,12 @@ describe('scan-cleanup-core conversion coverage', () => {
             writeFile(templates.outputMetadata, JSON.stringify(textOutputMetadata())),
             writeFile(templates.pageMetadata, JSON.stringify(pageMetadata())),
         ]);
-        const pageNumbers = Array.from({length: documentPageCount}, (_, index) => index + 1);
+        const pageNumbers = Array.from({ length: documentPageCount }, (_, index) => index + 1);
         const pageSizeStore: IPdfPageSizeStore = {
             pageCount: documentPageCount,
             getPage: vi.fn(async (pageNumber) => pageGeometry(pageNumber)),
             readRange: vi.fn(async (firstPageNumber, lastPageNumberExclusive) =>
-                Array.from({length: lastPageNumberExclusive - firstPageNumber}, (_, index) => pageGeometry(firstPageNumber + index)),
+                Array.from({ length: lastPageNumberExclusive - firstPageNumber }, (_, index) => pageGeometry(firstPageNumber + index)),
             ),
             forEachChunk: vi.fn(async (onChunk) => {
                 await onChunk({
@@ -1034,7 +1038,7 @@ describe('scan-cleanup-core conversion coverage', () => {
             await writeFile(request.outputPath, overlayText);
             const stagedNow = await stat(stagedPdfPath);
             await utimes(request.outputPath, stagedNow.atime, stagedNow.mtime);
-            return {written: true, report: {accessibilityTagsRemoved: true, textOmittedSourcePages: []}} as never;
+            return { written: true, report: { accessibilityTagsRemoved: true, textOmittedSourcePages: [] } } as never;
         });
         const dependencies: IRunScanCleanupPipelineDependencies = {
             getPageCount: vi.fn(),
@@ -1077,7 +1081,7 @@ describe('scan-cleanup-core conversion coverage', () => {
             textOmittedSourcePages: [],
             omittedSourcePages: [],
         });
-        const report = JSON.parse(await readFile(reportPath, 'utf8')) as {outputBytes: number};
+        const report = JSON.parse(await readFile(reportPath, 'utf8')) as { outputBytes: number };
         expect(report.outputBytes).toBe(statSync(stagedPdfPath).size);
 
         // A rewrite that keeps the size and the modification time is still measured.
@@ -1093,7 +1097,7 @@ describe('scan-cleanup-core conversion coverage', () => {
         });
         expect(statSync(stagedPdfPath).size).toBe(staged.size);
         expect(statSync(stagedPdfPath).mtimeMs).toBe(staged.mtimeMs);
-        const sameSizeReport = JSON.parse(await readFile(reportPath, 'utf8')) as {outputBytes: number};
+        const sameSizeReport = JSON.parse(await readFile(reportPath, 'utf8')) as { outputBytes: number };
         expect(sameSizeReport.outputBytes).toBe(staged.size);
 
         // A file the overlay grew past the compact-source budget is refused.
@@ -1269,14 +1273,14 @@ describe('scan-cleanup-core conversion coverage', () => {
         },
     ])(
         'retains conversion inputs and scratch for a $documentPageCount-page document (lossless: $preserveOriginalQuality) until deferred recovery completes',
-        async ({documentPageCount, preserveOriginalQuality}) => {
+        async ({ documentPageCount, preserveOriginalQuality }) => {
             const root = await mkdtemp(join(tmpdir(), 'scan-cleanup-deferred-recovery-test-'));
             roots.push(root);
             const sourcePdfPath = join(root, 'source.pdf');
             const outputPdfPath = join(root, 'output.pdf');
             await writeFile(sourcePdfPath, '%PDF-source');
             const pageSizeStore = createArrayBackedPdfPageSizeStore(
-                Array.from({length: documentPageCount}, (_, index) => pageGeometry(index + 1)),
+                Array.from({ length: documentPageCount }, (_, index) => pageGeometry(index + 1)),
             );
             let resolveRecovery!: (recovered: boolean) => void;
             const recovery = new Promise<boolean>((resolve) => {
@@ -1338,7 +1342,7 @@ describe('scan-cleanup-core conversion coverage', () => {
                     paths(root),
                     new AbortController().signal,
                     vi.fn(),
-                    {...policy},
+                    { ...policy },
                     vi.fn<TScanCleanupLog>(),
                     dependencies,
                 ),
@@ -1429,10 +1433,10 @@ describe('scan-cleanup-core conversion coverage', () => {
         fixture.dependencies.detectSourceDpi = vi.fn(async () => ({
             detected: true,
             documentDpi: 144,
-            getPageRaster: () => ({dpi: 144, width: 330, height: 160, hasBilevelLayer: false}),
+            getPageRaster: () => ({ dpi: 144, width: 330, height: 160, hasBilevelLayer: false }),
         }));
 
-        const observedRenders: Array<{dpi: number; crop: unknown; renderBox: unknown}> = [];
+        const observedRenders: Array<{ dpi: number; crop: unknown; renderBox: unknown }> = [];
         const baseRenderPpm = fixture.dependencies.renderPagePpm;
         fixture.dependencies.renderPagePpm = vi.fn(async (...args: Parameters<typeof baseRenderPpm>) => {
             observedRenders.push({
@@ -1457,7 +1461,7 @@ describe('scan-cleanup-core conversion coverage', () => {
         expect(observedRenders.length).toBeGreaterThanOrEqual(1);
         expect(observedRenders).toContainEqual({
             dpi: 144,
-            crop: {x: 0, y: 70, width: 160, height: 330},
+            crop: { x: 0, y: 70, width: 160, height: 330 },
             renderBox: 'mediabox',
         });
     });

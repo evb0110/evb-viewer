@@ -1,5 +1,5 @@
-import type {TTranslationKey, TTranslateFn} from '@i18n-app';
-import type {TScanCleanupNonDefaultSettingKey} from '@app/modules/scan-cleanup/runtime/scanCleanupSettingsBadges';
+import type { TTranslationKey, TTranslateFn } from '@i18n-app';
+import type { TScanCleanupNonDefaultSettingKey } from '@app/modules/scan-cleanup/runtime/scanCleanupSettingsBadges';
 
 const settingsBadgeValueKeys: Record<string, TTranslationKey> = {
     auto: 'scanCleanup.advanced.binarization.auto',
@@ -47,7 +47,7 @@ export function formatScanCleanupSettingsBadge(t: TTranslateFn, key: TScanCleanu
     const enabledLabel = t(`scanCleanup.settingsBadges.values.${booleanValue ? 'enabled' : 'disabled'}`);
     switch (key) {
         case 'preserveOriginalQuality':
-            return t('scanCleanup.settingsBadges.items.preserveOriginalQuality', {value: enabledLabel});
+            return t('scanCleanup.settingsBadges.items.preserveOriginalQuality', { value: enabledLabel });
         case 'layoutMode':
             return t('scanCleanup.settingsBadges.items.layoutMode', {
                 value: translateSettingsBadgeValue(t, settingsBadgeLayoutValueKeys[value] ?? 'scanCleanup.layout.auto'),
@@ -57,17 +57,17 @@ export function formatScanCleanupSettingsBadge(t: TTranslateFn, key: TScanCleanu
                 value: translateSettingsBadgeValue(t, settingsBadgeValueKeys[value] ?? 'scanCleanup.advanced.binarization.auto'),
             });
         case 'normalizeIllumination':
-            return t('scanCleanup.settingsBadges.items.normalizeIllumination', {value: enabledLabel});
+            return t('scanCleanup.settingsBadges.items.normalizeIllumination', { value: enabledLabel });
         case 'readingOrder':
             return t('scanCleanup.settingsBadges.items.readingOrder', {
                 value: t(value === 'rtl' ? 'scanCleanup.layout.rightToLeft' : 'scanCleanup.layout.leftToRight'),
             });
         case 'thickness':
-            return t('scanCleanup.settingsBadges.items.thickness', {value: formatScanCleanupThickness(Number(value))});
+            return t('scanCleanup.settingsBadges.items.thickness', { value: formatScanCleanupThickness(Number(value)) });
         case 'crop':
-            return t('scanCleanup.settingsBadges.items.crop', {value: enabledLabel});
+            return t('scanCleanup.settingsBadges.items.crop', { value: enabledLabel });
         case 'matchPageSize':
-            return t('scanCleanup.settingsBadges.items.matchPageSize', {value: enabledLabel});
+            return t('scanCleanup.settingsBadges.items.matchPageSize', { value: enabledLabel });
         case 'pageAlignment':
             return t('scanCleanup.settingsBadges.items.pageAlignment', {
                 value: translateSettingsBadgeValue(t, settingsBadgeAlignmentValueKeys[value] ?? 'scanCleanup.pageSize.topCenter'),
@@ -95,14 +95,14 @@ export function formatScanCleanupSettingsBadge(t: TTranslateFn, key: TScanCleanu
                 value: translateSettingsBadgeValue(t, settingsBadgeValueKeys[value] ?? 'scanCleanup.advanced.despeckle.normal'),
             });
         case 'autoDewarp':
-            return t('scanCleanup.settingsBadges.items.autoDewarp', {value: enabledLabel});
+            return t('scanCleanup.settingsBadges.items.autoDewarp', { value: enabledLabel });
         case 'skipBlankPages':
-            return t('scanCleanup.settingsBadges.items.skipBlankPages', {value: enabledLabel});
+            return t('scanCleanup.settingsBadges.items.skipBlankPages', { value: enabledLabel });
         case 'outputMode':
             return t('scanCleanup.settingsBadges.items.outputMode', {
                 value: translateSettingsBadgeValue(t, settingsBadgeValueKeys[value] ?? 'scanCleanup.advanced.binarization.auto'),
             });
         case 'pageOverrides':
-            return t('scanCleanup.settingsBadges.items.pageOverrides', {count: Number(value)});
+            return t('scanCleanup.settingsBadges.items.pageOverrides', { count: Number(value) });
     }
 }

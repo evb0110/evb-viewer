@@ -1,8 +1,8 @@
-import {access, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile} from 'node:fs/promises';
-import {spawn} from 'node:child_process';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import { access, mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     SCAN_CLEANUP_PID_ROOT_PREFIX,
     SCAN_CLEANUP_SCRATCH_PREFIX,
@@ -15,9 +15,9 @@ import {
     MANAGED_PROCESS_REGISTRY_ENTRY_PREFIX,
     type IManagedProcessRegistryEntry,
 } from '@electron/native-tools/managedProcessRegistry';
-import {getOwnStartTime, type IProcessIdentity} from '@electron/utils/processIdentity';
-import {terminateProcessTree} from '@electron/utils/processTree';
-import {createManagedScratchTempDir} from '@electron/utils/managedScratchTemp';
+import { getOwnStartTime, type IProcessIdentity } from '@electron/utils/processIdentity';
+import { terminateProcessTree } from '@electron/utils/processTree';
+import { createManagedScratchTempDir } from '@electron/utils/managedScratchTemp';
 
 const temporaryDirectories: string[] = [];
 const itPosix = process.platform === 'win32' ? it.skip : it;
@@ -67,7 +67,7 @@ describe('scan-cleanup durability', () => {
         ).resolves.toBe(1);
 
         await expect(readFile(join(outsidePath, 'keep.txt'), 'utf8')).resolves.toBe('keep');
-        await expect(access(stalePath)).rejects.toMatchObject({code: 'ENOENT'});
+        await expect(access(stalePath)).rejects.toMatchObject({ code: 'ENOENT' });
         await expect(
             rm(freshPath, {
                 force: true,
@@ -109,7 +109,7 @@ describe('scan-cleanup durability', () => {
         ).resolves.toBe(1);
 
         await expect(access(livePath)).resolves.toBeUndefined();
-        await expect(access(deadPath)).rejects.toMatchObject({code: 'ENOENT'});
+        await expect(access(deadPath)).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
     it('reaps only an orphan whose executable, manifest, and process start identity match', async () => {
@@ -146,10 +146,10 @@ describe('scan-cleanup durability', () => {
             }),
         ).resolves.toBe(1);
 
-        expect(terminate).toHaveBeenCalledWith(4242, expect.objectContaining({preferProcessGroup: true}));
+        expect(terminate).toHaveBeenCalledWith(4242, expect.objectContaining({ preferProcessGroup: true }));
         expect(readIdentity).not.toHaveBeenCalledWith(4241);
-        await expect(access(entryPath)).rejects.toMatchObject({code: 'ENOENT'});
-        await expect(access(scratchPath)).rejects.toMatchObject({code: 'ENOENT'});
+        await expect(access(entryPath)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(access(scratchPath)).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
     itPosix('keeps native scratch while a process group has a live descendant', async () => {
@@ -196,8 +196,8 @@ describe('scan-cleanup durability', () => {
             ).resolves.toBe(true);
             await reapOrphanedManagedProcesses(namespacePath, options);
 
-            await expect(access(scratchPath)).rejects.toMatchObject({code: 'ENOENT'});
-            await expect(access(entryPath)).rejects.toMatchObject({code: 'ENOENT'});
+            await expect(access(scratchPath)).rejects.toMatchObject({ code: 'ENOENT' });
+            await expect(access(entryPath)).rejects.toMatchObject({ code: 'ENOENT' });
         } finally {
             try {
                 process.kill(-pid, 'SIGKILL');
@@ -256,26 +256,26 @@ describe('scan-cleanup durability', () => {
 
         await reapOrphanedManagedProcesses(firstNamespace, options);
 
-        await expect(access(finishedScratch)).rejects.toMatchObject({code: 'ENOENT'});
-        await expect(access(finishedEntryPath)).rejects.toMatchObject({code: 'ENOENT'});
+        await expect(access(finishedScratch)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(access(finishedEntryPath)).rejects.toMatchObject({ code: 'ENOENT' });
         await expect(access(liveScratch)).resolves.toBeUndefined();
         await expect(access(liveEntryPath)).resolves.toBeUndefined();
         await expect(access(otherProfileScratch)).resolves.toBeUndefined();
         await expect(access(otherProfileEntryPath)).resolves.toBeUndefined();
 
         await reapOrphanedManagedProcesses(secondNamespace, options);
-        await expect(access(otherProfileScratch)).rejects.toMatchObject({code: 'ENOENT'});
-        await expect(access(otherProfileEntryPath)).rejects.toMatchObject({code: 'ENOENT'});
+        await expect(access(otherProfileScratch)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(access(otherProfileEntryPath)).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
     it.each([
         [
             'process start time',
             // This build's exact shape: a different value is another process.
-            {processStartTime: '70d4911d-53e3-441e-b385-a64a34cae556:101'},
+            { processStartTime: '70d4911d-53e3-441e-b385-a64a34cae556:101' },
         ],
-        ['binary path', {binaryPath: '/native/other-scan-cleanup'}],
-        ['manifest path', {manifestPath: '/scratch/other-manifest.json'}],
+        ['binary path', { binaryPath: '/native/other-scan-cleanup' }],
+        ['manifest path', { manifestPath: '/scratch/other-manifest.json' }],
     ] as const)('retains an orphan marker when the live process identity mismatches by %s', async (_label, change) => {
         const namespacePath = await createTemporaryDirectory();
         const registryDirectory = getManagedProcessRegistryDirectory(namespacePath);

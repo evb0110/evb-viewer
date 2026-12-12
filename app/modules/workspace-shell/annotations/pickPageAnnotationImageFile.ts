@@ -1,8 +1,8 @@
-import {isBrowserDocumentRef} from '@app/utils/documentRef';
-import {parseDocumentRef} from '@contracts/documentRef';
-import {getDocumentFilesCapability, getDocumentPickerCapability, getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
-import {PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS} from '@app/platform/browser-api/public';
-import {extensionForImageMimeType} from '@app/modules/workspace-shell/annotations/readPageAnnotationImageFileFromClipboard';
+import { isBrowserDocumentRef } from '@app/utils/documentRef';
+import { parseDocumentRef } from '@contracts/documentRef';
+import { getDocumentFilesCapability, getDocumentPickerCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
+import { PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS } from '@app/platform/browser-api/public';
+import { extensionForImageMimeType } from '@app/modules/workspace-shell/annotations/readPageAnnotationImageFileFromClipboard';
 
 function mimeTypeFromPath(path: string) {
     const normalized = path.toLowerCase();
@@ -45,7 +45,7 @@ export async function pickPageAnnotationImageFile() {
 
     try {
         const documentFiles = getDocumentFilesCapability();
-        const {size} = await documentFiles.statFile(imagePath);
+        const { size } = await documentFiles.statFile(imagePath);
         if (size <= 0 || size > PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS.maxEncodedBytes) {
             throw new RangeError('ERR_BROWSER_IMAGE_ENCODED_SIZE_TOO_LARGE');
         }

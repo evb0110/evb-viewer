@@ -1,16 +1,16 @@
-import type {IE2EWindow} from '@tests/e2e/electron/helpers/e2EWindow';
-import {randomBytes} from 'node:crypto';
-import {createServer} from 'node:net';
-import {readFile, writeFile} from 'node:fs/promises';
-import {resolve} from 'node:path';
-import {describe, expect, it} from 'vitest';
-import {createMultiPageTextFixturePdf} from '@tests/e2e/electron/helpers/fixtures';
-import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import type {IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {waitForWorkspaceToolbarSnapshot} from '@tests/e2e/electron/helpers/workspaceExpose';
-import {waitForViewportQuiet} from '@tests/e2e/electron/helpers/viewportPageObservation';
-import {observeRendererErrors, readRuntimeErrorReportDetails} from '@tests/e2e/electron/helpers/rendererErrorObservation';
+import type { IE2EWindow } from '@tests/e2e/electron/helpers/e2EWindow';
+import { randomBytes } from 'node:crypto';
+import { createServer } from 'node:net';
+import { readFile, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { createMultiPageTextFixturePdf } from '@tests/e2e/electron/helpers/fixtures';
+import { clickAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import type { IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { waitForWorkspaceToolbarSnapshot } from '@tests/e2e/electron/helpers/workspaceExpose';
+import { waitForViewportQuiet } from '@tests/e2e/electron/helpers/viewportPageObservation';
+import { observeRendererErrors, readRuntimeErrorReportDetails } from '@tests/e2e/electron/helpers/rendererErrorObservation';
 import {
     goToPageViaToolbar,
     openPdfInApp,
@@ -18,7 +18,7 @@ import {
     setTabMemoryPolicyForE2E,
     waitForPdfLoaded,
 } from '@tests/e2e/electron/helpers/viewerCore';
-import {activateWorkspaceTab as activateTab, createNewWorkspaceTab as createNewTab} from '@tests/e2e/electron/helpers/workspaceTabs';
+import { activateWorkspaceTab as activateTab, createNewWorkspaceTab as createNewTab } from '@tests/e2e/electron/helpers/workspaceTabs';
 
 interface IReadingPoint {
     page: number;
@@ -69,7 +69,7 @@ async function readSettledReadingPoint(session: IElectronE2ESession) {
                 host?.querySelector(`.page_container--rendered[data-page="${page}"] canvas`) || (image?.complete && image.naturalWidth > 0),
             );
         },
-        {timeout: 30_000},
+        { timeout: 30_000 },
         reading!.page,
     );
     await waitForViewportQuiet(session.page);
@@ -80,7 +80,7 @@ describe('Electron E2E - Inactive PDF Tabs', () => {
     let firstFixturePath = '';
     let secondFixturePath = '';
 
-    const sessionFixture = createElectronE2ESessionFixture({sessionName: () => `e2e-inactive-pdf-tabs-${Date.now()}`});
+    const sessionFixture = createElectronE2ESessionFixture({ sessionName: () => `e2e-inactive-pdf-tabs-${Date.now()}` });
 
     it('reopens a PDF tab after changing the app language in Settings', async () => {
         const session = sessionFixture.getSession();
@@ -155,7 +155,7 @@ describe('Electron E2E - Inactive PDF Tabs', () => {
                             text.includes('E2E Multi Page Fixture 1/1'),
                         );
                     },
-                    {timeout: 15_000},
+                    { timeout: 15_000 },
                 )
                 .then(() => true)
                 .catch(() => false);
@@ -193,7 +193,7 @@ describe('Electron E2E - Inactive PDF Tabs', () => {
             (element) => element.getBoundingClientRect().toJSON() as DOMRect,
         );
         await session.page.mouse.move(viewportRect.x + viewportRect.width / 2, viewportRect.y + viewportRect.height / 2);
-        await session.page.mouse.wheel({deltaY: 230});
+        await session.page.mouse.wheel({ deltaY: 230 });
         const before = await readSettledReadingPoint(session);
         expect(Math.round(before.scrollTop - pageTop.scrollTop)).toBe(230);
         const documentHost = await session.page.$(`.workspace-host[data-workspace-tab-id="${documentTabId}"]`);
@@ -201,12 +201,12 @@ describe('Electron E2E - Inactive PDF Tabs', () => {
         await createNewTab(session);
         await session.page.waitForFunction(
             (tabId: string) => document.querySelector(`.workspace-host[data-workspace-tab-id="${tabId}"]`) === null,
-            {timeout: 10_000},
+            { timeout: 10_000 },
             documentTabId,
         );
         expect(await documentHost!.evaluate((host) => host.isConnected)).toBe(false);
         await clickAsUser(session.page, `.tab-list .tab[data-tab-id="${documentTabId}"]`);
-        await waitForWorkspaceToolbarSnapshot(session.page, {currentPage: 12});
+        await waitForWorkspaceToolbarSnapshot(session.page, { currentPage: 12 });
         const after = await readSettledReadingPoint(session);
 
         // T1 and R3: the tab shows the same document point where it was left.
@@ -252,7 +252,7 @@ describe('Electron E2E - Inactive PDF Tabs', () => {
                 EVB_MCP_TOKEN: token,
             },
         });
-        const {page} = session;
+        const { page } = session;
         const call = async (name: string, args: Record<string, unknown>) => {
             const response = await fetch(`http://127.0.0.1:${port}`, {
                 method: 'POST',
@@ -319,7 +319,7 @@ describe('Electron E2E - Inactive PDF Tabs', () => {
                 await call('evb_run_action', {
                     id,
                     tabId: targetTabId,
-                    ...(id === 'view.go_to_page' ? {input: {page: 3}} : {}),
+                    ...(id === 'view.go_to_page' ? { input: { page: 3 } } : {}),
                     dryRun: true,
                 }),
             ).toMatchObject({
@@ -332,8 +332,8 @@ describe('Electron E2E - Inactive PDF Tabs', () => {
             expect(await readVisible()).toEqual(before);
             expect(await readSettledReadingPoint(session)).toEqual(point);
         }
-        const snapshot = await call('evb_run_action', {id: 'workspace.snapshot'});
-        const target = snapshot.structuredContent.tabs.find((tab: {tabId: string}) => tab.tabId === targetTabId);
+        const snapshot = await call('evb_run_action', { id: 'workspace.snapshot' });
+        const target = snapshot.structuredContent.tabs.find((tab: { tabId: string }) => tab.tabId === targetTabId);
         const preview = await call('evb_read_action', {
             id: 'bookmarks.preview_tree',
             tabId: targetTabId,
@@ -355,20 +355,20 @@ describe('Electron E2E - Inactive PDF Tabs', () => {
                 targetTabId,
             });
         } else {
-            expect(preview).toMatchObject({isError: true});
+            expect(preview).toMatchObject({ isError: true });
             expect(JSON.stringify(preview)).toContain('not available without activating it');
         }
         expect(await readVisible()).toEqual(before);
         expect(await readSettledReadingPoint(session)).toEqual(point);
         await setTabMemoryPolicyForE2E(page, 'aggressive');
-        const cold = await call('evb_run_action', {id: 'workspace.snapshot'});
-        expect(cold.structuredContent.tabs.find((tab: {tabId: string}) => tab.tabId === targetTabId).workspaceAttached).toBe(false);
+        const cold = await call('evb_run_action', { id: 'workspace.snapshot' });
+        expect(cold.structuredContent.tabs.find((tab: { tabId: string }) => tab.tabId === targetTabId).workspaceAttached).toBe(false);
         const refused = await call('evb_read_action', {
             id: 'page_labels.preview',
             tabId: targetTabId,
-            input: {ranges: []},
+            input: { ranges: [] },
         });
-        expect(refused).toMatchObject({isError: true});
+        expect(refused).toMatchObject({ isError: true });
         expect(JSON.stringify(refused)).toContain('not available without activating it');
         expect(await readVisible()).toEqual(before);
         expect(await readSettledReadingPoint(session)).toEqual(point);

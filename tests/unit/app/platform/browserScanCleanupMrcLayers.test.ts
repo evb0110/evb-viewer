@@ -1,15 +1,15 @@
-import {mkdtemp, readFile, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {decode as decodePng} from 'fast-png';
-import {afterAll, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
-import {createScanCleanupMrcPdf, SCAN_CLEANUP_MRC_FIXTURE, type IScanCleanupMrcFixturePage} from '@tests/helpers/scanCleanupMrcFixture';
-import {removeTemporaryDirectory} from '@tests/helpers/removeTemporaryDirectory';
-import {cast} from '@tests/helpers/cast';
-import {SCAN_CLEANUP_PREVIEW_MAX_MRC_MEMORY_BYTES, SCAN_CLEANUP_PREVIEW_MAX_PIXELS} from '@contracts/scan-cleanup/previewPageInput';
-import type {IBrowserScanCleanupSource} from '@app/platform/browser-api/browserScanCleanupJob';
-import type {IPdfPageSize} from '@evb/scan-cleanup/core/types';
-import {pageOpsPort} from '@tests/helpers/scanCleanupTestPorts';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { decode as decodePng } from 'fast-png';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createScanCleanupMrcPdf, SCAN_CLEANUP_MRC_FIXTURE, type IScanCleanupMrcFixturePage } from '@tests/helpers/scanCleanupMrcFixture';
+import { removeTemporaryDirectory } from '@tests/helpers/removeTemporaryDirectory';
+import { cast } from '@tests/helpers/cast';
+import { SCAN_CLEANUP_PREVIEW_MAX_MRC_MEMORY_BYTES, SCAN_CLEANUP_PREVIEW_MAX_PIXELS } from '@contracts/scan-cleanup/previewPageInput';
+import type { IBrowserScanCleanupSource } from '@app/platform/browser-api/browserScanCleanupJob';
+import type { IPdfPageSize } from '@evb/scan-cleanup/core/types';
+import { pageOpsPort } from '@tests/helpers/scanCleanupTestPorts';
 
 /*
  * The compact MRC layers browser Scan Cleanup reuses, read by the real
@@ -23,21 +23,21 @@ import {pageOpsPort} from '@tests/helpers/scanCleanupTestPorts';
 const PAGE_OPS_SHA = 'a'.repeat(64);
 
 const mocks = vi.hoisted(() => ({
-    calls: [] as Array<{type: string; payload: Record<string, unknown>}>,
+    calls: [] as Array<{ type: string; payload: Record<string, unknown> }>,
 }));
 
 // The page-ops worker's requests run on the real engine in this process, as `browserPageOps.worker` runs them.
 vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@app/platform/browser-api/browserPageOpsWorkerClient')>()),
     runBrowserPageOpsWorkerRequest: vi.fn(
-        async (type: string, payload: Record<string, unknown>, options?: {onEngineIdentity?: (sha: string) => void}) => {
-            mocks.calls.push({type, payload});
+        async (type: string, payload: Record<string, unknown>, options?: { onEngineIdentity?: (sha: string) => void }) => {
+            mocks.calls.push({ type, payload });
             options?.onEngineIdentity?.(PAGE_OPS_SHA);
             if (type === 'inspectScanCleanupPdf' && payload.source !== undefined) {
                 const engine = await import('@app/platform/browser/pdfPageEngine');
                 return engine.inspectScanCleanupPdfFile(cast(payload));
             }
-            const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+            const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
             return tryRunBrowserPageOpsWithWasm(type as Parameters<typeof tryRunBrowserPageOpsWithWasm>[0], payload as never);
         },
     ),
@@ -45,7 +45,7 @@ vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', async (importOri
 
 /** A Blob read only by range, as `FileReaderSync` reads slices of a revision's File in a worker. */
 class RangeBlob extends Blob {
-    public readonly wholeReads = {count: 0};
+    public readonly wholeReads = { count: 0 };
 
     public constructor(private readonly contents: Uint8Array) {
         super([]);
@@ -83,7 +83,7 @@ afterAll(async () => {
 
 beforeEach(() => {
     mocks.calls.length = 0;
-    vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
+    vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
     vi.stubGlobal('fetch', async () => new Response(pageOpsWasm.slice().buffer));
     vi.stubGlobal(
         'FileReaderSync',
@@ -124,25 +124,25 @@ function alignedPageSize(pageNumber: number): IPdfPageSize {
 }
 
 async function openFixture(pages: readonly IScanCleanupMrcFixturePage[], sessionId?: number) {
-    const {bytes, objects} = await createScanCleanupMrcPdf(pages);
+    const { bytes, objects } = await createScanCleanupMrcPdf(pages);
     const blob = new RangeBlob(bytes);
     const source = cast<IBrowserScanCleanupSource>({
         ref: '/fixture/mrc.pdf',
         revision: 'rev-mrc',
         source: blob,
-        ...(sessionId === undefined ? {} : {sessionId}),
+        ...(sessionId === undefined ? {} : { sessionId }),
     });
-    return {bytes, blob, objects, source};
+    return { bytes, blob, objects, source };
 }
 
 const ppmHeader = (width: number, height: number) => new TextEncoder().encode(`P6\n${String(width)} ${String(height)}\n255\n`);
 
 describe('browser compact MRC layer reads (real page-ops WASM)', () => {
     it('copies each I2 raw stream byte for byte and declines a /JBIG2Globals mask before writing any byte', async () => {
-        const {blob} = await openFixture([{mask: 'thick'}, {mask: 'globals'}]);
-        const {planBrowserMrcLayerExtraction} = await import('@app/platform/browser-api/browserScanCleanupMrcLayers');
-        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-        const plans = await planBrowserMrcLayerExtraction(cast({source: blob}), [1, 2], {signal: new AbortController().signal});
+        const { blob } = await openFixture([{ mask: 'thick' }, { mask: 'globals' }]);
+        const { planBrowserMrcLayerExtraction } = await import('@app/platform/browser-api/browserScanCleanupMrcLayers');
+        const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        const plans = await planBrowserMrcLayerExtraction(cast({ source: blob }), [1, 2], { signal: new AbortController().signal });
 
         // I1 already marks page 2's globals, so I2 never plans it; op 47 still refuses it when asked directly.
         expect([...plans.keys()]).toEqual([1]);
@@ -153,18 +153,18 @@ describe('browser compact MRC layer reads (real page-ops WASM)', () => {
             [background, SCAN_CLEANUP_MRC_FIXTURE.background],
             [foreground, SCAN_CLEANUP_MRC_FIXTURE.foreground],
         ] as const) {
-            const result = await tryRunBrowserPageOpsWithWasm('extractMrcLayer', {source: blob, request});
-            expect(result).toMatchObject({report: {status: 'extracted', byteLength: expected.byteLength}});
+            const result = await tryRunBrowserPageOpsWithWasm('extractMrcLayer', { source: blob, request });
+            expect(result).toMatchObject({ report: { status: 'extracted', byteLength: expected.byteLength } });
             expect('data' in result && Buffer.from(result.data).equals(Buffer.from(expected))).toBe(true);
         }
 
-        const {inspectScanCleanupPdfFile} = await import('@app/platform/browser/pdfPageEngine');
-        const inventory = await inspectScanCleanupPdfFile({source: blob, pages: [2]});
+        const { inspectScanCleanupPdfFile } = await import('@app/platform/browser/pdfPageEngine');
+        const inventory = await inspectScanCleanupPdfFile({ source: blob, pages: [2] });
         const globalsMask =
             'pages' in inventory
                 ? (inventory.pages[0]!.rasterUses as Array<Record<string, unknown>>).find((use) => use.kind === 'smask')!
                 : null;
-        expect(globalsMask).toMatchObject({hasJbig2Globals: true});
+        expect(globalsMask).toMatchObject({ hasJbig2Globals: true });
         const refused = await tryRunBrowserPageOpsWithWasm('extractMrcLayer', {
             source: blob,
             request: {
@@ -175,31 +175,31 @@ describe('browser compact MRC layer reads (real page-ops WASM)', () => {
                 expectedStreamLength: globalsMask!.streamLength as number,
             },
         });
-        expect(refused).toEqual({data: new Uint8Array(0), report: {status: 'unsupported', reason: 'jbig2-globals'}});
+        expect(refused).toEqual({ data: new Uint8Array(0), report: { status: 'unsupported', reason: 'jbig2-globals' } });
         expect(blob.wholeReads.count).toBe(0);
     });
 
     it('fails a descriptor whose stream length or polarity the source contradicts, writing nothing', async () => {
-        const {blob, source} = await openFixture([{mask: 'thick'}]);
-        const {planBrowserMrcLayerExtraction} = await import('@app/platform/browser-api/browserScanCleanupMrcLayers');
-        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-        const [mask] = (await planBrowserMrcLayerExtraction(source, [1], {signal: new AbortController().signal})).get(1)!.requests;
+        const { blob, source } = await openFixture([{ mask: 'thick' }]);
+        const { planBrowserMrcLayerExtraction } = await import('@app/platform/browser-api/browserScanCleanupMrcLayers');
+        const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        const [mask] = (await planBrowserMrcLayerExtraction(source, [1], { signal: new AbortController().signal })).get(1)!.requests;
 
         for (const request of [
-            {...mask, expectedStreamLength: mask.expectedStreamLength + 1},
-            {...mask, expectedDecodePolarity: 'inverted' as const},
+            { ...mask, expectedStreamLength: mask.expectedStreamLength + 1 },
+            { ...mask, expectedDecodePolarity: 'inverted' as const },
         ]) {
-            const result = await tryRunBrowserPageOpsWithWasm('extractMrcLayer', {source: blob, request});
-            expect(result).toMatchObject({status: 'failed', error: {code: 'invalid-request'}});
+            const result = await tryRunBrowserPageOpsWithWasm('extractMrcLayer', { source: blob, request });
+            expect(result).toMatchObject({ status: 'failed', error: { code: 'invalid-request' } });
         }
     });
 
     it('extracts the I3 preview tuple under the revision session and declines a /JBIG2Globals or unplaced page', async () => {
-        const {source, blob} = await openFixture(
-            [{mask: 'thick'}, {mask: 'thin', maskDecode: 'inverted'}, {mask: 'globals'}, {inset: true}],
+        const { source, blob } = await openFixture(
+            [{ mask: 'thick' }, { mask: 'thin', maskDecode: 'inverted' }, { mask: 'globals' }, { inset: true }],
             41,
         );
-        const {extractBrowserPreviewMrcLayers} = await import('@app/platform/browser-api/browserScanCleanupMrcLayers');
+        const { extractBrowserPreviewMrcLayers } = await import('@app/platform/browser-api/browserScanCleanupMrcLayers');
         const signal = new AbortController().signal;
 
         const thick = await extractBrowserPreviewMrcLayers(source, alignedPageSize(1), signal);
@@ -217,7 +217,7 @@ describe('browser compact MRC layer reads (real page-ops WASM)', () => {
         expect([thickMask.width, thickMask.height, thickMask.channels, thickMask.depth]).toEqual([FOREGROUND_PX, FOREGROUND_PX, 1, 8]);
         expect(thick!.trustedMrc.selectionEncoding).toBe('raster');
         expect(thick!.selectionMaskDecode).toBe('default');
-        expect(decodePng(thick!.trustedMrc.background)).toMatchObject({width: BACKGROUND_PX, height: BACKGROUND_PX});
+        expect(decodePng(thick!.trustedMrc.background)).toMatchObject({ width: BACKGROUND_PX, height: BACKGROUND_PX });
         // Glyph block at (8..16, 8..14) on the thick page; the inverted page draws its strokes elsewhere.
         expect(thickMask.data[10 * FOREGROUND_PX + 10]).not.toBe(thickMask.data[2 * FOREGROUND_PX + 2]);
         expect(invertedMask.data.length).toBe(FOREGROUND_PX * FOREGROUND_PX);
@@ -225,7 +225,7 @@ describe('browser compact MRC layer reads (real page-ops WASM)', () => {
         // Every layer read named the revision's session and bounded itself to the 4 MP preview ceiling.
         const decodedCalls = mocks.calls.filter((call) => call.type === 'extractMrcDecoded');
         expect(decodedCalls.map((call) => call.payload.sessionId)).toEqual(Array(6).fill(41));
-        expect(decodedCalls.slice(0, 3).map((call) => (call.payload.request as {layer: string}).layer)).toEqual([
+        expect(decodedCalls.slice(0, 3).map((call) => (call.payload.request as { layer: string }).layer)).toEqual([
             'selectionMask',
             'foreground',
             'background',
@@ -240,27 +240,27 @@ describe('browser compact MRC layer reads (real page-ops WASM)', () => {
         mocks.calls.length = 0;
         expect(await extractBrowserPreviewMrcLayers(source, alignedPageSize(3), signal)).toBeNull();
         // The selection mask is read first, so the globals page stops there.
-        expect(mocks.calls.map((call) => (call.payload.request as {layer: string}).layer)).toEqual(['selectionMask']);
+        expect(mocks.calls.map((call) => (call.payload.request as { layer: string }).layer)).toEqual(['selectionMask']);
         // An inset page's layers do not cover its displayed page.
-        expect(await extractBrowserPreviewMrcLayers(source, {...alignedPageSize(4)}, signal)).toBeNull();
+        expect(await extractBrowserPreviewMrcLayers(source, { ...alignedPageSize(4) }, signal)).toBeNull();
         expect(blob.wholeReads.count).toBe(0);
     });
 
     it("reads batch layers byte for byte as desktop's I2 batch writes them, declining the same pages", async () => {
         const pages: IScanCleanupMrcFixturePage[] = [
-            {mask: 'thick'},
-            {mask: 'thin', maskDecode: 'inverted'},
-            {mask: 'globals'},
-            {inset: true},
+            { mask: 'thick' },
+            { mask: 'thin', maskDecode: 'inverted' },
+            { mask: 'globals' },
+            { inset: true },
         ];
-        const {bytes, source} = await openFixture(pages, 43);
-        const {extractBrowserBatchMrcLayers, planBrowserMrcLayerExtraction} =
+        const { bytes, source } = await openFixture(pages, 43);
+        const { extractBrowserBatchMrcLayers, planBrowserMrcLayerExtraction } =
             await import('@app/platform/browser-api/browserScanCleanupMrcLayers');
         const signal = new AbortController().signal;
-        const plans = await planBrowserMrcLayerExtraction(source, [1, 2, 3, 4], {signal});
+        const plans = await planBrowserMrcLayerExtraction(source, [1, 2, 3, 4], { signal });
         const browser = new Map<number, Awaited<ReturnType<typeof extractBrowserBatchMrcLayers>>>();
         for (const plan of plans.values()) {
-            browser.set(plan.pageNumber, await extractBrowserBatchMrcLayers(source, plan, {signal}));
+            browser.set(plan.pageNumber, await extractBrowserBatchMrcLayers(source, plan, { signal }));
         }
 
         const desktop = await runDesktopMrcBatch(bytes, [1, 2, 3, 4]);
@@ -312,9 +312,9 @@ interface IDesktopMrcBatch {
 
 /** Desktop's `extractPdfMrcLayersBatch` over the same PDF: its page-ops runner and host image combiner, in this process. */
 async function runDesktopMrcBatch(bytes: Uint8Array, pageNumbers: readonly number[]): Promise<IDesktopMrcBatch> {
-    const {extractPdfMrcLayersBatch} = await import('@evb/scan-cleanup/adapters/extractPdfMrcLayers');
-    const {runCliNativeToolCommand, runCliPageOps} = await import('@scripts/scanCleanupCliAdapters');
-    const {getSharedPdfImageCombineHostWasmRunner, resolvePdfImageCombineHostWasmPath} =
+    const { extractPdfMrcLayersBatch } = await import('@evb/scan-cleanup/adapters/extractPdfMrcLayers');
+    const { runCliNativeToolCommand, runCliPageOps } = await import('@scripts/scanCleanupCliAdapters');
+    const { getSharedPdfImageCombineHostWasmRunner, resolvePdfImageCombineHostWasmPath } =
         await import('@node-runtime/pdfImageCombineHostWasmRunner');
     const directory = await mkdtemp(join(scratch, 'desktop-'));
     const pdfPath = join(directory, 'source.pdf');
@@ -348,5 +348,5 @@ async function runDesktopMrcBatch(bytes: Uint8Array, pageNumbers: readonly numbe
         log: () => undefined,
         rasterConcurrency: 1,
     });
-    return {layers: layers as IDesktopMrcBatch['layers'], descriptors};
+    return { layers: layers as IDesktopMrcBatch['layers'], descriptors };
 }

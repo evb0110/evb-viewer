@@ -1,6 +1,6 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 
-import {classifyWorktree} from '@scripts/worktrees-prune.mjs';
+import { classifyWorktree } from '@scripts/worktrees-prune.mjs';
 
 describe('worktrees prune', () => {
     it('removes only clean worktrees that are merged into a base ref', () => {

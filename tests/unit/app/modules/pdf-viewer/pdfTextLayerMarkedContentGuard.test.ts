@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createPdfTextLayer} from '@app/modules/pdf-viewer/runtime/rendering/createPdfTextLayer';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createPdfTextLayer } from '@app/modules/pdf-viewer/runtime/rendering/createPdfTextLayer';
 
 // Surplus EMC operators must never allow spans to escape this page's text
 // layer or leave its render promise pending.
@@ -107,7 +107,7 @@ describe('PDF text layer marked content guard', () => {
         const textLayer = createPdfTextLayer({
             container,
             textContentSource: {
-                items: [{str: 'unreadable'}],
+                items: [{ str: 'unreadable' }],
                 styles: {},
             },
             viewport: VIEWPORT,

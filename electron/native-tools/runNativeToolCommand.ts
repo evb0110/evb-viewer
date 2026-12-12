@@ -1,10 +1,10 @@
-import {basename} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {runNativeCommand} from '@electron/native-tools/runNativeCommand';
-import {withDefinedCommandOptions} from '@electron/native-tools/withDefinedCommandOptions';
-import type {IProcessResult} from '@electron/native-tools/processResult';
-import type {IJobBrokerRunContext, TTerminationProofSink} from '@electron/resources/jobBroker';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
+import { basename } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { runNativeCommand } from '@electron/native-tools/runNativeCommand';
+import { withDefinedCommandOptions } from '@electron/native-tools/withDefinedCommandOptions';
+import type { IProcessResult } from '@electron/native-tools/processResult';
+import type { IJobBrokerRunContext, TTerminationProofSink } from '@electron/resources/jobBroker';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
 
 /**
  * Build IDs of the native tools, keyed by binary name, embedded by
@@ -89,7 +89,7 @@ export function assertNativeToolBuild(command: string, brokerRun?: IJobBrokerRun
                       broker: brokerRun.broker,
                       lease: brokerRun.lease,
                       onTerminationProof: brokerRun.leaseTerminationProof ?? brokerRun.onTerminationProof,
-                      ...(brokerRun.leaseTerminationProof === undefined ? {} : {leaseTerminationProof: brokerRun.leaseTerminationProof}),
+                      ...(brokerRun.leaseTerminationProof === undefined ? {} : { leaseTerminationProof: brokerRun.leaseTerminationProof }),
                   };
         verified = runNativeCommand(
             command,
@@ -97,7 +97,7 @@ export function assertNativeToolBuild(command: string, brokerRun?: IJobBrokerRun
             createRunCommandOptions({
                 maxStdoutBytes: 256,
                 commandLabel: `${baseName}(build-id)`,
-                ...(probeBrokerRun === undefined ? {} : {brokerRun: probeBrokerRun}),
+                ...(probeBrokerRun === undefined ? {} : { brokerRun: probeBrokerRun }),
             }),
         ).then(
             (result) => {
@@ -115,7 +115,7 @@ export function assertNativeToolBuild(command: string, brokerRun?: IJobBrokerRun
                 // outlived its kill must not keep the caller from reclaiming them.
                 throw getUnprovenNativeTerminationDetail(error) === undefined || !(error instanceof Error)
                     ? error
-                    : new Error(error.message, {cause: error});
+                    : new Error(error.message, { cause: error });
             },
         );
         verified.catch(() => verifiedBuilds.delete(command));

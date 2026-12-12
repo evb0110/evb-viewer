@@ -1,31 +1,38 @@
-import {getErrorMessage} from '@app/utils/error';
-import {createAbortError, isAbortError} from '@contracts/isAbortError';
-import {isBrowserLegacyDocumentRef} from '@contracts/documentRef';
-import type {Ref} from 'vue';
-import {BROWSER_PRINT_CLEANUP_TIMEOUT_MS, BROWSER_PRINT_LOAD_SETTLE_DELAY_MS, BROWSER_PRINT_LOAD_TIMEOUT_MS} from '@app/constants/timeouts';
-import {getFailureReceipt, type ExpectedOutcome} from '@contracts/diagnostics/failureReceipt';
-import {uniq} from 'es-toolkit/array';
-import {createRequestId, type TPdfViewMode, type TRequestId} from '@contracts/shared';
-import type {TPdfSource} from '@app/types/pdfUi';
+import { getErrorMessage } from '@app/utils/error';
+import { createAbortError, isAbortError } from '@contracts/isAbortError';
+import { isBrowserLegacyDocumentRef } from '@contracts/documentRef';
+import type { Ref } from 'vue';
+import {
+    BROWSER_PRINT_CLEANUP_TIMEOUT_MS,
+    BROWSER_PRINT_LOAD_SETTLE_DELAY_MS,
+    BROWSER_PRINT_LOAD_TIMEOUT_MS,
+} from '@app/constants/timeouts';
+import { getFailureReceipt, type ExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
+import { uniq } from 'es-toolkit/array';
+import { createRequestId, type TPdfViewMode, type TRequestId } from '@contracts/shared';
+import type { TPdfSource } from '@app/types/pdfUi';
 import {
     buildBrowserPrintFrameMarkup,
     normalizePrintPageNumbers,
     type IBrowserPrintDocument,
     type TPrintOrientation,
 } from '@app/utils/pdfPrintShared';
-import {buildPrintSelectionFileName} from '@app/utils/buildPrintSelectionFileName';
-import {getDocumentPdfCapability, isNativePrintCapabilityUnavailable} from '@app/utils/platformDocuments';
-import type {TPageSelection} from '@pdf-core/pdfPageSelection';
-import {IPC_DIRECT_BINARY_PAYLOAD_MAX_BYTES} from '@contracts/electronApiDocuments';
-import {PDF_PATH_PRINT_LAYOUT_MAX_SOURCE_BYTES} from '@contracts/shared';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {createExplicitPageSelection, materializePageSelection, pageSelectionCount} from '@pdf-core/pdfPageSelection';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {readDocumentBytesIfBelowLimit} from '@app/utils/documentBytes';
-import {useFailureToast, type IFailurePresentation} from '@app/composables/useFailureToast';
-import {isPathPdfSource} from '@app/modules/pdf-viewer/public';
-import type {IPrintableSourceBlob, IPrintableSourcePath} from '@app/modules/workspace-shell/composables/createPrintableSourceDataResolver';
-import type {TPreparedBrowserPrintPdf} from '@app/platform/browser-api/public';
+import { buildPrintSelectionFileName } from '@app/utils/buildPrintSelectionFileName';
+import { getDocumentPdfCapability, isNativePrintCapabilityUnavailable } from '@app/utils/platformDocuments';
+import type { TPageSelection } from '@pdf-core/pdfPageSelection';
+import { IPC_DIRECT_BINARY_PAYLOAD_MAX_BYTES } from '@contracts/electronApiDocuments';
+import { PDF_PATH_PRINT_LAYOUT_MAX_SOURCE_BYTES } from '@contracts/shared';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { createExplicitPageSelection, materializePageSelection, pageSelectionCount } from '@pdf-core/pdfPageSelection';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { readDocumentBytesIfBelowLimit } from '@app/utils/documentBytes';
+import { useFailureToast, type IFailurePresentation } from '@app/composables/useFailureToast';
+import { isPathPdfSource } from '@app/modules/pdf-viewer/public';
+import type {
+    IPrintableSourceBlob,
+    IPrintableSourcePath,
+} from '@app/modules/workspace-shell/composables/createPrintableSourceDataResolver';
+import type { TPreparedBrowserPrintPdf } from '@app/platform/browser-api/public';
 import type {
     TWorkspaceDriverCommandResult,
     IWorkspaceDriverPrintRequest,
@@ -78,11 +85,11 @@ function throwIfPrintAborted(signal: AbortSignal | undefined) {
 }
 
 function createPrintSignalOptions(signal: AbortSignal | undefined) {
-    return signal ? {signal} : {};
+    return signal ? { signal } : {};
 }
 
 function registerNativePrintCancellation(
-    cancelPdfPrint: ((requestId: TRequestId) => Promise<{canceled: boolean}>) | undefined,
+    cancelPdfPrint: ((requestId: TRequestId) => Promise<{ canceled: boolean }>) | undefined,
     requestId: TRequestId,
     signal: AbortSignal | undefined,
 ) {
@@ -92,7 +99,7 @@ function registerNativePrintCancellation(
     const cancelPendingNativePrint = () => {
         void cancelPdfPrint(requestId).catch(() => undefined);
     };
-    signal.addEventListener('abort', cancelPendingNativePrint, {once: true});
+    signal.addEventListener('abort', cancelPendingNativePrint, { once: true });
     return () => signal.removeEventListener('abort', cancelPendingNativePrint);
 }
 
@@ -111,9 +118,9 @@ interface IWorkspacePrintDeps {
     hasPendingUnsavedChanges: Readonly<Ref<boolean>>;
     hasPendingPrintSerializationChanges?: Readonly<Ref<boolean>>;
     ensurePrintReady?: () => Promise<boolean>;
-    createPrintableSourcePath?: (options?: {signal?: AbortSignal}) => Promise<IPrintableSourcePath | null>;
-    createPrintableSourceBlob?: (options?: {signal?: AbortSignal}) => Promise<IPrintableSourceBlob | null>;
-    getPrintableSourceData: (options?: {signal?: AbortSignal}) => Promise<Uint8Array | null>;
+    createPrintableSourcePath?: (options?: { signal?: AbortSignal }) => Promise<IPrintableSourcePath | null>;
+    createPrintableSourceBlob?: (options?: { signal?: AbortSignal }) => Promise<IPrintableSourceBlob | null>;
+    getPrintableSourceData: (options?: { signal?: AbortSignal }) => Promise<Uint8Array | null>;
     preparePrintSource?: (
         payload: IWorkspaceDriverPrintRequest,
         options?: {
@@ -140,9 +147,9 @@ interface IPrintRunOwner {
 }
 
 export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
     const toast = useToast();
-    const {presentFailureToast} = useFailureToast();
+    const { presentFailureToast } = useFailureToast();
     const printDialogOpen = ref(false);
     const printDialogSelectedPages = ref<number[]>([]);
     const printDialogPageSelection = shallowRef<TPageSelection | null>(null);
@@ -232,7 +239,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         const owner: IPrintRunOwner = {
             runId: ++nextPrintRunId,
             abortController,
-            sourcePdf: isPathPdfSource(sourcePdf) ? {...sourcePdf} : sourcePdf,
+            sourcePdf: isPathPdfSource(sourcePdf) ? { ...sourcePdf } : sourcePdf,
             workingCopyPath: deps.workingCopyPath.value,
             fileName: deps.fileName.value,
             totalPages: deps.totalPages.value,
@@ -294,7 +301,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         }
         const localizedError =
             error instanceof Error && getErrorMessage(error)
-                ? t('print.failedWithReason', {reason: getErrorMessage(error)})
+                ? t('print.failedWithReason', { reason: getErrorMessage(error) })
                 : t('print.failed');
         if (isNativePrintRequiredError(error)) {
             BrowserLogger.warn('workspace-print', 'Print needs an unavailable native backend', {
@@ -312,7 +319,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
             'workspace-print',
             'Document print failed',
             error,
-            getFailureReceipt(error) ?? {code: 'RENDERER_WORKSPACE_OPERATION_FAILED'},
+            getFailureReceipt(error) ?? { code: 'RENDERER_WORKSPACE_OPERATION_FAILED' },
         );
         const presentation: IFailurePresentation = {
             failure,
@@ -369,8 +376,8 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
             fileName,
             pageNumbers: payload.pageNumbers,
             totalPages: deps.totalPages.value,
-            formatPage: (page) => t('print.fileNamePage', {page}),
-            formatPages: (pages) => t('print.fileNamePages', {pages}),
+            formatPage: (page) => t('print.fileNamePage', { page }),
+            formatPages: (pages) => t('print.fileNamePages', { pages }),
             formatSelection: (selection) => t('print.fileNamePageSelection', selection),
         });
     }
@@ -481,16 +488,16 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
                 return;
             }
 
-            frame.addEventListener('load', onLoad, {once: true});
-            frame.addEventListener('error', onError, {once: true});
-            signal?.addEventListener('abort', onAbort, {once: true});
+            frame.addEventListener('load', onLoad, { once: true });
+            frame.addEventListener('error', onError, { once: true });
+            signal?.addEventListener('abort', onAbort, { once: true });
         });
     }
 
     async function waitForPrintFrameReady(targetWindow: Window, signal?: AbortSignal) {
         throwIfPrintAborted(signal);
         try {
-            const {waitForPrintPaint} = await import('@app/utils/pdfPrint');
+            const { waitForPrintPaint } = await import('@app/utils/pdfPrint');
             await waitForPrintPaint(targetWindow);
         } catch (error) {
             if (!isCrossOriginFrameAccessError(error)) {
@@ -513,12 +520,12 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         const afterPrint = () => {
             cleanupPrintFrame(owner);
         };
-        window.addEventListener('afterprint', afterPrint, {once: true});
+        window.addEventListener('afterprint', afterPrint, { once: true });
         removeAfterPrintListener = () => {
             window.removeEventListener('afterprint', afterPrint);
         };
         try {
-            frameWindow.addEventListener('afterprint', afterPrint, {once: true});
+            frameWindow.addEventListener('afterprint', afterPrint, { once: true });
             removeAfterPrintListener = () => {
                 window.removeEventListener('afterprint', afterPrint);
                 frameWindow.removeEventListener('afterprint', afterPrint);
@@ -588,10 +595,10 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
     ) {
         await printRenderedContentInHiddenFrame(
             async (targetDocument, renderSignal) => {
-                const {renderPdfPagesForBrowserPrint} = await import('@app/utils/pdfPrint');
+                const { renderPdfPagesForBrowserPrint } = await import('@app/utils/pdfPrint');
                 await renderPdfPagesForBrowserPrint(targetDocument, printablePdf, {
                     ...createPrintSignalOptions(renderSignal),
-                    ...(pageNumbers ? {pageNumbers} : {}),
+                    ...(pageNumbers ? { pageNumbers } : {}),
                     onDpiAdjusted: (adjustment) => {
                         if (printRunOwner && !isPrintRunCurrent(printRunOwner)) {
                             return;
@@ -649,7 +656,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
             try {
                 let result;
                 try {
-                    result = await printPdfData(printablePdf, printRunOwner?.fileName ?? deps.fileName.value ?? undefined, {requestId});
+                    result = await printPdfData(printablePdf, printRunOwner?.fileName ?? deps.fileName.value ?? undefined, { requestId });
                 } catch (error) {
                     throwIfPrintAborted(signal);
                     throw error;
@@ -688,7 +695,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         return deps.hasPendingUnsavedChanges.value || hasPendingPrintSerializationChanges();
     }
 
-    function resolveOriginalSizeBrowserPrintSelection(payload: IPrintDialogSubmitPayload): {pageNumbers?: number[]} | null {
+    function resolveOriginalSizeBrowserPrintSelection(payload: IPrintDialogSubmitPayload): { pageNumbers?: number[] } | null {
         if (payload.viewMode !== 'single' || payload.orientation !== 'auto') {
             return null;
         }
@@ -699,21 +706,21 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
             return null;
         }
         const pageNumbers = normalizePrintPageNumbers(payload.pageNumbers, deps.totalPages.value);
-        return pageNumbers.length === 1 ? {pageNumbers} : null;
+        return pageNumbers.length === 1 ? { pageNumbers } : null;
     }
 
     async function resolvePrintableSourceBlob(signal: AbortSignal): Promise<IPrintableSourceBlob | null> {
         if (deps.createPrintableSourceBlob) {
-            return deps.createPrintableSourceBlob({signal});
+            return deps.createPrintableSourceBlob({ signal });
         }
-        const sourceData = await deps.getPrintableSourceData({signal});
+        const sourceData = await deps.getPrintableSourceData({ signal });
         if (!sourceData) {
             return null;
         }
         return {
             blob: new Blob(
                 [sourceData.buffer instanceof ArrayBuffer ? (sourceData as Uint8Array<ArrayBuffer>) : new Uint8Array(sourceData)],
-                {type: 'application/pdf'},
+                { type: 'application/pdf' },
             ),
             dispose: async () => undefined,
         };
@@ -764,7 +771,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         try {
             if (hasPendingPathPrintChanges()) {
                 throwIfPrintAborted(signal);
-                snapshot = (await deps.createPrintableSourcePath?.({signal})) ?? null;
+                snapshot = (await deps.createPrintableSourcePath?.({ signal })) ?? null;
                 if (!snapshot) {
                     throw new NativePrintRequiredError(
                         'Native PDF printing is required because the dirty document could not be materialized as a path',
@@ -818,7 +825,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
                         viewMode: payload.viewMode,
                         orientation: payload.orientation,
                         requestId,
-                        ...(pageNumbers === undefined ? {} : {pageNumbers}),
+                        ...(pageNumbers === undefined ? {} : { pageNumbers }),
                     });
                 } catch (error) {
                     throwIfPrintAborted(signal);
@@ -856,7 +863,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
             throw new Error(result.error ?? 'Failed to open the native print dialog');
         } finally {
             await snapshot?.dispose().catch((error: unknown) => {
-                BrowserLogger.warn('workspace-print', 'Failed to release the detached print snapshot', {error: getErrorMessage(error)});
+                BrowserLogger.warn('workspace-print', 'Failed to release the detached print snapshot', { error: getErrorMessage(error) });
             });
         }
     }
@@ -873,7 +880,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
             return;
         }
         const printRunId = printOwner.runId;
-        const {signal} = printOwner.abortController;
+        const { signal } = printOwner.abortController;
 
         try {
             if (payload.pageSelection) {
@@ -899,7 +906,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
                 payload = {
                     viewMode: payload.viewMode,
                     orientation: payload.orientation,
-                    ...(selectedCount === deps.totalPages.value ? {} : {pageNumbers: materializePageSelection(selection)}),
+                    ...(selectedCount === deps.totalPages.value ? {} : { pageNumbers: materializePageSelection(selection) }),
                 };
             }
             if (!isPathPdfSource(deps.sourcePdf.value) && requiresNativePrintForHighPageCountLayout(payload)) {
@@ -913,7 +920,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
 
             if (deps.preparePrintSource) {
                 assertPrintRunCurrent(printOwner);
-                const nativePrintHandoff: {started: boolean} = {started: false};
+                const nativePrintHandoff: { started: boolean } = { started: false };
                 const driverResult = await deps.preparePrintSource(payload, {
                     signal,
                     onNativePrintHandoffStart: () => {
@@ -935,13 +942,13 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
                         let printablePdf: Blob | Uint8Array;
                         let assertPrintableCurrent: (() => Promise<void>) | undefined;
                         if (isBrowserLegacyDocumentRef(documentRef)) {
-                            const {openBrowserPrintableRevision} = await import('@app/platform/browser-api/public');
+                            const { openBrowserPrintableRevision } = await import('@app/platform/browser-api/public');
                             const revision = await openBrowserPrintableRevision(documentRef);
                             printablePdf = revision.blob;
                             assertPrintableCurrent = revision.assertCurrent;
                         } else {
                             // Bytes cross to a native dialog only within the direct IPC cap; a larger ref needs a path-native handoff.
-                            const bytes = await readDocumentBytesIfBelowLimit(documentRef, IPC_DIRECT_BINARY_PAYLOAD_MAX_BYTES, {signal});
+                            const bytes = await readDocumentBytesIfBelowLimit(documentRef, IPC_DIRECT_BINARY_PAYLOAD_MAX_BYTES, { signal });
                             if (!bytes) {
                                 throw new Error(
                                     `The prepared print PDF exceeds the ${IPC_DIRECT_BINARY_PAYLOAD_MAX_BYTES} byte direct print limit`,
@@ -986,7 +993,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
 
             const browserPrintTitle = resolveBrowserPrintTitle(payload, printOwner.fileName);
             const originalSizeSelection = resolveOriginalSizeBrowserPrintSelection(payload);
-            const {preparePdfForBrowserPrint} = await import('@app/platform/browser-api/public');
+            const { preparePdfForBrowserPrint } = await import('@app/platform/browser-api/public');
             assertPrintRunCurrent(printOwner);
 
             let printableSourceBlob: IPrintableSourceBlob | null = null;
@@ -1002,7 +1009,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
                         ? {
                               mode: 'original-size',
                               source: printableSourceBlob.blob,
-                              ...(originalSizeSelection.pageNumbers ? {pageNumbers: originalSizeSelection.pageNumbers} : {}),
+                              ...(originalSizeSelection.pageNumbers ? { pageNumbers: originalSizeSelection.pageNumbers } : {}),
                               signal,
                           }
                         : {
@@ -1011,7 +1018,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
                               // Named pages, so single automatic sheets of every page are laid out, not original size.
                               pageNumbers: payload.pageNumbers?.length
                                   ? payload.pageNumbers
-                                  : Array.from({length: deps.totalPages.value}, (_, index) => index + 1),
+                                  : Array.from({ length: deps.totalPages.value }, (_, index) => index + 1),
                               viewMode: payload.viewMode,
                               orientation: payload.orientation,
                               signal,
@@ -1089,7 +1096,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
     watch(
         [() => deps.sourcePdf.value, () => deps.workingCopyPath.value, () => deps.fileName.value, () => deps.totalPages.value],
         invalidateActivePrintRun,
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
 
     return {

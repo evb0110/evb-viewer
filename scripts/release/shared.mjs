@@ -1,9 +1,9 @@
-import {getCliErrorMessage} from '../lib/cli-error.mjs';
-import {execFileSync} from 'node:child_process';
-import {readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {RELEASE_TAG_PATTERN} from './releaseTag.mjs';
+import { getCliErrorMessage } from '../lib/cli-error.mjs';
+import { execFileSync } from 'node:child_process';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { RELEASE_TAG_PATTERN } from './releaseTag.mjs';
 
 const SEMVER_PATTERN = /^(\d+)\.(\d+)\.(\d+)$/;
 const COMPARABLE_SEMVER_PATTERN = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z][0-9A-Za-z.-]*))?$/u;
@@ -104,7 +104,7 @@ export function isTransientGitHubAuthError(error) {
  */
 export async function assertGitHubCliReady(
     context = 'Release',
-    {attempts = 3, delayMs = 5_000, runCommand = run, sleepFn = sleep, stderr = process.stderr} = {},
+    { attempts = 3, delayMs = 5_000, runCommand = run, sleepFn = sleep, stderr = process.stderr } = {},
 ) {
     let finalTransientError = null;
 
@@ -171,7 +171,7 @@ export function run(command, args, options = {}) {
 export const sleep = delay;
 
 const errorMessage = getCliErrorMessage;
-export {errorMessage};
+export { errorMessage };
 
 /** @param {unknown} error */
 export function getExitStatus(error) {
@@ -204,7 +204,7 @@ export function isTransientRemoteGitError(error) {
 }
 
 /** @param {{ignoredPathPrefixes?: string[], runCommand?: TCommandRunner}} [options] */
-export function assertCleanWorktree({ignoredPathPrefixes = [], runCommand = run} = {}) {
+export function assertCleanWorktree({ ignoredPathPrefixes = [], runCommand = run } = {}) {
     const changedFiles = listChangedFiles({
         ignoredPathPrefixes,
         runCommand,
@@ -215,7 +215,7 @@ export function assertCleanWorktree({ignoredPathPrefixes = [], runCommand = run}
 }
 
 /** @param {string} [context] @param {{runCommand?: TCommandRunner}} [options] */
-export function requireNamedBranch(context = 'Release', {runCommand = run} = {}) {
+export function requireNamedBranch(context = 'Release', { runCommand = run } = {}) {
     const branch = runCommand('git', ['rev-parse', '--abbrev-ref', 'HEAD']);
     if (branch === 'HEAD') {
         throw new Error(`${context} requires a named branch, not detached HEAD`);
@@ -245,7 +245,7 @@ export function writeVersion(version) {
  */
 export function restoreVersionIfChanged(
     expectedVersion,
-    {readVersionFn = readVersion, stderr = process.stderr, writeVersionFn = writeVersion} = {},
+    { readVersionFn = readVersion, stderr = process.stderr, writeVersionFn = writeVersion } = {},
 ) {
     const actualVersion = readVersionFn();
     if (actualVersion === expectedVersion) {
@@ -352,14 +352,14 @@ function releaseTagVersion(tag) {
  * @param {string} candidateSha
  * @param {{remote?: string, runCommand?: TCommandRunner}} [options]
  */
-export function assertVersionNotBehindAncestorRelease(candidateVersion, candidateSha, {remote = 'origin', runCommand = run} = {}) {
+export function assertVersionNotBehindAncestorRelease(candidateVersion, candidateSha, { remote = 'origin', runCommand = run } = {}) {
     if (!/^[0-9a-f]{40}$/u.test(candidateSha)) {
         throw new Error(`Release candidate SHA must be exact, received "${candidateSha}"`);
     }
 
     const candidate = parseComparableSemVer(candidateVersion);
     const shallow = runCommand('git', ['rev-parse', '--is-shallow-repository']).trim();
-    runCommand('git', shallow === 'true' ? ['fetch', '--unshallow', '--tags', remote] : ['fetch', '--tags', remote], {stdio: 'inherit'});
+    runCommand('git', shallow === 'true' ? ['fetch', '--unshallow', '--tags', remote] : ['fetch', '--tags', remote], { stdio: 'inherit' });
     if (runCommand('git', ['rev-parse', '--is-shallow-repository']).trim() === 'true') {
         throw new Error(
             `Release candidate ${candidateSha} still has incomplete shallow history after fetching; ` +
@@ -408,7 +408,7 @@ export function assertVersionNotBehindAncestorRelease(candidateVersion, candidat
 }
 
 /** @param {string} [context] @param {{runCommand?: TCommandRunner}} [options] */
-export function getUpstream(context = 'Release', {runCommand = run} = {}) {
+export function getUpstream(context = 'Release', { runCommand = run } = {}) {
     try {
         const upstream = runCommand('git', ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{upstream}']);
         const separatorIndex = upstream.indexOf('/');
@@ -448,7 +448,7 @@ function assertReleaseMainUpstream(upstream, context) {
  */
 export function getReleaseMainUpstream(
     context = 'Release',
-    {readBranch, readUpstream, requireCurrentBranch = true, runCommand = run} = {},
+    { readBranch, readUpstream, requireCurrentBranch = true, runCommand = run } = {},
 ) {
     if (!requireCurrentBranch) {
         return {
@@ -458,23 +458,23 @@ export function getReleaseMainUpstream(
         };
     }
 
-    const branch = (readBranch ?? ((contextName) => requireNamedBranch(contextName, {runCommand})))(context);
+    const branch = (readBranch ?? ((contextName) => requireNamedBranch(contextName, { runCommand })))(context);
     assertReleaseMainBranchName(branch, context);
 
-    return assertReleaseMainUpstream((readUpstream ?? ((contextName) => getUpstream(contextName, {runCommand})))(context), context);
+    return assertReleaseMainUpstream((readUpstream ?? ((contextName) => getUpstream(contextName, { runCommand })))(context), context);
 }
 
 /** @param {IUpstream} upstream @param {{runCommand?: TCommandRunner}} [options] */
-export function fetchReleaseMain(upstream, {runCommand = run} = {}) {
+export function fetchReleaseMain(upstream, { runCommand = run } = {}) {
     runCommand(
         'git',
         ['fetch', '--no-tags', upstream.remote, `+refs/heads/${upstream.branch}:refs/remotes/${upstream.remote}/${upstream.branch}`],
-        {stdio: 'inherit'},
+        { stdio: 'inherit' },
     );
 }
 
 /** @param {string} commitSha @param {{runCommand?: TCommandRunner, fetchParent?: boolean}} [options] */
-export function getCommitParentSha(commitSha, {runCommand = run, fetchParent = true} = {}) {
+export function getCommitParentSha(commitSha, { runCommand = run, fetchParent = true } = {}) {
     try {
         return runCommand('git', ['rev-parse', '--verify', '--quiet', `${commitSha}^`]);
     } catch (error) {
@@ -482,14 +482,14 @@ export function getCommitParentSha(commitSha, {runCommand = run, fetchParent = t
             throw error;
         }
 
-        runCommand('git', ['fetch', '--depth=2', 'origin', commitSha], {stdio: 'inherit'});
+        runCommand('git', ['fetch', '--depth=2', 'origin', commitSha], { stdio: 'inherit' });
 
         return runCommand('git', ['rev-parse', '--verify', '--quiet', `${commitSha}^`]);
     }
 }
 
 /** @param {string} parentSha @param {string} commitSha @param {{runCommand?: TCommandRunner}} [options] */
-export function isVersionOnlyPackageCommit(parentSha, commitSha, {runCommand = run} = {}) {
+export function isVersionOnlyPackageCommit(parentSha, commitSha, { runCommand = run } = {}) {
     const numstat = runCommand('git', ['diff', '--numstat', parentSha, commitSha]).trim();
     if (!/^1\s+1\s+package\.json$/u.test(numstat)) {
         return false;
@@ -510,8 +510,8 @@ export function isVersionOnlyPackageCommit(parentSha, commitSha, {runCommand = r
 }
 
 /** @param {string} parentSha @param {string} commitSha @param {{context?: string, runCommand?: TCommandRunner}} [options] */
-export function assertVersionOnlyPackageCommit(parentSha, commitSha, {context = 'Release', runCommand = run} = {}) {
-    if (isVersionOnlyPackageCommit(parentSha, commitSha, {runCommand})) {
+export function assertVersionOnlyPackageCommit(parentSha, commitSha, { context = 'Release', runCommand = run } = {}) {
+    if (isVersionOnlyPackageCommit(parentSha, commitSha, { runCommand })) {
         return;
     }
 
@@ -540,7 +540,7 @@ export function getPublicationPolicyCheckArgs(beforeSha, headSha) {
 // nothing, so the before SHA is empty and the scan widens to the head's full
 // history; an unreachable remote makes `ls-remote` fail and aborts the push.
 /** @param {IUpstream} upstream @param {TCommandRunner} runCommand */
-function readUpstreamBeforeSha({branch, remote}, runCommand) {
+function readUpstreamBeforeSha({ branch, remote }, runCommand) {
     const output = runCommand('git', ['ls-remote', remote, `refs/heads/${branch}`]);
 
     return output.split('\n')[0]?.split(/\s+/u)[0]?.trim() ?? '';
@@ -568,7 +568,7 @@ function hasLocalCommit(oid, runCommand) {
  * operator verified, not one this script silently moved underneath them.
  */
 /** @param {string} beforeSha @param {IUpstream} upstream @param {TCommandRunner} runCommand */
-export function assertUpstreamBeforeShaPresent(beforeSha, {branch, remote}, runCommand) {
+export function assertUpstreamBeforeShaPresent(beforeSha, { branch, remote }, runCommand) {
     // A branch the remote does not have yet advertises nothing; the scan then
     // covers the head's full history, which is correct for a new branch.
     if (!beforeSha || hasLocalCommit(beforeSha, runCommand)) {
@@ -595,13 +595,13 @@ export function assertUpstreamBeforeShaPresent(beforeSha, {branch, remote}, runC
  * would run afterwards — cannot happen.
  */
 /** @param {{targetSha?: string, upstream: IUpstream}} options @param {{runCommand?: TCommandRunner}} [runOptions] */
-export function pushReleaseBranch({targetSha: requestedTargetSha, upstream}, {runCommand = run} = {}) {
+export function pushReleaseBranch({ targetSha: requestedTargetSha, upstream }, { runCommand = run } = {}) {
     const targetSha = requestedTargetSha ?? runCommand('git', ['rev-parse', 'HEAD']);
 
     const beforeSha = readUpstreamBeforeSha(upstream, runCommand);
     assertUpstreamBeforeShaPresent(beforeSha, upstream, runCommand);
 
-    runCommand('node', getPublicationPolicyCheckArgs(beforeSha, targetSha), {stdio: 'inherit'});
+    runCommand('node', getPublicationPolicyCheckArgs(beforeSha, targetSha), { stdio: 'inherit' });
 
     runCommand(
         'git',
@@ -610,14 +610,14 @@ export function pushReleaseBranch({targetSha: requestedTargetSha, upstream}, {ru
             upstream.remote,
             `${requestedTargetSha ?? 'HEAD'}:${requestedTargetSha ? `refs/heads/${upstream.branch}` : upstream.branch}`,
         ],
-        {stdio: 'inherit'},
+        { stdio: 'inherit' },
     );
 
     return targetSha;
 }
 
 /** @param {string} ancestorSha @param {string} descendantRef @param {{runCommand?: TCommandRunner}} [options] */
-export function isAncestorCommit(ancestorSha, descendantRef, {runCommand = run} = {}) {
+export function isAncestorCommit(ancestorSha, descendantRef, { runCommand = run } = {}) {
     try {
         runCommand('git', ['merge-base', '--is-ancestor', ancestorSha, descendantRef]);
         return true;
@@ -632,13 +632,13 @@ export function isAncestorCommit(ancestorSha, descendantRef, {runCommand = run} 
 }
 
 /** @param {string} commitSha @param {{runCommand?: TCommandRunner}} [options] @returns {string} */
-export function readPackageJsonAt(commitSha, {runCommand = run} = {}) {
+export function readPackageJsonAt(commitSha, { runCommand = run } = {}) {
     return runCommand('git', ['show', `${commitSha}:package.json`]);
 }
 
 /** @param {string} commitSha @param {{runCommand?: TCommandRunner}} [options] @returns {string} */
-export function readVersionAt(commitSha, {runCommand = run} = {}) {
-    const version = JSON.parse(readPackageJsonAt(commitSha, {runCommand})).version;
+export function readVersionAt(commitSha, { runCommand = run } = {}) {
+    const version = JSON.parse(readPackageJsonAt(commitSha, { runCommand })).version;
     if (typeof version !== 'string') {
         throw new Error(`package.json at ${commitSha} has no string version`);
     }
@@ -655,8 +655,8 @@ const PACKAGE_VERSION_LINE_PATTERN = /^(\s*"version"\s*:\s*")([^"]+)(",?)$/mu;
  * `write-tree` away from the real one.
  */
 /** @param {{parentSha: string, subject: string, version: string}} input @param {{runCommand?: TCommandRunner}} [options] @returns {string} */
-export function createVersionOnlyCommit({parentSha, subject, version}, {runCommand = run} = {}) {
-    const packageJson = `${readPackageJsonAt(parentSha, {runCommand})}\n`;
+export function createVersionOnlyCommit({ parentSha, subject, version }, { runCommand = run } = {}) {
+    const packageJson = `${readPackageJsonAt(parentSha, { runCommand })}\n`;
     const matches = packageJson.match(new RegExp(PACKAGE_VERSION_LINE_PATTERN.source, 'gmu')) ?? [];
     if (matches.length !== 1) {
         throw new Error(`package.json at ${parentSha} must contain exactly one version line, found ${matches.length}`);
@@ -677,12 +677,12 @@ export function createVersionOnlyCommit({parentSha, subject, version}, {runComma
         GIT_INDEX_FILE: indexPath,
     };
     try {
-        runCommand('git', ['read-tree', parentSha], {env});
-        runCommand('git', ['update-index', '--cacheinfo', `100644,${blobSha},package.json`], {env});
-        const treeSha = runCommand('git', ['write-tree'], {env});
+        runCommand('git', ['read-tree', parentSha], { env });
+        runCommand('git', ['update-index', '--cacheinfo', `100644,${blobSha},package.json`], { env });
+        const treeSha = runCommand('git', ['write-tree'], { env });
         return runCommand('git', ['commit-tree', treeSha, '-p', parentSha, '-m', subject]);
     } finally {
-        rmSync(indexPath, {force: true});
+        rmSync(indexPath, { force: true });
     }
 }
 
@@ -696,7 +696,7 @@ export function compareReleaseVersions(left, right) {
  * cutter does so through `assertVersionNotBehindAncestorRelease`.
  */
 /** @param {{runCommand?: TCommandRunner}} [options] @returns {{tag: string, version: string} | null} */
-export function readGreatestReleaseTag({runCommand = run} = {}) {
+export function readGreatestReleaseTag({ runCommand = run } = {}) {
     const tags = runCommand('git', ['for-each-ref', '--format=%(refname:strip=2)', 'refs/tags'])
         .split('\n')
         .map((tag) => tag.trim())
@@ -751,7 +751,7 @@ function readRemoteTagCommitSha(tag, remote, runCommand) {
  * stops the release before anything is dispatched.
  */
 /** @param {{tag: string, targetSha: string, upstream: IUpstream}} options @param {{runCommand?: TCommandRunner}} [runOptions] */
-export function pushReleaseTag({tag, targetSha, upstream}, {runCommand = run} = {}) {
+export function pushReleaseTag({ tag, targetSha, upstream }, { runCommand = run } = {}) {
     const localSha = readLocalTagCommitSha(tag, runCommand);
     if (localSha !== null && localSha !== targetSha) {
         throw new Error(`Local tag ${tag} points at ${localSha}, not release target ${targetSha}; ` + 'delete it before retrying.');
@@ -769,7 +769,7 @@ export function pushReleaseTag({tag, targetSha, upstream}, {runCommand = run} = 
         runCommand('git', ['tag', tag, targetSha]);
     }
 
-    runCommand('git', ['push', upstream.remote, `refs/tags/${tag}`], {stdio: 'inherit'});
+    runCommand('git', ['push', upstream.remote, `refs/tags/${tag}`], { stdio: 'inherit' });
 }
 
 /** @param {string} filePath */
@@ -797,7 +797,7 @@ export function filterIgnoredFiles(files, ignoredPathPrefixes = []) {
 }
 
 /** @param {{ignoredPathPrefixes?: string[], runCommand?: TCommandRunner}} [options] */
-export function listChangedFiles({ignoredPathPrefixes = [], runCommand = run} = {}) {
+export function listChangedFiles({ ignoredPathPrefixes = [], runCommand = run } = {}) {
     const trackedOutput = runCommand('git', ['diff', '--name-only', '--diff-filter=ACDMRTUXB']);
     const stagedOutput = runCommand('git', ['diff', '--cached', '--name-only', '--diff-filter=ACDMRTUXB']);
     const untrackedOutput = runCommand('git', ['ls-files', '--others', '--exclude-standard']);
@@ -836,7 +836,7 @@ function normalizeChangedFileAssertionOptions(contextOrOptions) {
 
 /** @param {string[]} expectedFiles @param {string | IChangedFileAssertionOptions} [contextOrOptions] */
 export function assertChangedFilesMatch(expectedFiles, contextOrOptions = 'Release') {
-    const {context, ignoredPathPrefixes, runCommand} = normalizeChangedFileAssertionOptions(contextOrOptions);
+    const { context, ignoredPathPrefixes, runCommand } = normalizeChangedFileAssertionOptions(contextOrOptions);
     const changedFiles = listChangedFiles({
         ignoredPathPrefixes,
         runCommand,
@@ -859,19 +859,19 @@ export function assertChangedFilesMatch(expectedFiles, contextOrOptions = 'Relea
 }
 
 /** @param {string[]} files @param {{runCommand?: TCommandRunner}} [options] */
-export function stageFiles(files, {runCommand = run} = {}) {
+export function stageFiles(files, { runCommand = run } = {}) {
     if (files.length === 0) {
         throw new Error('Version bump did not produce any file changes');
     }
 
-    runCommand('git', ['add', '--', ...files], {stdio: 'inherit'});
+    runCommand('git', ['add', '--', ...files], { stdio: 'inherit' });
 }
 
 /** @param {string} tag @param {string} remote @param {IRetryOptions} [options] */
 export async function assertTagAbsent(
     tag,
     remote,
-    {attempts = 3, delayMs = 5_000, runCommand = run, sleepFn = sleep, stderr = process.stderr} = {},
+    { attempts = 3, delayMs = 5_000, runCommand = run, sleepFn = sleep, stderr = process.stderr } = {},
 ) {
     const localStatus = (() => {
         try {

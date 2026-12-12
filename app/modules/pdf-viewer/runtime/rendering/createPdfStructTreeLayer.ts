@@ -1,5 +1,5 @@
-import {PDF_ANNOTATION_ELEMENT_ID_PREFIX} from '@app/modules/pdf-viewer/dom/pdfViewerDom';
-import type {IPdfPage} from '@app/types/pdfDocument';
+import { PDF_ANNOTATION_ELEMENT_ID_PREFIX } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
+import type { IPdfPage } from '@app/types/pdfDocument';
 
 export interface IPdfStructTreeAriaOptions {
     enableLinkOwnership?: boolean | undefined;
@@ -92,8 +92,8 @@ interface IAnnotationLeafRef {
 }
 
 type TBuiltChildPart =
-    | {readonly kind: 'content'; readonly id: string}
-    | {readonly kind: 'annotation'; readonly id: string}
+    | { readonly kind: 'content'; readonly id: string }
+    | { readonly kind: 'annotation'; readonly id: string }
     | {
           readonly kind: 'element';
           readonly element: HTMLSpanElement;
@@ -239,55 +239,55 @@ function resolveAriaRole(
     headingLevel: number | null;
 } {
     if (role.length === 0 || role === 'Root') {
-        return {ariaRole: null, headingLevel: null};
+        return { ariaRole: null, headingLevel: null };
     }
 
     const headingMatch = HEADING_ROLE_PATTERN.exec(role);
     if (headingMatch) {
         const level = Number.parseInt(headingMatch[1]!, 10);
         if (Number.isFinite(level) && level >= 1 && level <= MAX_HEADING_LEVEL) {
-            return {ariaRole: 'heading', headingLevel: level};
+            return { ariaRole: 'heading', headingLevel: level };
         }
-        return {ariaRole: 'heading', headingLevel: null};
+        return { ariaRole: 'heading', headingLevel: null };
     }
 
     switch (role) {
         case 'Document':
         case 'DocumentFragment':
-            return {ariaRole: 'document', headingLevel: null};
+            return { ariaRole: 'document', headingLevel: null };
         case 'Part':
         case 'Index':
-            return {ariaRole: 'group', headingLevel: null};
+            return { ariaRole: 'group', headingLevel: null };
         case 'Art':
-            return {ariaRole: 'article', headingLevel: null};
+            return { ariaRole: 'article', headingLevel: null };
         case 'Sect':
-            return {ariaRole: hasAccessibleName ? 'region' : 'group', headingLevel: null};
+            return { ariaRole: hasAccessibleName ? 'region' : 'group', headingLevel: null };
         case 'Aside':
-            return {ariaRole: 'complementary', headingLevel: null};
+            return { ariaRole: 'complementary', headingLevel: null };
         case 'BlockQuote':
-            return {ariaRole: 'blockquote', headingLevel: null};
+            return { ariaRole: 'blockquote', headingLevel: null };
         case 'Caption':
-            return {ariaRole: 'caption', headingLevel: null};
+            return { ariaRole: 'caption', headingLevel: null };
         case 'TOC':
         case 'L':
-            return {ariaRole: 'list', headingLevel: null};
+            return { ariaRole: 'list', headingLevel: null };
         case 'TOCI':
         case 'LI':
-            return {ariaRole: 'listitem', headingLevel: null};
+            return { ariaRole: 'listitem', headingLevel: null };
         case 'Title':
-            return {ariaRole: 'heading', headingLevel: 1};
+            return { ariaRole: 'heading', headingLevel: 1 };
         case 'P':
-            return {ariaRole: 'paragraph', headingLevel: null};
+            return { ariaRole: 'paragraph', headingLevel: null };
         case 'H':
-            return {ariaRole: 'heading', headingLevel: null};
+            return { ariaRole: 'heading', headingLevel: null };
         case 'Table':
-            return {ariaRole: 'table', headingLevel: null};
+            return { ariaRole: 'table', headingLevel: null };
         case 'THead':
         case 'TBody':
         case 'TFoot':
-            return {ariaRole: 'rowgroup', headingLevel: null};
+            return { ariaRole: 'rowgroup', headingLevel: null };
         case 'TR':
-            return {ariaRole: 'row', headingLevel: null};
+            return { ariaRole: 'row', headingLevel: null };
         case 'TH': {
             const normalizedScope = scope?.trim().toLowerCase();
             return {
@@ -296,28 +296,28 @@ function resolveAriaRole(
             };
         }
         case 'TD':
-            return {ariaRole: 'cell', headingLevel: null};
+            return { ariaRole: 'cell', headingLevel: null };
         case 'Note':
         case 'FENote':
-            return {ariaRole: 'note', headingLevel: null};
+            return { ariaRole: 'note', headingLevel: null };
         case 'Code':
-            return {ariaRole: 'code', headingLevel: null};
+            return { ariaRole: 'code', headingLevel: null };
         case 'Em':
-            return {ariaRole: 'emphasis', headingLevel: null};
+            return { ariaRole: 'emphasis', headingLevel: null };
         case 'Strong':
-            return {ariaRole: 'strong', headingLevel: null};
+            return { ariaRole: 'strong', headingLevel: null };
         case 'Sub':
-            return {ariaRole: 'subscript', headingLevel: null};
+            return { ariaRole: 'subscript', headingLevel: null };
         case 'Link':
-            return {ariaRole: 'link', headingLevel: null};
+            return { ariaRole: 'link', headingLevel: null };
         case 'Figure':
-            return {ariaRole: 'figure', headingLevel: null};
+            return { ariaRole: 'figure', headingLevel: null };
         case 'Formula':
-            return {ariaRole: 'math', headingLevel: null};
+            return { ariaRole: 'math', headingLevel: null };
         case 'Form':
-            return {ariaRole: hasAccessibleName ? 'form' : 'group', headingLevel: null};
+            return { ariaRole: hasAccessibleName ? 'form' : 'group', headingLevel: null };
         default:
-            return {ariaRole: null, headingLevel: null};
+            return { ariaRole: null, headingLevel: null };
     }
 }
 
@@ -345,8 +345,8 @@ function createBuildFrame(node: Record<string, unknown>, depth: number, parentFr
     const short = normalizeTextValue(node.short);
     const structId = typeof node.structId === 'string' && node.structId.trim().length > 0 ? node.structId : null;
     const scope = typeof node.scope === 'string' ? node.scope : null;
-    const {ariaRole, headingLevel} = isRoot
-        ? {ariaRole: null, headingLevel: null}
+    const { ariaRole, headingLevel } = isRoot
+        ? { ariaRole: null, headingLevel: null }
         : resolveAriaRole(rawRole, scope, Boolean(alt ?? actualText));
     const isTableCell = rawRole === 'TH' || rawRole === 'TD';
     const childItems = Array.isArray(node.children) ? node.children : [];
@@ -388,7 +388,7 @@ function createBuildFrame(node: Record<string, unknown>, depth: number, parentFr
  * native annotation anchors.
  */
 export function createPdfStructTreeLayer(options: ICreatePdfStructTreeLayerOptions): IPdfStructTreeLayer {
-    const {page} = options;
+    const { page } = options;
     const dims = resolveRawDims(options.rawDims);
     const instanceId = ++nextInstanceId;
     const pageTag = Number.isFinite(page.pageNumber) ? Math.max(0, Math.trunc(page.pageNumber)) : 0;
@@ -462,13 +462,13 @@ export function createPdfStructTreeLayer(options: ICreatePdfStructTreeLayerOptio
                     if (leafType === 'content') {
                         if (!claimedContentIds.has(leafId)) {
                             claimedContentIds.add(leafId);
-                            frame.builtParts.push({kind: 'content', id: leafId});
+                            frame.builtParts.push({ kind: 'content', id: leafId });
                             frame.hasSemanticContent = true;
                         }
                     } else if (leafType === 'annotation' || leafType === 'object') {
                         if (!claimedAnnotationIds.has(leafId)) {
                             claimedAnnotationIds.add(leafId);
-                            frame.builtParts.push({kind: 'annotation', id: leafId});
+                            frame.builtParts.push({ kind: 'annotation', id: leafId });
                             frame.hasSemanticContent = true;
                         }
                     }
@@ -540,7 +540,7 @@ export function createPdfStructTreeLayer(options: ICreatePdfStructTreeLayerOptio
             let firstContentId: string | null = null;
             const allPartsAreContent = frame.builtParts.length > 0 && frame.builtParts.every((part) => part.kind === 'content');
             const frameAnnotations: IAnnotationLeafRef[] = [];
-            const linkOwnedCandidates: Array<{readonly id: string; readonly element: HTMLSpanElement}> = [];
+            const linkOwnedCandidates: Array<{ readonly id: string; readonly element: HTMLSpanElement }> = [];
 
             if (!frame.isRoot && !frame.isLink && allPartsAreContent) {
                 const contentIds: string[] = [];
@@ -560,7 +560,7 @@ export function createPdfStructTreeLayer(options: ICreatePdfStructTreeLayerOptio
                         if (frame.isLink) {
                             const childId = allocateDomId();
                             contentSpan.id = childId;
-                            linkOwnedCandidates.push({id: childId, element: contentSpan});
+                            linkOwnedCandidates.push({ id: childId, element: contentSpan });
                         }
                         element.append(contentSpan);
                     } else if (part.kind === 'annotation') {
@@ -581,7 +581,7 @@ export function createPdfStructTreeLayer(options: ICreatePdfStructTreeLayerOptio
                         if (frame.isLink) {
                             const childId = part.element.id || allocateDomId();
                             part.element.id = childId;
-                            linkOwnedCandidates.push({id: childId, element: part.element});
+                            linkOwnedCandidates.push({ id: childId, element: part.element });
                         }
                         element.append(part.element);
                     }
@@ -598,7 +598,7 @@ export function createPdfStructTreeLayer(options: ICreatePdfStructTreeLayerOptio
                         fallbackLang: frame.lang ?? entry.fallbackLang,
                     }));
                 } else {
-                    const linkOwnershipState: ILinkOwnershipState | null = frame.isLink ? {activeOwnerAnnotationId: null} : null;
+                    const linkOwnershipState: ILinkOwnershipState | null = frame.isLink ? { activeOwnerAnnotationId: null } : null;
                     for (const entry of frameAnnotations) {
                         const ownedChildIds: string[] = [];
                         if (frame.isLink) {

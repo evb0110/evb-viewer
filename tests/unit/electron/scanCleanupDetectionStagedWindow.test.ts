@@ -1,25 +1,25 @@
-import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
-import {copyFile, mkdir, mkdtemp, open as fsOpen, readFile, readdir, rename, rm, stat, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {runScanCleanupDetection, type IScanCleanupDetectionRetention} from '@evb/scan-cleanup/core/detection';
-import type {IScanCleanupDetectionRequest} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
+import { copyFile, mkdir, mkdtemp, open as fsOpen, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { runScanCleanupDetection, type IScanCleanupDetectionRetention } from '@evb/scan-cleanup/core/detection';
+import type { IScanCleanupDetectionRequest } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { requirePageNumber } from '@contracts/pageNumbers';
 import type {
     INativeScanCleanupManifestV3,
     INativeScanCleanupPageV3,
     TNativeScanCleanupProgressV3,
 } from '@contracts/scan-cleanup/nativeProtocolV3';
-import type {TScanCleanupRunSidecar} from '@evb/scan-cleanup/core/types';
-import {createArrayBackedPdfPageSizeStore, type IPdfPageSize} from '@evb/scan-cleanup/core/pdfPageSizes';
+import type { TScanCleanupRunSidecar } from '@evb/scan-cleanup/core/types';
+import { createArrayBackedPdfPageSizeStore, type IPdfPageSize } from '@evb/scan-cleanup/core/pdfPageSizes';
 
 const MIB = 1024 * 1024;
 const PNG_1X1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 
 const fileSystem = {
     copyFile,
-    mkdir: async (path: string, options?: {recursive?: boolean}) => {
+    mkdir: async (path: string, options?: { recursive?: boolean }) => {
         await mkdir(path, options);
         return undefined;
     },
@@ -48,7 +48,7 @@ const fileSystem = {
 };
 
 const dirs: string[] = [];
-const resultStores: Array<{close: () => Promise<void>}> = [];
+const resultStores: Array<{ close: () => Promise<void> }> = [];
 
 afterEach(async () => {
     await Promise.all(resultStores.splice(0).map((store) => store.close()));
@@ -126,8 +126,8 @@ function createHarness(tempDir: string, options: IHarnessOptions) {
     const scratchPaths: string[] = [];
     let peakResident = 0;
     const stagedPath = (pageNumber: number, dpi: number) => join(tempDir, `page-${String(pageNumber)}-${String(dpi)}.png`);
-    const retention: IScanCleanupDetectionRetention<{id: string}> = {
-        openDocument: vi.fn(async () => ({id: 'document'})),
+    const retention: IScanCleanupDetectionRetention<{ id: string }> = {
+        openDocument: vi.fn(async () => ({ id: 'document' })),
         pageCount: vi.fn(async () => options.pageSizes.length),
         pageSizeStore: vi.fn(async () => createArrayBackedPdfPageSizeStore(options.pageSizes)),
         rasterPages: vi.fn(async () => ({
@@ -140,7 +140,7 @@ function createHarness(tempDir: string, options: IHarnessOptions) {
             // `rm` refuses a directory unless it is recursive, so this is the
             // one refusal a test can stage on any filesystem.
             if (options.undeletableScratchPages?.has(pageNumber)) {
-                await mkdir(path, {recursive: true});
+                await mkdir(path, { recursive: true });
             }
             scratchPaths.push(path);
             return path;
@@ -163,7 +163,7 @@ function createHarness(tempDir: string, options: IHarnessOptions) {
         releaseRaster: vi.fn(async (_document, pageNumber, dpi) => {
             releasedPages.push(pageNumber);
             resident.delete(pageNumber);
-            await rm(stagedPath(pageNumber, dpi), {force: true});
+            await rm(stagedPath(pageNumber, dpi), { force: true });
         }),
         release: vi.fn(async () => undefined),
     };
@@ -272,7 +272,7 @@ function createLeaseSidecar(
             let completedPages = 0;
             let nextIndex = 0;
             await Promise.all(
-                Array.from({length: Math.min(options.concurrency ?? 1, manifest.stagedInputWindow ?? 1, totalPages)}, async () => {
+                Array.from({ length: Math.min(options.concurrency ?? 1, manifest.stagedInputWindow ?? 1, totalPages) }, async () => {
                     while (nextIndex < totalPages) {
                         const manifestIndex = nextIndex;
                         const page = manifest.pages[manifestIndex]!;
@@ -325,7 +325,7 @@ function createLeaseSidecar(
                     confidence: 0.8,
                     // Progress carries a cutter only for the pages that have one:
                     // the protocol has no null here, unlike page metadata.
-                    ...(sourcePageNumber % 3 === 0 ? {cutterXPx: 100} : {}),
+                    ...(sourcePageNumber % 3 === 0 ? { cutterXPx: 100 } : {}),
                     reconciled: true,
                     clusterAgreement: 1,
                 });
@@ -363,7 +363,7 @@ describe('runScanCleanupDetection staged raster window', () => {
         // 188-MiB budget. The document needs 1.6 GiB; a two-page window needs
         // 104 MiB.
         const harness = createHarness(tempDir, {
-            pageSizes: Array.from({length: pageCount}, (_, index) => ({
+            pageSizes: Array.from({ length: pageCount }, (_, index) => ({
                 pageNumber: index + 1,
                 xPoints: 0,
                 yPoints: 0,
@@ -374,7 +374,7 @@ describe('runScanCleanupDetection staged raster window', () => {
             availableScratchBytes: 700 * MIB,
             rasterConcurrency: 2,
         });
-        const sidecar = createLeaseSidecar({concurrency: 2});
+        const sidecar = createLeaseSidecar({ concurrency: 2 });
         const log = vi.fn();
 
         const detection = await runScanCleanupDetection(
@@ -382,13 +382,13 @@ describe('runScanCleanupDetection staged raster window', () => {
             new AbortController().signal,
             harness.retention,
             harness.dependencies(sidecar.runSidecar),
-            {rasterConcurrency: 2},
+            { rasterConcurrency: 2 },
             () => undefined,
             log,
         );
         resultStores.push(detection.resultStore);
 
-        expect(detection.results.map((result) => result.pageNumber)).toEqual(Array.from({length: pageCount}, (_, index) => index + 1));
+        expect(detection.results.map((result) => result.pageNumber)).toEqual(Array.from({ length: pageCount }, (_, index) => index + 1));
         const diagnostics = admissionDiagnostics(log);
         expect(diagnostics.admitted).toBe(true);
         expect(diagnostics.wholeDocumentBytes as number).toBeGreaterThan(diagnostics.budgetBytes as number);
@@ -397,7 +397,7 @@ describe('runScanCleanupDetection staged raster window', () => {
     });
 
     it('produces identical output at window sizes of one, two and normal concurrency', async () => {
-        const pageSizes = Array.from({length: 9}, (_, index) => ({
+        const pageSizes = Array.from({ length: 9 }, (_, index) => ({
             pageNumber: index + 1,
             xPoints: 0,
             yPoints: 0,
@@ -429,7 +429,7 @@ describe('runScanCleanupDetection staged raster window', () => {
                     new AbortController().signal,
                     harness.retention,
                     harness.dependencies(sidecar.runSidecar),
-                    {rasterConcurrency: 2},
+                    { rasterConcurrency: 2 },
                     () => undefined,
                     log,
                 );
@@ -465,7 +465,7 @@ describe('runScanCleanupDetection staged raster window', () => {
         dirs.push(tempDir);
         const controller = new AbortController();
         const harness = createHarness(tempDir, {
-            pageSizes: Array.from({length: 12}, (_, index) => ({
+            pageSizes: Array.from({ length: 12 }, (_, index) => ({
                 pageNumber: index + 1,
                 xPoints: 0,
                 yPoints: 0,
@@ -491,7 +491,7 @@ describe('runScanCleanupDetection staged raster window', () => {
                 controller.signal,
                 harness.retention,
                 harness.dependencies(sidecar.runSidecar),
-                {rasterConcurrency: 2},
+                { rasterConcurrency: 2 },
                 publish,
             ),
         ).rejects.toThrow('canceled by the user');
@@ -499,7 +499,7 @@ describe('runScanCleanupDetection staged raster window', () => {
         expect(harness.resident.size).toBe(0);
         expect(new Set(harness.releasedPages)).toEqual(new Set(harness.renderedPages));
         // Nothing was published as a completed detection.
-        expect(publish.mock.calls.every(([, progress]) => (progress as {stage: string}).stage !== 'completed')).toBe(true);
+        expect(publish.mock.calls.every(([, progress]) => (progress as { stage: string }).stage !== 'completed')).toBe(true);
         expect(harness.retention.release).toHaveBeenCalledOnce();
     });
 
@@ -533,7 +533,7 @@ describe('runScanCleanupDetection staged raster window', () => {
                     inputPath = JSON.parse(await readFile(manifestPath, 'utf8')).pages[0].inputPath;
                     throw error;
                 }),
-                {rasterConcurrency: 1},
+                { rasterConcurrency: 1 },
                 () => undefined,
             ),
         ).rejects.toBe(error);

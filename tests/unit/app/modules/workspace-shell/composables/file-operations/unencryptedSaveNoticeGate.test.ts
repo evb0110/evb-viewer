@@ -1,11 +1,11 @@
-import {describe, expect, it, vi} from 'vitest';
-import {ref} from 'vue';
+import { describe, expect, it, vi } from 'vitest';
+import { ref } from 'vue';
 import {
     unencryptedSaveNoticeGate,
     type IUnencryptedSaveNoticeDependencies,
 } from '@app/modules/workspace-shell/composables/file-operations/unencryptedSaveNoticeGate';
-import {requireDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
+import { requireDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 
 function createNoticeDeps(overrides: Partial<IUnencryptedSaveNoticeDependencies> = {}): IUnencryptedSaveNoticeDependencies {
     return {

@@ -1,6 +1,6 @@
-import type {TFitMode, TPdfViewRotation, TPdfViewMode, TZoomMode} from '@contracts/shared';
-import type {TDocumentSidebarTab} from '@app/modules/document-viewer/public';
-import type {TScanCleanupPageOutputMapping} from '@contracts/scan-cleanup/domain';
+import type { TFitMode, TPdfViewRotation, TPdfViewMode, TZoomMode } from '@contracts/shared';
+import type { TDocumentSidebarTab } from '@app/modules/document-viewer/public';
+import type { TScanCleanupPageOutputMapping } from '@contracts/scan-cleanup/domain';
 
 export type TTabTemperature = 'hot' | 'warm' | 'cold';
 export type TDocumentSurfaceMode = 'reader' | 'scan-cleanup';

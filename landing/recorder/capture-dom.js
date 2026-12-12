@@ -1,7 +1,7 @@
 // Page-side capture: prepares the live DOM so dom-to-svg reproduces what the browser paints,
 // captures, then undoes every change. Injected together with d2s.bundle.js.
 // Every correction is made IN PLACE (same stacking context, same clipping) so later paint order is right.
-window.__filmCapture = async function filmCapture({width, height: viewportHeight, prefix, fullPage}) {
+window.__filmCapture = async function filmCapture({ width, height: viewportHeight, prefix, fullPage }) {
     const undo = [];
     const setStyle = (el, props) => {
         const old = {};
@@ -24,7 +24,7 @@ window.__filmCapture = async function filmCapture({width, height: viewportHeight
     };
 
     // Resolve any CSS colour (oklch, color-mix, ...) to rgba() via a 1x1 canvas.
-    const ctx = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
+    const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
     const toRgb = (color) => {
         ctx.clearRect(0, 0, 1, 1);
         ctx.fillStyle = '#000';
@@ -74,7 +74,7 @@ window.__filmCapture = async function filmCapture({width, height: viewportHeight
 
     // 1. Development-only chrome.
     for (const el of document.querySelectorAll('#nuxt-devtools-container, nuxt-devtools-frame, #nuxt-devtools-anchor')) {
-        setStyle(el, {display: 'none'});
+        setStyle(el, { display: 'none' });
     }
 
     // 2. Unroll inner scroll containers for full-page captures.
@@ -103,7 +103,7 @@ window.__filmCapture = async function filmCapture({width, height: viewportHeight
     for (const el of document.querySelectorAll('body *')) {
         const cs = getComputedStyle(el);
         if (/inset\((50|100)%\)/.test(cs.clipPath) || /rect\(0px,? 0px,? 0px,? 0px\)/.test(cs.clip)) {
-            setStyle(el, {visibility: 'hidden'});
+            setStyle(el, { visibility: 'hidden' });
         }
     }
 
@@ -146,7 +146,7 @@ window.__filmCapture = async function filmCapture({width, height: viewportHeight
         if (!r.width || !r.height) {
             continue;
         }
-        setStyle(el, {'border-radius': `${Math.min(r.width, r.height) / 2}px`});
+        setStyle(el, { 'border-radius': `${Math.min(r.width, r.height) / 2}px` });
     }
 
     // 2e. overflow:hidden + rounded parent: dom-to-svg does not clip children, so give children that
@@ -168,7 +168,7 @@ window.__filmCapture = async function filmCapture({width, height: viewportHeight
                 Math.abs(c.width - r.width) < 1.5 &&
                 Math.abs(c.height - r.height) < 1.5
             ) {
-                setStyle(child, {'border-radius': cs.borderRadius});
+                setStyle(child, { 'border-radius': cs.borderRadius });
             }
         }
     }
@@ -198,7 +198,7 @@ window.__filmCapture = async function filmCapture({width, height: viewportHeight
         img.style.height = `${r.height}px`;
         img.src = url;
         addNode(img, (n) => cv.before(n));
-        setStyle(cv, {display: 'none'});
+        setStyle(cv, { display: 'none' });
     }
 
     // 3a. dom-to-svg paints in DOM order and ignores z-index, so a fixed element covering the viewport
@@ -214,7 +214,7 @@ window.__filmCapture = async function filmCapture({width, height: viewportHeight
         }
         for (const other of document.querySelectorAll('body *')) {
             if (!el.contains(other) && !other.contains(el)) {
-                setStyle(other, {visibility: 'hidden'});
+                setStyle(other, { visibility: 'hidden' });
             }
         }
         break;
@@ -249,7 +249,7 @@ window.__filmCapture = async function filmCapture({width, height: viewportHeight
         img.style.objectFit = cs.objectFit === 'fill' ? 'contain' : cs.objectFit;
         img.src = frame;
         addNode(img, (n) => video.before(n));
-        setStyle(video, {display: 'none'});
+        setStyle(video, { display: 'none' });
     }
 
     // 3b2. Images with blob: URLs (EVB Viewer's scan cleanup previews) only exist in the app's session,
@@ -326,7 +326,7 @@ window.__filmCapture = async function filmCapture({width, height: viewportHeight
         });
         box.append(bar, knob);
         addNode(box, (n) => range.before(n));
-        setStyle(range, {display: 'none'});
+        setStyle(range, { display: 'none' });
     }
 
     // 3d. dom-to-svg turns a linear-gradient without a direction into a zero-length gradient that paints
@@ -338,7 +338,7 @@ window.__filmCapture = async function filmCapture({width, height: viewportHeight
         }
         const fixed = image.replace(/linear-gradient\((?!\s*(?:to\s|-?[\d.]+(?:deg|turn|rad|grad)))/g, 'linear-gradient(180.01deg, ');
         if (fixed !== image) {
-            setStyle(el, {'background-image': fixed});
+            setStyle(el, { 'background-image': fixed });
         }
     }
 
@@ -384,7 +384,7 @@ window.__filmCapture = async function filmCapture({width, height: viewportHeight
         for (let guard = 0; guard < 60 && MODERN.test(fixed); guard++) {
             fixed = fixed.replace(MODERN, (c) => toRgb(c));
         }
-        setStyle(el, {'background-image': fixed});
+        setStyle(el, { 'background-image': fixed });
     }
 
     // 6. CSS-mask icons (Iconify CSS mode) -> <img> child inside the icon element itself.
@@ -484,7 +484,7 @@ window.__filmCapture = async function filmCapture({width, height: viewportHeight
             maxWidth: 'none',
         });
         if (cs.position === 'static') {
-            setStyle(el, {position: 'relative'});
+            setStyle(el, { position: 'relative' });
         }
         // A frozen rotation differs per state and makes the ring jump between frames; record it at rest.
         setStyle(el, {
@@ -536,7 +536,7 @@ window.__filmCapture = async function filmCapture({width, height: viewportHeight
             replaced = true;
         }
         if (replaced) {
-            setStyle(el, {'box-shadow': 'none'});
+            setStyle(el, { 'box-shadow': 'none' });
         }
     }
 
@@ -779,8 +779,8 @@ window.__filmCapture = async function filmCapture({width, height: viewportHeight
     }
 
     // Capture.
-    const {documentToSVG, inlineResources} = window.__domToSvg;
-    const doc = documentToSVG(document, {captureArea: new DOMRect(areaLeft, areaTop, areaRight - areaLeft, areaBottom - areaTop)});
+    const { documentToSVG, inlineResources } = window.__domToSvg;
+    const doc = documentToSVG(document, { captureArea: new DOMRect(areaLeft, areaTop, areaRight - areaLeft, areaBottom - areaTop) });
     const root = doc.documentElement;
     for (const t of transformed) {
         t.el.classList.remove(t.cls);

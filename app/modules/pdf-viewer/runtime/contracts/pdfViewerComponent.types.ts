@@ -1,6 +1,6 @@
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import type {IAnnotationContextMenuPayload} from '@app/modules/pdf-viewer/engine/annotationContextMenuPayload';
-import type {IAnnotationCreationFailureReport} from '@app/modules/pdf-viewer/engine/annotations/annotationCreationOutcome';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import type { IAnnotationContextMenuPayload } from '@app/modules/pdf-viewer/engine/annotationContextMenuPayload';
+import type { IAnnotationCreationFailureReport } from '@app/modules/pdf-viewer/engine/annotations/annotationCreationOutcome';
 import type {
     IAnnotationCommentSummary,
     IAnnotationEditorState,
@@ -9,10 +9,10 @@ import type {
     TAnnotationSettingChange,
     TAnnotationTool,
 } from '@app/types/annotations';
-import type {IZoomStateAccess, TPdfViewRotation, TPdfViewMode} from '@contracts/shared';
-import type {IPdfPageMatches, IPdfSearchMatch, TPdfSource} from '@app/types/pdfUi';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {TPdfRasterDisplayProfile} from '@app/types/pdfRasterDisplayProfile';
+import type { IZoomStateAccess, TPdfViewRotation, TPdfViewMode } from '@contracts/shared';
+import type { IPdfPageMatches, IPdfSearchMatch, TPdfSource } from '@app/types/pdfUi';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { TPdfRasterDisplayProfile } from '@app/types/pdfRasterDisplayProfile';
 
 export interface IPdfViewerProps {
     src: TPdfSource | null;
@@ -65,5 +65,5 @@ export interface IPdfViewerEmit {
             clientY: number;
         },
     ): void;
-    (e: 'initial-visual-ready', payload: {pageNumber: number}): void;
+    (e: 'initial-visual-ready', payload: { pageNumber: number }): void;
 }

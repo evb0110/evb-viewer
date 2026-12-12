@@ -1,9 +1,9 @@
-import {describe, expect, it, vi} from 'vitest';
-import {readFileSync} from 'fs';
+import { describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'fs';
 import * as contractsSearch from '@contracts/search';
 import * as pdfSearchCore from '@pdf-core';
-import {foldSearchMarks, searchMarkFolds, SearchTextBudgetError} from '@pdf-core/pdfSearchAlgorithms';
-import {matchPdfSearchPageWindow} from '@pdf-core/matchPdfSearchPageWindow';
+import { foldSearchMarks, searchMarkFolds, SearchTextBudgetError } from '@pdf-core/pdfSearchAlgorithms';
+import { matchPdfSearchPageWindow } from '@pdf-core/matchPdfSearchPageWindow';
 
 const {
     buildPdfSearchExcerpt,
@@ -126,19 +126,19 @@ const RECORDED_PDFJS_LINE_ITEMS = [
     ' ',
     Array(6).fill('aaaaaaaaa').join(' '),
     ' ',
-    ...Array.from({length: 21}, () => ['aaaaaaaaa', ' ']).flat(),
+    ...Array.from({ length: 21 }, () => ['aaaaaaaaa', ' ']).flat(),
     Array(12).fill('aaaaaaaaa').join(' '),
 ];
 
 describe('assembleSearchablePageText', () => {
     it('joins adjacent PDF.js items with stable separators and line breaks', () => {
         const assembled = assembleSearchablePageText([
-            {text: 'hello'},
+            { text: 'hello' },
             {
                 text: 'world',
                 separatorAfter: 'line',
             },
-            {text: 'again'},
+            { text: 'again' },
         ]);
         expect(assembled).toMatchObject({
             text: 'hello world\nagain',
@@ -164,7 +164,7 @@ describe('assembleSearchablePageText', () => {
     });
 
     it('assembles a page of 400 long lines without exhausting the stack', () => {
-        const items = Array.from({length: 400}, () =>
+        const items = Array.from({ length: 400 }, () =>
             RECORDED_PDFJS_LINE_ITEMS.map((text, index) => ({
                 text,
                 separatorAfter: index === RECORDED_PDFJS_LINE_ITEMS.length - 1 ? ('line' as const) : ('none' as const),
@@ -177,7 +177,7 @@ describe('assembleSearchablePageText', () => {
     });
 
     it('keeps identical lines at different heights as separate text', () => {
-        const items = Array.from({length: 400}, (_line, line) =>
+        const items = Array.from({ length: 400 }, (_line, line) =>
             RECORDED_PDFJS_LINE_ITEMS.map((text, index) => ({
                 text,
                 separatorAfter: index === RECORDED_PDFJS_LINE_ITEMS.length - 1 ? ('line' as const) : ('none' as const),
@@ -198,7 +198,7 @@ describe('assembleSearchablePageText', () => {
                     text: 'Cafe\u0301 ex-',
                     separatorAfter: 'line',
                 },
-                {text: '\uFB01le'},
+                { text: '\uFB01le' },
             ]).text,
         ).toBe('Cafe\u0301 ex\uFB01le');
     });
@@ -227,8 +227,8 @@ describe('findPdfSearchMatches', () => {
     });
 
     it('preserves source offsets in unchanged Hangul clusters and reordered leading marks', () => {
-        expect(findPdfSearchMatches('X각ᆨ', 'ᆨ')).toEqual([{startOffset: 2, endOffset: 3}]);
-        expect(findPdfSearchMatches('\u0315\u0300a', '\u0300')).toEqual([{startOffset: 0, endOffset: 2}]);
+        expect(findPdfSearchMatches('X각ᆨ', 'ᆨ')).toEqual([{ startOffset: 2, endOffset: 3 }]);
+        expect(findPdfSearchMatches('\u0315\u0300a', '\u0300')).toEqual([{ startOffset: 0, endOffset: 2 }]);
     });
 
     describe('cumulative 8 MiB normalization limit', () => {
@@ -236,13 +236,13 @@ describe('findPdfSearchMatches', () => {
         // Folding ﬃ into ffi changes its UTF-16 length, so the offset mapper
         // can detect the change without comparing the contents of a huge group.
         const largeGroup = `\uFB03${'\u{E0100}'.repeat((8 * 1024 * 1024 - 4) / 4)}`;
-        const options = {useRegex: true, matchCase: true};
+        const options = { useRegex: true, matchCase: true };
 
         it('accepts exactly 8 MiB across two NFC groups', () => {
             // The ASCII starter and folded ligature use four UTF-8 bytes.
             const text = `a${largeGroup}`;
 
-            expect(findPdfSearchMatches(text, 'ffi', options)).toEqual([{startOffset: 1, endOffset: text.length}]);
+            expect(findPdfSearchMatches(text, 'ffi', options)).toEqual([{ startOffset: 1, endOffset: text.length }]);
         });
 
         it('rejects 8 MiB plus one byte across two NFC groups', () => {
@@ -260,7 +260,7 @@ describe('findPdfSearchMatches', () => {
         ['\uFFFFb', /b|(?:)/gu],
         ['😀', /\uDE00|(?:)/g],
     ])('finds the next nonempty regex match in %j', (text, matcher) => {
-        expect(findPdfSearchMatches(text, matcher)).toEqual([{startOffset: 1, endOffset: 2}]);
+        expect(findPdfSearchMatches(text, matcher)).toEqual([{ startOffset: 1, endOffset: 2 }]);
     });
 
     it.each([0, 1])('stops before the first regex hit at a %i ms deadline', (regexBudgetMs) => {
@@ -269,7 +269,7 @@ describe('findPdfSearchMatches', () => {
             .mockReturnValue(1_000 + regexBudgetMs)
             .mockReturnValueOnce(1_000);
         try {
-            const matches = iteratePdfSearchMatches('a', /a/u, {useRegex: true, regexBudgetMs});
+            const matches = iteratePdfSearchMatches('a', /a/u, { useRegex: true, regexBudgetMs });
             expect(() => matches.next()).toThrow(SearchRegexLimitError);
         } finally {
             now.mockRestore();
@@ -287,7 +287,7 @@ describe('findPdfSearchMatches', () => {
                 endOffset: 7,
             },
         ]);
-        expect(findPdfSearchMatches('Foo foo f.o', 'foo', {matchCase: true})).toEqual([
+        expect(findPdfSearchMatches('Foo foo f.o', 'foo', { matchCase: true })).toEqual([
             {
                 startOffset: 4,
                 endOffset: 7,
@@ -314,7 +314,7 @@ describe('findPdfSearchMatches', () => {
     );
 
     it('skips empty Unicode matches without revisiting an astral character', () => {
-        expect(findPdfSearchMatches('😀', '(?:)', {useRegex: true})).toEqual([]);
+        expect(findPdfSearchMatches('😀', '(?:)', { useRegex: true })).toEqual([]);
         expect(
             findPdfSearchMatches('😀😀a', 'a|(?:)', {
                 useRegex: true,
@@ -329,7 +329,7 @@ describe('findPdfSearchMatches', () => {
     });
 
     it('uses Unicode-aware whole-word boundaries', () => {
-        expect(findPdfSearchMatches('cat bobcat кот cat_1 кот!', 'кот', {wholeWord: true})).toEqual([
+        expect(findPdfSearchMatches('cat bobcat кот cat_1 кот!', 'кот', { wholeWord: true })).toEqual([
             {
                 startOffset: 11,
                 endOffset: 14,
@@ -339,7 +339,7 @@ describe('findPdfSearchMatches', () => {
                 endOffset: 24,
             },
         ]);
-        expect(findPdfSearchMatches('cat bobcat cat!', 'cat', {wholeWord: true})).toEqual([
+        expect(findPdfSearchMatches('cat bobcat cat!', 'cat', { wholeWord: true })).toEqual([
             {
                 startOffset: 0,
                 endOffset: 3,
@@ -354,13 +354,13 @@ describe('findPdfSearchMatches', () => {
 
 describe('validateSearchQuery', () => {
     it.each([
-        {mode: 'regex', useRegex: true, maxUnits: 512},
-        {mode: 'literal', useRegex: false, maxUnits: 2_048},
-    ])('enforces the $maxUnits UTF-16 unit limit for $mode queries', ({useRegex, maxUnits}) => {
+        { mode: 'regex', useRegex: true, maxUnits: 512 },
+        { mode: 'literal', useRegex: false, maxUnits: 2_048 },
+    ])('enforces the $maxUnits UTF-16 unit limit for $mode queries', ({ useRegex, maxUnits }) => {
         const query = '😀'.repeat(maxUnits / 2);
 
-        expect(() => validateSearchQuery(query, {useRegex})).not.toThrow();
-        expect(() => validateSearchQuery(`${query}a`, {useRegex})).toThrow(/maximum length/);
+        expect(() => validateSearchQuery(query, { useRegex })).not.toThrow();
+        expect(() => validateSearchQuery(`${query}a`, { useRegex })).toThrow(/maximum length/);
     });
 });
 
@@ -370,7 +370,7 @@ describe('matchPdfSearchPageWindow', () => {
     it('counts one lookahead match after a full window at a numeric offset', () => {
         const window = matchPdfSearchPageWindow(text, 'a', {}, 3, 1);
 
-        expect(window.matches.map(({pageMatchIndex, startOffset, endOffset}) => [pageMatchIndex, startOffset, endOffset])).toEqual([
+        expect(window.matches.map(({ pageMatchIndex, startOffset, endOffset }) => [pageMatchIndex, startOffset, endOffset])).toEqual([
             [1, 2, 3],
             [2, 4, 5],
             [3, 6, 7],
@@ -382,7 +382,7 @@ describe('matchPdfSearchPageWindow', () => {
     it('returns the last three matches in page order after wrapping', () => {
         const window = matchPdfSearchPageWindow(text, 'a', {}, 3, 'last');
 
-        expect(window.matches.map(({pageMatchIndex, startOffset, endOffset}) => [pageMatchIndex, startOffset, endOffset])).toEqual([
+        expect(window.matches.map(({ pageMatchIndex, startOffset, endOffset }) => [pageMatchIndex, startOffset, endOffset])).toEqual([
             [4, 8, 9],
             [5, 10, 11],
             [6, 12, 13],
@@ -466,7 +466,7 @@ interface ISearchConformanceGeometryCase {
 }
 
 interface ISearchConformanceCorpus {
-    spec: {offsetEncoding: string};
+    spec: { offsetEncoding: string };
     cases: ISearchConformanceCase[];
     geometryCase: ISearchConformanceGeometryCase;
 }
@@ -507,11 +507,11 @@ describe('search conformance corpus', () => {
     });
 
     it.each([
-        {offsets: 'explicit', endOffsets: [1, 2]},
-        {offsets: 'inferred', endOffsets: [undefined, undefined]},
-    ])('excludes the preceding glyph with $offsets end offsets', ({endOffsets}) => {
-        const leftGlyph = {text: 'a', x: 0, y: 0, width: 7, height: 10};
-        const rightGlyph = {text: 'b', x: 7, y: 0, width: 23, height: 10};
+        { offsets: 'explicit', endOffsets: [1, 2] },
+        { offsets: 'inferred', endOffsets: [undefined, undefined] },
+    ])('excludes the preceding glyph with $offsets end offsets', ({ endOffsets }) => {
+        const leftGlyph = { text: 'a', x: 0, y: 0, width: 7, height: 10 };
+        const rightGlyph = { text: 'b', x: 7, y: 0, width: 23, height: 10 };
         const page = {
             text: 'ab',
             pageWidth: 100,
@@ -524,8 +524,8 @@ describe('search conformance corpus', () => {
                     width: 30,
                     height: 10,
                     chars: [
-                        {...leftGlyph, startOffset: 0, endOffset: endOffsets[0]},
-                        {...rightGlyph, startOffset: 1, endOffset: endOffsets[1]},
+                        { ...leftGlyph, startOffset: 0, endOffset: endOffsets[0] },
+                        { ...rightGlyph, startOffset: 1, endOffset: endOffsets[1] },
                     ],
                 },
             ],
@@ -535,7 +535,7 @@ describe('search conformance corpus', () => {
     });
 
     it('preserves normalized offsets, fallback cursors, and glyph cropping across out-of-order queries', async () => {
-        const {createSearchPageWordIndex, collectSearchMatchWordsFromIndex} = await import('@pdf-core/collectSearchMatchWords');
+        const { createSearchPageWordIndex, collectSearchMatchWordsFromIndex } = await import('@pdf-core/collectSearchMatchWords');
         const words = [
             {
                 text: 'Alpha',

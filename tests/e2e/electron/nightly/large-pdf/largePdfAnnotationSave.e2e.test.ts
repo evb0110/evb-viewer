@@ -1,9 +1,9 @@
-import {afterAll, describe, expect, it} from 'vitest';
-import {copyFileSync, rmSync} from 'node:fs';
-import type {Page} from 'puppeteer-core';
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {copyLargePdfFixture, resolveLargePdfFixtureAvailability, selectFixtureDescribe} from '@tests/e2e/electron/helpers/fixtures';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { afterAll, describe, expect, it } from 'vitest';
+import { copyFileSync, rmSync } from 'node:fs';
+import type { Page } from 'puppeteer-core';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { copyLargePdfFixture, resolveLargePdfFixtureAvailability, selectFixtureDescribe } from '@tests/e2e/electron/helpers/fixtures';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import {
     openAnnotationsTab,
     openPdfInApp,
@@ -54,16 +54,16 @@ async function collectLargePdfAnnotationDebugState(page: Page) {
             hasPendingUnsavedChanges: boolean;
         };
     }>(page, ['dirtyState']);
-    const workspaceDebug = await collectWorkspaceExposeDebugState(page, {requiredProperties: ['annotationComments']});
+    const workspaceDebug = await collectWorkspaceExposeDebugState(page, { requiredProperties: ['annotationComments'] });
     const annotationDebug = await page.evaluate(() => {
         const setupState = ((window as IWorkspaceExposeProbeWindow).__evbFindWorkspaceExpose?.({
             requiredProperties: ['annotationComments'],
-        }) ?? (window as IWorkspaceExposeProbeWindow).__evbFindWorkspaceExpose?.({requiredProperties: ['pdfViewerRef']})) as Record<
+        }) ?? (window as IWorkspaceExposeProbeWindow).__evbFindWorkspaceExpose?.({ requiredProperties: ['pdfViewerRef'] })) as Record<
             string,
             unknown
         > | null;
         const unwrap = (value: unknown) =>
-            value && typeof value === 'object' && 'value' in value ? (value as {value?: unknown}).value : value;
+            value && typeof value === 'object' && 'value' in value ? (value as { value?: unknown }).value : value;
         const summarizeComment = (comment: unknown) => {
             const entry = comment as Record<string, unknown>;
             return {
@@ -131,7 +131,7 @@ largePdfDescribe('Electron E2E - Large PDF Annotation Save', () => {
         'saves canonical notes and text boxes with multiple edits on a large PDF',
         async () => {
             const session = sessionFixture.getSession();
-            const {page} = session;
+            const { page } = session;
 
             const fixturePath = copyLargePdfFixture(`large-pdf-note-${Date.now()}.pdf`);
             const firstText = `фвыафыва ${Date.now()}`;
@@ -214,7 +214,7 @@ largePdfDescribe('Electron E2E - Large PDF Annotation Save', () => {
             );
             expect(
                 visibleToasts.some((text) => text.includes('Failed to save file')),
-                JSON.stringify({visibleToasts}),
+                JSON.stringify({ visibleToasts }),
             ).toBe(false);
 
             const savedNotes = await expectPdfContainsE2ENote(savedPath, firstText);
@@ -268,7 +268,7 @@ largePdfDescribe('Electron E2E - Large PDF Annotation Save', () => {
                             ),
                         ).some((entity) => entity.textContent?.includes(expectedText)),
                     ),
-                {timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS},
+                { timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS },
                 [firstTextBox, secondTextBox],
             );
             const reopenedNotes = await readPdfNoteContents(reopenPath);

@@ -1,5 +1,10 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {readLocalStorageItem, safeGetLocalStorageItem, safeSetLocalStorageItem, setLocalStorageItemOrThrow} from '@app/utils/localStorage';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+    readLocalStorageItem,
+    safeGetLocalStorageItem,
+    safeSetLocalStorageItem,
+    setLocalStorageItemOrThrow,
+} from '@app/utils/localStorage';
 
 interface ITestGlobal {
     window?: unknown;
@@ -39,8 +44,8 @@ describe('safeGetLocalStorageItem', () => {
 
 describe('readLocalStorageItem', () => {
     it('distinguishes an absent key from an unavailable storage backend', () => {
-        testGlobal.window = {localStorage: {getItem: () => null}};
-        expect(readLocalStorageItem('missing')).toEqual({status: 'absent'});
+        testGlobal.window = { localStorage: { getItem: () => null } };
+        expect(readLocalStorageItem('missing')).toEqual({ status: 'absent' });
 
         testGlobal.window = {
             localStorage: {
@@ -49,7 +54,7 @@ describe('readLocalStorageItem', () => {
                 },
             },
         };
-        expect(readLocalStorageItem('missing')).toMatchObject({status: 'unavailable'});
+        expect(readLocalStorageItem('missing')).toMatchObject({ status: 'unavailable' });
     });
 });
 
@@ -58,7 +63,7 @@ describe('safeSetLocalStorageItem', () => {
         const setItem = vi.fn(() => {
             throw new Error('quota exceeded');
         });
-        testGlobal.window = {localStorage: {setItem}};
+        testGlobal.window = { localStorage: { setItem } };
 
         expect(safeSetLocalStorageItem('k', 'v')).toBe(false);
     });

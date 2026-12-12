@@ -1,12 +1,12 @@
-import {mkdtemp, readFile, rm, mkdir, writeFile} from 'node:fs/promises';
-import {join, resolve} from 'node:path';
-import {tmpdir} from 'node:os';
-import type {IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import type {Page} from 'puppeteer-core';
-import {PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRawStream, PDFString} from 'pdf-lib';
-import {expect, it} from 'vitest';
-import {createMultiPageTextFixturePdf, readPdfMetadataWithQpdf} from '@tests/e2e/electron/helpers/fixtures';
-import {startElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { mkdtemp, readFile, rm, mkdir, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import type { IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import type { Page } from 'puppeteer-core';
+import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRawStream, PDFString } from 'pdf-lib';
+import { expect, it } from 'vitest';
+import { createMultiPageTextFixturePdf, readPdfMetadataWithQpdf } from '@tests/e2e/electron/helpers/fixtures';
+import { startElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
 import {
     clickAnnotationTool,
     clickLatestVisibleNoteWindowClose,
@@ -23,14 +23,14 @@ import {
     waitForToolbarCurrentPage,
     waitForViewerInteractive,
 } from '@tests/e2e/electron/helpers/viewerCore';
-import {clickAsUser, clickFoundAsUser, revealForPointer} from '@tests/e2e/electron/helpers/userInput';
-import type {IE2EWindow} from '@tests/e2e/electron/helpers/e2EWindow';
-import {getActiveWorkspaceWorkingCopyPath, readDocumentBytes} from '@tests/e2e/electron/helpers/electronApiHelpers';
+import { clickAsUser, clickFoundAsUser, revealForPointer } from '@tests/e2e/electron/helpers/userInput';
+import type { IE2EWindow } from '@tests/e2e/electron/helpers/e2EWindow';
+import { getActiveWorkspaceWorkingCopyPath, readDocumentBytes } from '@tests/e2e/electron/helpers/electronApiHelpers';
 
 // Tagged books remain editable; saved subsets retain only the selected pages and their tags.
 it('preserves tagged pages through real page deletion input', async () => {
     const evidence = resolve('.devkit/extract-structure', process.env.EVB_STRUCTURE_PROOF_PHASE ?? 'after', 'delete');
-    await mkdir(evidence, {recursive: true});
+    await mkdir(evidence, { recursive: true });
     const book = await PDFDocument.load(await readFile(resolve('tests/fixtures/electron/pdf-preservation/tagged.pdf')));
     const scan = await book.embedPng(await readFile(resolve('tests/fixtures/browser/rtl-ocr/pointed-hebrew-scan.png')));
     for (const [index, page] of book.getPages().entries()) {
@@ -59,9 +59,9 @@ it('preserves tagged pages through real page deletion input', async () => {
         session = await startElectronE2ESession('e2e-tagged-refusal-delete', {
             clean: true,
             initialOpenPaths: [inputPath],
-            extraEnv: {EVB_E2E_SAVE_DIALOG_PATH: extractedPath},
+            extraEnv: { EVB_E2E_SAVE_DIALOG_PATH: extractedPath },
         });
-        const {page} = session;
+        const { page } = session;
         await waitForViewerInteractive(page);
         await openDocumentSidebarTab(page, 'Pages');
         await clickAsUser(page, '.editor-pane.is-active .workspace-host[data-workspace-active="true"] [data-thumbnail-page="1"]', {
@@ -75,7 +75,7 @@ it('preserves tagged pages through real page deletion input', async () => {
                     (element) => element.textContent?.trim() === text,
                 ),
             label,
-            {description: label},
+            { description: label },
         );
         await page.waitForFunction(
             () =>
@@ -86,9 +86,9 @@ it('preserves tagged pages through real page deletion input', async () => {
         await waitForViewerInteractive(page);
         await page.waitForSelector(
             '.editor-pane.is-active .workspace-host[data-workspace-active="true"] .page_container--rendered canvas',
-            {visible: true},
+            { visible: true },
         );
-        await page.screenshot({path: join(evidence, 'result.png')});
+        await page.screenshot({ path: join(evidence, 'result.png') });
         const saved = await PDFDocument.load(await readDocumentBytes(page));
         expect(saved.getPageCount()).toBe(1);
         expect(await readFile(inputPath)).toEqual(original);
@@ -176,7 +176,7 @@ it('materializes edits, deletion and a moved saved note before deleting an earli
     try {
         session = await startElectronE2ESession('e2e-saved-annotation-page-operation', {
             initialOpenPaths: [path],
-            extraEnv: {EVB_APP_STATE_DIR: join(stateDirectory, 'initial')},
+            extraEnv: { EVB_APP_STATE_DIR: join(stateDirectory, 'initial') },
         });
         const page = session.page;
         await waitForViewerInteractive(page);
@@ -207,7 +207,7 @@ it('materializes edits, deletion and a moved saved note before deleting an earli
                 y: 0.4,
             },
             5,
-            {allowClearPointSearch: true},
+            { allowClearPointSearch: true },
         );
         await clickLatestVisibleNoteWindowClose(page);
         await waitForNoOpenNoteWindows(page);
@@ -240,7 +240,7 @@ it('materializes edits, deletion and a moved saved note before deleting an earli
         const marker = await revealForPointer(page, '.editor-pane.is-active .pdf-annotation-editor-note');
         await page.mouse.move(marker.x, marker.y);
         await page.mouse.down();
-        await page.mouse.move(marker.x + 40, marker.y + 30, {steps: 8});
+        await page.mouse.move(marker.x + 40, marker.y + 30, { steps: 8 });
         await page.mouse.up();
         if (await page.$('.note-window__close')) {
             await clickLatestVisibleNoteWindowClose(page);
@@ -250,7 +250,7 @@ it('materializes edits, deletion and a moved saved note before deleting an earli
         await clickAnnotationTool(page, 'Select');
 
         await openDocumentSidebarTab(page, 'Pages');
-        await clickAsUser(page, '.editor-pane.is-active [data-thumbnail-page="2"]', {button: 'right'});
+        await clickAsUser(page, '.editor-pane.is-active [data-thumbnail-page="2"]', { button: 'right' });
         await clickFoundAsUser(
             page,
             () =>
@@ -258,7 +258,7 @@ it('materializes edits, deletion and a moved saved note before deleting an earli
                     (element) => element.textContent?.trim() === 'Delete Pages',
                 ),
             null,
-            {description: 'Delete page 2'},
+            { description: 'Delete page 2' },
         );
         await page.waitForFunction(() => {
             const api = (window as IE2EWindow).__evbTestApi;
@@ -275,7 +275,7 @@ it('materializes edits, deletion and a moved saved note before deleting an earli
         expect(saved.count).toBe(7);
         expect(saved.annotations).toHaveLength(3);
         expect(
-            saved.annotations.map(({page: number, subtype, text}) => ({
+            saved.annotations.map(({ page: number, subtype, text }) => ({
                 number,
                 subtype,
                 text,
@@ -304,7 +304,7 @@ it('materializes edits, deletion and a moved saved note before deleting an earli
         await session.stop();
         session = await startElectronE2ESession('e2e-saved-annotation-page-operation-reopen', {
             initialOpenPaths: [path],
-            extraEnv: {EVB_APP_STATE_DIR: join(stateDirectory, 'reopen')},
+            extraEnv: { EVB_APP_STATE_DIR: join(stateDirectory, 'reopen') },
         });
         await waitForViewerInteractive(session.page);
         await clickAsUser(session.page, '.page-controls button[aria-label^="First Page"]');
@@ -328,8 +328,8 @@ it('materializes edits, deletion and a moved saved note before deleting an earli
                     kind: 'text-box',
                     text: 'After edit',
                 },
-                expect.objectContaining({kind: 'note'}),
-                expect.objectContaining({kind: 'text-markup'}),
+                expect.objectContaining({ kind: 'note' }),
+                expect.objectContaining({ kind: 'text-markup' }),
             ]),
         );
         expect(await readAnnotations(path)).toEqual(saved);
@@ -349,13 +349,13 @@ it('recovers object damage for Delete with one Undo, Redo and a saved surviving 
     await writeFile(input, original);
     let session: IElectronE2ESession | undefined;
     try {
-        session = await startElectronE2ESession('e2e-damaged-delete', {clean: true, initialOpenPaths: [input]});
-        const {page} = session;
+        session = await startElectronE2ESession('e2e-damaged-delete', { clean: true, initialOpenPaths: [input] });
+        const { page } = session;
         await waitForViewerInteractive(page);
         const workingPath = await getActiveWorkspaceWorkingCopyPath(page);
         expect((await PDFDocument.load(await readDocumentBytes(page, workingPath))).getPageCount()).toBe(2);
         await openDocumentSidebarTab(page, 'Pages');
-        await clickAsUser(page, '.editor-pane.is-active [data-thumbnail-page="1"]', {button: 'right'});
+        await clickAsUser(page, '.editor-pane.is-active [data-thumbnail-page="1"]', { button: 'right' });
         await clickFoundAsUser(
             page,
             () =>
@@ -363,7 +363,7 @@ it('recovers object damage for Delete with one Undo, Redo and a saved surviving 
                     (element) => element.textContent?.trim() === 'Delete Pages',
                 ),
             undefined,
-            {description: 'Delete Pages'},
+            { description: 'Delete Pages' },
         );
         const waitPages = async (count: number) => {
             await page.waitForFunction(
@@ -392,7 +392,7 @@ it('recovers object damage for Delete with one Undo, Redo and a saved surviving 
                         (button) => button.getAttribute('aria-label') === label && !button.disabled,
                     ),
                 name,
-                {description: name},
+                { description: name },
             );
         await action('Undo');
         await waitPages(2);
@@ -432,6 +432,6 @@ it('recovers object damage for Delete with one Undo, Redo and a saved surviving 
         throw error;
     } finally {
         await session?.stop();
-        await rm(directory, {recursive: true, force: true});
+        await rm(directory, { recursive: true, force: true });
     }
 });

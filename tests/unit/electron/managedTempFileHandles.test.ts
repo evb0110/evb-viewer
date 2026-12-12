@@ -1,4 +1,4 @@
-import {createHash} from 'node:crypto';
+import { createHash } from 'node:crypto';
 import {
     appendFileSync,
     chmodSync,
@@ -15,9 +15,9 @@ import {
     utimesSync,
     writeFileSync,
 } from 'node:fs';
-import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     inspect: vi.fn(),
@@ -25,10 +25,10 @@ const mocks = vi.hoisted(() => ({
 }));
 
 function changeFileModeAfterCtimeAdvances(path: string, initialMode: number) {
-    const initialCtimeNs = statSync(path, {bigint: true}).ctimeNs;
+    const initialCtimeNs = statSync(path, { bigint: true }).ctimeNs;
     for (let attempt = 0; attempt < 100; attempt += 1) {
         chmodSync(path, initialMode ^ (attempt % 2 === 0 ? 0o100 : 0o200));
-        if (statSync(path, {bigint: true}).ctimeNs !== initialCtimeNs) {
+        if (statSync(path, { bigint: true }).ctimeNs !== initialCtimeNs) {
             return;
         }
     }
@@ -42,7 +42,7 @@ function writtenFingerprint(path: string) {
         trustedFingerprint: {
             bytes: bytes.byteLength,
             sha256: createHash('sha256').update(bytes).digest('hex'),
-            writtenFile: statSync(path, {bigint: true}),
+            writtenFile: statSync(path, { bigint: true }),
         },
     };
 }
@@ -51,7 +51,9 @@ vi.mock('@electron/features/documents/main/documentFilePathResolution', () => ({
     resolveExistingReadableBinaryPath: vi.fn(async () => mocks.path),
     resolveExistingReadableDocumentOrImagePath: vi.fn(async () => mocks.path),
 }));
-vi.mock('@electron/features/documents/main/fingerprintFileWithUtilityProcess', () => ({fingerprintFileWithUtilityProcess: mocks.inspect}));
+vi.mock('@electron/features/documents/main/fingerprintFileWithUtilityProcess', () => ({
+    fingerprintFileWithUtilityProcess: mocks.inspect,
+}));
 
 describe('managed temporary file handles', () => {
     let directory = '';
@@ -67,16 +69,16 @@ describe('managed temporary file handles', () => {
                 sha256: createHash('sha256').update(bytes).digest('hex'),
             };
         });
-        const {clearManagedTempFileHandlesForTests} = await import('@electron/features/documents/main/managedTempFileHandles');
+        const { clearManagedTempFileHandlesForTests } = await import('@electron/features/documents/main/managedTempFileHandles');
         clearManagedTempFileHandlesForTests();
-        const {setDocumentStoreRootForTests} = await import('@electron/file-access/documentStore');
+        const { setDocumentStoreRootForTests } = await import('@electron/file-access/documentStore');
         await setDocumentStoreRootForTests(join(directory, 'store'));
     });
 
     afterEach(async () => {
-        const {clearManagedTempFileHandlesForTests} = await import('@electron/features/documents/main/managedTempFileHandles');
+        const { clearManagedTempFileHandlesForTests } = await import('@electron/features/documents/main/managedTempFileHandles');
         clearManagedTempFileHandlesForTests();
-        const {setDocumentStoreRootForTests} = await import('@electron/file-access/documentStore');
+        const { setDocumentStoreRootForTests } = await import('@electron/file-access/documentStore');
         await setDocumentStoreRootForTests(null);
         rmSync(directory, {
             force: true,
@@ -85,10 +87,10 @@ describe('managed temporary file handles', () => {
     });
 
     it('issues an off-main fingerprint lease that only its owner can release', async () => {
-        const {createManagedTempFileHandle, releaseManagedTempFileHandle} =
+        const { createManagedTempFileHandle, releaseManagedTempFileHandle } =
             await import('@electron/features/documents/main/managedTempFileHandles');
 
-        const handle = await createManagedTempFileHandle({senderId: 42}, mocks.path);
+        const handle = await createManagedTempFileHandle({ senderId: 42 }, mocks.path);
 
         expect(handle).toMatchObject({
             path: mocks.path,
@@ -97,22 +99,22 @@ describe('managed temporary file handles', () => {
             revision: null,
         });
         expect(mocks.inspect).toHaveBeenCalledWith(mocks.path);
-        expect(releaseManagedTempFileHandle({senderId: 7}, handle.leaseId)).toBe(false);
-        expect(releaseManagedTempFileHandle({senderId: 42}, handle.leaseId)).toBe(true);
-        expect(releaseManagedTempFileHandle({senderId: 42}, handle.leaseId)).toBe(false);
+        expect(releaseManagedTempFileHandle({ senderId: 7 }, handle.leaseId)).toBe(false);
+        expect(releaseManagedTempFileHandle({ senderId: 42 }, handle.leaseId)).toBe(true);
+        expect(releaseManagedTempFileHandle({ senderId: 42 }, handle.leaseId)).toBe(false);
     });
 
     it('fingerprints the materialized working-copy bytes instead of the original', async () => {
         const originalPath = join(directory, 'original.pdf');
         writeFileSync(originalPath, 'original-file-content');
-        const {commitDocumentMutation, openDocumentFromFile} = await import('@electron/file-access/documentStore');
+        const { commitDocumentMutation, openDocumentFromFile } = await import('@electron/file-access/documentStore');
         const edited = mocks.path;
-        const document = await openDocumentFromFile(originalPath, {ownerWebContentsId: 42});
-        await commitDocumentMutation(document, null, {kind: 'rewrite', source: edited}, 'write');
+        const document = await openDocumentFromFile(originalPath, { ownerWebContentsId: 42 });
+        await commitDocumentMutation(document, null, { kind: 'rewrite', source: edited }, 'write');
         mocks.path = document.ref;
-        const {createManagedTempFileHandle} = await import('@electron/features/documents/main/managedTempFileHandles');
+        const { createManagedTempFileHandle } = await import('@electron/features/documents/main/managedTempFileHandles');
 
-        const handle = await createManagedTempFileHandle({senderId: 42}, mocks.path);
+        const handle = await createManagedTempFileHandle({ senderId: 42 }, mocks.path);
 
         expect(handle.sha256).toBe(createHash('sha256').update('managed-file-content').digest('hex'));
     });
@@ -120,8 +122,8 @@ describe('managed temporary file handles', () => {
     it('rejects an original changed during fingerprinting', async () => {
         const originalPath = join(directory, 'original.pdf');
         renameSync(mocks.path, originalPath);
-        const {openDocumentFromFile} = await import('@electron/file-access/documentStore');
-        mocks.path = (await openDocumentFromFile(originalPath, {ownerWebContentsId: 42})).ref;
+        const { openDocumentFromFile } = await import('@electron/file-access/documentStore');
+        mocks.path = (await openDocumentFromFile(originalPath, { ownerWebContentsId: 42 })).ref;
         const replaceOriginal = () => {
             const replacementPath = join(directory, 'replacement.pdf');
             writeFileSync(replacementPath, 'changed-source-bytes');
@@ -135,31 +137,31 @@ describe('managed temporary file handles', () => {
                 sha256: createHash('sha256').update(bytes).digest('hex'),
             };
         });
-        const {createManagedTempFileHandle} = await import('@electron/features/documents/main/managedTempFileHandles');
+        const { createManagedTempFileHandle } = await import('@electron/features/documents/main/managedTempFileHandles');
 
-        await expect(createManagedTempFileHandle({senderId: 42}, mocks.path)).rejects.toMatchObject({code: 'SOURCE_BACKING_CHANGED'});
+        await expect(createManagedTempFileHandle({ senderId: 42 }, mocks.path)).rejects.toMatchObject({ code: 'SOURCE_BACKING_CHANGED' });
         expect(existsSync(mocks.path)).toBe(false);
     });
 
     it('retains a cleanup lease for retry when file removal fails', async () => {
-        const {createManagedTempFileHandle, getManagedTempFileCleanupStateForTests, releaseManagedTempFileHandle} =
+        const { createManagedTempFileHandle, getManagedTempFileCleanupStateForTests, releaseManagedTempFileHandle } =
             await import('@electron/features/documents/main/managedTempFileHandles');
-        const handle = await createManagedTempFileHandle({senderId: 42}, mocks.path, {cleanupOnRelease: true});
+        const handle = await createManagedTempFileHandle({ senderId: 42 }, mocks.path, { cleanupOnRelease: true });
         const heldPath = `${mocks.path}.held`;
         renameSync(mocks.path, heldPath);
         mkdirSync(mocks.path);
 
-        expect(releaseManagedTempFileHandle({senderId: 42}, handle.leaseId)).toBe(true);
+        expect(releaseManagedTempFileHandle({ senderId: 42 }, handle.leaseId)).toBe(true);
         await vi.waitFor(() =>
             expect(getManagedTempFileCleanupStateForTests(handle.leaseId)).toEqual({
                 exists: true,
                 pending: false,
             }),
         );
-        rmSync(mocks.path, {recursive: true});
+        rmSync(mocks.path, { recursive: true });
         renameSync(heldPath, mocks.path);
 
-        expect(releaseManagedTempFileHandle({senderId: 42}, handle.leaseId)).toBe(true);
+        expect(releaseManagedTempFileHandle({ senderId: 42 }, handle.leaseId)).toBe(true);
         await vi.waitFor(() =>
             expect(getManagedTempFileCleanupStateForTests(handle.leaseId)).toEqual({
                 exists: false,
@@ -167,46 +169,46 @@ describe('managed temporary file handles', () => {
             }),
         );
         expect(() => statSync(mocks.path)).toThrow();
-        expect(releaseManagedTempFileHandle({senderId: 42}, handle.leaseId)).toBe(false);
+        expect(releaseManagedTempFileHandle({ senderId: 42 }, handle.leaseId)).toBe(false);
     });
 
     it('resolves only owner-bound handles whose bytes, hash, and revision are unchanged', async () => {
-        const {createManagedTempFileHandle, resolveManagedTempFileHandle} =
+        const { createManagedTempFileHandle, resolveManagedTempFileHandle } =
             await import('@electron/features/documents/main/managedTempFileHandles');
-        const handle = await createManagedTempFileHandle({senderId: 42}, mocks.path);
+        const handle = await createManagedTempFileHandle({ senderId: 42 }, mocks.path);
 
-        await expect(resolveManagedTempFileHandle({senderId: 42}, handle)).resolves.toEqual(handle);
-        await expect(resolveManagedTempFileHandle({senderId: 7}, handle)).rejects.toThrow('another renderer');
+        await expect(resolveManagedTempFileHandle({ senderId: 42 }, handle)).resolves.toEqual(handle);
+        await expect(resolveManagedTempFileHandle({ senderId: 7 }, handle)).rejects.toThrow('another renderer');
 
         writeFileSync(mocks.path, Buffer.from('changed'));
-        await expect(resolveManagedTempFileHandle({senderId: 42}, handle)).rejects.toThrow('content or revision changed');
+        await expect(resolveManagedTempFileHandle({ senderId: 42 }, handle)).rejects.toThrow('content or revision changed');
     });
 
     it('authorizes every app-temp path operation only for its live owner and revokes it on teardown', async () => {
-        const {assertManagedTempPathAccess, createManagedTempFileHandle, revokeManagedTempFileHandlesForSender} =
+        const { assertManagedTempPathAccess, createManagedTempFileHandle, revokeManagedTempFileHandlesForSender } =
             await import('@electron/features/documents/main/managedTempFileHandles');
-        const handle = await createManagedTempFileHandle({senderId: 42}, mocks.path);
+        const handle = await createManagedTempFileHandle({ senderId: 42 }, mocks.path);
         const aliasPath = join(directory, 'alias.pdf');
         symlinkSync(mocks.path, aliasPath);
 
         const canonicalPath = realpathSync.native(mocks.path);
-        expect(assertManagedTempPathAccess({senderId: 42}, mocks.path)).toBe(canonicalPath);
-        expect(assertManagedTempPathAccess({senderId: 42}, aliasPath)).toBe(canonicalPath);
-        expect(assertManagedTempPathAccess({senderId: 7}, aliasPath)).toBeNull();
+        expect(assertManagedTempPathAccess({ senderId: 42 }, mocks.path)).toBe(canonicalPath);
+        expect(assertManagedTempPathAccess({ senderId: 42 }, aliasPath)).toBe(canonicalPath);
+        expect(assertManagedTempPathAccess({ senderId: 7 }, aliasPath)).toBeNull();
         revokeManagedTempFileHandlesForSender(42);
-        expect(assertManagedTempPathAccess({senderId: 42}, mocks.path)).toBeUndefined();
-        expect(assertManagedTempPathAccess({senderId: 7}, aliasPath)).toBeUndefined();
+        expect(assertManagedTempPathAccess({ senderId: 42 }, mocks.path)).toBeUndefined();
+        expect(assertManagedTempPathAccess({ senderId: 7 }, aliasPath)).toBeUndefined();
         expect(handle.leaseId).toEqual(expect.any(String));
-        const renewed = await createManagedTempFileHandle({senderId: 42}, mocks.path);
+        const renewed = await createManagedTempFileHandle({ senderId: 42 }, mocks.path);
         expect(renewed.leaseId).not.toBe(handle.leaseId);
-        expect(assertManagedTempPathAccess({senderId: 42}, aliasPath)).toBe(canonicalPath);
+        expect(assertManagedTempPathAccess({ senderId: 42 }, aliasPath)).toBe(canonicalPath);
     });
 
     it('keeps typed staged artifact evidence authoritative for its owner-bound lease', async () => {
-        const {createTypedStagedArtifact, resolveTypedStagedArtifact} =
+        const { createTypedStagedArtifact, resolveTypedStagedArtifact } =
             await import('@electron/features/documents/main/managedTempFileHandles');
         const artifact = await createTypedStagedArtifact(
-            {senderId: 42},
+            { senderId: 42 },
             mocks.path,
             {
                 qpdfCheck: false,
@@ -221,13 +223,13 @@ describe('managed temporary file handles', () => {
             receiptVersion: 1,
             artifactKind: 'pdf',
             path: mocks.path,
-            fileIdentity: {platform: process.platform === 'win32' ? 'win32' : 'posix'},
+            fileIdentity: { platform: process.platform === 'win32' ? 'win32' : 'posix' },
         });
-        await expect(resolveTypedStagedArtifact({senderId: 42}, artifact)).resolves.toEqual(artifact);
-        await expect(resolveTypedStagedArtifact({senderId: 7}, artifact)).rejects.toThrow('another renderer');
+        await expect(resolveTypedStagedArtifact({ senderId: 42 }, artifact)).resolves.toEqual(artifact);
+        await expect(resolveTypedStagedArtifact({ senderId: 7 }, artifact)).rejects.toThrow('another renderer');
         await expect(
             resolveTypedStagedArtifact(
-                {senderId: 42},
+                { senderId: 42 },
                 {
                     ...artifact,
                     validations: {
@@ -240,7 +242,7 @@ describe('managed temporary file handles', () => {
     });
 
     it('rejects a trusted incremental fingerprint whose byte count drifted', async () => {
-        const {createTypedStagedArtifact} = await import('@electron/features/documents/main/managedTempFileHandles');
+        const { createTypedStagedArtifact } = await import('@electron/features/documents/main/managedTempFileHandles');
         const trustedFingerprint = {
             ...writtenFingerprint(mocks.path).trustedFingerprint,
             bytes: statSync(mocks.path).size + 1,
@@ -248,7 +250,7 @@ describe('managed temporary file handles', () => {
 
         await expect(
             createTypedStagedArtifact(
-                {senderId: 42},
+                { senderId: 42 },
                 mocks.path,
                 {
                     qpdfCheck: false,
@@ -256,17 +258,17 @@ describe('managed temporary file handles', () => {
                     semanticCheck: false,
                     fsynced: true,
                 },
-                {trustedFingerprint},
+                { trustedFingerprint },
             ),
         ).rejects.toThrow('changed while its receipt was being created');
         expect(mocks.inspect).not.toHaveBeenCalled();
     });
 
     it('invalidates receipt reuse after size drift', async () => {
-        const {createTypedStagedArtifact, resolveTypedStagedArtifact} =
+        const { createTypedStagedArtifact, resolveTypedStagedArtifact } =
             await import('@electron/features/documents/main/managedTempFileHandles');
         const artifact = await createTypedStagedArtifact(
-            {senderId: 42},
+            { senderId: 42 },
             mocks.path,
             {
                 qpdfCheck: false,
@@ -279,15 +281,15 @@ describe('managed temporary file handles', () => {
 
         appendFileSync(mocks.path, 'x');
 
-        await expect(resolveTypedStagedArtifact({senderId: 42}, artifact)).rejects.toThrow('changed after staging');
-        await expect(resolveTypedStagedArtifact({senderId: 42}, artifact)).rejects.toThrow('missing');
+        await expect(resolveTypedStagedArtifact({ senderId: 42 }, artifact)).rejects.toThrow('changed after staging');
+        await expect(resolveTypedStagedArtifact({ senderId: 42 }, artifact)).rejects.toThrow('missing');
     });
 
     it('invalidates receipt reuse after ctime drift', async () => {
-        const {createTypedStagedArtifact, resolveTypedStagedArtifact} =
+        const { createTypedStagedArtifact, resolveTypedStagedArtifact } =
             await import('@electron/features/documents/main/managedTempFileHandles');
         const artifact = await createTypedStagedArtifact(
-            {senderId: 42},
+            { senderId: 42 },
             mocks.path,
             {
                 qpdfCheck: false,
@@ -301,14 +303,14 @@ describe('managed temporary file handles', () => {
 
         changeFileModeAfterCtimeAdvances(mocks.path, fileStat.mode);
 
-        await expect(resolveTypedStagedArtifact({senderId: 42}, artifact)).rejects.toThrow('changed after staging');
+        await expect(resolveTypedStagedArtifact({ senderId: 42 }, artifact)).rejects.toThrow('changed after staging');
     });
 
     it('invalidates receipt reuse after a same-size rewrite', async () => {
-        const {createTypedStagedArtifact, resolveTypedStagedArtifact} =
+        const { createTypedStagedArtifact, resolveTypedStagedArtifact } =
             await import('@electron/features/documents/main/managedTempFileHandles');
         const artifact = await createTypedStagedArtifact(
-            {senderId: 42},
+            { senderId: 42 },
             mocks.path,
             {
                 qpdfCheck: false,
@@ -323,14 +325,14 @@ describe('managed temporary file handles', () => {
         writeFileSync(mocks.path, Buffer.from('rewritten-file-bytes'));
         utimesSync(mocks.path, fileStat.atime, new Date(fileStat.mtimeMs + 2_000));
 
-        await expect(resolveTypedStagedArtifact({senderId: 42}, artifact)).rejects.toThrow('changed after staging');
+        await expect(resolveTypedStagedArtifact({ senderId: 42 }, artifact)).rejects.toThrow('changed after staging');
     });
 
     it('invalidates receipt reuse after atomic same-size identity replacement', async () => {
-        const {createTypedStagedArtifact, resolveTypedStagedArtifact} =
+        const { createTypedStagedArtifact, resolveTypedStagedArtifact } =
             await import('@electron/features/documents/main/managedTempFileHandles');
         const artifact = await createTypedStagedArtifact(
-            {senderId: 42},
+            { senderId: 42 },
             mocks.path,
             {
                 qpdfCheck: false,
@@ -345,11 +347,11 @@ describe('managed temporary file handles', () => {
 
         renameSync(replacementPath, mocks.path);
 
-        await expect(resolveTypedStagedArtifact({senderId: 42}, artifact)).rejects.toThrow('changed after staging');
+        await expect(resolveTypedStagedArtifact({ senderId: 42 }, artifact)).rejects.toThrow('changed after staging');
     });
 
     it('keeps validation flags and qpdf warnings authoritative against mutation', async () => {
-        const {createTypedStagedArtifact, resolveTypedStagedArtifact} =
+        const { createTypedStagedArtifact, resolveTypedStagedArtifact } =
             await import('@electron/features/documents/main/managedTempFileHandles');
         const validations = {
             qpdfCheck: true,
@@ -363,7 +365,7 @@ describe('managed temporary file handles', () => {
                 warnings: ['original warning'],
             },
         };
-        const artifact = await createTypedStagedArtifact({senderId: 42}, mocks.path, validations, writtenFingerprint(mocks.path));
+        const artifact = await createTypedStagedArtifact({ senderId: 42 }, mocks.path, validations, writtenFingerprint(mocks.path));
         const rendererQpdfResult = artifact.validations.qpdfResult
             ? {
                   ...artifact.validations.qpdfResult,
@@ -375,7 +377,7 @@ describe('managed temporary file handles', () => {
             ...artifact,
             validations: {
                 ...artifact.validations,
-                ...(rendererQpdfResult === undefined ? {} : {qpdfResult: rendererQpdfResult}),
+                ...(rendererQpdfResult === undefined ? {} : { qpdfResult: rendererQpdfResult }),
             },
         };
         expect(Object.isFrozen(artifact)).toBe(true);
@@ -387,21 +389,21 @@ describe('managed temporary file handles', () => {
         rendererArtifact.validations.fsynced = false;
         rendererQpdfResult?.warnings.push('receipt mutation');
 
-        await expect(resolveTypedStagedArtifact({senderId: 42}, rendererArtifact)).rejects.toThrow('altered');
-        await expect(resolveTypedStagedArtifact({senderId: 42}, artifact)).resolves.toMatchObject({
+        await expect(resolveTypedStagedArtifact({ senderId: 42 }, rendererArtifact)).rejects.toThrow('altered');
+        await expect(resolveTypedStagedArtifact({ senderId: 42 }, artifact)).resolves.toMatchObject({
             validations: {
                 tailCheck: true,
                 fsynced: true,
-                qpdfResult: {warnings: ['original warning']},
+                qpdfResult: { warnings: ['original warning'] },
             },
         });
     });
 
     it.runIf(process.platform !== 'win32')('invalidates a symlink substitution', async () => {
-        const {createTypedStagedArtifact, resolveTypedStagedArtifact} =
+        const { createTypedStagedArtifact, resolveTypedStagedArtifact } =
             await import('@electron/features/documents/main/managedTempFileHandles');
         const artifact = await createTypedStagedArtifact(
-            {senderId: 42},
+            { senderId: 42 },
             mocks.path,
             {
                 qpdfCheck: false,
@@ -415,14 +417,14 @@ describe('managed temporary file handles', () => {
         renameSync(mocks.path, movedPath);
         symlinkSync(movedPath, mocks.path);
 
-        await expect(resolveTypedStagedArtifact({senderId: 42}, artifact)).rejects.toThrow('changed after staging');
+        await expect(resolveTypedStagedArtifact({ senderId: 42 }, artifact)).rejects.toThrow('changed after staging');
     });
 
     it.runIf(process.platform !== 'win32')('invalidates a hard-link substitution witness', async () => {
-        const {createTypedStagedArtifact, resolveTypedStagedArtifact} =
+        const { createTypedStagedArtifact, resolveTypedStagedArtifact } =
             await import('@electron/features/documents/main/managedTempFileHandles');
         const artifact = await createTypedStagedArtifact(
-            {senderId: 42},
+            { senderId: 42 },
             mocks.path,
             {
                 qpdfCheck: false,
@@ -435,13 +437,13 @@ describe('managed temporary file handles', () => {
         const linkedPath = join(directory, 'linked.pdf');
         linkSync(mocks.path, linkedPath);
 
-        await expect(resolveTypedStagedArtifact({senderId: 42}, artifact)).rejects.toThrow('changed after staging');
+        await expect(resolveTypedStagedArtifact({ senderId: 42 }, artifact)).rejects.toThrow('changed after staging');
     });
 
     it('grants nothing from a staged receipt released while it was being checked', async () => {
         const handles = await import('@electron/features/documents/main/managedTempFileHandles');
         const artifact = await handles.createTypedStagedArtifact(
-            {senderId: 42},
+            { senderId: 42 },
             mocks.path,
             {
                 qpdfCheck: false,
@@ -452,23 +454,23 @@ describe('managed temporary file handles', () => {
             writtenFingerprint(mocks.path),
         );
 
-        const resolving = handles.resolveTypedStagedArtifact({senderId: 42}, artifact);
-        handles.releaseManagedTempFileHandle({senderId: 42}, artifact.leaseId);
+        const resolving = handles.resolveTypedStagedArtifact({ senderId: 42 }, artifact);
+        handles.releaseManagedTempFileHandle({ senderId: 42 }, artifact.leaseId);
 
         await expect(resolving).rejects.toThrow('missing, expired, altered, or belongs to another renderer');
     });
 
     it('invalidates a receipt after revision drift', async () => {
-        const {commitDocumentMutation, openDocumentFromFile} = await import('@electron/file-access/documentStore');
-        const document = await openDocumentFromFile(mocks.path, {ownerWebContentsId: 42});
+        const { commitDocumentMutation, openDocumentFromFile } = await import('@electron/file-access/documentStore');
+        const document = await openDocumentFromFile(mocks.path, { ownerWebContentsId: 42 });
         const edited = join(directory, 'edited.pdf');
         writeFileSync(edited, 'edited-content');
         mocks.path = join(dirname(document.ref), '.staged.pdf');
         writeFileSync(mocks.path, 'staged-content');
-        const {createTypedStagedArtifact, resolveTypedStagedArtifact} =
+        const { createTypedStagedArtifact, resolveTypedStagedArtifact } =
             await import('@electron/features/documents/main/managedTempFileHandles');
         const artifact = await createTypedStagedArtifact(
-            {senderId: 42},
+            { senderId: 42 },
             mocks.path,
             {
                 qpdfCheck: false,
@@ -478,37 +480,37 @@ describe('managed temporary file handles', () => {
             },
             writtenFingerprint(mocks.path),
         );
-        await commitDocumentMutation(document, null, {kind: 'rewrite', source: edited}, 'write');
+        await commitDocumentMutation(document, null, { kind: 'rewrite', source: edited }, 'write');
 
-        await expect(resolveTypedStagedArtifact({senderId: 42}, artifact)).rejects.toThrow('changed after staging');
+        await expect(resolveTypedStagedArtifact({ senderId: 42 }, artifact)).rejects.toThrow('changed after staging');
     });
     it('rejects a managed handle whose bytes changed in place at the same size', async () => {
-        const {createManagedTempFileHandle, resolveManagedTempFileHandle} =
+        const { createManagedTempFileHandle, resolveManagedTempFileHandle } =
             await import('@electron/features/documents/main/managedTempFileHandles');
-        const handle = await createManagedTempFileHandle({senderId: 42}, mocks.path);
+        const handle = await createManagedTempFileHandle({ senderId: 42 }, mocks.path);
         const fileStat = statSync(mocks.path);
         writeFileSync(mocks.path, Buffer.from('rewritten-file-bytes'));
         utimesSync(mocks.path, fileStat.atime, new Date(fileStat.mtimeMs + 2_000));
 
-        await expect(resolveManagedTempFileHandle({senderId: 42}, handle)).rejects.toThrow('content or revision changed');
-        await expect(resolveManagedTempFileHandle({senderId: 42}, handle)).rejects.toThrow('missing');
+        await expect(resolveManagedTempFileHandle({ senderId: 42 }, handle)).rejects.toThrow('content or revision changed');
+        await expect(resolveManagedTempFileHandle({ senderId: 42 }, handle)).rejects.toThrow('missing');
         expect(mocks.inspect).toHaveBeenCalledTimes(1);
     });
 
     it('ends the lease of an original-backed handle whose original another program replaced', async () => {
         const originalPath = join(directory, 'original.pdf');
         renameSync(mocks.path, originalPath);
-        const {openDocumentFromFile} = await import('@electron/file-access/documentStore');
-        mocks.path = (await openDocumentFromFile(originalPath, {ownerWebContentsId: 42})).ref;
-        const {createManagedTempFileHandle, getManagedTempFileCleanupStateForTests, resolveManagedTempFileHandle} =
+        const { openDocumentFromFile } = await import('@electron/file-access/documentStore');
+        mocks.path = (await openDocumentFromFile(originalPath, { ownerWebContentsId: 42 })).ref;
+        const { createManagedTempFileHandle, getManagedTempFileCleanupStateForTests, resolveManagedTempFileHandle } =
             await import('@electron/features/documents/main/managedTempFileHandles');
-        const handle = await createManagedTempFileHandle({senderId: 42}, mocks.path);
+        const handle = await createManagedTempFileHandle({ senderId: 42 }, mocks.path);
         const replacementPath = join(directory, 'replacement.pdf');
         writeFileSync(replacementPath, 'another-programs-text');
         renameSync(replacementPath, originalPath);
 
-        await expect(resolveManagedTempFileHandle({senderId: 42}, handle)).rejects.toThrow('content or revision changed');
-        expect(getManagedTempFileCleanupStateForTests(handle.leaseId)).toEqual({exists: false, pending: false});
+        await expect(resolveManagedTempFileHandle({ senderId: 42 }, handle)).rejects.toThrow('content or revision changed');
+        expect(getManagedTempFileCleanupStateForTests(handle.leaseId)).toEqual({ exists: false, pending: false });
     });
 
     it.each([
@@ -519,17 +521,17 @@ describe('managed temporary file handles', () => {
         ],
     ])('grants nothing from a managed handle %s while it was being checked', async (_how, endLease) => {
         const handles = await import('@electron/features/documents/main/managedTempFileHandles');
-        const handle = await handles.createManagedTempFileHandle({senderId: 42}, mocks.path);
+        const handle = await handles.createManagedTempFileHandle({ senderId: 42 }, mocks.path);
 
-        const resolving = handles.resolveManagedTempFileHandle({senderId: 42}, handle);
+        const resolving = handles.resolveManagedTempFileHandle({ senderId: 42 }, handle);
         endLease(handle.leaseId, handles);
 
         await expect(resolving).rejects.toThrow('missing, expired, or belongs to another renderer');
-        expect(handles.getManagedTempFileCleanupStateForTests(handle.leaseId)).toEqual({exists: false, pending: false});
+        expect(handles.getManagedTempFileCleanupStateForTests(handle.leaseId)).toEqual({ exists: false, pending: false });
     });
 
     it('refuses a receipt for a same-length file put at the path after its writer closed it', async () => {
-        const {createTypedStagedArtifact} = await import('@electron/features/documents/main/managedTempFileHandles');
+        const { createTypedStagedArtifact } = await import('@electron/features/documents/main/managedTempFileHandles');
         const written = writtenFingerprint(mocks.path);
         const replacementPath = join(directory, 'replacement.pdf');
         writeFileSync(replacementPath, Buffer.from('MANAGED-FILE-CONTENT'));
@@ -537,7 +539,7 @@ describe('managed temporary file handles', () => {
 
         await expect(
             createTypedStagedArtifact(
-                {senderId: 42},
+                { senderId: 42 },
                 mocks.path,
                 {
                     qpdfCheck: false,
@@ -551,13 +553,13 @@ describe('managed temporary file handles', () => {
     });
 
     it('rejects a managed handle whose digest the renderer altered', async () => {
-        const {createManagedTempFileHandle, resolveManagedTempFileHandle} =
+        const { createManagedTempFileHandle, resolveManagedTempFileHandle } =
             await import('@electron/features/documents/main/managedTempFileHandles');
-        const handle = await createManagedTempFileHandle({senderId: 42}, mocks.path);
+        const handle = await createManagedTempFileHandle({ senderId: 42 }, mocks.path);
 
-        await expect(resolveManagedTempFileHandle({senderId: 42}, {...handle, sha256: 'a'.repeat(64)})).rejects.toThrow(
+        await expect(resolveManagedTempFileHandle({ senderId: 42 }, { ...handle, sha256: 'a'.repeat(64) })).rejects.toThrow(
             'missing, expired, or belongs to another renderer',
         );
-        await expect(resolveManagedTempFileHandle({senderId: 42}, handle)).resolves.toEqual(handle);
+        await expect(resolveManagedTempFileHandle({ senderId: 42 }, handle)).resolves.toEqual(handle);
     });
 });

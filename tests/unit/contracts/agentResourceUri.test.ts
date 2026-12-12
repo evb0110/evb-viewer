@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {parseAgentResourceUri} from '@contracts/agentResourceUri';
+import { describe, expect, it } from 'vitest';
+import { parseAgentResourceUri } from '@contracts/agentResourceUri';
 
 describe('parseAgentResourceUri', () => {
     it('splits the host and decoded path segments of a document resource URI', () => {

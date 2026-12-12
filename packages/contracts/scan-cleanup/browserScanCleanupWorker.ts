@@ -1,9 +1,9 @@
 import * as v from 'valibot';
-import {isRecord, isSafeWorkerRequestId} from '@contracts/runtimeGuards';
-import {NATIVE_ERROR_ENVELOPE_SCHEMA, type INativeErrorEnvelope} from '@contracts/nativeErrors';
-import {createBrowserPdfRasterTilesSchema, type IBrowserPdfRasterTiles} from '@contracts/browserPdfRaster';
-import {SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits';
-import {SCAN_CLEANUP_SUB_PAGE_STAGES, type TScanCleanupSubPageStage} from '@contracts/scan-cleanup/nativeProtocolV3';
+import { isRecord, isSafeWorkerRequestId } from '@contracts/runtimeGuards';
+import { NATIVE_ERROR_ENVELOPE_SCHEMA, type INativeErrorEnvelope } from '@contracts/nativeErrors';
+import { createBrowserPdfRasterTilesSchema, type IBrowserPdfRasterTiles } from '@contracts/browserPdfRaster';
+import { SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX } from '@contracts/scan-cleanup/inputLimits';
+import { SCAN_CLEANUP_SUB_PAGE_STAGES, type TScanCleanupSubPageStage } from '@contracts/scan-cleanup/nativeProtocolV3';
 import type {
     IScanCleanupWasmAnalyzeRequest,
     IScanCleanupWasmAnalyzeResult,
@@ -40,9 +40,9 @@ export type TScanCleanupWasmOutcome<TResult> =
 
 export interface IBrowserScanCleanupWorkerRequestMap {
     /** Reads painted tiles back into one binary PPM. */
-    'assemble-raster': {image: IBrowserPdfRasterTiles};
+    'assemble-raster': { image: IBrowserPdfRasterTiles };
     /** Encodes a binary PPM as the PNG the workspace shows as the original. */
-    'encode-png': {ppm: Uint8Array};
+    'encode-png': { ppm: Uint8Array };
     'render-preview': IScanCleanupWasmRenderPreviewRequest;
     'render-page': IScanCleanupWasmRenderPageRequest;
     'analyze-page': IScanCleanupWasmAnalyzeRequest;
@@ -54,8 +54,8 @@ export interface IBrowserScanCleanupWorkerRequestMap {
 }
 
 export interface IBrowserScanCleanupWorkerResultMap {
-    'assemble-raster': {ppm: Uint8Array<ArrayBuffer>};
-    'encode-png': {png: Uint8Array<ArrayBuffer>};
+    'assemble-raster': { ppm: Uint8Array<ArrayBuffer> };
+    'encode-png': { png: Uint8Array<ArrayBuffer> };
     'render-preview': TScanCleanupWasmOutcome<IScanCleanupWasmRenderPreviewResult>;
     'render-page': TScanCleanupWasmOutcome<IScanCleanupWasmRenderPageResult>;
     'analyze-page': TScanCleanupWasmOutcome<IScanCleanupWasmAnalyzeResult>;
@@ -106,12 +106,14 @@ export function parseBrowserScanCleanupWorkerRequest(value: unknown): TBrowserSc
         return null;
     }
     if (value.type === 'assemble-raster') {
-        return v.safeParse(rasterTilesSchema, value.payload.image, {abortEarly: true}).success
+        return v.safeParse(rasterTilesSchema, value.payload.image, { abortEarly: true }).success
             ? (value as TBrowserScanCleanupWorkerRequest)
             : null;
     }
     if (value.type === 'encode-png') {
-        return v.safeParse(bytesSchema, value.payload.ppm, {abortEarly: true}).success ? (value as TBrowserScanCleanupWorkerRequest) : null;
+        return v.safeParse(bytesSchema, value.payload.ppm, { abortEarly: true }).success
+            ? (value as TBrowserScanCleanupWorkerRequest)
+            : null;
     }
     return value as TBrowserScanCleanupWorkerRequest;
 }
@@ -178,5 +180,5 @@ export function isBrowserScanCleanupWorkerResult<K extends TBrowserScanCleanupWo
     if (type === 'encode-png') {
         return isRecord(value) && value.png instanceof Uint8Array;
     }
-    return v.safeParse(outcomeSchema, value, {abortEarly: true}).success;
+    return v.safeParse(outcomeSchema, value, { abortEarly: true }).success;
 }

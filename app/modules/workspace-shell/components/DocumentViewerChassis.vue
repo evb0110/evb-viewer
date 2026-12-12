@@ -32,7 +32,7 @@
         :data-chassis-current-page="chassisAuthority.currentPage.value"
         :data-chassis-resizing="isResizing === true"
         :aria-busy="isOpening ? 'true' : undefined"
-        :class="{'document-viewer-chassis--fling-backdrop': hasViewportFlingBackdrop}"
+        :class="{ 'document-viewer-chassis--fling-backdrop': hasViewportFlingBackdrop }"
     >
         <DocumentViewerFlingBackdrop v-if="hasViewportFlingBackdrop" />
         <DocumentViewportHost
@@ -69,11 +69,11 @@
 </template>
 
 <script setup lang="ts">
-import type {Component} from 'vue';
-import {useResizeObserver} from '@vueuse/core';
-import {DETACHED_ZOOM_ACCESS, FIT_WIDTH_ZOOM_STATE, getZoomMode, type IZoomStateAccess, type TPdfViewRotation} from '@contracts/shared';
-import {getHostCapability} from '@app/utils/getHostCapability';
-import {createDocumentViewerExposeForwarder} from '@app/modules/workspace-shell/viewers/createDocumentViewerExposeForwarder';
+import type { Component } from 'vue';
+import { useResizeObserver } from '@vueuse/core';
+import { DETACHED_ZOOM_ACCESS, FIT_WIDTH_ZOOM_STATE, getZoomMode, type IZoomStateAccess, type TPdfViewRotation } from '@contracts/shared';
+import { getHostCapability } from '@app/utils/getHostCapability';
+import { createDocumentViewerExposeForwarder } from '@app/modules/workspace-shell/viewers/createDocumentViewerExposeForwarder';
 import {
     createDocumentViewerRuntime,
     documentViewerRuntimeKey,
@@ -85,13 +85,13 @@ import {
     observeDocumentViewportWheelInteraction,
     resolveDocumentPinchZoomDeltaPx,
 } from '@app/modules/document-viewer/public';
-import type {TDocumentPageSourceKind, IDocumentWheelInteraction} from '@app/modules/document-viewer/public';
-import {workspaceViewerFeatureChunkLoaders} from '@app/modules/workspace-shell/viewers/workspaceViewerFeatureChunkLoaders';
+import type { TDocumentPageSourceKind, IDocumentWheelInteraction } from '@app/modules/document-viewer/public';
+import { workspaceViewerFeatureChunkLoaders } from '@app/modules/workspace-shell/viewers/workspaceViewerFeatureChunkLoaders';
 import DocumentViewerFlingBackdrop from '@app/modules/workspace-shell/components/DocumentViewerFlingBackdrop.vue';
-import {createPdfPageNavigationRequest, usePdfOpeningDimensionRoundStep} from '@app/modules/pdf-viewer/public';
-import type {IScrollToPageOptions} from '@app/modules/pdf-viewer/public';
+import { createPdfPageNavigationRequest, usePdfOpeningDimensionRoundStep } from '@app/modules/pdf-viewer/public';
+import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public';
 
-defineOptions({inheritAttrs: false});
+defineOptions({ inheritAttrs: false });
 
 type TDocumentViewerRendererKind = 'pdf' | 'page-source';
 
@@ -153,8 +153,8 @@ function handleViewportWheel(interaction: IDocumentWheelInteraction) {
             chassisAuthority.viewportWritePort.apply(viewport, {
                 intent: chassisAuthority.viewportWritePort.beginIntent('touch-pinch-pan'),
                 reason: 'touch-pinch-pan',
-                ...(panX !== 0 ? {left: viewport.scrollLeft + panX} : {}),
-                ...(panY !== 0 ? {top: viewport.scrollTop + panY} : {}),
+                ...(panX !== 0 ? { left: viewport.scrollLeft + panX } : {}),
+                ...(panY !== 0 ? { top: viewport.scrollTop + panY } : {}),
             });
         }
     }
@@ -168,7 +168,7 @@ function handleViewportWheel(interaction: IDocumentWheelInteraction) {
 
 const TOUCH_DOUBLE_TAP_ZOOM_FACTOR = 1.85;
 
-function handleTouchDoubleTap(point: {clientX: number; clientY: number; timeStamp: number}) {
+function handleTouchDoubleTap(point: { clientX: number; clientY: number; timeStamp: number }) {
     const zoom = readZoom();
     if (zoom === DETACHED_ZOOM_ACCESS) {
         return;
@@ -205,7 +205,7 @@ function readStringAttr<T extends string>(name: string, values: readonly T[], fa
 // The view's zoom owner, passed through to the feature pack as it is.
 const readZoom = () => (attrs.zoom as IZoomStateAccess | undefined) ?? DETACHED_ZOOM_ACCESS;
 function readZoomPolicy() {
-    const {state} = readZoom();
+    const { state } = readZoom();
     return {
         fitMode: state.kind === 'fit' ? state.axis : ('width' as const),
         zoom: state.kind === 'custom' ? state.scale : 1,

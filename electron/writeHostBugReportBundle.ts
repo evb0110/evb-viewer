@@ -1,15 +1,15 @@
-import {mkdir, mkdtemp, readdir, rename, rm, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {app, type BrowserWindow} from 'electron';
-import {buildQpdfRewriteReplayReceipt, REPLAY_RECEIPT_FILE_NAME, type TReplayReceipt} from '@contracts/diagnostics/replayReceipt';
-import {projectViewerBugReport, type ISafeViewerBugReport} from '@contracts/diagnostics/viewerBugReport';
-import type {IHostBugReportBundle, IHostBugReportWriteResult} from '@contracts/hostPlatformFeature';
-import {readDesktopQpdfEngineAdmission} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {isErrnoException} from '@contracts/runtimeGuards';
-import {createLogger} from '@electron/utils/createLogger';
-import {runtimeConfig} from '@electron/runtimeConfig';
-import {readQpdfArtifactDigests} from '@node-runtime/qpdfReplayReceipt';
-import {wasmJobTelemetryRing} from '@wasm-runtime/wasmJobTelemetry';
+import { mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { app, type BrowserWindow } from 'electron';
+import { buildQpdfRewriteReplayReceipt, REPLAY_RECEIPT_FILE_NAME, type TReplayReceipt } from '@contracts/diagnostics/replayReceipt';
+import { projectViewerBugReport, type ISafeViewerBugReport } from '@contracts/diagnostics/viewerBugReport';
+import type { IHostBugReportBundle, IHostBugReportWriteResult } from '@contracts/hostPlatformFeature';
+import { readDesktopQpdfEngineAdmission } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { isErrnoException } from '@contracts/runtimeGuards';
+import { createLogger } from '@electron/utils/createLogger';
+import { runtimeConfig } from '@electron/runtimeConfig';
+import { readQpdfArtifactDigests } from '@node-runtime/qpdfReplayReceipt';
+import { wasmJobTelemetryRing } from '@wasm-runtime/wasmJobTelemetry';
 
 const logger = createLogger('bug-report');
 const BUG_REPORT_ROOT_DIRECTORY = 'bug-reports';
@@ -63,7 +63,7 @@ async function selectReplayReceipt(): Promise<TReplayReceipt | null> {
     if (!refused || admission === null) {
         return null;
     }
-    const {wasmSha256, glueSha256} = await readQpdfArtifactDigests(admission.wasmPath);
+    const { wasmSha256, glueSha256 } = await readQpdfArtifactDigests(admission.wasmPath);
     return buildQpdfRewriteReplayReceipt({
         wasmSha256,
         glueSha256,
@@ -106,7 +106,7 @@ async function publishStage(root: string, stage: string, now: Date) {
  * stays where they put it.
  */
 async function pruneOlderBundles(root: string) {
-    const entries = await readdir(root, {withFileTypes: true});
+    const entries = await readdir(root, { withFileTypes: true });
     const bundles = entries
         .filter((entry) => entry.isDirectory() && BUNDLE_DIRECTORY_PATTERN.test(entry.name))
         .map((entry) => entry.name)
@@ -136,7 +136,7 @@ async function writeStage(root: string, report: ISafeViewerBugReport, receipt: T
         }
         return stage;
     } catch (error) {
-        await rm(stage, {force: true, recursive: true});
+        await rm(stage, { force: true, recursive: true });
         throw error;
     }
 }
@@ -174,16 +174,16 @@ export async function writeHostBugReportBundle(
     let directoryName: string;
     try {
         const receipt = await selectReplayReceipt();
-        await mkdir(root, {mode: PRIVATE_DIRECTORY_MODE, recursive: true});
+        await mkdir(root, { mode: PRIVATE_DIRECTORY_MODE, recursive: true });
         const stage = await writeStage(root, report, receipt);
         try {
             directoryName = await publishStage(root, stage, now);
         } catch (error) {
-            await rm(stage, {force: true, recursive: true});
+            await rm(stage, { force: true, recursive: true });
             throw error;
         }
     } catch (error) {
-        logger.warn('Bug report write failed', {code: readErrorCode(error)});
+        logger.warn('Bug report write failed', { code: readErrorCode(error) });
         return REFUSED;
     }
 
@@ -192,10 +192,10 @@ export async function writeHostBugReportBundle(
     } catch (error) {
         // Retention is housekeeping. A bundle that is already on disk stays
         // reportable even when the old ones cannot be removed.
-        logger.warn('Bug report retention failed', {code: readErrorCode(error)});
+        logger.warn('Bug report retention failed', { code: readErrorCode(error) });
     }
 
-    logger.info('Wrote bug report bundle', {directoryName});
+    logger.info('Wrote bug report bundle', { directoryName });
     return {
         directoryName,
         screenshotWritten: false,

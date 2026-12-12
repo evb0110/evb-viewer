@@ -1,9 +1,9 @@
-import {mkdtemp, rename, rm} from 'node:fs/promises';
-import {join} from 'node:path';
-import {randomUUID} from 'node:crypto';
-import type {IScanCleanupDetectionRetention, IScanCleanupRetainedRaster} from '@evb/scan-cleanup/core/detection';
-import type {IScanCleanupPageRasterSource} from '@evb/scan-cleanup/core/types';
-import type {IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
+import { mkdtemp, rename, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import type { IScanCleanupDetectionRetention, IScanCleanupRetainedRaster } from '@evb/scan-cleanup/core/detection';
+import type { IScanCleanupPageRasterSource } from '@evb/scan-cleanup/core/types';
+import type { IPdfPageSizeStore } from '@evb/scan-cleanup/core/pdfPageSizes';
 
 /** One CLI run's document: a directory of staged rasters and its source. */
 export interface IScanCleanupCliDocument {
@@ -66,7 +66,7 @@ export function createCliRetention(
             } satisfies IScanCleanupRetainedRaster;
         },
         async releaseRaster(document, pageNumber, dpi) {
-            await rm(cliStagedRasterPath(document, pageNumber, dpi), {force: true});
+            await rm(cliStagedRasterPath(document, pageNumber, dpi), { force: true });
         },
         async release(document) {
             await rm(document.directory, {

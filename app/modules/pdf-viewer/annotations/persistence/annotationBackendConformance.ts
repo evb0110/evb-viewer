@@ -1,7 +1,7 @@
-import type {IBackendAnnotationMutation} from '@app/modules/pdf-viewer/engine/annotations/backendAnnotationMutation';
-import type {IAnnotationMutationStep, ISerializationPlan} from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
-import {SERIALIZATION_MUTATION_ORDER} from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
-export type {IBackendAnnotationMutation} from '@app/modules/pdf-viewer/engine/annotations/backendAnnotationMutation';
+import type { IBackendAnnotationMutation } from '@app/modules/pdf-viewer/engine/annotations/backendAnnotationMutation';
+import type { IAnnotationMutationStep, ISerializationPlan } from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
+import { SERIALIZATION_MUTATION_ORDER } from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
+export type { IBackendAnnotationMutation } from '@app/modules/pdf-viewer/engine/annotations/backendAnnotationMutation';
 
 export const ANNOTATION_PERSISTENCE_BACKENDS = ['native-append'] as const;
 
@@ -22,7 +22,7 @@ function orderSteps(steps: readonly IAnnotationMutationStep[]) {
     const ordered: IAnnotationMutationStep[] = [];
     while (remaining.size) {
         const ready = [...remaining.values()]
-            .filter(({step}) => step.dependsOn.every((id) => completed.has(id)))
+            .filter(({ step }) => step.dependsOn.every((id) => completed.has(id)))
             .sort(
                 (left, right) =>
                     (mutationOrder.get(left.step.operation) ?? Number.MAX_SAFE_INTEGER) -
@@ -31,7 +31,7 @@ function orderSteps(steps: readonly IAnnotationMutationStep[]) {
         if (!ready.length) {
             throw new Error(`Cyclic annotation mutation dependencies: ${[...remaining.keys()].join(', ')}`);
         }
-        ready.forEach(({step}) => {
+        ready.forEach(({ step }) => {
             remaining.delete(step.id);
             completed.add(step.id);
             ordered.push(step);
@@ -62,7 +62,7 @@ export function projectAnnotationBackendMutations(
 }
 
 function semanticProgram(mutations: readonly IBackendAnnotationMutation[]) {
-    return mutations.map(({annotationId, fields, operation, order}) => ({
+    return mutations.map(({ annotationId, fields, operation, order }) => ({
         annotationId,
         fields,
         operation,

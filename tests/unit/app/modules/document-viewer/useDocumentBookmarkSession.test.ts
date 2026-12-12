@@ -1,16 +1,16 @@
-import {effectScope, nextTick, ref, shallowRef, watch} from 'vue';
-import {describe, expect, it, vi} from 'vitest';
-import type {IDocumentPageSource} from '@app/modules/document-viewer/source/documentPageSource';
-import {useDocumentBookmarkSession} from '@app/modules/document-viewer/bookmarks/useDocumentBookmarkSession';
-import {getDocumentBookmarkVisibleRows} from '@app/modules/document-viewer/bookmarks/documentBookmarks';
-import {requireDocumentRef} from '@contracts/documentRef';
+import { effectScope, nextTick, ref, shallowRef, watch } from 'vue';
+import { describe, expect, it, vi } from 'vitest';
+import type { IDocumentPageSource } from '@app/modules/document-viewer/source/documentPageSource';
+import { useDocumentBookmarkSession } from '@app/modules/document-viewer/bookmarks/useDocumentBookmarkSession';
+import { getDocumentBookmarkVisibleRows } from '@app/modules/document-viewer/bookmarks/documentBookmarks';
+import { requireDocumentRef } from '@contracts/documentRef';
 
 function createSource(getOutline: NonNullable<IDocumentPageSource['outlineProvider']>['getOutline']): IDocumentPageSource {
     return {
         kind: 'djvu',
         documentRef: requireDocumentRef('/test.djvu'),
         pageCount: 4,
-        outlineProvider: {getOutline},
+        outlineProvider: { getOutline },
         getPageMetrics: vi.fn(),
         renderPage: vi.fn(),
         dispose: vi.fn(),
@@ -96,12 +96,12 @@ describe('useDocumentBookmarkSession', () => {
             {
                 title: 'Part 1',
                 pageNumber: 1,
-                children: [{title: 'Chapter 1', pageNumber: 1, children: []}],
+                children: [{ title: 'Chapter 1', pageNumber: 1, children: [] }],
             },
             {
                 title: 'Part 2',
                 pageNumber: 3,
-                children: [{title: 'Chapter 2', pageNumber: 3, children: []}],
+                children: [{ title: 'Chapter 2', pageNumber: 3, children: [] }],
             },
         ];
         const scope = effectScope();
@@ -131,7 +131,7 @@ describe('useDocumentBookmarkSession', () => {
     });
 
     it('keeps a settled outline when the panel is reopened and reloads it for a new source', async () => {
-        const outline = [{title: 'Part', pageNumber: 1, children: []}];
+        const outline = [{ title: 'Part', pageNumber: 1, children: [] }];
         const firstOutline = vi.fn().mockResolvedValue(outline);
         const source = shallowRef<IDocumentPageSource | null>(createSource(firstOutline));
         const isActive = ref(true);
@@ -148,7 +148,7 @@ describe('useDocumentBookmarkSession', () => {
             await flush();
             const settledItems = session.items.value;
             const statuses: string[] = [];
-            const stopStatusWatch = watch(session.status, (status) => statuses.push(status), {flush: 'sync'});
+            const stopStatusWatch = watch(session.status, (status) => statuses.push(status), { flush: 'sync' });
 
             isActive.value = false;
             await flush();
@@ -160,7 +160,7 @@ describe('useDocumentBookmarkSession', () => {
             expect(statuses).toEqual([]);
             expect(session.items.value).toBe(settledItems);
 
-            const nextOutline = vi.fn().mockResolvedValue([{title: 'Other', pageNumber: 1, children: []}]);
+            const nextOutline = vi.fn().mockResolvedValue([{ title: 'Other', pageNumber: 1, children: [] }]);
             source.value = createSource(nextOutline);
             await flush();
 
@@ -175,7 +175,7 @@ describe('useDocumentBookmarkSession', () => {
         const getOutline = vi
             .fn()
             .mockRejectedValueOnce(new Error('busy'))
-            .mockResolvedValue([{title: 'Part', pageNumber: 1, children: []}]);
+            .mockResolvedValue([{ title: 'Part', pageNumber: 1, children: [] }]);
         const isActive = ref(true);
         const scope = effectScope();
         const session = scope.run(() =>

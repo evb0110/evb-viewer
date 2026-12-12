@@ -1,4 +1,4 @@
-import type {TDocumentRef} from '@contracts/documentRef';
+import type { TDocumentRef } from '@contracts/documentRef';
 
 export interface IPdfRasterSourcePagePixels {
     width: number;
@@ -23,7 +23,7 @@ function normalizePositivePixelDimension(value: unknown) {
     return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.max(1, Math.round(value)) : null;
 }
 
-export function normalizePdfRasterSourcePagePixels(value: {width?: unknown; height?: unknown}): IPdfRasterSourcePagePixels | null {
+export function normalizePdfRasterSourcePagePixels(value: { width?: unknown; height?: unknown }): IPdfRasterSourcePagePixels | null {
     const width = normalizePositivePixelDimension(value.width);
     const height = normalizePositivePixelDimension(value.height);
     if (width === null || height === null) {

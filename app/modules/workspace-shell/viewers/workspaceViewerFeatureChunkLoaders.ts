@@ -1,4 +1,4 @@
-import {loadDocumentPageSourceRenderer} from '@app/modules/document-viewer/public';
+import { loadDocumentPageSourceRenderer } from '@app/modules/document-viewer/public';
 
 export type TWorkspaceViewerFeatureChunkTarget = 'pdf' | 'page-source';
 

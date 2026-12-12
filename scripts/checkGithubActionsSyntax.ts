@@ -1,12 +1,12 @@
-import {readdir, readFile} from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {parseForESLint} from 'yaml-eslint-parser';
+import { pathToFileURL } from 'node:url';
+import { parseForESLint } from 'yaml-eslint-parser';
 
 const GITHUB_CONFIGURATION_ROOTS = ['.github/actions', '.github/workflows'];
 
 async function collectYamlFiles(directoryPath: string): Promise<string[]> {
-    const entries = await readdir(directoryPath, {withFileTypes: true});
+    const entries = await readdir(directoryPath, { withFileTypes: true });
     const files = await Promise.all(
         entries.map(async (entry) => {
             const entryPath = path.join(directoryPath, entry.name);
@@ -21,14 +21,14 @@ async function collectYamlFiles(directoryPath: string): Promise<string[]> {
 
 export function assertGithubActionsYamlSyntax(source: string, filePath: string) {
     try {
-        parseForESLint(source, {filePath});
+        parseForESLint(source, { filePath });
     } catch (error) {
         const parserError = error as Error & {
             column?: number;
             lineNumber?: number;
         };
         const location = parserError.lineNumber ? `:${parserError.lineNumber}:${parserError.column ?? 1}` : '';
-        throw new Error(`${filePath}${location}: ${parserError.message}`, {cause: error});
+        throw new Error(`${filePath}${location}: ${parserError.message}`, { cause: error });
     }
 }
 

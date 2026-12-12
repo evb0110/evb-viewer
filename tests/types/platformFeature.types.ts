@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import {definePlatformFeature, type TFeatureCapability} from '@contracts/platformFeature';
+import { definePlatformFeature, type TFeatureCapability } from '@contracts/platformFeature';
 
 const defaultedOptionsSchema = v.pipe(
     v.object({
@@ -29,16 +29,16 @@ const validFeature = definePlatformFeature({
                 result: v.boolean(),
             },
             client: {
-                mapArgs: (id: string, flag?: boolean): [string, {flag?: boolean}] => [
+                mapArgs: (id: string, flag?: boolean): [string, { flag?: boolean }] => [
                     id,
-                    ...(flag === undefined ? ([{}] as const) : ([{flag}] as const)),
+                    ...(flag === undefined ? ([{}] as const) : ([{ flag }] as const)),
                 ],
             },
             main: {
                 method: 'run',
                 context: 'none',
             },
-            browser: {method: 'run'},
+            browser: { method: 'run' },
             lazy: 'forwarded',
         },
         runReadonlyTuple: {
@@ -54,7 +54,7 @@ const validFeature = definePlatformFeature({
                 method: 'runReadonlyTuple',
                 context: 'none',
             },
-            browser: {method: 'runReadonlyTuple'},
+            browser: { method: 'runReadonlyTuple' },
             lazy: 'forwarded',
         },
         runMixedInput: {
@@ -70,7 +70,7 @@ const validFeature = definePlatformFeature({
                 method: 'runMixedInput',
                 context: 'none',
             },
-            browser: {method: 'runMixedInput'},
+            browser: { method: 'runMixedInput' },
             lazy: 'forwarded',
         },
     },
@@ -100,7 +100,7 @@ export const invalidArrayMapperFeature = definePlatformFeature({
                 method: 'run',
                 context: 'none',
             },
-            browser: {method: 'run'},
+            browser: { method: 'run' },
             lazy: 'forwarded',
         },
     },
@@ -127,7 +127,7 @@ export const invalidTypeMapperFeature = definePlatformFeature({
                 method: 'run',
                 context: 'none',
             },
-            browser: {method: 'run'},
+            browser: { method: 'run' },
             lazy: 'forwarded',
         },
     },
@@ -154,7 +154,7 @@ export const invalidMixedInputFeature = definePlatformFeature({
                 method: 'run',
                 context: 'none',
             },
-            browser: {method: 'run'},
+            browser: { method: 'run' },
             lazy: 'forwarded',
         },
     },
@@ -166,12 +166,12 @@ const optionalInvalidClientSpec: {
         readonly args: v.StrictTupleSchema<readonly [v.StringSchema<undefined>], undefined>;
         readonly result: v.BooleanSchema<undefined>;
     };
-    readonly client?: {readonly mapArgs: () => [boolean]};
+    readonly client?: { readonly mapArgs: () => [boolean] };
     readonly main: {
         readonly method: 'run';
         readonly context: 'none';
     };
-    readonly browser: {readonly method: 'run'};
+    readonly browser: { readonly method: 'run' };
     readonly lazy: 'forwarded';
 } = {
     kind: 'async',
@@ -186,7 +186,7 @@ const optionalInvalidClientSpec: {
         method: 'run',
         context: 'none',
     },
-    browser: {method: 'run'},
+    browser: { method: 'run' },
     lazy: 'forwarded',
 };
 
@@ -215,7 +215,7 @@ const swappedUnionA = {
         method: 'run',
         context: 'none',
     },
-    browser: {method: 'run'},
+    browser: { method: 'run' },
     lazy: 'forwarded',
 } as const;
 
@@ -232,7 +232,7 @@ const swappedUnionB = {
         method: 'run',
         context: 'none',
     },
-    browser: {method: 'run'},
+    browser: { method: 'run' },
     lazy: 'forwarded',
 } as const;
 
@@ -254,12 +254,12 @@ const optionalReadonlyMapperSpec: {
         readonly args: v.StrictTupleSchema<readonly [v.StringSchema<undefined>], undefined>;
         readonly result: v.BooleanSchema<undefined>;
     };
-    readonly client?: {readonly mapArgs: (page: number) => readonly [string]};
+    readonly client?: { readonly mapArgs: (page: number) => readonly [string] };
     readonly main: {
         readonly method: 'run';
         readonly context: 'none';
     };
-    readonly browser: {readonly method: 'run'};
+    readonly browser: { readonly method: 'run' };
     readonly lazy: 'forwarded';
 } = {
     kind: 'async',
@@ -274,7 +274,7 @@ const optionalReadonlyMapperSpec: {
         method: 'run',
         context: 'none',
     },
-    browser: {method: 'run'},
+    browser: { method: 'run' },
     lazy: 'forwarded',
 };
 
@@ -307,12 +307,12 @@ const optionalTransformMapperSpec: {
         readonly args: typeof numberToStringWireArgs;
         readonly result: v.BooleanSchema<undefined>;
     };
-    readonly client?: {readonly mapArgs: (value: string) => readonly [number]};
+    readonly client?: { readonly mapArgs: (value: string) => readonly [number] };
     readonly main: {
         readonly method: 'run';
         readonly context: 'none';
     };
-    readonly browser: {readonly method: 'run'};
+    readonly browser: { readonly method: 'run' };
     readonly lazy: 'forwarded';
 } = {
     kind: 'async',
@@ -327,7 +327,7 @@ const optionalTransformMapperSpec: {
         method: 'run',
         context: 'none',
     },
-    browser: {method: 'run'},
+    browser: { method: 'run' },
     lazy: 'forwarded',
 };
 

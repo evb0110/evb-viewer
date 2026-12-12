@@ -1,10 +1,10 @@
-import {afterAll, describe, expect, it, onTestFinished} from 'vitest';
-import {copyFileSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {PDFDocument, PDFHexString, PDFName, PDFString, StandardFonts} from 'pdf-lib';
-import type {Page} from 'puppeteer-core';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { afterAll, describe, expect, it, onTestFinished } from 'vitest';
+import { copyFileSync, existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PDFDocument, PDFHexString, PDFName, PDFString, StandardFonts } from 'pdf-lib';
+import type { Page } from 'puppeteer-core';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import {
     openAnnotationsTab,
     openPdfInApp,
@@ -13,7 +13,7 @@ import {
     waitForPdfLoaded,
     waitForViewerInteractive,
 } from '@tests/e2e/electron/helpers/viewerCore';
-import {clickAnnotationTool, createFreeTextAnnotationWithPointer} from '@tests/e2e/electron/helpers/viewerAnnotations';
+import { clickAnnotationTool, createFreeTextAnnotationWithPointer } from '@tests/e2e/electron/helpers/viewerAnnotations';
 import {
     callWorkspaceCommand,
     getLatestAutomationEventId,
@@ -25,8 +25,8 @@ import {
     waitForAutomationEvent,
     waitForSaveFrontierReady,
 } from '@tests/e2e/electron/helpers/workspaceExpose';
-import {enablePdfDiagnosticSession} from '@tests/e2e/electron/helpers/pdfDiagnosticSession';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
+import { enablePdfDiagnosticSession } from '@tests/e2e/electron/helpers/pdfDiagnosticSession';
+import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
 import {
     LARGE_PDF_TIMEOUT_MS,
     NOTE_TEXT_ENTRY_TIMEOUT_MS,
@@ -106,7 +106,7 @@ async function setIssue139VisibilityProbePhase(page: Page, phase: string) {
 
 async function startIssue139VisibilityProbe(page: Page, afterEventId: number, sentinels: string[]) {
     await page.evaluate(
-        (input: {afterEventId: number; sentinels: string[]}) => {
+        (input: { afterEventId: number; sentinels: string[] }) => {
             const probeWindow = window as IIssue139VisibilityProbeWindow & IWorkspaceExposeProbeWindow;
             const editorIdentities = new WeakMap<Element, number>();
             const layerIdentities = new WeakMap<Element, number>();
@@ -142,7 +142,7 @@ async function startIssue139VisibilityProbe(page: Page, afterEventId: number, se
                 return rect.width > 0 && rect.height > 0;
             };
             probeWindow.__issue139IsPainted = isPainted;
-            const unwrap = <T>(value: T | {value?: T} | undefined) =>
+            const unwrap = <T>(value: T | { value?: T } | undefined) =>
                 value && typeof value === 'object' && 'value' in value ? value.value : value;
             const probeStartedAt = performance.now();
             const maxFrames = 20_000;
@@ -174,9 +174,9 @@ async function startIssue139VisibilityProbe(page: Page, afterEventId: number, se
                 );
                 const visibleEditors = editors.filter((editor) => probeWindow.__issue139IsPainted?.(editor, host) === true);
                 const layers = Array.from(host.querySelectorAll<HTMLElement>('.pdf-annotation-editor-layer'));
-                const workspace = probeWindow.__evbFindWorkspaceExpose?.({requiredProperties: ['annotationComments']}) as {
-                    annotationComments?: unknown[] | {value?: unknown[]};
-                    documentRevisionToken?: string | null | {value?: string | null};
+                const workspace = probeWindow.__evbFindWorkspaceExpose?.({ requiredProperties: ['annotationComments'] }) as {
+                    annotationComments?: unknown[] | { value?: unknown[] };
+                    documentRevisionToken?: string | null | { value?: string | null };
                 } | null;
                 const comments = unwrap(workspace?.annotationComments);
                 const revisionToken = unwrap(workspace?.documentRevisionToken);
@@ -233,8 +233,8 @@ async function getIssue139VisibilityFrameCount(page: Page) {
 async function readIssue139ApplicationCounts(page: Page) {
     return page.evaluate(() => {
         const probeWindow = window as IWorkspaceExposeProbeWindow;
-        const workspace = probeWindow.__evbFindWorkspaceExpose?.({requiredProperties: ['annotationComments']}) as {
-            annotationComments?: unknown[] | {value?: unknown[]};
+        const workspace = probeWindow.__evbFindWorkspaceExpose?.({ requiredProperties: ['annotationComments'] }) as {
+            annotationComments?: unknown[] | { value?: unknown[] };
         } | null;
         const comments = workspace?.annotationComments;
         const value = comments && !Array.isArray(comments) && 'value' in comments ? comments.value : comments;
@@ -248,11 +248,11 @@ async function readIssue139ApplicationCounts(page: Page) {
 
 async function waitForIssue139VisibilityFrame(page: Page, phase: string, afterFrameCount: number) {
     await page.waitForFunction(
-        (input: {afterFrameCount: number; phase: string}) => {
+        (input: { afterFrameCount: number; phase: string }) => {
             const frames = (window as IIssue139VisibilityProbeWindow).__issue139VisibilityFrames ?? [];
             return frames.length > input.afterFrameCount && frames.some((frame) => frame.phase === input.phase);
         },
-        {timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS},
+        { timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS },
         {
             afterFrameCount,
             phase,
@@ -326,7 +326,7 @@ async function dragIssue139FreeTextResizeHandle(page: Page, sentinel: string) {
                 ?.getBoundingClientRect();
             return editor?.classList.contains('is-selected') === true && (handleRect?.width ?? 0) > 0 && (handleRect?.height ?? 0) > 0;
         },
-        {timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS},
+        { timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS },
         sentinel,
     );
     await setIssue139VisibilityProbePhase(page, 'text-box-resize-handle');
@@ -431,7 +431,7 @@ async function dragIssue139FreeTextResizeHandle(page: Page, sentinel: string) {
             },
         },
     );
-    await page.mouse.move(resizeTarget.x, resizeTarget.y, {steps: 8});
+    await page.mouse.move(resizeTarget.x, resizeTarget.y, { steps: 8 });
     await setIssue139VisibilityProbePhase(page, 'text-box-resize-pointerup');
     await page.mouse.up();
     const immediatelyResized = await page.evaluate((expectedText: string) => {
@@ -461,7 +461,7 @@ async function dragIssue139FreeTextResizeHandle(page: Page, sentinel: string) {
     }, sentinel);
     try {
         await page.waitForFunction(
-            (input: {beforeHeight: number; beforeWidth: number; sentinel: string}) => {
+            (input: { beforeHeight: number; beforeWidth: number; sentinel: string }) => {
                 const host = globalThis.__evbE2E.getActiveWorkspaceHost();
                 const editor = Array.from(
                     host?.querySelectorAll<HTMLElement>('.pdf-annotation-editor-layer [data-annotation-kind="text-box"]') ?? [],
@@ -469,7 +469,7 @@ async function dragIssue139FreeTextResizeHandle(page: Page, sentinel: string) {
                 const rect = editor?.getBoundingClientRect();
                 return rect !== undefined && rect.width > input.beforeWidth && rect.height > input.beforeHeight;
             },
-            {timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS},
+            { timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS },
             {
                 beforeHeight: handle.editorHeight,
                 beforeWidth: handle.editorWidth,
@@ -622,7 +622,7 @@ async function waitForCanonicalImportedTextPopupComment(
     expectedSubtype = resolveCanonicalImportedSubtype(fixture),
 ) {
     await expect
-        .poll(() => readCanonicalImportedTextPopupComments(page), {timeout: timeoutMs})
+        .poll(() => readCanonicalImportedTextPopupComments(page), { timeout: timeoutMs })
         .toEqual([
             expect.objectContaining({
                 annotationId: expect.any(String),
@@ -645,8 +645,8 @@ function expectPdfRectClose(actual: readonly number[], expected: readonly number
 }
 
 async function qpdfPageCount(filePath: string) {
-    const {stdout} = await runDesktopQpdfWasm(
-        {command: 'page-count', inputPath: filePath},
+    const { stdout } = await runDesktopQpdfWasm(
+        { command: 'page-count', inputPath: filePath },
         {
             timeoutMs: 120_000,
             commandLabel: 'qpdf(e2e-large-page-count)',
@@ -712,7 +712,7 @@ async function createImportedTextPopupFixture(
         Subtype: PDFName.of(pdfSubtype),
         Rect: [...parentRect],
         ...highlightProperties,
-        ...(blankAppearanceRef ? {AP: document.context.obj({N: blankAppearanceRef})} : {}),
+        ...(blankAppearanceRef ? { AP: document.context.obj({ N: blankAppearanceRef }) } : {}),
         NM: PDFHexString.fromText(annotationName),
         Contents: PDFHexString.fromText(text),
         Popup: popupRef,
@@ -760,8 +760,8 @@ async function combineImportedTextPopupWithExactFixture(onePageFixturePath: stri
             command: 'assemble-pages',
             primaryInputPath: onePageFixturePath,
             pages: [
-                {source: 'primary', range: '1'},
-                {source: 'file', inputPath: exactFixturePath, range: '2-z'},
+                { source: 'primary', range: '1' },
+                { source: 'file', inputPath: exactFixturePath, range: '2-z' },
             ],
             outputPath,
         },
@@ -782,8 +782,8 @@ async function inspectImportedTextPopupStructure(
         popupInPageAnnots?: boolean;
     } = {},
 ) {
-    const {stdout: pagesOutput} = await runDesktopQpdfWasm(
-        {command: 'inspect', inspect: {kind: 'pages', inputPath: filePath}},
+    const { stdout: pagesOutput } = await runDesktopQpdfWasm(
+        { command: 'inspect', inspect: { kind: 'pages', inputPath: filePath } },
         {
             timeoutMs: IMPORTED_TEXT_POPUP_TIMEOUT_MS,
             commandLabel: 'qpdf(e2e-large-show-pages)',
@@ -943,7 +943,7 @@ describe('Electron E2E - Exact large PDF annotation acceptance', () => {
             await waitForPdfLoaded(session.page, IMPORTED_TEXT_POPUP_TIMEOUT_MS);
             await waitForViewerInteractive(session.page, IMPORTED_TEXT_POPUP_TIMEOUT_MS);
             await expect
-                .poll(async () => (await getWorkspaceToolbarSnapshot(session.page))?.totalPages, {timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS})
+                .poll(async () => (await getWorkspaceToolbarSnapshot(session.page))?.totalPages, { timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS })
                 .toBe(EXACT_ZALIZNYAK_EXPECTATION.pages);
             await waitForCanonicalImportedTextPopupComment(session.page, fixture, IMPORTED_TEXT_POPUP_TIMEOUT_MS);
             await expect
@@ -969,7 +969,7 @@ describe('Electron E2E - Exact large PDF annotation acceptance', () => {
                               }
                             : null;
                     },
-                    {timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS},
+                    { timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS },
                 )
                 .toEqual({
                     annotationDirty: false,
@@ -1028,7 +1028,7 @@ describe('Electron E2E - Exact large PDF annotation acceptance', () => {
             await openPdfInApp(session.page, fixturePath, LARGE_PDF_TIMEOUT_MS);
             await waitForPdfLoaded(session.page, LARGE_PDF_TIMEOUT_MS);
             await waitForViewerInteractive(session.page, LARGE_PDF_TIMEOUT_MS);
-            await enablePdfDiagnosticSession(session.page, {render: true});
+            await enablePdfDiagnosticSession(session.page, { render: true });
             await openAnnotationsTab(session.page, 30_000);
 
             const positions = [
@@ -1065,7 +1065,7 @@ describe('Electron E2E - Exact large PDF annotation acceptance', () => {
             await expectProcessesExited(preRestartProcesses.pids);
             session = persistedSession;
             await waitForRestoredDocument(session.page, fixtureRealPath);
-            await enablePdfDiagnosticSession(session.page, {render: true});
+            await enablePdfDiagnosticSession(session.page, { render: true });
             await openAnnotationsTab(session.page, 30_000);
 
             await expect
@@ -1073,8 +1073,8 @@ describe('Electron E2E - Exact large PDF annotation acceptance', () => {
                     async () =>
                         session!.page.evaluate(() => {
                             const probeWindow = window as IWorkspaceExposeProbeWindow;
-                            const workspace = probeWindow.__evbFindWorkspaceExpose?.({requiredProperties: ['annotationComments']}) as {
-                                annotationComments?: unknown[] | {value?: unknown[]};
+                            const workspace = probeWindow.__evbFindWorkspaceExpose?.({ requiredProperties: ['annotationComments'] }) as {
+                                annotationComments?: unknown[] | { value?: unknown[] };
                             } | null;
                             const comments = workspace?.annotationComments;
                             const value = comments && !Array.isArray(comments) && 'value' in comments ? comments.value : comments;
@@ -1086,7 +1086,7 @@ describe('Electron E2E - Exact large PDF annotation acceptance', () => {
                                     host?.querySelectorAll('.pdf-annotation-editor-layer [data-annotation-kind="text-box"]').length ?? 0,
                             };
                         }),
-                    {timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS},
+                    { timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS },
                 )
                 .toEqual({
                     canonicalCount: persistedSentinels.length,
@@ -1109,8 +1109,8 @@ describe('Electron E2E - Exact large PDF annotation acceptance', () => {
                     async () =>
                         session!.page.evaluate(() => {
                             const probeWindow = window as IIssue139VisibilityProbeWindow & IWorkspaceExposeProbeWindow;
-                            const workspace = probeWindow.__evbFindWorkspaceExpose?.({requiredProperties: ['annotationComments']}) as {
-                                annotationComments?: unknown[] | {value?: unknown[]};
+                            const workspace = probeWindow.__evbFindWorkspaceExpose?.({ requiredProperties: ['annotationComments'] }) as {
+                                annotationComments?: unknown[] | { value?: unknown[] };
                             } | null;
                             const comments = workspace?.annotationComments;
                             const value = comments && !Array.isArray(comments) && 'value' in comments ? comments.value : comments;
@@ -1127,7 +1127,7 @@ describe('Electron E2E - Exact large PDF annotation acceptance', () => {
                                 sidebarCount: host?.querySelectorAll('.notes-list .note-item').length ?? 0,
                             };
                         }),
-                    {timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS},
+                    { timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS },
                 )
                 .toEqual({
                     canonicalCount: sentinels.length,
@@ -1138,7 +1138,7 @@ describe('Electron E2E - Exact large PDF annotation acceptance', () => {
             const resizeSentinel = sentinels.at(-1)!;
             await setIssue139VisibilityProbePhase(session.page, 'text-box-resize');
             const resizedEditor = await dragIssue139FreeTextResizeHandle(session.page, resizeSentinel);
-            expect(resizedEditor.hitTarget, JSON.stringify(resizedEditor)).toEqual(expect.objectContaining({isBottomRightResizer: true}));
+            expect(resizedEditor.hitTarget, JSON.stringify(resizedEditor)).toEqual(expect.objectContaining({ isBottomRightResizer: true }));
             expect(resizedEditor.after.width, JSON.stringify(resizedEditor)).toBeGreaterThan(resizedEditor.before.width);
             expect(resizedEditor.after.height, JSON.stringify(resizedEditor)).toBeGreaterThan(resizedEditor.before.height);
             await setIssue139VisibilityProbePhase(session.page, 'save-start');
@@ -1217,7 +1217,7 @@ describe('Electron E2E - Exact large PDF annotation acceptance', () => {
                 timeoutMs: LARGE_PDF_TIMEOUT_MS,
             });
             await expect
-                .poll(() => readIssue139ApplicationCounts(session!.page), {timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS})
+                .poll(() => readIssue139ApplicationCounts(session!.page), { timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS })
                 .toEqual({
                     canonicalCount: sentinels.length,
                     sidebarCount: sentinels.length,
@@ -1248,7 +1248,7 @@ describe('Electron E2E - Exact large PDF annotation acceptance', () => {
             await waitForViewerInteractive(session.page, LARGE_PDF_TIMEOUT_MS);
             await openAnnotationsTab(session.page, 30_000);
             await expect
-                .poll(() => readIssue139ApplicationCounts(session.page), {timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS})
+                .poll(() => readIssue139ApplicationCounts(session.page), { timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS })
                 .toEqual({
                     canonicalCount: sentinels.length,
                     sidebarCount: sentinels.length,
@@ -1259,7 +1259,7 @@ describe('Electron E2E - Exact large PDF annotation acceptance', () => {
                     const sidebarText = host?.querySelector('.notes-list')?.textContent ?? '';
                     return expectedTexts.every((expectedText) => sidebarText.includes(expectedText));
                 },
-                {timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS},
+                { timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS },
                 sentinels,
             );
             // The EVB layer owns these entities, so the sidebar and canonical

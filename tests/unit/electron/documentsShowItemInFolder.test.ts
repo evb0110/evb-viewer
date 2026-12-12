@@ -1,10 +1,10 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {mkdtempSync, rmSync, writeFileSync} from 'fs';
-import {join, resolve} from 'path';
-import {tmpdir} from 'os';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { join, resolve } from 'path';
+import { tmpdir } from 'os';
 
 const mocks = vi.hoisted(() => ({
-    fromWebContents: vi.fn<() => {setTitle: (title: string) => void} | null>(() => null),
+    fromWebContents: vi.fn<() => { setTitle: (title: string) => void } | null>(() => null),
     refreshMenu: vi.fn(),
     showItemInFolder: vi.fn(),
     resolveAllowedReadPath: vi.fn(async () => null),
@@ -24,7 +24,7 @@ vi.mock('electron', () => ({
         showOpenDialog: vi.fn(),
         showSaveDialog: vi.fn(),
     },
-    shell: {showItemInFolder: mocks.showItemInFolder},
+    shell: { showItemInFolder: mocks.showItemInFolder },
 }));
 
 vi.mock('@electron/menu', () => ({
@@ -66,8 +66,8 @@ describe('documents show item in folder', () => {
         const filePath = join(tempRoot, 'opened.pdf');
         writeFileSync(filePath, new Uint8Array([1]));
 
-        const {allowOpenPathForOwnerId} = await import('@electron/file-access/openPathCapabilities');
-        const {handleShowItemInFolder} = await import('@electron/features/documents/main/documentWindowHandlers');
+        const { allowOpenPathForOwnerId } = await import('@electron/file-access/openPathCapabilities');
+        const { handleShowItemInFolder } = await import('@electron/features/documents/main/documentWindowHandlers');
 
         allowOpenPathForOwnerId(filePath);
 
@@ -80,7 +80,7 @@ describe('documents show item in folder', () => {
         const filePath = join(tempRoot, 'untrusted.pdf');
         writeFileSync(filePath, new Uint8Array([1]));
 
-        const {handleShowItemInFolder} = await import('@electron/features/documents/main/documentWindowHandlers');
+        const { handleShowItemInFolder } = await import('@electron/features/documents/main/documentWindowHandlers');
 
         await expect(handleShowItemInFolder({}, filePath)).resolves.toBe(false);
 
@@ -98,8 +98,8 @@ describe('documents show item in folder', () => {
         // Even if the temp-directory resolver would normalize to the trimmed sibling, the explicit grant wins.
         mocks.resolveAllowedReadPath.mockResolvedValueOnce(resolve(trimmedPath) as never);
 
-        const {allowRevealPathForOwnerId} = await import('@electron/file-access/openPathCapabilities');
-        const {handleShowItemInFolder} = await import('@electron/features/documents/main/documentWindowHandlers');
+        const { allowRevealPathForOwnerId } = await import('@electron/file-access/openPathCapabilities');
+        const { handleShowItemInFolder } = await import('@electron/features/documents/main/documentWindowHandlers');
 
         allowRevealPathForOwnerId(spacedPath);
 

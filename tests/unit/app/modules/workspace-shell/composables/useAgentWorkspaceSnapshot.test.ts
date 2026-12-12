@@ -1,35 +1,35 @@
-import {usePageOperations} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePageOperations';
-import {createAgentOptions} from '@tests/unit/app/modules/workspace-shell/agent/createAgentOptions';
-import {createDocumentWorkspaceAgent} from '@app/modules/workspace-shell/agent/useDocumentWorkspaceAgent';
+import { usePageOperations } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePageOperations';
+import { createAgentOptions } from '@tests/unit/app/modules/workspace-shell/agent/createAgentOptions';
+import { createDocumentWorkspaceAgent } from '@app/modules/workspace-shell/agent/useDocumentWorkspaceAgent';
 // @vitest-environment happy-dom
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requirePaneId} from '@contracts/editorPanes';
-import type {IEditorPaneState} from '@contracts/editorPanes';
-import {requireEpochMs} from '@contracts/timestamps';
-import {requireRequestId} from '@contracts/shared';
-import {requireTabId} from '@contracts/windowTabs';
-import {createApp, ref, shallowRef} from 'vue';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requirePaneId } from '@contracts/editorPanes';
+import type { IEditorPaneState } from '@contracts/editorPanes';
+import { requireEpochMs } from '@contracts/timestamps';
+import { requireRequestId } from '@contracts/shared';
+import { requireTabId } from '@contracts/windowTabs';
+import { createApp, ref, shallowRef } from 'vue';
 import type {
     IAgentCommandCancelRequest,
     IAgentCommandRequest,
     IAgentCommandResponse,
     IAgentWorkspaceSnapshotRequest,
 } from '@contracts/agent';
-import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
-import type {IAgentCapability} from '@contracts/agentPlatformFeature';
-import type {IElectronAPI} from '@contracts/electronApi';
-import {buildAgentWorkspaceSnapshot} from '@app/modules/workspace-shell/agent/buildAgentWorkspaceSnapshot';
-import {useAgentWorkspaceSnapshot} from '@app/modules/workspace-shell/composables/useAgentWorkspaceSnapshot';
-import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {createDefaultWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
-import type {IWorkspaceExpose} from '@app/types/workspaceExpose';
-import type {ITab} from '@app/types/tabs';
-import type {IRecentFile} from '@contracts/shared';
-import type {IWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
-import {createWorkspaceExposeFixture} from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
+import type { IDocumentRevisionInfo } from '@contracts/documentRevision';
+import type { IAgentCapability } from '@contracts/agentPlatformFeature';
+import type { IElectronAPI } from '@contracts/electronApi';
+import { buildAgentWorkspaceSnapshot } from '@app/modules/workspace-shell/agent/buildAgentWorkspaceSnapshot';
+import { useAgentWorkspaceSnapshot } from '@app/modules/workspace-shell/composables/useAgentWorkspaceSnapshot';
+import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { createDefaultWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
+import type { IWorkspaceExpose } from '@app/types/workspaceExpose';
+import type { ITab } from '@app/types/tabs';
+import type { IRecentFile } from '@contracts/shared';
+import type { IWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createWorkspaceExposeFixture } from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
 
 interface IWindowWithElectronApi extends Window {
     electronAPI?: IElectronAPI;
@@ -51,8 +51,8 @@ function createWorkspace(
             ...overrides,
         }),
         handleGoToPage: vi.fn(),
-        readAgentResource: vi.fn(async () => ({ok: true})),
-        runAgentAction: vi.fn(async () => ({ok: true})),
+        readAgentResource: vi.fn(async () => ({ ok: true })),
+        runAgentAction: vi.fn(async () => ({ ok: true })),
         ...workspaceOverrides,
     });
 }
@@ -86,7 +86,7 @@ function createDocumentSession(
         workspace?: IWorkspaceExpose | null;
     },
 ) {
-    const session = createWorkspaceDocumentController({tabId});
+    const session = createWorkspaceDocumentController({ tabId });
     session.commitFile({
         originalPath: requireDocumentRef(options.path),
         isDjvu: options.isDjvu ?? false,
@@ -113,7 +113,7 @@ function recommitIdentity(session: IWorkspaceDocumentController, path: string, i
 }
 
 function createElectronApiFixture(agent: Partial<TAgentHarnessCapability>) {
-    return createElectronPlatformApiFixture({agent});
+    return createElectronPlatformApiFixture({ agent });
 }
 
 async function flushAsyncWork() {
@@ -147,7 +147,7 @@ async function mountAgentWorkspaceSnapshotHarness(
     } = {},
 ) {
     const panes = ref<IEditorPaneState[]>([createPane('pane-1', ['tab-1'], 'tab-1')]);
-    const tabs = ref<ITab[]>([{id: 'tab-1'}]);
+    const tabs = ref<ITab[]>([{ id: 'tab-1' }]);
     const activePaneId = ref('pane-1');
     const activeTabId = ref('tab-1');
     const workspace =
@@ -163,11 +163,11 @@ async function mountAgentWorkspaceSnapshotHarness(
         identity: firstIdentity,
         workspace: options.detachedWorkspace ? null : workspace,
     });
-    const documentSessionsByTabId = shallowRef<Record<string, IWorkspaceDocumentController>>({'tab-1': session});
+    const documentSessionsByTabId = shallowRef<Record<string, IWorkspaceDocumentController>>({ 'tab-1': session });
     if (options.linkedWorkspace) {
         session.addView('tab-2');
         session.attachWorkspace('tab-2', options.linkedWorkspace);
-        tabs.value.push({id: 'tab-2'});
+        tabs.value.push({ id: 'tab-2' });
         panes.value.push(createPane('pane-2', ['tab-2'], 'tab-2'));
         documentSessionsByTabId.value = {
             'tab-1': session,
@@ -186,7 +186,7 @@ async function mountAgentWorkspaceSnapshotHarness(
                 snapshotCallbacks.push(callback);
                 return vi.fn();
             }),
-            submitWorkspaceSnapshot: vi.fn<IAgentCapability['submitWorkspaceSnapshot']>(async (_response) => ({accepted: true})),
+            submitWorkspaceSnapshot: vi.fn<IAgentCapability['submitWorkspaceSnapshot']>(async (_response) => ({ accepted: true })),
             onCommandRequest: vi.fn((callback) => {
                 commandCallbacks.push(callback);
                 return vi.fn();
@@ -199,7 +199,7 @@ async function mountAgentWorkspaceSnapshotHarness(
                 commandResponses.push(response);
                 responseWaiters.get(response.requestId)?.(response);
                 responseWaiters.delete(response.requestId);
-                return {accepted: true};
+                return { accepted: true };
             }),
         } satisfies TAgentHarnessCapability);
     (window as IWindowWithElectronApi).electronAPI = createElectronApiFixture(agent);
@@ -271,8 +271,8 @@ afterEach(() => {
 describe('buildAgentWorkspaceSnapshot', () => {
     it('distinguishes an empty attached tab from an open document and exposes recent files as metadata', () => {
         const panes = ref<IEditorPaneState[]>([createPane('pane-start', ['tab-empty'], 'tab-empty')]);
-        const tabs = ref<ITab[]>([{id: 'tab-empty'}]);
-        const emptySession = createWorkspaceDocumentController({tabId: 'tab-empty'});
+        const tabs = ref<ITab[]>([{ id: 'tab-empty' }]);
+        const emptySession = createWorkspaceDocumentController({ tabId: 'tab-empty' });
         emptySession.attachWorkspace('tab-empty', createWorkspace({}));
         const recentFiles = ref<IRecentFile[]>([
             {
@@ -291,7 +291,7 @@ describe('buildAgentWorkspaceSnapshot', () => {
             activeTabId: ref('tab-empty'),
             recentFiles,
             recentFilesResolved: ref(true),
-            documentSessionsByTabId: shallowRef({'tab-empty': emptySession}),
+            documentSessionsByTabId: shallowRef({ 'tab-empty': emptySession }),
             getPaneByTabId: (tabId) => panes.value.find((pane) => pane.tabIds.some((candidate) => candidate === tabId)) ?? null,
         });
 
@@ -307,7 +307,7 @@ describe('buildAgentWorkspaceSnapshot', () => {
                 tabId: 'tab-empty',
                 kind: 'empty',
                 workspaceAttached: true,
-                readiness: expect.objectContaining({status: 'empty'}),
+                readiness: expect.objectContaining({ status: 'empty' }),
             }),
         ]);
         expect(snapshot.recentFiles).toEqual([
@@ -332,7 +332,7 @@ describe('useAgentWorkspaceSnapshot bridge registration', () => {
             } catch (error) {
                 cloneFailures.push(error);
             }
-            return {accepted: true};
+            return { accepted: true };
         });
 
         await harness.submitSnapshot({
@@ -346,7 +346,7 @@ describe('useAgentWorkspaceSnapshot bridge registration', () => {
                 requestId: 'structured-cloneable-snapshot',
                 windowId: 42,
                 ok: true,
-                snapshot: expect.objectContaining({activeTabId: 'tab-1'}),
+                snapshot: expect.objectContaining({ activeTabId: 'tab-1' }),
             }),
         );
 
@@ -357,7 +357,7 @@ describe('useAgentWorkspaceSnapshot bridge registration', () => {
         const explodeWhenResolvingPane = () => {
             throw new Error('snapshot exploded');
         };
-        const harness = await mountAgentWorkspaceSnapshotHarness({getPaneByTabId: explodeWhenResolvingPane});
+        const harness = await mountAgentWorkspaceSnapshotHarness({ getPaneByTabId: explodeWhenResolvingPane });
 
         await harness.submitSnapshot({
             requestId: requireRequestId('snapshot-error'),
@@ -386,7 +386,7 @@ describe('useAgentWorkspaceSnapshot command guards', () => {
                     () => {
                         reject(context.signal.reason ?? new Error('Agent command was aborted.'));
                     },
-                    {once: true},
+                    { once: true },
                 );
             });
         const runAgentAction = vi.fn(runAgentActionImpl);
@@ -396,9 +396,9 @@ describe('useAgentWorkspaceSnapshot command guards', () => {
                 currentPage: 1,
                 totalPages: 3,
             },
-            {runAgentAction},
+            { runAgentAction },
         );
-        const harness = await mountAgentWorkspaceSnapshotHarness({workspace});
+        const harness = await mountAgentWorkspaceSnapshotHarness({ workspace });
 
         const responsePromise = harness.submitCommand({
             requestId: requireRequestId('command-cancelled'),
@@ -414,7 +414,7 @@ describe('useAgentWorkspaceSnapshot command guards', () => {
             expect(workspace.runAgentAction).toHaveBeenCalledTimes(1);
         });
 
-        harness.submitCommandCancel({requestId: requireRequestId('command-cancelled')});
+        harness.submitCommandCancel({ requestId: requireRequestId('command-cancelled') });
 
         await expect(responsePromise).resolves.toMatchObject({
             ok: false,
@@ -435,10 +435,10 @@ describe('useAgentWorkspaceSnapshot command guards', () => {
             recordOwnCommit: true,
             scenario: 'after its own save receipt is superseded',
         },
-    ])('does not adopt a linked-view revision while file.save settles $scenario', async ({recordOwnCommit}) => {
+    ])('does not adopt a linked-view revision while file.save settles $scenario', async ({ recordOwnCommit }) => {
         const entered = Promise.withResolvers<undefined>();
         const finish = Promise.withResolvers<undefined>();
-        const sessionRef: {current?: IWorkspaceDocumentController} = {};
+        const sessionRef: { current?: IWorkspaceDocumentController } = {};
         const runAgentAction: IWorkspaceExpose['runAgentAction'] = async (_id, _input, _options, context) => {
             if (recordOwnCommit) {
                 const identity = createDocumentIdentity('revision-2', 2);
@@ -447,19 +447,19 @@ describe('useAgentWorkspaceSnapshot command guards', () => {
             }
             entered.resolve(undefined);
             await finish.promise;
-            return {saved: true};
+            return { saved: true };
         };
         const linkedWorkspace = createWorkspace(
-            {hasPdf: true},
+            { hasPdf: true },
             {
                 runAgentAction: async () => {
                     recommitIdentity(sessionRef.current!, '/tmp/document.pdf', createDocumentIdentity('reader-revision', 3));
-                    return {saved: true};
+                    return { saved: true };
                 },
             },
         );
         const harness = await mountAgentWorkspaceSnapshotHarness({
-            workspace: createWorkspace({hasPdf: true}, {runAgentAction}),
+            workspace: createWorkspace({ hasPdf: true }, { runAgentAction }),
             linkedWorkspace,
         });
         const session = harness.session;
@@ -492,7 +492,7 @@ describe('useAgentWorkspaceSnapshot command guards', () => {
             const response = await responsePromise;
             expect(response).toMatchObject({
                 ok: true,
-                result: {saved: true},
+                result: { saved: true },
             });
             expect(session.snapshot.value.identity.revisionInfo?.token).toBe('reader-revision');
             expect(session.validateCommandTarget(before).ok).toBe(false);
@@ -507,7 +507,7 @@ describe('useAgentWorkspaceSnapshot command guards', () => {
     });
 
     it('rejects a command when a same-revision reopen changes only the document instance', async () => {
-        const harnessRef: {current?: Awaited<ReturnType<typeof mountAgentWorkspaceSnapshotHarness>>} = {};
+        const harnessRef: { current?: Awaited<ReturnType<typeof mountAgentWorkspaceSnapshotHarness>> } = {};
         const harness = await mountAgentWorkspaceSnapshotHarness({
             activateTab: () => {
                 // Reopening the same file is a new document instance.
@@ -515,9 +515,9 @@ describe('useAgentWorkspaceSnapshot command guards', () => {
                 void session.runOpen(
                     {
                         kind: 'open',
-                        target: {originalPath: requireDocumentRef('/tmp/document.pdf')},
+                        target: { originalPath: requireDocumentRef('/tmp/document.pdf') },
                     },
-                    async () => ({presentation: null}),
+                    async () => ({ presentation: null }),
                 );
             },
         });
@@ -543,7 +543,7 @@ describe('useAgentWorkspaceSnapshot command guards', () => {
     });
 
     it('rejects a command when the session target changes after activation', async () => {
-        const harnessRef: {current?: Awaited<ReturnType<typeof mountAgentWorkspaceSnapshotHarness>>} = {};
+        const harnessRef: { current?: Awaited<ReturnType<typeof mountAgentWorkspaceSnapshotHarness>> } = {};
         const harness = await mountAgentWorkspaceSnapshotHarness({
             activateTab: () => {
                 recommitIdentity(
@@ -575,8 +575,8 @@ describe('useAgentWorkspaceSnapshot command guards', () => {
     });
 
     it('fails a command whose tab is removed before its view mounts, without using another view', async () => {
-        const workspace = createWorkspace({hasPdf: true});
-        const h = await mountAgentWorkspaceSnapshotHarness({linkedWorkspace: workspace});
+        const workspace = createWorkspace({ hasPdf: true });
+        const h = await mountAgentWorkspaceSnapshotHarness({ linkedWorkspace: workspace });
         h.session.detachWorkspace('tab-2', workspace);
         try {
             const pendingResponse = h.submitCommand({
@@ -592,7 +592,7 @@ describe('useAgentWorkspaceSnapshot command guards', () => {
             await flushAsyncWork();
             h.session.removeView('tab-2');
 
-            await expect(pendingResponse).resolves.toMatchObject({ok: false});
+            await expect(pendingResponse).resolves.toMatchObject({ ok: false });
             expect(workspace.handleGoToPage).not.toHaveBeenCalled();
             expect(h.workspace.handleGoToPage).not.toHaveBeenCalled();
         } finally {
@@ -606,7 +606,7 @@ describe('useAgentWorkspaceSnapshot command guards', () => {
             currentPage: 2,
             totalPages: 3,
         });
-        const h = await mountAgentWorkspaceSnapshotHarness({linkedWorkspace: workspace});
+        const h = await mountAgentWorkspaceSnapshotHarness({ linkedWorkspace: workspace });
         h.session.detachWorkspace('tab-2', workspace);
         try {
             const pendingResponse = h.submitCommand({
@@ -672,8 +672,8 @@ describe('passive agent actions', () => {
             documentIdentity: ref(createDocumentIdentity()),
         });
         const agent = createDocumentWorkspaceAgent(options);
-        const workspace = createWorkspace({hasPdf: true}, {runAgentAction: agent.runAgentAction});
-        const h = await mountAgentWorkspaceSnapshotHarness({linkedWorkspace: workspace});
+        const workspace = createWorkspace({ hasPdf: true }, { runAgentAction: agent.runAgentAction });
+        const h = await mountAgentWorkspaceSnapshotHarness({ linkedWorkspace: workspace });
         try {
             const before = JSON.stringify({
                 bookmarks: options.bookmarkItems.value,
@@ -716,8 +716,8 @@ describe('passive agent actions', () => {
     });
 
     it.each(['action', 'resource'] as const)('reports a cold passive %s without activation or deferred execution', async (kind) => {
-        const workspace = createWorkspace({hasPdf: true});
-        const h = await mountAgentWorkspaceSnapshotHarness({linkedWorkspace: workspace});
+        const workspace = createWorkspace({ hasPdf: true });
+        const h = await mountAgentWorkspaceSnapshotHarness({ linkedWorkspace: workspace });
         h.session.detachWorkspace('tab-2', workspace);
         try {
             const response = await h.submitCommand({
@@ -729,7 +729,7 @@ describe('passive agent actions', () => {
                               arguments: {
                                   tabId: requireTabId('tab-2'),
                                   id: 'bookmarks.preview_tree',
-                                  input: {entries: []},
+                                  input: { entries: [] },
                               },
                           }
                         : {
@@ -755,9 +755,9 @@ describe('passive agent actions', () => {
 
 describe('agent page-edit revision successors', () => {
     it.each([false, true])('keeps only its own rotation receipt, superseded=%s', async (superseded) => {
-        const holder: {session?: IWorkspaceDocumentController} = {};
+        const holder: { session?: IWorkspaceDocumentController } = {};
         const identity = ref<IDocumentRevisionInfo | null>(createDocumentIdentity());
-        vi.stubGlobal('useTypedI18n', () => ({t: (key: string) => key}));
+        vi.stubGlobal('useTypedI18n', () => ({ t: (key: string) => key }));
         vi.stubGlobal('useState', () => ref([]));
         const workingCopyPath = ref(requireDocumentRef('/tmp/document.pdf'));
         const pageOps = usePageOperations({
@@ -787,7 +787,7 @@ describe('agent page-edit revision successors', () => {
             }),
         );
         const harness = await mountAgentWorkspaceSnapshotHarness({
-            workspace: createWorkspace({hasPdf: true}, {runAgentAction: agent.runAgentAction}),
+            workspace: createWorkspace({ hasPdf: true }, { runAgentAction: agent.runAgentAction }),
         });
         holder.session = harness.session;
         const electronApi = (window as IWindowWithElectronApi).electronAPI!;
@@ -854,12 +854,12 @@ describe('agent page-edit revision successors', () => {
 
     it('runs scoped background document actions without activating the inactive tab and refuses hidden visual actions without stealing focus', async () => {
         const backgroundWorkspace = createWorkspace(
-            {hasPdf: true, currentPage: 1, totalPages: 4},
+            { hasPdf: true, currentPage: 1, totalPages: 4 },
             {
-                runAgentAction: vi.fn(async (id: string) => ({ok: true, action: id})),
+                runAgentAction: vi.fn(async (id: string) => ({ ok: true, action: id })),
             },
         );
-        const h = await mountAgentWorkspaceSnapshotHarness({linkedWorkspace: backgroundWorkspace});
+        const h = await mountAgentWorkspaceSnapshotHarness({ linkedWorkspace: backgroundWorkspace });
         const tabId = requireTabId('tab-2');
         const target = h.session.createCommandTarget(tabId);
         const scope = {
@@ -879,14 +879,14 @@ describe('agent page-edit revision successors', () => {
                     arguments: {
                         id: 'bookmarks.set_tree',
                         tabId,
-                        input: {bookmarks: []},
+                        input: { bookmarks: [] },
                     },
                 },
                 scope,
             });
             expect(writeResult.ok, writeResult.error).toBe(true);
             expect(h.activeTabId.value).toBe('tab-1');
-            expect(backgroundWorkspace.runAgentAction).toHaveBeenCalledWith('bookmarks.set_tree', {bookmarks: []}, {}, expect.anything());
+            expect(backgroundWorkspace.runAgentAction).toHaveBeenCalledWith('bookmarks.set_tree', { bookmarks: [] }, {}, expect.anything());
 
             // In split view where tab-2 is visible in pane-2, visual capture and scoped activate_tab succeed without stealing focus from tab-1,
             // while dialog-hosted exports require tab-2 to be the active tab (WorkspaceSaveDialogHost gates dialogs on visible && isActive).
@@ -897,7 +897,7 @@ describe('agent page-edit revision successors', () => {
                     arguments: {
                         id: 'document.capture_page_image',
                         tabId,
-                        input: {page: 1},
+                        input: { page: 1 },
                     },
                 },
                 scope,
@@ -909,7 +909,7 @@ describe('agent page-edit revision successors', () => {
                 requestId: requireRequestId('scoped-split-activate'),
                 command: {
                     name: 'activate_tab',
-                    arguments: {tabId},
+                    arguments: { tabId },
                 },
                 scope,
             });
@@ -976,7 +976,7 @@ describe('agent page-edit revision successors', () => {
                 requestId: requireRequestId('scoped-hidden-activate'),
                 command: {
                     name: 'activate_tab',
-                    arguments: {tabId},
+                    arguments: { tabId },
                 },
                 scope,
             });
@@ -990,7 +990,7 @@ describe('agent page-edit revision successors', () => {
                     arguments: {
                         id: 'document.capture_page_image',
                         tabId,
-                        input: {page: 1},
+                        input: { page: 1 },
                     },
                 },
                 scope,

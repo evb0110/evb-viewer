@@ -1,5 +1,5 @@
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IDocumentSourceCapabilities} from '@app/modules/document-viewer/public';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IDocumentSourceCapabilities } from '@app/modules/document-viewer/public';
 
 type TDocumentSessionSourceKind = 'pdf' | 'djvu' | null;
 
@@ -62,7 +62,7 @@ export const useDocumentSourceSession = () => {
     }
 
     function captureDocumentSourceActivation(): IDocumentSourceActivation | null {
-        return activeActivation ? {...activeActivation} : null;
+        return activeActivation ? { ...activeActivation } : null;
     }
 
     function clearDocumentSource(expectedActivation?: IDocumentSourceActivation) {

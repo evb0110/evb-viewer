@@ -1,5 +1,5 @@
-import {createWheelGestureStream} from '@app/modules/document-viewer/input/createWheelGestureStream';
-import {WHEEL_DELTA_LINE_MODE, WHEEL_DELTA_PAGE_MODE} from '@app/modules/document-viewer/input/documentWheelInteraction';
+import { createWheelGestureStream } from '@app/modules/document-viewer/input/createWheelGestureStream';
+import { WHEEL_DELTA_LINE_MODE, WHEEL_DELTA_PAGE_MODE } from '@app/modules/document-viewer/input/documentWheelInteraction';
 
 const HOLD_MS = 250;
 const STEP_PX = 100;
@@ -97,5 +97,5 @@ export function createWheelFlipGate() {
         flippedGestureId = null;
     }
 
-    return {consumeGestureJitter, shouldBlockFlip, recordFlip, recordInteriorScroll, reset};
+    return { consumeGestureJitter, shouldBlockFlip, recordFlip, recordInteriorScroll, reset };
 }

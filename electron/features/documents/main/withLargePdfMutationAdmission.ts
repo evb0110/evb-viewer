@@ -1,4 +1,4 @@
-import {abortErrorFromSignal} from '@electron/utils/abort';
+import { abortErrorFromSignal } from '@electron/utils/abort';
 
 export const LARGE_PDF_MUTATION_THRESHOLD_BYTES = 512 * 1024 * 1024;
 
@@ -85,7 +85,7 @@ export function withLargePdfMutationAdmission<T>(
             reject(abortErrorFromSignal(signal));
         };
         entry.removeAbortListener = () => signal.removeEventListener('abort', handleAbort);
-        signal.addEventListener('abort', handleAbort, {once: true});
+        signal.addEventListener('abort', handleAbort, { once: true });
         queuedLargePdfMutations.push(entry);
         startNextLargePdfMutation();
     });

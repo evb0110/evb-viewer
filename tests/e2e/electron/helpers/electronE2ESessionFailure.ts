@@ -23,7 +23,10 @@ export class ElectronE2EInfrastructureError extends Error {
     constructor(kind: TElectronE2EInfrastructureFailureKind, message: string, cause?: unknown) {
         const source = cause === undefined ? null : toError(cause);
         const sourceDetails = source ? `${source.message}${formatContainedErrors(source)}` : '';
-        super(`[INFRA] ${message}${source ? `\n${escapeInfrastructureMarkers(sourceDetails)}` : ''}`, source ? {cause: source} : undefined);
+        super(
+            `[INFRA] ${message}${source ? `\n${escapeInfrastructureMarkers(sourceDetails)}` : ''}`,
+            source ? { cause: source } : undefined,
+        );
         this.name = 'ElectronE2EInfrastructureError';
         this.kind = kind;
     }
@@ -115,7 +118,7 @@ class ElectronE2ETimeoutError extends Error {
                 ...(cleanup ? [`Cleanup after the timeout failed: ${cleanup.message}${formatContainedErrors(cleanup)}`] : []),
                 ...(diagnostics ? [diagnostics] : []),
             ].join('\n'),
-            cleanup ? {cause: cleanup} : undefined,
+            cleanup ? { cause: cleanup } : undefined,
         );
         this.name = 'ElectronE2ETimeoutError';
         this.timeoutMs = timeoutMs;

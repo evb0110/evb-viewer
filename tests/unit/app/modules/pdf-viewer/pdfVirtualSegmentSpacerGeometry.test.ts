@@ -1,7 +1,7 @@
-import {requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
-import {describe, expect, it} from 'vitest';
-import type {TPdfViewMode} from '@contracts/shared';
-import {buildPageLayoutMetrics, getLayoutContentHeight, getLayoutPageTop, getLayoutRowHeight} from '@app/modules/document-viewer/public';
+import { requirePageIndex, requirePageNumber } from '@contracts/pageNumbers';
+import { describe, expect, it } from 'vitest';
+import type { TPdfViewMode } from '@contracts/shared';
+import { buildPageLayoutMetrics, getLayoutContentHeight, getLayoutPageTop, getLayoutRowHeight } from '@app/modules/document-viewer/public';
 import {
     getInterSegmentSpacerHeight,
     getLeadingSpacerHeightForPage,
@@ -14,7 +14,7 @@ const PADDING = 20;
 
 function createLayout(totalPages: number, viewMode: TPdfViewMode) {
     const layout = buildPageLayoutMetrics({
-        pageMetrics: Array.from({length: totalPages}, () => ({
+        pageMetrics: Array.from({ length: totalPages }, () => ({
             width: 300,
             height: PAGE_HEIGHT,
         })),
@@ -61,7 +61,7 @@ describe('virtual PDF segment spacer geometry', () => {
             firstMountedPage: 3,
             lastMountedPage: 6,
         },
-    ])('preserves the analytical track extent in $viewMode mode', ({viewMode, totalPages, firstMountedPage, lastMountedPage}) => {
+    ])('preserves the analytical track extent in $viewMode mode', ({ viewMode, totalPages, firstMountedPage, lastMountedPage }) => {
         const layout = createLayout(totalPages, viewMode);
         const leadingSpacer = getLeadingSpacerHeightForPage(layout, firstMountedPage);
         const trailingSpacer = getTrailingSpacerHeightForPage(layout, lastMountedPage);

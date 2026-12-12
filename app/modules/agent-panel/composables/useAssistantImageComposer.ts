@@ -1,6 +1,6 @@
-import type {Ref} from 'vue';
-import type {TTranslateFn} from '@i18n-app';
-import {hasNoShortcutModifiers} from '@app/utils/shortcutKey';
+import type { Ref } from 'vue';
+import type { TTranslateFn } from '@i18n-app';
+import { hasNoShortcutModifiers } from '@app/utils/shortcutKey';
 import {
     ASSISTANT_IMAGE_SIZE_LIMIT_LABEL,
     buildComposerImageAttachments,
@@ -45,7 +45,7 @@ export const useAssistantImageComposer = (options: {
             return '';
         }
         if (error.type === 'unsupported') {
-            return options.t('assistant.imageUnsupported', {name: error.name});
+            return options.t('assistant.imageUnsupported', { name: error.name });
         }
         if (error.type === 'too-large') {
             return options.t('assistant.imageTooLarge', {
@@ -54,16 +54,16 @@ export const useAssistantImageComposer = (options: {
             });
         }
         if (error.type === 'limit') {
-            return options.t('assistant.imageAttachmentLimit', {count: error.count});
+            return options.t('assistant.imageAttachmentLimit', { count: error.count });
         }
-        return options.t('assistant.imageReadFailed', {name: error.name});
+        return options.t('assistant.imageReadFailed', { name: error.name });
     };
     const invalidatePendingImageIngestion = () => {
         imageIngestionGeneration += 1;
     };
     const replaceComposerImages = (images: readonly TAssistantComposerImage[]) => {
         invalidatePendingImageIngestion();
-        options.composerImages.value = images.map((image) => ({...image}));
+        options.composerImages.value = images.map((image) => ({ ...image }));
     };
     const clearComposerImages = () => {
         replaceComposerImages([]);
@@ -86,7 +86,7 @@ export const useAssistantImageComposer = (options: {
                 const result = await buildComposerImageAttachments({
                     files,
                     existingImages,
-                    fallbackName: (index) => options.t('assistant.imageAttachmentFallbackName', {count: index + 1}),
+                    fallbackName: (index) => options.t('assistant.imageAttachmentFallbackName', { count: index + 1 }),
                 });
                 if (generation !== imageIngestionGeneration) {
                     return;
@@ -97,8 +97,8 @@ export const useAssistantImageComposer = (options: {
             })
             .catch(() => {
                 if (generation === imageIngestionGeneration) {
-                    const name = files[0]?.name ?? options.t('assistant.imageAttachmentFallbackName', {count: 1});
-                    options.composerError.value = options.t('assistant.imageReadFailed', {name});
+                    const name = files[0]?.name ?? options.t('assistant.imageAttachmentFallbackName', { count: 1 });
+                    options.composerError.value = options.t('assistant.imageReadFailed', { name });
                 }
             })
             .finally(() => {

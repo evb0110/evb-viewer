@@ -1,6 +1,6 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import UTIF from 'utif';
-import {addJpegJfifDensity, readJpegJfifDensity} from '@pdf-core/addJpegJfifDensity';
+import { addJpegJfifDensity, readJpegJfifDensity } from '@pdf-core/addJpegJfifDensity';
 import {
     isPdfRasterWithinLimits,
     normalizePdfPageRotation,
@@ -12,7 +12,7 @@ import {
     resolvePopplerPageRenderPlan,
     type IPdfPageBoxGeometry,
 } from '@pdf-core/popplerPageGeometry';
-import {readTiffResolutionDpi, rewriteTiffResolutionDpi} from '@pdf-core/tiffEncoding';
+import { readTiffResolutionDpi, rewriteTiffResolutionDpi } from '@pdf-core/tiffEncoding';
 
 function buildMinimalJfifJpeg(dpi: number) {
     return new Uint8Array([
@@ -185,20 +185,20 @@ describe('popplerPageGeometry', () => {
 
         const cases: Array<{
             rotation: number;
-            expectedSlice: {x: number; y: number; width: number; height: number};
+            expectedSlice: { x: number; y: number; width: number; height: number };
             expectedWidthPx: number;
             expectedHeightPx: number;
         }> = [
-            {rotation: 0, expectedSlice: {x: 36, y: 72, width: 228, height: 192}, expectedWidthPx: 228, expectedHeightPx: 192},
-            {rotation: 90, expectedSlice: {x: 36, y: 36, width: 192, height: 228}, expectedWidthPx: 192, expectedHeightPx: 228},
-            {rotation: 180, expectedSlice: {x: 36, y: 36, width: 228, height: 192}, expectedWidthPx: 228, expectedHeightPx: 192},
-            {rotation: 270, expectedSlice: {x: 72, y: 36, width: 192, height: 228}, expectedWidthPx: 192, expectedHeightPx: 228},
-            {rotation: -90, expectedSlice: {x: 72, y: 36, width: 192, height: 228}, expectedWidthPx: 192, expectedHeightPx: 228},
-            {rotation: 450, expectedSlice: {x: 36, y: 36, width: 192, height: 228}, expectedWidthPx: 192, expectedHeightPx: 228},
+            { rotation: 0, expectedSlice: { x: 36, y: 72, width: 228, height: 192 }, expectedWidthPx: 228, expectedHeightPx: 192 },
+            { rotation: 90, expectedSlice: { x: 36, y: 36, width: 192, height: 228 }, expectedWidthPx: 192, expectedHeightPx: 228 },
+            { rotation: 180, expectedSlice: { x: 36, y: 36, width: 228, height: 192 }, expectedWidthPx: 228, expectedHeightPx: 192 },
+            { rotation: 270, expectedSlice: { x: 72, y: 36, width: 192, height: 228 }, expectedWidthPx: 192, expectedHeightPx: 228 },
+            { rotation: -90, expectedSlice: { x: 72, y: 36, width: 192, height: 228 }, expectedWidthPx: 192, expectedHeightPx: 228 },
+            { rotation: 450, expectedSlice: { x: 36, y: 36, width: 192, height: 228 }, expectedWidthPx: 192, expectedHeightPx: 228 },
         ];
 
         for (const testCase of cases) {
-            const plan = resolvePopplerPageRenderPlan({...base, rotation: testCase.rotation}, 72);
+            const plan = resolvePopplerPageRenderPlan({ ...base, rotation: testCase.rotation }, 72);
             expect(plan.kind).toBe('media-slice');
             expect(plan.slice).toEqual(testCase.expectedSlice);
             expect(plan.widthPx).toBe(testCase.expectedWidthPx);
@@ -254,21 +254,21 @@ describe('popplerPageGeometry', () => {
     });
 
     it('plans raster host requests for rotated CropBoxes with UserUnit and flags off-crop MediaBox renders', () => {
-        const media = {mediaXPoints: 0, mediaYPoints: 0, mediaWidthPoints: 300, mediaHeightPoints: 400};
-        const crop = {cropXPoints: 10, cropYPoints: 20, cropWidthPoints: 200, cropHeightPoints: 100};
-        const page: IPdfPageBoxGeometry = {xPoints: 10, yPoints: 20, widthPoints: 200, heightPoints: 100, userUnit: 2, ...media, ...crop};
+        const media = { mediaXPoints: 0, mediaYPoints: 0, mediaWidthPoints: 300, mediaHeightPoints: 400 };
+        const crop = { cropXPoints: 10, cropYPoints: 20, cropWidthPoints: 200, cropHeightPoints: 100 };
+        const page: IPdfPageBoxGeometry = { xPoints: 10, yPoints: 20, widthPoints: 200, heightPoints: 100, userUnit: 2, ...media, ...crop };
         for (const rotation of [90, 270]) {
-            expect(planPdfRasterRequest({...page, rotation}, 72)).toEqual({
+            expect(planPdfRasterRequest({ ...page, rotation }, 72)).toEqual({
                 kind: 'render',
-                box: {xPoints: 10, yPoints: 20, widthPoints: 200, heightPoints: 100},
+                box: { xPoints: 10, yPoints: 20, widthPoints: 200, heightPoints: 100 },
                 requiresRemoveCrop: false,
                 rotation,
                 userUnit: 2,
                 widthPx: 200,
                 heightPx: 400,
             });
-            expect(planPdfRasterRequest({...page, rotation, renderBox: 'mediabox'}, 72)).toMatchObject({
-                box: {xPoints: 0, yPoints: 0, widthPoints: 300, heightPoints: 400},
+            expect(planPdfRasterRequest({ ...page, rotation, renderBox: 'mediabox' }, 72)).toMatchObject({
+                box: { xPoints: 0, yPoints: 0, widthPoints: 300, heightPoints: 400 },
                 requiresRemoveCrop: true,
                 widthPx: 800,
                 heightPx: 600,
@@ -276,32 +276,32 @@ describe('popplerPageGeometry', () => {
         }
 
         // A CropBox spilling past MediaBox is clamped; a disjoint one falls back to MediaBox.
-        const spilling = {...page, xPoints: -50, yPoints: 350, widthPoints: 200, heightPoints: 200, rotation: 180, userUnit: 1};
+        const spilling = { ...page, xPoints: -50, yPoints: 350, widthPoints: 200, heightPoints: 200, rotation: 180, userUnit: 1 };
         expect(
-            resolvePdfRasterRequest({...spilling, cropXPoints: -50, cropYPoints: 350, cropWidthPoints: 200, cropHeightPoints: 200}),
+            resolvePdfRasterRequest({ ...spilling, cropXPoints: -50, cropYPoints: 350, cropWidthPoints: 200, cropHeightPoints: 200 }),
         ).toEqual({
-            box: {xPoints: 0, yPoints: 350, widthPoints: 150, heightPoints: 50},
+            box: { xPoints: 0, yPoints: 350, widthPoints: 150, heightPoints: 50 },
             requiresRemoveCrop: false,
         });
-        expect(resolvePdfRasterRequest({...page, xPoints: 500, cropXPoints: 500})).toEqual({
-            box: {xPoints: 0, yPoints: 0, widthPoints: 300, heightPoints: 400},
+        expect(resolvePdfRasterRequest({ ...page, xPoints: 500, cropXPoints: 500 })).toEqual({
+            box: { xPoints: 0, yPoints: 0, widthPoints: 300, heightPoints: 400 },
             requiresRemoveCrop: false,
         });
 
         // Unprovable UserUnit or boxes go to a bounded geometry probe.
-        const bare: IPdfPageBoxGeometry = {xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792, rotation: 0};
-        expect(planPdfRasterRequest(bare, 72)).toEqual({kind: 'probe', probeReason: 'unprovable-user-unit'});
-        expect(planPdfRasterRequest({...bare, userUnit: 1, renderBox: 'mediabox'}, 72)).toEqual({
+        const bare: IPdfPageBoxGeometry = { xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792, rotation: 0 };
+        expect(planPdfRasterRequest(bare, 72)).toEqual({ kind: 'probe', probeReason: 'unprovable-user-unit' });
+        expect(planPdfRasterRequest({ ...bare, userUnit: 1, renderBox: 'mediabox' }, 72)).toEqual({
             kind: 'probe',
             probeReason: 'unprovable-box',
         });
-        expect(planPdfRasterRequest({...bare, userUnit: 1, rotation: Number.NaN}, 72)).toEqual({
+        expect(planPdfRasterRequest({ ...bare, userUnit: 1, rotation: Number.NaN }, 72)).toEqual({
             kind: 'probe',
             probeReason: 'unprovable-box',
         });
-        expect(planPdfRasterRequest({...bare, userUnit: 1}, 150)).toMatchObject({kind: 'render', widthPx: 1275, heightPx: 1650});
+        expect(planPdfRasterRequest({ ...bare, userUnit: 1 }, 150)).toMatchObject({ kind: 'render', widthPx: 1275, heightPx: 1650 });
 
-        const limits = {maxPixels: 100, maxDimensionPx: 20};
+        const limits = { maxPixels: 100, maxDimensionPx: 20 };
         expect([
             isPdfRasterWithinLimits(10, 10, limits),
             isPdfRasterWithinLimits(21, 1, limits),
@@ -311,9 +311,9 @@ describe('popplerPageGeometry', () => {
 
     it('rewrites and reads back JPEG JFIF and little/big-endian TIFF resolution tags accurately', () => {
         const jpeg = buildMinimalJfifJpeg(288);
-        expect(readJpegJfifDensity(jpeg)).toEqual({xDpi: 288, yDpi: 288});
+        expect(readJpegJfifDensity(jpeg)).toEqual({ xDpi: 288, yDpi: 288 });
         const patchedJpeg = addJpegJfifDensity(jpeg, 144);
-        expect(readJpegJfifDensity(patchedJpeg)).toEqual({xDpi: 144, yDpi: 144});
+        expect(readJpegJfifDensity(patchedJpeg)).toEqual({ xDpi: 144, yDpi: 144 });
 
         const leTiff = new Uint8Array(
             UTIF.encodeImage(new Uint8Array([255, 0, 0, 255]), 1, 1, {
@@ -322,15 +322,15 @@ describe('popplerPageGeometry', () => {
                 t296: [2],
             }),
         );
-        expect(readTiffResolutionDpi(leTiff)).toEqual({xDpi: 288, yDpi: 288});
+        expect(readTiffResolutionDpi(leTiff)).toEqual({ xDpi: 288, yDpi: 288 });
         const patchedLe = rewriteTiffResolutionDpi(leTiff, 144);
         expect(patchedLe).not.toBeNull();
-        expect(readTiffResolutionDpi(patchedLe!)).toEqual({xDpi: 144, yDpi: 144});
+        expect(readTiffResolutionDpi(patchedLe!)).toEqual({ xDpi: 144, yDpi: 144 });
 
         const beTiff = buildMinimalBigEndianTiff(288);
-        expect(readTiffResolutionDpi(beTiff)).toEqual({xDpi: 288, yDpi: 288});
+        expect(readTiffResolutionDpi(beTiff)).toEqual({ xDpi: 288, yDpi: 288 });
         const patchedBe = rewriteTiffResolutionDpi(beTiff, 144);
         expect(patchedBe).not.toBeNull();
-        expect(readTiffResolutionDpi(patchedBe!)).toEqual({xDpi: 144, yDpi: 144});
+        expect(readTiffResolutionDpi(patchedBe!)).toEqual({ xDpi: 144, yDpi: 144 });
     });
 });

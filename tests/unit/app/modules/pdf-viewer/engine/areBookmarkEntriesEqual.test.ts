@@ -1,8 +1,8 @@
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {describe, expect, it} from 'vitest';
-import {areBookmarkEntriesEqual} from '@app/modules/pdf-viewer/engine/pdf-outline-tree/areBookmarkEntriesEqual';
-import {cast} from '@tests/helpers/cast';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { describe, expect, it } from 'vitest';
+import { areBookmarkEntriesEqual } from '@app/modules/pdf-viewer/engine/pdf-outline-tree/areBookmarkEntriesEqual';
+import { cast } from '@tests/helpers/cast';
 
 function createEntry(title: string, overrides: Partial<IPdfBookmarkEntry> = {}): IPdfBookmarkEntry {
     return {
@@ -50,8 +50,8 @@ describe('areBookmarkEntriesEqual', () => {
             sourceTarget: 0,
             coordinates: [null],
         };
-        const left = [createEntry('Source', {originalDestination})];
-        expectSymmetricEquality(left, [createEntry('Source', {originalDestination: {...originalDestination}})], true);
+        const left = [createEntry('Source', { originalDestination })];
+        expectSymmetricEquality(left, [createEntry('Source', { originalDestination: { ...originalDestination } })], true);
         expectSymmetricEquality(
             left,
             [
@@ -106,8 +106,8 @@ describe('areBookmarkEntriesEqual', () => {
     });
 
     it.each([
-        ['title', {title: 'Renamed'}],
-        ['pageIndex', {pageIndex: requirePageIndex(9)}],
+        ['title', { title: 'Renamed' }],
+        ['pageIndex', { pageIndex: requirePageIndex(9) }],
     ])('detects a change to the persisted %s field', (_field, overrides) => {
         const changed = createTree();
         changed[1] = createEntry('Chapter', {
@@ -122,7 +122,7 @@ describe('areBookmarkEntriesEqual', () => {
         const rootSwapped = createTree().toReversed();
         const childSwapped = createTree();
         const children = childSwapped[1]?.items ?? [];
-        childSwapped[1] = createEntry('Chapter', {items: children.toReversed()});
+        childSwapped[1] = createEntry('Chapter', { items: children.toReversed() });
 
         expectSymmetricEquality(createTree(), rootSwapped, false);
         expectSymmetricEquality(createTree(), childSwapped, false);

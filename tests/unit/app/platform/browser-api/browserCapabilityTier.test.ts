@@ -1,6 +1,6 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {BROWSER_CAPABILITY_TIER_SUPPORT, resolveBrowserCapabilityTier} from '@app/platform/browser/browserCapabilityTier';
-import type {TBrowserFileAccessTier} from '@app/platform/browser/browserCapabilityTier';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BROWSER_CAPABILITY_TIER_SUPPORT, resolveBrowserCapabilityTier } from '@app/platform/browser/browserCapabilityTier';
+import type { TBrowserFileAccessTier } from '@app/platform/browser/browserCapabilityTier';
 
 interface IRuntimeShape {
     hasOpenPicker: boolean;
@@ -75,12 +75,12 @@ function stubRuntime(shape: IRuntimeShape) {
             ? {
                   showSaveFilePicker(this: unknown) {
                       receivers.push(this);
-                      return Promise.resolve({name: 'picked.pdf'});
+                      return Promise.resolve({ name: 'picked.pdf' });
                   },
               }
             : {}),
     };
-    const indexedDbFactory = shape.hasIndexedDb ? {open: vi.fn()} : undefined;
+    const indexedDbFactory = shape.hasIndexedDb ? { open: vi.fn() } : undefined;
 
     vi.stubGlobal('window', pickerWindow);
     vi.stubGlobal('indexedDB', indexedDbFactory);
@@ -98,7 +98,7 @@ describe('browser capability tier', () => {
 
     it('resolves every runtime shape to its authoritative support policy', () => {
         for (const shape of RUNTIME_SHAPES) {
-            const {indexedDbFactory} = stubRuntime(shape);
+            const { indexedDbFactory } = stubRuntime(shape);
             const capabilities = resolveBrowserCapabilityTier();
 
             expect(capabilities.support).toBe(BROWSER_CAPABILITY_TIER_SUPPORT[capabilities.tier]);

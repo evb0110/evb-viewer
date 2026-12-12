@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-import {describe, expect, it} from 'vitest';
-import {readArrivedViewportClientSize, resolveDocumentPageSourceOpeningFrame} from '@app/modules/document-viewer/public';
+import { describe, expect, it } from 'vitest';
+import { readArrivedViewportClientSize, resolveDocumentPageSourceOpeningFrame } from '@app/modules/document-viewer/public';
 
 const geometry = {
     documentId: '/documents/scan.djvu',
@@ -70,14 +70,14 @@ describe('resolveDocumentPageSourceOpeningFrame', () => {
 
 describe('readArrivedViewportClientSize', () => {
     // A 900x548 viewport whose stable gutter holds a 15px scrollbar.
-    function createViewport(box: {clientHeight: number; scrollWidth: number; offsetHeight?: number; offsetWidth?: number}) {
+    function createViewport(box: { clientHeight: number; scrollWidth: number; offsetHeight?: number; offsetWidth?: number }) {
         const viewport = document.createElement('div');
         Object.defineProperties(viewport, {
-            clientHeight: {value: box.clientHeight},
-            clientWidth: {value: 885},
-            offsetHeight: {value: box.offsetHeight ?? 548},
-            offsetWidth: {value: box.offsetWidth ?? 900},
-            scrollWidth: {value: box.scrollWidth},
+            clientHeight: { value: box.clientHeight },
+            clientWidth: { value: 885 },
+            offsetHeight: { value: box.offsetHeight ?? 548 },
+            offsetWidth: { value: box.offsetWidth ?? 900 },
+            scrollWidth: { value: box.scrollWidth },
         });
         // The chassis suppresses scrolling with an inline overflow.
         viewport.style.overflow = 'hidden';

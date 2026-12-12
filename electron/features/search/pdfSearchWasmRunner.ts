@@ -1,13 +1,13 @@
-import {loadVerifiedWasmModule} from '@node-runtime/verifiedWasmLoader';
-import {totalmem} from 'node:os';
-import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
+import { loadVerifiedWasmModule } from '@node-runtime/verifiedWasmLoader';
+import { totalmem } from 'node:os';
+import type { IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
 import {
     PDF_SEARCH_WASM_EXPORT_PREFIX,
     PDF_SEARCH_WASM_MAX_OUTPUT_BYTES,
     PDF_SEARCH_WASM_MAX_REQUEST_BYTES,
 } from '@contracts/searchIndexWire';
-import {PdfSearchNativeError} from '@electron/features/search/pdfSearchNativeError';
-import {resolvePdfSearchWasmPath} from '@electron/features/search/pdfSearchWasmArtifact';
+import { PdfSearchNativeError } from '@electron/features/search/pdfSearchNativeError';
+import { resolvePdfSearchWasmPath } from '@electron/features/search/pdfSearchWasmArtifact';
 import {
     callNativeWasmToolWithRecovery,
     exceedsNativeWasmHighWater,
@@ -15,9 +15,9 @@ import {
     type INativeWasmCallRecovery,
     type INativeWasmTool,
 } from '@wasm-runtime/nativeWasmTool';
-import type {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
+import type { WasmJobCollector } from '@wasm-runtime/wasmJobTelemetry';
 
-export {PdfSearchNativeError} from '@electron/features/search/pdfSearchNativeError';
+export { PdfSearchNativeError } from '@electron/features/search/pdfSearchNativeError';
 
 const MIB = 1024 * 1024;
 const FOUR_GIB = 4 * 1024 * MIB;
@@ -38,7 +38,7 @@ export function defaultDesktopWasmHighWaterBytes() {
  * module. Drops its instance whenever linear memory grows past the high-water
  * mark or after a trap/panic so V8 can reclaim linear memory.
  */
-export function createPdfSearchWasmRunner(wasmModule: WebAssembly.Module, options: {highWaterBytes?: number} = {}) {
+export function createPdfSearchWasmRunner(wasmModule: WebAssembly.Module, options: { highWaterBytes?: number } = {}) {
     const highWaterBytes = options.highWaterBytes ?? defaultDesktopWasmHighWaterBytes();
     let tool: INativeWasmTool | null = null;
     let generation = 0;
@@ -131,7 +131,7 @@ export function createPdfSearchWasmRunner(wasmModule: WebAssembly.Module, option
 }
 
 export async function loadPdfSearchWasmModule(wasmPath?: string, expectedSha256?: string): Promise<WebAssembly.Module> {
-    const {module} = await loadVerifiedWasmModule({
+    const { module } = await loadVerifiedWasmModule({
         role: 'search',
         filePath: wasmPath ?? resolvePdfSearchWasmPath(),
         expectedSha256,

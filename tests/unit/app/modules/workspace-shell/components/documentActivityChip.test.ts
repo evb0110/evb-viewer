@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, provide, ref, type App} from 'vue';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, provide, ref, type App } from 'vue';
 import DocumentActivityChip from '@app/modules/workspace-shell/components/DocumentActivityChip.vue';
-import {provideDocumentContext, type TDocumentContext} from '@app/modules/workspace-shell/documentContext';
-import {provideDocumentViewContext, type TDocumentViewContext} from '@app/modules/workspace-shell/documentViewContext';
-import {documentViewActivatePaneKey, type IDocumentActivity} from '@app/modules/workspace-shell/documentActivity';
-import {cast} from '@tests/helpers/cast';
+import { provideDocumentContext, type TDocumentContext } from '@app/modules/workspace-shell/documentContext';
+import { provideDocumentViewContext, type TDocumentViewContext } from '@app/modules/workspace-shell/documentViewContext';
+import { documentViewActivatePaneKey, type IDocumentActivity } from '@app/modules/workspace-shell/documentActivity';
+import { cast } from '@tests/helpers/cast';
 
 // Every key reads back with its parameters, plural ones included.
 vi.mock('@app/composables/useTypedI18n', () => ({
@@ -16,22 +16,22 @@ vi.mock('@app/composables/useTypedI18n', () => ({
 
 const IconStub = defineComponent({
     setup:
-        (_props, {attrs}) =>
+        (_props, { attrs }) =>
         () =>
             h('span', attrs),
 });
 const ButtonStub = defineComponent({
     inheritAttrs: false,
-    props: {label: {type: String, default: ''}},
+    props: { label: { type: String, default: '' } },
     emits: ['click'],
-    setup(props, {attrs, emit}) {
-        return () => h('button', {type: 'button', class: attrs.class, onClick: () => emit('click')}, props.label);
+    setup(props, { attrs, emit }) {
+        return () => h('button', { type: 'button', class: attrs.class, onClick: () => emit('click') }, props.label);
     },
 });
 const SlotStub = defineComponent({
     inheritAttrs: false,
     setup:
-        (_props, {slots}) =>
+        (_props, { slots }) =>
         () =>
             slots.default?.(),
 });
@@ -51,7 +51,7 @@ describe('DocumentActivityChip', () => {
     const ocrDialogPresented = ref(false);
     const optimizeDialogPresented = ref(false);
     // The pane's view, where Details opens the owner's dialog.
-    const paneView = {openDropdown: vi.fn()};
+    const paneView = { openDropdown: vi.fn() };
     const openScanCleanup = vi.fn();
     const activatePane = vi.fn();
     let app!: App;
@@ -72,21 +72,21 @@ describe('DocumentActivityChip', () => {
                     provideDocumentContext(
                         cast<TDocumentContext>({
                             documentActivity: activity,
-                            ocr: {isDialogPresented: ocrDialogPresented},
-                            save: {optimizeDialog: {isDialogPresented: optimizeDialogPresented}},
+                            ocr: { isDialogPresented: ocrDialogPresented },
+                            save: { optimizeDialog: { isDialogPresented: optimizeDialogPresented } },
                             isMutationLocked: ref(false),
                             isMoving: ref(false),
-                            file: {workingCopyPath: ref('/managed/test.pdf')},
+                            file: { workingCopyPath: ref('/managed/test.pdf') },
                         }),
                     );
                     provideDocumentViewContext(
                         cast<TDocumentViewContext>({
                             view: paneView,
-                            scanCleanup: {openScanCleanup},
+                            scanCleanup: { openScanCleanup },
                         }),
                     );
                     provide(documentViewActivatePaneKey, activatePane);
-                    return () => h(DocumentActivityChip, {surfaceMode: surfaceMode.value});
+                    return () => h(DocumentActivityChip, { surfaceMode: surfaceMode.value });
                 },
             }),
         );
@@ -113,14 +113,14 @@ describe('DocumentActivityChip', () => {
     }
 
     it('shows a row 400 ms after its job starts, so an instant operation never appears', async () => {
-        activity.value = [createActivity({id: 'quick'})];
+        activity.value = [createActivity({ id: 'quick' })];
         await nextTick();
         expect(chip().hidden).toBe(true);
         activity.value = [];
         await advance(500);
         expect(rows()).toHaveLength(0);
 
-        activity.value = [createActivity({id: 'long'})];
+        activity.value = [createActivity({ id: 'long' })];
         await advance(399);
         expect(rows()).toHaveLength(0);
         await advance(1);
@@ -134,12 +134,12 @@ describe('DocumentActivityChip', () => {
 
     it('swaps the spinner for the outcome icon in the same slot once a job settles, keeping its row', async () => {
         const open = vi.fn();
-        activity.value = [createActivity({id: 'optimize', kind: 'optimize', detail: '42%', percent: 42, open})];
+        activity.value = [createActivity({ id: 'optimize', kind: 'optimize', detail: '42%', percent: 42, open })];
         await advance(400);
         const row = rows()[0]!;
         expect(row.querySelector('.document-activity-spinner')!.getAttribute('name')).toBe('i-ph-circle-notch');
 
-        activity.value = [createActivity({id: 'optimize', kind: 'optimize', detail: 'Optimized copy ready', settled: 'success', open})];
+        activity.value = [createActivity({ id: 'optimize', kind: 'optimize', detail: 'Optimized copy ready', settled: 'success', open })];
         await nextTick();
         expect(rows()).toHaveLength(1);
         const icon = rows()[0]!.querySelector('.document-activity-spinner')!;
@@ -152,7 +152,7 @@ describe('DocumentActivityChip', () => {
 
     it('keeps one row structure from the first frame through the first percent, count rollover and completion', async () => {
         const job = (detail: string | undefined, percent: number | null) => [
-            createActivity({id: 'export', kind: 'raster-export', ...(detail === undefined ? {} : {detail}), percent}),
+            createActivity({ id: 'export', kind: 'raster-export', ...(detail === undefined ? {} : { detail }), percent }),
         ];
         activity.value = job(undefined, null);
         await advance(400);
@@ -182,7 +182,7 @@ describe('DocumentActivityChip', () => {
     it("offers Details and Cancel as sibling buttons, each its own keyboard stop, and opens Details in the chip's view", async () => {
         const open = vi.fn();
         const cancel = vi.fn();
-        activity.value = [createActivity({id: 'ocr', kind: 'ocr', open, cancel})];
+        activity.value = [createActivity({ id: 'ocr', kind: 'ocr', open, cancel })];
         await advance(400);
         const actions = rows()[0]!.querySelector('.document-activity-actions')!;
         const buttons = [...actions.children];
@@ -202,10 +202,10 @@ describe('DocumentActivityChip', () => {
     it('shows immediate rows right away, suppresses rows while their modal is presented, and supports Scan Cleanup & Dismiss', async () => {
         const dismiss = vi.fn();
         activity.value = [
-            createActivity({id: 'ocr', kind: 'ocr', immediate: true, detail: '1/10'}),
-            createActivity({id: 'optimize', kind: 'optimize', immediate: true, detail: '50%'}),
-            createActivity({id: 'scan-cleanup', kind: 'scan-cleanup', immediate: true}),
-            createActivity({id: 'raster-export', kind: 'raster-export', immediate: true}),
+            createActivity({ id: 'ocr', kind: 'ocr', immediate: true, detail: '1/10' }),
+            createActivity({ id: 'optimize', kind: 'optimize', immediate: true, detail: '50%' }),
+            createActivity({ id: 'scan-cleanup', kind: 'scan-cleanup', immediate: true }),
+            createActivity({ id: 'raster-export', kind: 'raster-export', immediate: true }),
         ];
         await nextTick();
         // Immediate rows appear without waiting 400 ms; MAX_ROWS caps at 3 + overflow.
@@ -226,7 +226,7 @@ describe('DocumentActivityChip', () => {
         // Closing the OCR dialog restores the OCR row immediately without a 400 ms re-delay.
         surfaceMode.value = 'reader';
         ocrDialogPresented.value = false;
-        activity.value = [createActivity({id: 'ocr', kind: 'ocr', immediate: true, settled: 'warning', detail: 'No text', dismiss})];
+        activity.value = [createActivity({ id: 'ocr', kind: 'ocr', immediate: true, settled: 'warning', detail: 'No text', dismiss })];
         await nextTick();
         expect(rows().map((row) => row.dataset.activityKind)).toEqual(['ocr']);
         const dismissButton = rows()[0]!.querySelector<HTMLButtonElement>('.document-activity-dismiss')!;
@@ -236,19 +236,19 @@ describe('DocumentActivityChip', () => {
     });
 
     it('shows two concurrent jobs as two rows, at most three rows and then a "+N" row', async () => {
-        activity.value = [createActivity({id: 'page-op'}), createActivity({id: 'raster-export', kind: 'raster-export'})];
+        activity.value = [createActivity({ id: 'page-op' }), createActivity({ id: 'raster-export', kind: 'raster-export' })];
         await advance(400);
         expect(rows()).toHaveLength(2);
         expect(host.querySelector('.document-activity-overflow')).toBeNull();
 
-        activity.value = [...activity.value, createActivity({id: 'a'}), createActivity({id: 'b'}), createActivity({id: 'c'})];
+        activity.value = [...activity.value, createActivity({ id: 'a' }), createActivity({ id: 'b' }), createActivity({ id: 'c' })];
         await advance(400);
         expect(rows()).toHaveLength(3);
         expect(host.querySelector('.document-activity-overflow')!.textContent!.trim()).toBe('activity.more:{"count":2}');
     });
 
     it('leaves a job that draws its own overlay to that overlay', async () => {
-        activity.value = [createActivity({id: 'djvu-convert', kind: 'djvu-convert', surface: 'overlay'})];
+        activity.value = [createActivity({ id: 'djvu-convert', kind: 'djvu-convert', surface: 'overlay' })];
         await advance(400);
         expect(rows()).toHaveLength(0);
         expect(chip().hidden).toBe(true);

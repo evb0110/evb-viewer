@@ -1,46 +1,46 @@
-import {copyFile, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile} from 'fs/promises';
-import {isErrnoException} from '@contracts/runtimeGuards';
-import type {IScanCleanupDetectionRequest} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public';
-import {createScanCleanupHostRasterBatchRenderer} from '@electron/features/scan-cleanup/public/createScanCleanupRasterBatchRenderer';
-import {runScanCleanupEngineManifest} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
-import {runScanCleanupQpdf} from '@electron/features/scan-cleanup/runScanCleanupQpdf';
-import {scanCleanupDetectionOwner, type IScanCleanupDetectionOwner} from '@electron/features/scan-cleanup/scanCleanupDetectionLifecycle';
+import { copyFile, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile } from 'fs/promises';
+import { isErrnoException } from '@contracts/runtimeGuards';
+import type { IScanCleanupDetectionRequest } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public';
+import { createScanCleanupHostRasterBatchRenderer } from '@electron/features/scan-cleanup/public/createScanCleanupRasterBatchRenderer';
+import { runScanCleanupEngineManifest } from '@electron/features/scan-cleanup/public/scanCleanupEngine';
+import { runScanCleanupQpdf } from '@electron/features/scan-cleanup/runScanCleanupQpdf';
+import { scanCleanupDetectionOwner, type IScanCleanupDetectionOwner } from '@electron/features/scan-cleanup/scanCleanupDetectionLifecycle';
 import {
     createScanCleanupHostRenderers,
     resolveScanCleanupHostRasterProducerIdentity,
 } from '@electron/features/scan-cleanup/scanCleanupHostRaster';
-import {resolveScanCleanupEnginePath} from '@electron/features/scan-cleanup/scanCleanupNativeJobPolicy';
+import { resolveScanCleanupEnginePath } from '@electron/features/scan-cleanup/scanCleanupNativeJobPolicy';
 import {
     resolveScanCleanupDetectionAdmissionPlan,
     resolveScanCleanupHostRasterAdmissionPolicy,
     type IScanCleanupRasterAdmissionPolicy,
 } from '@electron/features/scan-cleanup/scanCleanupRasterAdmission';
-import {scanCleanupRasterRetention} from '@electron/features/scan-cleanup/scanCleanupRasterRetention';
+import { scanCleanupRasterRetention } from '@electron/features/scan-cleanup/scanCleanupRasterRetention';
 import type {
     IScanCleanupDetectionOwnerDependencies,
     IScanCleanupDetectionSubscriber,
     IScanCleanupNativeDependencies,
     IScanCleanupRasterRetention,
 } from '@electron/features/scan-cleanup/scanCleanupRasterRetentionContracts';
-import {logScanCleanupMessage} from '@electron/features/scan-cleanup/scanCleanupRasterRetentionIo';
-import {ensureWorkingCopyMaterialized, getWorkingCopyBackingEntry, isWorkingCopyDocumentPath} from '@electron/file-access/documentStore';
-import {runDesktopPageOpsWasm, type TRunDesktopPageOps} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {resolveDesktopQpdfPath} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
-import {createPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
-import {createPdfJobDecryptScope, detectSourceDpiDetails, verifyPdfPageOpsRasterCapabilities} from '@electron/pdf/sourceDpiDetection';
-import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
-import {chainJobBrokerRunContext, JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS, mainJobBroker} from '@electron/resources/jobBroker';
-import {hasActiveRendererHeavyWork} from '@electron/resources/rendererHeavyWork';
-import {readSystemMemoryInfo} from '@electron/resources/systemMemoryInfo';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {atomicReplace} from '@electron/utils/atomicReplace';
-import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
-import {extractPdfMrcLayers} from '@evb/scan-cleanup/adapters/extractPdfMrcLayers';
-import {computeScanCleanupRasterRecipeDigest} from '@evb/scan-cleanup/core/conversionCheckpoint';
-import {readAvailableScratchBytes} from '@evb/scan-cleanup/core/resolveRasterHandoff';
-import {SCAN_CLEANUP_HOST_RASTER_SENTINEL} from '@evb/scan-cleanup/core/types';
+import { logScanCleanupMessage } from '@electron/features/scan-cleanup/scanCleanupRasterRetentionIo';
+import { ensureWorkingCopyMaterialized, getWorkingCopyBackingEntry, isWorkingCopyDocumentPath } from '@electron/file-access/documentStore';
+import { runDesktopPageOpsWasm, type TRunDesktopPageOps } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { resolveDesktopQpdfPath } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { getPdfPageCount } from '@electron/pdf/pdfPageCount';
+import { createPdfPageSizeStore } from '@electron/pdf/pdfPageSizes';
+import { createPdfJobDecryptScope, detectSourceDpiDetails, verifyPdfPageOpsRasterCapabilities } from '@electron/pdf/sourceDpiDetection';
+import { getHostResourceProfileSnapshot } from '@electron/resources/hostResourceProfile';
+import { chainJobBrokerRunContext, JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS, mainJobBroker } from '@electron/resources/jobBroker';
+import { hasActiveRendererHeavyWork } from '@electron/resources/rendererHeavyWork';
+import { readSystemMemoryInfo } from '@electron/resources/systemMemoryInfo';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { atomicReplace } from '@electron/utils/atomicReplace';
+import { onSenderLifetimeEnd } from '@electron/utils/onSenderLifetimeEnd';
+import { extractPdfMrcLayers } from '@evb/scan-cleanup/adapters/extractPdfMrcLayers';
+import { computeScanCleanupRasterRecipeDigest } from '@evb/scan-cleanup/core/conversionCheckpoint';
+import { readAvailableScratchBytes } from '@evb/scan-cleanup/core/resolveRasterHandoff';
+import { SCAN_CLEANUP_HOST_RASTER_SENTINEL } from '@evb/scan-cleanup/core/types';
 
 const fileSystem = {
     copyFile,
@@ -48,7 +48,7 @@ const fileSystem = {
     mkdtemp,
     open,
     readFile,
-    readdir: async (path: string, options: {withFileTypes: true}) => readdir(path, options),
+    readdir: async (path: string, options: { withFileTypes: true }) => readdir(path, options),
     rename,
     rm,
     stat,
@@ -134,7 +134,7 @@ export const defaultScanCleanupDetectionDependencies: IScanCleanupNativeDependen
             undefined,
             undefined,
             brokerRun,
-            decryptScope !== undefined && sourcePdfPath === decryptScope.sourcePath ? {decryptScope} : undefined,
+            decryptScope !== undefined && sourcePdfPath === decryptScope.sourcePath ? { decryptScope } : undefined,
         );
         return (await result.getPageRaster(pageNumber))?.dpi ?? null;
     },
@@ -147,7 +147,7 @@ export const defaultScanCleanupDetectionDependencies: IScanCleanupNativeDependen
             undefined,
             undefined,
             brokerRun,
-            decryptScope !== undefined && sourcePdfPath === decryptScope.sourcePath ? {decryptScope} : undefined,
+            decryptScope !== undefined && sourcePdfPath === decryptScope.sourcePath ? { decryptScope } : undefined,
         );
     },
     isRasterDetectionAvailable: () => verifyPdfPageOpsRasterCapabilities(resolveNativePageOpsPath()),
@@ -169,8 +169,8 @@ export const defaultScanCleanupDetectionDependencies: IScanCleanupNativeDependen
                   sourcePath: sourcePdfPath,
                   scratchRoot: getAppTempDir(),
                   ownerId: `scan-cleanup-preview-mrc:${String(pageNumber)}`,
-                  ...(brokerRun === undefined ? {} : {brokerRun}),
-                  ...(pageOpsBinary === null ? {} : {pageOpsBinaryPath: pageOpsBinary}),
+                  ...(brokerRun === undefined ? {} : { brokerRun }),
+                  ...(pageOpsBinary === null ? {} : { pageOpsBinaryPath: pageOpsBinary }),
                   log,
               })
             : sharedDecryptScope;
@@ -178,7 +178,7 @@ export const defaultScanCleanupDetectionDependencies: IScanCleanupNativeDependen
             const outcome = await decryptScope.run(
                 (effectivePdfPath, trackProof) => {
                     const runPageOps: TRunDesktopPageOps = (wasmPath, request, options) => {
-                        const {onTerminationProof: innerProof, ...restOptions} = options ?? {};
+                        const { onTerminationProof: innerProof, ...restOptions } = options ?? {};
                         const combinedProof = (proof: Promise<boolean>) => {
                             trackProof(proof);
                             innerProof?.(proof);
@@ -186,8 +186,8 @@ export const defaultScanCleanupDetectionDependencies: IScanCleanupNativeDependen
                         return runDesktopPageOpsWasm(wasmPath, request, {
                             ...restOptions,
                             ...(brokerRun === undefined
-                                ? {onTerminationProof: combinedProof}
-                                : {brokerRun: chainJobBrokerRunContext(brokerRun, combinedProof)}),
+                                ? { onTerminationProof: combinedProof }
+                                : { brokerRun: chainJobBrokerRunContext(brokerRun, combinedProof) }),
                         });
                     };
                     return extractPdfMrcLayers({
@@ -200,14 +200,14 @@ export const defaultScanCleanupDetectionDependencies: IScanCleanupNativeDependen
                         runPageOps,
                         log,
                         signal,
-                        ...(limits?.maxPixels === undefined ? {} : {maxPixels: limits.maxPixels}),
-                        ...(limits?.maxDimensionPx === undefined ? {} : {maxDimensionPx: limits.maxDimensionPx}),
-                        ...(limits?.maxMemoryBytes === undefined ? {} : {maxMemoryBytes: limits.maxMemoryBytes}),
+                        ...(limits?.maxPixels === undefined ? {} : { maxPixels: limits.maxPixels }),
+                        ...(limits?.maxDimensionPx === undefined ? {} : { maxDimensionPx: limits.maxDimensionPx }),
+                        ...(limits?.maxMemoryBytes === undefined ? {} : { maxMemoryBytes: limits.maxMemoryBytes }),
                     });
                 },
                 {
                     signal,
-                    ...(brokerRun === undefined ? {} : {brokerRun}),
+                    ...(brokerRun === undefined ? {} : { brokerRun }),
                 },
             );
             return outcome.ok ? outcome.value : null;
@@ -245,11 +245,11 @@ export const defaultScanCleanupDetectionDependencies: IScanCleanupNativeDependen
         );
     },
     getSourceStatIdentity: async (sourcePdfPath) => {
-        const sourceStat = await stat(sourcePdfPath, {bigint: true}).catch((cause: unknown) => {
+        const sourceStat = await stat(sourcePdfPath, { bigint: true }).catch((cause: unknown) => {
             if (!isErrnoException(cause) || cause.code !== 'ENOENT') {
                 throw cause;
             }
-            throw Object.assign(new Error('Scan cleanup source PDF is missing', {cause}), {code: 'source-missing'});
+            throw Object.assign(new Error('Scan cleanup source PDF is missing', { cause }), { code: 'source-missing' });
         });
         return `${sourceStat.size}:${sourceStat.mtimeNs}`;
     },
@@ -322,7 +322,7 @@ export function createScanCleanupDetectionService(
         },
         async dispose() {
             disposed = true;
-            for (const {stop} of watchedSenders.values()) {
+            for (const { stop } of watchedSenders.values()) {
                 stop();
             }
             watchedSenders.clear();

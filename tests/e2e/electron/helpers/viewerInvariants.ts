@@ -1,11 +1,11 @@
-import type {Page} from 'puppeteer-core';
+import type { Page } from 'puppeteer-core';
 import type {
     IViewerInvariantReport,
     IViewerInvariantUnresolved,
     IViewerInvariantViolation,
     TViewerInvariantId,
 } from '@app/modules/viewer-invariants/viewerInvariantTypes';
-import {evaluateInPage} from '@tests/e2e/electron/helpers/pageRuntime';
+import { evaluateInPage } from '@tests/e2e/electron/helpers/pageRuntime';
 
 // Allow ten seconds for input and navigation to settle before checking the viewer.
 const DEFAULT_SETTLE_TIMEOUT_MS = 10_000;
@@ -217,7 +217,7 @@ export async function readViewerInvariantReport(
                 checkNow: (checkOptions: Record<string, unknown>) => IViewerInvariantReport;
                 waitForSettled: (settleOptions: Record<string, unknown>) => Promise<IViewerInvariantSettleOutcome>;
             }
-            const invariants = (window as Window & {__evbViewerInvariants?: IViewerInvariantHandle}).__evbViewerInvariants;
+            const invariants = (window as Window & { __evbViewerInvariants?: IViewerInvariantHandle }).__evbViewerInvariants;
             if (!invariants) {
                 throw new Error('The viewer invariant handle is not installed on this renderer');
             }

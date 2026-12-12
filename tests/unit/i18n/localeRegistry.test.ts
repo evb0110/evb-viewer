@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {DEFAULT_LOCALE, isSupportedLocale, resolveLocale} from '@i18n-core';
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_LOCALE, isSupportedLocale, resolveLocale } from '@i18n-core';
 
 describe('locale registry', () => {
     it('resolves regional browser tags before falling back to a base locale', () => {

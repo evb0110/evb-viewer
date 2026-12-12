@@ -1,4 +1,4 @@
-import {isRecord} from '@contracts/runtimeGuards';
+import { isRecord } from '@contracts/runtimeGuards';
 import {
     detectPageRasterFromPageSize,
     detectSourceDpiFromPageSizes,
@@ -13,12 +13,12 @@ import {
     type TScanCleanupQuarterRotation,
     type TScanCleanupRasterGrid,
 } from '@evb/scan-cleanup/core/types';
-import {PDF_RASTER_LIMIT_PRESETS} from '@contracts/pdfRasterJob';
-import {SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits';
-import type {IScanCleanupAlternateViewInput} from '@evb/scan-cleanup/core/policy/assembleNativeScanCleanupManifest';
-import type {IScanCleanupManifestPageFacts} from '@evb/scan-cleanup/core/policy/scanCleanupManifestPagePolicy';
-import type {INativeScanCleanupOptionsV3} from '@contracts/scan-cleanup/nativeProtocolV3';
-import type {IScanCleanupRasterRow} from '@evb/scan-cleanup/core/sourceRasterFacts';
+import { PDF_RASTER_LIMIT_PRESETS } from '@contracts/pdfRasterJob';
+import { SCAN_CLEANUP_MAX_DIMENSION_PX } from '@contracts/scan-cleanup/inputLimits';
+import type { IScanCleanupAlternateViewInput } from '@evb/scan-cleanup/core/policy/assembleNativeScanCleanupManifest';
+import type { IScanCleanupManifestPageFacts } from '@evb/scan-cleanup/core/policy/scanCleanupManifestPagePolicy';
+import type { INativeScanCleanupOptionsV3 } from '@contracts/scan-cleanup/nativeProtocolV3';
+import type { IScanCleanupRasterRow } from '@evb/scan-cleanup/core/sourceRasterFacts';
 
 export const DETECTION_DPI = 150;
 export const PREVIEW_DPI = DETECTION_DPI;
@@ -43,7 +43,7 @@ export function resolveScanCleanupBilevelEnlargementPixels(
         | 'maxPixels'
     > &
         Partial<Pick<INativeScanCleanupOptionsV3, 'cropContent' | 'margins'>>,
-    pageDimensions?: {widthPx: number; heightPx: number},
+    pageDimensions?: { widthPx: number; heightPx: number },
 ) {
     const eligible =
         (options.outputMode === 'bw' || options.outputMode === 'auto') &&
@@ -271,7 +271,7 @@ export function resolveScanCleanupRasterRenderLimits(
 
 /** The admitted pixel count of a page raster at physical `dpi`, capped by `maxPixels`. */
 export function resolveScanCleanupPageRasterPixels(pageSize: IPdfPageSize, dpi: number, maxPixels: number) {
-    const {expectedWidthPx, expectedHeightPx} = resolveScanCleanupRasterRenderLimits(pageSize, dpi, maxPixels);
+    const { expectedWidthPx, expectedHeightPx } = resolveScanCleanupRasterRenderLimits(pageSize, dpi, maxPixels);
     return Math.min(maxPixels, expectedWidthPx * expectedHeightPx);
 }
 
@@ -515,12 +515,12 @@ export function decodePdfPageSizeRecord(page: unknown, pageCount: number, record
         widthPoints,
         heightPoints,
         rotation: decodePdfPageSizeFinite(page.rotation) ?? 0,
-        ...(popplerRotation === undefined ? {} : {popplerRotation}),
-        ...(userUnit === undefined ? {} : {userUnit}),
+        ...(popplerRotation === undefined ? {} : { popplerRotation }),
+        ...(userUnit === undefined ? {} : { userUnit }),
         ...(media ?? {}),
         ...(crop ?? {}),
-        ...(renderBox === undefined ? {} : {renderBox}),
-        ...(typeof page.allImagesPageAligned === 'boolean' ? {allImagesPageAligned: page.allImagesPageAligned} : {}),
+        ...(renderBox === undefined ? {} : { renderBox }),
+        ...(typeof page.allImagesPageAligned === 'boolean' ? { allImagesPageAligned: page.allImagesPageAligned } : {}),
         ...(hasDominantImage
             ? {
                   dominantImageWidthPx,
@@ -629,13 +629,13 @@ export function resolveScanCleanupHostPageGeometry(
         widthPoints: page.widthPoints,
         heightPoints: page.heightPoints,
         rotation,
-        ...(page.userUnit !== undefined ? {userUnit: page.userUnit} : {}),
+        ...(page.userUnit !== undefined ? { userUnit: page.userUnit } : {}),
     });
     const userUnit = physical.userUnit;
     const effectiveRenderBox = requestedRenderBox ?? (page.renderBox === 'mediabox' ? 'mediabox' : 'cropbox');
 
     const toDimensions = (widthPoints: number, heightPoints: number) => {
-        const size = resolveScanCleanupPhysicalPageSize({widthPoints, heightPoints, rotation, userUnit});
+        const size = resolveScanCleanupPhysicalPageSize({ widthPoints, heightPoints, rotation, userUnit });
         return {
             widthPx: Math.max(1, Math.ceil((size.widthPoints * physicalDpi) / 72)),
             heightPx: Math.max(1, Math.ceil((size.heightPoints * physicalDpi) / 72)),

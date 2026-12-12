@@ -1,6 +1,6 @@
-import {readdir, rm, stat} from 'fs/promises';
-import {join} from 'path';
-import {isErrnoException} from '@contracts/runtimeGuards';
+import { readdir, rm, stat } from 'fs/promises';
+import { join } from 'path';
+import { isErrnoException } from '@contracts/runtimeGuards';
 
 export async function pruneAssistantChatArchives(
     archiveDir: string,
@@ -12,7 +12,7 @@ export async function pruneAssistantChatArchives(
         modifiedAtMs: number;
     }> = [];
     try {
-        for (const entry of await readdir(archiveDir, {withFileTypes: true})) {
+        for (const entry of await readdir(archiveDir, { withFileTypes: true })) {
             // Migration backups retain nonselected conversations and suppress re-import.
             if (
                 !entry.isFile() ||
@@ -46,7 +46,7 @@ export async function pruneAssistantChatArchives(
     entries = entries.sort((left, right) => left.modifiedAtMs - right.modifiedAtMs);
     for (const entry of entries.slice(0, entries.length - maxArchives)) {
         try {
-            await rm(entry.filePath, {force: true});
+            await rm(entry.filePath, { force: true });
         } catch (error) {
             if (isErrnoException(error) && error.code === 'ENOENT') {
                 continue;

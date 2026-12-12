@@ -1,4 +1,4 @@
-import type {InjectionKey, Ref} from 'vue';
+import type { InjectionKey, Ref } from 'vue';
 
 export interface IAssistantPanelInputs {
     /** Turned on for this runtime and not hidden by zen mode. */
@@ -37,7 +37,7 @@ function createAssistantPanelBindings(panelInputs: IAssistantPanelProvided | nul
             return;
         }
         if (key in openByTabId.value) {
-            const {[key]: _removed, ...rest} = openByTabId.value;
+            const { [key]: _removed, ...rest } = openByTabId.value;
             openByTabId.value = rest;
         }
     };
@@ -65,7 +65,7 @@ function createAssistantPanelBindings(panelInputs: IAssistantPanelProvided | nul
 
     const closeTab = (tabId: string) => {
         if (tabId in openByTabId.value) {
-            const {[tabId]: _removed, ...rest} = openByTabId.value;
+            const { [tabId]: _removed, ...rest } = openByTabId.value;
             openByTabId.value = rest;
         }
     };

@@ -1,11 +1,11 @@
-import {parsePageNumber} from '@contracts/pageNumbers';
-import type {TPageNumber} from '@contracts/pageNumbers';
+import { parsePageNumber } from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
 
-import type {InjectionKey, Ref} from 'vue';
-import {useEventListener} from '@vueuse/core';
-import type {ICropSelectionResult} from '@app/types/crop';
-import type {TPdfViewRotation} from '@contracts/shared';
-import type {IClientPoint, IClientRect, ILocalRect, IOverlayRect} from '@app/modules/document-viewer/public';
+import type { InjectionKey, Ref } from 'vue';
+import { useEventListener } from '@vueuse/core';
+import type { ICropSelectionResult } from '@app/types/crop';
+import type { TPdfViewRotation } from '@contracts/shared';
+import type { IClientPoint, IClientRect, ILocalRect, IOverlayRect } from '@app/modules/document-viewer/public';
 import {
     getRectHeight,
     getRectWidth,
@@ -14,7 +14,7 @@ import {
     createKeyboardSelection as createKeyboardSelectionInBounds,
     updateKeyboardSelection as updateKeyboardSelectionInBounds,
 } from '@app/modules/document-viewer/public';
-import {findPdfPageContainer} from '@app/modules/pdf-viewer/dom/pdfViewerDom';
+import { findPdfPageContainer } from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import {
     type ISnipPointerPayload,
     createSelectionPointerDragHandlers,
@@ -187,7 +187,7 @@ export const usePdfCropSelection = (options: IUsePdfCropSelectionOptions) => {
         resolveSession(null);
     }
 
-    watch(() => [options.viewRotation.value, options.equalizePageWidths?.value ?? false] as const, cancelSelection, {flush: 'sync'});
+    watch(() => [options.viewRotation.value, options.equalizePageWidths?.value ?? false] as const, cancelSelection, { flush: 'sync' });
 
     function abortPendingSession() {
         if (!pendingResolver) {
@@ -209,7 +209,7 @@ export const usePdfCropSelection = (options: IUsePdfCropSelectionOptions) => {
         cancelSelection();
     }
 
-    useEventListener(escapeKeyTarget, 'keydown', handleEscapeKey, {capture: true});
+    useEventListener(escapeKeyTarget, 'keydown', handleEscapeKey, { capture: true });
 
     function updateSelectionFromPointer(payload: ISnipPointerPayload, start: IClientPoint) {
         if (!activePageTarget) {
@@ -345,7 +345,7 @@ export const usePdfCropSelection = (options: IUsePdfCropSelectionOptions) => {
         detachEscapeListener();
     });
 
-    provide(pdfCropSelectionKeyboardKey, {handleKeyboardKey});
+    provide(pdfCropSelectionKeyboardKey, { handleKeyboardKey });
 
     return {
         state,

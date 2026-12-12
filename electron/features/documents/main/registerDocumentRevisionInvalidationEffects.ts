@@ -1,8 +1,8 @@
-import type {IDocumentRevisionChangedEvent} from '@contracts/documentRevision';
-import {revisionTextIdentity} from '@document-store/documentDirectory';
-import {cancelOcrJobsForWorkingCopy} from '@electron/features/ocr/public/index';
-import {searchService} from '@electron/features/search/public';
-import {getOpenDocument, onDocumentRevisionChanged} from '@electron/file-access/documentStore';
+import type { IDocumentRevisionChangedEvent } from '@contracts/documentRevision';
+import { revisionTextIdentity } from '@document-store/documentDirectory';
+import { cancelOcrJobsForWorkingCopy } from '@electron/features/ocr/public/index';
+import { searchService } from '@electron/features/search/public';
+import { getOpenDocument, onDocumentRevisionChanged } from '@electron/file-access/documentStore';
 
 let unsubscribeRevisionInvalidationEffects: (() => void) | null = null;
 

@@ -1,4 +1,4 @@
-import type {IAnnotationCommentSummary} from '@app/types/annotations';
+import type { IAnnotationCommentSummary } from '@app/types/annotations';
 
 export interface ICommentQueryMatchPart {
     text: string;

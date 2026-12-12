@@ -1,6 +1,6 @@
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {IPdfAnnotationParseResult, TPdfAnnotationParseEntity} from '@contracts/pdfAnnotationParseTypes';
-import type {AnnotationStore} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { IPdfAnnotationParseResult, TPdfAnnotationParseEntity } from '@contracts/pdfAnnotationParseTypes';
+import type { AnnotationStore } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
 import {
     mapPdfAnnotationParseEntity,
     mapPdfAnnotationParseForeign,
@@ -30,7 +30,7 @@ export function applyParsedHighlightTextToStore(options: {
                 return;
             }
             const pdfRef = pdfAnnotationRefKey(parsed.objectNumber, parsed.generationNumber);
-            const id = options.selectedTextByPdfRef.has(pdfRef) && options.targetStore.resolveExternal({pdfRef});
+            const id = options.selectedTextByPdfRef.has(pdfRef) && options.targetStore.resolveExternal({ pdfRef });
             if (id) {
                 options.targetStore.updateTextMarkupSelectedText(id, options.selectedTextByPdfRef.get(pdfRef) ?? null, parsed.quadPoints);
             }

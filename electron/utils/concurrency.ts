@@ -1,6 +1,6 @@
-import {availableParallelism, cpus} from 'os';
-import {limitAsync} from 'es-toolkit/promise';
-import {clamp} from 'es-toolkit/math';
+import { availableParallelism, cpus } from 'os';
+import { limitAsync } from 'es-toolkit/promise';
+import { clamp } from 'es-toolkit/math';
 
 function parsePositiveInt(value: string | undefined) {
     if (!value) {

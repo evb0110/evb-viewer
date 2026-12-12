@@ -11,11 +11,11 @@ import {
     canUseBrowserWorker,
     resolveBrowserPageLanes,
 } from '@app/platform/browser-api/browserWorkerClient';
-import {browserHeavyWorkerAdmission, type TBrowserHeavyWorkerPriority} from '@app/platform/browser-api/browserWorkerAdmission';
-import {settleBrowserWorkerResult, type IPendingBrowserWorkerRequest} from '@app/platform/browser-api/settleBrowserWorkerResult';
-import {BROWSER_SCAN_CLEANUP_THREADS_WASM_PATH, BROWSER_SCAN_CLEANUP_WASM_PATH} from '@app/platform/browser/browserToolWasmPaths';
-import {type IScanCleanupWasmSubPageProgress} from '@contracts/scan-cleanup/browserScanCleanupWasm';
-import {readScanCleanupEngineWorkerThreads} from '@app/platform/browser-api/scanCleanupEngineWorkerName';
+import { browserHeavyWorkerAdmission, type TBrowserHeavyWorkerPriority } from '@app/platform/browser-api/browserWorkerAdmission';
+import { settleBrowserWorkerResult, type IPendingBrowserWorkerRequest } from '@app/platform/browser-api/settleBrowserWorkerResult';
+import { BROWSER_SCAN_CLEANUP_THREADS_WASM_PATH, BROWSER_SCAN_CLEANUP_WASM_PATH } from '@app/platform/browser/browserToolWasmPaths';
+import { type IScanCleanupWasmSubPageProgress } from '@contracts/scan-cleanup/browserScanCleanupWasm';
+import { readScanCleanupEngineWorkerThreads } from '@app/platform/browser-api/scanCleanupEngineWorkerName';
 import {
     observeScanCleanupEngineReply,
     registerScanCleanupEnginePool,
@@ -24,13 +24,13 @@ import {
     scanCleanupEngineAdmission,
     threadedScanCleanupEngineBudget,
 } from '@app/platform/browser-api/scanCleanupEngineVariant';
-import {BROWSER_RASTER_IO_WASM_PATH, compileBrowserRasterIoWasmOnce} from '@app/platform/browser-api/browserRasterIoWasm';
+import { BROWSER_RASTER_IO_WASM_PATH, compileBrowserRasterIoWasmOnce } from '@app/platform/browser-api/browserRasterIoWasm';
 import {
     PRECOMPILED_WASM_MODULE_MESSAGE_TYPE,
     resolveWasmUrl,
     type IPrecompiledWasmModuleMessage,
 } from '@app/platform/browser/loadWasmWithDeadline';
-import {getErrorMessage} from '@app/utils/error';
+import { getErrorMessage } from '@app/utils/error';
 
 // A cleanup operation runs its engine calls back to back; keep the engine and
 // its compiled module between them, and release both once the workspace idles.
@@ -303,7 +303,7 @@ function runOnWorker<K extends TBrowserScanCleanupWorkerRequestType>(
     const dispatch = (onRelease?: (client: BrowserWorkerClient<IPendingScanCleanupWorkerRequest> | null) => void) => {
         const id = engines.createRequestId();
         const abort = () => engines.cancel(id, abortError(signal));
-        signal.addEventListener('abort', abort, {once: true});
+        signal.addEventListener('abort', abort, { once: true });
         let assignedClient: BrowserWorkerClient<IPendingScanCleanupWorkerRequest> | null = null;
         return engines
             .run(
@@ -337,7 +337,7 @@ function runOnWorker<K extends TBrowserScanCleanupWorkerRequestType>(
                                     id,
                                     type,
                                     payload,
-                                    ...(requireEngineIdentity ? {requireEngineIdentity: true} : {}),
+                                    ...(requireEngineIdentity ? { requireEngineIdentity: true } : {}),
                                 },
                                 [...transferablesOf(payload)],
                             );

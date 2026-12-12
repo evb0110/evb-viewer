@@ -1,11 +1,11 @@
-import type {IPdfTextContent} from '@app/types/pdfDocument';
+import type { IPdfTextContent } from '@app/types/pdfDocument';
 import type * as TSearchContractsModule from '@contracts/search';
 import type * as TViMockOriginalModule from '@app/utils/yieldToBrowser';
 
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {readFileSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {buildPdfSearchExcerpt, validateSearchQuery} from '@pdf-core';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { buildPdfSearchExcerpt, validateSearchQuery } from '@pdf-core';
 import {
     decodePdfSearchIndexWasmOutput,
     decodePdfSearchJsonOutput,
@@ -13,8 +13,8 @@ import {
     isStaleSearchIndexAnswer,
     SEARCH_INDEX_TEXT_BUDGET,
 } from '@contracts/searchIndexWire';
-import {FakeIndexedDbFactory} from '@tests/unit/app/platform/browserPlatformTestDoubles';
-import {requireRequestId} from '@contracts/shared';
+import { FakeIndexedDbFactory } from '@tests/unit/app/platform/browserPlatformTestDoubles';
+import { requireRequestId } from '@contracts/shared';
 
 const pdfSearchWasmModule = new WebAssembly.Module(readFileSync(resolve(process.cwd(), 'public/wasm/evb-pdf-search.wasm')));
 const testTextEncoder = new TextEncoder();
@@ -51,7 +51,7 @@ function createTestPdfSearchWasmExecutor() {
         }
     };
     let nextRequestId = 1;
-    const workerIndexCache = new Map<string, {documentRevision: string; indexBytes: Uint8Array}>();
+    const workerIndexCache = new Map<string, { documentRevision: string; indexBytes: Uint8Array }>();
     const evictCache = (documentKey?: string) => {
         if (documentKey === undefined) {
             workerIndexCache.clear();
@@ -115,7 +115,7 @@ function createTestPdfSearchWasmExecutor() {
                 const effectiveIndexBytes =
                     p.indexBytes ?? (cachedEntry?.documentRevision === p.documentRevision ? cachedEntry.indexBytes : undefined);
                 if (effectiveIndexBytes === undefined) {
-                    return {cacheMiss: true};
+                    return { cacheMiss: true };
                 }
                 const output = runRaw(
                     encodePdfSearchWasmRequest(
@@ -125,7 +125,7 @@ function createTestPdfSearchWasmExecutor() {
                             query: p.query,
                             limit: p.limit,
                             contextChars: p.contextChars,
-                            ...(p.resultOffset === undefined ? {} : {resultOffset: p.resultOffset}),
+                            ...(p.resultOffset === undefined ? {} : { resultOffset: p.resultOffset }),
                             matchCase: p.options.matchCase,
                             wholeWord: p.options.wholeWord,
                             useRegex: p.options.useRegex,
@@ -138,7 +138,7 @@ function createTestPdfSearchWasmExecutor() {
                     if (p.documentKey !== undefined) {
                         workerIndexCache.delete(p.documentKey);
                     }
-                    return {stale: true};
+                    return { stale: true };
                 }
                 if (p.indexBytes !== undefined && p.documentKey !== undefined) {
                     workerIndexCache.set(p.documentKey, {
@@ -178,7 +178,7 @@ function createTestPdfSearchWasmExecutor() {
                             wholeWord: p.options.wholeWord,
                             useRegex: p.options.useRegex,
                             maxMatches: p.maxMatches,
-                            ...(p.resultOffset === undefined ? {} : {resultOffset: p.resultOffset}),
+                            ...(p.resultOffset === undefined ? {} : { resultOffset: p.resultOffset }),
                         },
                         testTextEncoder.encode(p.text),
                     ),
@@ -190,7 +190,7 @@ function createTestPdfSearchWasmExecutor() {
             }
             if (type === 'matchPageBatch') {
                 const p = payload as {
-                    pages: Array<{pageNumber: number; text: string}>;
+                    pages: Array<{ pageNumber: number; text: string }>;
                     query: string;
                     options: {
                         matchCase: boolean;
@@ -228,7 +228,7 @@ function createTestPdfSearchWasmExecutor() {
                                 wholeWord: p.options.wholeWord,
                                 useRegex: p.options.useRegex,
                                 maxMatches: pageMaxMatches,
-                                ...(pageOffset === undefined ? {} : {resultOffset: pageOffset}),
+                                ...(pageOffset === undefined ? {} : { resultOffset: pageOffset }),
                             },
                             testTextEncoder.encode(page.text),
                         ),
@@ -344,7 +344,7 @@ function makeBrowserRevision(documentRef: string, token: string, contentRevision
 
 const yieldToBrowserMock = vi.hoisted(() => vi.fn(async () => {}));
 const browserDocumentStoreMock = vi.hoisted(() => ({
-    readableRevision: async () => ({blob: new Blob(['pdf']), token: 'drt1:browser:content-token-1', instance: 1, byteRevision: 1}),
+    readableRevision: async () => ({ blob: new Blob(['pdf']), token: 'drt1:browser:content-token-1', instance: 1, byteRevision: 1 }),
     assertDocumentRevisionCurrent: async () => undefined,
     stat: vi.fn(),
     getContentSignature: vi.fn(),
@@ -431,7 +431,7 @@ describe('createBrowserSearchCapability', () => {
 
     it.each(['cold', 'warm'])('reports partial text across %s reads, cached searches and persisted indexes', async (mode) => {
         const pdfPath = '/tmp/mixed.pdf';
-        browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
+        browserDocumentStoreMock.stat.mockResolvedValue({ size: 3 });
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
         loadBrowserPdfDocumentMock.mockResolvedValue({
             numPages: 4,
@@ -439,13 +439,13 @@ describe('createBrowserSearchCapability', () => {
                 view: searchPageView,
                 getTextContent: async () => ({
                     ...makeTextContent(pageNumber === 1 || pageNumber === 4 ? 'mapped needle' : ''),
-                    ...(pageNumber <= 2 ? {hasUnmappedText: true} : {}),
+                    ...(pageNumber <= 2 ? { hasUnmappedText: true } : {}),
                 }),
             }),
-            loadingTask: {destroy: async () => {}},
+            loadingTask: { destroy: async () => {} },
         });
-        const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
-        const {capability} = createBrowserSearchCapability();
+        const { createBrowserSearchCapability } = await import('@app/platform/browser-api/createBrowserSearchCapability');
+        const { capability } = createBrowserSearchCapability();
         const coverage = {
             pageCount: 4,
             pagesScanned: 4,
@@ -456,14 +456,14 @@ describe('createBrowserSearchCapability', () => {
         };
         const progress = vi.fn();
         capability.onProgress(progress);
-        const options = {requestId: requireRequestId('partial-search')};
+        const options = { requestId: requireRequestId('partial-search') };
         if (mode === 'warm') {
             await expect(capability.warmIndex(pdfPath, options)).resolves.toBe(true);
         }
         const first = await capability.run(pdfPath, 'needle', options);
         expect(first.results.map((hit) => hit.pageNumber)).toEqual([1, 4]);
         expect(first.coverage).toEqual(coverage);
-        expect(progress).toHaveBeenCalledWith(expect.objectContaining({processed: 4, coverage}));
+        expect(progress).toHaveBeenCalledWith(expect.objectContaining({ processed: 4, coverage }));
         await vi.waitFor(() =>
             expect(
                 requireFakeIndexedDbFactory().getDatabase('evb-browser-search-cache-v2')?.getStoreRecords('document-text').has(pdfPath),
@@ -471,12 +471,12 @@ describe('createBrowserSearchCapability', () => {
         );
         loadBrowserPdfDocumentMock.mockRejectedValue(new Error('PDF source unavailable'));
         for (const cached of [capability, createBrowserSearchCapability().capability]) {
-            await expect(cached.run(pdfPath, 'absent')).resolves.toEqual({results: [], truncated: false, coverage});
+            await expect(cached.run(pdfPath, 'absent')).resolves.toEqual({ results: [], truncated: false, coverage });
         }
     });
 
     it.each([25])('matches complete cached text for a %i-page PDF without requiring geometry', async (pageCount) => {
-        browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
+        browserDocumentStoreMock.stat.mockResolvedValue({ size: 3 });
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
         loadBrowserPdfDocumentMock.mockResolvedValue({
             numPages: pageCount,
@@ -484,10 +484,10 @@ describe('createBrowserSearchCapability', () => {
                 view: searchPageView,
                 getTextContent: async () => makeTextContent(pageNumber === 12 ? '' : `page ${pageNumber} foo`),
             }),
-            loadingTask: {destroy: async () => {}},
+            loadingTask: { destroy: async () => {} },
         });
-        const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
-        const {capability} = createBrowserSearchCapability();
+        const { createBrowserSearchCapability } = await import('@app/platform/browser-api/createBrowserSearchCapability');
+        const { capability } = createBrowserSearchCapability();
         await expect(capability.run('/tmp/cached.pdf', 'absent-first')).resolves.toEqual({
             results: [],
             truncated: false,
@@ -528,12 +528,12 @@ describe('createBrowserSearchCapability', () => {
                 getTextContent: async () => makeTextContent('readable needle'),
                 cleanup: async () => {},
             }),
-            loadingTask: {destroy: async () => {}},
+            loadingTask: { destroy: async () => {} },
         });
-        browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
+        browserDocumentStoreMock.stat.mockResolvedValue({ size: 3 });
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
         const indexedDbFactory = requireFakeIndexedDbFactory();
-        const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
+        const { createBrowserSearchCapability } = await import('@app/platform/browser-api/createBrowserSearchCapability');
         if (failure === 'open') {
             const open = indexedDbFactory.open.bind(indexedDbFactory);
             vi.spyOn(indexedDbFactory, 'open').mockImplementation((name, version) => {
@@ -549,10 +549,10 @@ describe('createBrowserSearchCapability', () => {
                 ?.rejectNextTransaction(new Error('search cache transaction failed'));
         }
 
-        const {capability} = createBrowserSearchCapability();
+        const { capability } = createBrowserSearchCapability();
         const result = await capability.run(pdfPath, 'needle');
 
-        expect(result.results).toEqual([expect.objectContaining({pageNumber: 1})]);
+        expect(result.results).toEqual([expect.objectContaining({ pageNumber: 1 })]);
     });
 
     it('extracts browser search text from the current PDF bytes without OCR sidecars', async () => {
@@ -565,16 +565,16 @@ describe('createBrowserSearchCapability', () => {
         loadBrowserPdfDocumentMock.mockResolvedValue({
             numPages: 1,
             getPage,
-            loadingTask: {destroy: vi.fn(async () => {})},
+            loadingTask: { destroy: vi.fn(async () => {}) },
         });
-        browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
+        browserDocumentStoreMock.stat.mockResolvedValue({ size: 3 });
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
 
-        const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
-        const {capability} = createBrowserSearchCapability();
+        const { createBrowserSearchCapability } = await import('@app/platform/browser-api/createBrowserSearchCapability');
+        const { capability } = createBrowserSearchCapability();
         const result = await capability.run(pdfPath, 'fallback');
 
-        expect(result.results).toEqual([expect.objectContaining({pageNumber: 1})]);
+        expect(result.results).toEqual([expect.objectContaining({ pageNumber: 1 })]);
         expect(loadBrowserPdfDocumentMock).toHaveBeenCalledOnce();
         expect(getPage).toHaveBeenCalledOnce();
     });
@@ -589,9 +589,9 @@ describe('createBrowserSearchCapability', () => {
         loadBrowserPdfDocumentMock.mockResolvedValue({
             numPages: 1,
             getPage,
-            loadingTask: {destroy: vi.fn(async () => {})},
+            loadingTask: { destroy: vi.fn(async () => {}) },
         });
-        browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
+        browserDocumentStoreMock.stat.mockResolvedValue({ size: 3 });
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
         browserSearchWorkerClientMock.canUseBrowserSearchWorker.mockReturnValue(true);
         browserSearchWorkerClientMock.createBrowserSearchWorkerRequest.mockImplementation((type, payload) =>
@@ -614,8 +614,8 @@ describe('createBrowserSearchCapability', () => {
                 : defaultTestWasmWorkerRequest(type, payload),
         );
 
-        const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
-        const {capability} = createBrowserSearchCapability();
+        const { createBrowserSearchCapability } = await import('@app/platform/browser-api/createBrowserSearchCapability');
+        const { capability } = createBrowserSearchCapability();
         const result = await capability.run('/tmp/regex.pdf', 'n.edle', {
             matchCase: true,
             useRegex: true,
@@ -626,7 +626,7 @@ describe('createBrowserSearchCapability', () => {
             expect.objectContaining({
                 startOffset: 3,
                 endOffset: 9,
-                excerpt: expect.objectContaining({match: 'needle'}),
+                excerpt: expect.objectContaining({ match: 'needle' }),
             }),
         ]);
         expect(browserSearchWorkerClientMock.createBrowserSearchWorkerRequest).toHaveBeenCalledWith(
@@ -643,7 +643,7 @@ describe('createBrowserSearchCapability', () => {
                 resultOffset: 0,
                 budgetMs: 250,
             },
-            {matchTimeoutMs: 1_250},
+            { matchTimeoutMs: 1_250 },
         );
     });
 
@@ -659,17 +659,17 @@ describe('createBrowserSearchCapability', () => {
         loadBrowserPdfDocumentMock.mockResolvedValue({
             numPages: 1,
             getPage,
-            loadingTask: {destroy: vi.fn(async () => {})},
+            loadingTask: { destroy: vi.fn(async () => {}) },
         });
-        browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
+        browserDocumentStoreMock.stat.mockResolvedValue({ size: 3 });
         browserDocumentStoreMock.readRange.mockImplementation(
             async (_path: string, _offset: number, length: number) => new Uint8Array(length),
         );
         browserDocumentStoreMock.getContentSignature.mockResolvedValue(`content-token-${fixture.id}`);
 
-        const {SEARCH_EXCERPT_CONTEXT_CHARS} = await import('@contracts/search');
-        const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
-        const {capability} = createBrowserSearchCapability();
+        const { SEARCH_EXCERPT_CONTEXT_CHARS } = await import('@contracts/search');
+        const { createBrowserSearchCapability } = await import('@app/platform/browser-api/createBrowserSearchCapability');
+        const { capability } = createBrowserSearchCapability();
         const result = await capability.run(pdfPath, fixture.query, fixture.options);
 
         await expect(capability.run(pdfPath, fixture.query, fixture.options)).resolves.toEqual(result);
@@ -707,7 +707,7 @@ describe('createBrowserSearchCapability', () => {
         });
         const getTextContent = vi.fn(async (): Promise<IPdfTextContent> => ({
             items,
-            styles: {f1: {fontFamily: 'sans-serif', vertical: false}},
+            styles: { f1: { fontFamily: 'sans-serif', vertical: false } },
             lang: null,
         }));
         const getPage = vi.fn(async () => ({
@@ -718,13 +718,13 @@ describe('createBrowserSearchCapability', () => {
         loadBrowserPdfDocumentMock.mockResolvedValue({
             numPages: 1,
             getPage,
-            loadingTask: {destroy: vi.fn(async () => {})},
+            loadingTask: { destroy: vi.fn(async () => {}) },
         });
-        browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
+        browserDocumentStoreMock.stat.mockResolvedValue({ size: 3 });
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
 
-        const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
-        const {capability} = createBrowserSearchCapability();
+        const { createBrowserSearchCapability } = await import('@app/platform/browser-api/createBrowserSearchCapability');
+        const { capability } = createBrowserSearchCapability();
         const result = await capability.run('/tmp/test.pdf', 'история');
         const word = result.results[0]?.words?.[0];
 
@@ -744,7 +744,7 @@ describe('createBrowserSearchCapability', () => {
     });
 
     it('keeps Unicode excerpts and word rectangles when complete cached text needs evicted geometry', async () => {
-        browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
+        browserDocumentStoreMock.stat.mockResolvedValue({ size: 3 });
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
         loadBrowserPdfDocumentMock.mockResolvedValue({
             numPages: 30,
@@ -762,20 +762,20 @@ describe('createBrowserSearchCapability', () => {
                             hasEOL: false,
                         },
                     ],
-                    styles: {f1: {fontFamily: 'sans-serif', vertical: false}},
+                    styles: { f1: { fontFamily: 'sans-serif', vertical: false } },
                     lang: null,
                 }),
             }),
-            loadingTask: {destroy: async () => {}},
+            loadingTask: { destroy: async () => {} },
         });
-        const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
-        const {capability} = createBrowserSearchCapability();
+        const { createBrowserSearchCapability } = await import('@app/platform/browser-api/createBrowserSearchCapability');
+        const { capability } = createBrowserSearchCapability();
         const cold = await capability.run('/tmp/geometry.pdf', 'история');
         expect(cold.results).toHaveLength(30);
         expect(cold.results[0]).toMatchObject({
             startOffset: 1,
             endOffset: 8,
-            excerpt: expect.objectContaining({match: 'История'}),
+            excerpt: expect.objectContaining({ match: 'История' }),
             words: [
                 expect.objectContaining({
                     text: 'История',
@@ -800,7 +800,7 @@ describe('createBrowserSearchCapability', () => {
                 getTextContent: vi.fn(async () => makeTextContent('alpha foo')),
                 cleanup: vi.fn(async () => {}),
             })),
-            loadingTask: {destroy: vi.fn(async () => {})},
+            loadingTask: { destroy: vi.fn(async () => {}) },
         };
         const secondDocument = {
             numPages: 1,
@@ -809,21 +809,21 @@ describe('createBrowserSearchCapability', () => {
                 getTextContent: vi.fn(async () => makeTextContent('beta bar')),
                 cleanup: vi.fn(async () => {}),
             })),
-            loadingTask: {destroy: vi.fn(async () => {})},
+            loadingTask: { destroy: vi.fn(async () => {}) },
         };
         const firstDocumentGetPage = firstDocument.getPage;
         const secondDocumentGetPage = secondDocument.getPage;
 
-        browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
+        browserDocumentStoreMock.stat.mockResolvedValue({ size: 3 });
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
         browserDocumentStoreMock.getContentSignature.mockResolvedValue('content-token-1');
         loadBrowserPdfDocumentMock.mockResolvedValueOnce(firstDocument).mockResolvedValueOnce(secondDocument);
 
-        const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
-        const {capability} = createBrowserSearchCapability();
+        const { createBrowserSearchCapability } = await import('@app/platform/browser-api/createBrowserSearchCapability');
+        const { capability } = createBrowserSearchCapability();
 
         await expect(capability.run('/tmp/test.pdf', 'foo')).resolves.toEqual({
-            results: [expect.objectContaining({pageNumber: 1})],
+            results: [expect.objectContaining({ pageNumber: 1 })],
             truncated: false,
         });
         browserDocumentStoreMock.getContentSignature.mockResolvedValue('content-token-2');
@@ -831,7 +831,7 @@ describe('createBrowserSearchCapability', () => {
             makeBrowserRevision(documentRef, 'drt1:browser:content-token-2', 2),
         );
         await expect(capability.run('/tmp/test.pdf', 'bar')).resolves.toEqual({
-            results: [expect.objectContaining({pageNumber: 1})],
+            results: [expect.objectContaining({ pageNumber: 1 })],
             truncated: false,
         });
 
@@ -846,21 +846,21 @@ describe('createBrowserSearchCapability', () => {
             getTextContent: vi.fn(async () => makeTextContent('foo')),
             cleanup: vi.fn(async () => {}),
         }));
-        browserDocumentStoreMock.stat.mockResolvedValue({size: 64 * 1024 * 1024 + 1});
+        browserDocumentStoreMock.stat.mockResolvedValue({ size: 64 * 1024 * 1024 + 1 });
         browserDocumentStoreMock.readRange.mockImplementation(
             async (_path: string, _offset: number, length: number) => new Uint8Array(length),
         );
         loadBrowserPdfDocumentMock.mockResolvedValue({
             numPages: 1,
             getPage,
-            loadingTask: {destroy: vi.fn(async () => {})},
+            loadingTask: { destroy: vi.fn(async () => {}) },
         });
 
-        const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
-        const {capability} = createBrowserSearchCapability();
+        const { createBrowserSearchCapability } = await import('@app/platform/browser-api/createBrowserSearchCapability');
+        const { capability } = createBrowserSearchCapability();
 
         await expect(capability.run('/tmp/huge.pdf', 'foo')).resolves.toMatchObject({
-            results: [expect.objectContaining({pageNumber: 1})],
+            results: [expect.objectContaining({ pageNumber: 1 })],
             truncated: false,
         });
         expect(browserDocumentStoreMock.read).not.toHaveBeenCalled();
@@ -877,12 +877,12 @@ describe('createBrowserSearchCapability', () => {
         loadBrowserPdfDocumentMock.mockResolvedValue({
             numPages: 1,
             getPage,
-            loadingTask: {destroy: vi.fn(async () => {})},
+            loadingTask: { destroy: vi.fn(async () => {}) },
         });
-        browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
+        browserDocumentStoreMock.stat.mockResolvedValue({ size: 3 });
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
-        const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
-        const {capability} = createBrowserSearchCapability();
+        const { createBrowserSearchCapability } = await import('@app/platform/browser-api/createBrowserSearchCapability');
+        const { capability } = createBrowserSearchCapability();
         await capability.resetCache();
         const database = requireFakeIndexedDbFactory().getDatabase('evb-browser-search-cache-v2');
         // Version 10 predates faithful glyph text and vertical-writing fallback.
@@ -902,7 +902,9 @@ describe('createBrowserSearchCapability', () => {
             textBytes: 10,
         });
 
-        await expect(capability.run(path, 'stale', {requestId: requireRequestId('older-extractor')})).resolves.toMatchObject({results: []});
+        await expect(capability.run(path, 'stale', { requestId: requireRequestId('older-extractor') })).resolves.toMatchObject({
+            results: [],
+        });
         expect(getPage).toHaveBeenCalledWith(1);
     });
 
@@ -914,16 +916,16 @@ describe('createBrowserSearchCapability', () => {
             cleanup: vi.fn(async () => {}),
         }));
 
-        browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
+        browserDocumentStoreMock.stat.mockResolvedValue({ size: 3 });
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
         loadBrowserPdfDocumentMock.mockResolvedValue({
             numPages: pageTexts.length,
             getPage,
-            loadingTask: {destroy: vi.fn(async () => {})},
+            loadingTask: { destroy: vi.fn(async () => {}) },
         });
 
-        const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
-        const {capability} = createBrowserSearchCapability();
+        const { createBrowserSearchCapability } = await import('@app/platform/browser-api/createBrowserSearchCapability');
+        const { capability } = createBrowserSearchCapability();
         const progressUpdates: Array<{
             processed: number;
             resultCount: number;
@@ -933,12 +935,12 @@ describe('createBrowserSearchCapability', () => {
             progressUpdates.push({
                 processed: progress.processed,
                 resultCount: progress.results?.length ?? 0,
-                ...(progress.resultsStartIndex === undefined ? {} : {resultsStartIndex: progress.resultsStartIndex}),
+                ...(progress.resultsStartIndex === undefined ? {} : { resultsStartIndex: progress.resultsStartIndex }),
             });
         });
-        const result = await capability.run('/tmp/test.pdf', 'sign', {requestId: requireRequestId('stream-search')});
+        const result = await capability.run('/tmp/test.pdf', 'sign', { requestId: requireRequestId('stream-search') });
 
-        expect(result.results).toEqual([expect.objectContaining({pageNumber: 1}), expect.objectContaining({pageNumber: 2})]);
+        expect(result.results).toEqual([expect.objectContaining({ pageNumber: 1 }), expect.objectContaining({ pageNumber: 2 })]);
         expect(progressUpdates).toContainEqual({
             processed: 1,
             resultCount: 1,
@@ -951,7 +953,7 @@ describe('createBrowserSearchCapability', () => {
         });
         expect(browserSearchWorkerClientMock.createBrowserSearchWorkerRequest).toHaveBeenCalledWith(
             'matchPageText',
-            expect.objectContaining({query: 'sign'}),
+            expect.objectContaining({ query: 'sign' }),
             expect.any(Object),
         );
         expect(loadBrowserPdfDocumentMock).toHaveBeenCalledOnce();
@@ -971,22 +973,22 @@ describe('createBrowserSearchCapability', () => {
             cleanup: vi.fn(async () => {}),
         }));
 
-        browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
+        browserDocumentStoreMock.stat.mockResolvedValue({ size: 3 });
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
         loadBrowserPdfDocumentMock.mockResolvedValue({
             numPages: pageTexts.length,
             getPage,
-            loadingTask: {destroy: vi.fn(async () => {})},
+            loadingTask: { destroy: vi.fn(async () => {}) },
         });
 
-        const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
+        const { createBrowserSearchCapability } = await import('@app/platform/browser-api/createBrowserSearchCapability');
         const firstCapability = createBrowserSearchCapability().capability;
         const firstRun = await firstCapability.run('/tmp/test.pdf', 'foo');
         const secondCapability = createBrowserSearchCapability().capability;
         const secondRun = await secondCapability.run('/tmp/test.pdf', 'foo');
 
         expect(firstRun).toEqual({
-            results: expect.arrayContaining([expect.objectContaining({pageNumber: 1}), expect.objectContaining({pageNumber: 2})]),
+            results: expect.arrayContaining([expect.objectContaining({ pageNumber: 1 }), expect.objectContaining({ pageNumber: 2 })]),
             truncated: true,
         });
         expect(secondRun.truncated).toBe(true);
@@ -999,9 +1001,11 @@ describe('createBrowserSearchCapability', () => {
     });
 
     it.each([false, true])('continues through bounded browser windows with regex=%s', async (useRegex) => {
-        const lines = Array.from({length: 70}, (_, row) => `Inspection ${row}: valve valve valve valve valve valve valve valve`).join('\n');
+        const lines = Array.from({ length: 70 }, (_, row) => `Inspection ${row}: valve valve valve valve valve valve valve valve`).join(
+            '\n',
+        );
         const pageTexts = [lines, 'valve later'];
-        browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
+        browserDocumentStoreMock.stat.mockResolvedValue({ size: 3 });
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
         loadBrowserPdfDocumentMock.mockResolvedValue({
             numPages: 2,
@@ -1010,10 +1014,10 @@ describe('createBrowserSearchCapability', () => {
                 getTextContent: async () => makeTextContent(pageTexts[page - 1]),
                 cleanup: async () => {},
             }),
-            loadingTask: {destroy: async () => {}},
+            loadingTask: { destroy: async () => {} },
         });
-        const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
-        const {capability} = createBrowserSearchCapability();
+        const { createBrowserSearchCapability } = await import('@app/platform/browser-api/createBrowserSearchCapability');
+        const { capability } = createBrowserSearchCapability();
         for (const [resultOffset, firstOrdinal, length, truncated] of [
             [0, 0, 500, true],
             [500, 500, 61, false],
@@ -1049,19 +1053,19 @@ describe('createBrowserSearchCapability', () => {
             cleanup: vi.fn(async () => {}),
         }));
 
-        browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
+        browserDocumentStoreMock.stat.mockResolvedValue({ size: 3 });
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
         loadBrowserPdfDocumentMock.mockResolvedValue({
             numPages: pageTexts.length,
             getPage,
-            loadingTask: {destroy: vi.fn(async () => {})},
+            loadingTask: { destroy: vi.fn(async () => {}) },
         });
 
-        const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
-        const {capability} = createBrowserSearchCapability();
+        const { createBrowserSearchCapability } = await import('@app/platform/browser-api/createBrowserSearchCapability');
+        const { capability } = createBrowserSearchCapability();
         const truncatedProgress: boolean[] = [];
         capability.onProgress((progress) => truncatedProgress.push(Boolean(progress.truncated)));
-        const result = await capability.run('/tmp/test.pdf', 'foo', {requestId: requireRequestId('exact-limit')});
+        const result = await capability.run('/tmp/test.pdf', 'foo', { requestId: requireRequestId('exact-limit') });
 
         expect(result.truncated).toBe(false);
         expect(result.results.map((match) => Number(match.pageNumber))).toEqual([1, 2]);
@@ -1070,7 +1074,7 @@ describe('createBrowserSearchCapability', () => {
     });
 
     it.each(['cold'])('cancels %s browser page extraction without publishing partial results', async (mode) => {
-        browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
+        browserDocumentStoreMock.stat.mockResolvedValue({ size: 3 });
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
         let firstPageRead = false;
         let holdPageRead = false;
@@ -1092,16 +1096,16 @@ describe('createBrowserSearchCapability', () => {
         loadBrowserPdfDocumentMock.mockResolvedValue({
             numPages: 3,
             getPage,
-            loadingTask: {destroy: vi.fn(async () => {})},
+            loadingTask: { destroy: vi.fn(async () => {}) },
         });
 
-        const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
-        const {capability} = createBrowserSearchCapability();
+        const { createBrowserSearchCapability } = await import('@app/platform/browser-api/createBrowserSearchCapability');
+        const { capability } = createBrowserSearchCapability();
         if (mode === 'cached') {
             await capability.warmIndex('/tmp/test.pdf');
         }
         holdPageRead = true;
-        const runPromise = capability.run('/tmp/test.pdf', 'foo', {requestId: requireRequestId('cancel-me')});
+        const runPromise = capability.run('/tmp/test.pdf', 'foo', { requestId: requireRequestId('cancel-me') });
 
         await vi.waitFor(() => {
             expect(firstPageRead).toBe(true);
@@ -1114,7 +1118,7 @@ describe('createBrowserSearchCapability', () => {
             truncated: false,
         });
 
-        const nextRun = await capability.run('/tmp/test.pdf', 'foo', {requestId: requireRequestId('cancel-me')});
+        const nextRun = await capability.run('/tmp/test.pdf', 'foo', { requestId: requireRequestId('cancel-me') });
 
         expect(nextRun.results.length).toBeGreaterThan(0);
     });
@@ -1125,17 +1129,17 @@ describe('createBrowserSearchCapability', () => {
             getTextContent: vi.fn(async () => makeTextContent('detached needle')),
             cleanup: vi.fn(async () => {}),
         }));
-        browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
+        browserDocumentStoreMock.stat.mockResolvedValue({ size: 3 });
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
         loadBrowserPdfDocumentMock.mockResolvedValue({
             numPages: 1,
             getPage,
-            loadingTask: {destroy: vi.fn(async () => {})},
+            loadingTask: { destroy: vi.fn(async () => {}) },
         });
 
         const indexedDbFactory = requireFakeIndexedDbFactory();
-        const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
-        const {capability} = createBrowserSearchCapability();
+        const { createBrowserSearchCapability } = await import('@app/platform/browser-api/createBrowserSearchCapability');
+        const { capability } = createBrowserSearchCapability();
         // Ensure database exists first so we can gate the revision check inside detached persistence.
         await capability.resetCache();
 
@@ -1171,16 +1175,16 @@ describe('createBrowserSearchCapability', () => {
             getTextContent: vi.fn(async () => makeTextContent(`page ${pageNumber} token`)),
             cleanup: vi.fn(async () => {}),
         }));
-        browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
+        browserDocumentStoreMock.stat.mockResolvedValue({ size: 3 });
         browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
         loadBrowserPdfDocumentMock.mockResolvedValue({
             numPages: pageCount,
             getPage,
-            loadingTask: {destroy: vi.fn(async () => {})},
+            loadingTask: { destroy: vi.fn(async () => {}) },
         });
 
-        const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
-        const {capability} = createBrowserSearchCapability();
+        const { createBrowserSearchCapability } = await import('@app/platform/browser-api/createBrowserSearchCapability');
+        const { capability } = createBrowserSearchCapability();
         const progressPages: number[] = [];
         capability.onProgress((progress) => {
             progressPages.push(progress.processed);
@@ -1191,8 +1195,8 @@ describe('createBrowserSearchCapability', () => {
         });
         expect(response.truncated).toBe(false);
         expect(response.results).toHaveLength(pageCount);
-        expect(response.results.map((hit) => Number(hit.pageNumber))).toEqual(Array.from({length: pageCount}, (_, idx) => idx + 1));
-        expect(response.results.map((hit) => hit.matchIndex)).toEqual(Array.from({length: pageCount}, (_, idx) => idx));
+        expect(response.results.map((hit) => Number(hit.pageNumber))).toEqual(Array.from({ length: pageCount }, (_, idx) => idx + 1));
+        expect(response.results.map((hit) => hit.matchIndex)).toEqual(Array.from({ length: pageCount }, (_, idx) => idx));
         // Strictly monotonic progressive updates, starting at page 1 and ending at page 40.
         expect(progressPages[0]).toBe(1);
         expect(progressPages.at(-1)).toBe(pageCount);
@@ -1212,38 +1216,38 @@ describe('createBrowserSearchCapability', () => {
         const lastResponse = await freshCapability.run('/tmp/batched-cold-last.pdf', 'token', {
             resultOffset: 'last',
         });
-        expect(lastResponse.results.map((hit) => hit.matchIndex)).toEqual(Array.from({length: pageCount}, (_, idx) => idx));
+        expect(lastResponse.results.map((hit) => hit.matchIndex)).toEqual(Array.from({ length: pageCount }, (_, idx) => idx));
     });
 
     it.each([
         {
             label: 'ASCII literal',
-            densePageText: Array.from({length: 505}, (_, index) => `valve-${index}`).join(' '),
+            densePageText: Array.from({ length: 505 }, (_, index) => `valve-${index}`).join(' '),
             query: 'valve',
         },
         {
             label: 'typographic apostrophe folding',
-            densePageText: Array.from({length: 505}, (_, index) => `a’${index}`).join(' '),
+            densePageText: Array.from({ length: 505 }, (_, index) => `a’${index}`).join(' '),
             query: "'",
         },
         {
             label: 'long-s folding',
-            densePageText: Array.from({length: 505}, (_, index) => `ſ${index}`).join(' '),
+            densePageText: Array.from({ length: 505 }, (_, index) => `ſ${index}`).join(' '),
             query: 's',
         },
         {
             label: 'Greek sigma case folding',
-            densePageText: Array.from({length: 505}, (_, index) => `ς${index}`).join(' '),
+            densePageText: Array.from({ length: 505 }, (_, index) => `ς${index}`).join(' '),
             query: 'Σ',
         },
         {
             label: 'Unicode 16+ case folding (Ᲊ/ᲊ)',
-            densePageText: Array.from({length: 505}, (_, index) => `ᲊ${index}`).join(' '),
+            densePageText: Array.from({ length: 505 }, (_, index) => `ᲊ${index}`).join(' '),
             query: 'Ᲊ',
         },
     ])(
         'flushes a dense overflow page ($label) before extracting the next page so a failing later page never breaks truncated search',
-        async ({densePageText, query}) => {
+        async ({ densePageText, query }) => {
             const getPage = vi.fn(async (pageNumber: number) => {
                 if (pageNumber === 3) {
                     throw new Error('Page 3 extraction should never be requested after page 2 overflows the limit');
@@ -1254,16 +1258,16 @@ describe('createBrowserSearchCapability', () => {
                     cleanup: vi.fn(async () => {}),
                 };
             });
-            browserDocumentStoreMock.stat.mockResolvedValue({size: 3});
+            browserDocumentStoreMock.stat.mockResolvedValue({ size: 3 });
             browserDocumentStoreMock.readRange.mockResolvedValue(new Uint8Array([1, 2, 3]));
             loadBrowserPdfDocumentMock.mockResolvedValue({
                 numPages: 3,
                 getPage,
-                loadingTask: {destroy: vi.fn(async () => {})},
+                loadingTask: { destroy: vi.fn(async () => {}) },
             });
 
-            const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
-            const {capability} = createBrowserSearchCapability();
+            const { createBrowserSearchCapability } = await import('@app/platform/browser-api/createBrowserSearchCapability');
+            const { capability } = createBrowserSearchCapability();
             const response = await capability.run('/tmp/dense-overflow.pdf', query);
             expect(response.truncated).toBe(true);
             expect(response.results).toHaveLength(500);
@@ -1278,17 +1282,17 @@ describe('createBrowserSearchCapability', () => {
         const destroy = vi.fn(async () => {});
         const extractionStarted = Promise.withResolvers<void>();
 
-        browserDocumentStoreMock.stat.mockResolvedValue({size: docSize});
+        browserDocumentStoreMock.stat.mockResolvedValue({ size: docSize });
         browserDocumentStoreMock.readRange.mockImplementation(async (_path: string, _offset: number, length: number) =>
             new Uint8Array(length).fill(1),
         );
 
-        loadBrowserPdfDocumentMock.mockImplementation(async (_stored: unknown, opts?: {onRangeReadFailure?: (error: Error) => void}) => {
+        loadBrowserPdfDocumentMock.mockImplementation(async (_stored: unknown, opts?: { onRangeReadFailure?: (error: Error) => void }) => {
             fireRangeFailure = opts?.onRangeReadFailure;
             return {
                 numPages: 1,
                 cleanup: vi.fn(async () => {}),
-                loadingTask: {destroy},
+                loadingTask: { destroy },
                 getPage: async () => ({
                     view: searchPageView,
                     cleanup: vi.fn(),
@@ -1304,8 +1308,8 @@ describe('createBrowserSearchCapability', () => {
             };
         });
 
-        const {createBrowserSearchCapability} = await import('@app/platform/browser-api/createBrowserSearchCapability');
-        const {capability} = createBrowserSearchCapability();
+        const { createBrowserSearchCapability } = await import('@app/platform/browser-api/createBrowserSearchCapability');
+        const { capability } = createBrowserSearchCapability();
         const pendingSearch = capability.run(pdfPath, 'needle');
 
         await extractionStarted.promise;

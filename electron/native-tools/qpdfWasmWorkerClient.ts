@@ -1,12 +1,12 @@
-import {randomUUID} from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
-import {open, unlink} from 'node:fs/promises';
-import {dirname, join} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {NATIVE_ERROR_CODES, type TNativeErrorCode} from '@contracts/nativeErrors';
-import {readWasmLinearMemorySample, type IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
-import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
-import {createTempSiblingPath, PdfPageOpsNativeError} from '@node-runtime/pdfPageOpsHost';
+import { open, unlink } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { NATIVE_ERROR_CODES, type TNativeErrorCode } from '@contracts/nativeErrors';
+import { readWasmLinearMemorySample, type IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
+import type { TQpdfCommand } from '@pdf-core/qpdfCommands';
+import { createTempSiblingPath, PdfPageOpsNativeError } from '@node-runtime/pdfPageOpsHost';
 import {
     getDesktopQpdfOutputPath,
     resolveDesktopQpdfMjsPath,
@@ -14,7 +14,7 @@ import {
     type IDesktopQpdfResult,
     type IExecuteDesktopQpdfOptions,
 } from '@node-runtime/qpdfWasmRunner';
-import type {IJobResourceVector} from '@electron/resources/jobBroker';
+import type { IJobResourceVector } from '@electron/resources/jobBroker';
 import {
     createDesktopWasmWorkerPool,
     DESKTOP_WASM_WORKER_MEMORY_FLOOR_BYTES,
@@ -24,17 +24,17 @@ import {
     type IDesktopWasmRunOptions,
     type IDesktopWasmTask,
 } from '@electron/native-tools/desktopWasmWorkerPool';
-import {cancelCommandGroupAndWait} from '@electron/native-tools/commandCancellationScope';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {captureManagedScratchTerminationProofSink} from '@electron/utils/managedScratchTemp';
-import type {IAppendExtentManifest} from '@node-runtime/pdfAppendExtents';
-import type {WasmJob} from '@wasm-runtime/wasmJobTelemetry';
+import { cancelCommandGroupAndWait } from '@electron/native-tools/commandCancellationScope';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { captureManagedScratchTerminationProofSink } from '@electron/utils/managedScratchTemp';
+import type { IAppendExtentManifest } from '@node-runtime/pdfAppendExtents';
+import type { WasmJob } from '@wasm-runtime/wasmJobTelemetry';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_MAX_STDOUT_BYTES = 16 * 1024 * 1024;
 const DEFAULT_MAX_STDERR_BYTES = 1 * 1024 * 1024;
 function readFsConstants(): typeof fs.constants {
-    const constants = (fs as {constants?: typeof fs.constants}).constants;
+    const constants = (fs as { constants?: typeof fs.constants }).constants;
     if (!constants) {
         throw new Error('node:fs constants are unavailable');
     }
@@ -151,7 +151,7 @@ async function readBoundedStagedStream(
         const buffer = Buffer.allocUnsafe(st.size);
         let offset = 0;
         while (offset < buffer.byteLength) {
-            const {bytesRead} = await handle.read(buffer, offset, buffer.byteLength - offset, offset);
+            const { bytesRead } = await handle.read(buffer, offset, buffer.byteLength - offset, offset);
             if (bytesRead <= 0) {
                 throw new PdfPageOpsNativeError('io', `Short read while reading staged qpdf ${streamLabel}`);
             }
@@ -169,15 +169,15 @@ function buildWorkerExecuteOptions(
     deferPublish: boolean,
 ): IExecuteDesktopQpdfOptions {
     return {
-        ...(options.allowedExitCodes === undefined ? {} : {allowedExitCodes: [...options.allowedExitCodes]}),
-        ...(options.commandLabel === undefined ? {} : {commandLabel: options.commandLabel}),
-        ...(options.cwd === undefined ? {} : {cwd: options.cwd}),
-        ...(deferPublish ? {deferPublish: true} : {}),
-        ...(options.maxStdoutBytes === undefined ? {} : {maxStdoutBytes: options.maxStdoutBytes}),
-        ...(options.maxStderrBytes === undefined ? {} : {maxStderrBytes: options.maxStderrBytes}),
-        ...(options.rejectOnStdoutTruncation === undefined ? {} : {rejectOnStdoutTruncation: options.rejectOnStdoutTruncation}),
-        ...(stagedOutputPath === undefined ? {} : {stagedOutputPath}),
-        ...(options.appendExtentInput === undefined ? {} : {appendExtentInput: options.appendExtentInput}),
+        ...(options.allowedExitCodes === undefined ? {} : { allowedExitCodes: [...options.allowedExitCodes] }),
+        ...(options.commandLabel === undefined ? {} : { commandLabel: options.commandLabel }),
+        ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+        ...(deferPublish ? { deferPublish: true } : {}),
+        ...(options.maxStdoutBytes === undefined ? {} : { maxStdoutBytes: options.maxStdoutBytes }),
+        ...(options.maxStderrBytes === undefined ? {} : { maxStderrBytes: options.maxStderrBytes }),
+        ...(options.rejectOnStdoutTruncation === undefined ? {} : { rejectOnStdoutTruncation: options.rejectOnStdoutTruncation }),
+        ...(stagedOutputPath === undefined ? {} : { stagedOutputPath }),
+        ...(options.appendExtentInput === undefined ? {} : { appendExtentInput: options.appendExtentInput }),
     };
 }
 
@@ -217,12 +217,12 @@ function openQpdfExchange(lane: IDesktopWasmLane, task: IQpdfTask): IDesktopWasm
                     stagedStdoutPath,
                     stagedStderrPath,
                 },
-                {requestId: id},
+                { requestId: id },
             ),
         rollback: cleanupAll,
         discard: cleanupAll,
         onReply(reply: IWorkerReply, dispatch) {
-            const {job} = task;
+            const { job } = task;
             job.merge(reply.telemetry);
             const memory = readWasmLinearMemorySample(reply, 'qpdf');
             let retire = memory === null;
@@ -328,7 +328,7 @@ function runQpdfJob(command: TQpdfCommand, options: IRunDesktopQpdfWasmOptions, 
         command: structuredClone(command),
         options: {
             ...options,
-            ...(options.appendExtentInput === undefined ? {} : {appendExtentInput: structuredClone(options.appendExtentInput)}),
+            ...(options.appendExtentInput === undefined ? {} : { appendExtentInput: structuredClone(options.appendExtentInput) }),
         },
     };
     return qpdfWorkerPool.run(task);
@@ -351,11 +351,11 @@ export function resolveDesktopQpdfPath() {
  */
 export function runDesktopQpdfWasm(command: TQpdfCommand, options: IRunDesktopQpdfWasmOptions = {}) {
     const onTerminationProof = options.onTerminationProof ?? captureManagedScratchTerminationProofSink();
-    return runWasmJob('qpdf', (job) => runQpdfJob(command, {...options, ...(onTerminationProof ? {onTerminationProof} : {})}, job));
+    return runWasmJob('qpdf', (job) => runQpdfJob(command, { ...options, ...(onTerminationProof ? { onTerminationProof } : {}) }, job));
 }
 
 export function readDesktopQpdfEngineAdmission(): IDesktopQpdfEngineAdmission | null {
-    return lastEngineAdmission === null ? null : {...lastEngineAdmission};
+    return lastEngineAdmission === null ? null : { ...lastEngineAdmission };
 }
 
 export function cancelDesktopQpdfWasmGroupAndWait(cancelGroup: string): Promise<boolean | null> {

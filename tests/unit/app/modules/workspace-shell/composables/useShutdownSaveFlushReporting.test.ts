@@ -1,15 +1,15 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {effectScope, ref} from 'vue';
-import type {IShutdownSaveFlushResponse} from '@contracts/systemPlatformFeature';
-import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { effectScope, ref } from 'vue';
+import type { IShutdownSaveFlushResponse } from '@contracts/systemPlatformFeature';
+import { requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import {
     preventBrowserUnloadWhenDirty,
     useShutdownSaveFlushReporting,
 } from '@app/modules/workspace-shell/composables/useShutdownSaveFlushReporting';
 
-const mocks = vi.hoisted(() => ({info: vi.fn()}));
+const mocks = vi.hoisted(() => ({ info: vi.fn() }));
 
-vi.mock('@app/utils/browserLogger', () => ({BrowserLogger: {info: mocks.info}}));
+vi.mock('@app/utils/browserLogger', () => ({ BrowserLogger: { info: mocks.info } }));
 
 type TShutdownSaveFlushCallback = () => Promise<IShutdownSaveFlushResponse> | IShutdownSaveFlushResponse;
 
@@ -26,7 +26,7 @@ function createHarness(
         callback = nextCallback;
         return unsubscribe;
     });
-    const systemCapability = {onShutdownSaveFlushRequest};
+    const systemCapability = { onShutdownSaveFlushRequest };
     const workingCopyPath = ref<TDocumentRef | null>(
         options.workingCopyPath === undefined
             ? requireDocumentRef('/tmp/document-working-copy.pdf')
@@ -41,7 +41,7 @@ function createHarness(
         useShutdownSaveFlushReporting({
             workingCopyPath,
             hasPendingUnsavedChanges,
-            ...(options.flushAdditionalState === undefined ? {} : {flushAdditionalState: options.flushAdditionalState}),
+            ...(options.flushAdditionalState === undefined ? {} : { flushAdditionalState: options.flushAdditionalState }),
             systemCapability,
         });
     });
@@ -65,12 +65,12 @@ describe('useShutdownSaveFlushReporting', () => {
     });
 
     it('requests the browser confirmation dialog only for dirty documents', () => {
-        const dirtyEvent = new Event('beforeunload', {cancelable: true}) as BeforeUnloadEvent;
+        const dirtyEvent = new Event('beforeunload', { cancelable: true }) as BeforeUnloadEvent;
 
         expect(preventBrowserUnloadWhenDirty(dirtyEvent, true)).toBe(true);
         expect(dirtyEvent.defaultPrevented).toBe(true);
 
-        const cleanEvent = new Event('beforeunload', {cancelable: true}) as BeforeUnloadEvent;
+        const cleanEvent = new Event('beforeunload', { cancelable: true }) as BeforeUnloadEvent;
         expect(preventBrowserUnloadWhenDirty(cleanEvent, false)).toBe(false);
         expect(cleanEvent.defaultPrevented).toBe(false);
     });
@@ -78,11 +78,11 @@ describe('useShutdownSaveFlushReporting', () => {
     it('leaves a dirty working copy for checkpoint recovery during shutdown', async () => {
         const harness = createHarness();
 
-        await expect(harness.invoke()).resolves.toEqual({dirtyWorkingCopyPaths: ['/tmp/document-working-copy.pdf']});
+        await expect(harness.invoke()).resolves.toEqual({ dirtyWorkingCopyPaths: ['/tmp/document-working-copy.pdf'] });
         expect(mocks.info).toHaveBeenCalledWith(
             'workspace',
             expect.stringContaining('checkpoint recovery'),
-            expect.objectContaining({workingCopyPath: '/tmp/document-working-copy.pdf'}),
+            expect.objectContaining({ workingCopyPath: '/tmp/document-working-copy.pdf' }),
         );
 
         harness.scope.stop();

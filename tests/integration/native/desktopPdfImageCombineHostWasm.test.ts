@@ -1,4 +1,4 @@
-import {createHash} from 'node:crypto';
+import { createHash } from 'node:crypto';
 import {
     existsSync,
     linkSync,
@@ -10,11 +10,11 @@ import {
     symlinkSync,
     writeFileSync,
 } from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import UTIF from 'utif';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import type {TPdfImageCombineProgress} from '@contracts/pdfImageCombineProgress';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { TPdfImageCombineProgress } from '@contracts/pdfImageCombineProgress';
 import {
     createPdfImageCombineHostWasmRunner,
     PdfImageCombineHostNativeError,
@@ -25,7 +25,7 @@ import {
     tryResolvePdfImageCombineHostWasmPath,
     type IPdfImageCombineHostWasmRunner,
 } from '@node-runtime/pdfImageCombineHostWasmRunner';
-import {loadStagedWasmFixture} from '../stagedWasmFixture';
+import { loadStagedWasmFixture } from '../stagedWasmFixture';
 
 function createPgmBytes(width: number, height: number, value: number): Uint8Array {
     const header = Buffer.from(`P5\n${width} ${height}\n255\n`, 'ascii');
@@ -70,14 +70,14 @@ describe('desktopPdfImageCombineHostWasm (W04-M1)', () => {
     afterAll(() => {
         runner?.dispose();
         if (workDir) {
-            rmSync(workDir, {recursive: true, force: true});
+            rmSync(workDir, { recursive: true, force: true });
         }
     });
 
     it('resolves the host WASM in unpackaged and packaged desktop resources', () => {
         const devRoot = join(workDir, 'dev-resolution');
-        mkdirSync(join(devRoot, 'public', 'wasm'), {recursive: true});
-        mkdirSync(join(devRoot, 'resources', 'wasm'), {recursive: true});
+        mkdirSync(join(devRoot, 'public', 'wasm'), { recursive: true });
+        mkdirSync(join(devRoot, 'resources', 'wasm'), { recursive: true });
         writeFileSync(join(devRoot, 'public', 'wasm', 'evb-pdf-image-combine-host.wasm'), 'stale');
         writeFileSync(join(devRoot, 'resources', 'wasm', 'evb-pdf-image-combine-host.wasm'), 'desktop');
         expect(
@@ -89,7 +89,7 @@ describe('desktopPdfImageCombineHostWasm (W04-M1)', () => {
         ).toBe(join(devRoot, 'resources', 'wasm', 'evb-pdf-image-combine-host.wasm'));
 
         const packagedResources = join(workDir, 'packaged-resources');
-        mkdirSync(join(packagedResources, 'app.asar.unpacked', 'resources', 'wasm'), {recursive: true});
+        mkdirSync(join(packagedResources, 'app.asar.unpacked', 'resources', 'wasm'), { recursive: true });
         writeFileSync(join(packagedResources, 'app.asar.unpacked', 'resources', 'wasm', 'evb-pdf-image-combine-host.wasm'), 'unpacked');
         expect(
             tryResolvePdfImageCombineHostWasmPath({
@@ -421,7 +421,7 @@ describe('desktopPdfImageCombineHostWasm (W04-M1)', () => {
             width: tinyTiffWorkerRes.width,
             height: tinyTiffWorkerRes.height,
             channels: tinyTiffWorkerRes.channels,
-        }).toEqual({width: 3, height: 2, channels: 3});
+        }).toEqual({ width: 3, height: 2, channels: 3 });
         expect(tinyTiffWorkerRes.bytesWritten).toBeGreaterThan(0);
         const tinyTiffSyncOut = join(workDir, 'op-3x2-sync.tif');
         const tinyTiffSyncRes = runner.convertImageToFile({
@@ -434,10 +434,10 @@ describe('desktopPdfImageCombineHostWasm (W04-M1)', () => {
             width: tinyTiffSyncRes.width,
             height: tinyTiffSyncRes.height,
             channels: tinyTiffSyncRes.channels,
-        }).toEqual({width: 3, height: 2, channels: 3});
+        }).toEqual({ width: 3, height: 2, channels: 3 });
         expect(readFileSync(tinyTiffWorkerOut).equals(readFileSync(tinyTiffSyncOut))).toBe(true);
 
-        const p4Stats = runner.probeNetpbmFile({inputPath: pbm});
+        const p4Stats = runner.probeNetpbmFile({ inputPath: pbm });
         expect(p4Stats.magic).toBe('P4');
         expect(p4Stats.width).toBe(16);
         expect(p4Stats.height).toBe(8);
@@ -453,7 +453,7 @@ describe('desktopPdfImageCombineHostWasm (W04-M1)', () => {
         expect(p5Stats.minChannel).toBe(128);
         expect(p5Stats.maxChannel).toBe(128);
 
-        const p6Stats = runner.probeNetpbmFile({inputPath: ppm1});
+        const p6Stats = runner.probeNetpbmFile({ inputPath: ppm1 });
         expect(p6Stats.magic).toBe('P6');
         expect(p6Stats.width).toBe(16);
         expect(p6Stats.height).toBe(12);

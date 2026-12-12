@@ -28,7 +28,7 @@
                             type="button"
                             role="radio"
                             class="driver-option"
-                            :class="{'is-selected': driver === option.value}"
+                            :class="{ 'is-selected': driver === option.value }"
                             :aria-checked="driver === option.value"
                             :tabindex="driver === option.value ? 0 : -1"
                             @click="selectDriver(option.value)"
@@ -70,7 +70,7 @@
                             class="w-full font-mono"
                             @update:model-value="customIdOverride = String($event)"
                         />
-                        <template #error="{error}">
+                        <template #error="{ error }">
                             <span class="add-provider-error-slot">{{ error }}</span>
                         </template>
                     </UFormField>
@@ -141,7 +141,7 @@
             </div>
         </template>
 
-        <template #footer="{close}">
+        <template #footer="{ close }">
             <UButton
                 :label="t('common.cancel')"
                 color="neutral"
@@ -167,8 +167,8 @@ import {
     type IAssistantInstanceConfig,
     type TAssistantDriver,
 } from '@contracts/assistant';
-import {AssistantProviderIcon} from '@app/modules/agent-panel/public/component-exports/assistantProviderIcon';
-import {useTypedI18n} from '@app/composables/useTypedI18n';
+import { AssistantProviderIcon } from '@app/modules/agent-panel/public/component-exports/assistantProviderIcon';
+import { useTypedI18n } from '@app/composables/useTypedI18n';
 import SettingsAgentAccentSwatches from './SettingsAgentAccentSwatches.vue';
 
 const props = defineProps<{
@@ -182,16 +182,16 @@ const emit = defineEmits<{
     create: [instance: IAssistantInstanceConfig];
 }>();
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 
 // A fixed shell height capped by the window: switching drivers or showing the
 // Instance ID error scrolls inside the body instead of resizing the centred modal.
-const addProviderModalUi = {content: 'add-provider-modal-content'};
+const addProviderModalUi = { content: 'add-provider-modal-content' };
 
 const driverOptions = [
-    {value: 'codex' as const, label: ASSISTANT_DRIVER_LABELS.codex},
-    {value: 'claude' as const, label: ASSISTANT_DRIVER_LABELS.claude},
-    {value: 'pi' as const, label: ASSISTANT_DRIVER_LABELS.pi},
+    { value: 'codex' as const, label: ASSISTANT_DRIVER_LABELS.codex },
+    { value: 'claude' as const, label: ASSISTANT_DRIVER_LABELS.claude },
+    { value: 'pi' as const, label: ASSISTANT_DRIVER_LABELS.pi },
 ];
 
 const DRIVER_COPY = {
@@ -331,13 +331,13 @@ function submit() {
         id,
         driver: driver.value,
         displayName: trimmedName,
-        ...(normalizedAccent ? {accentColor: normalizedAccent} : {}),
+        ...(normalizedAccent ? { accentColor: normalizedAccent } : {}),
         enabled: true,
         customized: true,
-        ...(trimmedBinary ? {binaryPath: trimmedBinary} : {}),
-        ...(trimmedHome ? {homePath: trimmedHome} : {}),
-        ...(trimmedShadow ? {shadowHomePath: trimmedShadow} : {}),
-        ...(trimmedArgs ? {launchArgs: trimmedArgs, ...(launchArgsSecret.value ? {launchArgsSecret: true} : {})} : {}),
+        ...(trimmedBinary ? { binaryPath: trimmedBinary } : {}),
+        ...(trimmedHome ? { homePath: trimmedHome } : {}),
+        ...(trimmedShadow ? { shadowHomePath: trimmedShadow } : {}),
+        ...(trimmedArgs ? { launchArgs: trimmedArgs, ...(launchArgsSecret.value ? { launchArgsSecret: true } : {}) } : {}),
         environment: [],
     });
     emit('update:open', false);

@@ -1,4 +1,4 @@
-import type {IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
+import type { IPdfDocument, IPdfPage } from '@app/types/pdfDocument';
 
 export interface IScanCleanupBorrowedPdfPage {
     readonly pdfDocument: IPdfDocument;

@@ -18,7 +18,7 @@ interface IClipboardLike {
  * it needs no clipboard permission, so it works where a browser blocks that read.
  * Read it while the event is dispatched; the data is unreadable afterwards.
  */
-export function readPageAnnotationImageFileFromPasteData(data: {readonly files: ArrayLike<File>} | null) {
+export function readPageAnnotationImageFileFromPasteData(data: { readonly files: ArrayLike<File> } | null) {
     const imageTypes: readonly string[] = PREFERRED_CLIPBOARD_IMAGE_TYPES;
     return Array.from(data?.files ?? []).find((file) => imageTypes.includes(file.type)) ?? null;
 }

@@ -1,5 +1,5 @@
-import {describe, expect, it, vi} from 'vitest';
-import {createPdfDocumentTeardownCoordinator} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentTeardownCoordinator';
+import { describe, expect, it, vi } from 'vitest';
+import { createPdfDocumentTeardownCoordinator } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentTeardownCoordinator';
 
 describe('pdfDocumentTeardownCoordinator', () => {
     it('sequences a reopen behind teardown of the same canonical source', async () => {

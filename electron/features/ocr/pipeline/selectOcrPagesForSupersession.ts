@@ -1,20 +1,20 @@
-import type {TOcrTextSupersessionPolicy} from '@contracts/electronApiOcr';
-import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
-import type {IOcrPdfPageRequest, TWorkerLog} from '@electron/features/ocr/pipeline/types';
-import {extractPdfAppendedPageTextBoxes, probePdfOcrPageBatches, type IPdfOcrProbeBatch} from '@electron/features/search/public';
-import {inspectPdfPageTextVisibility, readEvbOcrStripIncrement} from '@electron/pdf/inspectPdfPageTextVisibility';
-import {groupContiguousPages} from '@electron/pdf/pdfTextPageBatching';
-import {isAbortError} from '@electron/utils/abort';
-import {getErrorMessage} from '@electron/utils/error';
-import {iterateOcrPageRanges} from '@ocr-core/ocrPageSelection';
-import {classifyOcrPageText, shouldOcrClassifiedPage} from '@ocr-core/pageTextClassifier';
-import {selectOcrPagesByExistingText} from '@ocr-core/selectOcrPagesByExistingText';
+import type { TOcrTextSupersessionPolicy } from '@contracts/electronApiOcr';
+import type { TPdfOcrNormalizedBox } from '@contracts/pdfOcrTextVisibility';
+import type { IOcrPdfPageRequest, TWorkerLog } from '@electron/features/ocr/pipeline/types';
+import { extractPdfAppendedPageTextBoxes, probePdfOcrPageBatches, type IPdfOcrProbeBatch } from '@electron/features/search/public';
+import { inspectPdfPageTextVisibility, readEvbOcrStripIncrement } from '@electron/pdf/inspectPdfPageTextVisibility';
+import { groupContiguousPages } from '@electron/pdf/pdfTextPageBatching';
+import { isAbortError } from '@electron/utils/abort';
+import { getErrorMessage } from '@electron/utils/error';
+import { iterateOcrPageRanges } from '@ocr-core/ocrPageSelection';
+import { classifyOcrPageText, shouldOcrClassifiedPage } from '@ocr-core/pageTextClassifier';
+import { selectOcrPagesByExistingText } from '@ocr-core/selectOcrPagesByExistingText';
 
 const TEXT_PROBE_TIMEOUT_MS = 2 * 60 * 1000;
 const TEXT_PROBE_MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 const TEXT_PROBE_MAX_BATCH_PAGES = 256;
 
-function buildProbeBatches(pageNumbers: readonly number[]): {orderedPages: number[]; batches: IPdfOcrProbeBatch[]} {
+function buildProbeBatches(pageNumbers: readonly number[]): { orderedPages: number[]; batches: IPdfOcrProbeBatch[] } {
     const orderedPages = Array.from(new Set(pageNumbers)).sort((left, right) => left - right);
     const batches: IPdfOcrProbeBatch[] = [];
     for (const range of groupContiguousPages(orderedPages)) {
@@ -26,7 +26,7 @@ function buildProbeBatches(pageNumbers: readonly number[]): {orderedPages: numbe
             });
         }
     }
-    return {orderedPages, batches};
+    return { orderedPages, batches };
 }
 
 async function extractPageTextForClassification(input: {
@@ -36,7 +36,7 @@ async function extractPageTextForClassification(input: {
     signal: AbortSignal;
 }) {
     const warnings: string[] = [];
-    const {orderedPages, batches} = buildProbeBatches(input.pageNumbers);
+    const { orderedPages, batches } = buildProbeBatches(input.pageNumbers);
     const probeResults = await probePdfOcrPageBatches({
         pdfPath: input.sourcePdfPath,
         batches,

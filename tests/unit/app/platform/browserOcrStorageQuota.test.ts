@@ -1,12 +1,12 @@
-import {createHash} from 'node:crypto';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {requireDocumentRef} from '@contracts/documentRef';
-import type {IOcrCompleteResult, TOcrSearchablePdfPages} from '@contracts/electronApiOcr';
-import {EARLY_PRINT_MODEL_CODES, getOcrModelDownloadUrl, type TOcrModelCode} from '@contracts/ocrLanguages';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {requireRequestId} from '@contracts/shared';
-import type {IStorePort} from '@document-store/storePort';
-import {tesseractHocr} from '@tests/helpers/tesseractHocr';
+import { createHash } from 'node:crypto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { requireDocumentRef } from '@contracts/documentRef';
+import type { IOcrCompleteResult, TOcrSearchablePdfPages } from '@contracts/electronApiOcr';
+import { EARLY_PRINT_MODEL_CODES, getOcrModelDownloadUrl, type TOcrModelCode } from '@contracts/ocrLanguages';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { requireRequestId } from '@contracts/shared';
+import type { IStorePort } from '@document-store/storePort';
+import { tesseractHocr } from '@tests/helpers/tesseractHocr';
 
 // Stand-ins for the models a job reads, so a test download is a few bytes.
 const TEST_MODEL_CODES = ['eng', 'rus', 'ell', 'grc', 'heb', ...EARLY_PRINT_MODEL_CODES] as const satisfies readonly TOcrModelCode[];
@@ -16,16 +16,16 @@ const STORAGE_FULL_ERRORS = [
     ['QuotaExceededError', () => new DOMException('The quota has been exceeded.', 'QuotaExceededError')],
     [
         "Firefox's NS_ERROR_DOM_QUOTA_REACHED",
-        () => Object.assign(new Error('Persistent storage maximum size reached'), {name: 'NS_ERROR_DOM_QUOTA_REACHED'}),
+        () => Object.assign(new Error('Persistent storage maximum size reached'), { name: 'NS_ERROR_DOM_QUOTA_REACHED' }),
     ],
 ] as const;
 
 /** One page as Tesseract reads it: the hOCR of `words` on one line of its 100 x 100 raster. */
 function tesseractPage(words: readonly string[]) {
     const hocr = tesseractHocr(100, 100, [
-        {lines: [{box: [10, 10, 90, 30], words: words.map((text) => ({text, box: [10, 10, 90, 30] as const}))}]},
+        { lines: [{ box: [10, 10, 90, 30], words: words.map((text) => ({ text, box: [10, 10, 90, 30] as const })) }] },
     ]);
-    return {passes: [{stderr: '', outputs: [new TextEncoder().encode(hocr)]}]};
+    return { passes: [{ stderr: '', outputs: [new TextEncoder().encode(hocr)] }] };
 }
 
 function pinModelsToTestBytes() {
@@ -35,7 +35,7 @@ function pinModelsToTestBytes() {
             Object.fromEntries(TEST_MODEL_CODES.map((code) => [code, read(code)]));
         return {
             ...actual,
-            OCR_LANGUAGE_MODEL_BYTES: {...actual.OCR_LANGUAGE_MODEL_BYTES, ...pinned((code) => testModelBytes(code).byteLength)},
+            OCR_LANGUAGE_MODEL_BYTES: { ...actual.OCR_LANGUAGE_MODEL_BYTES, ...pinned((code) => testModelBytes(code).byteLength) },
             OCR_LANGUAGE_MODEL_SHA256: {
                 ...actual.OCR_LANGUAGE_MODEL_SHA256,
                 ...pinned((code) => createHash('sha256').update(testModelBytes(code)).digest('hex')),
@@ -75,7 +75,7 @@ function stubModelCache(
             delete: async (url: string) => stored.delete(url),
         }),
     });
-    return {fetchModel, put};
+    return { fetchModel, put };
 }
 
 /**
@@ -90,8 +90,8 @@ function mockOcrJobPorts(options: {
 }) {
     vi.doMock('@app/platform/browserDocumentStore', () => ({
         browserDocumentStore: {
-            stores: async () => ({durable: options.port ? {port: options.port} : null, memory: null}),
-            readableRevision: async () => ({token: 'drt1:browser:doc:1', blob: new Blob([new Uint8Array(100)])}),
+            stores: async () => ({ durable: options.port ? { port: options.port } : null, memory: null }),
+            readableRevision: async () => ({ token: 'drt1:browser:doc:1', blob: new Blob([new Uint8Array(100)]) }),
             stageAppend: vi.fn(async () => null),
             discardAppend: vi.fn(async () => undefined),
         },
@@ -103,12 +103,12 @@ function mockOcrJobPorts(options: {
             return {
                 ...actual,
                 createBrowserOcrCheckpointStore: (port: Parameters<typeof actual.createBrowserOcrCheckpointStore>[0], jobId?: string) =>
-                    actual.createBrowserOcrCheckpointStore(port, jobId, {maxMemoryFallbackBytes}),
+                    actual.createBrowserOcrCheckpointStore(port, jobId, { maxMemoryFallbackBytes }),
             };
         });
     }
     vi.doMock('@app/platform/browser-api/browserOcrEngineClient', () => ({
-        resolveBrowserOcrLanes: () => ({lanes: 1, preprocessLanes: 0}),
+        resolveBrowserOcrLanes: () => ({ lanes: 1, preprocessLanes: 0 }),
         getBrowserOcrRecognizeLaneCount: () => 2,
         preprocessBrowserOcrRaster: vi.fn(),
         runBrowserOcrEngine: vi.fn(options.runEngine ?? (async () => tesseractPage(['ok']))),
@@ -117,23 +117,23 @@ function mockOcrJobPorts(options: {
         const actual = await importOriginal<typeof import('@app/platform/browser-api/browserOcrRaster')>();
         return {
             ...actual,
-            getBrowserOcrRasterSize: () => ({width: 100, height: 100}),
-            renderBrowserOcrRaster: vi.fn(async () => ({image: new Uint8Array([80, 54, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0, 0, 0])})),
+            getBrowserOcrRasterSize: () => ({ width: 100, height: 100 }),
+            renderBrowserOcrRaster: vi.fn(async () => ({ image: new Uint8Array([80, 54, 10, 49, 32, 49, 10, 50, 53, 53, 10, 0, 0, 0]) })),
         };
     });
     vi.doMock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({
-        runBrowserPageOpsWorkerRequest: vi.fn(async () => ({format: 'evb-pdf-ocr-text-visibility', schemaVersion: 5, pages: []})),
+        runBrowserPageOpsWorkerRequest: vi.fn(async () => ({ format: 'evb-pdf-ocr-text-visibility', schemaVersion: 5, pages: [] })),
     }));
     vi.doMock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({
         loadBrowserPdfDocument: vi.fn(async () => ({
             numPages: 1,
             getPage: vi.fn(async () => ({
-                getTextContent: async () => ({items: []}),
-                getViewport: () => ({width: 612, height: 792, userUnit: 1}),
+                getTextContent: async () => ({ items: [] }),
+                getViewport: () => ({ width: 612, height: 792, userUnit: 1 }),
                 getSourceDpi: vi.fn(async () => 150),
                 cleanup: () => undefined,
             })),
-            loadingTask: {destroy: vi.fn(async () => undefined)},
+            loadingTask: { destroy: vi.fn(async () => undefined) },
         })),
     }));
 }
@@ -141,9 +141,9 @@ function mockOcrJobPorts(options: {
 /** Runs English OCR over `pageNumber` (page 1 by default) through the browser capability and returns how the job ended. */
 async function runEnglishOcrJob(
     requestId: string,
-    selection: TOcrSearchablePdfPages = [{pageNumber: requirePageNumber(1), languages: ['eng']}],
+    selection: TOcrSearchablePdfPages = [{ pageNumber: requirePageNumber(1), languages: ['eng'] }],
 ) {
-    const {browserOcrCapability} = await import('@app/platform/browser-api/browserOcrCapability');
+    const { browserOcrCapability } = await import('@app/platform/browser-api/browserOcrCapability');
     const completed = Promise.withResolvers<IOcrCompleteResult>();
     const stop = browserOcrCapability.onComplete((result) => completed.resolve(result));
     try {
@@ -151,7 +151,7 @@ async function runEnglishOcrJob(
             requireDocumentRef(`browser://documents/${requestId}/in.pdf`),
             selection,
             requireRequestId(requestId),
-            {renderDpi: 150},
+            { renderDpi: 150 },
         );
         expect(started.started).toBe(true);
         return await completed.promise;
@@ -190,15 +190,15 @@ afterEach(() => {
 describe('browser OCR admission against the document', () => {
     it('refuses a page past the end of a one-page document before preparing any model', async () => {
         pinModelsToTestBytes();
-        const {fetchModel} = stubModelCache();
+        const { fetchModel } = stubModelCache();
         mockOcrJobPorts({});
 
-        const terminal = await runEnglishOcrJob('ocr-page-past-end', [{pageNumber: requirePageNumber(2), languages: ['eng']}]);
+        const terminal = await runEnglishOcrJob('ocr-page-past-end', [{ pageNumber: requirePageNumber(2), languages: ['eng'] }]);
 
         expect(terminal).toMatchObject({
             success: false,
             errors: ['pages: page 2 is outside the document, which has 1 page'],
-            errorEnvelope: {code: 'OCR_INVALID_PAYLOAD', retryable: false},
+            errorEnvelope: { code: 'OCR_INVALID_PAYLOAD', retryable: false },
         });
         expect(fetchModel).not.toHaveBeenCalled();
     });
@@ -207,21 +207,21 @@ describe('browser OCR admission against the document', () => {
 describe('browser OCR with full site storage', () => {
     it('ends the job with a non-retryable OCR_STORAGE_QUOTA_EXCEEDED envelope the workspace localizes', async () => {
         pinModelsToTestBytes();
-        const {fetchModel} = stubModelCache({putError: () => new DOMException('The quota has been exceeded.', 'QuotaExceededError')});
+        const { fetchModel } = stubModelCache({ putError: () => new DOMException('The quota has been exceeded.', 'QuotaExceededError') });
         mockOcrJobPorts({});
 
         const terminal = await runEnglishOcrJob('ocr-full-storage');
 
         expectStorageFullEnd(terminal);
         expect(fetchModel).toHaveBeenCalledOnce();
-        const {EN_MESSAGE_SCHEMA} = await import('@i18n-app');
+        const { EN_MESSAGE_SCHEMA } = await import('@i18n-app');
         vi.doMock('@app/composables/useTypedI18n', () => ({
             useTypedI18n: () => ({
                 t: (key: string) =>
                     key.split('.').reduce<unknown>((node, part) => (node as Record<string, unknown>)[part], EN_MESSAGE_SCHEMA),
             }),
         }));
-        const {useOcrErrorLocalizer} = await import('@app/composables/useOcrErrorLocalizer');
+        const { useOcrErrorLocalizer } = await import('@app/composables/useOcrErrorLocalizer');
         expect(useOcrErrorLocalizer().localizeOcrError(terminal, 'errors.ocr.start')).toBe(
             'Browser storage is full, so text recognition could not continue. Free space for this site and try again.',
         );
@@ -231,7 +231,7 @@ describe('browser OCR with full site storage', () => {
         'ends the job as storage full when checkpoints get %s and the memory fallback is spent',
         async (_name, storeError) => {
             pinModelsToTestBytes();
-            stubModelCache({cached: ['eng']});
+            stubModelCache({ cached: ['eng'] });
             const files = new Map<string, Uint8Array>();
             // The job's directory is created; every page checkpoint after it finds the store full.
             const port = {
@@ -247,14 +247,14 @@ describe('browser OCR with full site storage', () => {
                     files.delete(path);
                 },
             };
-            mockOcrJobPorts({port, maxMemoryFallbackBytes: 400, runEngine: async () => tesseractPage(['x'.repeat(500)])});
+            mockOcrJobPorts({ port, maxMemoryFallbackBytes: 400, runEngine: async () => tesseractPage(['x'.repeat(500)]) });
 
             expectStorageFullEnd(await runEnglishOcrJob('ocr-checkpoint-full'));
         },
     );
 
     it.each(STORAGE_FULL_ERRORS)('keeps checkpoints in memory once the store reports %s', async (_name, storeError) => {
-        const {createBrowserOcrCheckpointStore} = await import('@app/platform/browser-api/browserOcrCheckpoints');
+        const { createBrowserOcrCheckpointStore } = await import('@app/platform/browser-api/browserOcrCheckpoints');
         const store = await createBrowserOcrCheckpointStore(
             {
                 list: async () => [],
@@ -269,7 +269,7 @@ describe('browser OCR with full site storage', () => {
             'quota-to-memory',
         );
         try {
-            await store.stagePage({pageNumber: 1, layer: {rasterWidthPx: 10, rasterHeightPx: 10, blocks: []}, diagnostics: []});
+            await store.stagePage({ pageNumber: 1, layer: { rasterWidthPx: 10, rasterHeightPx: 10, blocks: [] }, diagnostics: [] });
             expect(store.getPageCount()).toBe(1);
         } finally {
             await store.cleanup();
@@ -308,10 +308,10 @@ describe('browser OCR with full site storage', () => {
             }),
         });
         const runEngine = vi.fn(async () => tesseractPage(['ok']));
-        mockOcrJobPorts({runEngine});
+        mockOcrJobPorts({ runEngine });
 
         const terminal = await runEnglishOcrJob('ocr-4lang-quota', [
-            {pageNumber: requirePageNumber(1), languages: ['eng', 'rus', 'ell', 'heb']},
+            { pageNumber: requirePageNumber(1), languages: ['eng', 'rus', 'ell', 'heb'] },
         ]);
 
         expectStorageFullEnd(terminal);

@@ -1,6 +1,6 @@
-import type {IDocumentPageSource, IDocumentSearchProvider} from '@app/modules/document-viewer/source/documentPageSource';
-import type {IDocumentSearchBackend} from '@app/modules/document-viewer/search/documentSearch';
-import {DOCUMENT_SOURCE_SEARCH_MIN_QUERY_LENGTH} from '@contracts/search';
+import type { IDocumentPageSource, IDocumentSearchProvider } from '@app/modules/document-viewer/source/documentPageSource';
+import type { IDocumentSearchBackend } from '@app/modules/document-viewer/search/documentSearch';
+import { DOCUMENT_SOURCE_SEARCH_MIN_QUERY_LENGTH } from '@contracts/search';
 
 let nextDocumentSourceSearchRequestId = 0;
 
@@ -15,7 +15,7 @@ function createProviderBackend(provider: IDocumentSearchProvider): IDocumentSear
                     request.onProgress?.({
                         processed: progress.processed,
                         total: progress.total,
-                        ...(progress.coverage ? {coverage: progress.coverage} : {}),
+                        ...(progress.coverage ? { coverage: progress.coverage } : {}),
                     }),
             });
             return {
@@ -26,13 +26,13 @@ function createProviderBackend(provider: IDocumentSearchProvider): IDocumentSear
                     startOffset: result.startOffset,
                     endOffset: result.endOffset,
                     excerpt: result.excerpt,
-                    ...(result.words === undefined ? {} : {words: result.words}),
-                    ...(result.pageWidth === undefined ? {} : {pageWidth: result.pageWidth}),
-                    ...(result.pageHeight === undefined ? {} : {pageHeight: result.pageHeight}),
-                    ...(result.rotation === undefined ? {} : {rotation: result.rotation}),
+                    ...(result.words === undefined ? {} : { words: result.words }),
+                    ...(result.pageWidth === undefined ? {} : { pageWidth: result.pageWidth }),
+                    ...(result.pageHeight === undefined ? {} : { pageHeight: result.pageHeight }),
+                    ...(result.rotation === undefined ? {} : { rotation: result.rotation }),
                 })),
                 truncated: response.truncated,
-                ...(response.coverage ? {coverage: response.coverage} : {}),
+                ...(response.coverage ? { coverage: response.coverage } : {}),
             };
         },
     };

@@ -1,13 +1,13 @@
-import {copyFile, mkdir, readdir, readFile, writeFile} from 'node:fs/promises';
-import {basename, isAbsolute, join} from 'node:path';
-import type {TScanCleanupLog} from '@evb/scan-cleanup/core/types';
+import { copyFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { basename, isAbsolute, join } from 'node:path';
+import type { TScanCleanupLog } from '@evb/scan-cleanup/core/types';
 
 export interface IScanCleanupEvidenceFileSystem {
     copyFile: (source: string, destination: string) => Promise<void>;
-    mkdir: (path: string, options: {recursive: boolean}) => Promise<string | undefined>;
+    mkdir: (path: string, options: { recursive: boolean }) => Promise<string | undefined>;
     readdir: (
         path: string,
-        options: {withFileTypes: true},
+        options: { withFileTypes: true },
     ) => Promise<
         ReadonlyArray<{
             isFile: () => boolean;
@@ -56,11 +56,11 @@ export async function preserveScanCleanupJsonEvidence(
         writeFile,
     };
 
-    const entries = await fileSystem.readdir(scratch, {withFileTypes: true});
+    const entries = await fileSystem.readdir(scratch, { withFileTypes: true });
     const jsonFiles = entries
         .filter((entry) => entry.isFile() && (entry.name.endsWith('.json') || entry.name.endsWith('.jsonl')) && keepFile(entry.name))
         .map((entry) => entry.name);
-    await fileSystem.mkdir(evidenceDir, {recursive: true});
+    await fileSystem.mkdir(evidenceDir, { recursive: true });
     await Promise.all(jsonFiles.map((fileName) => fileSystem.copyFile(join(scratch, fileName), join(evidenceDir, fileName))));
     const reportFileName = 'scan-cleanup-representation-report.json';
     if (jsonFiles.includes(reportFileName)) {

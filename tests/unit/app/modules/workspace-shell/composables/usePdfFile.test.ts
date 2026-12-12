@@ -1,11 +1,11 @@
-import {SavePublicationError} from '@document-store/documentDirectory';
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import type {IDocumentsFileIoCapability, TOpenFileResult} from '@contracts/electronApiDocuments';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requirePdfDateString} from '@contracts/pdfDateString';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
-import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {createPdfSourceJob} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
+import { SavePublicationError } from '@document-store/documentDirectory';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { IDocumentsFileIoCapability, TOpenFileResult } from '@contracts/electronApiDocuments';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requirePdfDateString } from '@contracts/pdfDateString';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { createPdfSourceJob } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
 
 const mocks = vi.hoisted(() => ({
     hasElectronApi: vi.fn(() => true),
@@ -57,8 +57,8 @@ const electronApi = createElectronPlatformApiFixture({
         openDocumentDirect: mocks.direct,
         openDocumentDirectBatch: mocks.batch,
     },
-    documentPicker: {openDocumentDialog: mocks.picker},
-    documentPdf: {analyzePdfConformance: mocks.analyzeConformance},
+    documentPicker: { openDocumentDialog: mocks.picker },
+    documentPdf: { analyzePdfConformance: mocks.analyzeConformance },
     documentWorkingCopy: {
         cleanupFile: mocks.cleanup,
         createWorkingCopyFromPath: mocks.cloneWorkingCopy,
@@ -83,29 +83,31 @@ vi.mock('@app/utils/platform', () => ({
     shouldPreferDesktopPlatform: () => mocks.hasElectronApi(),
 }));
 
-vi.mock('@app/modules/pdf-viewer/runtime/composables/pdf/useOcrTextContent', () => ({useOcrTextContent: () => ({clearCache: vi.fn()})}));
+vi.mock('@app/modules/pdf-viewer/runtime/composables/pdf/useOcrTextContent', () => ({
+    useOcrTextContent: () => ({ clearCache: vi.fn() }),
+}));
 
-vi.stubGlobal('useI18n', () => ({t: (key: string) => key}));
+vi.stubGlobal('useI18n', () => ({ t: (key: string) => key }));
 vi.stubGlobal('window', {
     ...globalThis,
     electronAPI: electronApi,
 });
 
-const {usePdfFile} = await import('@app/modules/workspace-shell/composables/usePdfFile');
+const { usePdfFile } = await import('@app/modules/workspace-shell/composables/usePdfFile');
 
 type IPdfFileFacade = ReturnType<typeof usePdfFile>;
 
 const PDF_BYTES = Uint8Array.from([37, 80, 68, 70]);
 
 function createFacade() {
-    const document = createWorkspaceDocumentController({tabId: 'tab-1'});
+    const document = createWorkspaceDocumentController({ tabId: 'tab-1' });
     return Object.assign(
         usePdfFile({
             document,
             admitPdfSource: (intent) => createPdfSourceJob(intent, {}),
             resetDocumentPresentation: vi.fn(),
         }),
-        {document},
+        { document },
     ) as IPdfFileFacade & {
         document: typeof document;
         optimizeWorkingCopy?: unknown;
@@ -159,7 +161,7 @@ type TOpenEntryPoint = 'picker' | 'direct' | 'batch';
 
 /** Each open runs under its own controller claim, as the shell's opens do. */
 function invokeOpen(file: ReturnType<typeof createFacade>, entryPoint: TOpenEntryPoint, name: string) {
-    file.document.claimOpen({kind: 'open', target: null});
+    file.document.claimOpen({ kind: 'open', target: null });
     if (entryPoint === 'picker') {
         return file.openFile();
     }
@@ -190,7 +192,7 @@ describe('usePdfFile façade', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         mocks.hasElectronApi.mockReturnValue(true);
-        mocks.stat.mockResolvedValue({size: PDF_BYTES.byteLength});
+        mocks.stat.mockResolvedValue({ size: PDF_BYTES.byteLength });
         mocks.read.mockResolvedValue(PDF_BYTES);
         mocks.readRange.mockResolvedValue(new Uint8Array());
         mocks.write.mockResolvedValue(true);
@@ -237,17 +239,17 @@ describe('usePdfFile façade', () => {
         }
         const loadedSource = file.pdfSrc.value;
         const cleanup = Promise.withResolvers<undefined>();
-        const dependencyPublication = Promise.withResolvers<{size: number}>();
+        const dependencyPublication = Promise.withResolvers<{ size: number }>();
         mocks.saveAs.mockResolvedValueOnce('browser://documents/saved.pdf');
         mocks.cloneWorkingCopy.mockResolvedValueOnce('/tmp/saved-working.pdf');
         mocks.cleanup.mockImplementation((path) => (path === '/tmp/save-cleanup.pdf' ? cleanup.promise : Promise.resolve()));
         mocks.stat.mockImplementation((path) =>
             path === '/tmp/saved-working.pdf' && file.workingCopyPath.value === path
                 ? dependencyPublication.promise
-                : Promise.resolve({size: PDF_BYTES.byteLength}),
+                : Promise.resolve({ size: PDF_BYTES.byteLength }),
         );
         try {
-            const saved = file.saveWorkingCopyAs(undefined, {preserveLoadedSource: true});
+            const saved = file.saveWorkingCopyAs(undefined, { preserveLoadedSource: true });
             await vi.waitFor(() => {
                 expect(file.originalPath.value).toBe('browser://documents/saved.pdf');
                 expect(file.isDirty.value).toBe(false);
@@ -263,7 +265,7 @@ describe('usePdfFile façade', () => {
             expect(file.pdfReloadSrc.value).toBe(file.pdfSrc.value);
             expect(file.pdfData.value).toEqual(PDF_BYTES);
         } finally {
-            dependencyPublication.resolve({size: PDF_BYTES.byteLength});
+            dependencyPublication.resolve({ size: PDF_BYTES.byteLength });
             cleanup.resolve(undefined);
         }
     });
@@ -313,7 +315,7 @@ describe('usePdfFile façade', () => {
         ).resolves.toMatchObject({
             success: false,
             didSaveAs: false,
-            failure: {reason: 'original-changed'},
+            failure: { reason: 'original-changed' },
         });
         expect(mocks.nativeApply).not.toHaveBeenCalled();
         expect(mocks.nativeCommit).not.toHaveBeenCalled();
@@ -379,7 +381,7 @@ describe('usePdfFile façade', () => {
                 applied: false,
                 validation: null,
                 reason: 'original-changed',
-                ...(keptFilePath ? {keptFilePath} : {}),
+                ...(keptFilePath ? { keptFilePath } : {}),
             });
             const originalPath = file.originalPath.value;
             const workingPath = file.workingCopyPath.value;
@@ -404,7 +406,7 @@ describe('usePdfFile façade', () => {
                 success: false,
                 failure: {
                     reason: 'original-changed',
-                    ...(keptFilePath ? {keptFilePath} : {}),
+                    ...(keptFilePath ? { keptFilePath } : {}),
                 },
             });
             expect(file.originalPath.value).toBe(originalPath);
@@ -421,10 +423,10 @@ describe('usePdfFile façade', () => {
             if (path === '/tmp/failed.pdf') {
                 throw new Error('read failed');
             }
-            return {size: PDF_BYTES.byteLength};
+            return { size: PDF_BYTES.byteLength };
         });
 
-        await expect(file.openFile(pdfResult('failed'))).resolves.toMatchObject({status: 'failed'});
+        await expect(file.openFile(pdfResult('failed'))).resolves.toMatchObject({ status: 'failed' });
         expect(file.workingCopyPath.value).toBe('/tmp/active.pdf');
         expect(mocks.cleanup).not.toHaveBeenCalledWith('/tmp/active.pdf');
     });
@@ -434,9 +436,9 @@ describe('usePdfFile façade', () => {
         const file = createFacade();
 
         const staleOpen = invokeOpen(file, entryPoint, 'stale');
-        await expect(invokeOpen(file, entryPoint, 'fresh')).resolves.toMatchObject({status: 'opened'});
+        await expect(invokeOpen(file, entryPoint, 'fresh')).resolves.toMatchObject({ status: 'opened' });
         stale.resolve(pdfResult('stale'));
-        await expect(staleOpen).resolves.toMatchObject({status: 'stale'});
+        await expect(staleOpen).resolves.toMatchObject({ status: 'stale' });
 
         expect(file.workingCopyPath.value).toBe('/tmp/fresh.pdf');
         expect(file.originalPath.value).toBe('/fresh.pdf');
@@ -456,32 +458,32 @@ describe('usePdfFile façade', () => {
 
         expect(mocks.cleanup).toHaveBeenCalledWith('/tmp/owned.pdf');
         expect(file).toMatchObject({
-            error: {value: null},
-            fileName: {value: null},
-            isDirty: {value: false},
-            originalPath: {value: null},
-            pdfConformanceProfile: {value: null},
-            pdfData: {value: null},
-            pdfSrc: {value: null},
-            pendingDjvu: {value: null},
-            workingCopyPath: {value: null},
+            error: { value: null },
+            fileName: { value: null },
+            isDirty: { value: false },
+            originalPath: { value: null },
+            pdfConformanceProfile: { value: null },
+            pdfData: { value: null },
+            pdfSrc: { value: null },
+            pendingDjvu: { value: null },
+            workingCopyPath: { value: null },
         });
     });
 
     it.each([
-        {desktop: true, growth: 4096},
-        {desktop: true, growth: 0},
-        {desktop: false, growth: 4096},
-    ])('adopts the new revision after a path-backed mutation ($desktop, $growth bytes added)', async ({desktop, growth}) => {
+        { desktop: true, growth: 4096 },
+        { desktop: true, growth: 0 },
+        { desktop: false, growth: 4096 },
+    ])('adopts the new revision after a path-backed mutation ($desktop, $growth bytes added)', async ({ desktop, growth }) => {
         mocks.hasElectronApi.mockReturnValue(desktop);
         const size = 32 * 1024 * 1024;
-        mocks.stat.mockResolvedValue({size});
+        mocks.stat.mockResolvedValue({ size });
         const file = createFacade();
         await file.openFile(pdfResult('large-mutation'));
         const loaded = file.pdfSrc.value;
         const path = file.workingCopyPath.value;
-        expect(loaded).toMatchObject({kind: 'path', path, size});
-        const original = {...loaded};
+        expect(loaded).toMatchObject({ kind: 'path', path, size });
+        const original = { ...loaded };
         const staged = stagedMutation(size + growth);
         mocks.nativeApply.mockResolvedValueOnce(staged);
         mocks.nativeCommit.mockImplementationOnce(async () => {
@@ -495,12 +497,12 @@ describe('usePdfFile façade', () => {
             });
             // The store can publish the committed revision before the IPC reply.
             file.documentRevisionInfo.value = await mocks.getRevision(path);
-            mocks.stat.mockResolvedValue({size: size + growth});
-            return {applied: true, validation: staged.validation};
+            mocks.stat.mockResolvedValue({ size: size + growth });
+            return { applied: true, validation: staged.validation };
         });
 
         const result = await file.trySavePdfNativeMutations(
-            {bookmarks: {totalPages: 1, untitledLabel: 'Untitled', items: []}},
+            { bookmarks: { totalPages: 1, untitledLabel: 'Untitled', items: [] } },
             {
                 preserveLoadedSource: true,
                 saveMode: 'incremental',
@@ -508,9 +510,9 @@ describe('usePdfFile façade', () => {
                 expectedWorkingPath: path,
             },
         );
-        expect(result).toMatchObject({success: true, adoption: expect.any(Promise)});
+        expect(result).toMatchObject({ success: true, adoption: expect.any(Promise) });
         expect(file.pdfSrc.value).not.toBe(loaded);
-        expect(file.pdfSrc.value).toEqual({kind: 'path', path, size: size + growth, revision: 'saved-revision'});
+        expect(file.pdfSrc.value).toEqual({ kind: 'path', path, size: size + growth, revision: 'saved-revision' });
         expect(file.pdfReloadSrc.value).toBe(file.pdfSrc.value);
         expect(file.documentRevisionToken.value).toBe('saved-revision');
         expect(loaded).toEqual(original);
@@ -518,12 +520,12 @@ describe('usePdfFile façade', () => {
     });
 
     it('keeps the loaded path reader when the saved revision is unchanged', async () => {
-        mocks.stat.mockResolvedValue({size: 32 * 1024 * 1024});
+        mocks.stat.mockResolvedValue({ size: 32 * 1024 * 1024 });
         const file = createFacade();
         await file.openFile(pdfResult('large-unchanged'));
         const loaded = file.pdfSrc.value;
-        expect(loaded).toMatchObject({kind: 'path'});
-        const result = await file.saveWorkingCopy({preserveLoadedSource: true});
+        expect(loaded).toMatchObject({ kind: 'path' });
+        const result = await file.saveWorkingCopy({ preserveLoadedSource: true });
         expect(result.success).toBe(true);
         expect(result.adoption).toBeUndefined();
         expect(file.pdfSrc.value).toBe(loaded);
@@ -543,11 +545,11 @@ describe('usePdfFile façade', () => {
             mintedAt: 2,
             token: 'saved-revision',
         });
-        const result = await file.saveWorkingCopy({preserveLoadedSource: true});
+        const result = await file.saveWorkingCopy({ preserveLoadedSource: true });
         expect(result.success).toBe(true);
         expect(result.adoption).toBeUndefined();
         expect(file.pdfSrc.value).toBe(loaded);
-        expect(file.pdfReloadSrc.value).toMatchObject({kind: 'path', revision: 'saved-revision'});
+        expect(file.pdfReloadSrc.value).toMatchObject({ kind: 'path', revision: 'saved-revision' });
     });
 
     it('finishes a staged Save As while its staging lease cleanup is pending', async () => {

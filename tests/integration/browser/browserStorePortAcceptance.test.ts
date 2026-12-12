@@ -1,10 +1,10 @@
-import {mkdir, mkdtemp, readFile, rm} from 'node:fs/promises';
-import {createServer, type Server} from 'node:http';
-import {basename, join, resolve} from 'node:path';
-import {build, type Plugin} from 'esbuild';
-import {chromium, firefox, webkit, type Page} from 'playwright';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import {BROWSER_WASM_ENGINES} from '@scripts/wasm-artifacts.mjs';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer, type Server } from 'node:http';
+import { basename, join, resolve } from 'node:path';
+import { build, type Plugin } from 'esbuild';
+import { chromium, firefox, webkit, type Page } from 'playwright';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { BROWSER_WASM_ENGINES } from '@scripts/wasm-artifacts.mjs';
 
 let server: Server;
 let origin = '';
@@ -65,18 +65,18 @@ if (mode === 'fork') {
 const browserWasmAssetsStubPlugin: Plugin = {
     name: 'browser-wasm-assets-stub',
     setup(builder) {
-        builder.onResolve({filter: /(?:^|\/)browserWasmAssets\.generated\.json$/}, (args) => ({
+        builder.onResolve({ filter: /(?:^|\/)browserWasmAssets\.generated\.json$/ }, (args) => ({
             path: args.path,
             namespace: 'browser-wasm-assets-stub',
         }));
-        builder.onLoad({filter: /.*/, namespace: 'browser-wasm-assets-stub'}, () => ({
+        builder.onLoad({ filter: /.*/, namespace: 'browser-wasm-assets-stub' }, () => ({
             loader: 'json',
             contents: JSON.stringify(
                 Object.fromEntries(
-                    BROWSER_WASM_ENGINES.flatMap(({members}) =>
+                    BROWSER_WASM_ENGINES.flatMap(({ members }) =>
                         members.map((sourcePath) => {
                             const name = basename(sourcePath);
-                            return [name, {path: `/wasm/unused/${name}`, sha256: ''}];
+                            return [name, { path: `/wasm/unused/${name}`, sha256: '' }];
                         }),
                     ),
                 ),
@@ -86,7 +86,7 @@ const browserWasmAssetsStubPlugin: Plugin = {
 };
 
 beforeAll(async () => {
-    await mkdir(join(process.cwd(), '.devkit'), {recursive: true});
+    await mkdir(join(process.cwd(), '.devkit'), { recursive: true });
     temporaryDirectory = await mkdtemp(join(process.cwd(), '.devkit/browser-store-port-'));
     const bundle = (entry: string, outfile: string, prelude = '') =>
         build({
@@ -96,7 +96,7 @@ beforeAll(async () => {
             outfile: join(temporaryDirectory, outfile),
             platform: 'browser',
             sourcemap: false,
-            banner: {js: prelude},
+            banner: { js: prelude },
             plugins: [browserWasmAssetsStubPlugin],
             tsconfig: resolve(process.cwd(), 'tsconfig.base.json'),
         });
@@ -108,12 +108,12 @@ beforeAll(async () => {
         const path = request.url?.split('?', 1)[0];
         const name = path === '/entry.js' ? 'entry.js' : path === '/opfs-store-worker.js' ? 'opfs-store-worker.js' : null;
         if (!name) {
-            response.writeHead(200, {'content-type': 'text/html'});
+            response.writeHead(200, { 'content-type': 'text/html' });
             response.end('<!doctype html><title>Browser store port</title><script type="module" src="/entry.js"></script>');
             return;
         }
         void readFile(join(temporaryDirectory, name)).then((body) => {
-            response.writeHead(200, {'content-type': 'text/javascript'});
+            response.writeHead(200, { 'content-type': 'text/javascript' });
             response.end(body);
         });
     });
@@ -148,7 +148,7 @@ function run(page: Page, scenario: string, ...args: unknown[]) {
 
 it('opens durable Chromium ports across overlapping probes on separate tabs', async () => {
     const profile = await mkdtemp(join(temporaryDirectory, 'overlapping-probe-'));
-    const context = await chromium.launchPersistentContext(profile, {headless: true});
+    const context = await chromium.launchPersistentContext(profile, { headless: true });
     try {
         const [first, second] = [context.pages()[0]!, await context.newPage()];
         await Promise.all([openHarness(first), openHarness(second)]);
@@ -158,7 +158,7 @@ it('opens durable Chromium ports across overlapping probes on separate tabs', as
         await run(second, 'releaseProbe');
         const openedSecond = await pending;
 
-        expect(openedFirst).toEqual({durable: true, marker: [57], faults: []});
+        expect(openedFirst).toEqual({ durable: true, marker: [57], faults: [] });
         expect(openedSecond).toEqual(openedFirst);
         expect(await run(first, 'rootNames')).toEqual(['acceptance']);
     } finally {
@@ -171,11 +171,11 @@ it.each([
     ['crash', ['StoreTransportError']],
 ] as const)('keeps a usable memory port on OPFS startup %s', async (mode, faults) => {
     const profile = await mkdtemp(join(temporaryDirectory, 'probe-failure-'));
-    const context = await chromium.launchPersistentContext(profile, {headless: true});
+    const context = await chromium.launchPersistentContext(profile, { headless: true });
     try {
         const page = context.pages()[0]!;
         await openHarness(page);
-        expect(await run(page, 'probePort', mode)).toEqual({durable: false, marker: [57], faults});
+        expect(await run(page, 'probePort', mode)).toEqual({ durable: false, marker: [57], faults });
     } finally {
         await context.close();
     }
@@ -185,7 +185,7 @@ it.each([
     ['short-read', 'NotReadableError', 16],
     ['quota', 'QuotaExceededError', 17],
 ] as const)('forks the committed OPFS prefix with %s', async (fault, errorName, readSize) => {
-    const browser = await chromium.launch({headless: true});
+    const browser = await chromium.launch({ headless: true });
     try {
         const page = await browser.newPage();
         await openHarness(page);
@@ -199,7 +199,7 @@ it.each([
             physicalSize: 4 * 1024 * 1024 + 17,
             committedBytes: true,
             sourceIntact: true,
-            drafts: {note: 'keep this draft'},
+            drafts: { note: 'keep this draft' },
         });
     } finally {
         await browser.close();
@@ -210,7 +210,7 @@ afterAll(async () => {
     if (server) {
         await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
     }
-    await rm(temporaryDirectory, {force: true, recursive: true});
+    await rm(temporaryDirectory, { force: true, recursive: true });
 });
 
 // The storage adapter on each engine's origin private file system: the operations the core uses, the core's
@@ -224,7 +224,7 @@ describe('browser store port on the origin private file system', () => {
         '%s',
         async (engine, browserType) => {
             const profile = await mkdtemp(join(temporaryDirectory, `${engine}-`));
-            const context = await browserType.launchPersistentContext(profile, {headless: true});
+            const context = await browserType.launchPersistentContext(profile, { headless: true });
             try {
                 const page = context.pages()[0] ?? (await context.newPage());
                 await openHarness(page);
@@ -250,7 +250,7 @@ describe('browser store port on the origin private file system', () => {
                     length: 200_015,
                     expectedLength: 200_015,
                     bytesIntact: true,
-                    draftsAfter: {note: 'unsaved note'},
+                    draftsAfter: { note: 'unsaved note' },
                     dirty: true,
                     files: ['manifest.json', 'r1.pdf'],
                 });
@@ -267,8 +267,8 @@ describe('browser store port on the origin private file system', () => {
                     crossed: ['witness', 'witness', 'witnessBlob'],
                     handedRange: true,
                 });
-                expect(await run(page, 'prefixEdges')).toEqual({empty: 0, missingError: 'NotFoundError', sourceCreated: false});
-                expect(await run(page, 'promoteScratch')).toEqual({content: 'scratch content', scratch: []});
+                expect(await run(page, 'prefixEdges')).toEqual({ empty: 0, missingError: 'NotFoundError', sourceCreated: false });
+                expect(await run(page, 'promoteScratch')).toEqual({ content: 'scratch content', scratch: [] });
             } finally {
                 await context.close();
             }

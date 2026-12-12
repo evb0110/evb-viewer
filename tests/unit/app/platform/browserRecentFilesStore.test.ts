@@ -1,7 +1,7 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {fileHandleStore} from '@app/platform/browser/browserFileHandleStore';
-import {BrowserRecentFilesStorageUnavailableError, BrowserRecentFilesStore} from '@app/platform/browser/browserRecentFilesStore';
-import {createBrowserDocumentRef} from '@app/platform/browser/browserDocumentRefs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fileHandleStore } from '@app/platform/browser/browserFileHandleStore';
+import { BrowserRecentFilesStorageUnavailableError, BrowserRecentFilesStore } from '@app/platform/browser/browserRecentFilesStore';
+import { createBrowserDocumentRef } from '@app/platform/browser/browserDocumentRefs';
 import {
     acquireBrowserDjvuGroupReadLock,
     browserDjvuComponentGroupLockName,
@@ -10,12 +10,12 @@ import {
     listBrowserDjvuComponentGroupKeys,
     putBrowserDjvuComponentGroup,
 } from '@app/platform/browser/browserDjvuComponentStore';
-import {acquireBrowserDjvuDirectOpenLease} from '@app/platform/browser-api/browserDjvuComponents';
-import {reconcileBrowserDjvuComponentGroups} from '@app/platform/browser/browserRecentSourceRoots';
-import {FakeIndexedDbFactory, FakeLockManager} from '@tests/unit/app/platform/browserPlatformTestDoubles';
-import {RECENT_FILES_LIMIT} from '@contracts/shared';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {BROWSER_RECENT_FILES_STORAGE_KEY} from '@app/utils/browserRuntimePersistence';
+import { acquireBrowserDjvuDirectOpenLease } from '@app/platform/browser-api/browserDjvuComponents';
+import { reconcileBrowserDjvuComponentGroups } from '@app/platform/browser/browserRecentSourceRoots';
+import { FakeIndexedDbFactory, FakeLockManager } from '@tests/unit/app/platform/browserPlatformTestDoubles';
+import { RECENT_FILES_LIMIT } from '@contracts/shared';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { BROWSER_RECENT_FILES_STORAGE_KEY } from '@app/utils/browserRuntimePersistence';
 
 const SAMPLE_DIGEST = 'a'.repeat(64);
 const sampleGroup = () => ({
@@ -41,10 +41,10 @@ describe('BrowserRecentFilesStore', () => {
         fakeIdb = new FakeIndexedDbFactory();
         fakeLocks = new FakeLockManager();
         vi.stubGlobal('localStorage', localStorage);
-        vi.stubGlobal('window', {localStorage});
-        vi.stubGlobal('document', {cookie: ''});
+        vi.stubGlobal('window', { localStorage });
+        vi.stubGlobal('document', { cookie: '' });
         vi.stubGlobal('indexedDB', fakeIdb);
-        vi.stubGlobal('navigator', {locks: fakeLocks});
+        vi.stubGlobal('navigator', { locks: fakeLocks });
     });
 
     afterEach(() => {
@@ -53,7 +53,7 @@ describe('BrowserRecentFilesStore', () => {
     });
 
     it('leaves the list as it was when the recent-file write fails', async () => {
-        const existingRecentFiles = Array.from({length: RECENT_FILES_LIMIT}, (_, index) => ({
+        const existingRecentFiles = Array.from({ length: RECENT_FILES_LIMIT }, (_, index) => ({
             originalPath: `browser://documents/${index}.pdf`,
             backend: 'browser' as const,
             fileName: `${index}.pdf`,
@@ -75,7 +75,7 @@ describe('BrowserRecentFilesStore', () => {
 
     it('deletes evicted indirect DjVu component group at entry 11 and preserves kept entries and failed writes', async () => {
         const store = new BrowserRecentFilesStore();
-        const refs = Array.from({length: RECENT_FILES_LIMIT + 1}, (_, index) =>
+        const refs = Array.from({ length: RECENT_FILES_LIMIT + 1 }, (_, index) =>
             createBrowserDocumentRef(`book-${index}.djvu`, `djvu-id-${index}`),
         );
         await putBrowserDjvuComponentGroup('djvu-id-0', sampleGroup());
@@ -236,21 +236,21 @@ describe('BrowserRecentFilesStore', () => {
         await putBrowserDjvuComponentGroup('copy-other-size', sampleGroup());
 
         await store.touch(handleBackedRef, 'report.djvu', 7200);
-        await store.touch(firstFallbackRef, 'report.djvu', 7200, {deduplicateByNameAndSize: true});
-        await store.touch(otherSizeRef, 'report.djvu', 9100, {deduplicateByNameAndSize: true});
+        await store.touch(firstFallbackRef, 'report.djvu', 7200, { deduplicateByNameAndSize: true });
+        await store.touch(otherSizeRef, 'report.djvu', 9100, { deduplicateByNameAndSize: true });
 
         // A failed storage write must preserve the existing fallback copy.
         vi.mocked(globalThis.localStorage.setItem).mockImplementationOnce(() => {
             throw new Error('quota exceeded');
         });
-        await expect(store.touch(secondFallbackRef, 'report.djvu', 7200, {deduplicateByNameAndSize: true})).rejects.toBeInstanceOf(
+        await expect(store.touch(secondFallbackRef, 'report.djvu', 7200, { deduplicateByNameAndSize: true })).rejects.toBeInstanceOf(
             BrowserRecentFilesStorageUnavailableError,
         );
         expect(await getBrowserDjvuComponentGroup('copy-fallback-1')).not.toBeNull();
 
         // Successful write replaces only firstFallbackRef and deletes its stored copy,
         // keeping the handle-backed entry and different-size entry intact.
-        await store.touch(secondFallbackRef, 'report.djvu', 7200, {deduplicateByNameAndSize: true});
+        await store.touch(secondFallbackRef, 'report.djvu', 7200, { deduplicateByNameAndSize: true });
 
         expect(store.list().map((entry) => entry.originalPath)).toEqual([secondFallbackRef, otherSizeRef, handleBackedRef]);
         expect(await getBrowserDjvuComponentGroup('copy-fallback-1')).toBeNull();

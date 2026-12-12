@@ -1,6 +1,6 @@
-import type {IOcrWord} from '@contracts/shared';
-import {hasRightToLeftSearchText} from '@pdf-core/pdfSearchAlgorithms';
-import {canAttachWordsToCanonicalText, type IPdfPageViewBox} from '@pdf-core/pdfTextGeometry';
+import type { IOcrWord } from '@contracts/shared';
+import { hasRightToLeftSearchText } from '@pdf-core/pdfSearchAlgorithms';
+import { canAttachWordsToCanonicalText, type IPdfPageViewBox } from '@pdf-core/pdfTextGeometry';
 
 export interface IPdfPositionedTextItem {
     readonly str: string;
@@ -122,7 +122,7 @@ function computeItemSlicePageBox(
     };
 }
 
-function buildCumulativeAdvanceWeights(text: string, spaceWeight: number): {cumulative: Float64Array; total: number} {
+function buildCumulativeAdvanceWeights(text: string, spaceWeight: number): { cumulative: Float64Array; total: number } {
     const cumulative = new Float64Array(text.length + 1);
     let weight = 0;
     let index = 0;
@@ -140,7 +140,7 @@ function buildCumulativeAdvanceWeights(text: string, spaceWeight: number): {cumu
         index += step;
     }
     cumulative[text.length] = weight;
-    return {cumulative, total: weight};
+    return { cumulative, total: weight };
 }
 
 function areAdjacentSingleGlyphs(pending: IPendingGlyphRun, nextFontName: string | undefined, nextX: number, nextY: number): boolean {
@@ -188,13 +188,13 @@ export function createPdfTextItemWordBoxBuilder(pageBox: IPdfPageViewBox): IPdfT
         if (run === null || run.text.trim().length === 0 || run.maxX <= run.minX || run.maxY <= run.minY) {
             return;
         }
-        const word: IOcrWord & {chars?: IIndexedGlyphBox[]} = {
+        const word: IOcrWord & { chars?: IIndexedGlyphBox[] } = {
             text: run.text,
             x: run.minX,
             y: run.minY,
             width: run.maxX - run.minX,
             height: run.maxY - run.minY,
-            ...(run.chars.length > 1 ? {chars: run.chars} : {}),
+            ...(run.chars.length > 1 ? { chars: run.chars } : {}),
         };
         words.push(word);
     };
@@ -322,7 +322,7 @@ export function createPdfTextItemWordBoxBuilder(pageBox: IPdfPageViewBox): IPdfT
             }
 
             const spaceWeight = style?.fontFamily === 'monospace' ? 1 : PROPORTIONAL_SPACE_ADVANCE_WEIGHT;
-            const {cumulative, total} = buildCumulativeAdvanceWeights(str, spaceWeight);
+            const { cumulative, total } = buildCumulativeAdvanceWeights(str, spaceWeight);
             if (total <= 0) {
                 disable();
                 return;
@@ -375,7 +375,7 @@ export function createPdfTextItemWordBoxBuilder(pageBox: IPdfPageViewBox): IPdfT
                 words: visibleWords,
                 pageWidth: pageBox.pageWidth,
                 pageHeight: pageBox.pageHeight,
-                ...(visibleWords.length < words.length ? {croppedText: true as const} : {}),
+                ...(visibleWords.length < words.length ? { croppedText: true as const } : {}),
             };
         },
     };

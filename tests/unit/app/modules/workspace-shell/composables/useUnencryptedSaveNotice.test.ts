@@ -1,6 +1,6 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {ref, watch} from 'vue';
-import {useUnencryptedSaveNotice} from '@app/modules/workspace-shell/composables/useUnencryptedSaveNotice';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ref, watch } from 'vue';
+import { useUnencryptedSaveNotice } from '@app/modules/workspace-shell/composables/useUnencryptedSaveNotice';
 
 const stateStore = new Map<string, ReturnType<typeof ref>>();
 
@@ -51,7 +51,7 @@ describe('useUnencryptedSaveNotice', () => {
         const first = useUnencryptedSaveNotice();
         const second = useUnencryptedSaveNotice();
         const openTransitions: boolean[] = [];
-        const stopWatchingOpen = watch(first.unencryptedSaveNoticeOpen, (value) => openTransitions.push(value), {flush: 'sync'});
+        const stopWatchingOpen = watch(first.unencryptedSaveNoticeOpen, (value) => openTransitions.push(value), { flush: 'sync' });
         const saveWorkingCopy = vi.fn();
         const runSave = async (request: Promise<Awaited<ReturnType<typeof first.requestUnencryptedSaveNotice>>>) => {
             const result = await request;

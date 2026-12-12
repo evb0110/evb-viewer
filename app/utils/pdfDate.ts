@@ -1,4 +1,4 @@
-import {isPdfDateString, type TPdfDateString} from '@contracts/pdfDateString';
+import { isPdfDateString, type TPdfDateString } from '@contracts/pdfDateString';
 
 export function toPdfDateString(date: Date = new Date()): TPdfDateString {
     const year = String(date.getFullYear()).padStart(4, '0');

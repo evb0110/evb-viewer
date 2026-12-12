@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
-import {afterEach, describe, expect, it} from 'vitest';
-import {captureDocumentViewportResizeAnchor} from '@app/modules/document-viewer/runtime/captureDocumentViewportResizeAnchor';
+import { afterEach, describe, expect, it } from 'vitest';
+import { captureDocumentViewportResizeAnchor } from '@app/modules/document-viewer/runtime/captureDocumentViewportResizeAnchor';
 
 function rect(left: number, top: number, width: number, height: number): DOMRect {
     return {
@@ -29,10 +29,10 @@ describe('document viewport resize anchor', () => {
         viewport.append(page);
         document.body.append(viewport);
         Object.defineProperties(viewport, {
-            clientWidth: {value: 780},
-            clientHeight: {value: 580},
-            clientLeft: {value: 2},
-            clientTop: {value: 2},
+            clientWidth: { value: 780 },
+            clientHeight: { value: 580 },
+            clientLeft: { value: 2 },
+            clientTop: { value: 2 },
         });
         viewport.getBoundingClientRect = () => rect(100, 80, 800, 600);
         page.getBoundingClientRect = () => rect(102, 82, 780, 580);
@@ -59,8 +59,8 @@ describe('document viewport resize anchor', () => {
     it('chooses the nearest page when the viewport centre is in a page gap', () => {
         const viewport = document.createElement('div');
         Object.defineProperties(viewport, {
-            clientWidth: {get: () => viewport.getBoundingClientRect().width},
-            clientHeight: {get: () => viewport.getBoundingClientRect().height},
+            clientWidth: { get: () => viewport.getBoundingClientRect().width },
+            clientHeight: { get: () => viewport.getBoundingClientRect().height },
         });
         document.body.append(viewport);
         viewport.getBoundingClientRect = () => rect(0, 0, 400, 400);

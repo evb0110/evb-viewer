@@ -2,7 +2,7 @@ const BLOCK_BYTES = 64 * 1024;
 const READ_BYTES = 64 * BLOCK_BYTES;
 const DIGEST_BYTES = 32;
 const EMPTY_DIGEST = new Uint8Array(0);
-const HEX = Array.from({length: 256}, (_, byte) => byte.toString(16).padStart(2, '0'));
+const HEX = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, '0'));
 
 // FIPS 180-4 SHA-256 round constants.
 const SHA256_K = new Int32Array([
@@ -16,11 +16,11 @@ const SHA256_K = new Int32Array([
 
 interface INodeCrypto {
     hash?: (algorithm: 'sha256', data: Uint8Array, outputEncoding: 'buffer') => Uint8Array;
-    createHash?: (algorithm: 'sha256') => {update(data: Uint8Array): unknown; digest(): Uint8Array};
+    createHash?: (algorithm: 'sha256') => { update(data: Uint8Array): unknown; digest(): Uint8Array };
 }
 
 function getNodeCrypto(): INodeCrypto | null {
-    const proc = (globalThis as {process?: {getBuiltinModule?: (id: string) => unknown}}).process;
+    const proc = (globalThis as { process?: { getBuiltinModule?: (id: string) => unknown } }).process;
     const mod = proc?.getBuiltinModule?.('node:crypto') as INodeCrypto | undefined;
     return typeof mod?.hash === 'function' || typeof mod?.createHash === 'function' ? mod : null;
 }

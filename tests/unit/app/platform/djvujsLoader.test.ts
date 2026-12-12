@@ -1,15 +1,15 @@
-import {readFileSync} from 'node:fs';
-import {readFile} from 'node:fs/promises';
-import {resolve} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {createRequestId} from '@contracts/shared';
-import {createDjvuLibreEngine, type TDjvuLibreModuleFactory} from '@djvu-core/djvuLibreEngine';
-import {matchPdfSearchPageWindow} from '@pdf-core/pdfSearchCore';
-import {FakeIndexedDbFactory, FakeLockManager, MemoryStorage} from '@tests/unit/app/platform/browserPlatformTestDoubles';
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
-import {createBrowserDocumentRef} from '@app/platform/browser/browserDocumentRefs';
-import {onBrowserDocumentPersistenceWarning} from '@app/platform/browser/browserDocumentPersistenceWarnings';
+import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { createRequestId } from '@contracts/shared';
+import { createDjvuLibreEngine, type TDjvuLibreModuleFactory } from '@djvu-core/djvuLibreEngine';
+import { matchPdfSearchPageWindow } from '@pdf-core/pdfSearchCore';
+import { FakeIndexedDbFactory, FakeLockManager, MemoryStorage } from '@tests/unit/app/platform/browserPlatformTestDoubles';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
+import { createBrowserDocumentRef } from '@app/platform/browser/browserDocumentRefs';
+import { onBrowserDocumentPersistenceWarning } from '@app/platform/browser/browserDocumentPersistenceWarnings';
 import {
     BrowserDjvuComponentStorageError,
     computeDjvuIndexDigest,
@@ -19,8 +19,8 @@ import {
     listBrowserDjvuComponentGroupKeys,
     putBrowserDjvuComponentGroup,
 } from '@app/platform/browser/browserDjvuComponentStore';
-import {createDjvuWorkerFromPath, getDjvuWorkerPageSizes, searchDjvuWorkerText} from '@app/platform/browser-api/createDjvuWorkerFromPath';
-import {parseDjvuPageHead, readBrowserDjvuSourceLayout, setDjvuWorkerPageSizes} from '@app/platform/browser-api/browserDjvuSource';
+import { createDjvuWorkerFromPath, getDjvuWorkerPageSizes, searchDjvuWorkerText } from '@app/platform/browser-api/createDjvuWorkerFromPath';
+import { parseDjvuPageHead, readBrowserDjvuSourceLayout, setDjvuWorkerPageSizes } from '@app/platform/browser-api/browserDjvuSource';
 import {
     completeBrowserDjvuOpeningLease,
     failBrowserDjvuOpeningLease,
@@ -29,17 +29,17 @@ import {
     openPickedIndirectDjvu,
     setBrowserDjvuComponentFiles,
 } from '@app/platform/browser-api/browserDjvuComponents';
-import {resolveDocumentPageSourceSearchHighlights} from '@app/modules/document-viewer/page-source-renderer/resolveDocumentPageSourceSearchHighlights';
+import { resolveDocumentPageSourceSearchHighlights } from '@app/modules/document-viewer/page-source-renderer/resolveDocumentPageSourceSearchHighlights';
 import {
     buildSearchMarkerDjvu,
     MEASURED_SEARCH_MARKER_ORIENTATIONS,
     SEARCH_MARKER_RAW_HEIGHT,
     SEARCH_MARKER_RAW_WIDTH,
 } from '@tests/helpers/djvuSearchFixture';
-import type {IDjvuWorker} from '@app/platform/browser-api/browserDjvuWorkerClient';
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import type { IDjvuWorker } from '@app/platform/browser-api/browserDjvuWorkerClient';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const workerMocks = vi.hoisted(() => ({createBrowserDjvuWorker: vi.fn()}));
+const workerMocks = vi.hoisted(() => ({ createBrowserDjvuWorker: vi.fn() }));
 
 vi.mock('@app/platform/browser-api/browserDjvuWorkerClient', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@app/platform/browser-api/browserDjvuWorkerClient')>()),
@@ -144,12 +144,12 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
         installWorkerMock();
         stubBrowserSource(index);
         await expect(createDjvuWorkerFromPath(requireDocumentRef('browser://documents/index.djvu'))).rejects.toMatchObject({
-            errorEnvelope: {code: 'djvu-components-required'},
+            errorEnvelope: { code: 'djvu-components-required' },
         });
     });
 
     it('opens a browser index with the sibling files selected beside it', async () => {
-        const {opened} = installWorkerMock();
+        const { opened } = installWorkerMock();
         stubBrowserSource(index);
         const indexRef = requireDocumentRef('browser://documents/index-with-components.djvu');
         const siblings = ['low-dpi.djvu', 'high-dpi.djvu'].map(
@@ -165,15 +165,15 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
             worker.terminate();
         }
         await expect(
-            findIndirectDjvuSelection([{file: new File([index], 'index.djvu')}, ...siblings.map((file) => ({file}))]),
-        ).resolves.toMatchObject({components: siblings});
-        await expect(findIndirectDjvuSelection(siblings.map((file) => ({file})))).resolves.toBeNull();
+            findIndirectDjvuSelection([{ file: new File([index], 'index.djvu') }, ...siblings.map((file) => ({ file }))]),
+        ).resolves.toMatchObject({ components: siblings });
+        await expect(findIndirectDjvuSelection(siblings.map((file) => ({ file })))).resolves.toBeNull();
     });
 
     it('releases selected component files when their index record is removed', async () => {
         const storage = new MemoryStorage();
         vi.stubGlobal('localStorage', storage);
-        vi.stubGlobal('window', {localStorage: storage});
+        vi.stubGlobal('window', { localStorage: storage });
         const ref = await browserDocumentStore.createStoredDocument('index.djvu', index, {
             kind: 'source',
             mimeType: 'image/vnd.djvu',
@@ -190,7 +190,7 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
     });
 
     it('opens a bundled browser DjVu as an index whose pages load by component', async () => {
-        const {opened} = installWorkerMock();
+        const { opened } = installWorkerMock();
         stubBrowserSource(bundled);
         const worker = await createDjvuWorkerFromPath(requireDocumentRef('browser://documents/bundled-components.djvu'));
         try {
@@ -238,14 +238,14 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
         });
         const readsAfterLayout = readRange.mock.calls.length;
         const heads = await layout.readComponentHeads(
-            Array.from({length: 501}, (_, index) => ({
+            Array.from({ length: 501 }, (_, index) => ({
                 index,
                 name: '',
             })),
         );
         expect(readRange.mock.calls.length).toBe(readsAfterLayout);
         expect(heads.map((head, index) => parseDjvuPageHead(head, index + 1))).toEqual(
-            Array.from({length: 501}, () => ({
+            Array.from({ length: 501 }, () => ({
                 width: 512,
                 height: 512,
                 dpi: 300,
@@ -301,10 +301,10 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
                 };
             },
         });
-        const docHandle = await engine.openDocument({initBytes: fixtureBytes});
+        const docHandle = await engine.openDocument({ initBytes: fixtureBytes });
         const info = await docHandle.getPageInfo(1);
         const getPageInfo = vi.fn((pageNumber: number) => docHandle.getPageInfo(pageNumber));
-        const getPageText = vi.fn((pageNumber: number, options?: {includeZones?: boolean}) => docHandle.getPageText(pageNumber, options));
+        const getPageText = vi.fn((pageNumber: number, options?: { includeZones?: boolean }) => docHandle.getPageText(pageNumber, options));
         const worker = {
             getPageInfo,
             getPageText,
@@ -327,8 +327,8 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
 
     it.each(MEASURED_SEARCH_MARKER_ORIENTATIONS.slice(0, 2))(
         'aligns browser DjVu worker search highlights on real WASM fixture for INFO flag $infoFlag ($djvuRotation° CCW)',
-        async ({infoFlag, overlayRotation, renderWidth, renderHeight, inkEdges}) => {
-            const {docHandle, getPageInfo, worker} = await openWasmSearchWorker(buildSearchMarkerDjvu(infoFlag));
+        async ({ infoFlag, overlayRotation, renderWidth, renderHeight, inkEdges }) => {
+            const { docHandle, getPageInfo, worker } = await openWasmSearchWorker(buildSearchMarkerDjvu(infoFlag));
             try {
                 const response = await searchDjvuWorkerText(worker, {
                     query: 'MARKER',
@@ -414,7 +414,7 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
             }
             throw new Error(`Unexpected getPageInfo(${pageNumber})`);
         });
-        const getPageText = vi.fn(async (pageNumber: number, options?: {includeZones?: boolean}) => {
+        const getPageText = vi.fn(async (pageNumber: number, options?: { includeZones?: boolean }) => {
             if (pageNumber === 1) {
                 return {
                     text: 'Unmatched page',
@@ -525,7 +525,7 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
         } as unknown as IDjvuWorker;
         setDjvuWorkerPageSizes(
             worker,
-            Array.from({length: 5}, () => ({
+            Array.from({ length: 5 }, () => ({
                 width: 200,
                 height: 200,
                 dpi: 150,
@@ -661,7 +661,7 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
         });
         await infoRequested;
         abortController.abort();
-        await expect(pendingSearch).rejects.toMatchObject({name: 'AbortError'});
+        await expect(pendingSearch).rejects.toMatchObject({ name: 'AbortError' });
 
         // Pages whose only zones are wholly left of the image keep textual hits and skip getPageInfo.
         const offPageInfo = vi.fn();
@@ -685,10 +685,10 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
             getPageInfo: offPageInfo,
             terminate: vi.fn(),
         } as unknown as IDjvuWorker;
-        setDjvuWorkerPageSizes(offPageWorker, [{width: 300, height: 140, dpi: 100}]);
+        setDjvuWorkerPageSizes(offPageWorker, [{ width: 300, height: 140, dpi: 100 }]);
         const offPageResponse = await searchDjvuWorkerText(offPageWorker, {
             query: 'MARKER',
-            matchOptions: {matchCase: false, wholeWord: false, useRegex: false},
+            matchOptions: { matchCase: false, wholeWord: false, useRegex: false },
             pageCount: 1,
             requestId: createRequestId('browser-djvu-off-page'),
             signal: new AbortController().signal,
@@ -703,22 +703,22 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
         const fakeLocks = new FakeLockManager();
         const storage = new MemoryStorage();
         vi.stubGlobal('indexedDB', fakeIdb);
-        vi.stubGlobal('navigator', {locks: fakeLocks});
+        vi.stubGlobal('navigator', { locks: fakeLocks });
         vi.stubGlobal('localStorage', storage);
-        vi.stubGlobal('window', {localStorage: storage});
+        vi.stubGlobal('window', { localStorage: storage });
 
         const lowDpiBytes = new Uint8Array(readFileSync('tests/fixtures/djvu/sources/indirect/low-dpi.djvu'));
         const highDpiBytes = new Uint8Array(readFileSync('tests/fixtures/djvu/sources/indirect/high-dpi.djvu'));
-        const dictBytes = buildDjvuPageComponentBytes({width: 64, height: 64, dpi: 72}, true);
+        const dictBytes = buildDjvuPageComponentBytes({ width: 64, height: 64, dpi: 72 }, true);
 
         const directoryWithDict = {
             names: ['Low.DJVU', 'High Page.djvu', 'shared%20dict.iff'],
             flags: [1, 1, 0],
         };
-        const {opened} = installWorkerMock(directoryWithDict);
+        const { opened } = installWorkerMock(directoryWithDict);
 
         const indexRef = createBrowserDocumentRef('index.djvu', 'indirect-persist-1');
-        vi.spyOn(browserDocumentStore, 'registerFileWithOwnership').mockResolvedValue({ref: indexRef, created: true});
+        vi.spyOn(browserDocumentStore, 'registerFileWithOwnership').mockResolvedValue({ ref: indexRef, created: true });
         vi.spyOn(browserDocumentStore, 'ensureEntry').mockResolvedValue({
             ref: indexRef,
             fileName: 'index.djvu',
@@ -752,11 +752,11 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
             originalPath: requireDocumentRef(paths[0]!),
         }));
         const openResult = await openPickedIndirectDjvu(
-            {file: new File([index], 'index.djvu'), handle: null},
+            { file: new File([index], 'index.djvu'), handle: null },
             [firstLow, duplicateLow, highFile, dictFile, unrelatedFile],
             openPaths,
         );
-        expect(openResult).toEqual({kind: 'djvu', workingPath: '', originalPath: indexRef});
+        expect(openResult).toEqual({ kind: 'djvu', workingPath: '', originalPath: indexRef });
 
         // Only DIRM-referenced files (plain mixed-case, spaces, literal %20, dictionary; first duplicate wins, no unrelated notes.txt) are persisted.
         const persisted = await getBrowserDjvuComponentGroup('indirect-persist-1');
@@ -772,7 +772,7 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
         storage.setItem(
             'evb-viewer:browser:recentFiles',
             JSON.stringify([
-                {originalPath: indexRef, backend: 'browser', fileName: 'index.djvu', timestamp: 1, fileSize: index.byteLength},
+                { originalPath: indexRef, backend: 'browser', fileName: 'index.djvu', timestamp: 1, fileSize: index.byteLength },
             ]),
         );
 
@@ -796,14 +796,14 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
         const fakeIdb = new FakeIndexedDbFactory();
         const fakeLocks = new FakeLockManager();
         vi.stubGlobal('indexedDB', fakeIdb);
-        vi.stubGlobal('navigator', {locks: fakeLocks});
+        vi.stubGlobal('navigator', { locks: fakeLocks });
         installWorkerMock();
         stubBrowserSource(index);
 
-        const page1A = buildDjvuPageComponentBytes({width: 320, height: 240, dpi: 72}, true);
-        const page2A = buildDjvuPageComponentBytes({width: 400, height: 300, dpi: 150}, true);
-        const page1B = buildDjvuPageComponentBytes({width: 800, height: 600, dpi: 200}, true);
-        const page2B = buildDjvuPageComponentBytes({width: 1024, height: 768, dpi: 300}, true);
+        const page1A = buildDjvuPageComponentBytes({ width: 320, height: 240, dpi: 72 }, true);
+        const page2A = buildDjvuPageComponentBytes({ width: 400, height: 300, dpi: 150 }, true);
+        const page1B = buildDjvuPageComponentBytes({ width: 800, height: 600, dpi: 200 }, true);
+        const page2B = buildDjvuPageComponentBytes({ width: 1024, height: 768, dpi: 300 }, true);
 
         const refA = createBrowserDocumentRef('index.djvu', 'same-name-a');
         const refB = createBrowserDocumentRef('index.djvu', 'same-name-b');
@@ -821,12 +821,12 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
         const workerB = await createDjvuWorkerFromPath(refB);
         try {
             await expect(getDjvuWorkerPageSizes(workerA)).resolves.toEqual([
-                {width: 320, height: 240, dpi: 72},
-                {width: 400, height: 300, dpi: 150},
+                { width: 320, height: 240, dpi: 72 },
+                { width: 400, height: 300, dpi: 150 },
             ]);
             await expect(getDjvuWorkerPageSizes(workerB)).resolves.toEqual([
-                {width: 800, height: 600, dpi: 200},
-                {width: 1024, height: 768, dpi: 300},
+                { width: 800, height: 600, dpi: 200 },
+                { width: 1024, height: 768, dpi: 300 },
             ]);
         } finally {
             workerA.terminate();
@@ -835,11 +835,11 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
 
         // Missing named component fails with typed djvu-components-required and rolls back newly registered index.
         const missingRef = createBrowserDocumentRef('index.djvu', 'missing-comp-1');
-        vi.spyOn(browserDocumentStore, 'registerFileWithOwnership').mockResolvedValue({ref: missingRef, created: true});
+        vi.spyOn(browserDocumentStore, 'registerFileWithOwnership').mockResolvedValue({ ref: missingRef, created: true });
         const removeSpy = vi.spyOn(browserDocumentStore, 'remove').mockResolvedValue(undefined);
         await expect(
-            openPickedIndirectDjvu({file: new File([index], 'index.djvu'), handle: null}, [new File([page1A], 'low-dpi.djvu')], vi.fn()),
-        ).rejects.toMatchObject({errorEnvelope: {code: 'djvu-components-required'}});
+            openPickedIndirectDjvu({ file: new File([index], 'index.djvu'), handle: null }, [new File([page1A], 'low-dpi.djvu')], vi.fn()),
+        ).rejects.toMatchObject({ errorEnvelope: { code: 'djvu-components-required' } });
         expect(removeSpy).toHaveBeenCalledWith(missingRef);
         expect(await getBrowserDjvuComponentGroup('missing-comp-1')).toBeNull();
     });
@@ -848,7 +848,7 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
         const fakeIdb = new FakeIndexedDbFactory();
         const fakeLocks = new FakeLockManager();
         vi.stubGlobal('indexedDB', fakeIdb);
-        vi.stubGlobal('navigator', {locks: fakeLocks});
+        vi.stubGlobal('navigator', { locks: fakeLocks });
         installWorkerMock();
 
         const indexRef = createBrowserDocumentRef('index.djvu', 'digest-mismatch-1');
@@ -866,13 +866,13 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
         stubBrowserSource(modifiedIndex);
 
         await expect(createDjvuWorkerFromPath(indexRef)).rejects.toMatchObject({
-            errorEnvelope: {code: 'djvu-components-required'},
+            errorEnvelope: { code: 'djvu-components-required' },
         });
 
         // Confirmed absence (legacy index-only entry) -> djvu-components-required.
         stubBrowserSource(index);
         await expect(createDjvuWorkerFromPath(createBrowserDocumentRef('index.djvu', 'legacy-absent-1'))).rejects.toMatchObject({
-            errorEnvelope: {code: 'djvu-components-required'},
+            errorEnvelope: { code: 'djvu-components-required' },
         });
 
         // Storage-access failure stays distinct from confirmed absence.
@@ -884,11 +884,11 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
         const fakeIdb = new FakeIndexedDbFactory();
         const fakeLocks = new FakeLockManager();
         vi.stubGlobal('indexedDB', fakeIdb);
-        vi.stubGlobal('navigator', {locks: fakeLocks});
+        vi.stubGlobal('navigator', { locks: fakeLocks });
         installWorkerMock();
         stubBrowserSource(index);
 
-        const warnings: Array<{fileName: string; error: unknown}> = [];
+        const warnings: Array<{ fileName: string; error: unknown }> = [];
         const stopWarnings = onBrowserDocumentPersistenceWarning((warning) => warnings.push(warning));
         try {
             const siblings = ['low-dpi.djvu', 'high-dpi.djvu'].map(
@@ -899,7 +899,7 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
             fakeIdb.getDatabase(DJVU_COMPONENT_DB_NAME)!.rejectNextTransaction(new DOMException('Quota exceeded', 'QuotaExceededError'));
 
             const fallbackRef = createBrowserDocumentRef('index.djvu', 'quota-fallback-1');
-            vi.spyOn(browserDocumentStore, 'registerFileWithOwnership').mockResolvedValueOnce({ref: fallbackRef, created: true});
+            vi.spyOn(browserDocumentStore, 'registerFileWithOwnership').mockResolvedValueOnce({ ref: fallbackRef, created: true });
             vi.spyOn(browserDocumentStore, 'ensureEntry').mockResolvedValueOnce({
                 ref: fallbackRef,
                 fileName: 'index.djvu',
@@ -926,7 +926,7 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
                 originalPath: requireDocumentRef(paths[0]!),
             }));
 
-            await openPickedIndirectDjvu({file: new File([index], 'index.djvu'), handle: null}, siblings, openPaths);
+            await openPickedIndirectDjvu({ file: new File([index], 'index.djvu'), handle: null }, siblings, openPaths);
             expect(setRetentionSpy).toHaveBeenCalledWith(fallbackRef, 'transient');
             expect(warnings).toHaveLength(1);
             expect(warnings[0]?.fileName).toBe('index.djvu');
@@ -943,7 +943,7 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
 
             // Memory-only index skips IDB write altogether.
             const memRef = createBrowserDocumentRef('index.djvu', 'memory-only-1');
-            vi.spyOn(browserDocumentStore, 'registerFileWithOwnership').mockResolvedValueOnce({ref: memRef, created: true});
+            vi.spyOn(browserDocumentStore, 'registerFileWithOwnership').mockResolvedValueOnce({ ref: memRef, created: true });
             vi.spyOn(browserDocumentStore, 'ensureEntry').mockResolvedValueOnce({
                 ref: memRef,
                 fileName: 'index.djvu',
@@ -963,7 +963,7 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
                 release: null,
                 instance: Symbol('entry'),
             });
-            await openPickedIndirectDjvu({file: new File([index], 'index.djvu'), handle: null}, siblings, openPaths);
+            await openPickedIndirectDjvu({ file: new File([index], 'index.djvu'), handle: null }, siblings, openPaths);
             expect(await getBrowserDjvuComponentGroup('memory-only-1')).toBeNull();
             completeBrowserDjvuOpeningLease(memRef);
         } finally {
@@ -976,25 +976,25 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
         const fakeLocks = new FakeLockManager();
         const storage = new MemoryStorage();
         vi.stubGlobal('indexedDB', fakeIdb);
-        vi.stubGlobal('navigator', {locks: fakeLocks});
+        vi.stubGlobal('navigator', { locks: fakeLocks });
         vi.stubGlobal('localStorage', storage);
-        vi.stubGlobal('window', {localStorage: storage});
+        vi.stubGlobal('window', { localStorage: storage });
         installWorkerMock();
         stubBrowserSource(index);
 
         const ref = createBrowserDocumentRef('index.djvu', 'repick-ref-1');
         storage.setItem(
             'evb-viewer:browser:recentFiles',
-            JSON.stringify([{originalPath: ref, backend: 'browser', fileName: 'index.djvu', timestamp: 1, fileSize: index.byteLength}]),
+            JSON.stringify([{ originalPath: ref, backend: 'browser', fileName: 'index.djvu', timestamp: 1, fileSize: index.byteLength }]),
         );
 
         const oldSizes = [
-            {width: 300, height: 200, dpi: 72},
-            {width: 320, height: 240, dpi: 100},
+            { width: 300, height: 200, dpi: 72 },
+            { width: 320, height: 240, dpi: 100 },
         ];
         const newSizes = [
-            {width: 900, height: 700, dpi: 200},
-            {width: 1000, height: 800, dpi: 300},
+            { width: 900, height: 700, dpi: 200 },
+            { width: 1000, height: 800, dpi: 300 },
         ];
         const oldFiles = [
             new File([buildDjvuPageComponentBytes(oldSizes[0]!, true)], 'low-dpi.djvu'),
@@ -1033,23 +1033,25 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
         }));
 
         // Initial pick commits oldFiles.
-        vi.spyOn(browserDocumentStore, 'registerFileWithOwnership').mockResolvedValueOnce({ref, created: true});
-        await openPickedIndirectDjvu({file: new File([index], 'index.djvu'), handle: null}, oldFiles, openPaths);
+        vi.spyOn(browserDocumentStore, 'registerFileWithOwnership').mockResolvedValueOnce({ ref, created: true });
+        await openPickedIndirectDjvu({ file: new File([index], 'index.djvu'), handle: null }, oldFiles, openPaths);
         const oldWorker = await createDjvuWorkerFromPath(ref);
         completeBrowserDjvuOpeningLease(ref);
         await expect(getDjvuWorkerPageSizes(oldWorker)).resolves.toEqual(oldSizes);
 
         // Failed replacement under existing ref (created: false) must NOT downgrade ref or overwrite committed group.
-        vi.spyOn(browserDocumentStore, 'registerFileWithOwnership').mockResolvedValueOnce({ref, created: false});
+        vi.spyOn(browserDocumentStore, 'registerFileWithOwnership').mockResolvedValueOnce({ ref, created: false });
         fakeIdb.getDatabase(DJVU_COMPONENT_DB_NAME)!.rejectNextTransaction(new DOMException('Quota exceeded', 'QuotaExceededError'));
-        await expect(openPickedIndirectDjvu({file: new File([index], 'index.djvu'), handle: null}, newFiles, openPaths)).rejects.toThrow();
+        await expect(
+            openPickedIndirectDjvu({ file: new File([index], 'index.djvu'), handle: null }, newFiles, openPaths),
+        ).rejects.toThrow();
         expect(setRetentionSpy).not.toHaveBeenCalled();
         const storedAfterFail = await getBrowserDjvuComponentGroup('repick-ref-1');
         expect(storedAfterFail?.files).toEqual(oldFiles);
 
         // Successful replacement under same ref (same index size & modifiedAt) invalidates pageTableCache.
-        vi.spyOn(browserDocumentStore, 'registerFileWithOwnership').mockResolvedValueOnce({ref, created: false});
-        await openPickedIndirectDjvu({file: new File([index], 'index.djvu'), handle: null}, newFiles, openPaths);
+        vi.spyOn(browserDocumentStore, 'registerFileWithOwnership').mockResolvedValueOnce({ ref, created: false });
+        await openPickedIndirectDjvu({ file: new File([index], 'index.djvu'), handle: null }, newFiles, openPaths);
         const newWorker = await createDjvuWorkerFromPath(ref);
         completeBrowserDjvuOpeningLease(ref);
         try {
@@ -1068,28 +1070,28 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
         const fakeLocks = new FakeLockManager();
         const storage = new MemoryStorage();
         vi.stubGlobal('indexedDB', fakeIdb);
-        vi.stubGlobal('navigator', {locks: fakeLocks});
+        vi.stubGlobal('navigator', { locks: fakeLocks });
         vi.stubGlobal('localStorage', storage);
-        vi.stubGlobal('window', {localStorage: storage});
+        vi.stubGlobal('window', { localStorage: storage });
         installWorkerMock();
         stubBrowserSource(index);
 
         const ref = createBrowserDocumentRef('index.djvu', 'repick-rollback-1');
         storage.setItem(
             'evb-viewer:browser:recentFiles',
-            JSON.stringify([{originalPath: ref, backend: 'browser', fileName: 'index.djvu', timestamp: 1, fileSize: index.byteLength}]),
+            JSON.stringify([{ originalPath: ref, backend: 'browser', fileName: 'index.djvu', timestamp: 1, fileSize: index.byteLength }]),
         );
         const goodSizes = [
-            {width: 300, height: 200, dpi: 72},
-            {width: 320, height: 240, dpi: 100},
+            { width: 300, height: 200, dpi: 72 },
+            { width: 320, height: 240, dpi: 100 },
         ];
         const goodFiles = [
             new File([buildDjvuPageComponentBytes(goodSizes[0]!, true)], 'low-dpi.djvu'),
             new File([buildDjvuPageComponentBytes(goodSizes[1]!, true)], 'high-dpi.djvu'),
         ];
         const otherValidFiles = [
-            new File([buildDjvuPageComponentBytes({width: 700, height: 500, dpi: 150}, true)], 'low-dpi.djvu'),
-            new File([buildDjvuPageComponentBytes({width: 800, height: 600, dpi: 200}, true)], 'high-dpi.djvu'),
+            new File([buildDjvuPageComponentBytes({ width: 700, height: 500, dpi: 150 }, true)], 'low-dpi.djvu'),
+            new File([buildDjvuPageComponentBytes({ width: 800, height: 600, dpi: 200 }, true)], 'high-dpi.djvu'),
         ];
         const malformedFiles = [
             new File([new Uint8Array([0, 1, 2, 3, 4, 5])], 'low-dpi.djvu'),
@@ -1120,29 +1122,29 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
             originalPath: requireDocumentRef(paths[0]!),
         }));
 
-        vi.spyOn(browserDocumentStore, 'registerFileWithOwnership').mockResolvedValueOnce({ref, created: true});
-        await openPickedIndirectDjvu({file: new File([index], 'index.djvu'), handle: null}, goodFiles, openOk);
+        vi.spyOn(browserDocumentStore, 'registerFileWithOwnership').mockResolvedValueOnce({ ref, created: true });
+        await openPickedIndirectDjvu({ file: new File([index], 'index.djvu'), handle: null }, goodFiles, openOk);
         completeBrowserDjvuOpeningLease(ref);
 
         // 1. Malformed replacement page fails validation before touching IDB.
-        vi.spyOn(browserDocumentStore, 'registerFileWithOwnership').mockResolvedValueOnce({ref, created: false});
+        vi.spyOn(browserDocumentStore, 'registerFileWithOwnership').mockResolvedValueOnce({ ref, created: false });
         await expect(
-            openPickedIndirectDjvu({file: new File([index], 'index.djvu'), handle: null}, malformedFiles, openOk),
+            openPickedIndirectDjvu({ file: new File([index], 'index.djvu'), handle: null }, malformedFiles, openOk),
         ).rejects.toThrow();
         expect((await getBrowserDjvuComponentGroup('repick-rollback-1'))?.files).toEqual(goodFiles);
 
         // 2. Failed openPaths (e.g. Recent write failure) rolls back IDB to goodFiles.
-        vi.spyOn(browserDocumentStore, 'registerFileWithOwnership').mockResolvedValueOnce({ref, created: false});
+        vi.spyOn(browserDocumentStore, 'registerFileWithOwnership').mockResolvedValueOnce({ ref, created: false });
         await expect(
-            openPickedIndirectDjvu({file: new File([index], 'index.djvu'), handle: null}, otherValidFiles, async () =>
+            openPickedIndirectDjvu({ file: new File([index], 'index.djvu'), handle: null }, otherValidFiles, async () =>
                 Promise.reject(new Error('recent write failed')),
             ),
         ).rejects.toThrow('recent write failed');
         expect((await getBrowserDjvuComponentGroup('repick-rollback-1'))?.files).toEqual(goodFiles);
 
         // 3. Post-open viewing admission failure restores goodFiles.
-        vi.spyOn(browserDocumentStore, 'registerFileWithOwnership').mockResolvedValueOnce({ref, created: false});
-        await openPickedIndirectDjvu({file: new File([index], 'index.djvu'), handle: null}, otherValidFiles, openOk);
+        vi.spyOn(browserDocumentStore, 'registerFileWithOwnership').mockResolvedValueOnce({ ref, created: false });
+        await openPickedIndirectDjvu({ file: new File([index], 'index.djvu'), handle: null }, otherValidFiles, openOk);
         await failBrowserDjvuOpeningLease(ref);
         expect((await getBrowserDjvuComponentGroup('repick-rollback-1'))?.files).toEqual(goodFiles);
     });
@@ -1153,7 +1155,7 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
             const fakeIdb = new FakeIndexedDbFactory();
             const fakeLocks = new FakeLockManager();
             vi.stubGlobal('indexedDB', fakeIdb);
-            vi.stubGlobal('navigator', {locks: fakeLocks});
+            vi.stubGlobal('navigator', { locks: fakeLocks });
             installWorkerMock({
                 names: [relativeName, 'high-dpi.djvu'],
                 flags: [1, 1],
@@ -1161,14 +1163,14 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
             stubBrowserSource(index);
 
             const ref = createBrowserDocumentRef('index.djvu', 'relative-dirm-1');
-            vi.spyOn(browserDocumentStore, 'registerFileWithOwnership').mockResolvedValue({ref, created: true});
+            vi.spyOn(browserDocumentStore, 'registerFileWithOwnership').mockResolvedValue({ ref, created: true });
             const removeSpy = vi.spyOn(browserDocumentStore, 'remove').mockResolvedValue(undefined);
             const lowFile = new File([readFileSync('tests/fixtures/djvu/sources/indirect/low-dpi.djvu')], 'Low.DJVU');
             const highFile = new File([readFileSync('tests/fixtures/djvu/sources/indirect/high-dpi.djvu')], 'high-dpi.djvu');
 
             await expect(
-                openPickedIndirectDjvu({file: new File([index], 'index.djvu'), handle: null}, [lowFile, highFile], vi.fn()),
-            ).rejects.toMatchObject({errorEnvelope: {code: 'invalid-djvu'}});
+                openPickedIndirectDjvu({ file: new File([index], 'index.djvu'), handle: null }, [lowFile, highFile], vi.fn()),
+            ).rejects.toMatchObject({ errorEnvelope: { code: 'invalid-djvu' } });
             expect(removeSpy).toHaveBeenCalledWith(ref);
             expect(await getBrowserDjvuComponentGroup('relative-dirm-1')).toBeNull();
 
@@ -1178,7 +1180,7 @@ describe('DjVu document components (DjVuLibre WASM worker source)', () => {
                 files: [lowFile, highFile],
             });
             await expect(createDjvuWorkerFromPath(createBrowserDocumentRef('index.djvu', 'relative-dirm-2'))).rejects.toMatchObject({
-                errorEnvelope: {code: 'invalid-djvu'},
+                errorEnvelope: { code: 'invalid-djvu' },
             });
         },
     );

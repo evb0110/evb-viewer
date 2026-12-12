@@ -1,10 +1,10 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {nextTick, ref} from 'vue';
-import {SIDEBAR} from '@app/constants/pdfLayout';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { nextTick, ref } from 'vue';
+import { SIDEBAR } from '@app/constants/pdfLayout';
 
-const mocks = vi.hoisted(() => ({useEventListener: vi.fn()}));
+const mocks = vi.hoisted(() => ({ useEventListener: vi.fn() }));
 
-vi.mock('@vueuse/core', () => ({useEventListener: mocks.useEventListener}));
+vi.mock('@vueuse/core', () => ({ useEventListener: mocks.useEventListener }));
 vi.mock('@app/utils/browserLogger', () => ({
     BrowserLogger: {
         diagnostic: vi.fn(),
@@ -19,7 +19,7 @@ interface IPointerEventFixtureOptions {
 }
 
 function createPointerEventFixture(options: IPointerEventFixtureOptions = {}): PointerEvent {
-    const event = new Event('pointermove', {cancelable: true});
+    const event = new Event('pointermove', { cancelable: true });
     Object.defineProperty(event, 'clientX', {
         configurable: true,
         value: options.clientX ?? 0,
@@ -52,8 +52,8 @@ describe('useSidebarResize', () => {
         });
 
         const showSidebar = ref(true);
-        const {useSidebarResize} = await import('@app/modules/workspace-shell/composables/useSidebarResize');
-        const resize = useSidebarResize({showSidebar});
+        const { useSidebarResize } = await import('@app/modules/workspace-shell/composables/useSidebarResize');
+        const resize = useSidebarResize({ showSidebar });
 
         resize.startSidebarResize(
             createPointerEventFixture({
@@ -62,7 +62,7 @@ describe('useSidebarResize', () => {
             }),
         );
 
-        handlers.get('pointermove')?.(createPointerEventFixture({clientX: 0}));
+        handlers.get('pointermove')?.(createPointerEventFixture({ clientX: 0 }));
 
         expect(resize.sidebarWidth.value).toBe(SIDEBAR.MIN_WIDTH);
         expect(showSidebar.value).toBe(true);
@@ -75,9 +75,9 @@ describe('useSidebarResize', () => {
 
     it('preserves viewer space when possible without collapsing the sidebar below its readable minimum', async () => {
         const showSidebar = ref(true);
-        const {resolveSidebarEffectiveMaxWidth, useSidebarResize} =
+        const { resolveSidebarEffectiveMaxWidth, useSidebarResize } =
             await import('@app/modules/workspace-shell/composables/useSidebarResize');
-        const resize = useSidebarResize({showSidebar});
+        const resize = useSidebarResize({ showSidebar });
         resize.setSidebarContainerWidth(760);
 
         expect(resolveSidebarEffectiveMaxWidth(760)).toBe(432);
@@ -86,8 +86,8 @@ describe('useSidebarResize', () => {
     });
 
     it('fits an overlay to a split pane and restores the saved width when there is room to dock', async () => {
-        const {useSidebarResize} = await import('@app/modules/workspace-shell/composables/useSidebarResize');
-        const resize = useSidebarResize({showSidebar: ref(true), initialWidth: 396});
+        const { useSidebarResize } = await import('@app/modules/workspace-shell/composables/useSidebarResize');
+        const resize = useSidebarResize({ showSidebar: ref(true), initialWidth: 396 });
 
         resize.setSidebarContainerWidth(277);
         expect(resize.isSidebarOverlay.value).toBe(true);
@@ -109,7 +109,7 @@ describe('useSidebarResize', () => {
 
     it('restores the tab-owned width without snapping back on reopen', async () => {
         const showSidebar = ref(false);
-        const {useSidebarResize} = await import('@app/modules/workspace-shell/composables/useSidebarResize');
+        const { useSidebarResize } = await import('@app/modules/workspace-shell/composables/useSidebarResize');
         const resize = useSidebarResize({
             showSidebar,
             initialWidth: 396,
@@ -125,7 +125,7 @@ describe('useSidebarResize', () => {
 
     it('keeps both the requested and presented width when a hidden tab reports zero width', async () => {
         const showSidebar = ref(true);
-        const {useSidebarResize} = await import('@app/modules/workspace-shell/composables/useSidebarResize');
+        const { useSidebarResize } = await import('@app/modules/workspace-shell/composables/useSidebarResize');
         const resize = useSidebarResize({
             showSidebar,
             initialWidth: 372,
@@ -151,7 +151,7 @@ describe('useSidebarResize', () => {
         });
 
         const showSidebar = ref(true);
-        const {useSidebarResize} = await import('@app/modules/workspace-shell/composables/useSidebarResize');
+        const { useSidebarResize } = await import('@app/modules/workspace-shell/composables/useSidebarResize');
         const resize = useSidebarResize({
             showSidebar,
             initialWidth: SIDEBAR.MAX_WIDTH,
@@ -165,11 +165,11 @@ describe('useSidebarResize', () => {
                 preventDefault: vi.fn(),
             }),
         );
-        handlers.get('pointermove')?.(createPointerEventFixture({clientX: 390}));
+        handlers.get('pointermove')?.(createPointerEventFixture({ clientX: 390 }));
 
         expect(resize.sidebarWidth.value).toBe(presentedWidth - 10);
         expect(resize.sidebarContentWidth.value).toBe(presentedWidth - 10);
-        const {BrowserLogger} = await import('@app/utils/browserLogger');
+        const { BrowserLogger } = await import('@app/utils/browserLogger');
         expect(BrowserLogger.diagnostic).toHaveBeenCalledWith(
             'pdf-nav',
             `[sidebar-resize] width ${presentedWidth}->${presentedWidth - 10}`,
@@ -184,7 +184,7 @@ describe('useSidebarResize', () => {
 it.each([SIDEBAR.KEYBOARD_STEP, Number.POSITIVE_INFINITY])(
     'keeps the preferred width at a temporary keyboard maximum (%s)',
     async (step) => {
-        const {useSidebarResize} = await import('@app/modules/workspace-shell/composables/useSidebarResize');
+        const { useSidebarResize } = await import('@app/modules/workspace-shell/composables/useSidebarResize');
         const resize = useSidebarResize({
             showSidebar: ref(true),
             initialWidth: 500,

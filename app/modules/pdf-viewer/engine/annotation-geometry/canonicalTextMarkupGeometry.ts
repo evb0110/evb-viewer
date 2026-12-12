@@ -1,7 +1,7 @@
-import {clamp} from 'es-toolkit/math';
-import type {IAnnotationMarkerRect} from '@app/types/annotations';
-import {normalizeMarkerRectBounds} from '@app/modules/pdf-viewer/engine/annotation-geometry/pdfMarkerRect';
-import {MIN_MARKER_RECT_SIZE} from '@app/modules/pdf-viewer/engine/annotation-geometry/toMarkerRectFromPdfRect';
+import { clamp } from 'es-toolkit/math';
+import type { IAnnotationMarkerRect } from '@app/types/annotations';
+import { normalizeMarkerRectBounds } from '@app/modules/pdf-viewer/engine/annotation-geometry/pdfMarkerRect';
+import { MIN_MARKER_RECT_SIZE } from '@app/modules/pdf-viewer/engine/annotation-geometry/toMarkerRectFromPdfRect';
 
 /**
  * The one boundary where PDF text-markup geometry becomes canonical.
@@ -96,12 +96,12 @@ export function toCanonicalTextMarkupRect(rect: IAnnotationMarkerRect | null | u
             right: rect.left + rect.width,
             bottom: rect.top + rect.height,
         },
-        {clampSizeToRemaining: true},
+        { clampSizeToRemaining: true },
     );
     if (!clamped) {
         return null;
     }
-    let {left, top, width, height} = clamped;
+    let { left, top, width, height } = clamped;
     if (width < MIN_MARKER_RECT_SIZE) {
         left = clamp(left + width / 2 - MIN_MARKER_RECT_SIZE / 2, 0, 1 - MIN_MARKER_RECT_SIZE);
         width = MIN_MARKER_RECT_SIZE;

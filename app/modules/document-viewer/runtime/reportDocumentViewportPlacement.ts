@@ -1,5 +1,5 @@
-import type {IDocumentNavigationTicket} from '@app/modules/document-viewer/navigation/documentNavigationRequest';
-import type {IDocumentOpenSurfaceSession} from '@app/modules/document-viewer/runtime/documentOpenSurfaceSessionContract';
+import type { IDocumentNavigationTicket } from '@app/modules/document-viewer/navigation/documentNavigationRequest';
+import type { IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSessionContract';
 
 /** Where a renderer placed its view: the page, the physical offsets and the inputs that fenced them. */
 export interface IDocumentViewportPlacement {

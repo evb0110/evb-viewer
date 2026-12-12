@@ -1,8 +1,8 @@
-import {createHash} from 'node:crypto';
-import {existsSync, readFileSync, statSync, type BigIntStats} from 'node:fs';
-import {readFile, stat} from 'node:fs/promises';
-import {join, resolve, sep} from 'node:path';
-import {readWasmStageRecords} from './wasmStageRecords.mjs';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, statSync, type BigIntStats } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
+import { join, resolve, sep } from 'node:path';
+import { readWasmStageRecords } from './wasmStageRecords.mjs';
 
 export type TDesktopWasmRole =
     'page-ops' | 'pdf-tile' | 'qpdf' | 'search' | 'djvu' | 'ocr' | 'scan-cleanup' | 'scan-cleanup-threads' | 'pdf-image-combine-host';
@@ -24,7 +24,7 @@ export function isWasmIntegrityError(error: unknown): error is WasmIntegrityErro
 
 export function readExpectedDesktopWasmSha256(
     role: TDesktopWasmRole,
-    {explicit, stagedArtifactId}: {explicit?: string | undefined; stagedArtifactId?: string | undefined} = {},
+    { explicit, stagedArtifactId }: { explicit?: string | undefined; stagedArtifactId?: string | undefined } = {},
 ) {
     const manifest = typeof __EVB_DESKTOP_WASM_SHA256__ === 'undefined' ? undefined : __EVB_DESKTOP_WASM_SHA256__;
     let expected = manifest === undefined ? explicit : manifest[role];
@@ -66,19 +66,19 @@ function readAsarWitnessPath(filePath: string) {
     const archivePath = filePath.slice(0, archiveEnd);
     const unpackedPath = `${archivePath}.unpacked${filePath.slice(archiveEnd)}`;
     // Electron synthesizes a fresh inode for each ASAR entry stat. Witness the physical file that backs the entry.
-    return {originalFs, path: originalFs.existsSync(unpackedPath) ? unpackedPath : archivePath};
+    return { originalFs, path: originalFs.existsSync(unpackedPath) ? unpackedPath : archivePath };
 }
 
 export async function readWasmFileIdentity(filePath: string) {
     const witness = readAsarWitnessPath(filePath);
     return wasmFileIdentity(
-        witness ? await witness.originalFs.promises.stat(witness.path, {bigint: true}) : await stat(filePath, {bigint: true}),
+        witness ? await witness.originalFs.promises.stat(witness.path, { bigint: true }) : await stat(filePath, { bigint: true }),
     );
 }
 
 export function readWasmFileIdentitySync(filePath: string) {
     const witness = readAsarWitnessPath(filePath);
-    return wasmFileIdentity(witness ? witness.originalFs.statSync(witness.path, {bigint: true}) : statSync(filePath, {bigint: true}));
+    return wasmFileIdentity(witness ? witness.originalFs.statSync(witness.path, { bigint: true }) : statSync(filePath, { bigint: true }));
 }
 
 function assertFileIdentity(role: TDesktopWasmRole, actual: string | null, expected?: string): asserts actual is string {
@@ -93,25 +93,25 @@ function verifyDigest(role: TDesktopWasmRole, bytes: Buffer, expected: string) {
     }
 }
 
-export function readVerifiedWasmBytesSync({role, filePath, expectedSha256, expectedFileIdentity}: IVerifiedWasmLoadOptions) {
-    const sha256 = readExpectedDesktopWasmSha256(role, {explicit: expectedSha256});
+export function readVerifiedWasmBytesSync({ role, filePath, expectedSha256, expectedFileIdentity }: IVerifiedWasmLoadOptions) {
+    const sha256 = readExpectedDesktopWasmSha256(role, { explicit: expectedSha256 });
     const identity = readWasmFileIdentitySync(filePath);
     assertFileIdentity(role, identity, expectedFileIdentity);
     const bytes = readFileSync(filePath);
     assertFileIdentity(role, readWasmFileIdentitySync(filePath), identity);
     verifyDigest(role, bytes, sha256);
-    return {bytes, sha256};
+    return { bytes, sha256 };
 }
 
 export function loadVerifiedWasmModuleSync(options: IVerifiedWasmLoadOptions) {
-    const {bytes, sha256} = readVerifiedWasmBytesSync(options);
-    return {module: new WebAssembly.Module(bytes), sha256};
+    const { bytes, sha256 } = readVerifiedWasmBytesSync(options);
+    return { module: new WebAssembly.Module(bytes), sha256 };
 }
 
 interface ICachedWasmModule {
     identity: string;
     sha256: string;
-    pending: Promise<{module: WebAssembly.Module; sha256: string}>;
+    pending: Promise<{ module: WebAssembly.Module; sha256: string }>;
 }
 
 const caches = new Map<TDesktopWasmRole, Map<string, ICachedWasmModule>>();
@@ -134,7 +134,7 @@ export function resolvePackagedOrDevWasmPath(options: IResolvePackagedOrDevWasmP
     }
     const isPackaged = options.isPackaged ?? options.currentDir.includes('app.asar');
     if (isPackaged) {
-        const resourcesPath = options.resourcesPath ?? (process as NodeJS.Process & {resourcesPath?: string}).resourcesPath;
+        const resourcesPath = options.resourcesPath ?? (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
         const candidates = [
             ...(resourcesPath
                 ? [
@@ -162,7 +162,7 @@ export async function loadVerifiedWasmModule({
     expectedFileIdentity,
     cache = true,
 }: IVerifiedWasmLoadOptions) {
-    const sha256 = readExpectedDesktopWasmSha256(role, {explicit: expectedSha256});
+    const sha256 = readExpectedDesktopWasmSha256(role, { explicit: expectedSha256 });
     const path = resolve(filePath);
     const identity = await readWasmFileIdentity(path);
     assertFileIdentity(role, identity, expectedFileIdentity);
@@ -181,15 +181,15 @@ export async function loadVerifiedWasmModule({
         verifyDigest(role, bytes, sha256);
         const existingCompile = role === 'pdf-image-combine-host' ? compilingHostCombine.get(sha256) : undefined;
         if (existingCompile) {
-            return {module: await existingCompile, sha256};
+            return { module: await existingCompile, sha256 };
         }
         const compilation = WebAssembly.compile(bytes);
         if (role === 'pdf-image-combine-host') {
             const compiling = compilation.finally(() => compilingHostCombine.delete(sha256));
             compilingHostCombine.set(sha256, compiling);
-            return {module: await compiling, sha256};
+            return { module: await compiling, sha256 };
         }
-        return {module: await compilation, sha256};
+        return { module: await compilation, sha256 };
     })();
     if (cache && entries !== undefined) {
         const activeEntries = entries;
@@ -199,7 +199,7 @@ export async function loadVerifiedWasmModule({
         if (activeEntries.size >= maxPaths) {
             activeEntries.delete(activeEntries.keys().next().value!);
         }
-        activeEntries.set(path, {identity, sha256, pending});
+        activeEntries.set(path, { identity, sha256, pending });
         void pending.catch(() => {
             if (activeEntries.get(path)?.pending === pending) {
                 activeEntries.delete(path);

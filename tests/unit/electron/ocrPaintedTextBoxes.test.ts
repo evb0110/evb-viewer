@@ -1,34 +1,34 @@
-import {readFile} from 'node:fs/promises';
-import {resolve} from 'node:path';
-import {beginText, endText, PDFDocument, setFontAndSize, setTextMatrix, showText, StandardFonts} from 'pdf-lib';
-import {getDocument} from 'pdfjs-dist/legacy/build/pdf.mjs';
-import type {PDFDocumentProxy} from 'pdfjs-dist';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import type {IOcrStructuredPageLayer, IOcrStructuredWord, TOcrAffine} from '@contracts/ocrStructuredPageLayer';
-import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
-import {createPdfjsNodeDocumentOptions} from '@tests/helpers/pdfjsNodeOracleOptions';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { beginText, endText, PDFDocument, setFontAndSize, setTextMatrix, showText, StandardFonts } from 'pdf-lib';
+import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { IOcrStructuredPageLayer, IOcrStructuredWord, TOcrAffine } from '@contracts/ocrStructuredPageLayer';
+import type { TPdfOcrNormalizedBox } from '@contracts/pdfOcrTextVisibility';
+import { createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOptions';
 import {
     extractPdfPageTextAndBoxes,
     filterOcrLayerPaintedWords,
     parsePdftotextBboxPages,
     probePdfPageTextAndBoxes,
 } from '@ocr-core/paintedTextBoxes';
-import {selectOcrPagesByExistingText} from '@ocr-core/selectOcrPagesByExistingText';
+import { selectOcrPagesByExistingText } from '@ocr-core/selectOcrPagesByExistingText';
 
 function makeLayer(
-    words: Array<{text: string; bbox: [number, number, number, number]}>,
+    words: Array<{ text: string; bbox: [number, number, number, number] }>,
     preprocessInverse?: [number, number, number, number, number, number],
 ): IOcrStructuredPageLayer {
     return {
         rasterWidthPx: 1000,
         rasterHeightPx: 2000,
-        ...(preprocessInverse ? {preprocessInverse} : {}),
+        ...(preprocessInverse ? { preprocessInverse } : {}),
         blocks: [
             {
                 lines: words.map((word, index) => ({
                     bbox: word.bbox,
                     direction: 'ltr',
-                    words: [{text: word.text, bbox: word.bbox, direction: 'ltr', spaceAfter: index < words.length - 1}],
+                    words: [{ text: word.text, bbox: word.bbox, direction: 'ltr', spaceAfter: index < words.length - 1 }],
                 })),
             },
         ],
@@ -49,12 +49,12 @@ describe('hybrid OCR painted text box filtering', () => {
 
     it('drops OCR words overlapping painted folios, footnotes, and multi-glyph formulas while keeping body words', () => {
         const layer = makeLayer([
-            {text: '8', bbox: [95, 195, 205, 305]},
-            {text: 'BodyWord', bbox: [100, 600, 400, 680]},
+            { text: '8', bbox: [95, 195, 205, 305] },
+            { text: 'BodyWord', bbox: [100, 600, 400, 680] },
             // One OCR token spanning 3 adjacent painted character boxes (e.g. a patched formula).
-            {text: '4k+1', bbox: [100, 1200, 220, 1260]},
-            {text: 'TrailingBody', bbox: [100, 1400, 420, 1480]},
-            {text: 'Footnote', bbox: [50, 1800, 550, 1900]},
+            { text: '4k+1', bbox: [100, 1200, 220, 1260] },
+            { text: 'TrailingBody', bbox: [100, 1400, 420, 1480] },
+            { text: 'Footnote', bbox: [50, 1800, 550, 1900] },
         ]);
         const painted: Array<[number, number, number, number]> = [
             [0.1, 0.1, 0.2, 0.15],
@@ -75,8 +75,8 @@ describe('hybrid OCR painted text box filtering', () => {
         // Cleaned raster shifted left by 50 px relative to the original render (inverse adds +50 to x).
         const layer = makeLayer(
             [
-                {text: '8', bbox: [50, 200, 150, 300]},
-                {text: 'Body', bbox: [50, 800, 300, 880]},
+                { text: '8', bbox: [50, 200, 150, 300] },
+                { text: 'Body', bbox: [50, 800, 300, 880] },
             ],
             [1, 0, 0, 1, 50, 0],
         );
@@ -85,7 +85,7 @@ describe('hybrid OCR painted text box filtering', () => {
     });
 
     it('deduplicates at 35% cumulative overlap across painted fragments', () => {
-        const layer = {...makeLayer([{text: 'Formula', bbox: [32, 16, 72, 96]}]), rasterWidthPx: 128, rasterHeightPx: 128};
+        const layer = { ...makeLayer([{ text: 'Formula', bbox: [32, 16, 72, 96] }]), rasterWidthPx: 128, rasterHeightPx: 128 };
         const first: TPdfOcrNormalizedBox = [0, 0.125, 1, 0.234375];
         const second: TPdfOcrNormalizedBox = [0, 0.5, 1, 0.609375];
 
@@ -97,13 +97,13 @@ describe('hybrid OCR painted text box filtering', () => {
     });
 
     it('keeps words horizontally disjoint from painted text on the same row', () => {
-        const layer = makeLayer([{text: 'Body', bbox: [100, 200, 200, 300]}]);
+        const layer = makeLayer([{ text: 'Body', bbox: [100, 200, 200, 300] }]);
 
         expect(filterOcrLayerPaintedWords(layer, [[0.4, 0.1, 0.5, 0.15]])).toEqual(layer);
     });
 
     it('deduplicates at 50% overlap of the smaller box', () => {
-        const layer = makeLayer([{text: 'Caption', bbox: [250, 0, 1000, 2000]}]);
+        const layer = makeLayer([{ text: 'Caption', bbox: [250, 0, 1000, 2000] }]);
 
         expect(filterOcrLayerPaintedWords(layer, [[0, 0, 0.499, 0.25]])).toEqual(layer);
         expect(filterOcrLayerPaintedWords(layer, [[0, 0, 0.5, 0.25]]).blocks).toEqual([]);
@@ -114,10 +114,10 @@ describe('hybrid OCR painted text box filtering', () => {
         ['vertical shear', [400, 200, 600, 300], [1, 1, 0, 1, 0, 0], [0.4, 0.3, 0.6, 0.45]],
         ['vertical translation', [100, 200, 200, 300], [1, 0, 0, 1, 0, 400], [0.1, 0.3, 0.2, 0.35]],
     ])('deduplicates projected words after %s', (_transform, bbox, preprocessInverse, paintedBox) => {
-        const layer = makeLayer([{text: 'Folio', bbox}]);
+        const layer = makeLayer([{ text: 'Folio', bbox }]);
 
         expect(filterOcrLayerPaintedWords(layer, [paintedBox])).toEqual(layer);
-        expect(filterOcrLayerPaintedWords({...layer, preprocessInverse}, [paintedBox]).blocks).toEqual([]);
+        expect(filterOcrLayerPaintedWords({ ...layer, preprocessInverse }, [paintedBox]).blocks).toEqual([]);
     });
 
     it('uses renderedWidthPx and renderedHeightPx after a quarter-turn preprocessInverse', () => {
@@ -135,7 +135,7 @@ describe('hybrid OCR painted text box filtering', () => {
                         {
                             bbox: [200, 100, 400, 200],
                             direction: 'ltr',
-                            words: [{text: 'Sideways', bbox: [200, 100, 400, 200], direction: 'ltr', spaceAfter: false}],
+                            words: [{ text: 'Sideways', bbox: [200, 100, 400, 200], direction: 'ltr', spaceAfter: false }],
                         },
                     ],
                 },
@@ -170,9 +170,9 @@ describe('hybrid OCR painted text box filtering', () => {
 
     it('extracts text and normalized boxes from PDF.js pages on unrotated, rotated, and vertical-font viewports', async () => {
         const unrotated = await extractPdfPageTextAndBoxes({
-            getViewport: () => ({width: 200, height: 400, transform: [1, 0, 0, -1, 0, 400]}),
+            getViewport: () => ({ width: 200, height: 400, transform: [1, 0, 0, -1, 0, 400] }),
             getTextContent: async () => ({
-                items: [{str: '8', hasEOL: true, transform: [10, 0, 0, 10, 20, 350], width: 10, height: 10}],
+                items: [{ str: '8', hasEOL: true, transform: [10, 0, 0, 10, 20, 350], width: 10, height: 10 }],
             }),
         });
         expect(unrotated.text).toBe('8\n');
@@ -180,9 +180,9 @@ describe('hybrid OCR painted text box filtering', () => {
 
         // 90-degree clockwise viewport (page 200x400 rotated -> displayed 400x200): (x, y) -> (y, x).
         const rotated = await extractPdfPageTextAndBoxes({
-            getViewport: () => ({width: 400, height: 200, transform: [0, 1, 1, 0, 0, 0]}),
+            getViewport: () => ({ width: 400, height: 200, transform: [0, 1, 1, 0, 0, 0] }),
             getTextContent: async () => ({
-                items: [{str: '8', hasEOL: false, transform: [10, 0, 0, 10, 20, 350], width: 10, height: 10}],
+                items: [{ str: '8', hasEOL: false, transform: [10, 0, 0, 10, 20, 350], width: 10, height: 10 }],
             }),
         });
         expect(rotated.text).toBe('8');
@@ -191,16 +191,16 @@ describe('hybrid OCR painted text box filtering', () => {
         // Missing viewport transform reports boxes as unavailable instead of an empty list.
         const missingTransform = await probePdfPageTextAndBoxes(
             {
-                getViewport: () => ({width: 200, height: 400}),
-                getTextContent: async () => ({items: [{str: '8'}]}),
+                getViewport: () => ({ width: 200, height: 400 }),
+                getTextContent: async () => ({ items: [{ str: '8' }] }),
             },
             '[unavailable]',
         );
-        expect(missingTransform).toEqual({text: '8', boxes: undefined});
+        expect(missingTransform).toEqual({ text: '8', boxes: undefined });
 
         // Real vertical-writing fixture with pinned PDF.js suppresses the vertical painted header.
         const verticalBytes = new Uint8Array(await readFile(resolve(process.cwd(), 'tests/fixtures/browser/search/vertical.pdf')));
-        const loadingTask = getDocument({data: verticalBytes, ...createPdfjsNodeDocumentOptions()});
+        const loadingTask = getDocument({ data: verticalBytes, ...createPdfjsNodeDocumentOptions() });
         try {
             const pdf = await loadingTask.promise;
             const page = await pdf.getPage(1);
@@ -217,17 +217,17 @@ describe('hybrid OCR painted text box filtering', () => {
                             {
                                 bbox: [200, 72, 220, 152],
                                 direction: 'ltr',
-                                words: [{text: '日本語文', bbox: [200, 72, 220, 152], direction: 'ltr', spaceAfter: true}],
+                                words: [{ text: '日本語文', bbox: [200, 72, 220, 152], direction: 'ltr', spaceAfter: true }],
                             },
                             {
                                 bbox: [192, 91, 207, 170],
                                 direction: 'ltr',
-                                words: [{text: '日本語文', bbox: [192, 91, 207, 170], direction: 'ltr', spaceAfter: true}],
+                                words: [{ text: '日本語文', bbox: [192, 91, 207, 170], direction: 'ltr', spaceAfter: true }],
                             },
                             {
                                 bbox: [320, 400, 480, 440],
                                 direction: 'ltr',
-                                words: [{text: 'BodyScan', bbox: [320, 400, 480, 440], direction: 'ltr', spaceAfter: false}],
+                                words: [{ text: 'BodyScan', bbox: [320, 400, 480, 440], direction: 'ltr', spaceAfter: false }],
                             },
                         ],
                     },
@@ -265,7 +265,7 @@ describe('hybrid OCR with degenerate PDF.js text boxes', () => {
                 endText(),
             );
         }
-        loadingTask = getDocument({data: await document.save(), ...createPdfjsNodeDocumentOptions()});
+        loadingTask = getDocument({ data: await document.save(), ...createPdfjsNodeDocumentOptions() });
         pdf = await loadingTask.promise;
     });
 
@@ -278,11 +278,11 @@ describe('hybrid OCR with degenerate PDF.js text boxes', () => {
         ['zero height', 2, 0],
         ['positive area', 3, 1],
     ] as const)('requires projected word boxes before scheduling a folio with %s', async (_shape, pageNumber, expectedBoxCount) => {
-        const {text, boxes} = await extractPdfPageTextAndBoxes(await pdf.getPage(pageNumber));
+        const { text, boxes } = await extractPdfPageTextAndBoxes(await pdf.getPage(pageNumber));
         expect(text).toBe('Folio');
         expect(boxes).toHaveLength(expectedBoxCount);
 
-        const page = {pageNumber, languages: ['eng']};
+        const page = { pageNumber, languages: ['eng'] };
         const selection = selectOcrPagesByExistingText({
             pages: [page],
             supersessionPolicy: 'missing-only',
@@ -311,9 +311,9 @@ describe('hybrid OCR with degenerate PDF.js text boxes', () => {
             const message = `Skipped page ${pageNumber}: visible painted text could not be deduplicated safely (painted-text geometry probe returned no word boxes)`;
             expect(selection.pages).toEqual([]);
             expect(selection.warnings).toEqual([message]);
-            expect(selection.diagnostics).toEqual([{pageNumber, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning', message}]);
+            expect(selection.diagnostics).toEqual([{ pageNumber, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning', message }]);
         } else {
-            expect(selection.pages).toEqual([{...page, paintedTextBoxes: boxes}]);
+            expect(selection.pages).toEqual([{ ...page, paintedTextBoxes: boxes }]);
             expect(selection.diagnostics).toEqual([]);
         }
     });

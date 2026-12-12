@@ -1,23 +1,23 @@
-import {mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
-import type {IScanCleanupOptions} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {createScanCleanupProgressReporter, type TEmitScanCleanupProgress} from '@evb/scan-cleanup/core/createScanCleanupProgressReporter';
-import type {IScanCleanupRuntimePolicy} from '@contracts/resourcePolicies';
-import type {IPdfPageSize, IPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
-import {runLosslessScanCleanup} from '@evb/scan-cleanup/core/runLosslessScanCleanup';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
+import type { IScanCleanupOptions } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { createScanCleanupProgressReporter, type TEmitScanCleanupProgress } from '@evb/scan-cleanup/core/createScanCleanupProgressReporter';
+import type { IScanCleanupRuntimePolicy } from '@contracts/resourcePolicies';
+import type { IPdfPageSize, IPdfPageSizeStore } from '@evb/scan-cleanup/core/pdfPageSizes';
+import { runLosslessScanCleanup } from '@evb/scan-cleanup/core/runLosslessScanCleanup';
 import type {
     IRunScanCleanupPipelineDependencies,
     IScanCleanupPageRasterSource,
     IScanCleanupWorkerPaths,
     TScanCleanupLog,
 } from '@evb/scan-cleanup/core/types';
-import {type TScanCleanupRunQpdf} from '@evb/scan-cleanup/core/types';
+import { type TScanCleanupRunQpdf } from '@evb/scan-cleanup/core/types';
 
-import {type TPageOpsTestDouble, pageOpsPort, writingPageOps, writingQpdf} from '@tests/helpers/scanCleanupTestPorts';
-import {resolveScanCleanupPageScopeLazy} from '@evb/scan-cleanup/core/pageScope';
+import { type TPageOpsTestDouble, pageOpsPort, writingPageOps, writingQpdf } from '@tests/helpers/scanCleanupTestPorts';
+import { resolveScanCleanupPageScopeLazy } from '@evb/scan-cleanup/core/pageScope';
 
 const roots: string[] = [];
 
@@ -77,7 +77,7 @@ interface IPdfRect {
     height: number;
 }
 
-function analysisMetadata(placement?: {cropRect: IPdfRect; sourceClipRect?: IPdfRect}) {
+function analysisMetadata(placement?: { cropRect: IPdfRect; sourceClipRect?: IPdfRect }) {
     return {
         layoutClassification: 'single-uncut-page',
         cutterXPx: null,
@@ -170,7 +170,7 @@ describe('runLosslessScanCleanup', () => {
             renderPage: renderRaster,
             renderPagePpm: renderRaster,
             runSidecar: vi.fn(async (_binaryPath, manifestPath, _signal, _log, onProgress) => {
-                const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: Array<{pageMetadataPath: string}>};
+                const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: Array<{ pageMetadataPath: string }> };
                 await writeFile(manifest.pages[0]!.pageMetadataPath, JSON.stringify(analysisMetadata()));
                 onProgress({
                     stage: 'page-complete',
@@ -214,7 +214,7 @@ describe('runLosslessScanCleanup', () => {
                 vi.fn<TScanCleanupLog>(),
                 policy,
                 dependencies,
-                {documentCanvas: null, onRecoveryPending},
+                { documentCanvas: null, onRecoveryPending },
             ),
         ).rejects.toThrow('split-pages still alive');
 
@@ -245,7 +245,7 @@ describe('runLosslessScanCleanup', () => {
             getPage: async () => page,
             readRange: async () => [page],
             forEachChunk: async (onChunk) =>
-                onChunk({pageCount: 1, chunkIndex: 0, firstPageNumber: 1, offset: 0, byteLength: 0, pages: [page]}),
+                onChunk({ pageCount: 1, chunkIndex: 0, firstPageNumber: 1, offset: 0, byteLength: 0, pages: [page] }),
             close: async () => undefined,
         };
         const renderedSources: string[] = [];
@@ -255,7 +255,7 @@ describe('runLosslessScanCleanup', () => {
         const sourceDpi: IScanCleanupPageRasterSource = {
             detected: true,
             documentDpi: 300,
-            getPageRaster: async () => ({dpi: 300, width: 2550, height: 3300}),
+            getPageRaster: async () => ({ dpi: 300, width: 2550, height: 3300 }),
         };
         const dependencies: IRunScanCleanupPipelineDependencies = {
             getPageCount: async () => 1,
@@ -271,7 +271,7 @@ describe('runLosslessScanCleanup', () => {
             },
             runSidecar: async (_binary, manifestPath) => {
                 const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
-                    pages: Array<{pageMetadataPath: string; pdfPage?: Record<string, unknown>}>;
+                    pages: Array<{ pageMetadataPath: string; pdfPage?: Record<string, unknown> }>;
                 };
                 submittedPdfPage = manifest.pages[0]!.pdfPage;
                 await writeFile(manifest.pages[0]!.pageMetadataPath, JSON.stringify(analysisMetadata()));
@@ -280,7 +280,7 @@ describe('runLosslessScanCleanup', () => {
             runPageOps: pageOpsPort(async (wasmPath, request, commandOptions) => {
                 if (request.kind === 'splitPages') {
                     splitPagesInput = request.inputPath;
-                    return writingPageOps({accessibilityTagsRemoved: false})(wasmPath, request, commandOptions);
+                    return writingPageOps({ accessibilityTagsRemoved: false })(wasmPath, request, commandOptions);
                 }
                 return writingPageOps()(wasmPath, request, commandOptions);
             }),
@@ -293,7 +293,7 @@ describe('runLosslessScanCleanup', () => {
             {
                 sourcePdfPath,
                 outputPdfPath: join(root, 'output.pdf'),
-                options: {...options, outputMode: 'color'},
+                options: { ...options, outputMode: 'color' },
             },
             paths(root),
             sourcePdfPath,
@@ -311,7 +311,7 @@ describe('runLosslessScanCleanup', () => {
             () => undefined,
             policy,
             dependencies,
-            {documentCanvas: null},
+            { documentCanvas: null },
         );
 
         expect(renderedSources).toHaveLength(1);
@@ -351,13 +351,13 @@ describe('runLosslessScanCleanup', () => {
             getPage: async () => page,
             readRange: async () => [page],
             forEachChunk: async (onChunk) =>
-                onChunk({pageCount: 1, chunkIndex: 0, firstPageNumber: 1, offset: 0, byteLength: 0, pages: [page]}),
+                onChunk({ pageCount: 1, chunkIndex: 0, firstPageNumber: 1, offset: 0, byteLength: 0, pages: [page] }),
             close: async () => undefined,
         };
         const sourceDpi: IScanCleanupPageRasterSource = {
             detected: true,
             documentDpi: 300,
-            getPageRaster: async () => ({dpi: 300, width: 2550, height: 3300}),
+            getPageRaster: async () => ({ dpi: 300, width: 2550, height: 3300 }),
         };
         const renderPage = vi.fn();
         const renderPagePpm = vi.fn();
@@ -388,7 +388,7 @@ describe('runLosslessScanCleanup', () => {
                 {
                     sourcePdfPath,
                     outputPdfPath: join(root, 'output.pdf'),
-                    options: {...options, outputMode: 'color'},
+                    options: { ...options, outputMode: 'color' },
                 },
                 paths(root),
                 sourcePdfPath,
@@ -406,7 +406,7 @@ describe('runLosslessScanCleanup', () => {
                 () => undefined,
                 policy,
                 dependencies,
-                {documentCanvas: null},
+                { documentCanvas: null },
             ),
         ).rejects.toThrow('qpdf failed: disk full');
         expect(renderPage).not.toHaveBeenCalled();

@@ -1,15 +1,15 @@
-import {formatPageLabelForDisplay, pageLabelMatchesText, pageLabelValuesMatch} from '@pdf-core/pdfPageLabelFormatting';
-import {findPageLabelSegment, replacePageLabelRanges} from '@pdf-core/pdfPageLabels';
-import {admitPdfPageLabelStartNumber, type IPdfPageLabelRange, type TPdfPageLabelStyle} from '@contracts/pdfPageLabels';
-import type {Ref} from 'vue';
-import {isEqual} from 'es-toolkit/predicate';
-import {getAgentNumberInput, getAgentRawStringInput} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
+import { formatPageLabelForDisplay, pageLabelMatchesText, pageLabelValuesMatch } from '@pdf-core/pdfPageLabelFormatting';
+import { findPageLabelSegment, replacePageLabelRanges } from '@pdf-core/pdfPageLabels';
+import { admitPdfPageLabelStartNumber, type IPdfPageLabelRange, type TPdfPageLabelStyle } from '@contracts/pdfPageLabels';
+import type { Ref } from 'vue';
+import { isEqual } from 'es-toolkit/predicate';
+import { getAgentNumberInput, getAgentRawStringInput } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
 import {
     getAgentPageNumberInput,
     normalizeAgentPageNumber,
     requireAgentPdfPageCount,
 } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentPages';
-import {isOneOf, isRecord} from '@contracts/runtimeGuards';
+import { isOneOf, isRecord } from '@contracts/runtimeGuards';
 import {
     applyPageLabelRange,
     applySparsePageLabelUpdates,
@@ -358,7 +358,7 @@ function createRangesFromPageLabelInput(
                 : rawLabels.map((label) => (typeof label === 'string' ? label : ''));
             ranges = derivePageLabelRangesFromLabels(exactLabels, totalPages);
             if (Array.isArray(input.updates) || hasInputKey(input, 'label')) {
-                const {labels: _labels, ...restInput} = input;
+                const { labels: _labels, ...restInput } = input;
                 ranges = applyExplicitLabelsToRanges(ranges, restInput, totalPages, actionId);
             }
         } else {
@@ -680,7 +680,7 @@ interface ICreateDocumentAgentPageLabelsOptions {
 }
 
 export function createDocumentAgentPageLabels(options: ICreateDocumentAgentPageLabelsOptions) {
-    const {handlePageLabelRangesUpdate, pageLabelModel, pageLabelRanges, pageLabels, pageLabelsResolved, pageLabelsDirty, totalPages} =
+    const { handlePageLabelRangesUpdate, pageLabelModel, pageLabelRanges, pageLabels, pageLabelsResolved, pageLabelsDirty, totalPages } =
         options;
 
     function createAgentPageLabelSnapshot() {
@@ -781,7 +781,7 @@ export function createDocumentAgentPageLabels(options: ICreateDocumentAgentPageL
     }
 
     function applyAgentPageLabelsToRange(input: Record<string, unknown>, actionId: string) {
-        const {startPage, endPage, style, prefix, startNumber} = getAgentPageLabelApplyRangeOptions(input, actionId);
+        const { startPage, endPage, style, prefix, startNumber } = getAgentPageLabelApplyRangeOptions(input, actionId);
         return updateAgentPageLabelRanges(
             applyPageLabelRange(
                 totalPages.value,

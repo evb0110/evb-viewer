@@ -2,7 +2,7 @@
     <UModal
         :open="open"
         :title="t('errors.save.unencryptedTitle')"
-        :ui="{content: 'unencrypted-save-dialog'}"
+        :ui="{ content: 'unencrypted-save-dialog' }"
         @update:open="handleOpenUpdate"
     >
         <template #description>
@@ -56,7 +56,7 @@ const emit = defineEmits<{
     cancel: [];
 }>();
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 
 function handleOpenUpdate(open: boolean) {
     emit('update:open', open);

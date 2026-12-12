@@ -3,7 +3,7 @@ const crypto = require('crypto');
 const path = require('path');
 
 const projectRoot = path.resolve(__dirname, '..');
-const {manifest: RELEASE_TARGET_MANIFEST} = require('./release/generated-release-targets.cjs');
+const { manifest: RELEASE_TARGET_MANIFEST } = require('./release/generated-release-targets.cjs');
 const SUPPORTED_CHROMIUM_LOCALES = {
     darwin: new Set(['de', 'en', 'es', 'fr', 'it', 'nl', 'pt_BR', 'pt_PT', 'ru']),
     linux: new Set(['de', 'en-US', 'es', 'fr', 'it', 'nl', 'pt-BR', 'pt-PT', 'ru']),
@@ -50,7 +50,10 @@ function platformArchTagForContext(context) {
     return `${platform}-${arch}`;
 }
 
-function requiredExtraResourcesForContext(context, {projectRoot: root = projectRoot, resourcesDir = resourcesDirForContext(context)} = {}) {
+function requiredExtraResourcesForContext(
+    context,
+    { projectRoot: root = projectRoot, resourcesDir = resourcesDirForContext(context) } = {},
+) {
     const tag = platformArchTagForContext(context);
     const entries = RELEASE_TARGET_MANIFEST.globalResources.map((entry) => ({
         label: entry.label,
@@ -199,7 +202,7 @@ function pruneChromiumLocales(context) {
 
     const present = new Set();
     let removed = 0;
-    for (const entry of fs.readdirSync(localeDirectory, {withFileTypes: true})) {
+    for (const entry of fs.readdirSync(localeDirectory, { withFileTypes: true })) {
         const locale =
             platform === 'darwin'
                 ? entry.isDirectory() && entry.name.endsWith('.lproj')
@@ -273,7 +276,7 @@ function moveMacNativeToolResources(context) {
             force: true,
             recursive: true,
         });
-        fs.mkdirSync(dst, {recursive: true});
+        fs.mkdirSync(dst, { recursive: true });
         for (const directory of codeDirectories) {
             fs.renameSync(path.join(src, directory), path.join(dst, directory));
         }
@@ -289,7 +292,7 @@ function removeNativeBuildReceipts(context) {
 
     for (const family of RELEASE_TARGET_MANIFEST.families) {
         const receiptPath = path.join(resourcesDir, ...family.stagedRootSegments, tag, 'build-receipt.json');
-        fs.rmSync(receiptPath, {force: true});
+        fs.rmSync(receiptPath, { force: true });
     }
 }
 
@@ -301,7 +304,7 @@ async function bundleWindowsMsvcRuntime(context) {
         return;
     }
 
-    const {bundleWindowsMsvcRuntime: bundle} = await import('./release/windows-pe-dependencies.mjs');
+    const { bundleWindowsMsvcRuntime: bundle } = await import('./release/windows-pe-dependencies.mjs');
     const tag = platformArchTagForContext(context);
     const resourcesDir = resourcesDirForContext(context);
     const directories = RELEASE_TARGET_MANIFEST.families
@@ -310,7 +313,7 @@ async function bundleWindowsMsvcRuntime(context) {
     const windowsDir = process.env.SystemRoot ?? 'C:\\Windows';
     const copied = bundle({
         directories,
-        sourceDirectories: {[archName(context.arch)]: path.join(windowsDir, 'System32')},
+        sourceDirectories: { [archName(context.arch)]: path.join(windowsDir, 'System32') },
     });
     for (const file of copied) {
         console.log('[afterPack] Bundled Visual C++ runtime:', path.relative(resourcesDir, file));
@@ -366,7 +369,7 @@ exports.default = async function afterPack(context) {
     pruneChromiumLocales(context);
     removeNativeBuildReceipts(context);
     moveMacNativeToolResources(context);
-    const {assertPackagedBrowserWasmAliases, assertPackagedDesktopWasm, readDesktopWasmManifest} =
+    const { assertPackagedBrowserWasmAliases, assertPackagedDesktopWasm, readDesktopWasmManifest } =
         await import('./desktopWasmManifest.mjs');
     const asar = await import('@electron/asar');
     const asarPath = path.join(resourcesDirForContext(context), 'app.asar');

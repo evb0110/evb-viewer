@@ -1,4 +1,4 @@
-import type {Ref} from 'vue';
+import type { Ref } from 'vue';
 import type {
     IAgentDocumentReadiness,
     IAgentDocumentReference,
@@ -8,21 +8,21 @@ import type {
     TAgentWorkspaceCommandTarget,
     TAgentDocumentKind,
 } from '@contracts/agent';
-import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
-import type {IEditorPaneState, TEditorLayoutNode} from '@contracts/editorPanes';
-import type {ITab} from '@app/types/tabs';
-import type {ITabMetadataCore} from '@contracts/windowTabs';
-import type {IRecentFile} from '@contracts/shared';
-import {parseDocumentRef} from '@contracts/documentRef';
-import {requireIsoTimestamp} from '@contracts/timestamps';
-import {requirePaneId} from '@contracts/editorPanes';
-import {requireTabId} from '@contracts/windowTabs';
-import {createDefaultWorkspaceToolbarSnapshot, type IWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
+import type { IDocumentRevisionInfo } from '@contracts/documentRevision';
+import type { IEditorPaneState, TEditorLayoutNode } from '@contracts/editorPanes';
+import type { ITab } from '@app/types/tabs';
+import type { ITabMetadataCore } from '@contracts/windowTabs';
+import type { IRecentFile } from '@contracts/shared';
+import { parseDocumentRef } from '@contracts/documentRef';
+import { requireIsoTimestamp } from '@contracts/timestamps';
+import { requirePaneId } from '@contracts/editorPanes';
+import { requireTabId } from '@contracts/windowTabs';
+import { createDefaultWorkspaceToolbarSnapshot, type IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
 import {
     describeTabDocument,
     type IWorkspaceDocumentController,
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {resolveDocumentRefBackend} from '@app/utils/documentRef';
+import { resolveDocumentRefBackend } from '@app/utils/documentRef';
 
 export interface IBuildAgentWorkspaceSnapshotOptions {
     panes: Ref<IEditorPaneState[]>;
@@ -81,11 +81,11 @@ function inferDocumentKindFromName(name: string): TAgentDocumentKind {
 }
 
 function cloneDocumentIdentity(identity: IDocumentRevisionInfo | null): IDocumentRevisionInfo | null {
-    return identity === null ? null : {...identity};
+    return identity === null ? null : { ...identity };
 }
 
 function cloneCommandTarget(target: TAgentWorkspaceCommandTarget | undefined) {
-    return target === undefined ? undefined : {...target};
+    return target === undefined ? undefined : { ...target };
 }
 
 function inferDocumentKind(tab: ITabMetadataCore, toolbarSnapshot: IWorkspaceToolbarSnapshot | null): TAgentDocumentKind {
@@ -171,11 +171,11 @@ function buildAgentTabSnapshot(tabId: string, pane: IEditorPaneState | null, ses
         paneId: pane ? requirePaneId(pane.paneId) : null,
         fileName: tab.fileName,
         originalPath,
-        ...(originalBackend === undefined ? {} : {originalBackend}),
-        ...(documentSessionKey === null ? {} : {documentSessionKey}),
-        ...(documentInstanceId === null ? {} : {documentInstanceId}),
+        ...(originalBackend === undefined ? {} : { originalBackend }),
+        ...(documentSessionKey === null ? {} : { documentSessionKey }),
+        ...(documentInstanceId === null ? {} : { documentInstanceId }),
         documentIdentity,
-        ...(commandTarget === undefined ? {} : {commandTarget}),
+        ...(commandTarget === undefined ? {} : { commandTarget }),
         isDirty: tab.isDirty,
         kind,
         workspaceAttached: (view?.mountedWorkspace.value ?? null) !== null,
@@ -199,11 +199,11 @@ function createDocumentReference(tab: IAgentTabSnapshot): IAgentDocumentReferenc
         paneId: tab.paneId,
         fileName: tab.fileName,
         originalPath: tab.originalPath,
-        ...(tab.originalBackend === undefined ? {} : {originalBackend: tab.originalBackend}),
-        ...(tab.documentSessionKey === undefined ? {} : {documentSessionKey: tab.documentSessionKey}),
-        ...(tab.documentInstanceId === undefined ? {} : {documentInstanceId: tab.documentInstanceId}),
-        ...(tab.documentIdentity === undefined ? {} : {documentIdentity: tab.documentIdentity}),
-        ...(tab.commandTarget === undefined ? {} : {commandTarget: tab.commandTarget}),
+        ...(tab.originalBackend === undefined ? {} : { originalBackend: tab.originalBackend }),
+        ...(tab.documentSessionKey === undefined ? {} : { documentSessionKey: tab.documentSessionKey }),
+        ...(tab.documentInstanceId === undefined ? {} : { documentInstanceId: tab.documentInstanceId }),
+        ...(tab.documentIdentity === undefined ? {} : { documentIdentity: tab.documentIdentity }),
+        ...(tab.commandTarget === undefined ? {} : { commandTarget: tab.commandTarget }),
         kind: tab.kind,
     };
 }
@@ -214,10 +214,10 @@ function createRecentFileSnapshot(file: IRecentFile): IAgentRecentFileSnapshot {
     return {
         fileName: file.fileName,
         originalPath: file.originalPath,
-        ...(file.backend === undefined ? {} : {backend: file.backend}),
+        ...(file.backend === undefined ? {} : { backend: file.backend }),
         kind: inferDocumentKindFromName(name),
         openedAt: openedAt ? requireIsoTimestamp(openedAt) : requireIsoTimestamp(new Date(0).toISOString()),
-        ...(file.fileSize === undefined ? {} : {fileSize: file.fileSize}),
+        ...(file.fileSize === undefined ? {} : { fileSize: file.fileSize }),
     };
 }
 

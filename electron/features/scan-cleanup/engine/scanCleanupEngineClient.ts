@@ -1,14 +1,14 @@
-import {randomBytes} from 'node:crypto';
-import {existsSync} from 'node:fs';
-import {lstat, mkdir, open, readFile, realpath, rename, rm, stat, unlink} from 'node:fs/promises';
-import {basename, dirname, join, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {isRecord} from '@contracts/runtimeGuards';
-import type {ISystemMemoryInfo} from '@contracts/systemPlatformFeature';
-import {SCAN_CLEANUP_IPC_PREFIX} from '@evb/scan-cleanup/core/scratchCleanup';
-import {readRasterImageMetadataByRangeAsync} from '@pdf-core/rasterImageMetadata';
-import {WORKER_BUNDLES_BY_ID, type TWorkerBundleId} from '@electron-worker-bundles/electronWorkerBundles.js';
-import {runWithAdmittedExecutionTimeout} from '@electron/native-tools/pdfImageCombineBudget';
+import { randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { lstat, mkdir, open, readFile, realpath, rename, rm, stat, unlink } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { isRecord } from '@contracts/runtimeGuards';
+import type { ISystemMemoryInfo } from '@contracts/systemPlatformFeature';
+import { SCAN_CLEANUP_IPC_PREFIX } from '@evb/scan-cleanup/core/scratchCleanup';
+import { readRasterImageMetadataByRangeAsync } from '@pdf-core/rasterImageMetadata';
+import { WORKER_BUNDLES_BY_ID, type TWorkerBundleId } from '@electron-worker-bundles/electronWorkerBundles.js';
+import { runWithAdmittedExecutionTimeout } from '@electron/native-tools/pdfImageCombineBudget';
 import {
     getActiveJobBrokerLease,
     type IJobBrokerLease,
@@ -17,10 +17,10 @@ import {
     type JobBroker,
     type TTerminationProofSink,
 } from '@electron/resources/jobBroker';
-import {readSystemMemoryInfo} from '@electron/resources/systemMemoryInfo';
-import {abortErrorFromSignal, isAbortError, raceWithAbortSignal} from '@electron/utils/abort';
-import {getAppTempDir, getAppTempDirPath} from '@electron/utils/appTempDir';
-import {createLogger} from '@electron/utils/createLogger';
+import { readSystemMemoryInfo } from '@electron/resources/systemMemoryInfo';
+import { abortErrorFromSignal, isAbortError, raceWithAbortSignal } from '@electron/utils/abort';
+import { getAppTempDir, getAppTempDirPath } from '@electron/utils/appTempDir';
+import { createLogger } from '@electron/utils/createLogger';
 import {
     getDesktopEngineFamilyIdleSnapshot,
     holdDesktopEngineFamilyKeepalive,
@@ -29,10 +29,10 @@ import {
     type IDesktopEngineLane,
     type IOpenDesktopEngineLaneOptions,
 } from '@electron/utils/desktopEngineHostClient';
-import {type IDesktopEngineLaneStartDescriptor} from '@electron/utils/desktopEngineHostProtocol';
-import {getErrorMessage} from '@electron/utils/error';
-import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
-import {resolveUnpackedWorkerPath} from '@electron/utils/workerTask';
+import { type IDesktopEngineLaneStartDescriptor } from '@electron/utils/desktopEngineHostProtocol';
+import { getErrorMessage } from '@electron/utils/error';
+import { getUnprovenNativeTerminationDetail, markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
+import { resolveUnpackedWorkerPath } from '@electron/utils/workerTask';
 import {
     isWasmIntegrityError,
     readExpectedDesktopWasmSha256,
@@ -72,7 +72,7 @@ import {
     type TScanCleanupEngineVariant,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineProtocol';
 
-export {getScanCleanupEngineIdentity};
+export { getScanCleanupEngineIdentity };
 
 const logger = createLogger('scan-cleanup-engine-client');
 const moduleDir = dirname(fileURLToPath(import.meta.url));
@@ -127,7 +127,7 @@ export interface IScanCleanupEngineCallOptions {
  * `min(cpuTokens, 4)` threads when and only when `exclusivePage === true`
  * and `cpuTokens >= 2`; otherwise use Host A (`variant: 'single'`).
  */
-export function selectScanCleanupEngineVariant(options: {exclusivePage: boolean; cpuTokens: number}): {
+export function selectScanCleanupEngineVariant(options: { exclusivePage: boolean; cpuTokens: number }): {
     variant: TScanCleanupEngineVariant;
     threads: number;
 } {
@@ -167,7 +167,7 @@ interface IManagedEngineGroup {
     unprovenTermination: boolean;
     exitProof: Promise<boolean>;
     registeredProofSinks: WeakSet<TTerminationProofSink>;
-    teardownResult: {terminationAttempt: Promise<boolean>; exitProof: Promise<boolean>} | null;
+    teardownResult: { terminationAttempt: Promise<boolean>; exitProof: Promise<boolean> } | null;
 }
 
 interface ILeaseSlotWaiter {
@@ -281,7 +281,7 @@ function attachGroupWarmMemory(
         laneId: group.laneId,
         coveredBudgetBytes: clampedCoveredBudget,
         bytes: normalizedBytes,
-        ...(existing === undefined ? {} : {parked: existing}),
+        ...(existing === undefined ? {} : { parked: existing }),
     });
     group.parkedMemory = attached;
     group.retainedResidentBytes = normalizedBytes;
@@ -300,7 +300,7 @@ function retireIdleManagedGroup(group: IManagedEngineGroup): void {
     // is proven so no replacement lane spawns ahead of termination/escalation.
     const heldSlotCost = group.slotCost;
     group.leaseState.activeSlots += heldSlotCost;
-    const {exitProof} = endManagedGroup(group, group.leaseState);
+    const { exitProof } = endManagedGroup(group, group.leaseState);
     void exitProof.finally(() => {
         releaseLeaseSlot(group.leaseState, group.activeLease, heldSlotCost);
     });
@@ -363,7 +363,7 @@ function toScanCleanupEngineError(error: unknown, fallbackCode: TScanCleanupEngi
             code = rawCode;
         }
     }
-    const wrapped = new ScanCleanupEngineError(code, getErrorMessage(error), {cause: error});
+    const wrapped = new ScanCleanupEngineError(code, getErrorMessage(error), { cause: error });
     return unprovenDetail !== undefined ? markUnprovenNativeTermination(wrapped, unprovenDetail) : wrapped;
 }
 
@@ -380,7 +380,7 @@ function resolveScanCleanupWorkerBundlePath(bundleId: TWorkerBundleId): string |
     return candidates.find((candidate) => existsSync(candidate)) ?? null;
 }
 
-function parseJbig2PdfDimensions(buf: Buffer, len: number): {width: number; height: number} | null {
+function parseJbig2PdfDimensions(buf: Buffer, len: number): { width: number; height: number } | null {
     // Matches `native/jbig2-codec/src/segments.rs::decode`:
     // Segment 0 is Page Information (type 48, page 1, data length 19, 0 referred segments),
     // with 4-byte BE width and height at data offsets 0..8.
@@ -414,7 +414,7 @@ function parseJbig2PdfDimensions(buf: Buffer, len: number): {width: number; heig
     if (width <= 0 || height <= 0) {
         return null;
     }
-    return {width, height};
+    return { width, height };
 }
 
 async function probeRasterAttachmentPixelCount(path: string, fileSize: number): Promise<number | null> {
@@ -422,7 +422,7 @@ async function probeRasterAttachmentPixelCount(path: string, fileSize: number): 
     try {
         const read = async (offset: number, length: number) => {
             const bytes = Buffer.alloc(length);
-            const {bytesRead} = await handle.read(bytes, 0, length, offset);
+            const { bytesRead } = await handle.read(bytes, 0, length, offset);
             return bytes.subarray(0, bytesRead);
         };
         const jbig2Header = await read(0, 64);
@@ -476,11 +476,11 @@ async function tryRealpath(filePath: string): Promise<string | null> {
     }
 }
 
-async function tryLstatIdentity(filePath: string): Promise<{id: IFileIdentity; isSymlink: boolean} | null> {
+async function tryLstatIdentity(filePath: string): Promise<{ id: IFileIdentity; isSymlink: boolean } | null> {
     try {
-        const st = await lstat(filePath, {bigint: true});
+        const st = await lstat(filePath, { bigint: true });
         return {
-            id: {dev: st.dev, ino: st.ino},
+            id: { dev: st.dev, ino: st.ino },
             isSymlink: st.isSymbolicLink(),
         };
     } catch {
@@ -541,7 +541,7 @@ async function admitRequestBeforeDispatch(request: IScanCleanupEngineRequest, ca
     const inputIdentities: IInputAttachmentIdentity[] = [];
 
     for (const attachment of attachments) {
-        const info = await stat(attachment.path, {bigint: true});
+        const info = await stat(attachment.path, { bigint: true });
         if (!info.isFile()) {
             throw new ScanCleanupEngineError('ENGINE_INVALID_REQUEST', `Scan-cleanup attachment is not a regular file: ${attachment.path}`);
         }
@@ -557,7 +557,7 @@ async function admitRequestBeforeDispatch(request: IScanCleanupEngineRequest, ca
             resolvedPath: resolve(attachment.path),
             realPath,
             canonicalParentPath: parentReal === null ? null : join(parentReal, basename(attachment.path)),
-            statId: {dev: info.dev, ino: info.ino},
+            statId: { dev: info.dev, ino: info.ino },
             lstatId: lstatResult?.id ?? null,
         });
 
@@ -615,7 +615,7 @@ async function admitRequestBeforeDispatch(request: IScanCleanupEngineRequest, ca
         layeredFinalOutput,
         attachmentBytes,
     });
-    return {inputIdentities, estimatedPageResidentBytes};
+    return { inputIdentities, estimatedPageResidentBytes };
 }
 
 async function snapshotCallDestinationOwnership(request: IScanCleanupEngineRequest, callId: number): Promise<ICallDestinationOwnership[]> {
@@ -668,7 +668,7 @@ async function ensureSpillRootCreated(root: ISpillRootState): Promise<void> {
     // Initialize the parent app temp namespace lazily (never on inline calls).
     getAppTempDir();
     try {
-        await mkdir(root.dirPath, {mode: 0o700});
+        await mkdir(root.dirPath, { mode: 0o700 });
     } catch (error) {
         if ((error as NodeJS.ErrnoException | null)?.code !== 'EEXIST') {
             throw error;
@@ -705,7 +705,7 @@ async function maybeRemoveSpillRoot(root: ISpillRootState): Promise<void> {
     }
     root.createdByMain = false;
     root.mayExistOnDisk = false;
-    root.removalPromise = rm(root.dirPath, {recursive: true, force: true}).catch(() => undefined);
+    root.removalPromise = rm(root.dirPath, { recursive: true, force: true }).catch(() => undefined);
     await root.removalPromise;
 }
 
@@ -757,12 +757,12 @@ async function prepareCallIpcSpillPaths(request: IScanCleanupEngineRequest, call
             throw error;
         }
     }
-    return {root, requestJsonPath, reportStagePath, cleanedUp: false, finishLifecycle};
+    return { root, requestJsonPath, reportStagePath, cleanedUp: false, finishLifecycle };
 }
 
 async function cleanupIpcSpillPaths(
     spillPaths: ICallIpcSpillPaths,
-    options?: {reportSpilled?: boolean; mayHaveSpilledReport?: boolean},
+    options?: { reportSpilled?: boolean; mayHaveSpilledReport?: boolean },
 ): Promise<void> {
     if (spillPaths.cleanedUp) {
         return;
@@ -808,7 +808,7 @@ async function resolveWireEngineResult(
     wireResult: IScanCleanupEngineWireResult,
     expectedReportStagePath: string,
 ): Promise<IScanCleanupEngineResult> {
-    const {reportFile, ...baseResult} = wireResult;
+    const { reportFile, ...baseResult } = wireResult;
     if (reportFile === undefined) {
         return baseResult;
     }
@@ -872,7 +872,7 @@ function registerGroupExitProof(group: IManagedEngineGroup, brokerRun: IJobBroke
 function endManagedGroup(
     group: IManagedEngineGroup,
     leaseState?: ILeaseState,
-): {terminationAttempt: Promise<boolean>; exitProof: Promise<boolean>} {
+): { terminationAttempt: Promise<boolean>; exitProof: Promise<boolean> } {
     if (group.teardownResult !== null) {
         if (leaseState) {
             leaseState.groups.delete(group);
@@ -943,7 +943,7 @@ function endManagedGroup(
         );
     });
 
-    const teardownResult = {terminationAttempt, exitProof: group.exitProof};
+    const teardownResult = { terminationAttempt, exitProof: group.exitProof };
     group.teardownResult = teardownResult;
     void group.exitProof.then(() => {
         leaseState?.retiringGroups.delete(group);
@@ -1011,7 +1011,7 @@ function acquireLeaseSlot(
                 rejectSlot(abortErrorFromSignal(signal));
             },
         };
-        signal.addEventListener('abort', waiter.onAbort, {once: true});
+        signal.addEventListener('abort', waiter.onAbort, { once: true });
         if (signal.aborted) {
             waiter.onAbort();
             return;
@@ -1042,7 +1042,7 @@ function releaseLeaseSlot(leaseState: ILeaseState, lease: IJobBrokerLease, slotC
 
 async function openManagedEngineGroup(
     leaseState: ILeaseState,
-    selection: {variant: TScanCleanupEngineVariant; threads: number},
+    selection: { variant: TScanCleanupEngineVariant; threads: number },
     wasmRole: 'scan-cleanup' | 'scan-cleanup-threads',
     wasmPath: string,
     wasmFileIdentity: string,
@@ -1074,7 +1074,7 @@ async function openManagedEngineGroup(
                   },
                   workerData: {
                       threads: selection.threads,
-                      ...(maximumMemoryPages === undefined ? {} : {maximumMemoryPages}),
+                      ...(maximumMemoryPages === undefined ? {} : { maximumMemoryPages }),
                   } satisfies IScanCleanupEngineThreadedLaneWorkerData as unknown as Record<string, unknown>,
               }
             : {
@@ -1088,7 +1088,7 @@ async function openManagedEngineGroup(
                   },
               };
 
-    const lane = openScanCleanupLane(startDescriptor, {signal});
+    const lane = openScanCleanupLane(startDescriptor, { signal });
     const exitProof = lane.exitProof.then(() => true);
     const group: IManagedEngineGroup = {
         laneId: `scan-cleanup-lane-${nextLaneId++}`,
@@ -1161,7 +1161,7 @@ async function openManagedEngineGroup(
     });
 
     const failAndTerminate = async (baseError: Error): Promise<never> => {
-        const {terminationAttempt, exitProof: teardownExitProof} = endManagedGroup(group, leaseState);
+        const { terminationAttempt, exitProof: teardownExitProof } = endManagedGroup(group, leaseState);
         registerGroupExitProof(group, brokerRun);
         const proven = await terminationAttempt;
         if (!proven) {
@@ -1178,7 +1178,7 @@ async function openManagedEngineGroup(
     } catch (error) {
         const mappedError =
             generation !== shutdownGeneration && !isAbortError(error) && !isWasmIntegrityError(error)
-                ? new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup engine client shut down during startup', {cause: error})
+                ? new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup engine client shut down during startup', { cause: error })
                 : toScanCleanupEngineError(error, 'ENGINE_UNAVAILABLE');
         return await failAndTerminate(mappedError);
     }
@@ -1221,7 +1221,7 @@ async function cleanupCallOwnedArtifacts(ownership: readonly ICallDestinationOwn
             pathsToRemove.push(entry.partialPath);
         }
     }
-    await Promise.all(pathsToRemove.map((filePath) => rm(filePath, {force: true}))).catch(() => undefined);
+    await Promise.all(pathsToRemove.map((filePath) => rm(filePath, { force: true }))).catch(() => undefined);
 }
 
 async function commitStagedOutputs(
@@ -1232,7 +1232,7 @@ async function commitStagedOutputs(
     signal: AbortSignal,
 ): Promise<void> {
     const allowedDestinations = new Set(ownership.map((entry) => entry.destinationPath));
-    const stagedCommits: Array<{partialPath: string; destinationPath: string}> = [];
+    const stagedCommits: Array<{ partialPath: string; destinationPath: string }> = [];
     for (const output of result.outputs) {
         for (const plane of output.planes) {
             if (!allowedDestinations.has(plane.path)) {
@@ -1261,7 +1261,7 @@ async function commitStagedOutputs(
     if (signal.aborted) {
         throw abortErrorFromSignal(signal);
     }
-    const newlyPublished: Array<{destinationPath: string; dev: number; ino: number}> = [];
+    const newlyPublished: Array<{ destinationPath: string; dev: number; ino: number }> = [];
     try {
         for (const commit of stagedCommits) {
             if (signal.aborted) {
@@ -1292,7 +1292,7 @@ async function commitStagedOutputs(
             try {
                 const currentStat = await lstat(published.destinationPath);
                 if (currentStat.dev === published.dev && currentStat.ino === published.ino) {
-                    await rm(published.destinationPath, {force: true});
+                    await rm(published.destinationPath, { force: true });
                 }
             } catch {
                 // Best-effort rollback of newly created destination; ignore missing/unreadable files.
@@ -1319,8 +1319,8 @@ async function dispatchCallOnGroup(
         reservedProducerResidentBytes?: number;
     },
 ): Promise<IScanCleanupEngineResult> {
-    const {lane} = group;
-    const {onProgress, hasMoreWorkInChunk, reservedProducerResidentBytes} = callOptions;
+    const { lane } = group;
+    const { onProgress, hasMoreWorkInChunk, reservedProducerResidentBytes } = callOptions;
 
     return new Promise<IScanCleanupEngineResult>((resolveResult, rejectResult) => {
         let settled = false;
@@ -1346,12 +1346,12 @@ async function dispatchCallOnGroup(
             }
             terminating = true;
             cleanup();
-            const {terminationAttempt, exitProof} = endManagedGroup(group, leaseState);
+            const { terminationAttempt, exitProof } = endManagedGroup(group, leaseState);
             registerGroupExitProof(group, brokerRun);
             void terminationAttempt.then(async (proven) => {
                 if (proven) {
                     await cleanupCallOwnedArtifacts(ownership);
-                    await cleanupIpcSpillPaths(spillPaths, {mayHaveSpilledReport: true});
+                    await cleanupIpcSpillPaths(spillPaths, { mayHaveSpilledReport: true });
                 } else {
                     onUnprovenExitProof(exitProof);
                     scheduleDeferredArtifactCleanup(exitProof);
@@ -1378,7 +1378,7 @@ async function dispatchCallOnGroup(
                         total: reply.total,
                     });
                 } catch (error) {
-                    logger.warn('Scan-cleanup progress callback threw', {error: getErrorMessage(error)});
+                    logger.warn('Scan-cleanup progress callback threw', { error: getErrorMessage(error) });
                 }
                 return;
             }
@@ -1396,7 +1396,7 @@ async function dispatchCallOnGroup(
                                 ? `${replyError}: ${group.faultReason}`
                                 : replyError;
                         return new ScanCleanupEngineError(replyCode, message, {
-                            ...(replyNativeErrorCode === undefined ? {} : {nativeErrorCode: replyNativeErrorCode}),
+                            ...(replyNativeErrorCode === undefined ? {} : { nativeErrorCode: replyNativeErrorCode }),
                         });
                     });
                     return;
@@ -1467,7 +1467,7 @@ async function dispatchCallOnGroup(
                     if (recycledForMemoryOrPolicy) {
                         totalWorkersRecycled += 1;
                     }
-                    const {terminationAttempt, exitProof} = endManagedGroup(group, leaseState);
+                    const { terminationAttempt, exitProof } = endManagedGroup(group, leaseState);
                     registerGroupExitProof(group, brokerRun);
                     void terminationAttempt.then(async (proven) => {
                         if (settled) {
@@ -1492,7 +1492,7 @@ async function dispatchCallOnGroup(
                         }
                         if (signal.aborted) {
                             await cleanupCallOwnedArtifacts(ownership);
-                            await cleanupIpcSpillPaths(spillPaths, {reportSpilled: wireResult.reportFile !== undefined});
+                            await cleanupIpcSpillPaths(spillPaths, { reportSpilled: wireResult.reportFile !== undefined });
                             if (settled) {
                                 return;
                             }
@@ -1515,7 +1515,7 @@ async function dispatchCallOnGroup(
                             rejectResult(commitError instanceof Error ? commitError : new Error(getErrorMessage(commitError)));
                             return;
                         } finally {
-                            await cleanupIpcSpillPaths(spillPaths, {reportSpilled: wireResult.reportFile !== undefined});
+                            await cleanupIpcSpillPaths(spillPaths, { reportSpilled: wireResult.reportFile !== undefined });
                         }
                         if (settled) {
                             return;
@@ -1537,7 +1537,7 @@ async function dispatchCallOnGroup(
                         if (!group.faulted && !group.ending) {
                             return null;
                         }
-                        const {terminationAttempt, exitProof} = endManagedGroup(group, leaseState);
+                        const { terminationAttempt, exitProof } = endManagedGroup(group, leaseState);
                         registerGroupExitProof(group, brokerRun);
                         const proven = await terminationAttempt;
                         if (proven) {
@@ -1571,7 +1571,7 @@ async function dispatchCallOnGroup(
                             return;
                         }
                         await commitStagedOutputs(result, callId, ownership, inputIdentities, signal);
-                        await cleanupIpcSpillPaths(spillPaths, {reportSpilled: wireResult.reportFile !== undefined});
+                        await cleanupIpcSpillPaths(spillPaths, { reportSpilled: wireResult.reportFile !== undefined });
                         const postCommitFaultError = await retireFaultedWarmGroup(false);
                         if (postCommitFaultError !== null) {
                             if (settled) {
@@ -1585,7 +1585,7 @@ async function dispatchCallOnGroup(
                             // Broker memory pressure fired while reading/publishing the result:
                             // retire the lane before returning its slot to the pool so the next
                             // call never spawns a replacement ahead of proven worker exit.
-                            const {terminationAttempt, exitProof} = endManagedGroup(group, leaseState);
+                            const { terminationAttempt, exitProof } = endManagedGroup(group, leaseState);
                             registerGroupExitProof(group, brokerRun);
                             const proven = await terminationAttempt;
                             if (!proven) {
@@ -1623,7 +1623,7 @@ async function dispatchCallOnGroup(
                     } catch (commitError: unknown) {
                         const baseError = commitError instanceof Error ? commitError : new Error(getErrorMessage(commitError));
                         if (group.faulted || group.ending) {
-                            const {terminationAttempt, exitProof} = endManagedGroup(group, leaseState);
+                            const { terminationAttempt, exitProof } = endManagedGroup(group, leaseState);
                             registerGroupExitProof(group, brokerRun);
                             const proven = await terminationAttempt;
                             if (!proven) {
@@ -1638,7 +1638,7 @@ async function dispatchCallOnGroup(
                             }
                         }
                         await cleanupCallOwnedArtifacts(ownership);
-                        await cleanupIpcSpillPaths(spillPaths, {reportSpilled: wireResult.reportFile !== undefined});
+                        await cleanupIpcSpillPaths(spillPaths, { reportSpilled: wireResult.reportFile !== undefined });
                         if (!group.ending && !group.faulted && !group.exited && !group.lane.exited) {
                             group.busy = false;
                         }
@@ -1673,7 +1673,7 @@ async function dispatchCallOnGroup(
         lane.on('message', onMessage);
         lane.on('error', onError);
         lane.on('exit', onExit);
-        signal.addEventListener('abort', onAbort, {once: true});
+        signal.addEventListener('abort', onAbort, { once: true });
 
         if (signal.aborted) {
             onAbort();
@@ -1688,17 +1688,17 @@ async function dispatchCallOnGroup(
             return;
         }
 
-        const wireRequest: IScanCleanupEngineRequest = spillPaths.requestJsonPath !== null ? {...request, requestJson: ''} : request;
+        const wireRequest: IScanCleanupEngineRequest = spillPaths.requestJsonPath !== null ? { ...request, requestJson: '' } : request;
         const message: IScanCleanupEngineHostCallMessage = {
             type: 'call',
             callId,
             request: wireRequest,
-            ...(spillPaths.requestJsonPath !== null ? {requestJsonPath: spillPaths.requestJsonPath} : {}),
+            ...(spillPaths.requestJsonPath !== null ? { requestJsonPath: spillPaths.requestJsonPath } : {}),
             reportStagePath: spillPaths.reportStagePath,
         };
 
         try {
-            lane.postMessage(message, {requestId: callId});
+            lane.postMessage(message, { requestId: callId });
         } catch (error) {
             terminateAndReject(() => toScanCleanupEngineError(error, 'ENGINE_FAILED'));
         }
@@ -1716,9 +1716,9 @@ async function terminateLeaseGroups(
         return;
     }
     const terminations = groups.map((group) => {
-        const {terminationAttempt, exitProof} = endManagedGroup(group, leaseState);
+        const { terminationAttempt, exitProof } = endManagedGroup(group, leaseState);
         registerGroupExitProof(group, brokerRun);
-        return terminationAttempt.then((proven) => ({proven, exitProof}));
+        return terminationAttempt.then((proven) => ({ proven, exitProof }));
     });
     const results = await Promise.all(terminations);
     const unprovenProofs = results.filter((entry) => !entry.proven).map((entry) => entry.exitProof);
@@ -1755,7 +1755,7 @@ function resolveScanCleanupVariantRuntime(variant: TScanCleanupEngineVariant): I
             throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup engine worker bundle is unavailable');
         }
     }
-    return {wasmRole, wasmPath, wasmSha256};
+    return { wasmRole, wasmPath, wasmSha256 };
 }
 
 function sumRetainedOrRetiringBytes(leaseState: ILeaseState, excludeGroup?: IManagedEngineGroup): number {
@@ -1810,7 +1810,7 @@ async function resolveSingleFlightBandSelection(input: {
     leaseResidentBytes: number;
     onUnprovenExitProof: (proof: Promise<boolean>) => void;
 }): Promise<{
-    selection: {variant: TScanCleanupEngineVariant; threads: number};
+    selection: { variant: TScanCleanupEngineVariant; threads: number };
     runtime: IResolvedVariantRuntime | null;
     wasmFileIdentity: string | null;
     warmGroup: IManagedEngineGroup | undefined;
@@ -1873,7 +1873,7 @@ async function resolveSingleFlightBandSelection(input: {
                 assertStillRunnable();
             }
         }
-        return {selection: {variant: 'single' as const, threads: 1}, runtime: null, wasmFileIdentity: null, warmGroup: undefined};
+        return { selection: { variant: 'single' as const, threads: 1 }, runtime: null, wasmFileIdentity: null, warmGroup: undefined };
     };
 
     if (hasBusyGroup() || upperBoundThreads < 2) {
@@ -1896,7 +1896,7 @@ async function resolveSingleFlightBandSelection(input: {
     assertStillRunnable();
 
     if (hasBusyGroup()) {
-        return {selection: {variant: 'single', threads: 1}, runtime: null, wasmFileIdentity: null, warmGroup: undefined};
+        return { selection: { variant: 'single', threads: 1 }, runtime: null, wasmFileIdentity: null, warmGroup: undefined };
     }
 
     const targetThreads = selectLargestFittingSingleFlightThreads({
@@ -1930,7 +1930,7 @@ async function resolveSingleFlightBandSelection(input: {
         const otherBytesWithAll = sumRetainedOrRetiringBytes(leaseState, matchingWarmGroup);
         if (warmGroupCharge + producerReserveBytes + otherBytesWithAll <= leaseResidentBytes) {
             return {
-                selection: {variant: 'threads', threads: targetThreads},
+                selection: { variant: 'threads', threads: targetThreads },
                 runtime: threadsRuntime,
                 wasmFileIdentity: threadsWasmFileIdentity,
                 warmGroup: matchingWarmGroup,
@@ -1957,7 +1957,7 @@ async function resolveSingleFlightBandSelection(input: {
                 warmGroupCharge + producerReserveBytes + sumRetainedOrRetiringBytes(leaseState, matchingWarmGroup) <= leaseResidentBytes
             ) {
                 return {
-                    selection: {variant: 'threads', threads: targetThreads},
+                    selection: { variant: 'threads', threads: targetThreads },
                     runtime: threadsRuntime,
                     wasmFileIdentity: threadsWasmFileIdentity,
                     warmGroup: matchingWarmGroup,
@@ -1981,7 +1981,7 @@ async function resolveSingleFlightBandSelection(input: {
         }
     }
     if (hasBusyGroup()) {
-        return {selection: {variant: 'single', threads: 1}, runtime: null, wasmFileIdentity: null, warmGroup: undefined};
+        return { selection: { variant: 'single', threads: 1 }, runtime: null, wasmFileIdentity: null, warmGroup: undefined };
     }
 
     const freshThreads = selectLargestFittingSingleFlightThreads({
@@ -1993,13 +1993,13 @@ async function resolveSingleFlightBandSelection(input: {
     });
     if (freshThreads >= 2) {
         return {
-            selection: {variant: 'threads', threads: freshThreads},
+            selection: { variant: 'threads', threads: freshThreads },
             runtime: threadsRuntime,
             wasmFileIdentity: threadsWasmFileIdentity,
             warmGroup: undefined,
         };
     }
-    return {selection: {variant: 'single', threads: 1}, runtime: null, wasmFileIdentity: null, warmGroup: undefined};
+    return { selection: { variant: 'single', threads: 1 }, runtime: null, wasmFileIdentity: null, warmGroup: undefined };
 }
 
 /**
@@ -2064,7 +2064,7 @@ export async function withScanCleanupEngineSession<T>(
  */
 export async function releaseScanCleanupEngineLeaseWorkers(
     brokerRun: IJobBrokerRunContext,
-    options?: {grownOnly?: boolean},
+    options?: { grownOnly?: boolean },
 ): Promise<void> {
     const leaseState = leaseStates.get(brokerRun.lease);
     if (!leaseState || (leaseState.groups.size === 0 && leaseState.retiringGroups.size === 0)) {
@@ -2114,7 +2114,7 @@ export async function runScanCleanupEngineCall(
         options.exclusivePage !== true &&
         options.allowThreadedInSingleFlightBand === true;
 
-    let staticSelection: {variant: TScanCleanupEngineVariant; threads: number} | null = null;
+    let staticSelection: { variant: TScanCleanupEngineVariant; threads: number } | null = null;
     let staticRuntime: IResolvedVariantRuntime | null = null;
     if (!singleFlightBandEligible) {
         staticSelection =
@@ -2131,7 +2131,7 @@ export async function runScanCleanupEngineCall(
     }
 
     const callId = nextCallId++;
-    const {inputIdentities, estimatedPageResidentBytes} = await admitRequestBeforeDispatch(request, callId);
+    const { inputIdentities, estimatedPageResidentBytes } = await admitRequestBeforeDispatch(request, callId);
     if (options.signal.aborted) {
         throw abortErrorFromSignal(options.signal);
     }
@@ -2178,7 +2178,7 @@ export async function runScanCleanupEngineCall(
                 throw abortErrorFromSignal(executionSignal);
             }
             const spillPaths = await prepareCallIpcSpillPaths(request, callId);
-            let selection: {variant: TScanCleanupEngineVariant; threads: number};
+            let selection: { variant: TScanCleanupEngineVariant; threads: number };
             let runtime: IResolvedVariantRuntime;
             let wasmFileIdentity: string;
             let group: IManagedEngineGroup | undefined;
@@ -2257,7 +2257,7 @@ export async function runScanCleanupEngineCall(
                     }
                 }
 
-                const {wasmRole, wasmPath, wasmSha256} = runtime;
+                const { wasmRole, wasmPath, wasmSha256 } = runtime;
                 if (group === undefined && (!singleFlightBandEligible || selection.variant === 'single')) {
                     group =
                         leaseState.sessionDepth > 0
@@ -2331,11 +2331,11 @@ export async function runScanCleanupEngineCall(
                 options.brokerRun,
                 recordUnprovenExitProof,
                 {
-                    ...(options.onProgress === undefined ? {} : {onProgress: options.onProgress}),
-                    ...(options.hasMoreWorkInChunk === undefined ? {} : {hasMoreWorkInChunk: options.hasMoreWorkInChunk}),
+                    ...(options.onProgress === undefined ? {} : { onProgress: options.onProgress }),
+                    ...(options.hasMoreWorkInChunk === undefined ? {} : { hasMoreWorkInChunk: options.hasMoreWorkInChunk }),
                     ...(options.reservedProducerResidentBytes === undefined
                         ? {}
-                        : {reservedProducerResidentBytes: options.reservedProducerResidentBytes}),
+                        : { reservedProducerResidentBytes: options.reservedProducerResidentBytes }),
                 },
             );
         };
@@ -2378,7 +2378,7 @@ export async function shutdownScanCleanupEngineClient(): Promise<void> {
     }
     const proofs: Array<Promise<boolean>> = [];
     for (const group of [...allLiveGroups]) {
-        const {exitProof} = endManagedGroup(group);
+        const { exitProof } = endManagedGroup(group);
         proofs.push(exitProof);
     }
     await Promise.all(proofs);

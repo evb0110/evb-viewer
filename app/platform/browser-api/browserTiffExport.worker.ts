@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 
-import {handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
+import { handlePrecompiledWasmModuleMessage } from '@app/platform/browser/loadWasmWithDeadline';
 import {
     encodeTiffRgbaStripDeflateWithWasm,
     loadBrowserRasterIoWasmTool,
@@ -14,8 +14,8 @@ import {
     type ISeekableOpfsDirectoryHandle,
     type IStagedTiffPart,
 } from '@app/platform/browser-api/browserTiffStage';
-import {parsePrecompiledWasmModuleMessage} from '@contracts/precompiledWasmModule';
-import {getErrorMessage} from '@app/utils/error';
+import { parsePrecompiledWasmModuleMessage } from '@contracts/precompiledWasmModule';
+import { getErrorMessage } from '@app/utils/error';
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -98,8 +98,8 @@ function serializeWorkerError(id: number, error: unknown): TBrowserTiffExportWor
         id,
         ok: false,
         error: getErrorMessage(error),
-        ...(errorName === undefined ? {} : {errorName}),
-        ...(errorCode === undefined ? {} : {errorCode}),
+        ...(errorName === undefined ? {} : { errorName }),
+        ...(errorCode === undefined ? {} : { errorCode }),
     };
 }
 
@@ -111,7 +111,7 @@ async function handleRequest(request: TBrowserTiffExportWorkerRequest): Promise<
                 activeSession = null;
             }
             if (typeof navigator === 'undefined' || typeof navigator.storage?.getDirectory !== 'function') {
-                return {id: request.id, ok: true, available: false, createdScratch: false};
+                return { id: request.id, ok: true, available: false, createdScratch: false };
             }
             let session: BrowserTiffStageSession | null = null;
             try {
@@ -124,14 +124,14 @@ async function handleRequest(request: TBrowserTiffExportWorkerRequest): Promise<
                     sessionId: request.payload.sessionId,
                     compressStrip: (width, height, rgba) => encodeTiffRgbaStripDeflateWithWasm(tool, width, height, rgba),
                     getEncoderMemoryBytes: () => tool.memory.buffer.byteLength,
-                    ...(request.payload.maxPartByteLength === undefined ? {} : {maxPartByteLength: request.payload.maxPartByteLength}),
+                    ...(request.payload.maxPartByteLength === undefined ? {} : { maxPartByteLength: request.payload.maxPartByteLength }),
                     ...(request.payload.maxPageWorkspaceBytes === undefined
                         ? {}
-                        : {maxPageWorkspaceBytes: request.payload.maxPageWorkspaceBytes}),
+                        : { maxPageWorkspaceBytes: request.payload.maxPageWorkspaceBytes }),
                 });
                 await session.open();
                 activeSession = session;
-                return {id: request.id, ok: true, available: true, createdScratch: true};
+                return { id: request.id, ok: true, available: true, createdScratch: true };
             } catch (error) {
                 const createdScratch = session?.hasCreatedScratch === true;
                 let cleanupError: unknown = null;
@@ -146,7 +146,7 @@ async function handleRequest(request: TBrowserTiffExportWorkerRequest): Promise<
                     if (cleanupError !== null && createdScratch) {
                         throw cleanupError;
                     }
-                    return {id: request.id, ok: true, available: false, createdScratch};
+                    return { id: request.id, ok: true, available: false, createdScratch };
                 }
                 throw error;
             }
@@ -155,21 +155,21 @@ async function handleRequest(request: TBrowserTiffExportWorkerRequest): Promise<
             if (activeSession === null) {
                 throw new Error('TIFF staging worker session is not active');
             }
-            const {completedPart} = await activeSession.appendPage(request.payload);
-            return {id: request.id, ok: true, completedPart};
+            const { completedPart } = await activeSession.appendPage(request.payload);
+            return { id: request.id, ok: true, completedPart };
         }
         case 'finish': {
             if (activeSession === null) {
-                return {id: request.id, ok: true, completedPart: null};
+                return { id: request.id, ok: true, completedPart: null };
             }
-            const {completedPart} = await activeSession.finish();
-            return {id: request.id, ok: true, completedPart};
+            const { completedPart } = await activeSession.finish();
+            return { id: request.id, ok: true, completedPart };
         }
         case 'remove-part': {
             if (activeSession !== null) {
                 await activeSession.removePart(request.payload.fileName);
             }
-            return {id: request.id, ok: true};
+            return { id: request.id, ok: true };
         }
         case 'cleanup': {
             const session = activeSession;
@@ -177,7 +177,7 @@ async function handleRequest(request: TBrowserTiffExportWorkerRequest): Promise<
             if (session !== null) {
                 await session.cleanup();
             }
-            return {id: request.id, ok: true};
+            return { id: request.id, ok: true };
         }
     }
 }

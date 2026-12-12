@@ -1,4 +1,4 @@
-import {createCanvas, loadImage} from '@napi-rs/canvas';
+import { createCanvas, loadImage } from '@napi-rs/canvas';
 
 /**
  * Decode an image through the diagnostic canvas path and expose one grayscale

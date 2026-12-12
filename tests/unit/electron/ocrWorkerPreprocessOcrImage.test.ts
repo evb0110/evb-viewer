@@ -1,10 +1,10 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     ScanCleanupEngineError,
     type IScanCleanupEngineRequest,
     type IScanCleanupEngineResult,
 } from '@electron/features/scan-cleanup/public/scanCleanupEngine';
-import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
+import { markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
 
 const mocks = vi.hoisted(() => ({
     runScanCleanupEngineCall: vi.fn(),
@@ -33,7 +33,7 @@ vi.mock('fs/promises', () => ({
     readFile: mocks.readFile,
     rm: mocks.rm,
 }));
-vi.mock('@contracts/scan-cleanup/nativeArtifactCodecs', () => ({decodeNativeScanCleanupOutputMetadataJson: mocks.decodeMetadata}));
+vi.mock('@contracts/scan-cleanup/nativeArtifactCodecs', () => ({ decodeNativeScanCleanupOutputMetadataJson: mocks.decodeMetadata }));
 
 function makeEngineResult(outputPath: string, metadataJson = '{}', width = 2, height = 1): IScanCleanupEngineResult {
     return {
@@ -74,43 +74,43 @@ describe('tryPreprocessOcrImage', () => {
         vi.clearAllMocks();
         mocks.getScanCleanupEngineIdentity.mockResolvedValue({
             engine: 'wasm',
-            modules: {single: 'a'.repeat(64), threads: null},
+            modules: { single: 'a'.repeat(64), threads: null },
             runner: '1',
         });
         mocks.releaseScanCleanupEngineLeaseWorkers.mockResolvedValue(undefined);
         mocks.runScanCleanupEngineCall.mockImplementation(async (request: IScanCleanupEngineRequest) =>
             makeEngineResult(request.outputs?.[0]?.path ?? '/clean.pnm'),
         );
-        mocks.stat.mockResolvedValue({size: 1024});
+        mocks.stat.mockResolvedValue({ size: 1024 });
         mocks.readFile.mockResolvedValue('{}');
         mocks.rm.mockResolvedValue(undefined);
-        mocks.decodeMetadata.mockReturnValue({inverseTransform: null});
+        mocks.decodeMetadata.mockReturnValue({ inverseTransform: null });
     });
 
     it('refuses raw-input fallback when preprocessing termination is unproven', async () => {
-        const {tryPreprocessOcrImage} = await import('@electron/features/ocr/pipeline/tryPreprocessOcrImage');
+        const { tryPreprocessOcrImage } = await import('@electron/features/ocr/pipeline/tryPreprocessOcrImage');
         const failure = markUnprovenNativeTermination(new Error('timeout'), 'worker remains alive');
         mocks.runScanCleanupEngineCall.mockRejectedValueOnce(failure);
         await expect(tryPreprocessOcrImage('/raw.png', '/clean.png', mocks.log, new AbortController().signal)).rejects.toBe(failure);
     });
 
-    it('keeps the 30-second preprocessing deadline and the raw-render diagnostic on timeout', async ({onTestFinished}) => {
+    it('keeps the 30-second preprocessing deadline and the raw-render diagnostic on timeout', async ({ onTestFinished }) => {
         vi.useFakeTimers();
         onTestFinished(() => {
             vi.useRealTimers();
         });
-        const {tryPreprocessOcrImage} = await import('@electron/features/ocr/pipeline/tryPreprocessOcrImage');
+        const { tryPreprocessOcrImage } = await import('@electron/features/ocr/pipeline/tryPreprocessOcrImage');
         const onDiagnostic = vi.fn();
         mocks.runScanCleanupEngineCall.mockImplementationOnce(
-            (_request, {timeoutMs}: {timeoutMs: number}) =>
+            (_request, { timeoutMs }: { timeoutMs: number }) =>
                 new Promise((_resolve, reject) => setTimeout(() => reject(new Error('cleanup timed out')), timeoutMs)),
         );
         const pending = tryPreprocessOcrImage('/raw.png', '/clean.pnm', mocks.log, new AbortController().signal, onDiagnostic);
         await vi.advanceTimersByTimeAsync(29_999);
-        expect(mocks.runScanCleanupEngineCall).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({timeoutMs: 30_000}));
+        expect(mocks.runScanCleanupEngineCall).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ timeoutMs: 30_000 }));
         expect(onDiagnostic).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
-        await expect(pending).resolves.toEqual({path: '/raw.png'});
+        await expect(pending).resolves.toEqual({ path: '/raw.png' });
         expect(onDiagnostic).toHaveBeenCalledExactlyOnceWith({
             code: 'OCR_PREPROCESSING_FAILED',
             severity: 'warning',
@@ -126,8 +126,8 @@ describe('tryPreprocessOcrImage', () => {
                 [0, 0, 1],
             ],
         };
-        mocks.decodeMetadata.mockReturnValue({inverseTransform});
-        const {tryPreprocessOcrImage} = await import('@electron/features/ocr/pipeline/tryPreprocessOcrImage');
+        mocks.decodeMetadata.mockReturnValue({ inverseTransform });
+        const { tryPreprocessOcrImage } = await import('@electron/features/ocr/pipeline/tryPreprocessOcrImage');
 
         await expect(tryPreprocessOcrImage('/tmp/raw.png', '/tmp/clean.pnm', mocks.log, new AbortController().signal)).resolves.toEqual({
             path: '/tmp/clean.pnm',
@@ -146,33 +146,33 @@ describe('tryPreprocessOcrImage', () => {
                 ],
             },
         });
-        const {tryPreprocessOcrImage} = await import('@electron/features/ocr/pipeline/tryPreprocessOcrImage');
+        const { tryPreprocessOcrImage } = await import('@electron/features/ocr/pipeline/tryPreprocessOcrImage');
         const onDiagnostic = vi.fn();
 
         await expect(
             tryPreprocessOcrImage('/tmp/raw.png', '/tmp/clean.pnm', mocks.log, new AbortController().signal, onDiagnostic),
-        ).resolves.toEqual({path: '/tmp/raw.png'});
+        ).resolves.toEqual({ path: '/tmp/raw.png' });
         expect(mocks.log).toHaveBeenCalledWith('warn', expect.stringContaining('metadata is unusable'));
         expect(onDiagnostic).toHaveBeenCalledTimes(1);
-        expect(onDiagnostic).toHaveBeenCalledWith(expect.objectContaining({code: 'OCR_PREPROCESSING_FAILED'}));
+        expect(onDiagnostic).toHaveBeenCalledWith(expect.objectContaining({ code: 'OCR_PREPROCESSING_FAILED' }));
     });
 
     it('uses raw render with OCR_PREPROCESSING_UNAVAILABLE when the Wasm module identity is unavailable or fails integrity check', async () => {
-        const {tryPreprocessOcrImage} = await import('@electron/features/ocr/pipeline/tryPreprocessOcrImage');
+        const { tryPreprocessOcrImage } = await import('@electron/features/ocr/pipeline/tryPreprocessOcrImage');
         mocks.getScanCleanupEngineIdentity.mockResolvedValueOnce(null);
         const onDiagnostic = vi.fn();
         await expect(
             tryPreprocessOcrImage('/tmp/raw.png', '/tmp/clean.pnm', mocks.log, new AbortController().signal, onDiagnostic),
-        ).resolves.toEqual({path: '/tmp/raw.png'});
+        ).resolves.toEqual({ path: '/tmp/raw.png' });
         expect(mocks.runScanCleanupEngineCall).not.toHaveBeenCalled();
-        expect(onDiagnostic).toHaveBeenCalledWith(expect.objectContaining({code: 'OCR_PREPROCESSING_UNAVAILABLE'}));
+        expect(onDiagnostic).toHaveBeenCalledWith(expect.objectContaining({ code: 'OCR_PREPROCESSING_UNAVAILABLE' }));
 
         onDiagnostic.mockClear();
         mocks.runScanCleanupEngineCall.mockRejectedValueOnce(new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'digest mismatch'));
         await expect(
             tryPreprocessOcrImage('/tmp/raw.png', '/tmp/clean.pnm', mocks.log, new AbortController().signal, onDiagnostic),
-        ).resolves.toEqual({path: '/tmp/raw.png'});
-        expect(onDiagnostic).toHaveBeenCalledWith(expect.objectContaining({code: 'OCR_PREPROCESSING_UNAVAILABLE'}));
+        ).resolves.toEqual({ path: '/tmp/raw.png' });
+        expect(onDiagnostic).toHaveBeenCalledWith(expect.objectContaining({ code: 'OCR_PREPROCESSING_UNAVAILABLE' }));
     });
 
     it('falls back to raw render with OCR_PREPROCESSING_GEOMETRY_CHANGED when cleaned dimensions differ (K3)', async () => {
@@ -183,12 +183,12 @@ describe('tryPreprocessOcrImage', () => {
             return {
                 read: async (buffer: Buffer, offset: number, length: number, position: number) => {
                     const bytesRead = source.copy(buffer, offset, position, Math.min(source.length, position + length));
-                    return {bytesRead};
+                    return { bytesRead };
                 },
                 close: async () => undefined,
             };
         });
-        const {prepareOcrPageRasterFile} = await import('@electron/features/ocr/pipeline/tryPreprocessOcrImage');
+        const { prepareOcrPageRasterFile } = await import('@electron/features/ocr/pipeline/tryPreprocessOcrImage');
         const result = await prepareOcrPageRasterFile({
             renderedPath: '/tmp/page-geom.ppm',
             pageNumber: 1,
@@ -200,7 +200,7 @@ describe('tryPreprocessOcrImage', () => {
         expect(result).toEqual({
             width: 100,
             height: 200,
-            image: {kind: 'file', path: '/tmp/page-geom.ppm', width: 100, height: 200},
+            image: { kind: 'file', path: '/tmp/page-geom.ppm', width: 100, height: 200 },
             diagnostic: expect.objectContaining({
                 code: 'OCR_PREPROCESSING_GEOMETRY_CHANGED',
                 pageNumber: 1,
@@ -215,13 +215,13 @@ describe('tryPreprocessOcrImage', () => {
         mocks.open.mockResolvedValue({
             read: async (buffer: Buffer, offset: number, length: number, position: number) => {
                 const bytesRead = pngHeader.copy(buffer, offset, position, Math.min(pngHeader.length, position + length));
-                return {bytesRead};
+                return { bytesRead };
             },
             close: async () => undefined,
         });
         mocks.readFile.mockResolvedValue(pngHeader);
-        const {prepareOcrPageRaster, prepareOcrPageRasterFile} = await import('@electron/features/ocr/pipeline/tryPreprocessOcrImage');
-        const {OcrRasterFormatError} = await import('@electron/features/ocr/main/ocrEngineImage');
+        const { prepareOcrPageRaster, prepareOcrPageRasterFile } = await import('@electron/features/ocr/pipeline/tryPreprocessOcrImage');
+        const { OcrRasterFormatError } = await import('@electron/features/ocr/main/ocrEngineImage');
         const input = {
             renderedPath: '/tmp/page.png',
             pageNumber: 1,
@@ -230,8 +230,8 @@ describe('tryPreprocessOcrImage', () => {
             signal: new AbortController().signal,
         };
 
-        await expect(prepareOcrPageRasterFile({...input, cleanupMode: 'clean'})).rejects.toBeInstanceOf(OcrRasterFormatError);
-        await expect(prepareOcrPageRaster({...input, cleanupMode: undefined})).rejects.toMatchObject({
+        await expect(prepareOcrPageRasterFile({ ...input, cleanupMode: 'clean' })).rejects.toBeInstanceOf(OcrRasterFormatError);
+        await expect(prepareOcrPageRaster({ ...input, cleanupMode: undefined })).rejects.toMatchObject({
             code: 'OCR_RASTER_NOT_PNM',
             path: '/tmp/page.png',
         });
@@ -243,7 +243,7 @@ describe('tryPreprocessOcrImage', () => {
         mocks.runScanCleanupEngineCall.mockRejectedValue(abortError);
         const controller = new AbortController();
         controller.abort(abortError);
-        const {tryPreprocessOcrImage} = await import('@electron/features/ocr/pipeline/tryPreprocessOcrImage');
+        const { tryPreprocessOcrImage } = await import('@electron/features/ocr/pipeline/tryPreprocessOcrImage');
 
         const onDiagnostic = vi.fn();
         await expect(tryPreprocessOcrImage('/tmp/raw.png', '/tmp/clean.pnm', mocks.log, controller.signal, onDiagnostic)).rejects.toBe(
@@ -263,7 +263,7 @@ describe('tryPreprocessOcrImage', () => {
         mocks.open.mockImplementation(async () => ({
             read: async (buffer: Buffer, offset: number, length: number, position: number) => {
                 const bytesRead = renderedPpm.copy(buffer, offset, position, Math.min(renderedPpm.length, position + length));
-                return {bytesRead};
+                return { bytesRead };
             },
             close: async () => undefined,
         }));
@@ -281,7 +281,7 @@ describe('tryPreprocessOcrImage', () => {
             maxInteractiveJobResources: MAIN_JOB_BROKER_MAX_INTERACTIVE_JOB_RESOURCES,
             interactiveReserve: MAIN_JOB_BROKER_INTERACTIVE_RESERVE,
         });
-        const {prepareOcrPageRasterFile} = await import('@electron/features/ocr/pipeline/tryPreprocessOcrImage');
+        const { prepareOcrPageRasterFile } = await import('@electron/features/ocr/pipeline/tryPreprocessOcrImage');
 
         // 1. Idle broker: 1-page clean OCR requests all 4 threads with exclusivePage: true.
         await prepareOcrPageRasterFile({
@@ -408,7 +408,7 @@ describe('tryPreprocessOcrImage', () => {
             return {
                 read: async (buffer: Buffer, offset: number, length: number, position: number) => {
                     const bytesRead = source.copy(buffer, offset, position, Math.min(source.length, position + length));
-                    return {bytesRead};
+                    return { bytesRead };
                 },
                 close: async () => undefined,
             };
@@ -421,10 +421,10 @@ describe('tryPreprocessOcrImage', () => {
         };
         mocks.runScanCleanupEngineCall.mockImplementationOnce(async (request: IScanCleanupEngineRequest) => ({
             ...makeEngineResult(request.outputs?.[0]?.path ?? '/tmp/clean.pnm', '{}', 100, 200),
-            detailsJson: JSON.stringify({orientation}),
+            detailsJson: JSON.stringify({ orientation }),
         }));
 
-        const {prepareOcrPageRasterFile} = await import('@electron/features/ocr/pipeline/tryPreprocessOcrImage');
+        const { prepareOcrPageRasterFile } = await import('@electron/features/ocr/pipeline/tryPreprocessOcrImage');
         const withFused = await prepareOcrPageRasterFile({
             renderedPath: '/tmp/page-fused.ppm',
             pageNumber: 1,
@@ -441,7 +441,7 @@ describe('tryPreprocessOcrImage', () => {
         // Malformed orientation details must NOT degrade preprocessing to raw fallback.
         mocks.runScanCleanupEngineCall.mockImplementationOnce(async (request: IScanCleanupEngineRequest) => ({
             ...makeEngineResult(request.outputs?.[0]?.path ?? '/tmp/clean.pnm', '{}', 100, 200),
-            detailsJson: JSON.stringify({orientation: {detectedDegrees: 45, confidence: 2, hasText: -1, probabilities: [1]}}),
+            detailsJson: JSON.stringify({ orientation: { detectedDegrees: 45, confidence: 2, hasText: -1, probabilities: [1] } }),
         }));
         const withInvalidDetails = await prepareOcrPageRasterFile({
             renderedPath: '/tmp/page-bad-orient.ppm',

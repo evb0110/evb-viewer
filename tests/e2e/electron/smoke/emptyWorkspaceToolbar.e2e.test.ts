@@ -1,10 +1,10 @@
-import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {expect, it} from 'vitest';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {createMultiPageTextFixturePdf} from '@tests/e2e/electron/helpers/fixtures';
-import {openPdfInApp, waitForPdfLoaded} from '@tests/e2e/electron/helpers/viewerCore';
+import { clickAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { expect, it } from 'vitest';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { createMultiPageTextFixturePdf } from '@tests/e2e/electron/helpers/fixtures';
+import { openPdfInApp, waitForPdfLoaded } from '@tests/e2e/electron/helpers/viewerCore';
 
-const sessions = createElectronE2ESessionFixture({sessionName: () => `e2e-empty-workspace-toolbar-${Date.now()}`});
+const sessions = createElectronE2ESessionFixture({ sessionName: () => `e2e-empty-workspace-toolbar-${Date.now()}` });
 
 // I1, #1608: the real tab menu must acknowledge a rejected clipboard write.
 // This is the one real-app regression for the shared clipboard/shell pattern.
@@ -27,7 +27,7 @@ it('#1608 shows feedback when Copy path is denied by the clipboard', async () =>
         });
     });
     try {
-        await clickAsUser(session.page, '.tab.is-active[data-tab-id]', {button: 'right'});
+        await clickAsUser(session.page, '.tab.is-active[data-tab-id]', { button: 'right' });
         await clickAsUser(session.page, '[data-tab-command="copy-path"]');
         await expect
             .poll(
@@ -35,7 +35,7 @@ it('#1608 shows feedback when Copy path is denied by the clipboard', async () =>
                     session.page.$$eval('[role="status"], [role="alert"]', (nodes) =>
                         nodes.map((node) => node.textContent ?? '').join(' '),
                     ),
-                {timeout: 1_000},
+                { timeout: 1_000 },
             )
             .toMatch(
                 /(?:failed|unable|could not|denied|not allowed).*(?:cop|clipboard)|(?:cop|clipboard).*(?:failed|unable|could not|denied|not allowed)/i,

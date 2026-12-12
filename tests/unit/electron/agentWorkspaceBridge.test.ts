@@ -1,16 +1,16 @@
-import {EventEmitter} from 'events';
-import type {BrowserWindow, IpcMainInvokeEvent, WebContents} from 'electron';
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import type {IAgentWorkspaceSnapshot, IAgentWorkspaceSnapshotRequest} from '@contracts/agent';
-import {AGENT_PLATFORM_FEATURE} from '@contracts/agentPlatformFeature';
-import {requireIsoTimestamp} from '@contracts/timestamps';
-import {requireTabId} from '@contracts/windowTabs';
-import {requireSessionId} from '@contracts/shared';
+import { EventEmitter } from 'events';
+import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from 'electron';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { IAgentWorkspaceSnapshot, IAgentWorkspaceSnapshotRequest } from '@contracts/agent';
+import { AGENT_PLATFORM_FEATURE } from '@contracts/agentPlatformFeature';
+import { requireIsoTimestamp } from '@contracts/timestamps';
+import { requireTabId } from '@contracts/windowTabs';
+import { requireSessionId } from '@contracts/shared';
 import type * as AgentWorkspaceBridgeModule from '@electron/features/agent/workspaceBridge';
 
-const mocks = vi.hoisted(() => ({fromWebContents: vi.fn()}));
+const mocks = vi.hoisted(() => ({ fromWebContents: vi.fn() }));
 
-vi.mock('electron', () => ({BrowserWindow: {fromWebContents: mocks.fromWebContents}}));
+vi.mock('electron', () => ({ BrowserWindow: { fromWebContents: mocks.fromWebContents } }));
 
 const {
     DEFAULT_AGENT_REQUEST_TIMEOUT_MS,
@@ -78,10 +78,10 @@ function createResponseEvent(window: IFakeWindow): Pick<IpcMainInvokeEvent, 'sen
     if (!isWebContentsTestDouble(window.webContents)) {
         throw new Error('Invalid WebContents test double');
     }
-    return {sender: window.webContents};
+    return { sender: window.webContents };
 }
 
-function isSnapshotRequest(value: unknown): value is IAgentWorkspaceSnapshotRequest & {windowId: number} {
+function isSnapshotRequest(value: unknown): value is IAgentWorkspaceSnapshotRequest & { windowId: number } {
     return (
         typeof value === 'object' &&
         value !== null &&
@@ -141,7 +141,7 @@ describe('agent workspace bridge', () => {
             toBrowserWindow(window),
             {
                 name: 'activate_tab',
-                arguments: {tabId: requireTabId('tab-1')},
+                arguments: { tabId: requireTabId('tab-1') },
             },
             30_000,
         );
@@ -158,7 +158,7 @@ describe('agent workspace bridge', () => {
             toBrowserWindow(window),
             {
                 name: 'activate_tab',
-                arguments: {tabId: requireTabId('tab-1')},
+                arguments: { tabId: requireTabId('tab-1') },
             },
             DEFAULT_AGENT_REQUEST_TIMEOUT_MS,
             undefined,
@@ -179,7 +179,7 @@ describe('agent workspace bridge', () => {
             toBrowserWindow(window),
             {
                 name: 'activate_tab',
-                arguments: {tabId: requireTabId('tab-1')},
+                arguments: { tabId: requireTabId('tab-1') },
             },
             DEFAULT_AGENT_REQUEST_TIMEOUT_MS,
             undefined,
@@ -221,7 +221,7 @@ describe('agent workspace bridge', () => {
                 revision: 1,
                 snapshot: firstSnapshot,
             }),
-        ).toEqual({accepted: true});
+        ).toEqual({ accepted: true });
         await expect(firstPending).resolves.toBe(firstSnapshot);
 
         window.webContents.emit('did-start-navigation', {}, 'app://reload', false, true);
@@ -240,7 +240,7 @@ describe('agent workspace bridge', () => {
                 revision: 1,
                 snapshot: secondSnapshot,
             }),
-        ).toEqual({accepted: true});
+        ).toEqual({ accepted: true });
         await expect(secondPending).resolves.toBe(secondSnapshot);
     });
 
@@ -261,7 +261,7 @@ describe('agent workspace bridge', () => {
                 revision: 7,
                 snapshot,
             }),
-        ).toEqual({accepted: true});
+        ).toEqual({ accepted: true });
         await expect(firstPending).resolves.toBe(snapshot);
 
         const secondPending = requestAgentWorkspaceSnapshot(toBrowserWindow(window), 30_000);
@@ -276,7 +276,7 @@ describe('agent workspace bridge', () => {
                 revision: 7,
                 unchanged: true,
             }),
-        ).toEqual({accepted: true});
+        ).toEqual({ accepted: true });
         await expect(secondPending).resolves.toBe(snapshot);
     });
 
@@ -293,7 +293,7 @@ describe('agent workspace bridge', () => {
                 windowId: request.windowId,
                 ok: true,
                 revision: 7,
-                snapshot: {tabs: []},
+                snapshot: { tabs: [] },
             }),
         ).toEqual({
             accepted: false,
@@ -318,7 +318,7 @@ describe('agent workspace bridge', () => {
                 revision: 8,
                 snapshot,
             }),
-        ).toEqual({accepted: true});
+        ).toEqual({ accepted: true });
 
         await expect(nextPending).resolves.toBe(snapshot);
     });
@@ -399,7 +399,7 @@ describe('agent workspace bridge', () => {
         mocks.fromWebContents.mockReturnValue(window);
         const pending = requestAgentCommand(toBrowserWindow(window), {
             name: 'activate_tab',
-            arguments: {tabId: requireTabId('tab-1')},
+            arguments: { tabId: requireTabId('tab-1') },
         });
         const requestId = getCommandRequestId(window);
 
@@ -426,7 +426,7 @@ describe('agent workspace bridge', () => {
             toBrowserWindow(window),
             {
                 name: 'activate_tab',
-                arguments: {tabId: requireTabId('tab-1')},
+                arguments: { tabId: requireTabId('tab-1') },
             },
             undefined,
             undefined,
@@ -453,7 +453,7 @@ describe('agent workspace bridge', () => {
         });
         order.push('ack');
 
-        expect(ack).toEqual({accepted: true});
+        expect(ack).toEqual({ accepted: true });
         expect(onSuccessor).toHaveBeenCalledWith(successor);
         expect(order).toEqual(['successor', 'ack']);
         await expect(pending).resolves.toEqual({});
@@ -467,7 +467,7 @@ describe('agent workspace bridge', () => {
             toBrowserWindow(window),
             {
                 name: 'run_action',
-                arguments: {id: 'ocr.start'},
+                arguments: { id: 'ocr.start' },
             },
             undefined,
             undefined,
@@ -493,7 +493,7 @@ describe('agent workspace bridge', () => {
             successor,
         });
 
-        expect(ack).toEqual({accepted: true});
+        expect(ack).toEqual({ accepted: true });
         expect(onSuccessor).toHaveBeenCalledWith(successor);
         await expect(pending).rejects.toThrow('Post-commit step failed.');
     });

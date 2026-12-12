@@ -1,16 +1,16 @@
 // @vitest-environment happy-dom
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {SCAN_CLEANUP_NATIVE_PROTOCOL_VERSION} from '@contracts/scan-cleanup/nativeProtocolV3';
-import {requireRequestId} from '@contracts/shared';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { SCAN_CLEANUP_NATIVE_PROTOCOL_VERSION } from '@contracts/scan-cleanup/nativeProtocolV3';
+import { requireRequestId } from '@contracts/shared';
 import type {
     IScanCleanupPlatformCapability,
     IScanCleanupPreviewRequest,
     IScanCleanupRawPreviewEvent,
     TScanCleanupPreviewWireResult,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {FULL_SCAN_CLEANUP_SUPPORT} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
+import { FULL_SCAN_CLEANUP_SUPPORT } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
 import {
     SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX,
     SCAN_CLEANUP_PREVIEW_MAX_PIXELS as CONTRACT_PREVIEW_MAX_PIXELS,
@@ -26,32 +26,32 @@ import {
     composeScanCleanupHostRasterRoi,
     resolveScanCleanupHostPageGeometry,
 } from '@evb/scan-cleanup/core/policy/scanCleanupPopplerRenderPlan';
-import {planScanCleanupDetailPreview} from '@evb/scan-cleanup/core/policy/scanCleanupPreviewPolicy';
-import type {IOpenRangePdfDocumentOptions} from '@app/platform/browser-api/openRangePdfDocument';
-import {createAsyncRangeBlockReader} from '@app/platform/browser-api/rangePdfBlockCache';
+import { planScanCleanupDetailPreview } from '@evb/scan-cleanup/core/policy/scanCleanupPreviewPolicy';
+import type { IOpenRangePdfDocumentOptions } from '@app/platform/browser-api/openRangePdfDocument';
+import { createAsyncRangeBlockReader } from '@app/platform/browser-api/rangePdfBlockCache';
 import * as browserPdfRaster from '@app/platform/browser-api/browserPdfRaster';
 import * as browserScanCleanupWorkerClient from '@app/platform/browser-api/browserScanCleanupWorkerClient';
-import {createDesktopScanCleanupRendererPreview} from '@app/platform/browser-api/createDesktopScanCleanupPageInput';
-import {createScanCleanupRendererPreview} from '@app/platform/browser-api/createScanCleanupRendererPreview';
-import type {IScanCleanupPreviewPageInput} from '@app/platform/browser-api/browserScanCleanupJob';
+import { createDesktopScanCleanupRendererPreview } from '@app/platform/browser-api/createDesktopScanCleanupPageInput';
+import { createScanCleanupRendererPreview } from '@app/platform/browser-api/createScanCleanupRendererPreview';
+import type { IScanCleanupPreviewPageInput } from '@app/platform/browser-api/browserScanCleanupJob';
 import * as browserScanCleanupJob from '@app/platform/browser-api/browserScanCleanupJob';
-import type {IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
-import {getScanCleanupCapability} from '@app/utils/getScanCleanupCapability';
-import {setBrowserPlatformApi} from '@app/utils/platform';
-import type {IPlatformApi} from '@contracts/platformApi';
+import type { IPdfDocument, IPdfPage } from '@app/types/pdfDocument';
+import { getScanCleanupCapability } from '@app/utils/getScanCleanupCapability';
+import { setBrowserPlatformApi } from '@app/utils/platform';
+import type { IPlatformApi } from '@contracts/platformApi';
 
 const openRangePdfDocument = vi.hoisted(() => vi.fn<(options: IOpenRangePdfDocumentOptions) => Promise<IPdfDocument>>());
-vi.mock('@app/platform/browser-api/openRangePdfDocument', () => ({openRangePdfDocument}));
+vi.mock('@app/platform/browser-api/openRangePdfDocument', () => ({ openRangePdfDocument }));
 
 function mockPageRead(loadingTaskDestroy: () => Promise<void>) {
-    openRangePdfDocument.mockImplementation(async ({readRange, signal}) => {
+    openRangePdfDocument.mockImplementation(async ({ readRange, signal }) => {
         await readRange(0, 256, signal);
         return {
             getPage: async () => {
                 await readRange(256, 256, signal);
                 throw new Error('Unexpected successful page read');
             },
-            loadingTask: {destroy: loadingTaskDestroy},
+            loadingTask: { destroy: loadingTaskDestroy },
         } as unknown as IPdfDocument;
     });
 }
@@ -73,7 +73,7 @@ function samplePreviewRequest(overrides: Partial<IScanCleanupPreviewRequest> = {
             crop: true,
             matchPageSize: false,
             pageAlignment: 'top-center',
-            marginsMm: {leftMm: 5, topMm: 5, rightMm: 5, bottomMm: 5},
+            marginsMm: { leftMm: 5, topMm: 5, rightMm: 5, bottomMm: 5 },
             despeckle: true,
             skipBlankPages: false,
             pageOverrides: {},
@@ -113,8 +113,8 @@ function fakePreviewRendering(pageNumber: number): browserScanCleanupJob.IBrowse
                 heightPoints: 792,
                 rotation: 0,
             },
-            raw: {width: 100, height: 140, dpi: 150},
-            source: {ppm: new Uint8Array(16), width: 100, height: 140, dpi: 150},
+            raw: { width: 100, height: 140, dpi: 150 },
+            source: { ppm: new Uint8Array(16), width: 100, height: 140, dpi: 150 },
             sourceDpiCandidate: 150,
             sourceRasterDetected: true,
             outputMode: 'bw',
@@ -149,7 +149,7 @@ function stubPageInput(): IScanCleanupPreviewPageInput {
         accumulator: null,
         rasterizedByMatching: false,
         warningEvents: [],
-        renderRaster: async () => ({ppm: new Uint8Array(16), width: 100, height: 140, dpi: 150}),
+        renderRaster: async () => ({ ppm: new Uint8Array(16), width: 100, height: 140, dpi: 150 }),
     };
 }
 
@@ -227,7 +227,7 @@ describe('scan-cleanup 4 MP preview cap policy', () => {
         const plan = planScanCleanupDetailPreview({
             request: detailRequest,
             pageSize,
-            baseRaw: {width: 1275, height: 1650, dpi: 150},
+            baseRaw: { width: 1275, height: 1650, dpi: 150 },
             baseRenderDpi: 150,
             sourceDpiCandidate: 600,
             sourceRasterDetected: true,
@@ -237,10 +237,10 @@ describe('scan-cleanup 4 MP preview cap policy', () => {
                     half: 'full',
                     layoutClassification: 'single-uncut-page',
                     layoutConfidence: 0.9,
-                    sourceRegion: {xPx: 0, yPx: 0, widthPx: 1275, heightPx: 1650},
-                    contentBox: {xPx: 0, yPx: 0, widthPx: 1275, heightPx: 1650},
-                    cropRect: {xPx: 0, yPx: 0, widthPx: 1275, heightPx: 1650},
-                    appliedMargins: {leftPx: 0, topPx: 0, rightPx: 0, bottomPx: 0},
+                    sourceRegion: { xPx: 0, yPx: 0, widthPx: 1275, heightPx: 1650 },
+                    contentBox: { xPx: 0, yPx: 0, widthPx: 1275, heightPx: 1650 },
+                    cropRect: { xPx: 0, yPx: 0, widthPx: 1275, heightPx: 1650 },
+                    appliedMargins: { leftPx: 0, topPx: 0, rightPx: 0, bottomPx: 0 },
                     outputWidthPx: 1275,
                     outputHeightPx: 1650,
                     canvasWidthPx: 1275,
@@ -287,7 +287,7 @@ describe('createScanCleanupRendererPreview', () => {
         const releaseFirstCleanup = Promise.withResolvers<void>();
         const renderSpy = vi
             .spyOn(browserScanCleanupJob, 'renderBrowserScanCleanupWorkspacePreview')
-            .mockImplementation(async ({request, signal, emitRaw}) => {
+            .mockImplementation(async ({ request, signal, emitRaw }) => {
                 events.push(`start:${String(request.pageNumber)}`);
                 emitRaw({
                     ownerId: request.ownerId,
@@ -311,7 +311,7 @@ describe('createScanCleanupRendererPreview', () => {
                                     reject(new DOMException('aborted', 'AbortError'));
                                 });
                             },
-                            {once: true},
+                            { once: true },
                         );
                     });
                 }
@@ -331,7 +331,7 @@ describe('createScanCleanupRendererPreview', () => {
         owner.onPreviewRaw((event) => rawEvents.push(event));
 
         // Speculative non-visible request is declined immediately without invoking openPage/render.
-        await expect(owner.preview(samplePreviewRequest({visible: false}))).resolves.toEqual({canceled: true});
+        await expect(owner.preview(samplePreviewRequest({ visible: false }))).resolves.toEqual({ canceled: true });
         expect(renderSpy).not.toHaveBeenCalled();
 
         // Stale detail without a retained base returns staleBase immediately.
@@ -342,44 +342,54 @@ describe('createScanCleanupRendererPreview', () => {
                         basePreviewId: 'missing-base',
                         outputMode: 'bw',
                         viewports: {
-                            full: {xNormalized: 0, yNormalized: 0, widthNormalized: 0.5, heightNormalized: 0.5, rotationDegrees: 0},
+                            full: { xNormalized: 0, yNormalized: 0, widthNormalized: 0.5, heightNormalized: 0.5, rotationDegrees: 0 },
                         },
                     },
                 }),
             ),
-        ).resolves.toEqual({canceled: true, staleBase: true});
+        ).resolves.toEqual({ canceled: true, staleBase: true });
 
         // Two identical base requests share one render and each resolves with its own requestId.
         const sharedGate = Promise.withResolvers<void>();
         const sharedStarted = Promise.withResolvers<void>();
-        renderSpy.mockImplementationOnce(async ({request}) => {
+        renderSpy.mockImplementationOnce(async ({ request }) => {
             sharedStarted.resolve();
             await sharedGate.promise;
             return fakePreviewRendering(request.pageNumber);
         });
-        const sharedA = owner.preview(samplePreviewRequest({requestId: requireRequestId('req-share-a'), pageNumber: requirePageNumber(1)}));
+        const sharedA = owner.preview(
+            samplePreviewRequest({ requestId: requireRequestId('req-share-a'), pageNumber: requirePageNumber(1) }),
+        );
         await sharedStarted.promise;
-        const sharedB = owner.preview(samplePreviewRequest({requestId: requireRequestId('req-share-b'), pageNumber: requirePageNumber(1)}));
+        const sharedB = owner.preview(
+            samplePreviewRequest({ requestId: requireRequestId('req-share-b'), pageNumber: requirePageNumber(1) }),
+        );
         expect(renderSpy).toHaveBeenCalledTimes(1);
         sharedGate.resolve();
         const [sharedResultA, sharedResultB] = await Promise.all([sharedA, sharedB]);
-        expect(sharedResultA).toMatchObject({requestId: 'req-share-a', pageNumber: 1});
-        expect(sharedResultB).toMatchObject({requestId: 'req-share-b', pageNumber: 1});
+        expect(sharedResultA).toMatchObject({ requestId: 'req-share-a', pageNumber: 1 });
+        expect(sharedResultB).toMatchObject({ requestId: 'req-share-b', pageNumber: 1 });
         expect(renderSpy).toHaveBeenCalledTimes(1);
 
         // Superseding with page 2 aborts page 1 and waits for page 1 retirement before starting page 2.
-        const firstPromise = owner.preview(samplePreviewRequest({requestId: requireRequestId('req-a'), pageNumber: requirePageNumber(1)}));
+        const firstPromise = owner.preview(
+            samplePreviewRequest({ requestId: requireRequestId('req-a'), pageNumber: requirePageNumber(1) }),
+        );
         await firstGate.promise;
-        const joinedPromise = owner.preview(samplePreviewRequest({requestId: requireRequestId('req-b'), pageNumber: requirePageNumber(1)}));
+        const joinedPromise = owner.preview(
+            samplePreviewRequest({ requestId: requireRequestId('req-b'), pageNumber: requirePageNumber(1) }),
+        );
         expect(renderSpy).toHaveBeenCalledTimes(2);
 
-        const secondPromise = owner.preview(samplePreviewRequest({requestId: requireRequestId('req-c'), pageNumber: requirePageNumber(2)}));
+        const secondPromise = owner.preview(
+            samplePreviewRequest({ requestId: requireRequestId('req-c'), pageNumber: requirePageNumber(2) }),
+        );
         await vi.waitFor(() => expect(events).toContain('abort:1'));
         expect(events).not.toContain('start:2');
 
         releaseFirstCleanup.resolve();
-        await expect(firstPromise).resolves.toEqual({canceled: true});
-        await expect(joinedPromise).resolves.toEqual({canceled: true});
+        await expect(firstPromise).resolves.toEqual({ canceled: true });
+        await expect(joinedPromise).resolves.toEqual({ canceled: true });
         const secondResult = await secondPromise;
         expect(secondResult.canceled).not.toBe(true);
         if (secondResult.canceled !== true) {
@@ -397,7 +407,7 @@ describe('createScanCleanupRendererPreview', () => {
         const firstStarted = Promise.withResolvers<void>();
         const releaseFirstRetire = Promise.withResolvers<void>();
 
-        vi.spyOn(browserScanCleanupJob, 'renderBrowserScanCleanupWorkspacePreview').mockImplementation(async ({request, signal}) => {
+        vi.spyOn(browserScanCleanupJob, 'renderBrowserScanCleanupWorkspacePreview').mockImplementation(async ({ request, signal }) => {
             events.push(`start:${request.ownerId}`);
             if (request.ownerId === 'tab-A') {
                 firstStarted.resolve();
@@ -411,7 +421,7 @@ describe('createScanCleanupRendererPreview', () => {
                                 reject(new DOMException('aborted', 'AbortError'));
                             });
                         },
-                        {once: true},
+                        { once: true },
                     );
                 });
             }
@@ -427,7 +437,7 @@ describe('createScanCleanupRendererPreview', () => {
         });
 
         const tabAPromise = owner.preview(
-            samplePreviewRequest({ownerId: 'tab-A', sourcePdfPath: '/docs/a.pdf', requestId: requireRequestId('req-a')}),
+            samplePreviewRequest({ ownerId: 'tab-A', sourcePdfPath: '/docs/a.pdf', requestId: requireRequestId('req-a') }),
         );
         await firstStarted.promise;
 
@@ -440,7 +450,7 @@ describe('createScanCleanupRendererPreview', () => {
         await vi.waitFor(() => expect(events).toContain('abort:tab-A'));
 
         const tabBPromise = owner.preview(
-            samplePreviewRequest({ownerId: 'tab-B', sourcePdfPath: '/docs/b.pdf', requestId: requireRequestId('req-b')}),
+            samplePreviewRequest({ ownerId: 'tab-B', sourcePdfPath: '/docs/b.pdf', requestId: requireRequestId('req-b') }),
         );
         await Promise.resolve();
         await Promise.resolve();
@@ -448,14 +458,14 @@ describe('createScanCleanupRendererPreview', () => {
 
         releaseFirstRetire.resolve();
         await expect(cancelPromise).resolves.toBe(true);
-        await expect(tabAPromise).resolves.toEqual({canceled: true});
+        await expect(tabAPromise).resolves.toEqual({ canceled: true });
         const tabBResult = await tabBPromise;
         expect(tabBResult.canceled).not.toBe(true);
         expect(events).toEqual(['start:tab-A', 'abort:tab-A', 'retired:tab-A', 'start:tab-B', 'done:tab-B']);
     });
 
     it('propagates 4 MP preview maxPixels and maxDimensionPx into B&W base and detail worker render options', async () => {
-        const observedOptions: Array<{kind: 'base' | 'detail'; maxPixels: number; maxDimensionPx: number}> = [];
+        const observedOptions: Array<{ kind: 'base' | 'detail'; maxPixels: number; maxDimensionPx: number }> = [];
         const baseOutputMeta = {
             version: SCAN_CLEANUP_NATIVE_PROTOCOL_VERSION,
             sourcePageIndex: 0,
@@ -464,10 +474,10 @@ describe('createScanCleanupRendererPreview', () => {
             layoutClassification: 'single-uncut-page',
             layoutConfidence: 0.95,
             outputMode: 'bw',
-            sourceRegion: {xPx: 0, yPx: 0, widthPx: 1275, heightPx: 1650},
-            contentBox: {xPx: 0, yPx: 0, widthPx: 1275, heightPx: 1650},
-            cropRect: {xPx: 0, yPx: 0, widthPx: 1275, heightPx: 1650},
-            appliedMargins: {leftPx: 0, topPx: 0, rightPx: 0, bottomPx: 0},
+            sourceRegion: { xPx: 0, yPx: 0, widthPx: 1275, heightPx: 1650 },
+            contentBox: { xPx: 0, yPx: 0, widthPx: 1275, heightPx: 1650 },
+            cropRect: { xPx: 0, yPx: 0, widthPx: 1275, heightPx: 1650 },
+            appliedMargins: { leftPx: 0, topPx: 0, rightPx: 0, bottomPx: 0 },
             outputWidthPx: 1275,
             outputHeightPx: 1650,
             canvasWidthPx: 1275,
@@ -515,10 +525,10 @@ describe('createScanCleanupRendererPreview', () => {
             outputs: [
                 {
                     half: 'full',
-                    sourceRegion: {xPx: 0, yPx: 0, widthPx: 1275, heightPx: 1650},
-                    contentBox: {xPx: 0, yPx: 0, widthPx: 1275, heightPx: 1650},
-                    cropRect: {xPx: 0, yPx: 0, widthPx: 1275, heightPx: 1650},
-                    appliedMargins: {leftPx: 0, topPx: 0, rightPx: 0, bottomPx: 0},
+                    sourceRegion: { xPx: 0, yPx: 0, widthPx: 1275, heightPx: 1650 },
+                    contentBox: { xPx: 0, yPx: 0, widthPx: 1275, heightPx: 1650 },
+                    cropRect: { xPx: 0, yPx: 0, widthPx: 1275, heightPx: 1650 },
+                    appliedMargins: { leftPx: 0, topPx: 0, rightPx: 0, bottomPx: 0 },
                     inputWidthPx: 1275,
                     inputHeightPx: 1650,
                 },
@@ -533,11 +543,11 @@ describe('createScanCleanupRendererPreview', () => {
             payload: unknown,
         ) => {
             if (type === 'encode-png') {
-                return {png: new Uint8Array([137, 80, 78, 71])};
+                return { png: new Uint8Array([137, 80, 78, 71]) };
             }
             if (type === 'render-preview') {
                 const req = payload as {
-                    page: {options: {maxPixels: number; maxDimensionPx: number}};
+                    page: { options: { maxPixels: number; maxDimensionPx: number } };
                     detail?: unknown;
                 };
                 observedOptions.push({
@@ -581,7 +591,7 @@ describe('createScanCleanupRendererPreview', () => {
         };
         const controller = new AbortController();
         const baseRendering = await browserScanCleanupJob.renderBrowserScanCleanupWorkspacePreview({
-            request: samplePreviewRequest({options: {...samplePreviewRequest().options, outputMode: 'bw'}}),
+            request: samplePreviewRequest({ options: { ...samplePreviewRequest().options, outputMode: 'bw' } }),
             pageInput,
             signal: controller.signal,
             base: null,
@@ -591,12 +601,12 @@ describe('createScanCleanupRendererPreview', () => {
 
         await browserScanCleanupJob.renderBrowserScanCleanupWorkspacePreview({
             request: {
-                ...samplePreviewRequest({options: {...samplePreviewRequest().options, outputMode: 'bw'}}),
+                ...samplePreviewRequest({ options: { ...samplePreviewRequest().options, outputMode: 'bw' } }),
                 detail: {
                     basePreviewId: 'base-1',
                     outputMode: 'bw',
                     viewports: {
-                        full: {xNormalized: 0, yNormalized: 0, widthNormalized: 0.5, heightNormalized: 0.5, rotationDegrees: 0},
+                        full: { xNormalized: 0, yNormalized: 0, widthNormalized: 0.5, heightNormalized: 0.5, rotationDegrees: 0 },
                     },
                 },
             },
@@ -608,8 +618,8 @@ describe('createScanCleanupRendererPreview', () => {
 
         expect(warmPng).toHaveBeenCalledOnce();
         expect(observedOptions).toEqual([
-            {kind: 'base', maxPixels: CONTRACT_PREVIEW_MAX_PIXELS, maxDimensionPx: SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX},
-            {kind: 'detail', maxPixels: CONTRACT_PREVIEW_MAX_PIXELS, maxDimensionPx: SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX},
+            { kind: 'base', maxPixels: CONTRACT_PREVIEW_MAX_PIXELS, maxDimensionPx: SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX },
+            { kind: 'detail', maxPixels: CONTRACT_PREVIEW_MAX_PIXELS, maxDimensionPx: SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX },
         ]);
     });
 });
@@ -639,29 +649,29 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
         expect(hostPlan.expectedWidthPx).toBe(1273);
         expect(hostPlan.expectedHeightPx).toBe(1650);
 
-        const observedRegions: Array<{x: number; y: number; width: number; height: number}> = [];
+        const observedRegions: Array<{ x: number; y: number; width: number; height: number }> = [];
         vi.spyOn(browserPdfRaster, 'renderBrowserPdfRaster').mockImplementation(async (_page, _viewport, _signal, options) => {
             observedRegions.push(options.region!);
-            return {image: new Uint8Array(16)};
+            return { image: new Uint8Array(16) };
         });
 
-        let capturedBaseRaster: {width: number; height: number} | null = null;
-        let capturedDetailRaster: {width: number; height: number} | null = null;
-        vi.spyOn(browserScanCleanupJob, 'renderBrowserScanCleanupWorkspacePreview').mockImplementation(async ({pageInput, signal}) => {
+        let capturedBaseRaster: { width: number; height: number } | null = null;
+        let capturedDetailRaster: { width: number; height: number } | null = null;
+        vi.spyOn(browserScanCleanupJob, 'renderBrowserScanCleanupWorkspacePreview').mockImplementation(async ({ pageInput, signal }) => {
             const base = await pageInput!.renderRaster(pageInput!.pageSize, 150, SCAN_CLEANUP_PREVIEW_MAX_PIXELS, signal);
-            capturedBaseRaster = {width: base.width, height: base.height};
+            capturedBaseRaster = { width: base.width, height: base.height };
             const detail = await pageInput!.renderRaster(pageInput!.pageSize, 150, SCAN_CLEANUP_PREVIEW_MAX_PIXELS, signal, {
                 x: 100,
                 y: 200,
                 width: 400,
                 height: 300,
             });
-            capturedDetailRaster = {width: detail.width, height: detail.height};
+            capturedDetailRaster = { width: detail.width, height: detail.height };
             return fakePreviewRendering(1);
         });
 
         const fakePage = {
-            getViewport: ({scale, rotation = 0}: {scale: number; rotation?: number}) => ({
+            getViewport: ({ scale, rotation = 0 }: { scale: number; rotation?: number }) => ({
                 width: 611.5 * scale,
                 height: 792 * scale,
                 rotation,
@@ -718,13 +728,13 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
 
         const result = await desktopPreview.preview(samplePreviewRequest());
         expect(result.canceled).not.toBe(true);
-        expect(capturedBaseRaster).toEqual({width: 1273, height: 1650});
-        expect(capturedDetailRaster).toEqual({width: 400, height: 300});
-        const expectedDetail = composeScanCleanupHostRasterRoi(hostPlan, {x: 100, y: 200, width: 400, height: 300});
+        expect(capturedBaseRaster).toEqual({ width: 1273, height: 1650 });
+        expect(capturedDetailRaster).toEqual({ width: 400, height: 300 });
+        const expectedDetail = composeScanCleanupHostRasterRoi(hostPlan, { x: 100, y: 200, width: 400, height: 300 });
         // Fractional CropBox origin at xPoints = 0.25 -> viewport originX = round(-0.25 * 150/72) = -1,
         // slice.x = ceil(0.25 * 150/72) = 1 -> base x = 0, detail x = 100.
         expect(hostPlan.slice?.x).toBe(1);
-        expect(observedRegions[0]).toEqual({x: 0, y: 0, width: 1273, height: 1650});
+        expect(observedRegions[0]).toEqual({ x: 0, y: 0, width: 1273, height: 1650 });
         expect(observedRegions[1]).toEqual({
             x: 100,
             y: 200,
@@ -737,7 +747,7 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
         const loadingTaskDestroy = vi.fn(async () => undefined);
         mockPageRead(loadingTaskDestroy);
 
-        vi.spyOn(browserScanCleanupJob, 'renderBrowserScanCleanupWorkspacePreview').mockImplementation(async ({pageInput, signal}) => {
+        vi.spyOn(browserScanCleanupJob, 'renderBrowserScanCleanupWorkspacePreview').mockImplementation(async ({ pageInput, signal }) => {
             await pageInput!.renderRaster(pageInput!.pageSize, 150, SCAN_CLEANUP_PREVIEW_MAX_PIXELS, signal);
             return fakePreviewRendering(1);
         });
@@ -766,13 +776,13 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
                 sourceRasterDetected: false,
                 warningEvents: [],
             })),
-            readPreviewSourcePlane: vi.fn(async (req: {kind: string; offset?: number}) => {
+            readPreviewSourcePlane: vi.fn(async (req: { kind: string; offset?: number }) => {
                 if (req.kind === 'exactRaster') {
                     return {
                         kind: 'exactRaster' as const,
                         status: 'declined' as const,
                         reason: 'not-exact',
-                        mediaView: {viewId: 'mv-1', byteLength: 1024},
+                        mediaView: { viewId: 'mv-1', byteLength: 1024 },
                     };
                 }
                 if (req.kind === 'mediaViewRange' && req.offset === 0) {
@@ -790,7 +800,7 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
 
         const desktopPreview = createDesktopScanCleanupRendererPreview({
             platform,
-            mediaViewRangeLimits: {maxRangeReadBytes: 256, maxAggregateReadBytes: 1024, maxUniqueRangeBytes: 1024},
+            mediaViewRangeLimits: { maxRangeReadBytes: 256, maxAggregateReadBytes: 1024, maxUniqueRangeBytes: 1024 },
             runHeavy: async (_signal, work) => {
                 try {
                     return await work({
@@ -815,7 +825,7 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
         leaseReleased = false;
         const cappedPreview = createDesktopScanCleanupRendererPreview({
             platform,
-            mediaViewRangeLimits: {maxRangeReadBytes: 256, maxAggregateReadBytes: 384, maxUniqueRangeBytes: 384},
+            mediaViewRangeLimits: { maxRangeReadBytes: 256, maxAggregateReadBytes: 384, maxUniqueRangeBytes: 384 },
             runHeavy: async (_signal, work) => {
                 try {
                     return await work({
@@ -830,7 +840,9 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
                 }
             },
         });
-        await expect(cappedPreview.preview(samplePreviewRequest({requestId: requireRequestId('req-cap')}))).rejects.toThrow('exceeded cap');
+        await expect(cappedPreview.preview(samplePreviewRequest({ requestId: requireRequestId('req-cap') }))).rejects.toThrow(
+            'exceeded cap',
+        );
         expect(platform.readPreviewSourcePlane).toHaveBeenCalledTimes(5);
         expect(leaseReleased).toBe(true);
     });
@@ -843,7 +855,7 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
         }
         const observedIpcOffsets: number[] = [];
         const delivered = new Uint8Array(768);
-        openRangePdfDocument.mockImplementation(async ({length, maxRangeBytes, readRange, signal}) => {
+        openRangePdfDocument.mockImplementation(async ({ length, maxRangeBytes, readRange, signal }) => {
             const reader = createAsyncRangeBlockReader({
                 totalLength: length,
                 maxRangeBytes,
@@ -851,7 +863,7 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
             });
             await reader.readInto(new Uint8Array(256), 0);
             const fakePage = {
-                getViewport: ({scale, rotation = 0}: {scale: number; rotation?: number}) => ({
+                getViewport: ({ scale, rotation = 0 }: { scale: number; rotation?: number }) => ({
                     width: 612 * scale,
                     height: 792 * scale,
                     rotation,
@@ -866,12 +878,12 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
                     await reader.readInto(delivered, 256);
                     return fakePage;
                 },
-                loadingTask: {destroy: vi.fn(async () => undefined)},
+                loadingTask: { destroy: vi.fn(async () => undefined) },
             } as unknown as IPdfDocument;
         });
 
-        vi.spyOn(browserPdfRaster, 'renderBrowserPdfRaster').mockResolvedValue({image: new Uint8Array(16)});
-        vi.spyOn(browserScanCleanupJob, 'renderBrowserScanCleanupWorkspacePreview').mockImplementation(async ({pageInput, signal}) => {
+        vi.spyOn(browserPdfRaster, 'renderBrowserPdfRaster').mockResolvedValue({ image: new Uint8Array(16) });
+        vi.spyOn(browserScanCleanupJob, 'renderBrowserScanCleanupWorkspacePreview').mockImplementation(async ({ pageInput, signal }) => {
             await pageInput!.renderRaster(pageInput!.pageSize, 150, SCAN_CLEANUP_PREVIEW_MAX_PIXELS, signal);
             return fakePreviewRendering(1);
         });
@@ -899,13 +911,13 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
                 sourceRasterDetected: false,
                 warningEvents: [],
             })),
-            readPreviewSourcePlane: vi.fn(async (req: {kind: string; offset?: number; length?: number}) => {
+            readPreviewSourcePlane: vi.fn(async (req: { kind: string; offset?: number; length?: number }) => {
                 if (req.kind === 'exactRaster') {
                     return {
                         kind: 'exactRaster' as const,
                         status: 'declined' as const,
                         reason: 'not-exact',
-                        mediaView: {viewId: 'mv-multi', byteLength: mediaBytes.byteLength},
+                        mediaView: { viewId: 'mv-multi', byteLength: mediaBytes.byteLength },
                     };
                 }
                 const offset = req.offset ?? 0;
@@ -939,14 +951,14 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
                 }),
         });
 
-        const result = await desktopPreview.preview(samplePreviewRequest({requestId: requireRequestId('req-multi')}));
+        const result = await desktopPreview.preview(samplePreviewRequest({ requestId: requireRequestId('req-multi') }));
         expect(result.canceled).not.toBe(true);
         expect(observedIpcOffsets).toEqual([0, 256, 512, 768]);
         expect(browserPdfRaster.renderBrowserPdfRaster).toHaveBeenCalledWith(
             expect.anything(),
             expect.anything(),
             expect.anything(),
-            expect.objectContaining({layerPolicy: 'pdf-default', box: 'media'}),
+            expect.objectContaining({ layerPolicy: 'pdf-default', box: 'media' }),
         );
         expect(delivered).toEqual(mediaBytes.slice(256, 1024));
     });
@@ -957,7 +969,7 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
         let rangeSignalAborted = false;
         mockPageRead(loadingTaskDestroy);
 
-        vi.spyOn(browserScanCleanupJob, 'renderBrowserScanCleanupWorkspacePreview').mockImplementation(async ({pageInput, signal}) => {
+        vi.spyOn(browserScanCleanupJob, 'renderBrowserScanCleanupWorkspacePreview').mockImplementation(async ({ pageInput, signal }) => {
             await pageInput!.renderRaster(pageInput!.pageSize, 150, SCAN_CLEANUP_PREVIEW_MAX_PIXELS, signal);
             return fakePreviewRendering(1);
         });
@@ -986,13 +998,13 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
                 sourceRasterDetected: false,
                 warningEvents: [],
             })),
-            readPreviewSourcePlane: vi.fn((req: {kind: string; offset?: number}, opts?: {signal?: AbortSignal}) => {
+            readPreviewSourcePlane: vi.fn((req: { kind: string; offset?: number }, opts?: { signal?: AbortSignal }) => {
                 if (req.kind === 'exactRaster') {
                     return Promise.resolve({
                         kind: 'exactRaster' as const,
                         status: 'declined' as const,
                         reason: 'not-exact',
-                        mediaView: {viewId: 'mv-cancel', byteLength: 1024},
+                        mediaView: { viewId: 'mv-cancel', byteLength: 1024 },
                     });
                 }
                 if (req.kind === 'mediaViewRange' && req.offset === 0) {
@@ -1012,7 +1024,7 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
                             rangeSignalAborted = true;
                             reject(new DOMException('aborted', 'AbortError'));
                         },
-                        {once: true},
+                        { once: true },
                     );
                 });
             }),
@@ -1020,7 +1032,7 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
 
         const desktopPreview = createDesktopScanCleanupRendererPreview({
             platform,
-            mediaViewRangeLimits: {maxRangeReadBytes: 256, maxAggregateReadBytes: 1024, maxUniqueRangeBytes: 1024},
+            mediaViewRangeLimits: { maxRangeReadBytes: 256, maxAggregateReadBytes: 1024, maxUniqueRangeBytes: 1024 },
             runHeavy: async (_signal, work) => {
                 try {
                     return await work({
@@ -1036,7 +1048,7 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
             },
         });
 
-        const previewPromise = desktopPreview.preview(samplePreviewRequest({requestId: requireRequestId('req-media-cancel')}));
+        const previewPromise = desktopPreview.preview(samplePreviewRequest({ requestId: requireRequestId('req-media-cancel') }));
         await rangeStarted.promise;
 
         // Switching pages / canceling must settle the preview wait cleanly instead of hanging.
@@ -1047,20 +1059,20 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
                 documentRevision: 'rev-1',
             }),
         ).resolves.toBe(true);
-        await expect(previewPromise).resolves.toEqual({canceled: true});
+        await expect(previewPromise).resolves.toEqual({ canceled: true });
         expect(rangeSignalAborted).toBe(true);
         expect(leaseReleased).toBe(true);
         expect(loadingTaskDestroy).toHaveBeenCalled();
     });
 
     it('probes actual 792x612 landscape page geometry from the borrowed PDF page when native facts omit pageSize, and throws recoverable error on un-aborted source-stale', async () => {
-        const observedPageSizes: Array<{widthPoints: number; heightPoints: number; rotation: number; userUnit?: number | undefined}> = [];
-        const observedRegions: Array<{width: number; height: number}> = [];
+        const observedPageSizes: Array<{ widthPoints: number; heightPoints: number; rotation: number; userUnit?: number | undefined }> = [];
+        const observedRegions: Array<{ width: number; height: number }> = [];
         vi.spyOn(browserPdfRaster, 'renderBrowserPdfRaster').mockImplementation(async (_page, _viewport, _signal, options) => {
-            observedRegions.push({width: options.region!.width, height: options.region!.height});
-            return {image: new Uint8Array(16)};
+            observedRegions.push({ width: options.region!.width, height: options.region!.height });
+            return { image: new Uint8Array(16) };
         });
-        vi.spyOn(browserScanCleanupJob, 'renderBrowserScanCleanupWorkspacePreview').mockImplementation(async ({pageInput, signal}) => {
+        vi.spyOn(browserScanCleanupJob, 'renderBrowserScanCleanupWorkspacePreview').mockImplementation(async ({ pageInput, signal }) => {
             observedPageSizes.push({
                 widthPoints: pageInput!.pageSize.widthPoints,
                 heightPoints: pageInput!.pageSize.heightPoints,
@@ -1075,7 +1087,7 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
             view: [0, 0, 792, 612],
             rotate: 0,
             userUnit: 1,
-            getViewport: ({scale, rotation = 0}: {scale: number; rotation?: number}) => ({
+            getViewport: ({ scale, rotation = 0 }: { scale: number; rotation?: number }) => ({
                 viewBox: [0, 0, 792, 612],
                 width: 792 * scale,
                 height: 612 * scale,
@@ -1095,7 +1107,7 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
             getSupport: () => FULL_SCAN_CLEANUP_SUPPORT,
             getPreviewPageFacts: vi.fn(async () =>
                 returnSourceStale
-                    ? {status: 'unavailable' as const, reason: 'source-stale' as const, detail: 'Document revision advanced'}
+                    ? { status: 'unavailable' as const, reason: 'source-stale' as const, detail: 'Document revision advanced' }
                     : {
                           status: 'ok' as const,
                           inputGeneration: 1,
@@ -1135,15 +1147,15 @@ describe('createDesktopScanCleanupRendererPreview fallback geometry and MediaBox
                 }),
         });
 
-        const result = await desktopPreview.preview(samplePreviewRequest({requestId: requireRequestId('req-landscape')}));
+        const result = await desktopPreview.preview(samplePreviewRequest({ requestId: requireRequestId('req-landscape') }));
         expect(result.canceled).not.toBe(true);
-        expect(observedPageSizes).toEqual([{widthPoints: 792, heightPoints: 612, rotation: 0, userUnit: 1}]);
-        expect(observedRegions).toEqual([{width: 1650, height: 1275}]);
+        expect(observedPageSizes).toEqual([{ widthPoints: 792, heightPoints: 612, rotation: 0, userUnit: 1 }]);
+        expect(observedRegions).toEqual([{ width: 1650, height: 1275 }]);
         expect(borrowRelease).toHaveBeenCalledTimes(2);
 
         // When main returns source-stale while request was NOT aborted, reject with a recoverable error instead of silent AbortError.
         returnSourceStale = true;
-        await expect(desktopPreview.preview(samplePreviewRequest({requestId: requireRequestId('req-stale')}))).rejects.toMatchObject({
+        await expect(desktopPreview.preview(samplePreviewRequest({ requestId: requireRequestId('req-stale') }))).rejects.toMatchObject({
             code: 'SOURCE_STALE',
             message: 'Document revision advanced',
         });
@@ -1175,7 +1187,7 @@ describe('getScanCleanupCapability desktop composition', () => {
             onDetectionJobState: vi.fn(() => () => undefined),
             onSettingsChanged: vi.fn(() => () => undefined),
         };
-        setBrowserPlatformApi({scanCleanup: rawScanCleanup} as unknown as IPlatformApi);
+        setBrowserPlatformApi({ scanCleanup: rawScanCleanup } as unknown as IPlatformApi);
 
         const first = getScanCleanupCapability();
         const second = getScanCleanupCapability();

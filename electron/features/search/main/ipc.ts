@@ -1,11 +1,11 @@
-import {basename} from 'node:path';
-import type {IpcMainInvokeEvent} from 'electron';
-import type {TFeatureMainBindings} from '@contracts/platformFeature';
-import type {SEARCH_PLATFORM_FEATURE} from '@contracts/searchPlatformFeature';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {INormalizedPdfSearchRequest, INormalizedPdfSearchWarmIndexRequest} from '@contracts/search';
-import {SEARCH_INDEX_TEXT_BUDGET} from '@contracts/searchIndexWire';
-import {validateSearchQuery} from '@pdf-core';
+import { basename } from 'node:path';
+import type { IpcMainInvokeEvent } from 'electron';
+import type { TFeatureMainBindings } from '@contracts/platformFeature';
+import type { SEARCH_PLATFORM_FEATURE } from '@contracts/searchPlatformFeature';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { INormalizedPdfSearchRequest, INormalizedPdfSearchWarmIndexRequest } from '@contracts/search';
+import { SEARCH_INDEX_TEXT_BUDGET } from '@contracts/searchIndexWire';
+import { validateSearchQuery } from '@pdf-core';
 import {
     ensureWorkingCopyMaterialized,
     findWorkingCopyPathByOriginalPath,
@@ -15,13 +15,13 @@ import {
     getWorkingCopyRevision,
     isWorkingCopyDocumentPath,
 } from '@electron/file-access/documentStore';
-import {normalizePathForLookup} from '@electron/file-access/normalizePathForLookup';
-import {isWorkingCopyQuarantined} from '@electron/file-access/workingCopyQuarantine';
-import {resolveAllowedReadPath} from '@electron/utils/pathValidator';
-import {createSearchService, searchPathDeniedError, type ISearchSenderContext} from '@electron/features/search/main/searchService';
-import {evictSearchIndexCache, getSearchIndexPath} from '@electron/features/search/searchIndex';
-import {streamPdfPageTexts} from '@electron/features/search/pdfPageTexts';
-import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
+import { normalizePathForLookup } from '@electron/file-access/normalizePathForLookup';
+import { isWorkingCopyQuarantined } from '@electron/file-access/workingCopyQuarantine';
+import { resolveAllowedReadPath } from '@electron/utils/pathValidator';
+import { createSearchService, searchPathDeniedError, type ISearchSenderContext } from '@electron/features/search/main/searchService';
+import { evictSearchIndexCache, getSearchIndexPath } from '@electron/features/search/searchIndex';
+import { streamPdfPageTexts } from '@electron/features/search/pdfPageTexts';
+import { getPdfPageCount } from '@electron/pdf/pdfPageCount';
 
 /**
  * A lazily backed working copy has no physical leaf until materialization
@@ -40,10 +40,10 @@ export async function resolveSearchablePdfPath(pdfPath: string, senderWebContent
     const lazyBackedPath = lazyBackedWorkingCopyPath(pdfPath, senderWebContentsId);
     if (lazyBackedPath) {
         // The reason only labels the materialization progress; search reads the copy as a page operation does.
-        const {physicalWorkingCopyPath} = await ensureWorkingCopyMaterialized(lazyBackedPath, {
+        const { physicalWorkingCopyPath } = await ensureWorkingCopyMaterialized(lazyBackedPath, {
             reason: 'page-operation',
-            ...(senderWebContentsId === undefined ? {} : {ownerWebContentsId: senderWebContentsId}),
-            ...(signal ? {signal} : {}),
+            ...(senderWebContentsId === undefined ? {} : { ownerWebContentsId: senderWebContentsId }),
+            ...(signal ? { signal } : {}),
         });
         return resolveAllowedReadPath(physicalWorkingCopyPath);
     }
@@ -98,9 +98,9 @@ export function pdfSearchDocument(pdfPath: string, documentRevision: TDocumentRe
     return {
         indexPath: getSearchIndexPath(workingCopyPath ?? pdfPath),
         documentRevision,
-        ...(textIdentity === null ? {} : {textIdentity}),
-        ...(workingCopyPath === undefined ? {} : {workingCopyPath}),
-        readPageCount: (signal: AbortSignal) => getPdfPageCount(pdfPath, {signal}),
+        ...(textIdentity === null ? {} : { textIdentity }),
+        ...(workingCopyPath === undefined ? {} : { workingCopyPath }),
+        readPageCount: (signal: AbortSignal) => getPdfPageCount(pdfPath, { signal }),
         readPages: (signal: AbortSignal, pageCount: number | undefined, onProgress: (pageNumber: number) => void) =>
             streamPdfPageTexts(
                 pdfPath,
@@ -111,7 +111,7 @@ export function pdfSearchDocument(pdfPath: string, documentRevision: TDocumentRe
                     priority: 'user',
                     maxPageBytes: SEARCH_INDEX_TEXT_BUDGET.maxPageTextBytes,
                     maxTotalTextBytes: SEARCH_INDEX_TEXT_BUDGET.maxTotalTextBytes,
-                    ...(pageCount === undefined ? {} : {lastPage: pageCount}),
+                    ...(pageCount === undefined ? {} : { lastPage: pageCount }),
                 },
                 onProgress,
             ),
@@ -161,14 +161,14 @@ function handlePdfSearch(context: ISearchSenderContext, request: INormalizedPdfS
     validateSearchQuery(request.query, request);
     const senderId = senderIdOf(context);
     return searchService.run(context, {
-        ...(request.requestId === undefined ? {} : {requestId: request.requestId}),
+        ...(request.requestId === undefined ? {} : { requestId: request.requestId }),
         requestIdPrefix: 'search',
         query: request.query,
-        ...(request.resultOffset === undefined ? {} : {resultOffset: request.resultOffset}),
+        ...(request.resultOffset === undefined ? {} : { resultOffset: request.resultOffset }),
         matchCase: request.matchCase === true,
         wholeWord: request.wholeWord === true,
         useRegex: request.useRegex === true,
-        ...(request.pageCount === undefined ? {} : {pageCount: request.pageCount}),
+        ...(request.pageCount === undefined ? {} : { pageCount: request.pageCount }),
         workingCopyPath: knownWorkingCopyPath(request.pdfPath, senderId),
         resolveDocument: (signal) => resolvePdfSearchDocument(request.pdfPath, request.documentRevision, senderId, signal),
     });
@@ -177,14 +177,14 @@ function handlePdfSearch(context: ISearchSenderContext, request: INormalizedPdfS
 async function handlePdfSearchWarmIndex(context: ISearchSenderContext, request: INormalizedPdfSearchWarmIndexRequest) {
     const senderId = senderIdOf(context);
     await searchService.run(context, {
-        ...(request.requestId === undefined ? {} : {requestId: request.requestId}),
+        ...(request.requestId === undefined ? {} : { requestId: request.requestId }),
         requestIdPrefix: 'search-warm',
         query: '',
         warmup: true,
         matchCase: false,
         wholeWord: false,
         useRegex: false,
-        ...(request.pageCount === undefined ? {} : {pageCount: request.pageCount}),
+        ...(request.pageCount === undefined ? {} : { pageCount: request.pageCount }),
         workingCopyPath: knownWorkingCopyPath(request.pdfPath, senderId),
         resolveDocument: (signal) => resolvePdfSearchDocument(request.pdfPath, request.documentRevision, senderId, signal),
     });

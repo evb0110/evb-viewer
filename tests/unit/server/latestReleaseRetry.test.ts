@@ -1,5 +1,5 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createReleaseCatalogLoader, fetchReleaseDataWithRetry, getMissingConfiguredReleaseTags} from '@releaseSelection';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createReleaseCatalogLoader, fetchReleaseDataWithRetry, getMissingConfiguredReleaseTags } from '@releaseSelection';
 
 describe('latest landing release retry', () => {
     afterEach(() => {
@@ -7,7 +7,7 @@ describe('latest landing release retry', () => {
     });
 
     it('identifies configured rollback tags omitted from the catalog page', () => {
-        expect(getMissingConfiguredReleaseTags([{tag_name: 'v100'}, {tag_name: 'v99'}], ['v100', 'v20', 'v20'])).toEqual(['v20']);
+        expect(getMissingConfiguredReleaseTags([{ tag_name: 'v100' }, { tag_name: 'v99' }], ['v100', 'v20', 'v20'])).toEqual(['v20']);
     });
 
     it('fits a full retry after a 3.2 s attempt timeout within the 7 s default budget', async () => {
@@ -20,7 +20,7 @@ describe('latest landing release retry', () => {
                     attempts += 1;
                     const currentAttempt = attempts;
                     const onAbort = () => onRejected(new Error('aborted by total deadline'));
-                    signal.addEventListener('abort', onAbort, {once: true});
+                    signal.addEventListener('abort', onAbort, { once: true });
                     const timer = setTimeout(
                         () => {
                             signal.removeEventListener('abort', onAbort);
@@ -32,7 +32,7 @@ describe('latest landing release retry', () => {
                         },
                         currentAttempt === 1 ? 3_200 : 3_100,
                     );
-                    signal.addEventListener('abort', () => clearTimeout(timer), {once: true});
+                    signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
                 }),
             random: () => 1,
         });
@@ -48,7 +48,7 @@ describe('latest landing release retry', () => {
         const pending = fetchReleaseDataWithRetry({
             fetchResult: () => new Promise<string[]>(() => undefined),
         });
-        const rejection = expect(pending).rejects.toMatchObject({name: 'TimeoutError'});
+        const rejection = expect(pending).rejects.toMatchObject({ name: 'TimeoutError' });
 
         await vi.advanceTimersByTimeAsync(7_000);
         await rejection;

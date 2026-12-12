@@ -11,19 +11,19 @@ import type {
     TNativeScanCleanupPreviewOutputArtifactMetadataV3,
     TNativeScanCleanupPreviewPageArtifactMetadataV3,
 } from '@contracts/scan-cleanup/nativeArtifactCodecs';
-import type {INativeScanCleanupReusableGeometryV3, TScanCleanupWarningEvent} from '@contracts/scan-cleanup/nativeProtocolV3';
-import {getScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {resolveScanCleanupMarginsMm, resolveScanCleanupPageLayout} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
+import type { INativeScanCleanupReusableGeometryV3, TScanCleanupWarningEvent } from '@contracts/scan-cleanup/nativeProtocolV3';
+import { getScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { resolveScanCleanupMarginsMm, resolveScanCleanupPageLayout } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
 import {
     CANVAS_CONTENT_SCALE_EPSILON,
     resolveScanCleanupCanvasFitScale,
     resolveScanCleanupOutputPageRect,
 } from '@evb/scan-cleanup/core/policy/documentCanvas';
-import {detectPageRasterFromPageSize, type IPdfPageSize} from '@evb/scan-cleanup/core/types';
-import {resolveScanCleanupPipelineMaxPixels, resolveScanCleanupRequestedRenderDpi} from '@evb/scan-cleanup/core/policy/effectiveOptions';
-import {describeScanCleanupNativeWarnings, formatScanCleanupWarningEvent} from '@evb/scan-cleanup/core/policy/scanCleanupWarningEvents';
-import {PDF_RASTER_LIMIT_PRESETS} from '@contracts/pdfRasterJob';
+import { detectPageRasterFromPageSize, type IPdfPageSize } from '@evb/scan-cleanup/core/types';
+import { resolveScanCleanupPipelineMaxPixels, resolveScanCleanupRequestedRenderDpi } from '@evb/scan-cleanup/core/policy/effectiveOptions';
+import { describeScanCleanupNativeWarnings, formatScanCleanupWarningEvent } from '@evb/scan-cleanup/core/policy/scanCleanupWarningEvents';
+import { PDF_RASTER_LIMIT_PRESETS } from '@contracts/pdfRasterJob';
 import {
     clampScanCleanupPreviewDpi,
     PREVIEW_DPI,
@@ -111,7 +111,7 @@ export type TScanCleanupPreviewBaseOutputs = Partial<
  * base's: the base already shows the page that sharply, as on the tile path.
  */
 export function resolveFallbackDetailDpi(
-    request: IScanCleanupPreviewRequest & {detail: NonNullable<IScanCleanupPreviewRequest['detail']>},
+    request: IScanCleanupPreviewRequest & { detail: NonNullable<IScanCleanupPreviewRequest['detail']> },
     raw: IScanCleanupPreviewRasterSize,
     sourceDpi: number,
     sourceRasterDetected: boolean,
@@ -147,7 +147,7 @@ export function resolveFallbackDetailDpi(
     if (pageSize !== undefined) {
         renderDpi = clampScanCleanupPreviewDpi(pageSize, renderDpi, DETAIL_TILE_MAX_PIXELS);
     }
-    return renderDpi <= baseRenderDpi ? null : {renderDpi, requestedRenderDpi};
+    return renderDpi <= baseRenderDpi ? null : { renderDpi, requestedRenderDpi };
 }
 function applyPreviewAffine(affine: NonNullable<IScanCleanupPreviewMetadata['forwardTransform']>, point: IScanCleanupPixelPoint) {
     return {
@@ -338,7 +338,7 @@ export interface IScanCleanupDetailHalfPlan {
 }
 
 export type TScanCleanupDetailPreviewPlan =
-    | {kind: 'base-suffices'}
+    | { kind: 'base-suffices' }
     | {
           kind: 'render';
           renderDpi: number;
@@ -398,7 +398,7 @@ export function isBasePreviewEnlargedForDetail(
  * apron. A viewport the base already shows at full resolution needs none.
  */
 export function planScanCleanupDetailPreview(input: {
-    request: IScanCleanupPreviewRequest & {detail: NonNullable<IScanCleanupPreviewRequest['detail']>};
+    request: IScanCleanupPreviewRequest & { detail: NonNullable<IScanCleanupPreviewRequest['detail']> };
     baseRaw: IScanCleanupPreviewRasterSize;
     baseOutputs: TScanCleanupPreviewBaseOutputs;
     baseRenderDpi: number;
@@ -407,10 +407,10 @@ export function planScanCleanupDetailPreview(input: {
     rasterMaxPixels?: number;
     pageSize?: IPdfPageSize | undefined;
 }): TScanCleanupDetailPreviewPlan {
-    const {request, baseRaw} = input;
+    const { request, baseRaw } = input;
     const pendingViewports = filterUnenlargedDetailViewports(request.detail.viewports, input.baseOutputs, input.baseRenderDpi);
     if (Object.keys(pendingViewports).length === 0) {
-        return {kind: 'base-suffices'};
+        return { kind: 'base-suffices' };
     }
     const sourceDpiDetected =
         input.sourceDpiCandidate !== null &&
@@ -431,7 +431,7 @@ export function planScanCleanupDetailPreview(input: {
     });
     let renderDpi = resolveDetailRenderDpi(pendingViewports, input.baseOutputs, requestedRenderDpi, input.baseRenderDpi);
     if (renderDpi <= input.baseRenderDpi) {
-        return {kind: 'base-suffices'};
+        return { kind: 'base-suffices' };
     }
     const maxSourcePixels = Math.min(
         ...effectiveOutputModes.map((mode) => resolveScanCleanupPipelineMaxPixels(mode, input.rasterMaxPixels)),
@@ -480,10 +480,10 @@ export function planScanCleanupDetailPreview(input: {
                 sourceCrop,
             });
         }
-        return {renderScale, fullSourceWidthPx, fullSourceHeightPx, halves};
+        return { renderScale, fullSourceWidthPx, fullSourceHeightPx, halves };
     };
 
-    const halfExceedsDetailCap = ({sourceCrop, sampledRegion}: IScanCleanupDetailHalfPlan) =>
+    const halfExceedsDetailCap = ({ sourceCrop, sampledRegion }: IScanCleanupDetailHalfPlan) =>
         sourceCrop.width > SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX ||
         sourceCrop.height > SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX ||
         sourceCrop.width * sourceCrop.height > maxSourcePixels ||
@@ -495,7 +495,7 @@ export function planScanCleanupDetailPreview(input: {
     const minHigherDpi = Math.floor(input.baseRenderDpi) + 1;
     let built = buildHalvesAtDpi(renderDpi);
     while (built.halves.some(halfExceedsDetailCap)) {
-        const worstRatio = built.halves.reduce((worst, {sourceCrop, sampledRegion}) => {
+        const worstRatio = built.halves.reduce((worst, { sourceCrop, sampledRegion }) => {
             const sourceAreaRatio = Math.sqrt((sourceCrop.width * sourceCrop.height) / Math.max(1, maxSourcePixels));
             const sourceEdgeRatio = Math.max(sourceCrop.width, sourceCrop.height) / SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX;
             const sampledAreaRatio = Math.sqrt((sampledRegion.widthPx * sampledRegion.heightPx) / Math.max(1, maxSourcePixels));
@@ -509,7 +509,7 @@ export function planScanCleanupDetailPreview(input: {
                 built = buildHalvesAtDpi(renderDpi);
                 continue;
             }
-            return {kind: 'base-suffices'};
+            return { kind: 'base-suffices' };
         }
         renderDpi = nextDpi;
         built = buildHalvesAtDpi(renderDpi);
@@ -540,7 +540,7 @@ export function projectScanCleanupPreviewOutputMetadata(
         ...nativeMetadata,
         matchedCanvasOpticalContentLeftPx: nativeMetadata.matchedCanvasOpticalContentLeftPx ?? null,
         matchedCanvasOpticalContentRightPx: nativeMetadata.matchedCanvasOpticalContentRightPx ?? null,
-        ...(nativeMetadata.dewarpModel === undefined ? {} : {dewarpApplied: nativeMetadata.dewarpModel !== null}),
+        ...(nativeMetadata.dewarpModel === undefined ? {} : { dewarpApplied: nativeMetadata.dewarpModel !== null }),
         ...(nativeMetadata.textToneDiagnostics === undefined
             ? {}
             : {
@@ -553,7 +553,7 @@ export function projectScanCleanupPreviewOutputMetadata(
               }),
         warnings: [
             ...[...previewWarningEvents, ...(nativeMetadata.warningEvents ?? [])].map((event) => formatScanCleanupWarningEvent(event)),
-            ...describeScanCleanupNativeWarnings({warnings: nativeMetadata.warnings}),
+            ...describeScanCleanupNativeWarnings({ warnings: nativeMetadata.warnings }),
         ],
     } as IScanCleanupPreviewResult['outputs'][number]['metadata'];
 }
@@ -564,7 +564,7 @@ export function projectScanCleanupDetailOutputMetadata(
 ): IScanCleanupPreviewResult['outputs'][number]['metadata'] {
     return {
         ...nativeMetadata,
-        ...(nativeMetadata.dewarpModel === undefined ? {} : {dewarpApplied: nativeMetadata.dewarpModel !== null}),
+        ...(nativeMetadata.dewarpModel === undefined ? {} : { dewarpApplied: nativeMetadata.dewarpModel !== null }),
     } as IScanCleanupPreviewResult['outputs'][number]['metadata'];
 }
 
@@ -577,21 +577,21 @@ export function projectScanCleanupPreviewPageMetadata(
     const diagnosticMetadata = outputs[0]?.metadata;
     return {
         ...pageMetadata,
-        ...(diagnosticMetadata?.detectedSkewDegrees === undefined ? {} : {detectedSkewDegrees: diagnosticMetadata.detectedSkewDegrees}),
-        ...(diagnosticMetadata?.skewConfidence === undefined ? {} : {skewConfidence: diagnosticMetadata.skewConfidence}),
-        ...(diagnosticMetadata?.manualSkew === undefined ? {} : {manualSkew: diagnosticMetadata.manualSkew}),
-        ...(diagnosticMetadata?.binarizationMode === undefined ? {} : {binarizationMode: diagnosticMetadata.binarizationMode}),
+        ...(diagnosticMetadata?.detectedSkewDegrees === undefined ? {} : { detectedSkewDegrees: diagnosticMetadata.detectedSkewDegrees }),
+        ...(diagnosticMetadata?.skewConfidence === undefined ? {} : { skewConfidence: diagnosticMetadata.skewConfidence }),
+        ...(diagnosticMetadata?.manualSkew === undefined ? {} : { manualSkew: diagnosticMetadata.manualSkew }),
+        ...(diagnosticMetadata?.binarizationMode === undefined ? {} : { binarizationMode: diagnosticMetadata.binarizationMode }),
         ...(diagnosticMetadata?.binarizationDiagnostics === undefined
             ? {}
-            : {binarizationDiagnostics: diagnosticMetadata.binarizationDiagnostics}),
-        ...(diagnosticMetadata?.textToneDiagnostics === undefined ? {} : {textToneDiagnostics: diagnosticMetadata.textToneDiagnostics}),
-        ...(diagnosticMetadata?.despeckleFallback === undefined ? {} : {despeckleFallback: diagnosticMetadata.despeckleFallback}),
-        ...(diagnosticMetadata?.dewarpConfidence === undefined ? {} : {dewarpConfidence: diagnosticMetadata.dewarpConfidence}),
-        ...(diagnosticMetadata?.dewarpApplied === undefined ? {} : {dewarpApplied: diagnosticMetadata.dewarpApplied}),
+            : { binarizationDiagnostics: diagnosticMetadata.binarizationDiagnostics }),
+        ...(diagnosticMetadata?.textToneDiagnostics === undefined ? {} : { textToneDiagnostics: diagnosticMetadata.textToneDiagnostics }),
+        ...(diagnosticMetadata?.despeckleFallback === undefined ? {} : { despeckleFallback: diagnosticMetadata.despeckleFallback }),
+        ...(diagnosticMetadata?.dewarpConfidence === undefined ? {} : { dewarpConfidence: diagnosticMetadata.dewarpConfidence }),
+        ...(diagnosticMetadata?.dewarpApplied === undefined ? {} : { dewarpApplied: diagnosticMetadata.dewarpApplied }),
         outputDiagnostics: outputs.map((output) => ({
             half: output.metadata.half,
-            ...(output.metadata.contentDiagnostics === undefined ? {} : {contentDiagnostics: output.metadata.contentDiagnostics}),
-            ...(output.metadata.textToneDiagnostics === undefined ? {} : {textToneDiagnostics: output.metadata.textToneDiagnostics}),
+            ...(output.metadata.contentDiagnostics === undefined ? {} : { contentDiagnostics: output.metadata.contentDiagnostics }),
+            ...(output.metadata.textToneDiagnostics === undefined ? {} : { textToneDiagnostics: output.metadata.textToneDiagnostics }),
         })),
         autoDewarpAttempted,
     } as IScanCleanupPreviewResult['pageMetadata'];
@@ -615,8 +615,8 @@ export function projectScanCleanupLosslessPreview(input: {
     sourceDpi: number;
     renderDpi: number;
     requestedRenderDpi: number;
-}): Exclude<TScanCleanupPreviewWireResult, {canceled: true}> {
-    const {pageMetadata, previewWarningEvents, matchedCanvas, sourceDpi, renderDpi, requestedRenderDpi} = input;
+}): Exclude<TScanCleanupPreviewWireResult, { canceled: true }> {
+    const { pageMetadata, previewWarningEvents, matchedCanvas, sourceDpi, renderDpi, requestedRenderDpi } = input;
     const analyzedOutputs = pageMetadata.outputs ?? [];
     return {
         pageNumber: input.pageNumber,
@@ -627,7 +627,7 @@ export function projectScanCleanupLosslessPreview(input: {
             ...pageMetadata,
             outputDiagnostics: analyzedOutputs.map((output) => ({
                 half: output.half,
-                ...(output.contentDiagnostics === undefined ? {} : {contentDiagnostics: output.contentDiagnostics}),
+                ...(output.contentDiagnostics === undefined ? {} : { contentDiagnostics: output.contentDiagnostics }),
                 ...(output.textToneDiagnostics === undefined
                     ? {}
                     : {
@@ -669,7 +669,7 @@ export function projectScanCleanupLosslessPreview(input: {
                     sourceRegion: output.sourceRegion,
                     contentBox: output.contentBox,
                     cropRect: output.cropRect,
-                    ...(output.contentDiagnostics === undefined ? {} : {contentDiagnostics: output.contentDiagnostics}),
+                    ...(output.contentDiagnostics === undefined ? {} : { contentDiagnostics: output.contentDiagnostics }),
                     appliedMargins: placement.margins,
                     outputWidthPx,
                     outputHeightPx,

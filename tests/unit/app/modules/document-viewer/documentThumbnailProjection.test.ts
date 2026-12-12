@@ -2,8 +2,8 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {IDocumentPageSource} from '@app/modules/document-viewer/source/documentPageSource';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { IDocumentPageSource } from '@app/modules/document-viewer/source/documentPageSource';
 import {
     createDocumentThumbnailSourceHarness,
     installDocumentThumbnailListEnvironment,
@@ -14,7 +14,7 @@ import {
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
-    useTypedI18n: () => ({t: (key: string) => key}),
+    useTypedI18n: () => ({ t: (key: string) => key }),
 }));
 
 beforeEach(installDocumentThumbnailListEnvironment);
@@ -31,9 +31,9 @@ function project(source: IDocumentPageSource, pages: readonly number[]): IDocume
         sourceIdentity: source,
         sourcePageAt: pageAt,
         getPageMetrics: (row, signal) => source.getPageMetrics(pageAt(row), signal),
-        renderPage: (request) => source.renderPage({...request, pageNumber: pageAt(request.pageNumber)}),
+        renderPage: (request) => source.renderPage({ ...request, pageNumber: pageAt(request.pageNumber) }),
         thumbnailProvider: {
-            renderThumbnail: (request) => provider.renderThumbnail({...request, pageNumber: pageAt(request.pageNumber)}),
+            renderThumbnail: (request) => provider.renderThumbnail({ ...request, pageNumber: pageAt(request.pageNumber) }),
         },
         dispose() {},
     };

@@ -4,7 +4,7 @@ import type {
     TAgentAssistantEffort,
     TAgentAssistantSpeedMode,
 } from '@contracts/agent';
-export {ASSISTANT_KNOWN_EFFORTS} from '@contracts/agent';
+export { ASSISTANT_KNOWN_EFFORTS } from '@contracts/agent';
 
 // Start with balanced reasoning; users can choose more depth or a slower tier.
 export const ASSISTANT_DEFAULT_EFFORT = 'medium' satisfies TAgentAssistantEffort;
@@ -62,7 +62,7 @@ export function createAssistantEffortOptions(
             {
                 id,
                 label: getAssistantEffortFallbackLabel(id),
-                ...(defaultEffort === id ? {isDefault: true} : {}),
+                ...(defaultEffort === id ? { isDefault: true } : {}),
             },
         ];
     });

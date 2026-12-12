@@ -1,6 +1,6 @@
-import {describe, expect, it} from 'vitest';
-import {ref} from 'vue';
-import {runSettingsAssistantAction, type TSettingsAssistantAction} from '@app/modules/workspace-shell/agent/runSettingsAssistantAction';
+import { describe, expect, it } from 'vitest';
+import { ref } from 'vue';
+import { runSettingsAssistantAction, type TSettingsAssistantAction } from '@app/modules/workspace-shell/agent/runSettingsAssistantAction';
 
 describe('settings assistant operation feedback', () => {
     it('retains the original error as inline feedback and allows the next action', async () => {

@@ -1,4 +1,4 @@
-import {isIsoTimestamp, type TIsoTimestamp} from '@contracts/timestamps';
+import { isIsoTimestamp, type TIsoTimestamp } from '@contracts/timestamps';
 import {
     createReleaseCatalogLoader,
     fetchReleaseDataWithRetry,
@@ -26,7 +26,7 @@ interface IGithubReleaseAsset {
 }
 
 /** A GitHub asset whose wire timestamp has been checked against the ISO contract. */
-type TDatedReleaseAsset = IGithubReleaseAsset & {updated_at: TIsoTimestamp};
+type TDatedReleaseAsset = IGithubReleaseAsset & { updated_at: TIsoTimestamp };
 
 const RELEASE_COHORT_COOKIE = 'evb_release_cohort';
 const RELEASE_COHORT_MAX_AGE_SECONDS = 90 * 24 * 60 * 60;
@@ -158,7 +158,7 @@ interface IGithubRelease {
 }
 
 /** A GitHub release whose wire timestamp has been checked against the ISO contract. */
-type TPublishedGithubRelease = IGithubRelease & {published_at: TIsoTimestamp};
+type TPublishedGithubRelease = IGithubRelease & { published_at: TIsoTimestamp };
 
 function isPublishedGithubRelease(release: IGithubRelease): release is TPublishedGithubRelease {
     return isIsoTimestamp(release.published_at);
@@ -177,7 +177,7 @@ async function toInstallers(release: IGithubRelease, mirrorBaseUrl: string) {
                     id: asset.id,
                     name: asset.name,
                     downloadUrl: asset.browser_download_url,
-                    ...(mirrorDownloadUrl ? {mirrorDownloadUrl} : {}),
+                    ...(mirrorDownloadUrl ? { mirrorDownloadUrl } : {}),
                     size: asset.size,
                     updatedAt: asset.updated_at,
                     contentType: asset.content_type,
@@ -227,7 +227,7 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
         // per-attempt deadline into `signal` directly via AbortSignal.any.
         const releases = await $fetch<IGithubRelease[]>(`${githubRepositoryApiUrl}/releases`, {
             headers,
-            query: {per_page: 100},
+            query: { per_page: 100 },
             retry: 0,
             signal: AbortSignal.any([signal, AbortSignal.timeout(GITHUB_RELEASE_FETCH_TIMEOUT_MS)]),
         });

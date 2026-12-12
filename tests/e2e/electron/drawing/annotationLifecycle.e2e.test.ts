@@ -1,14 +1,14 @@
-import {writePageOpsWorkerHook} from '@tests/e2e/electron/helpers/pageOpsWorkerHook';
-import {describe, expect, it, onTestFinished} from 'vitest';
-import {createHash} from 'node:crypto';
-import {copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
-import {dirname, join} from 'node:path';
-import {tmpdir} from 'node:os';
-import {delay} from 'es-toolkit/promise';
-import {PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName} from 'pdf-lib';
-import type {Page} from 'puppeteer-core';
-import {requireDocumentRef, type TLegacyDocumentRef} from '@contracts/documentRef';
-import {requireLeaseId, type TLeaseId} from '@contracts/shared';
+import { writePageOpsWorkerHook } from '@tests/e2e/electron/helpers/pageOpsWorkerHook';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { delay } from 'es-toolkit/promise';
+import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName } from 'pdf-lib';
+import type { Page } from 'puppeteer-core';
+import { requireDocumentRef, type TLegacyDocumentRef } from '@contracts/documentRef';
+import { requireLeaseId, type TLeaseId } from '@contracts/shared';
 import {
     copyProjectFixture,
     createCanonicalAnnotationSurfaceFixturePdf,
@@ -16,7 +16,7 @@ import {
     readAnnotationFidelitySnapshot,
     readPdfTextAnnotationRecords,
 } from '@tests/e2e/electron/helpers/fixtures';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
 import {
     clickAnnotationTool,
     clickLatestVisibleNoteWindowClose,
@@ -40,10 +40,10 @@ import {
     waitForPdfLoaded,
     waitForViewerInteractive,
 } from '@tests/e2e/electron/helpers/viewerCore';
-import {waitForActiveWorkspaceHost} from '@tests/e2e/electron/helpers/viewerDom';
-import {readWorkspaceRecoveryRecords} from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
-import {countWarmHighlightPixels} from '@tests/e2e/electron/helpers/searchHighlightPaint';
-import {clickAsUser, clickFoundAsUser, revealForPointer} from '@tests/e2e/electron/helpers/userInput';
+import { waitForActiveWorkspaceHost } from '@tests/e2e/electron/helpers/viewerDom';
+import { readWorkspaceRecoveryRecords } from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
+import { countWarmHighlightPixels } from '@tests/e2e/electron/helpers/searchHighlightPaint';
+import { clickAsUser, clickFoundAsUser, revealForPointer } from '@tests/e2e/electron/helpers/userInput';
 import {
     installWorkspaceExposeProbe,
     readWorkspaceStateValues,
@@ -156,7 +156,7 @@ async function maxPageCanvasHighlightPairsAcrossFrames(
     pageNumber = 1,
 ) {
     return page.evaluate(
-        async (input: {left: number; top: number; width: number; height: number; pageNumber: number}) => {
+        async (input: { left: number; top: number; width: number; height: number; pageNumber: number }) => {
             const count = () => {
                 const canvas = document.querySelector<HTMLCanvasElement>(
                     `.editor-pane.is-active .page_container[data-page="${input.pageNumber}"] .page_canvas canvas`,
@@ -164,7 +164,7 @@ async function maxPageCanvasHighlightPairsAcrossFrames(
                 if (!canvas || canvas.width <= 0 || canvas.height <= 0) {
                     throw new Error('Page canvas is not painted');
                 }
-                const context = canvas.getContext('2d', {willReadFrequently: true});
+                const context = canvas.getContext('2d', { willReadFrequently: true });
                 if (!context) {
                     throw new Error('Page canvas has no 2d context');
                 }
@@ -261,7 +261,7 @@ interface IStampVisualSnapshot {
 async function installManagedJpegClipboard(page: Page, imagePath: string) {
     const documentPath = requireDocumentRef(imagePath);
     return page.evaluate(
-        async (input: {imagePath: string}) => {
+        async (input: { imagePath: string }) => {
             const files = window.electronAPI?.documentFiles;
             if (!files?.createManagedTempFileHandle) {
                 throw new Error('Managed image handles are unavailable');
@@ -287,7 +287,7 @@ async function installManagedJpegClipboard(page: Page, imagePath: string) {
             const handle = await files.createManagedTempFileHandle(input.imagePath as TLegacyDocumentRef);
             const ManagedFile = new Proxy(NativeFile, {
                 construct(target, args) {
-                    return Object.assign(Reflect.construct(target, args), {nativeSourceHandle: handle});
+                    return Object.assign(Reflect.construct(target, args), { nativeSourceHandle: handle });
                 },
             });
             Object.defineProperty(window, 'File', {
@@ -295,8 +295,8 @@ async function installManagedJpegClipboard(page: Page, imagePath: string) {
                 value: ManagedFile,
             });
             const bytes = await files.readFile(input.imagePath as TLegacyDocumentRef);
-            const blob = new Blob([bytes as BlobPart], {type: 'image/jpeg'});
-            const probeFile = new ManagedFile([blob], 'clipboard-probe.jpg', {type: 'image/jpeg'});
+            const blob = new Blob([bytes as BlobPart], { type: 'image/jpeg' });
+            const probeFile = new ManagedFile([blob], 'clipboard-probe.jpg', { type: 'image/jpeg' });
             const bitmap = await createImageBitmap(probeFile);
             const dimensions = {
                 height: bitmap.height,
@@ -320,13 +320,13 @@ async function installManagedJpegClipboard(page: Page, imagePath: string) {
                 leaseId: handle.leaseId,
             };
         },
-        {imagePath: documentPath},
+        { imagePath: documentPath },
     );
 }
 
 async function uninstallManagedJpegClipboard(page: Page) {
     await page.evaluate(() => {
-        const windowWithRestore = window as Window & {__evbRestoreManagedClipboard?: () => void};
+        const windowWithRestore = window as Window & { __evbRestoreManagedClipboard?: () => void };
         windowWithRestore.__evbRestoreManagedClipboard?.();
         delete windowWithRestore.__evbRestoreManagedClipboard;
     });
@@ -359,7 +359,7 @@ async function dragImagePlacementControl(page: Page, selector: string, deltaX: n
     try {
         await page.mouse.move(center.x, center.y);
         await page.mouse.down();
-        await page.mouse.move(center.x + deltaX, center.y + deltaY, {steps: 8});
+        await page.mouse.move(center.x + deltaX, center.y + deltaY, { steps: 8 });
         await page.mouse.up();
     } finally {
         if (holdShift) {
@@ -401,7 +401,7 @@ async function rotateImagePlacementByQuarterTurn(page: Page) {
     try {
         await page.mouse.move(points.start.x, points.start.y);
         await page.mouse.down();
-        await page.mouse.move(points.target.x, points.target.y, {steps: 8});
+        await page.mouse.move(points.target.x, points.target.y, { steps: 8 });
         await page.mouse.up();
     } finally {
         await page.keyboard.up('Shift');
@@ -488,7 +488,7 @@ async function waitForActiveTabDirtyState(page: Page, expectedDirty: boolean) {
         );
     }
     const debugState = await page.evaluate(() => {
-        const api = (window as Window & {__evbTestApi?: {collectWorkspaceDebugState?: () => unknown}}).__evbTestApi;
+        const api = (window as Window & { __evbTestApi?: { collectWorkspaceDebugState?: () => unknown } }).__evbTestApi;
         return {
             activeTabClassName: document.querySelector<HTMLElement>('.tab.is-active')?.className ?? null,
             workspace: api?.collectWorkspaceDebugState?.() ?? null,
@@ -562,7 +562,7 @@ async function clickEnabledToolbarAction(page: Page, label: string) {
                 }
                 return false;
             },
-            {timeout: 20_000},
+            { timeout: 20_000 },
             label,
         );
         const point = await target.jsonValue();
@@ -572,7 +572,7 @@ async function clickEnabledToolbarAction(page: Page, label: string) {
         }
         await page.mouse.click(point.x, point.y);
     } catch (error) {
-        throw new Error(`Visible ${label} failed: ${JSON.stringify(await readAnnotationInteractionDiagnostic(page))}`, {cause: error});
+        throw new Error(`Visible ${label} failed: ${JSON.stringify(await readAnnotationInteractionDiagnostic(page))}`, { cause: error });
     }
 }
 
@@ -589,7 +589,7 @@ async function expectCanonicalCountsAcrossFrames(
     },
 ) {
     await page.waitForFunction(
-        (counts: {markup: number; notes: number; cards: number}) => {
+        (counts: { markup: number; notes: number; cards: number }) => {
             const host = document.querySelector('.editor-pane.is-active .workspace-host');
             return (
                 host?.querySelectorAll('.pdf-annotation-editor-layer [data-annotation-kind="text-markup"]').length === counts.markup &&
@@ -597,7 +597,7 @@ async function expectCanonicalCountsAcrossFrames(
                 host.querySelectorAll('.note-item').length === counts.cards
             );
         },
-        {timeout: 20_000},
+        { timeout: 20_000 },
         expected,
     );
     const samples = await page.evaluate(async () => {
@@ -742,7 +742,7 @@ async function recolorCanonicalNote(page: Page, stableKey: string, color: string
     if (!center) {
         throw new Error(`Canonical note was not visible for recolor: ${stableKey}`);
     }
-    await page.mouse.click(center.x, center.y, {button: 'right'});
+    await page.mouse.click(center.x, center.y, { button: 'right' });
     await page.waitForSelector(`.annotation-context-menu-color-button[aria-label="${color}"]`, {
         timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS,
         visible: true,
@@ -783,7 +783,7 @@ async function moveCanonicalNote(page: Page, stableKey: string, before: NonNulla
     }
     await page.mouse.move(center.x, center.y);
     await page.mouse.down();
-    await page.mouse.move(center.x + 110, center.y + 70, {steps: 8});
+    await page.mouse.move(center.x + 110, center.y + 70, { steps: 8 });
     await page.mouse.up();
 
     await expect
@@ -792,7 +792,7 @@ async function moveCanonicalNote(page: Page, stableKey: string, before: NonNulla
                 const note = (await readCanonicalNoteSnapshots(page)).find((candidate) => candidate.stableKey === stableKey);
                 return note?.markerRect ? Math.hypot(note.markerRect.left - before.left, note.markerRect.top - before.top) : 0;
             },
-            {timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS},
+            { timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS },
         )
         .toBeGreaterThan(0.01);
     const moved = (await readCanonicalNoteSnapshots(page)).find((note) => note.stableKey === stableKey);
@@ -827,7 +827,7 @@ async function waitForSidebarAnnotationText(page: Page, expectedText: string) {
                 .filter(isVisible)
                 .some((item) => item.textContent?.includes(text));
         },
-        {timeout: 8_000},
+        { timeout: 8_000 },
         expectedText,
     );
 }
@@ -852,7 +852,7 @@ async function editCanonicalNoteText(page: Page, currentText: string, nextText: 
     }
     await clickAsUser(page, textarea);
     await selectAllFocusedAnnotationText(page);
-    await page.keyboard.type(nextText, {delay: 10});
+    await page.keyboard.type(nextText, { delay: 10 });
     await page.keyboard.press('Tab');
     return waitForCanonicalNote(page, nextText);
 }
@@ -888,7 +888,7 @@ async function openImportedComment(page: Page, kind: TImportedComment) {
         2,
     );
     const input = `${IMPORTED_NOTE_WINDOW} textarea`;
-    await page.waitForSelector(input, {visible: true});
+    await page.waitForSelector(input, { visible: true });
     expect(await page.$eval(input, (element) => (element as HTMLTextAreaElement).value)).toBe(comment.original);
 }
 
@@ -904,7 +904,7 @@ async function editImportedComment(page: Page, kind: TImportedComment) {
 
 async function rotateImportedAnnotationPage(page: Page, pageNumber: number) {
     await openDocumentSidebarTab(page, 'Pages');
-    await clickAsUser(page, `.editor-pane.is-active [data-thumbnail-page="${pageNumber}"]`, {button: 'right'});
+    await clickAsUser(page, `.editor-pane.is-active [data-thumbnail-page="${pageNumber}"]`, { button: 'right' });
     await clickFoundAsUser(
         page,
         () =>
@@ -912,7 +912,7 @@ async function rotateImportedAnnotationPage(page: Page, pageNumber: number) {
                 (element) => element.textContent?.trim() === 'Rotate Clockwise',
             ),
         null,
-        {description: 'Rotate Clockwise'},
+        { description: 'Rotate Clockwise' },
     );
 }
 
@@ -1028,7 +1028,7 @@ async function readDisplayedAnnotationGeometry(page: Page, selector: string) {
             const x = rect.left + rect.width / 2;
             const y = rect.top + rect.height / 2;
             return {
-                viewportCenter: {x, y},
+                viewportCenter: { x, y },
                 // These fixtures have unrotated 612 × 792 pt pages.
                 pdfCenter: [((x - box.left) * 612) / box.width, ((box.bottom - y) * 792) / box.height],
             };
@@ -1045,15 +1045,15 @@ async function readDisplayedAnnotationCenter(page: Page, selector: string) {
 
 async function readPaintedImportedHighlightCenter(page: Page) {
     // The hit rectangle persists when the page raster takes over from the SVG fill.
-    const {pdfCenter, viewportCenter} = await readDisplayedAnnotationGeometry(page, IMPORTED_HIGHLIGHT_HIT_TARGET);
+    const { pdfCenter, viewportCenter } = await readDisplayedAnnotationGeometry(page, IMPORTED_HIGHLIGHT_HIT_TARGET);
     const clip = {
         x: Math.floor(viewportCenter.x),
         y: Math.floor(viewportCenter.y),
         width: 1,
         height: 1,
     };
-    const screenshot = await page.screenshot({clip, captureBeyondViewport: false});
-    const warmPixels = await countWarmHighlightPixels(screenshot, {left: 0, top: 0, right: 1, bottom: 1}, clip);
+    const screenshot = await page.screenshot({ clip, captureBeyondViewport: false });
+    const warmPixels = await countWarmHighlightPixels(screenshot, { left: 0, top: 0, right: 1, bottom: 1 }, clip);
     expect(warmPixels, 'Undo paints the imported highlight at its displayed center').toBeGreaterThan(0);
     return pdfCenter;
 }
@@ -1071,7 +1071,7 @@ async function undoSavedSidebarDeletion(page: Page, fixture: string, sidebarKind
     // The row reveals its Delete button on hover.
     await revealForPointer(page, `${row} .note-item-content`);
     await clickAsUser(page, `${row} .note-item-delete`);
-    await page.waitForSelector(row, {hidden: true});
+    await page.waitForSelector(row, { hidden: true });
     const deleted = await saveAnnotationFixture(page, fixture);
     await clickAsUser(page, 'button[aria-label="Undo"]:not(:disabled)');
     await waitForSidebarAnnotationText(page, contents);
@@ -1080,8 +1080,8 @@ async function undoSavedSidebarDeletion(page: Page, fixture: string, sidebarKind
 
 type TAnnotationSnapshot = Awaited<ReturnType<typeof readImportedAnnotationBytes>>;
 
-function annotationGeometry({subtype, name, contents, rect, quads}: TAnnotationSnapshot['annotations'][number][number]) {
-    return {subtype, name, contents, rect, quads};
+function annotationGeometry({ subtype, name, contents, rect, quads }: TAnnotationSnapshot['annotations'][number][number]) {
+    return { subtype, name, contents, rect, quads };
 }
 
 function expectUntouchedAnnotations(original: TAnnotationSnapshot, saved: TAnnotationSnapshot, changed: string[]) {
@@ -1121,7 +1121,7 @@ function expectSavedNoteGeometry(
 }
 
 async function observeImportedAnnotationSave(
-    {page, fixture, originalBytes}: IImportedAnnotationFixture,
+    { page, fixture, originalBytes }: IImportedAnnotationFixture,
     step: string,
     releaseReadback?: () => void,
 ) {
@@ -1171,7 +1171,7 @@ async function observeImportedAnnotationSave(
             annotations: saved.annotations.map((pageAnnotations) => pageAnnotations.map(annotationGeometry)),
         }),
     );
-    return {outcome, saved, byteIdentical};
+    return { outcome, saved, byteIdentical };
 }
 
 async function assertImportedAnnotationSave(
@@ -1181,7 +1181,7 @@ async function assertImportedAnnotationSave(
     edited: Partial<Record<TImportedComment, string>>,
     movedNoteRect?: number[],
 ) {
-    const {outcome, saved} = await observeImportedAnnotationSave(view, step);
+    const { outcome, saved } = await observeImportedAnnotationSave(view, step);
     expect.soft(outcome, `${step} toolbar Save`).toBe('saved');
     if (outcome !== 'saved') {
         return;
@@ -1236,7 +1236,7 @@ describe('Electron E2E - Annotation Lifecycle', () => {
     async function openImportedAnnotationFixture(mode: 'mixed' | 'comments' | 'sibling' | 'reorder') {
         const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'evb-note-rotation-save-')));
         onTestFinished(() => {
-            rmSync(scratch, {recursive: true, force: true});
+            rmSync(scratch, { recursive: true, force: true });
         });
         const fixture = join(scratch, 'imported.pdf');
         // The writer normalizes note icons to 20 pt squares around their centers.
@@ -1244,12 +1244,12 @@ describe('Electron E2E - Annotation Lifecycle', () => {
             `note-rotation-save-${Date.now()}.pdf`,
             [286, 616, 306, 636],
         );
-        onTestFinished(() => rmSync(fixtureSource, {force: true}));
+        onTestFinished(() => rmSync(fixtureSource, { force: true }));
         const rotatedPage = mode === 'sibling' ? 2 : 1;
         if (mode === 'mixed') {
             copyFileSync(fixtureSource, fixture);
         } else {
-            const document = await PDFDocument.load(readFileSync(fixtureSource), {updateMetadata: false});
+            const document = await PDFDocument.load(readFileSync(fixtureSource), { updateMetadata: false });
             if (mode === 'sibling') {
                 addSiblingPageSquare(document);
             } else if (mode === 'reorder') {
@@ -1270,7 +1270,7 @@ describe('Electron E2E - Annotation Lifecycle', () => {
                     }
                 }
             }
-            writeFileSync(fixture, await document.save({useObjectStreams: false}));
+            writeFileSync(fixture, await document.save({ useObjectStreams: false }));
         }
         const originalBytes = readFileSync(fixture);
         const armed = join(scratch, 'armed');
@@ -1293,11 +1293,11 @@ Worker.prototype.emit = function(event, ...args) {
 };
 `,
         );
-        const {page} = await sessionFixture.restart({hard: true, extraEnv});
+        const { page } = await sessionFixture.restart({ hard: true, extraEnv });
         const release = () => writeFileSync(released, 'release real annotation readback');
         onTestFinished(async () => {
             release();
-            await sessionFixture.restart({hard: true, extraEnv: {}});
+            await sessionFixture.restart({ hard: true, extraEnv: {} });
         });
         await openPdfInApp(page, fixture);
         await waitForPdfLoaded(page);
@@ -1320,12 +1320,12 @@ Worker.prototype.emit = function(event, ...args) {
             async rotateAndHoldReadback() {
                 writeFileSync(armed, 'hold next real annotation readback');
                 await rotateImportedAnnotationPage(page, rotatedPage);
-                await expect.poll(() => existsSync(held), {timeout: 20_000}).toBe(true);
+                await expect.poll(() => existsSync(held), { timeout: 20_000 }).toBe(true);
             },
             async reorderAndHoldReadback() {
                 writeFileSync(armed, 'hold next real annotation readback');
                 await movePagesTwoAndThreeFirst(page);
-                await expect.poll(() => existsSync(held), {timeout: 20_000}).toBe(true);
+                await expect.poll(() => existsSync(held), { timeout: 20_000 }).toBe(true);
             },
             async waitForRotatedAnnotations() {
                 if (rotatedPage === 2) {
@@ -1353,7 +1353,7 @@ Worker.prototype.emit = function(event, ...args) {
     // toolbar Undo and Redo for each annotation type in a fresh document.
     it.each(['note', 'highlight'] as const)('saves imported %s comment Undo and Redo without moving its geometry', async (kind) => {
         const view = await openImportedAnnotationFixture('comments');
-        const {page} = view;
+        const { page } = view;
         const comment = IMPORTED_COMMENTS[kind];
         await openImportedComment(page, kind);
         await view.rotateAndHoldReadback();
@@ -1362,10 +1362,10 @@ Worker.prototype.emit = function(event, ...args) {
         await view.waitForRotatedAnnotations();
         await clickAsUser(page, 'button[aria-label="Undo"]:not(:disabled)');
         await waitForSidebarAnnotationText(page, comment.original);
-        await assertImportedAnnotationSave(view, `d-${kind}-undo`, [90], {[kind]: comment.original});
+        await assertImportedAnnotationSave(view, `d-${kind}-undo`, [90], { [kind]: comment.original });
         await clickAsUser(page, 'button[aria-label="Redo"]:not(:disabled)');
         await waitForSidebarAnnotationText(page, comment.edited);
-        await assertImportedAnnotationSave(view, `d-${kind}-redo`, [90], {[kind]: comment.edited});
+        await assertImportedAnnotationSave(view, `d-${kind}-redo`, [90], { [kind]: comment.edited });
     });
 
     /**
@@ -1381,7 +1381,7 @@ Worker.prototype.emit = function(event, ...args) {
                 tabs: Array<{
                     annotationRecovery?: {
                         payload?: {
-                            entities?: Array<{kind: string; deleted: boolean; persistedRevision: number}>;
+                            entities?: Array<{ kind: string; deleted: boolean; persistedRevision: number }>;
                         };
                     };
                 }>;
@@ -1394,10 +1394,10 @@ Worker.prototype.emit = function(event, ...args) {
 
     async function crashRecoverAndSave(view: Awaited<ReturnType<typeof openImportedAnnotationFixture>>, marker: string) {
         await expect
-            .poll(() => readLatestRecoveryPayloads().some((payload) => JSON.stringify(payload).includes(marker)), {timeout: 20_000})
+            .poll(() => readLatestRecoveryPayloads().some((payload) => JSON.stringify(payload).includes(marker)), { timeout: 20_000 })
             .toBe(true);
         expect(readFileSync(view.fixture)).toEqual(view.originalBytes);
-        const {page} = await sessionFixture.restart({hard: true, clean: false, extraEnv: {}});
+        const { page } = await sessionFixture.restart({ hard: true, clean: false, extraEnv: {} });
         view.release();
         await waitForPdfLoaded(page);
         await waitForViewerInteractive(page);
@@ -1407,7 +1407,7 @@ Worker.prototype.emit = function(event, ...args) {
         if (!(await page.$(textarea))) {
             await clickVisibleAnnotationControl(page, `${await noteRowWithText(page, marker)} .note-item-content`, 2);
         }
-        await page.waitForSelector(textarea, {visible: true});
+        await page.waitForSelector(textarea, { visible: true });
         expect(await page.$eval(textarea, (element) => (element as HTMLTextAreaElement).value), 'recovered note draft').toBe(marker);
         await saveViaVisibleToolbar(page, 30_000, view.fixture);
         return readImportedAnnotationBytes(readFileSync(view.fixture));
@@ -1422,7 +1422,7 @@ Worker.prototype.emit = function(event, ...args) {
     function savedNote(saved: Awaited<ReturnType<typeof readImportedAnnotationBytes>>, pageIndex: number) {
         const notes = (saved.annotations[pageIndex] ?? []).filter((annotation) => annotation.subtype === '/Text');
         expect(notes, `sticky notes on page ${pageIndex + 1}`).toHaveLength(1);
-        return {contents: notes[0]!.contents, rect: pdfCoordinates(notes[0]!.rect)};
+        return { contents: notes[0]!.contents, rect: pdfCoordinates(notes[0]!.rect) };
     }
 
     const IMPORTED_NOTE_RECT = [286, 616, 306, 636].map((value) => expect.closeTo(value, 3));
@@ -1436,12 +1436,12 @@ Worker.prototype.emit = function(event, ...args) {
 
         const saved = await crashRecoverAndSave(view, marker);
         expect(saved.rotations, 'page /Rotate').toEqual([90]);
-        expect(savedNote(saved, 0)).toEqual({contents: marker, rect: IMPORTED_NOTE_RECT});
+        expect(savedNote(saved, 0)).toEqual({ contents: marker, rect: IMPORTED_NOTE_RECT });
     });
 
     it('#1686 keeps a note without /NM deleted during a page reorder readback deleted', async () => {
         const view = await openImportedAnnotationFixture('reorder');
-        const {page} = view;
+        const { page } = view;
         const noteRows = '.editor-pane.is-active .note-item[data-annotation-kind="note"]';
         // The stored drafts hold the deletion against the saved baseline until the re-read lands; a re-read
         // keeps the saved baseline, so the recovery writer replaces that record right after the store publishes it.
@@ -1454,10 +1454,10 @@ Worker.prototype.emit = function(event, ...args) {
         const deletedRow = await noteRowWithText(page, IMPORTED_COMMENTS.note.original);
         await revealForPointer(page, `${deletedRow} .note-item-content`);
         await clickAsUser(page, `${deletedRow} .note-item-delete`);
-        await page.waitForSelector(deletedRow, {hidden: true});
-        await expect.poll(deletionBeforeReread, {timeout: 20_000}).toBe(true);
+        await page.waitForSelector(deletedRow, { hidden: true });
+        await expect.poll(deletionBeforeReread, { timeout: 20_000 }).toBe(true);
         view.release();
-        await expect.poll(deletionBeforeReread, {timeout: 20_000}).toBe(false);
+        await expect.poll(deletionBeforeReread, { timeout: 20_000 }).toBe(false);
         expect(
             readLatestRecoveryPayloads().some((payload) => payload.entities?.some((entity) => entity.kind === 'note' && entity.deleted)),
             'stored drafts keep the deletion after the re-read',
@@ -1469,7 +1469,7 @@ Worker.prototype.emit = function(event, ...args) {
             page.$$eval(noteRows, (rows) => rows.map((row) => row.querySelector('.note-item-text')?.textContent?.trim()));
         expect(await rowTexts(), 'note rows after the reorder re-read').toEqual([THIRD_PAGE_NOTE]);
 
-        const {outcome, saved} = await observeImportedAnnotationSave(view, '1686 deleted note');
+        const { outcome, saved } = await observeImportedAnnotationSave(view, '1686 deleted note');
         expect(outcome, 'toolbar Save').toBe('saved');
         expect(
             saved.annotations.map((pageAnnotations) =>
@@ -1487,13 +1487,13 @@ Worker.prototype.emit = function(event, ...args) {
 
     it('preserves imported annotation geometry when Save is pressed during rotation readback', async () => {
         const view = await openImportedAnnotationFixture('comments');
-        const {page} = view;
+        const { page } = view;
         await openImportedComment(page, 'note');
         await view.rotateAndHoldReadback();
         await editImportedComment(page, 'note');
         await openImportedComment(page, 'highlight');
         await editImportedComment(page, 'highlight');
-        const {outcome, saved, byteIdentical} = await observeImportedAnnotationSave(view, 'f', view.release);
+        const { outcome, saved, byteIdentical } = await observeImportedAnnotationSave(view, 'f', view.release);
         expect(outcome, 'the toolbar Save was available while the read was held').not.toBe('Save disabled');
 
         if (outcome === 'saved') {
@@ -1511,10 +1511,10 @@ Worker.prototype.emit = function(event, ...args) {
         await waitForSidebarAnnotationText(page, IMPORTED_COMMENTS.highlight.edited);
         const noteCenter = await readImportedNoteCenter(page);
         const highlightBox = await page.$eval(IMPORTED_HIGHLIGHT_PATH, (path) => {
-            const {x, y, width, height} = (path as SVGGraphicsElement).getBBox();
-            return {x, y, width, height};
+            const { x, y, width, height } = (path as SVGGraphicsElement).getBBox();
+            return { x, y, width, height };
         });
-        console.log('[1651 f] displayed annotation geometry', JSON.stringify({noteCenter, highlightBox}));
+        console.log('[1651 f] displayed annotation geometry', JSON.stringify({ noteCenter, highlightBox }));
         // At 90 degrees clockwise, PDF y runs rightward and PDF x runs down the screen.
         expect.soft(noteCenter, 'note on the rotated page').toEqual({
             x: expect.closeTo(626 / 792, 3),
@@ -1533,11 +1533,11 @@ Worker.prototype.emit = function(event, ...args) {
         ['32x24 note', 'note', [280, 614, 312, 638]],
         ['imported highlight', 'highlight', [286, 616, 306, 636]],
     ])('#1677 saves the restored %s at its original position after Undo of a saved deletion', async (label, kind, noteRect) => {
-        const {page} = sessionFixture.getSession();
+        const { page } = sessionFixture.getSession();
         const fixture = await createCanonicalAnnotationSurfaceFixturePdf(`saved-deletion-${Date.now()}.pdf`, noteRect);
-        const document = await PDFDocument.load(readFileSync(fixture), {updateMetadata: false});
+        const document = await PDFDocument.load(readFileSync(fixture), { updateMetadata: false });
         addSiblingPageSquare(document);
-        const originalBytes = Buffer.from(await document.save({useObjectStreams: false}));
+        const originalBytes = Buffer.from(await document.save({ useObjectStreams: false }));
         writeFileSync(fixture, originalBytes);
         const original = await readImportedAnnotationBytes(originalBytes);
 
@@ -1594,24 +1594,24 @@ Worker.prototype.emit = function(event, ...args) {
     });
 
     it('#1677 saves a newly clicked note where it shows', async () => {
-        const {page} = sessionFixture.getSession();
+        const { page } = sessionFixture.getSession();
         const fixture = await createMultiPageTextFixturePdf(`new-note-placement-${Date.now()}.pdf`, 1);
         const contents = 'New sticky note';
         await openPdfInApp(page, fixture);
         await waitForPdfLoaded(page);
-        await createStickyNoteWithPointer(page, contents, {x: 0.72, y: 0.24}, 1);
+        await createStickyNoteWithPointer(page, contents, { x: 0.72, y: 0.24 }, 1);
         await clickLatestVisibleNoteWindowClose(page);
         await waitForNoOpenNoteWindows(page);
         await waitForSidebarAnnotationText(page, contents);
         const displayedCenter = await readDisplayedAnnotationCenter(page, IMPORTED_NOTE_MARKER);
         const saved = await saveAnnotationFixture(page, fixture);
-        console.log('[1677 new note]', JSON.stringify({displayedCenter, saved: saved.annotations[0]?.map(annotationGeometry)}));
+        console.log('[1677 new note]', JSON.stringify({ displayedCenter, saved: saved.annotations[0]?.map(annotationGeometry) }));
         expectSavedNoteGeometry(saved.annotations[0]!, contents, displayedCenter);
     });
 
     it('creates every shape, draw preset and markup with matching styles, undo, save and hard reopen', async () => {
         const session = sessionFixture.getSession();
-        const {page} = session;
+        const { page } = session;
         const saved: Array<{
             path: string;
             subtype: string;
@@ -1625,7 +1625,7 @@ Worker.prototype.emit = function(event, ...args) {
                 await sessionFixture.restart();
             }
             const fixturePath = await createMultiPageTextFixturePdf(`annotation-all-tools-${caseIndex}-${Date.now()}.pdf`, 1);
-            onTestFinished(() => rmSync(fixturePath, {force: true}));
+            onTestFinished(() => rmSync(fixturePath, { force: true }));
             await openPdfInApp(page, fixturePath);
             await waitForPdfLoaded(page);
             await waitForViewerInteractive(page);
@@ -1633,7 +1633,7 @@ Worker.prototype.emit = function(event, ...args) {
             await setAnnotationKeepActiveWithPointer(page, false);
             await clickAnnotationTool(page, scenario.tool);
             const inspector = '.editor-pane.is-active [data-annotation-inspector]';
-            await page.waitForSelector(`${inspector}[data-target="defaults"]`, {visible: true});
+            await page.waitForSelector(`${inspector}[data-target="defaults"]`, { visible: true });
             await clickVisibleAnnotationControl(page, `${inspector} .swatch[aria-label="#06b6d4"]`);
             if ('preset' in scenario) {
                 const presetIndex = ['Pen', 'Pencil', 'Marker'].indexOf(scenario.preset) + 1;
@@ -1659,7 +1659,7 @@ Worker.prototype.emit = function(event, ...args) {
                 if (caseIndex === 0) {
                     await page.mouse.move(start.x, start.y);
                     await page.mouse.down();
-                    await page.mouse.move(end.x, end.y, {steps: 4});
+                    await page.mouse.move(end.x, end.y, { steps: 4 });
                     await page.keyboard.press('Escape');
                     await page.mouse.up();
                     await expect
@@ -1675,7 +1675,7 @@ Worker.prototype.emit = function(event, ...args) {
                 }
                 await page.mouse.move(start.x, start.y);
                 await page.mouse.down();
-                await page.mouse.move(end.x, end.y, {steps: 20});
+                await page.mouse.move(end.x, end.y, { steps: 20 });
                 await page.mouse.up();
             }
             await page.waitForSelector('.editor-pane.is-active .tool-button[data-tool="select"].is-active');
@@ -1689,7 +1689,7 @@ Worker.prototype.emit = function(event, ...args) {
 
             const target = await annotationPointerTarget(page);
             await page.mouse.click(target.x, target.y);
-            await page.waitForSelector(`${inspector}[data-target="selection"]`, {visible: true});
+            await page.waitForSelector(`${inspector}[data-target="selection"]`, { visible: true });
             await clickVisibleAnnotationControl(page, `${inspector} .swatch[aria-label="#8b5cf6"]`);
             await expect.poll(async () => (await readPaintedAnnotation(page))?.color).toBe('rgb(139, 92, 246)');
             expect((await readPaintedAnnotation(page))?.cardColor).toBe('rgb(139, 92, 246)');
@@ -1724,7 +1724,7 @@ Worker.prototype.emit = function(event, ...args) {
             if (!isMarkupTool(scenario.tool)) {
                 const beforeResize = await readPaintedAnnotation(page);
                 const handle = '.editor-pane.is-active [data-pdf-annotation-resize-handle="se"]';
-                await page.waitForSelector(handle, {visible: true});
+                await page.waitForSelector(handle, { visible: true });
                 const resize = await page.$eval(handle, (element) => {
                     const rect = element.getBoundingClientRect();
                     const x = rect.left + rect.width / 2;
@@ -1739,13 +1739,13 @@ Worker.prototype.emit = function(event, ...args) {
                 });
                 await page.mouse.move(resize.x, resize.y);
                 await page.mouse.down();
-                await page.mouse.move(resize.x + 24, resize.y + 18, {steps: 10});
+                await page.mouse.move(resize.x + 24, resize.y + 18, { steps: 10 });
                 await page.mouse.up();
                 await expect.poll(async () => (await readPaintedAnnotation(page))?.width).toBeGreaterThan(beforeResize!.width);
             }
             const edited = await readPaintedAnnotation(page);
             await clickFirstSidebarAnnotationDelete(page);
-            await page.waitForSelector('.editor-pane.is-active .pdf-annotation-editor-entity', {hidden: true});
+            await page.waitForSelector('.editor-pane.is-active .pdf-annotation-editor-entity', { hidden: true });
             await clickEnabledToolbarAction(page, 'Undo');
             await expect.poll(() => readPaintedAnnotation(page)).toEqual(edited);
             await saveViaVisibleToolbar(page, 30_000);
@@ -1761,7 +1761,7 @@ Worker.prototype.emit = function(event, ...args) {
                 paint,
             });
         }
-        const restarted = await sessionFixture.restart({hard: true});
+        const restarted = await sessionFixture.restart({ hard: true });
         for (const sample of saved) {
             console.info(`[annotation matrix reopen] ${sample.subtype}`);
             await sessionFixture.restart();
@@ -1785,7 +1785,7 @@ Worker.prototype.emit = function(event, ...args) {
 
     it('supports keyboard editing for every canonical kind and atomic mixed selection history', async () => {
         const session = sessionFixture.getSession();
-        const {page} = session;
+        const { page } = session;
         const fixturePath = await createCanonicalAnnotationSurfaceFixturePdf(`annotation-lifecycle-${Date.now()}-keyboard-selection.pdf`);
 
         await openPdfInApp(page, fixturePath);
@@ -1796,7 +1796,7 @@ Worker.prototype.emit = function(event, ...args) {
             '.pdf-annotation-editor-layer [data-annotation-id][data-annotation-kind]';
         await page.waitForFunction(
             (selector: string) => document.querySelectorAll(selector).length === 5,
-            {timeout: 20_000},
+            { timeout: 20_000 },
             entitySelector,
         );
 
@@ -1837,7 +1837,7 @@ Worker.prototype.emit = function(event, ...args) {
                             entity.getAnimations().every((animation) => animation.playState !== 'running' && !animation.pending)
                         );
                     }),
-                {timeout: 10_000},
+                { timeout: 10_000 },
                 ids,
             );
         const waitForSelectedCount = async (count: number) => {
@@ -1845,7 +1845,7 @@ Worker.prototype.emit = function(event, ...args) {
                 (expected: number) =>
                     document.querySelectorAll('.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-id].is-selected')
                         .length === expected,
-                {timeout: 10_000},
+                { timeout: 10_000 },
                 count,
             );
         };
@@ -1862,12 +1862,12 @@ Worker.prototype.emit = function(event, ...args) {
                             active.closest('[data-pdf-annotation-editor-surface]') !== null
                         );
                     },
-                    {timeout: 10_000},
+                    { timeout: 10_000 },
                 );
             } catch (error) {
                 throw new Error(
                     `Natural annotation keyboard focus lost after ${context}: ${JSON.stringify(await readAnnotationInteractionDiagnostic(page))}`,
-                    {cause: error},
+                    { cause: error },
                 );
             }
         };
@@ -1893,7 +1893,7 @@ Worker.prototype.emit = function(event, ...args) {
             before: ICanonicalEntityGeometry,
         ) => {
             await page.waitForFunction(
-                (input: {annotationId: string; before: ICanonicalEntityGeometry}) => {
+                (input: { annotationId: string; before: ICanonicalEntityGeometry }) => {
                     const element = document.querySelector<HTMLElement>(
                         `.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-id="${input.annotationId}"]`,
                     );
@@ -1908,7 +1908,7 @@ Worker.prototype.emit = function(event, ...args) {
                         Math.abs(rect.height - input.before.height) > 0.05
                     );
                 },
-                {timeout: 10_000},
+                { timeout: 10_000 },
                 {
                     annotationId: id,
                     before,
@@ -1948,14 +1948,14 @@ Worker.prototype.emit = function(event, ...args) {
             await page.keyboard.press('z');
             await page.keyboard.up(COMMAND_MODIFIER);
             await page.waitForFunction(
-                (input: {annotationId: string; left: number; top: number}) => {
+                (input: { annotationId: string; left: number; top: number }) => {
                     const element = document.querySelector<HTMLElement>(
                         `.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-id="${input.annotationId}"]`,
                     );
                     const rect = element?.getBoundingClientRect();
                     return rect !== undefined && Math.abs(rect.left - input.left) < 0.05 && Math.abs(rect.top - input.top) < 0.05;
                 },
-                {timeout: 10_000},
+                { timeout: 10_000 },
                 {
                     annotationId: entity.id,
                     left: before.left,
@@ -1968,13 +1968,13 @@ Worker.prototype.emit = function(event, ...args) {
             await page.keyboard.up('Shift');
             await page.keyboard.up(COMMAND_MODIFIER);
             await page.waitForFunction(
-                (input: {annotationId: string; left: number}) => {
+                (input: { annotationId: string; left: number }) => {
                     const element = document.querySelector<HTMLElement>(
                         `.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-id="${input.annotationId}"]`,
                     );
                     return (element?.getBoundingClientRect().left ?? 0) > input.left + 0.05;
                 },
-                {timeout: 10_000},
+                { timeout: 10_000 },
                 {
                     annotationId: entity.id,
                     left: before.left,
@@ -1986,7 +1986,7 @@ Worker.prototype.emit = function(event, ...args) {
             await page.waitForFunction(
                 (annotationId: string) =>
                     !document.querySelector(`.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-id="${annotationId}"]`),
-                {timeout: 10_000},
+                { timeout: 10_000 },
                 entity.id,
             );
             await page.keyboard.down(COMMAND_MODIFIER);
@@ -1999,7 +1999,7 @@ Worker.prototype.emit = function(event, ...args) {
                             `.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-id="${annotationId}"]`,
                         ),
                     ),
-                {timeout: 10_000},
+                { timeout: 10_000 },
                 entity.id,
             );
         }
@@ -2056,7 +2056,7 @@ Worker.prototype.emit = function(event, ...args) {
         }
         await page.mouse.move(dragPoint.x, dragPoint.y);
         await page.mouse.down();
-        await page.mouse.move(dragPoint.x + 28, dragPoint.y + 18, {steps: 6});
+        await page.mouse.move(dragPoint.x + 28, dragPoint.y + 18, { steps: 6 });
         await page.mouse.up();
         await expectEditorLayerFocused();
         await page.waitForFunction(
@@ -2067,7 +2067,7 @@ Worker.prototype.emit = function(event, ...args) {
                     );
                     return entity?.classList.contains('is-selected') === true;
                 }),
-            {timeout: 10_000},
+            { timeout: 10_000 },
             [first.id, second.id],
         );
         const mixedAfter = await readGeometry();
@@ -2095,7 +2095,7 @@ Worker.prototype.emit = function(event, ...args) {
                     const rect = entity?.getBoundingClientRect();
                     return rect !== undefined && Math.abs(rect.left - expected.left) < 0.05 && Math.abs(rect.top - expected.top) < 0.05;
                 }),
-            {timeout: 10_000},
+            { timeout: 10_000 },
             [first.id, second.id].map((id) => ({
                 id,
                 left: mixedBefore.get(id)?.left ?? 0,
@@ -2106,25 +2106,25 @@ Worker.prototype.emit = function(event, ...args) {
 
     it('places a stamp through the editor layer and round-trips its edited geometry', async () => {
         const session = sessionFixture.getSession();
-        let {page} = session;
+        let { page } = session;
         const fixturePath = await createMultiPageTextFixturePdf(
             `annotation-lifecycle-${Date.now()}-stamp-round-trip.pdf`,
             STAMP_PAGE_NUMBER,
         );
         const reopenPath = fixturePath.replace(/\.pdf$/u, '-reopen.pdf');
-        onTestFinished(() => rmSync(reopenPath, {force: true}));
+        onTestFinished(() => rmSync(reopenPath, { force: true }));
 
         await openPdfInApp(page, fixturePath);
         await waitForPdfLoaded(page);
         await waitForViewerInteractive(page);
         await goToPageViaToolbar(page, STAMP_PAGE_NUMBER);
-        const state = await readWorkspaceStateValues<{workingCopyPath?: string | null}>(page, ['workingCopyPath']);
+        const state = await readWorkspaceStateValues<{ workingCopyPath?: string | null }>(page, ['workingCopyPath']);
         if (typeof state.workingCopyPath !== 'string') {
             throw new Error('Stamp lifecycle working copy is unavailable');
         }
         const imagePath = join(dirname(state.workingCopyPath), `annotation-lifecycle-${process.pid}-stamp.jpg`);
         writeFileSync(imagePath, PLACED_IMAGE_JPEG);
-        onTestFinished(() => rmSync(imagePath, {force: true}));
+        onTestFinished(() => rmSync(imagePath, { force: true }));
         let clipboardLeaseId: string | null = null;
         onTestFinished(async () => {
             await uninstallManagedJpegClipboard(page);
@@ -2181,7 +2181,7 @@ Worker.prototype.emit = function(event, ...args) {
                     const frame = document.querySelector<HTMLElement>(selector);
                     return frame ? Number.parseFloat(frame.style.width) > previousWidth * 100 : false;
                 },
-                {timeout: 10_000},
+                { timeout: 10_000 },
                 ACTIVE_IMAGE_PLACEMENT_SELECTOR,
                 moved.width,
             );
@@ -2203,7 +2203,7 @@ Worker.prototype.emit = function(event, ...args) {
                         ) || 0;
                     return Math.abs(rotation - previousRotation) > 5;
                 },
-                {timeout: 10_000},
+                { timeout: 10_000 },
                 ACTIVE_IMAGE_PLACEMENT_SELECTOR,
                 resized.rotationDegrees,
             );
@@ -2221,7 +2221,7 @@ Worker.prototype.emit = function(event, ...args) {
                     const image = stamp?.querySelector<HTMLImageElement>('.pdf-annotation-editor-stamp__image');
                     return Boolean(stamp && image?.complete && image.naturalWidth > 0 && image.naturalHeight > 0);
                 },
-                {timeout: 30_000},
+                { timeout: 30_000 },
                 CANONICAL_STAMP_SELECTOR,
             );
 
@@ -2260,7 +2260,7 @@ Worker.prototype.emit = function(event, ...args) {
                     const image = stamp?.querySelector<HTMLImageElement>('.pdf-annotation-editor-stamp__image');
                     return Boolean(stamp && image?.complete && image.naturalWidth > 0 && image.naturalHeight > 0);
                 },
-                {timeout: 30_000},
+                { timeout: 30_000 },
                 CANONICAL_STAMP_SELECTOR,
             );
 
@@ -2312,7 +2312,7 @@ Worker.prototype.emit = function(event, ...args) {
 
     it('creates and edits a text box through the active workspace pointer path', async () => {
         const session = sessionFixture.getSession();
-        const {page} = session;
+        const { page } = session;
 
         const fixturePath = copyProjectFixture('freetext-lifecycle-test.pdf', `annotation-lifecycle-${Date.now()}-freetext.pdf`);
         await openPdfInApp(page, fixturePath);
@@ -2420,7 +2420,7 @@ Worker.prototype.emit = function(event, ...args) {
                     .find((text) => text.includes(expectedText));
                 return matchingText ?? false;
             },
-            {timeout: 8_000},
+            { timeout: 8_000 },
             typedText,
         );
         const latestText = await latestTextHandle.jsonValue();
@@ -2429,7 +2429,7 @@ Worker.prototype.emit = function(event, ...args) {
 
     it('round-trips a canonical sticky note after editing, recoloring, and moving it', async () => {
         const session = sessionFixture.getSession();
-        const {page} = session;
+        const { page } = session;
         const fixturePath = await createMultiPageTextFixturePdf(`annotation-lifecycle-${Date.now()}-sticky-round-trip.pdf`, 1);
         const noteText = `Canonical round-trip note ${Date.now()}`;
         const reopenPath = fixturePath.replace(/\.pdf$/u, '-reopen.pdf');
@@ -2473,7 +2473,7 @@ Worker.prototype.emit = function(event, ...args) {
                 );
                 return marker?.classList.contains('is-selected') !== true;
             },
-            {timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS},
+            { timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS },
             created.stableKey,
         );
         const createdMarkerCenter = await readVisibleCanonicalNoteCenter(page, created.stableKey);
@@ -2494,7 +2494,7 @@ Worker.prototype.emit = function(event, ...args) {
                         element.textContent?.trim() === expectedText
                     );
                 }),
-            {timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS},
+            { timeout: NOTE_TEXT_ENTRY_TIMEOUT_MS },
             noteText,
         );
         await page.mouse.click(createdMarkerCenter.x, createdMarkerCenter.y);
@@ -2533,10 +2533,10 @@ Worker.prototype.emit = function(event, ...args) {
         const saveEvent = await saveViaVisibleToolbar(page, 30_000);
         expect(realpathSync(String(saveEvent.detail.path))).toBe(realpathSync(fixturePath));
         const savedNotes = await readPdfTextAnnotationRecords(fixturePath);
-        expect(savedNotes.filter((note) => note.contents === editedText)).toEqual([expect.objectContaining({subtype: '/Text'})]);
+        expect(savedNotes.filter((note) => note.contents === editedText)).toEqual([expect.objectContaining({ subtype: '/Text' })]);
 
         copyFileSync(fixturePath, reopenPath);
-        onTestFinished(() => rmSync(reopenPath, {force: true}));
+        onTestFinished(() => rmSync(reopenPath, { force: true }));
         await openPdfInApp(page, reopenPath);
         await waitForPdfLoaded(page);
         await waitForViewerInteractive(page);
@@ -2557,9 +2557,9 @@ Worker.prototype.emit = function(event, ...args) {
 
     it('persists a restored note after undo before saving a second note', async () => {
         const session = sessionFixture.getSession();
-        const {page} = session;
+        const { page } = session;
         const fixturePath = await createMultiPageTextFixturePdf(`annotation-note-two-saves-${Date.now()}.pdf`, 1);
-        onTestFinished(() => rmSync(fixturePath, {force: true}));
+        onTestFinished(() => rmSync(fixturePath, { force: true }));
         await openPdfInApp(page, fixturePath);
         await waitForPdfLoaded(page);
         await waitForViewerInteractive(page);
@@ -2598,7 +2598,7 @@ Worker.prototype.emit = function(event, ...args) {
         ).toEqual(['First note draft', 'Second note after undo']);
         expect(records.filter((record) => record.subtype === '/FreeText')).toHaveLength(0);
         const reopenPath = preserveFixtureAcrossRestart(fixturePath);
-        const restarted = await sessionFixture.restart({hard: true});
+        const restarted = await sessionFixture.restart({ hard: true });
         await openPdfInApp(restarted.page, reopenPath);
         await waitForPdfLoaded(restarted.page);
         await openAnnotationsTab(restarted.page);
@@ -2617,9 +2617,9 @@ Worker.prototype.emit = function(event, ...args) {
 
     it('keeps saved highlight create undo and redo coherent across intervening saves', async () => {
         const session = sessionFixture.getSession();
-        const {page} = session;
+        const { page } = session;
         const fixturePath = await createMultiPageTextFixturePdf(`annotation-save-undo-redo-${Date.now()}.pdf`, 1);
-        onTestFinished(() => rmSync(fixturePath, {force: true}));
+        onTestFinished(() => rmSync(fixturePath, { force: true }));
         await openPdfInApp(page, fixturePath);
         await waitForPdfLoaded(page);
         await waitForViewerInteractive(page);
@@ -2644,7 +2644,7 @@ Worker.prototype.emit = function(event, ...args) {
         await waitForPdfAnnotationSubtypeCount(fixturePath, 'Highlight', 1);
         await waitForActiveTabDirtyState(page, false);
         const reopenPath = preserveFixtureAcrossRestart(fixturePath);
-        const restarted = await sessionFixture.restart({hard: true});
+        const restarted = await sessionFixture.restart({ hard: true });
         await openPdfInApp(restarted.page, reopenPath);
         await waitForPdfLoaded(restarted.page);
         await openAnnotationsTab(restarted.page);
@@ -2657,16 +2657,16 @@ Worker.prototype.emit = function(event, ...args) {
 
     it('restores a persisted highlight after saving its sidebar deletion and undoing', async () => {
         const session = sessionFixture.getSession();
-        const {page} = session;
+        const { page } = session;
         const fixturePath = await createMultiPageTextFixturePdf(`annotation-saved-delete-${Date.now()}.pdf`, 1);
-        onTestFinished(() => rmSync(fixturePath, {force: true}));
+        onTestFinished(() => rmSync(fixturePath, { force: true }));
         await openPdfInApp(page, fixturePath);
         await waitForPdfLoaded(page);
         await waitForViewerInteractive(page);
         await createTextMarkupWithPointer(page);
         await saveViaVisibleToolbar(page, 30_000);
         const reopenPath = preserveFixtureAcrossRestart(fixturePath);
-        const restarted = await sessionFixture.restart({hard: true});
+        const restarted = await sessionFixture.restart({ hard: true });
         const reopenedPage = restarted.page;
         await openPdfInApp(reopenedPage, reopenPath);
         await waitForPdfLoaded(reopenedPage);

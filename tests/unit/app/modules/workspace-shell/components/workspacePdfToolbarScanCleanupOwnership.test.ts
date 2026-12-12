@@ -1,13 +1,13 @@
 // @vitest-environment happy-dom
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, type App} from 'vue';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireJobId} from '@contracts/shared';
-import {requireEpochMs} from '@contracts/timestamps';
-import {DESKTOP_EDITOR_READER_COMMAND_SURFACE} from '@app/utils/readerCommandSurface';
-import {createDefaultWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
-import {scanCleanupRun} from '@app/modules/scan-cleanup/public/runtime';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, type App } from 'vue';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireJobId } from '@contracts/shared';
+import { requireEpochMs } from '@contracts/timestamps';
+import { DESKTOP_EDITOR_READER_COMMAND_SURFACE } from '@app/utils/readerCommandSurface';
+import { createDefaultWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
+import { scanCleanupRun } from '@app/modules/scan-cleanup/public/runtime';
 import WorkspacePdfToolbarView from '@app/modules/workspace-shell/components/WorkspacePdfToolbarView.vue';
 
 // Exercise the real reader toolbar's scan-cleanup slot, including its real
@@ -16,7 +16,7 @@ vi.mock('@app/modules/pdf-viewer/public/component-exports/pdfToolbar', () => ({
     PdfToolbar: defineComponent({
         inheritAttrs: false,
         setup:
-            (_props, {slots}) =>
+            (_props, { slots }) =>
             () =>
                 h('nav', slots['scan-cleanup']?.()),
     }),
@@ -67,7 +67,7 @@ function mountToolbar(documentRef: typeof sourceA) {
         defineComponent({
             inheritAttrs: false,
             setup:
-                (_props, {slots}) =>
+                (_props, { slots }) =>
                 () =>
                     slots.default?.(),
         }),
@@ -76,12 +76,12 @@ function mountToolbar(documentRef: typeof sourceA) {
         'UButton',
         defineComponent({
             setup:
-                (_props, {slots}) =>
+                (_props, { slots }) =>
                 () =>
                     h('button', slots.default?.()),
         }),
     );
-    app.component('UIcon', defineComponent({setup: () => () => h('span')}));
+    app.component('UIcon', defineComponent({ setup: () => () => h('span') }));
     apps.push(app);
     app.mount(host);
     return host;

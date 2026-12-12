@@ -2,7 +2,7 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import englishMessages from '@i18n-app/messages/en';
 import {
     countDocumentThumbnailCalls,
@@ -33,7 +33,7 @@ function translate(key: string, parameters?: Record<string, string | number>) {
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
-    useTypedI18n: () => ({t: translate}),
+    useTypedI18n: () => ({ t: translate }),
 }));
 
 beforeEach(installDocumentThumbnailListEnvironment);
@@ -43,7 +43,7 @@ describe('DocumentThumbnailList render errors', () => {
     it('surfaces a localized error once retries are exhausted and stops retrying', async () => {
         const harness = createDocumentThumbnailSourceHarness();
         harness.behaviors.set(3, 'fail');
-        const {host} = mountDocumentThumbnailList(harness.source);
+        const { host } = mountDocumentThumbnailList(harness.source);
         await settleDocumentThumbnailList();
 
         const failedRow = documentThumbnailRow(host, 3);
@@ -62,7 +62,7 @@ describe('DocumentThumbnailList render errors', () => {
     it('keeps one failed page from poisoning its neighbours', async () => {
         const harness = createDocumentThumbnailSourceHarness();
         harness.behaviors.set(3, 'fail');
-        const {host} = mountDocumentThumbnailList(harness.source);
+        const { host } = mountDocumentThumbnailList(harness.source);
         await settleDocumentThumbnailList();
 
         expect(host.querySelectorAll('[data-thumbnail-render-error]')).toHaveLength(1);
@@ -77,13 +77,13 @@ describe('DocumentThumbnailList render errors', () => {
     it('retries and clears the error when the failed row is activated', async () => {
         const harness = createDocumentThumbnailSourceHarness();
         harness.behaviors.set(3, 'fail');
-        const {host, navigations} = mountDocumentThumbnailList(harness.source);
+        const { host, navigations } = mountDocumentThumbnailList(harness.source);
         await settleDocumentThumbnailList();
         expect(documentThumbnailRow(host, 3)?.hasAttribute('data-thumbnail-render-error')).toBe(true);
         const attemptsBeforeRetry = countDocumentThumbnailCalls(harness.renderCalls, 3);
 
         harness.behaviors.set(3, 'succeed');
-        documentThumbnailRow(host, 3)?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+        documentThumbnailRow(host, 3)?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
         await settleDocumentThumbnailList();
 
         expect(navigations).toEqual([3]);

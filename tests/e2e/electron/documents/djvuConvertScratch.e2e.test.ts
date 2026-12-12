@@ -1,14 +1,14 @@
-import {createHash} from 'node:crypto';
-import {copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {join, resolve} from 'node:path';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import type {Page} from 'puppeteer-core';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {readPdfAnnotationIndex} from '@tests/e2e/electron/helpers/readPdfAnnotationIndex';
-import {readToolbarPageIndicator} from '@tests/e2e/electron/helpers/toolbarPageIndicator';
-import {waitForActiveDocumentSource, waitForDjvuLoaded, waitForPdfLoaded} from '@tests/e2e/electron/helpers/viewerCore';
+import { createHash } from 'node:crypto';
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { join, resolve } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { Page } from 'puppeteer-core';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { readPdfAnnotationIndex } from '@tests/e2e/electron/helpers/readPdfAnnotationIndex';
+import { readToolbarPageIndicator } from '@tests/e2e/electron/helpers/toolbarPageIndicator';
+import { waitForActiveDocumentSource, waitForDjvuLoaded, waitForPdfLoaded } from '@tests/e2e/electron/helpers/viewerCore';
 
 // Page 1 is encoded at 72 DPI and page 2 at 300 DPI.
 const mixedDpiPath = resolve('tests/fixtures/djvu/sources/mixed-dpi.djvu');
@@ -16,7 +16,7 @@ const mixedDpiPath = resolve('tests/fixtures/djvu/sources/mixed-dpi.djvu');
 // Export scratch is directly inside the app namespace. Do not descend into
 // unrelated scratch: annotation parsing can remove it during a recursive scan.
 function listExportScratch(tempRoot: string) {
-    return readdirSync(tempRoot, {withFileTypes: true})
+    return readdirSync(tempRoot, { withFileTypes: true })
         .filter((entry) => entry.isDirectory() && entry.name.startsWith('evb-viewer-'))
         .flatMap((namespace) =>
             readdirSync(join(tempRoot, namespace.name))
@@ -66,8 +66,8 @@ describe('DjVu conversion scratch', () => {
         EVB_PDF_IMAGE_COMBINE_ENABLE: '1',
     });
     beforeAll(() => {
-        mkdirSync(cancelRoot, {recursive: true});
-        mkdirSync(longPathRoot, {recursive: true});
+        mkdirSync(cancelRoot, { recursive: true });
+        mkdirSync(longPathRoot, { recursive: true });
     });
     const sessions = createElectronE2ESessionFixture({
         sessionName: () => `e2e-djvu-convert-scratch-${Date.now()}`,
@@ -88,11 +88,11 @@ describe('DjVu conversion scratch', () => {
     it('opens, converts and saves a DjVu whose path is longer than 260 characters', async () => {
         const longSourcePath = join(
             longPathRoot,
-            ...Array.from({length: 4}, (_, index) => `long-djvu-source-folder-${index}-${'x'.repeat(40)}`),
+            ...Array.from({ length: 4 }, (_, index) => `long-djvu-source-folder-${index}-${'x'.repeat(40)}`),
             `mixed-dpi-${'y'.repeat(20)}.djvu`,
         );
         expect(longSourcePath.length).toBeGreaterThan(260);
-        mkdirSync(join(longSourcePath, '..'), {recursive: true});
+        mkdirSync(join(longSourcePath, '..'), { recursive: true });
         copyFileSync(mixedDpiPath, longSourcePath);
         const sourceHash = () => createHash('sha256').update(readFileSync(longSourcePath)).digest('hex');
         const hashBefore = sourceHash();
@@ -105,15 +105,15 @@ describe('DjVu conversion scratch', () => {
                 EVB_E2E_OPEN_DIALOG_PATH: longSourcePath,
             },
         });
-        await session.page.waitForFunction(() => document.querySelector('#evb-startup-overlay') === null, {timeout: 60_000});
-        await session.page.waitForSelector('.start-open-panel .open-panel-cta', {visible: true});
+        await session.page.waitForFunction(() => document.querySelector('#evb-startup-overlay') === null, { timeout: 60_000 });
+        await session.page.waitForSelector('.start-open-panel .open-panel-cta', { visible: true });
         await clickAsUser(session.page, '.start-open-panel .open-panel-cta');
         await waitForActiveDocumentSource(session.page, longSourcePath, 120_000);
         await waitForDjvuLoaded(session.page, 120_000);
         expect((await readToolbarPageIndicator(session.page)).totalPagesText).toContain('2');
 
         await clickAsUser(session.page, '[data-focus-restore="djvu-convert"]');
-        await expect.poll(() => readSourceResolution(session.page), {timeout: 60_000}).toBe('72 DPI');
+        await expect.poll(() => readSourceResolution(session.page), { timeout: 60_000 }).toBe('72 DPI');
         await confirmConversion(session.page);
 
         // The tab adopts the saved PDF once the conversion finishes.

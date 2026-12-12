@@ -1,7 +1,7 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
-import {ExternalIdentityConflictError, ExternalIdentityIndex} from '@app/modules/pdf-viewer/annotations/domain/externalIdentityIndex';
-import {asAnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { ExternalIdentityConflictError, ExternalIdentityIndex } from '@app/modules/pdf-viewer/annotations/domain/externalIdentityIndex';
+import { asAnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 
 const nonBlankString = fc
     .string({
@@ -27,7 +27,7 @@ describe('ExternalIdentityIndex properties', () => {
                         pdfRef,
                     });
 
-                    expect(index.resolve({pdfRef})).toBe(id);
+                    expect(index.resolve({ pdfRef })).toBe(id);
                     expect(index.resolve({})).toBeNull();
                     expect(
                         index.resolve(
@@ -45,7 +45,7 @@ describe('ExternalIdentityIndex properties', () => {
                     ).toBeNull();
                 },
             ),
-            {seed: 21_061, numRuns: 100},
+            { seed: 21_061, numRuns: 100 },
         );
     });
 
@@ -66,7 +66,7 @@ describe('ExternalIdentityIndex properties', () => {
                     }),
                 ).toThrow(ExternalIdentityConflictError);
             }),
-            {seed: 21_062, numRuns: 100},
+            { seed: 21_062, numRuns: 100 },
         );
     });
 
@@ -98,8 +98,8 @@ describe('ExternalIdentityIndex properties', () => {
             ]),
         ).toThrow(ExternalIdentityConflictError);
 
-        expect(index.resolve({pdfRef: 'first-ref'})).toBe(firstId);
-        expect(index.resolve({pdfRef: 'second-ref'})).toBe(secondId);
+        expect(index.resolve({ pdfRef: 'first-ref' })).toBe(firstId);
+        expect(index.resolve({ pdfRef: 'second-ref' })).toBe(secondId);
     });
 
     it('reuses a released binding atomically within one replacement batch', () => {
@@ -128,7 +128,7 @@ describe('ExternalIdentityIndex properties', () => {
             },
         ]);
 
-        expect(index.resolve({pdfRef: 'shared-ref'})).toBe(secondId);
+        expect(index.resolve({ pdfRef: 'shared-ref' })).toBe(secondId);
     });
 });
 

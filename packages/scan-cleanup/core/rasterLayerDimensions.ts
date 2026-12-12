@@ -1,10 +1,10 @@
-import type {Stats} from 'fs';
-import {open} from 'fs/promises';
-import {pipeline} from 'stream/promises';
-import {constants as zlibConstants, crc32, createDeflate} from 'zlib';
+import type { Stats } from 'fs';
+import { open } from 'fs/promises';
+import { pipeline } from 'stream/promises';
+import { constants as zlibConstants, crc32, createDeflate } from 'zlib';
 
 export interface IScanCleanupOpenFileHandle {
-    read: (buffer: Uint8Array, offset: number, length: number, position: number) => Promise<{bytesRead: number}>;
+    read: (buffer: Uint8Array, offset: number, length: number, position: number) => Promise<{ bytesRead: number }>;
     stat: () => Promise<Stats>;
     close: () => Promise<void>;
 }
@@ -50,7 +50,7 @@ async function readExactly(handle: IScanCleanupOpenFileHandle, buffer: Buffer, p
     while (offset < buffer.byteLength) {
         signal?.throwIfAborted();
         const length = Math.min(PPM_READ_CHUNK_BYTES, buffer.byteLength - offset);
-        const {bytesRead} = await handle.read(buffer, offset, length, position + offset);
+        const { bytesRead } = await handle.read(buffer, offset, length, position + offset);
         if (bytesRead === 0) {
             break;
         }
@@ -63,7 +63,7 @@ async function inspectPngHeader(path: string, invalidHeaderMessage: string, open
     const handle = await openFile(path, 'r');
     try {
         const header = Buffer.alloc(26);
-        const {bytesRead} = await handle.read(header, 0, header.byteLength, 0);
+        const { bytesRead } = await handle.read(header, 0, header.byteLength, 0);
         if (bytesRead !== header.byteLength || header.subarray(0, 8).compare(PNG_SIGNATURE) !== 0) {
             throw new Error(invalidHeaderMessage);
         }
@@ -92,7 +92,7 @@ export function readPngHeader(path: string, openFile: TScanCleanupOpenFile = def
 }
 
 export async function readPngDimensions(path: string, openFile: TScanCleanupOpenFile = defaultOpenFile) {
-    const {colorType, width, height} = await inspectPngHeader(path, `Unable to inspect raster dimensions for ${path}`, openFile);
+    const { colorType, width, height } = await inspectPngHeader(path, `Unable to inspect raster dimensions for ${path}`, openFile);
     if (width === 0 || height === 0 || ![0, 2, 3, 4, 6].includes(colorType)) {
         throw new Error(`Invalid PNG header for ${path}`);
     }
@@ -117,7 +117,7 @@ async function inspectNetpbm(
     if (data.subarray(0, 2).toString('ascii') !== magic) {
         throw new Error(`Unsupported ${format} header for ${path}`);
     }
-    const state = {offset: 2};
+    const state = { offset: 2 };
     function readNumber(label: string) {
         while (state.offset < data.length) {
             const byte = data[state.offset]!;
@@ -364,7 +364,7 @@ export async function writePngFromPpm(ppmPath: string, pngPath: string, options:
  * Encodes a Poppler PPM to lossless 8-bit RGB PNG bytes through the streaming
  * zlib thread pool, rejecting mid-stream if `maxOutputBytes` is exceeded.
  */
-export async function encodePngFromPpm(ppmPath: string, options: IReadPpmRasterOptions & {maxOutputBytes?: number}) {
+export async function encodePngFromPpm(ppmPath: string, options: IReadPpmRasterOptions & { maxOutputBytes?: number }) {
     if (options.maxOutputBytes !== undefined && (!Number.isSafeInteger(options.maxOutputBytes) || options.maxOutputBytes < 1)) {
         throw new TypeError('PNG output byte limit must be a positive safe integer');
     }

@@ -1,12 +1,12 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {computed, effectScope, ref} from 'vue';
-import type {ITextBoxEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {useTextBoxInlineEdit} from '@app/modules/pdf-viewer/annotations/editor/useTextBoxInlineEdit';
-import {requirePageIndex} from '@contracts/pageNumbers';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { computed, effectScope, ref } from 'vue';
+import type { ITextBoxEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { useTextBoxInlineEdit } from '@app/modules/pdf-viewer/annotations/editor/useTextBoxInlineEdit';
+import { requirePageIndex } from '@contracts/pageNumbers';
 
 const entity = ref<ITextBoxEntity>({
     kind: 'text-box',
-    identity: {id: 'text-box' as ITextBoxEntity['identity']['id']},
+    identity: { id: 'text-box' as ITextBoxEntity['identity']['id'] },
     pageIndex: requirePageIndex(0),
     revision: 1,
     persistedRevision: 1,
@@ -55,14 +55,14 @@ describe('useTextBoxInlineEdit', () => {
 
         editing.value = true;
         await Promise.resolve();
-        const element = {textContent: 'after\u200B'} as HTMLElement;
+        const element = { textContent: 'after\u200B' } as HTMLElement;
         editor.editorRef.value = element;
-        editor.handleInput({currentTarget: element});
+        editor.handleInput({ currentTarget: element });
         editor.handleBlur();
         editor.handleBlur();
 
         expect(commit).toHaveBeenCalledOnce();
-        expect(commit).toHaveBeenCalledWith('after', {restoreFocus: false});
+        expect(commit).toHaveBeenCalledWith('after', { restoreFocus: false });
         expect(cancel).not.toHaveBeenCalled();
     });
 
@@ -86,9 +86,9 @@ describe('useTextBoxInlineEdit', () => {
                 onCancel: vi.fn(),
             }),
         )!;
-        editor.handleInput({currentTarget: {textContent: 'First'} as HTMLElement});
+        editor.handleInput({ currentTarget: { textContent: 'First' } as HTMLElement });
         const committing = editor.commit();
-        editor.handleInput({currentTarget: {textContent: 'Newer'} as HTMLElement});
+        editor.handleInput({ currentTarget: { textContent: 'Newer' } as HTMLElement });
         expect(editor.draftText.value).toBe('Newer');
         expect(entity.value.text).toBe('before');
         expect(editing.value).toBe(true);
@@ -128,7 +128,7 @@ describe('useTextBoxInlineEdit', () => {
                 },
             }),
         )!;
-        editor.handleInput({currentTarget: {textContent: 'Accepted'} as HTMLElement});
+        editor.handleInput({ currentTarget: { textContent: 'Accepted' } as HTMLElement });
         const completing = editor.commit();
         editor.handleKeydown({
             key: 'Escape',

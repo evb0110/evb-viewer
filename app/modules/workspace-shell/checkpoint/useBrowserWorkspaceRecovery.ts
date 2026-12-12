@@ -1,13 +1,13 @@
-import type {Ref} from 'vue';
-import {useEventListener, useTimeoutFn} from '@vueuse/core';
-import {BROWSER_WORKSPACE_RECOVERY_DEBOUNCE_MS} from '@app/constants/timeouts';
-import type {IEditorPaneState, TEditorLayoutNode} from '@contracts/editorPanes';
-import type {ITab} from '@app/types/tabs';
-import type {IWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {buildWorkspaceCheckpoint} from '@app/modules/workspace-shell/checkpoint/buildWorkspaceCheckpoint';
-import {buildWorkspaceCheckpointChangeSignature} from '@app/modules/workspace-shell/checkpoint/buildWorkspaceCheckpointChangeSignature';
-import {getWindowTabsCapability} from '@app/utils/platformWindowTabs';
-import {BrowserLogger} from '@app/utils/browserLogger';
+import type { Ref } from 'vue';
+import { useEventListener, useTimeoutFn } from '@vueuse/core';
+import { BROWSER_WORKSPACE_RECOVERY_DEBOUNCE_MS } from '@app/constants/timeouts';
+import type { IEditorPaneState, TEditorLayoutNode } from '@contracts/editorPanes';
+import type { ITab } from '@app/types/tabs';
+import type { IWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { buildWorkspaceCheckpoint } from '@app/modules/workspace-shell/checkpoint/buildWorkspaceCheckpoint';
+import { buildWorkspaceCheckpointChangeSignature } from '@app/modules/workspace-shell/checkpoint/buildWorkspaceCheckpointChangeSignature';
+import { getWindowTabsCapability } from '@app/utils/platformWindowTabs';
+import { BrowserLogger } from '@app/utils/browserLogger';
 
 interface IUseBrowserWorkspaceRecoveryOptions {
     enabled: Ref<boolean>;
@@ -33,7 +33,7 @@ export const useBrowserWorkspaceRecovery = (options: IUseBrowserWorkspaceRecover
     let inFlight: Promise<void> | null = null;
     let changedSinceRecord = false;
     let disposed = false;
-    const {start: scheduleRecord, stop: cancelScheduledRecord} = useTimeoutFn(record, BROWSER_WORKSPACE_RECOVERY_DEBOUNCE_MS, {
+    const { start: scheduleRecord, stop: cancelScheduledRecord } = useTimeoutFn(record, BROWSER_WORKSPACE_RECOVERY_DEBOUNCE_MS, {
         immediate: false,
     });
 
@@ -65,7 +65,7 @@ export const useBrowserWorkspaceRecovery = (options: IUseBrowserWorkspaceRecover
         () => {
             scheduleRecord();
         },
-        {immediate: true, flush: 'sync'},
+        { immediate: true, flush: 'sync' },
     );
 
     useEventListener(typeof window === 'undefined' ? undefined : window, 'pagehide', record);

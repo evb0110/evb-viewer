@@ -1,8 +1,8 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import * as v from 'valibot';
-import {parseBrowserSearchWorkerRequest} from '@app/platform/browser-api/browserSearchWorker.types';
-import {parseBrowserPdfCombineWorkerRequest} from '@contracts/browserPdfCombineWorker';
-import {BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS, parseBrowserPageOpsWorkerRequest} from '@contracts/browserPageOpsWorker';
+import { parseBrowserSearchWorkerRequest } from '@app/platform/browser-api/browserSearchWorker.types';
+import { parseBrowserPdfCombineWorkerRequest } from '@contracts/browserPdfCombineWorker';
+import { BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS, parseBrowserPageOpsWorkerRequest } from '@contracts/browserPageOpsWorker';
 
 describe('browser worker request parsers', () => {
     it('parses and rejects browser search worker requests', () => {
@@ -36,7 +36,7 @@ describe('browser worker request parsers', () => {
             parseBrowserSearchWorkerRequest({
                 id: 3,
                 type: 'streamDocumentText',
-                payload: {pdfPath: '/tmp/stream.pdf'},
+                payload: { pdfPath: '/tmp/stream.pdf' },
             }),
         ).toBeNull();
     });
@@ -190,7 +190,7 @@ describe('browser worker request parsers', () => {
                 },
             });
 
-        expect(parse({kind: 'image-bw'})).not.toBeNull();
+        expect(parse({ kind: 'image-bw' })).not.toBeNull();
         expect(
             parse({
                 kind: 'image-bw',
@@ -212,7 +212,7 @@ describe('browser worker request parsers', () => {
                 kind: 'image-bw',
                 ppiCap: 300,
             },
-            {kind: 'image-jpeg-with-flate-fallback'},
+            { kind: 'image-jpeg-with-flate-fallback' },
             {
                 kind: 'image-jpeg-with-flate-fallback',
                 jpegQuality: 0,
@@ -278,84 +278,84 @@ describe('browser worker request parsers', () => {
             parseBrowserPageOpsWorkerRequest({
                 id: 19,
                 type: 'appendAdmission',
-                payload: {source: blobSource},
+                payload: { source: blobSource },
             }),
         ).toEqual({
             id: 19,
             type: 'appendAdmission',
-            payload: {source: blobSource},
+            payload: { source: blobSource },
         });
         expect(
             parseBrowserPageOpsWorkerRequest({
                 id: 20,
                 type: 'appendAdmission',
-                payload: {source: data},
+                payload: { source: data },
             }),
         ).toBeNull();
         expect(
             parseBrowserPageOpsWorkerRequest({
                 id: 201,
                 type: 'repairPageTree',
-                payload: {source: blobSource},
+                payload: { source: blobSource },
             }),
         ).toEqual({
             id: 201,
             type: 'repairPageTree',
-            payload: {source: blobSource},
+            payload: { source: blobSource },
         });
         expect(
             parseBrowserPageOpsWorkerRequest({
                 id: 202,
                 type: 'repairPageTree',
-                payload: {source: data},
+                payload: { source: data },
             }),
         ).toBeNull();
         expect(
             parseBrowserPageOpsWorkerRequest({
                 id: 203,
                 type: 'printAppearances',
-                payload: {source: blobSource},
+                payload: { source: blobSource },
             }),
         ).toEqual({
             id: 203,
             type: 'printAppearances',
-            payload: {source: blobSource},
+            payload: { source: blobSource },
         });
         expect(
             parseBrowserPageOpsWorkerRequest({
                 id: 204,
                 type: 'printAppearances',
-                payload: {source: data},
+                payload: { source: data },
             }),
         ).toBeNull();
-        const rasterRequest = {pageNumber: 3, dpi: 150, renderBox: 'cropBox', maxPixels: 4_000_000} as const;
+        const rasterRequest = { pageNumber: 3, dpi: 150, renderBox: 'cropBox', maxPixels: 4_000_000 } as const;
         expect(
             parseBrowserPageOpsWorkerRequest({
                 id: 21,
                 type: 'renderScanCleanupRaster',
-                payload: {source: blobSource, sessionId: 9, request: rasterRequest},
+                payload: { source: blobSource, sessionId: 9, request: rasterRequest },
             }),
         ).toEqual({
             id: 21,
             type: 'renderScanCleanupRaster',
-            payload: {source: blobSource, sessionId: 9, request: rasterRequest},
+            payload: { source: blobSource, sessionId: 9, request: rasterRequest },
         });
         const ocrRaster = {
             id: 24,
             type: 'renderScanCleanupRaster',
             payload: {
                 source: blobSource,
-                request: {...rasterRequest, renderBox: 'viewport', includeAnnotations: true, nativeSamplesOnly: true},
+                request: { ...rasterRequest, renderBox: 'viewport', includeAnnotations: true, nativeSamplesOnly: true },
             },
         };
         expect(parseBrowserPageOpsWorkerRequest(ocrRaster)).toEqual(ocrRaster);
         // A raster reads its document by range: session 0 is the engine's one-shot open, never named, and
         // a document in the request buffer is refused.
         for (const [id, payload] of [
-            [22, {source: blobSource, sessionId: 0, request: rasterRequest}],
-            [23, {data, request: rasterRequest}],
+            [22, { source: blobSource, sessionId: 0, request: rasterRequest }],
+            [23, { data, request: rasterRequest }],
         ] as const) {
-            expect(parseBrowserPageOpsWorkerRequest({id, type: 'renderScanCleanupRaster', payload})).toBeNull();
+            expect(parseBrowserPageOpsWorkerRequest({ id, type: 'renderScanCleanupRaster', payload })).toBeNull();
         }
 
         expect(
@@ -389,7 +389,7 @@ describe('browser worker request parsers', () => {
         ).toMatchObject({
             id: 13,
             type: 'combinePdfs',
-            payload: {wasmImagePreprocessing: {pageSpecs: [{kind: 'image'}]}},
+            payload: { wasmImagePreprocessing: { pageSpecs: [{ kind: 'image' }] } },
         });
 
         const catalogSource = new Blob([data]);
@@ -397,40 +397,40 @@ describe('browser worker request parsers', () => {
             parseBrowserPageOpsWorkerRequest({
                 id: 9,
                 type: 'readCatalog',
-                payload: {source: catalogSource},
+                payload: { source: catalogSource },
             }),
         ).toEqual({
             id: 9,
             type: 'readCatalog',
-            payload: {source: catalogSource},
+            payload: { source: catalogSource },
         });
         expect(
             parseBrowserPageOpsWorkerRequest({
                 id: 10,
                 type: 'conformance',
-                payload: {source: catalogSource},
+                payload: { source: catalogSource },
             }),
         ).toEqual({
             id: 10,
             type: 'conformance',
-            payload: {source: catalogSource},
+            payload: { source: catalogSource },
         });
         expect(
             parseBrowserPageOpsWorkerRequest({
                 id: 14,
                 type: 'readPageSizes',
-                payload: {source: catalogSource},
+                payload: { source: catalogSource },
             }),
         ).toEqual({
             id: 14,
             type: 'readPageSizes',
-            payload: {source: catalogSource},
+            payload: { source: catalogSource },
         });
         expect(
             parseBrowserPageOpsWorkerRequest({
                 id: 15,
                 type: 'readPageSizes',
-                payload: {source: data},
+                payload: { source: data },
             }),
         ).toBeNull();
         expect(
@@ -488,14 +488,14 @@ describe('browser worker request parsers', () => {
             },
         });
         for (const badPayload of [
-            {data, pageNumber: 2},
-            {source: data, pageNumber: 2},
-            {source: catalogSource, pageNumber: 0},
-            {source: catalogSource, pageNumber: -1},
-            {source: catalogSource, pageNumber: 1.5},
-            {source: catalogSource, pageNumber: Number.NaN},
-            {source: catalogSource},
-            {source: catalogSource, pageNumber: 2, extra: true},
+            { data, pageNumber: 2 },
+            { source: data, pageNumber: 2 },
+            { source: catalogSource, pageNumber: 0 },
+            { source: catalogSource, pageNumber: -1 },
+            { source: catalogSource, pageNumber: 1.5 },
+            { source: catalogSource, pageNumber: Number.NaN },
+            { source: catalogSource },
+            { source: catalogSource, pageNumber: 2, extra: true },
         ]) {
             expect(
                 parseBrowserPageOpsWorkerRequest({
@@ -505,23 +505,23 @@ describe('browser worker request parsers', () => {
                 }),
             ).toBeNull();
         }
-        expect(v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readPageDisplayList, {commands: []}).success).toBe(true);
-        expect(v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readPageDisplayList, {commands: null}).success).toBe(true);
+        expect(v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readPageDisplayList, { commands: [] }).success).toBe(true);
+        expect(v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readPageDisplayList, { commands: null }).success).toBe(true);
         expect(
             v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readPageDisplayList, {
                 status: 'failed',
-                error: {code: 'too-large', message: 'display list exceeded budget'},
+                error: { code: 'too-large', message: 'display list exceeded budget' },
             }).success,
         ).toBe(true);
         for (const malformedResult of [
             null,
             [],
             {},
-            {commands: undefined},
-            {commands: 'not-a-list'},
-            {commands: {}},
-            {commands: null, extra: true},
-            {commands: null, status: 'failed'},
+            { commands: undefined },
+            { commands: 'not-a-list' },
+            { commands: {} },
+            { commands: null, extra: true },
+            { commands: null, status: 'failed' },
         ]) {
             expect(v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readPageDisplayList, malformedResult).success).toBe(false);
         }
@@ -530,33 +530,33 @@ describe('browser worker request parsers', () => {
             type: 'decodePageImage' as const,
             payload: {
                 source: catalogSource,
-                request: {pageNumber: 2, resource: 'Im0', width: 16, height: 8},
+                request: { pageNumber: 2, resource: 'Im0', width: 16, height: 8 },
             },
         };
         expect(parseBrowserPageOpsWorkerRequest(validDecodeRequest)).toEqual(validDecodeRequest);
         // Resource decodes never participate in a page tile render.
-        expect(parseBrowserPageOpsWorkerRequest({...validDecodeRequest, tileRenderId: 1})).toBeNull();
+        expect(parseBrowserPageOpsWorkerRequest({ ...validDecodeRequest, tileRenderId: 1 })).toBeNull();
         const tile = {
             ...validDecodeRequest,
             tileRenderId: 7,
             payload: {
                 source: catalogSource,
-                request: {pageNumber: 2, width: 16, height: 8, matrix: [1, 0, 0, 1, 0, 0], opaque: true, intent: 'print'},
+                request: { pageNumber: 2, width: 16, height: 8, matrix: [1, 0, 0, 1, 0, 0], opaque: true, intent: 'print' },
             },
         };
         expect(parseBrowserPageOpsWorkerRequest(tile)).toEqual(tile);
         for (const tileRenderId of [0, 1.5, -1, Number.NaN, '7']) {
-            expect(parseBrowserPageOpsWorkerRequest({...tile, tileRenderId})).toBeNull();
+            expect(parseBrowserPageOpsWorkerRequest({ ...tile, tileRenderId })).toBeNull();
         }
         for (const badPayload of [
-            {data, request: {pageNumber: 2, resource: 'Im0', width: 16, height: 8}},
-            {source: data, request: {pageNumber: 2, resource: 'Im0', width: 16, height: 8}},
-            {source: catalogSource, request: {pageNumber: 0, resource: 'Im0', width: 16, height: 8}},
-            {source: catalogSource, request: {pageNumber: 2, resource: '', width: 16, height: 8}},
-            {source: catalogSource, request: {pageNumber: 2, resource: 'Im0', width: 0, height: 8}},
-            {source: catalogSource, request: {pageNumber: 2, resource: 'Im0', width: 4097, height: 4097}},
-            {source: catalogSource, request: {pageNumber: 2, resource: 'Im0', width: 16, height: 8, extra: true}},
-            {source: catalogSource, request: {pageNumber: 2, resource: 'Im0', width: 16, height: 8}, extra: true},
+            { data, request: { pageNumber: 2, resource: 'Im0', width: 16, height: 8 } },
+            { source: data, request: { pageNumber: 2, resource: 'Im0', width: 16, height: 8 } },
+            { source: catalogSource, request: { pageNumber: 0, resource: 'Im0', width: 16, height: 8 } },
+            { source: catalogSource, request: { pageNumber: 2, resource: '', width: 16, height: 8 } },
+            { source: catalogSource, request: { pageNumber: 2, resource: 'Im0', width: 0, height: 8 } },
+            { source: catalogSource, request: { pageNumber: 2, resource: 'Im0', width: 4097, height: 4097 } },
+            { source: catalogSource, request: { pageNumber: 2, resource: 'Im0', width: 16, height: 8, extra: true } },
+            { source: catalogSource, request: { pageNumber: 2, resource: 'Im0', width: 16, height: 8 }, extra: true },
         ]) {
             expect(
                 parseBrowserPageOpsWorkerRequest({
@@ -566,23 +566,23 @@ describe('browser worker request parsers', () => {
                 }),
             ).toBeNull();
         }
-        expect(v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.decodePageImage, {pixels: new Uint8Array(16)}).success).toBe(true);
-        expect(v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.decodePageImage, {pixels: null}).success).toBe(true);
+        expect(v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.decodePageImage, { pixels: new Uint8Array(16) }).success).toBe(true);
+        expect(v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.decodePageImage, { pixels: null }).success).toBe(true);
         expect(
             v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.decodePageImage, {
                 status: 'failed',
-                error: {code: 'too-large', message: 'image exceeded budget'},
+                error: { code: 'too-large', message: 'image exceeded budget' },
             }).success,
         ).toBe(true);
         for (const malformedResult of [
             null,
             [],
             {},
-            {pixels: new Uint8Array(0)},
-            {pixels: new Uint8Array(5)},
-            {pixels: 'not-bytes'},
-            {pixels: null, extra: true},
-            {pixels: null, status: 'failed'},
+            { pixels: new Uint8Array(0) },
+            { pixels: new Uint8Array(5) },
+            { pixels: 'not-bytes' },
+            { pixels: null, extra: true },
+            { pixels: null, status: 'failed' },
         ]) {
             expect(v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.decodePageImage, malformedResult).success).toBe(false);
         }
@@ -591,17 +591,17 @@ describe('browser worker request parsers', () => {
             type: 'readViewerData' as const,
             payload: {
                 source: catalogSource,
-                query: {kind: 'page' as const, pageNumber: 2},
+                query: { kind: 'page' as const, pageNumber: 2 },
             },
         };
         expect(parseBrowserPageOpsWorkerRequest(validViewerDataRequest)).toEqual(validViewerDataRequest);
         for (const badPayload of [
-            {data, query: {kind: 'document'}},
-            {source: data, query: {kind: 'document'}},
-            {source: catalogSource, query: {kind: 'page', pageNumber: 0}},
-            {source: catalogSource, query: {kind: 'unknown'}},
-            {source: catalogSource, query: {kind: 'document', extra: true}},
-            {source: catalogSource, query: {kind: 'document'}, extra: true},
+            { data, query: { kind: 'document' } },
+            { source: data, query: { kind: 'document' } },
+            { source: catalogSource, query: { kind: 'page', pageNumber: 0 } },
+            { source: catalogSource, query: { kind: 'unknown' } },
+            { source: catalogSource, query: { kind: 'document', extra: true } },
+            { source: catalogSource, query: { kind: 'document' }, extra: true },
         ]) {
             expect(
                 parseBrowserPageOpsWorkerRequest({
@@ -611,7 +611,7 @@ describe('browser worker request parsers', () => {
                 }),
             ).toBeNull();
         }
-        expect(v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readViewerData, {kind: 'unsupported'}).success).toBe(true);
+        expect(v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readViewerData, { kind: 'unsupported' }).success).toBe(true);
         expect(
             v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readViewerData, {
                 kind: 'document',
@@ -623,15 +623,15 @@ describe('browser worker request parsers', () => {
         expect(
             v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readViewerData, {
                 status: 'failed',
-                error: {code: 'too-large', message: 'viewer data exceeded budget'},
+                error: { code: 'too-large', message: 'viewer data exceeded budget' },
             }).success,
         ).toBe(true);
         for (const malformedResult of [
             null,
             [],
             {},
-            {kind: 'document', pageCount: 0, hasLabels: false, hasDestinations: false},
-            {kind: 'unsupported', extra: true},
+            { kind: 'document', pageCount: 0, hasLabels: false, hasDestinations: false },
+            { kind: 'unsupported', extra: true },
         ]) {
             expect(v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readViewerData, malformedResult).success).toBe(false);
         }
@@ -640,7 +640,7 @@ describe('browser worker request parsers', () => {
             id: 11,
             type: 'pageStructure',
             payload: {
-                edit: {kind: 'merge'},
+                edit: { kind: 'merge' },
                 sources: [source, source],
                 output: 'documents/a/r2.pdf',
             },
@@ -649,13 +649,13 @@ describe('browser worker request parsers', () => {
         expect(
             parseBrowserPageOpsWorkerRequest({
                 ...merge,
-                payload: {...merge.payload, sources: []},
+                payload: { ...merge.payload, sources: [] },
             }),
         ).toBeNull();
         expect(
             parseBrowserPageOpsWorkerRequest({
                 ...merge,
-                payload: {...merge.payload, edit: {kind: 'delete', pages: [0]}},
+                payload: { ...merge.payload, edit: { kind: 'delete', pages: [0] } },
             }),
         ).toBeNull();
     });

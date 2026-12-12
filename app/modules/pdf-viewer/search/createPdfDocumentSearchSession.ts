@@ -1,7 +1,7 @@
-import type {Ref} from 'vue';
-import type {IResolvedSearchMatchOptions} from '@contracts/search';
-import type {IPdfSearchMatch} from '@app/types/pdfUi';
-import type {IDocumentSearchProgress, IDocumentSearchSession, TDocumentSearchDirection} from '@app/modules/document-viewer/public';
+import type { Ref } from 'vue';
+import type { IResolvedSearchMatchOptions } from '@contracts/search';
+import type { IPdfSearchMatch } from '@app/types/pdfUi';
+import type { IDocumentSearchProgress, IDocumentSearchSession, TDocumentSearchDirection } from '@app/modules/document-viewer/public';
 
 interface ICreatePdfDocumentSearchSessionOptions {
     query: Readonly<Ref<string>>;

@@ -1,5 +1,5 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {resolveAppWindowTitle} from '@app/utils/appWindowTitle';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resolveAppWindowTitle } from '@app/utils/appWindowTitle';
 
 describe('resolveAppWindowTitle', () => {
     afterEach(() => {

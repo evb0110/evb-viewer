@@ -1,4 +1,4 @@
-import {clamp} from 'es-toolkit/math';
+import { clamp } from 'es-toolkit/math';
 
 export interface IImagePlacementClientBox {
     left: number;
@@ -42,7 +42,7 @@ function clampToRange(value: number, min: number, max: number) {
  * An image scrolled fully out of view keeps the bar beside it (null).
  */
 export function resolveImagePlacementControlsPosition(input: IImagePlacementControlsPositionInput): IImagePlacementControlsPosition | null {
-    const {frame, occupied, visible, controlsWidth, controlsHeight, gapPx} = input;
+    const { frame, occupied, visible, controlsWidth, controlsHeight, gapPx } = input;
     if (visible.right <= visible.left || visible.bottom <= visible.top || !intersects(occupied, visible)) {
         return null;
     }

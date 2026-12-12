@@ -2,9 +2,9 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {IDocumentThumbnailCommittedState} from '@app/modules/document-viewer/thumbnails/createDocumentThumbnailScheduler';
-import type {IDocumentThumbnailVirtualItem} from '@app/modules/document-viewer/thumbnails/useDocumentThumbnailController';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { IDocumentThumbnailCommittedState } from '@app/modules/document-viewer/thumbnails/createDocumentThumbnailScheduler';
+import type { IDocumentThumbnailVirtualItem } from '@app/modules/document-viewer/thumbnails/useDocumentThumbnailController';
 import {
     documentThumbnailRow,
     installDocumentThumbnailListEnvironment,
@@ -31,7 +31,7 @@ const controller = vi.hoisted(() => ({
 }));
 
 vi.mock('@app/modules/document-viewer/thumbnails/useDocumentThumbnailController', async () => {
-    const {ref} = await import('vue');
+    const { ref } = await import('vue');
     return {
         useDocumentThumbnailController: () => ({
             ...controller,
@@ -44,7 +44,7 @@ vi.mock('@app/modules/document-viewer/thumbnails/useDocumentThumbnailController'
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
-    useTypedI18n: () => ({t: (key: string) => key}),
+    useTypedI18n: () => ({ t: (key: string) => key }),
 }));
 
 function showRow(pageNumber: number) {
@@ -72,7 +72,7 @@ describe('DocumentThumbnailList row surface precedence', () => {
         showRow(3);
         controller.renderErrors.add(3);
 
-        const {host} = mountDocumentThumbnailList(null);
+        const { host } = mountDocumentThumbnailList(null);
 
         const failed = documentThumbnailRow(host, 3);
         expect(failed?.querySelector('.document-thumbnail-list__error')).not.toBeNull();

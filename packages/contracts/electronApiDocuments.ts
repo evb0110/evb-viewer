@@ -1,30 +1,30 @@
-import type {IPdfNativeTextBoxSourceDescriptor} from '@contracts/nativePdfTextBoxAppearance';
-import type {TPageIndex} from '@contracts/pageNumbers';
+import type { IPdfNativeTextBoxSourceDescriptor } from '@contracts/nativePdfTextBoxAppearance';
+import type { TPageIndex } from '@contracts/pageNumbers';
 
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import type {IPlatformUnsupportedResult, TPlatformUnsupportedReason} from '@contracts/platformUnsupported';
-import type {IDocumentRevisionChangedEvent, IDocumentRevisionInfo, TDocumentRevisionToken} from '@contracts/documentRevision';
-import {parseDocumentRevisionToken} from '@contracts/documentRevision';
-import type {IPdfBox, IMarkerRect, IPoint2D} from '@contracts/geometry';
-import type {IPdfAnnotationStampImageReference} from '@contracts/pdfAnnotationParseTypes';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import type {IPdfPageLabelsMutation, IPdfPageLabelRange, TPdfPageLabelStyle} from '@contracts/pdfPageLabels';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import type { IPlatformUnsupportedResult, TPlatformUnsupportedReason } from '@contracts/platformUnsupported';
+import type { IDocumentRevisionChangedEvent, IDocumentRevisionInfo, TDocumentRevisionToken } from '@contracts/documentRevision';
+import { parseDocumentRevisionToken } from '@contracts/documentRevision';
+import type { IPdfBox, IMarkerRect, IPoint2D } from '@contracts/geometry';
+import type { IPdfAnnotationStampImageReference } from '@contracts/pdfAnnotationParseTypes';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import type { IPdfPageLabelsMutation, IPdfPageLabelRange, TPdfPageLabelStyle } from '@contracts/pdfPageLabels';
 import type {
     TPdfAnnotationLineEndStyle,
     TPdfAnnotationMarkupSubtype,
     TPdfAnnotationShapePdfSubtype,
     TPdfAnnotationShapeType,
 } from '@contracts/annotations';
-import type {IRecentReadingView} from '@contracts/recentReadingView';
-import type {IRecentFile, TLeaseId, TRequestId} from '@contracts/shared';
-import {parseLeaseId, parseRequestId} from '@contracts/shared';
-import {parseEpochMs, type TEpochMs} from '@contracts/timestamps';
-import type {TPdfDateString} from '@contracts/pdfDateString';
-import type {IPdfConformanceAnalysisOptions, IPdfConformanceProfile, IPdfValidationResult} from '@contracts/pdfConformance';
-import type {TMenuEventCallback, TMenuEventUnsubscribe} from '@contracts/electronApiCommon';
-import type {ITypedStagedArtifact} from '@contracts/stagedArtifacts';
+import type { IRecentReadingView } from '@contracts/recentReadingView';
+import type { IRecentFile, TLeaseId, TRequestId } from '@contracts/shared';
+import { parseLeaseId, parseRequestId } from '@contracts/shared';
+import { parseEpochMs, type TEpochMs } from '@contracts/timestamps';
+import type { TPdfDateString } from '@contracts/pdfDateString';
+import type { IPdfConformanceAnalysisOptions, IPdfConformanceProfile, IPdfValidationResult } from '@contracts/pdfConformance';
+import type { TMenuEventCallback, TMenuEventUnsubscribe } from '@contracts/electronApiCommon';
+import type { ITypedStagedArtifact } from '@contracts/stagedArtifacts';
 import type * as PdfAnnotationParse from '@contracts/pdfAnnotationParseTypes';
-import type {TOpenFileResult} from '@contracts/pdfOpenFileSchemas';
+import type { TOpenFileResult } from '@contracts/pdfOpenFileSchemas';
 import * as v from 'valibot';
 import type {
     IApplicationMenuDocumentState as TPlatformApplicationMenuDocumentState,
@@ -48,12 +48,12 @@ import type {
     IPdfPageImageOptions as TPlatformPdfPageImageOptions,
     IPdfViewerDataOptions as TPlatformPdfViewerDataOptions,
 } from '@contracts/documentsPlatformFeatureNativePageSchemas';
-import type {TPdfPageImageResult} from '@contracts/pdfPageImage';
-import type {TPdfViewerData} from '@contracts/pdfViewerData';
-import type {IPdfDataPrintOptions, IPdfNativePrintDialogOpenedEvent, IPdfPathPrintOptions} from '@contracts/pdfPathPrintOptions';
-import type {IPdfPathValidationOptions as TPlatformPdfPathValidationOptions} from '@contracts/pdfValidationPathArgs';
-import type {IPdfNativeStagedCommitOptions, IPdfSaveAsOptions, IPdfSerializedSaveOptions} from '@contracts/documentsPersistenceSchemas';
-export type {IPdfNativeTextBoxSourceDescriptor};
+import type { TPdfPageImageResult } from '@contracts/pdfPageImage';
+import type { TPdfViewerData } from '@contracts/pdfViewerData';
+import type { IPdfDataPrintOptions, IPdfNativePrintDialogOpenedEvent, IPdfPathPrintOptions } from '@contracts/pdfPathPrintOptions';
+import type { IPdfPathValidationOptions as TPlatformPdfPathValidationOptions } from '@contracts/pdfValidationPathArgs';
+import type { IPdfNativeStagedCommitOptions, IPdfSaveAsOptions, IPdfSerializedSaveOptions } from '@contracts/documentsPersistenceSchemas';
+export type { IPdfNativeTextBoxSourceDescriptor };
 export type {
     IOpenDjvuResult,
     IOpenPdfResult,
@@ -93,13 +93,13 @@ export type {
     IPdfViewerDataOptions,
     IPdfViewerDataOptionsWire,
 } from '@contracts/documentsPlatformFeatureNativePageSchemas';
-export type {TPdfPageImageRequest, TPdfPageImageResult} from '@contracts/pdfPageImage';
-export type {IPdfDataPrintOptions, IPdfNativePrintDialogOpenedEvent, IPdfPathPrintOptions} from '@contracts/pdfPathPrintOptions';
-export type {IPdfPathValidationOptions} from '@contracts/pdfValidationPathArgs';
-export type {IPdfNativeStagedCommitOptions, IPdfSaveAsOptions, IPdfSerializedSaveOptions} from '@contracts/documentsPersistenceSchemas';
+export type { TPdfPageImageRequest, TPdfPageImageResult } from '@contracts/pdfPageImage';
+export type { IPdfDataPrintOptions, IPdfNativePrintDialogOpenedEvent, IPdfPathPrintOptions } from '@contracts/pdfPathPrintOptions';
+export type { IPdfPathValidationOptions } from '@contracts/pdfValidationPathArgs';
+export type { IPdfNativeStagedCommitOptions, IPdfSaveAsOptions, IPdfSerializedSaveOptions } from '@contracts/documentsPersistenceSchemas';
 
 export type TOpenBatchProgressOperation = 'document-open' | 'page-insert';
-export {PDF_ANNOTATION_PARSE_MAX_LINE_BYTES} from '@contracts/pdfAnnotationParseTypes';
+export { PDF_ANNOTATION_PARSE_MAX_LINE_BYTES } from '@contracts/pdfAnnotationParseTypes';
 export type * from '@contracts/pdfAnnotationParseTypes';
 
 export const IPC_DIRECT_BINARY_PAYLOAD_MAX_BYTES = 16 * 1024 * 1024;
@@ -147,7 +147,7 @@ export type IManagedTempFileHandle = v.InferOutput<typeof MANAGED_TEMP_FILE_HAND
 export const MAX_DOCUMENT_ALLOCATION_BYTES = 512 * 1024 * 1024;
 
 export function assertDocumentAllocationSize(value: unknown, maxBytes = MAX_DOCUMENT_ALLOCATION_BYTES) {
-    const parsed = v.safeParse(FILE_STAT_RESULT_SCHEMA, {size: value}, {abortEarly: true});
+    const parsed = v.safeParse(FILE_STAT_RESULT_SCHEMA, { size: value }, { abortEarly: true });
     if (!parsed.success || parsed.output.size > maxBytes) {
         throw new RangeError(`Document allocation size must be a non-negative safe integer no greater than ${maxBytes} bytes`);
     }
@@ -217,7 +217,7 @@ export interface ICreateCombinedPdfFromFilesOptions {
     matchImagePageWidths?: boolean;
 }
 
-export type TShowItemInFolderResult = {readonly ok: true} | IPlatformUnsupportedResult;
+export type TShowItemInFolderResult = { readonly ok: true } | IPlatformUnsupportedResult;
 
 export const PDF_OPTIMIZE_PRESET_SCHEMA = v.picklist(PDF_OPTIMIZE_PRESETS);
 export type TPdfOptimizePreset = v.InferOutput<typeof PDF_OPTIMIZE_PRESET_SCHEMA>;
@@ -299,7 +299,7 @@ export interface IPdfNativeAnnotationIdentityBinding {
     readonly pdfRef: string;
 }
 
-export {optimizeProgressSchema as PDF_OPTIMIZE_PROGRESS_SCHEMA, openBatchProgressSchema as OPEN_BATCH_PROGRESS_SCHEMA};
+export { optimizeProgressSchema as PDF_OPTIMIZE_PROGRESS_SCHEMA, openBatchProgressSchema as OPEN_BATCH_PROGRESS_SCHEMA };
 
 export type IPdfNativePageSizesCapability = (
     path: TDocumentRef,
@@ -617,7 +617,7 @@ export interface IDocumentsFileCapability {
     openDocumentDirectBatch: (
         paths: TDocumentRef[],
         requestId?: TRequestId,
-        options?: {forceCombine?: boolean; matchImagePageWidths?: boolean},
+        options?: { forceCombine?: boolean; matchImagePageWidths?: boolean },
     ) => Promise<TOpenFileResult | null>;
     cancelOpenDocumentDirectBatch?: (requestId: TRequestId) => Promise<boolean>;
     /** Dismisses the notice that a file was kept beside this PDF, so later opens stop showing it. */
@@ -656,7 +656,7 @@ export interface IDocumentsFileCapability {
         error?: string;
         unsupportedReason?: TPlatformUnsupportedReason;
     }>;
-    cancelPdfPrint?: (requestId: TRequestId) => Promise<{canceled: boolean}>;
+    cancelPdfPrint?: (requestId: TRequestId) => Promise<{ canceled: boolean }>;
     printPdfPath: (
         path: TDocumentRef,
         fileName?: string,
@@ -742,7 +742,7 @@ export interface IDocumentsFileCapability {
     /** Removes a staged candidate; false when it was already gone. */
     discardOptimizedPdfCandidate?: (candidateId: string) => Promise<boolean>;
     /** Ends the `prepareOptimizedPdfCandidate` run started with `requestId`, removing what it staged. */
-    cancelPdfOptimize?: (requestId: TRequestId) => Promise<{canceled: boolean}>;
+    cancelPdfOptimize?: (requestId: TRequestId) => Promise<{ canceled: boolean }>;
     /**
      * One page of the document and of a ready candidate, rendered the same
      * way without annotations, for comparing them; null when the page or
@@ -760,7 +760,7 @@ export interface IDocumentsFileCapability {
         requestId: TRequestId,
         revisionToken: TDocumentRevisionToken,
     ) => Promise<TPlatformPdfOptimizeDraftSample | null>;
-    cancelPdfOptimizeDraftSample?: (requestId: TRequestId) => Promise<{canceled: boolean}>;
+    cancelPdfOptimizeDraftSample?: (requestId: TRequestId) => Promise<{ canceled: boolean }>;
     applyPdfNativeMutationsToWorkingCopy?: (
         path: TDocumentRef,
         mutations: IPdfNativeMutationSet,

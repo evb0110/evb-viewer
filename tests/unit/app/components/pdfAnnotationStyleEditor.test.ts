@@ -2,10 +2,10 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, nextTick, defineComponent, h, reactive} from 'vue';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import type {IAnnotationPropertyUpdate, IAnnotationSettings, TAnnotationTool} from '@app/types/annotations';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, nextTick, defineComponent, h, reactive } from 'vue';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import type { IAnnotationPropertyUpdate, IAnnotationSettings, TAnnotationTool } from '@app/types/annotations';
 import {
     asAnnotationId,
     type AnnotationEntity,
@@ -13,19 +13,19 @@ import {
     type IShapeEntity,
     type IPlacedImageEntity,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
-import {ANNOTATION_COLOR_SWATCHES} from '@app/constants/pdfColors';
+import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
+import { ANNOTATION_COLOR_SWATCHES } from '@app/constants/pdfColors';
 import PdfAnnotationStyleEditor from '@app/modules/pdf-viewer/components/PdfAnnotationStyleEditor.vue';
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
-    useTypedI18n: () => ({t: (key: string) => key}),
+    useTypedI18n: () => ({ t: (key: string) => key }),
 }));
 
 const TooltipStub = defineComponent({
     inheritAttrs: false,
     setup:
-        (_props, {slots}) =>
+        (_props, { slots }) =>
         () =>
             h('span', slots.default?.()),
 });
@@ -33,7 +33,7 @@ const TooltipStub = defineComponent({
 const ButtonStub = defineComponent({
     inheritAttrs: false,
     setup:
-        (_props, {attrs}) =>
+        (_props, { attrs }) =>
         () =>
             h('button', {
                 ...attrs,
@@ -44,7 +44,7 @@ const ButtonStub = defineComponent({
 const SliderStub = defineComponent({
     inheritAttrs: false,
     setup:
-        (_props, {attrs}) =>
+        (_props, { attrs }) =>
         () =>
             h('input', {
                 ...attrs,
@@ -60,7 +60,7 @@ const IconStub = defineComponent({
             default: '',
         },
     },
-    setup: (props) => () => h('span', {'data-icon': props.name}),
+    setup: (props) => () => h('span', { 'data-icon': props.name }),
 });
 
 const activeUnmounts = new Set<() => void>();
@@ -76,7 +76,7 @@ function mountEditor({
     tool = 'text',
     selectedAnnotations = [],
     canRotate = () => true,
-    settings = {...DEFAULT_ANNOTATION_SETTINGS},
+    settings = { ...DEFAULT_ANNOTATION_SETTINGS },
 }: IMountEditorOptions = {}) {
     const host = document.createElement('div');
     document.body.append(host);
@@ -94,7 +94,7 @@ function mountEditor({
                     canRotate,
                     tool,
                     onUpdateProperties: (updates: IAnnotationPropertyUpdate) => propertyUpdates.push(updates),
-                    onUpdateSetting: (payload: {key: string; value: unknown}) => updates.push(payload),
+                    onUpdateSetting: (payload: { key: string; value: unknown }) => updates.push(payload),
                 }),
         }),
     );
@@ -120,7 +120,7 @@ function mountEditor({
 
 function entityBase(id: string) {
     return {
-        identity: {id: asAnnotationId(id)},
+        identity: { id: asAnnotationId(id) },
         pageIndex: requirePageIndex(0),
         revision: 0,
         persistedRevision: 0,
@@ -176,7 +176,7 @@ function changeNumber(host: HTMLElement, label: string, value: string) {
         throw new Error(`Missing selected property ${label}`);
     }
     input.value = value;
-    input.dispatchEvent(new Event('change', {bubbles: true}));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
 afterEach(() => {
@@ -187,16 +187,16 @@ afterEach(() => {
 
 describe('PdfAnnotationStyleEditor', () => {
     it('restores the accepted selected font size after a rejected change', async () => {
-        const {host} = mountEditor({selectedAnnotations: [selectedText]});
+        const { host } = mountEditor({ selectedAnnotations: [selectedText] });
         const input = host.querySelector<HTMLInputElement>('input[aria-label="annotations.textSize"]')!;
         input.value = '72';
-        input.dispatchEvent(new Event('change', {bubbles: true}));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
         await nextTick();
         expect(input.value).toBe(String(selectedText.fontSize));
     });
 
     it('emits canonical text properties without changing creation defaults', () => {
-        const {host, updates, propertyUpdates} = mountEditor({
+        const { host, updates, propertyUpdates } = mountEditor({
             tool: 'select',
             selectedAnnotations: [selectedText],
         });
@@ -204,12 +204,12 @@ describe('PdfAnnotationStyleEditor', () => {
         host.querySelector<HTMLButtonElement>('button[aria-label="#22c55e"]')?.click();
         changeNumber(host, 'annotations.textSize', '26');
         host.querySelector<HTMLButtonElement>('[data-annotation-rotate="cw"]')?.click();
-        expect(propertyUpdates).toEqual([{color: '#22c55e'}, {fontSize: 26}, {rotationDelta: 90}]);
+        expect(propertyUpdates).toEqual([{ color: '#22c55e' }, { fontSize: 26 }, { rotationDelta: 90 }]);
         expect(updates).toEqual([]);
     });
 
     it('keeps mixed orientations explicit and disables turns that cannot fit', () => {
-        const {host, propertyUpdates} = mountEditor({
+        const { host, propertyUpdates } = mountEditor({
             selectedAnnotations: [selectedText, selectedImage],
             canRotate: (delta) => delta === -90,
         });
@@ -219,11 +219,11 @@ describe('PdfAnnotationStyleEditor', () => {
         clockwise.click();
         expect(propertyUpdates).toEqual([]);
         host.querySelector<HTMLButtonElement>('[data-annotation-rotate="ccw"]')?.click();
-        expect(propertyUpdates).toEqual([{rotationDelta: -90}]);
+        expect(propertyUpdates).toEqual([{ rotationDelta: -90 }]);
     });
 
     it('shows mixed values without choosing one selected object as the default', () => {
-        const {host, updates, propertyUpdates} = mountEditor({
+        const { host, updates, propertyUpdates } = mountEditor({
             tool: 'select',
             selectedAnnotations: [
                 selectedShape,
@@ -244,12 +244,12 @@ describe('PdfAnnotationStyleEditor', () => {
         expect(host.querySelector('button[aria-pressed="true"]')).toBeNull();
         changeNumber(host, 'annotations.stroke', '6');
         changeNumber(host, 'annotations.opacity', '45');
-        expect(propertyUpdates).toEqual([{strokeWidth: 6}, {opacity: 0.45}]);
+        expect(propertyUpdates).toEqual([{ strokeWidth: 6 }, { opacity: 0.45 }]);
         expect(updates).toEqual([]);
     });
 
     it('does not emit a property mutation when a mixed number field is left empty', () => {
-        const {host, propertyUpdates} = mountEditor({
+        const { host, propertyUpdates } = mountEditor({
             tool: 'select',
             selectedAnnotations: [
                 selectedShape,
@@ -279,7 +279,7 @@ describe('PdfAnnotationStyleEditor', () => {
                 ...DEFAULT_ANNOTATION_SETTINGS,
                 underlineColor: '#2563eb',
             });
-            const {host, updates} = mountEditor({
+            const { host, updates } = mountEditor({
                 tool: 'underline',
                 settings,
             });
@@ -302,7 +302,7 @@ describe('PdfAnnotationStyleEditor', () => {
         });
 
         it("puts a selected annotation's custom color in the trailing cell", () => {
-            const {host} = mountEditor({
+            const { host } = mountEditor({
                 tool: 'select',
                 selectedAnnotations: [
                     {
@@ -316,7 +316,7 @@ describe('PdfAnnotationStyleEditor', () => {
     });
 
     it('edits note defaults through noteColor without emitting a selected property change', () => {
-        const {host, updates, propertyUpdates} = mountEditor({tool: 'note'});
+        const { host, updates, propertyUpdates } = mountEditor({ tool: 'note' });
         host.querySelector<HTMLButtonElement>('button[aria-label="#22c55e"]')?.click();
         expect(updates).toEqual([
             {

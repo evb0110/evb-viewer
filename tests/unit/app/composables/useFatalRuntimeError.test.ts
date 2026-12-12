@@ -1,7 +1,7 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {ref} from 'vue';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {requireEpochMs} from '@contracts/timestamps';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ref } from 'vue';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { requireEpochMs } from '@contracts/timestamps';
 
 const stateStore = new Map<string, ReturnType<typeof ref>>();
 
@@ -18,7 +18,7 @@ function installUseStateStub() {
 }
 
 async function createFatalRuntimeError() {
-    const {useFatalRuntimeError} = await import('@app/composables/useFatalRuntimeError');
+    const { useFatalRuntimeError } = await import('@app/composables/useFatalRuntimeError');
     return useFatalRuntimeError();
 }
 

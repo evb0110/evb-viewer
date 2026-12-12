@@ -26,18 +26,18 @@
 </template>
 
 <script setup lang="ts">
-import type {IPlacedImageEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {annotationEditorSurfaceKey} from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import type {IAnnotationMarkerRect} from '@app/types/annotations';
+import type { IPlacedImageEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { annotationEditorSurfaceKey } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import type { IAnnotationMarkerRect } from '@app/types/annotations';
 
-const {entity, selected, originalAppearance, displayRect} = defineProps<{
+const { entity, selected, originalAppearance, displayRect } = defineProps<{
     entity: IPlacedImageEntity;
     selected: boolean;
     originalAppearance?: boolean;
     displayRect?: IAnnotationMarkerRect | undefined;
 }>();
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const annotationEditorSurface = inject(annotationEditorSurfaceKey, null);
 const imageUrl = shallowRef<string | null>(null);
 let imageLoadGeneration = 0;

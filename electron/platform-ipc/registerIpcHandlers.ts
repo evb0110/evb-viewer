@@ -1,9 +1,9 @@
-import {ipcMain} from 'electron';
-import type {ICoreIpcHandlerOptions} from '@electron/platform-ipc/registerCoreIpcHandlers';
-import type {TLoadUpdatesModule, TLazyMainSubsystem} from '@electron/platform-ipc/featureRegistrationDescriptors';
-import {registerFeatureIpcAdapters} from '@electron/platform-ipc/registerFeatureIpcAdapters';
+import { ipcMain } from 'electron';
+import type { ICoreIpcHandlerOptions } from '@electron/platform-ipc/registerCoreIpcHandlers';
+import type { TLoadUpdatesModule, TLazyMainSubsystem } from '@electron/platform-ipc/featureRegistrationDescriptors';
+import { registerFeatureIpcAdapters } from '@electron/platform-ipc/registerFeatureIpcAdapters';
 
-export {normalizeRendererLogEntry} from '@electron/platform-ipc/rendererLogBridge';
+export { normalizeRendererLogEntry } from '@electron/platform-ipc/rendererLogBridge';
 
 export interface IRegisterIpcHandlersOptions extends ICoreIpcHandlerOptions {
     loadUpdatesModule?: TLoadUpdatesModule;
@@ -12,11 +12,11 @@ export interface IRegisterIpcHandlersOptions extends ICoreIpcHandlerOptions {
 }
 
 export function registerIpcHandlers(options: IRegisterIpcHandlersOptions = {}) {
-    const {loadUpdatesModule, onSubsystemLoaded, isSubsystemLoaded, ...coreIpcOptions} = options;
+    const { loadUpdatesModule, onSubsystemLoaded, isSubsystemLoaded, ...coreIpcOptions } = options;
     return registerFeatureIpcAdapters(ipcMain, {
         coreIpcOptions,
-        ...(loadUpdatesModule ? {loadUpdatesModule} : {}),
-        ...(onSubsystemLoaded ? {onSubsystemLoaded} : {}),
-        ...(isSubsystemLoaded ? {isSubsystemLoaded} : {}),
+        ...(loadUpdatesModule ? { loadUpdatesModule } : {}),
+        ...(onSubsystemLoaded ? { onSubsystemLoaded } : {}),
+        ...(isSubsystemLoaded ? { isSubsystemLoaded } : {}),
     });
 }

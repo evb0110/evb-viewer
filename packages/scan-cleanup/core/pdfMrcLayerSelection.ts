@@ -1,4 +1,4 @@
-import {isRecord} from '@contracts/runtimeGuards';
+import { isRecord } from '@contracts/runtimeGuards';
 
 /*
  * Which raw streams of an inspected page form its compact MRC selection, as
@@ -116,20 +116,20 @@ export function decodeInspectedScanCleanupDocument(raw: unknown): IInspectedScan
                 yPpi: item.yPpi,
                 filters,
                 encoding: typeof item.encoding === 'string' ? item.encoding : 'unknown',
-                ...(decodePolarity === undefined ? {} : {decodePolarity}),
+                ...(decodePolarity === undefined ? {} : { decodePolarity }),
                 hasJbig2Globals: item.hasJbig2Globals === true,
                 hasDecodeParms: item.hasDecodeParms === true,
-                ...(isSafeNonNegativeInt(item.streamLength) ? {streamLength: item.streamLength} : {}),
+                ...(isSafeNonNegativeInt(item.streamLength) ? { streamLength: item.streamLength } : {}),
                 placement,
             });
         }
         pages.push({
             pageNumber: entry.pageNumber,
-            ...(typeof entry.userUnit === 'number' && Number.isFinite(entry.userUnit) ? {userUnit: entry.userUnit} : {}),
+            ...(typeof entry.userUnit === 'number' && Number.isFinite(entry.userUnit) ? { userUnit: entry.userUnit } : {}),
             rasterUses,
             rasterInventoryComplete: entry.rasterInventoryComplete,
             ...(typeof entry.rasterInventoryIncompleteReason === 'string'
-                ? {rasterInventoryIncompleteReason: entry.rasterInventoryIncompleteReason}
+                ? { rasterInventoryIncompleteReason: entry.rasterInventoryIncompleteReason }
                 : {}),
             hasAnnotations: entry.hasAnnotations,
         });
@@ -246,9 +246,9 @@ export function toI1MrcRows(page: IInspectedScanCleanupPage): II1MrcRow[] {
             actualObjectNumber: use.actualObjectNumber,
             actualGenerationNumber: use.actualGenerationNumber,
             filters: use.filters,
-            ...(use.decodePolarity === undefined ? {} : {decodePolarity: use.decodePolarity}),
+            ...(use.decodePolarity === undefined ? {} : { decodePolarity: use.decodePolarity }),
             hasJbig2Globals: use.hasJbig2Globals,
-            ...(use.streamLength === undefined ? {} : {streamLength: use.streamLength}),
+            ...(use.streamLength === undefined ? {} : { streamLength: use.streamLength }),
             placement: use.placement,
             dpi,
         });
@@ -257,9 +257,9 @@ export function toI1MrcRows(page: IInspectedScanCleanupPage): II1MrcRow[] {
 }
 
 export type TAdmittedPdfMrcRowSelection = IPdfMrcRowSelection & {
-    background: II1MrcRow & {streamLength: number};
-    foreground: II1MrcRow & {streamLength: number};
-    selection: II1MrcRow & {decodePolarity: TPdfMrcMaskDecode; streamLength: number};
+    background: II1MrcRow & { streamLength: number };
+    foreground: II1MrcRow & { streamLength: number };
+    selection: II1MrcRow & { decodePolarity: TPdfMrcMaskDecode; streamLength: number };
 };
 
 /**
@@ -319,7 +319,7 @@ export function buildPdfMrcLayerRequests(
     pageNumber: number,
     selection: TAdmittedPdfMrcRowSelection,
 ): [IPdfMrcLayerRequest, IPdfMrcLayerRequest, IPdfMrcLayerRequest] {
-    const request = (role: TPdfMrcLayerRole, row: II1MrcRow & {streamLength: number}): IPdfMrcLayerRequest => ({
+    const request = (role: TPdfMrcLayerRole, row: II1MrcRow & { streamLength: number }): IPdfMrcLayerRequest => ({
         pageNumber,
         role,
         objectNumber: row.actualObjectNumber,

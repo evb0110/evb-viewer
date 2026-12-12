@@ -1,6 +1,6 @@
-import {spawnSync} from 'node:child_process';
-import {createHash, randomBytes} from 'node:crypto';
-import {existsSync, mkdirSync, readFileSync, renameSync, rmSync} from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import path from 'node:path';
 
 /** @param {string} projectRoot @param {NodeJS.ProcessEnv} env */
@@ -19,7 +19,7 @@ export function getCargoRustcLauncher(projectRoot, env) {
     if (existsSync(executable)) {
         return executable;
     }
-    mkdirSync(directory, {recursive: true});
+    mkdirSync(directory, { recursive: true });
     const temporary = path.join(directory, `${identity}-${process.pid}-${randomBytes(8).toString('hex')}.exe`);
     try {
         const result = spawnSync('rustc', [source, '--edition=2021', '-o', temporary], {
@@ -37,7 +37,7 @@ export function getCargoRustcLauncher(projectRoot, env) {
             }
         }
     } finally {
-        rmSync(temporary, {force: true});
+        rmSync(temporary, { force: true });
     }
     return executable;
 }

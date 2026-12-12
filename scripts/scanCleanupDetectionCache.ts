@@ -1,20 +1,20 @@
-import {createHash, randomUUID} from 'node:crypto';
-import {execFile} from 'node:child_process';
-import {createReadStream} from 'node:fs';
-import {mkdir, open, readFile, realpath, rename, rm, stat, writeFile} from 'node:fs/promises';
-import {dirname, extname, join, resolve} from 'node:path';
-import type {IScanCleanupDetectionResult, IScanCleanupOptions} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
-import {createFileBackedScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/fileBackedResultStore';
+import { createHash, randomUUID } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { createReadStream } from 'node:fs';
+import { mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { dirname, extname, join, resolve } from 'node:path';
+import type { IScanCleanupDetectionResult, IScanCleanupOptions } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@contracts/scan-cleanup/inputLimits';
+import { createFileBackedScanCleanupDetectionResultStore } from '@evb/scan-cleanup/core/fileBackedResultStore';
 import {
     SCAN_CLEANUP_HOST_RASTER_SENTINEL,
     SCAN_CLEANUP_RASTER_RECIPE_VERSION,
     type IScanCleanupDetectionResultStore,
     type IScanCleanupRasterProducerIdentity,
 } from '@evb/scan-cleanup/core/types';
-import type {IScanCleanupEngineIdentity} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
-import {SCAN_CLEANUP_NATIVE_PROTOCOL_VERSION} from '@contracts/scan-cleanup/nativeProtocolV3';
-import {DETECTION_DPI, PREVIEW_DPI} from '@evb/scan-cleanup/core/detection';
+import type { IScanCleanupEngineIdentity } from '@electron/features/scan-cleanup/public/scanCleanupEngine';
+import { SCAN_CLEANUP_NATIVE_PROTOCOL_VERSION } from '@contracts/scan-cleanup/nativeProtocolV3';
+import { DETECTION_DPI, PREVIEW_DPI } from '@evb/scan-cleanup/core/detection';
 
 const SCAN_CLEANUP_DETECTION_CACHE_FORMAT_VERSION = 2 as const;
 export const DEFAULT_SCAN_CLEANUP_DETECTION_CACHE_PATH = '.devkit/tmp/detection-cache';
@@ -181,7 +181,7 @@ async function resolveAbsoluteToolPath(path: string) {
 }
 
 async function hashNativeBinary(path: string) {
-    const binaryStats = await stat(path, {bigint: true});
+    const binaryStats = await stat(path, { bigint: true });
     if (!binaryStats.isFile()) {
         throw new Error(`Scan-cleanup detector is not a file: ${path}`);
     }
@@ -207,9 +207,9 @@ async function hashNativeBinary(path: string) {
 
 function readPdftoppmVersion(path: string) {
     return new Promise<string>((resolvePromise, reject) => {
-        execFile(path, ['-v'], {encoding: 'utf8'}, (error, stdout, stderr) => {
+        execFile(path, ['-v'], { encoding: 'utf8' }, (error, stdout, stderr) => {
             if (error !== null) {
-                reject(new Error(`Could not read pdftoppm identity from ${path}: ${error.message}`, {cause: error}));
+                reject(new Error(`Could not read pdftoppm identity from ${path}: ${error.message}`, { cause: error }));
                 return;
             }
             const version = `${stdout}${stderr}`.trim();
@@ -407,7 +407,7 @@ export async function createScanCleanupDetectionCacheKey(
         rasterDetectorIdentity = {
             rasterRecipeVersion: SCAN_CLEANUP_RASTER_RECIPE_VERSION,
             rasterIdentity: detectorPaths.rasterIdentity ?? 'host-default',
-            ...(pdfPageOpsSha256 === null ? {} : {pdfPageOps: {sha256: pdfPageOpsSha256}}),
+            ...(pdfPageOpsSha256 === null ? {} : { pdfPageOps: { sha256: pdfPageOpsSha256 } }),
         };
     } else {
         const pdftoppmBinaryPath = await resolveAbsoluteToolPath(detectorPaths.pdftoppmBinaryPath!);
@@ -491,7 +491,7 @@ export async function writeScanCleanupDetectionCache(
     results: readonly IScanCleanupDetectionResult[],
 ) {
     const entryPath = resolveScanCleanupDetectionCacheEntryPath(cachePath, key);
-    await mkdir(dirname(entryPath), {recursive: true});
+    await mkdir(dirname(entryPath), { recursive: true });
     const cacheFile: IScanCleanupDetectionCacheFile = {
         cacheFormatVersion: SCAN_CLEANUP_DETECTION_CACHE_FORMAT_VERSION,
         detectionScope: DETECTION_SCOPE,
@@ -504,7 +504,7 @@ export async function writeScanCleanupDetectionCache(
         await writeFile(temporaryPath, JSON.stringify(cacheFile, null, 2) + '\n', 'utf8');
         await rename(temporaryPath, entryPath);
     } finally {
-        await rm(temporaryPath, {force: true});
+        await rm(temporaryPath, { force: true });
     }
 }
 
@@ -523,7 +523,7 @@ export async function writeScanCleanupDetectionCacheStore(
     }
     const entryPath = resolveScanCleanupDetectionCacheEntryPath(cachePath, key);
     const recordsPath = resolveStreamingCacheRecordsPath(entryPath);
-    await mkdir(dirname(entryPath), {recursive: true});
+    await mkdir(dirname(entryPath), { recursive: true });
     const temporaryRecordsPath = `${recordsPath}.${process.pid}.${randomUUID()}.tmp`;
     const temporaryEntryPath = `${entryPath}.${process.pid}.${randomUUID()}.tmp`;
     let recordsHandle: Awaited<ReturnType<typeof open>> | null = null;
@@ -568,9 +568,9 @@ export async function writeScanCleanupDetectionCacheStore(
     } finally {
         await recordsHandle?.close();
         if (!recordsPublished) {
-            await rm(temporaryRecordsPath, {force: true});
+            await rm(temporaryRecordsPath, { force: true });
         }
-        await rm(temporaryEntryPath, {force: true});
+        await rm(temporaryEntryPath, { force: true });
     }
 }
 
@@ -593,7 +593,7 @@ export async function runScanCleanupDetectionWithCache({
         const cachedResults = await readScanCleanupDetectionCache(cachePath, key);
         if (cachedResults !== null) {
             log(`detection cache hit ${key.key}`);
-            return {results: cachedResults};
+            return { results: cachedResults };
         }
         log(`detection cache miss ${key.key}`);
     }

@@ -17,9 +17,9 @@
 </template>
 
 <script setup lang="ts">
-import {I18nT} from 'vue-i18n';
+import { I18nT } from 'vue-i18n';
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 </script>
 
 <style scoped>

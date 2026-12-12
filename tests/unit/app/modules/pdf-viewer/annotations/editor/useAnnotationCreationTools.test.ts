@@ -1,10 +1,10 @@
-import {describe, expect, it} from 'vitest';
-import {toLegacyShapeAnnotation} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {isNativeShapeEligible} from '@app/modules/pdf-viewer/runtime/save/nativeShapeMutations';
-import type {IAnnotationEditorSurface} from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
-import {useAnnotationCreationTools} from '@app/modules/pdf-viewer/annotations/editor/useAnnotationCreationTools';
-import {computed} from 'vue';
-import type {TDrawableShapeType} from '@app/types/annotations';
+import { describe, expect, it } from 'vitest';
+import { toLegacyShapeAnnotation } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { isNativeShapeEligible } from '@app/modules/pdf-viewer/runtime/save/nativeShapeMutations';
+import type { IAnnotationEditorSurface } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
+import { useAnnotationCreationTools } from '@app/modules/pdf-viewer/annotations/editor/useAnnotationCreationTools';
+import { computed } from 'vue';
+import type { TDrawableShapeType } from '@app/types/annotations';
 
 function drawThrough(
     tools: ReturnType<typeof useAnnotationCreationTools>,
@@ -23,7 +23,7 @@ function drawThrough(
 
 describe('useAnnotationCreationTools', () => {
     it.each(['rectangle', 'circle'] as const)('keeps the original %s anchor through reverse drag and duplicate release', (tool) => {
-        const tools = useAnnotationCreationTools({surface: {settings: computed(() => null)} as IAnnotationEditorSurface});
+        const tools = useAnnotationCreationTools({ surface: { settings: computed(() => null) } as IAnnotationEditorSurface });
         const origin = {
             x: 0.8,
             y: 0.8,
@@ -42,7 +42,7 @@ describe('useAnnotationCreationTools', () => {
     });
 
     it('splits a freehand stroke at the page edge instead of drawing along it', () => {
-        const tools = useAnnotationCreationTools({surface: {settings: computed(() => null)} as IAnnotationEditorSurface});
+        const tools = useAnnotationCreationTools({ surface: { settings: computed(() => null) } as IAnnotationEditorSurface });
         const created = tools.finishShape(
             drawThrough(tools, 'draw', [
                 {
@@ -90,7 +90,7 @@ describe('useAnnotationCreationTools', () => {
     });
 
     it('keeps a long reentry path when the stroke left the page almost at once', () => {
-        const tools = useAnnotationCreationTools({surface: {settings: computed(() => null)} as IAnnotationEditorSurface});
+        const tools = useAnnotationCreationTools({ surface: { settings: computed(() => null) } as IAnnotationEditorSurface });
         const created = tools.finishShape(
             drawThrough(tools, 'draw', [
                 {

@@ -1,8 +1,8 @@
-import {execFileSync} from 'node:child_process';
-import {randomBytes} from 'node:crypto';
-import {existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync} from 'node:fs';
-import {homedir} from 'node:os';
-import {basename, dirname, isAbsolute, join, relative, resolve, sep} from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import {
     buildHeadlessAutomationEnv,
     listMacOSNestedHelperApps,
@@ -81,7 +81,7 @@ export function preparePackagedAutomationLaunch(options: {
     ) {
         throw new Error('Packaged automation workDirectory must be outside the source app bundle.');
     }
-    mkdirSync(options.workDirectory, {recursive: true});
+    mkdirSync(options.workDirectory, { recursive: true });
     const workDirectory = realpathSync(options.workDirectory);
 
     // A unique APFS clone belongs to this run. Never reuse another artifact or
@@ -123,7 +123,7 @@ export function removeMacOSAutomationCopyRecords(bundleIdentifier: string, libra
     }
     const isCopyRecord = (name: string) => name === bundleIdentifier || name.startsWith(`${bundleIdentifier}.`);
     try {
-        execFileSync('/usr/bin/defaults', ['delete', bundleIdentifier], {stdio: 'ignore'});
+        execFileSync('/usr/bin/defaults', ['delete', bundleIdentifier], { stdio: 'ignore' });
     } catch {
         // `defaults` reports a missing domain as an error; the copy wrote none.
     }
@@ -140,7 +140,7 @@ export function removeMacOSAutomationCopyRecords(bundleIdentifier: string, libra
 export function unregisterMacOSAutomationCopy(appPath: string) {
     for (const bundlePath of [appPath, ...listMacOSNestedHelperApps(appPath)]) {
         try {
-            execFileSync(LSREGISTER, ['-u', bundlePath], {stdio: 'ignore'});
+            execFileSync(LSREGISTER, ['-u', bundlePath], { stdio: 'ignore' });
         } catch {
             // lsregister exits non-zero for a bundle that never checked in, which leaves nothing to remove.
         }
@@ -172,7 +172,7 @@ function removeCopyRecordsIn(folderPath: string, isCopyRecord: (name: string) =>
 
 function readFolderEntries(folderPath: string) {
     try {
-        return readdirSync(folderPath, {withFileTypes: true});
+        return readdirSync(folderPath, { withFileTypes: true });
     } catch (error) {
         if (error instanceof Error && (error as NodeJS.ErrnoException).code === 'ENOENT') {
             return [];

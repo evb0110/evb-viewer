@@ -149,7 +149,7 @@ export function createPageNumbersForWindow(range: IDocumentViewerPageRange) {
         return [] as number[];
     }
 
-    return Array.from({length: range.end - range.start + 1}, (_, index) => range.start + index);
+    return Array.from({ length: range.end - range.start + 1 }, (_, index) => range.start + index);
 }
 
 export function createAnchorPageWindow(options: ICreateAnchorPageWindowOptions): IDocumentViewerPageRange | null {

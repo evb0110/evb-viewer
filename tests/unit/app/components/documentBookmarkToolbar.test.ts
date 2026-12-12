@@ -2,26 +2,26 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, reactive} from 'vue';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, reactive } from 'vue';
 import DocumentBookmarkToolbar from '@app/components/document-viewer/DocumentBookmarkToolbar.vue';
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
-    useTypedI18n: () => ({t: (key: string) => key}),
+    useTypedI18n: () => ({ t: (key: string) => key }),
 }));
 
 const PassThrough = defineComponent({
     inheritAttrs: false,
     setup:
-        (_props, {slots}) =>
+        (_props, { slots }) =>
         () =>
             slots.default?.(),
 });
 const ButtonStub = defineComponent({
     inheritAttrs: false,
     setup:
-        (_props, {attrs}) =>
+        (_props, { attrs }) =>
         () =>
             h('button', {
                 ...attrs,
@@ -38,7 +38,7 @@ afterEach(() => {
 });
 
 async function mountToolbar() {
-    const props = reactive({selectedDeleteCount: 0});
+    const props = reactive({ selectedDeleteCount: 0 });
     const removals: unknown[] = [];
     const host = document.createElement('div');
     document.body.append(host);
@@ -69,7 +69,7 @@ async function mountToolbar() {
 
 describe('DocumentBookmarkToolbar', () => {
     it('keeps the delete slot in edit mode so selecting a bookmark does not reflow the toolbar', async () => {
-        const {host, props, removals, slot} = await mountToolbar();
+        const { host, props, removals, slot } = await mountToolbar();
         const buttonCount = () => host.querySelectorAll('button').length;
 
         const emptyButtonCount = buttonCount();

@@ -1,11 +1,11 @@
 // Machine translations in de/es/fr/it/nl/pt/ptBr scanCleanup await native-speaker review.
-import {isRecord} from '@contracts/runtimeGuards';
-import {LOCALE_CODES, LOCALE_DEFINITIONS, isPluralMessage, type TTranslationLeaf} from '@i18n-core';
-import {difference, uniq} from 'es-toolkit/array';
-import {isEqual} from 'es-toolkit/predicate';
-import {readdirSync, readFileSync} from 'node:fs';
+import { isRecord } from '@contracts/runtimeGuards';
+import { LOCALE_CODES, LOCALE_DEFINITIONS, isPluralMessage, type TTranslationLeaf } from '@i18n-core';
+import { difference, uniq } from 'es-toolkit/array';
+import { isEqual } from 'es-toolkit/predicate';
+import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import {fileURLToPath, pathToFileURL} from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import desktopSchema from '@i18n-app/messages/en';
 
 interface ILocaleDefinitionLike {
@@ -123,7 +123,7 @@ function assertParity(
 
     for (const [locale, messages] of Object.entries(localeMessages)) {
         const actualPaths = new Set(collectLeafPaths(messages));
-        const {missing, extra} = diffKeys(expectedPaths, actualPaths);
+        const { missing, extra } = diffKeys(expectedPaths, actualPaths);
         const allowance = allowlist[locale];
         const allowedMissing = new Set(allowance?.missing ?? []);
         const allowedExtra = new Set(allowance?.extra ?? []);
@@ -236,7 +236,7 @@ async function loadLocaleMessages(relativeDirectory: string): Promise<Record<str
     const entries = await Promise.all(
         fileNames.map(async (fileName) => {
             const localePath = path.join(projectRoot, relativeDirectory, fileName);
-            const localeModule = (await import(pathToFileURL(localePath).href)) as {default?: unknown};
+            const localeModule = (await import(pathToFileURL(localePath).href)) as { default?: unknown };
             const localeDefinition = LOCALE_DEFINITIONS.find((definition) => definition.file === fileName);
 
             return [localeDefinition?.code ?? path.basename(fileName, '.ts'), localeModule.default] as const;
@@ -248,7 +248,7 @@ async function loadLocaleMessages(relativeDirectory: string): Promise<Record<str
 
 async function loadDefaultExport(relativePath: string) {
     const absolutePath = path.join(projectRoot, relativePath);
-    const module = (await import(pathToFileURL(absolutePath).href)) as {default?: unknown};
+    const module = (await import(pathToFileURL(absolutePath).href)) as { default?: unknown };
     return module.default;
 }
 

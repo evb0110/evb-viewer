@@ -1,10 +1,10 @@
-import {createServer} from 'node:http';
-import {chmod, mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {IAgentAssistantTokenUsage} from '@contracts/agent';
-import {ASSISTANT_MCP_TOOLS} from '@electron/features/agent/mcp/mcpToolPolicy';
+import { createServer } from 'node:http';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { IAgentAssistantTokenUsage } from '@contracts/agent';
+import { ASSISTANT_MCP_TOOLS } from '@electron/features/agent/mcp/mcpToolPolicy';
 import {
     PiAssistantSession,
     PiRpcClient,
@@ -24,7 +24,7 @@ vi.mock('electron', () => ({
 }));
 
 vi.mock('@electron/te', async () => {
-    const {default: en} = await import('@i18n-app/messages/en');
+    const { default: en } = await import('@i18n-app/messages/en');
     return {
         te: (key: string, params: Record<string, unknown> = {}) => {
             const text: unknown = key.split('.').reduce<unknown>((node, part) => (node as Record<string, unknown> | undefined)?.[part], en);
@@ -41,7 +41,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
     if (tempDir) {
-        await rm(tempDir, {recursive: true, force: true});
+        await rm(tempDir, { recursive: true, force: true });
         tempDir = '';
     }
 });
@@ -80,7 +80,7 @@ describe('piInstanceRuntime', () => {
                 EVB_PI_VERIFY_NONCE: 'spoofed',
                 OPENAI_API_KEY: 'keep-me',
             },
-            {EVB_PI_VERIFY_NONCE: 'fresh-nonce'},
+            { EVB_PI_VERIFY_NONCE: 'fresh-nonce' },
         );
         expect(cleaned.NODE_OPTIONS).toBeUndefined();
         expect(cleaned.node_path).toBeUndefined();
@@ -100,7 +100,7 @@ describe('piInstanceRuntime', () => {
         // Pi runs outside Electron, so a path inside the archive would be unreadable to it.
         expect(() => resolvePiMcpExtensionPath(appAsar)).toThrow(/missing from app\.asar\.unpacked/u);
 
-        await mkdir(join(`${appAsar}.unpacked`, 'scripts'), {recursive: true});
+        await mkdir(join(`${appAsar}.unpacked`, 'scripts'), { recursive: true });
         await writeFile(unpackedExtension, 'export default {};\n', 'utf8');
         expect(resolvePiMcpExtensionPath(appAsar)).toBe(unpackedExtension);
 
@@ -161,8 +161,8 @@ process.stdin.on('data', (chunk) => {
             () => undefined,
         );
         try {
-            const response = await client.request({type: 'get_state'});
-            expect(response).toEqual({text: 'a\u2028b\u2029c'});
+            const response = await client.request({ type: 'get_state' });
+            expect(response).toEqual({ text: 'a\u2028b\u2029c' });
             expect(events).toEqual([]);
         } finally {
             await client.shutdown();
@@ -179,7 +179,7 @@ process.stdin.on('data', (chunk) => {
             () => undefined,
         );
         try {
-            await expect(exitClient.request({type: 'prompt', message: 'x'.repeat(256 * 1024)}, 2_000)).rejects.toThrow();
+            await expect(exitClient.request({ type: 'prompt', message: 'x'.repeat(256 * 1024) }, 2_000)).rejects.toThrow();
         } finally {
             await exitClient.shutdown();
         }
@@ -231,12 +231,12 @@ process.stdin.on('data', (chunk) => {
         );
 
         const makeContext = (mode: string) => ({
-            instance: {id: 'pi', driver: 'pi' as const, displayName: 'Pi', enabled: true},
+            instance: { id: 'pi', driver: 'pi' as const, displayName: 'Pi', enabled: true },
             binaryPath: fakePi,
             homePath: null,
             launchArgs: [],
             claudeExtraArgs: {},
-            env: {...process.env, FAKE_PI_MODE: mode},
+            env: { ...process.env, FAKE_PI_MODE: mode },
         });
 
         const authResult = await probePiAssistant(makeContext('auth'), tempDir, 5_000);
@@ -258,7 +258,7 @@ process.stdin.on('data', (chunk) => {
     });
 
     it('requires isolation nonce, settles on agent_settled, accumulates usage, and handles stop during setup and overlap', async () => {
-        const syncState: {releaseSetModel: (() => void) | null} = {releaseSetModel: null};
+        const syncState: { releaseSetModel: (() => void) | null } = { releaseSetModel: null };
         let onSetModelHeld: (() => void) | null = null;
         const setModelHeld = new Promise<void>((resolveHeld) => {
             onSetModelHeld = resolveHeld;
@@ -414,8 +414,8 @@ process.stdin.on('data', (chunk) => {
                 id: 'anthropic/claude-sonnet-4-5',
                 label: 'Claude Sonnet 4.5',
                 reasoningEfforts: [
-                    {id: 'medium', label: 'Medium'},
-                    {id: 'high', label: 'High'},
+                    { id: 'medium', label: 'Medium' },
+                    { id: 'high', label: 'High' },
                 ],
             },
             {
@@ -429,7 +429,7 @@ process.stdin.on('data', (chunk) => {
             cwd: tempDir,
             executablePath: fakePi,
             launchArgs: [],
-            env: {...process.env, FAKE_PI_SKIP_NONCE: '1'},
+            env: { ...process.env, FAKE_PI_SKIP_NONCE: '1' },
             mcpServerUrl: 'http://127.0.0.1:43210/mcp',
             mcpToken: 'test-token',
             extensionPath: resolve(process.cwd(), 'scripts/evb-pi-mcp-extension.mjs'),
@@ -468,7 +468,7 @@ process.stdin.on('data', (chunk) => {
             cwd: tempDir,
             executablePath: fakePi,
             launchArgs: [],
-            env: {...process.env, FAKE_PI_SYNC_URL: syncBaseUrl},
+            env: { ...process.env, FAKE_PI_SYNC_URL: syncBaseUrl },
             mcpServerUrl: 'http://127.0.0.1:43210/mcp',
             mcpToken: 'test-token',
             extensionPath: resolve(process.cwd(), 'scripts/evb-pi-mcp-extension.mjs'),
@@ -498,7 +498,7 @@ process.stdin.on('data', (chunk) => {
                 {
                     toolId: 'tc-1',
                     name: 'evb_workspace_snapshot',
-                    detail: JSON.stringify({includeOpenDocuments: true}, null, 2),
+                    detail: JSON.stringify({ includeOpenDocuments: true }, null, 2),
                     phase: 'running',
                 },
                 {
@@ -509,15 +509,15 @@ process.stdin.on('data', (chunk) => {
             ]);
             // Usage accumulates across both model calls in the turn.
             expect(usages).toEqual([
-                {inputTokens: 115, outputTokens: 25, cachedInputTokens: 10},
-                {inputTokens: 185, outputTokens: 40, cachedInputTokens: 30},
+                { inputTokens: 115, outputTokens: 25, cachedInputTokens: 10 },
+                { inputTokens: 185, outputTokens: 40, cachedInputTokens: 30 },
             ]);
 
             const parsed = JSON.parse(assistantComplete[0] ?? '{}') as {
                 argv: string[];
                 commands: string[];
                 prompts: string[];
-                model: {provider: string; id: string};
+                model: { provider: string; id: string };
                 thinkingLevel: string;
             };
             expect(parsed.argv).toEqual(
@@ -540,7 +540,7 @@ process.stdin.on('data', (chunk) => {
             );
             // Must never mutate global Pi settings via set_auto_retry.
             expect(parsed.commands).not.toContain('set_auto_retry');
-            expect(parsed.model).toEqual({provider: 'anthropic', id: 'claude-sonnet-4-5'});
+            expect(parsed.model).toEqual({ provider: 'anthropic', id: 'claude-sonnet-4-5' });
             expect(parsed.thinkingLevel).toBe('high');
 
             // 3. Synchronized Stop while set_model is pending must NOT send the cancelled prompt.
@@ -562,9 +562,9 @@ process.stdin.on('data', (chunk) => {
                     id: 'anthropic/claude-sonnet-4-5',
                     label: 'Claude Sonnet 4.5',
                     reasoningEfforts: [
-                        {id: 'medium', label: 'Medium'},
-                        {id: 'high', label: 'High'},
-                        {id: 'xhigh', label: 'Extra High'},
+                        { id: 'medium', label: 'Medium' },
+                        { id: 'high', label: 'High' },
+                        { id: 'xhigh', label: 'Extra High' },
                     ],
                 },
             ];
@@ -573,7 +573,7 @@ process.stdin.on('data', (chunk) => {
             });
             await session.sendMessage('turn-3', 'after-cancel', [], 'anthropic/claude-sonnet-4-5', 'xhigh', refreshedModelOptions);
             await completedPromise;
-            const afterCancel = JSON.parse(assistantComplete[1] ?? '{}') as {prompts: string[]; thinkingLevel: string};
+            const afterCancel = JSON.parse(assistantComplete[1] ?? '{}') as { prompts: string[]; thinkingLevel: string };
             expect(afterCancel.prompts).not.toContain('must-never-be-sent');
             expect(afterCancel.prompts).toContain('after-cancel');
             expect(afterCancel.thinkingLevel).toBe('xhigh');
@@ -612,7 +612,7 @@ process.stdin.on('data', (chunk) => {
             cwd: tempDir,
             executablePath: fakePi,
             launchArgs: [],
-            env: {...process.env, FAKE_PI_SYNC_URL: syncBaseUrl},
+            env: { ...process.env, FAKE_PI_SYNC_URL: syncBaseUrl },
             mcpServerUrl: 'http://127.0.0.1:43210/mcp',
             mcpToken: 'test-token',
             extensionPath: resolve(process.cwd(), 'scripts/evb-pi-mcp-extension.mjs'),

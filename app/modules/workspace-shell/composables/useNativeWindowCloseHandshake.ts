@@ -1,12 +1,12 @@
-import type {ComputedRef, Ref} from 'vue';
-import {tryOnScopeDispose, until} from '@vueuse/core';
-import type {IWindowCloseRequest, ISystemCapability, TWindowCloseDecision} from '@contracts/systemPlatformFeature';
+import type { ComputedRef, Ref } from 'vue';
+import { tryOnScopeDispose, until } from '@vueuse/core';
+import type { IWindowCloseRequest, ISystemCapability, TWindowCloseDecision } from '@contracts/systemPlatformFeature';
 import {
     getDocumentWorkspace,
     type IWorkspaceDocumentController,
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {rememberReadingView} from '@app/modules/workspace-shell/document-sessions/recentReadingView';
-import {useOptionalDocumentContextRegistry} from '@app/modules/workspace-shell/documentContext';
+import { rememberReadingView } from '@app/modules/workspace-shell/document-sessions/recentReadingView';
+import { useOptionalDocumentContextRegistry } from '@app/modules/workspace-shell/documentContext';
 import {
     createBlockingCloseToastOptions,
     describeBlockingActivity,
@@ -14,8 +14,8 @@ import {
     syncBlockingCloseToast,
     type IDocumentActivityHolder,
 } from '@app/modules/workspace-shell/documentActivity';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getSystemCapability} from '@app/utils/getSystemCapability';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getSystemCapability } from '@app/utils/getSystemCapability';
 
 type TReadableRef<T> = ComputedRef<T> | Ref<T>;
 
@@ -28,7 +28,7 @@ interface IUseNativeWindowCloseHandshakeOptions {
 }
 
 export const useNativeWindowCloseHandshake = (options: IUseNativeWindowCloseHandshakeOptions) => {
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
     const toast = useToast();
     const documentContexts = options.documentContexts ?? useOptionalDocumentContextRegistry();
     const systemCapability = options.systemCapability ?? getSystemCapability();
@@ -126,7 +126,7 @@ export const useNativeWindowCloseHandshake = (options: IUseNativeWindowCloseHand
 
             return await closeWith('save');
         } catch (error) {
-            BrowserLogger.error('workspace', 'Native window close save failed', {error}, {code: 'RENDERER_WORKSPACE_OPERATION_FAILED'});
+            BrowserLogger.error('workspace', 'Native window close save failed', { error }, { code: 'RENDERER_WORKSPACE_OPERATION_FAILED' });
             return 'cancel';
         } finally {
             ends.forEach((end) => end(true));

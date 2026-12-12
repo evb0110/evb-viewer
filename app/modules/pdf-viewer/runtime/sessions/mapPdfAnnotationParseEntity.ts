@@ -1,17 +1,17 @@
-import type {IPdfForeignAnnotationRecord} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+import type { IPdfForeignAnnotationRecord } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
 import {
     asAnnotationId,
     normalizeAnnotationText,
     type AnnotationEntity,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import type {IPdfAnnotationParseEntry, TPdfAnnotationParseEntity} from '@contracts/pdfAnnotationParseTypes';
-import {createEpochMs} from '@contracts/timestamps';
+import type { IPdfAnnotationParseEntry, TPdfAnnotationParseEntity } from '@contracts/pdfAnnotationParseTypes';
+import { createEpochMs } from '@contracts/timestamps';
 
 export function pdfAnnotationRefKey(objectNumber: number, generationNumber: number) {
     return `${objectNumber} ${generationNumber} R`;
 }
 
-function parsedPdfRef(entry: {objectNumber: number; generationNumber: number}) {
+function parsedPdfRef(entry: { objectNumber: number; generationNumber: number }) {
     return pdfAnnotationRefKey(entry.objectNumber, entry.generationNumber);
 }
 
@@ -47,22 +47,22 @@ export function mapPdfAnnotationParseEntity(entry: TPdfAnnotationParseEntity, se
                 ...parsedEntityBase(entry),
                 kind: 'text-box',
                 text: normalizeAnnotationText(entry.text),
-                rect: {...entry.rect},
+                rect: { ...entry.rect },
                 rotation: entry.rotation,
                 fontSize: entry.fontSize,
                 color: entry.color,
-                ...(entry.frame === undefined ? {} : {frame: entry.frame}),
-                ...(entry.readOnly ? {readOnly: true} : {}),
+                ...(entry.frame === undefined ? {} : { frame: entry.frame }),
+                ...(entry.readOnly ? { readOnly: true } : {}),
             };
         case 'note':
             return {
                 ...parsedEntityBase(entry),
                 kind: 'note',
                 contents: normalizeAnnotationText(entry.contents),
-                position: {...entry.position},
+                position: { ...entry.position },
                 color: entry.color,
                 open: entry.open,
-                ...(entry.recoveryData === undefined ? {} : {recoveryData: entry.recoveryData}),
+                ...(entry.recoveryData === undefined ? {} : { recoveryData: entry.recoveryData }),
             };
         case 'highlight':
             return {
@@ -70,18 +70,18 @@ export function mapPdfAnnotationParseEntity(entry: TPdfAnnotationParseEntity, se
                 kind: 'text-markup',
                 subtype: entry.subtype,
                 contents: normalizeAnnotationText(entry.contents),
-                quadPoints: entry.quadPoints.map((rect) => ({...rect})),
+                quadPoints: entry.quadPoints.map((rect) => ({ ...rect })),
                 color: entry.color,
                 opacity: entry.opacity,
-                ...(selectedText === undefined ? {} : {selectedText}),
+                ...(selectedText === undefined ? {} : { selectedText }),
             };
         case 'stamp':
             return {
                 ...parsedEntityBase(entry),
                 kind: 'placed-image',
-                rect: {...entry.rect},
+                rect: { ...entry.rect },
                 rotation: entry.rotation,
-                image: {...entry.image},
+                image: { ...entry.image },
             };
         case 'shape': {
             // The native shape parser reports ordered /L endpoints separately
@@ -105,16 +105,20 @@ export function mapPdfAnnotationParseEntity(entry: TPdfAnnotationParseEntity, se
                 kind: 'shape',
                 tool: entry.type === 'polyline' || entry.type === 'polygon' ? 'draw' : entry.type,
                 pdfSubtype: entry.pdfSubtype,
-                ...(entry.lineStartStyle === null ? {} : {lineStartStyle: entry.lineStartStyle}),
-                ...(entry.lineEndStyle === null ? {} : {lineEndStyle: entry.lineEndStyle}),
+                ...(entry.lineStartStyle === null ? {} : { lineStartStyle: entry.lineStartStyle }),
+                ...(entry.lineEndStyle === null ? {} : { lineEndStyle: entry.lineEndStyle }),
                 rect: {
                     left: linePoints ? Math.min(linePoints[0]!.x, linePoints[1]!.x) : entry.x,
                     top: linePoints ? Math.min(linePoints[0]!.y, linePoints[1]!.y) : entry.y,
                     width: entry.width,
                     height: entry.height,
                 },
-                ...(linePoints ? {points: linePoints} : entry.points === null ? {} : {points: entry.points.map((point) => ({...point}))}),
-                ...(entry.strokes === null ? {} : {strokes: entry.strokes.map((stroke) => stroke.map((point) => ({...point})))}),
+                ...(linePoints
+                    ? { points: linePoints }
+                    : entry.points === null
+                      ? {}
+                      : { points: entry.points.map((point) => ({ ...point })) }),
+                ...(entry.strokes === null ? {} : { strokes: entry.strokes.map((stroke) => stroke.map((point) => ({ ...point }))) }),
                 strokeColor: entry.color,
                 strokeWidth: entry.strokeWidth,
                 fill: entry.fillColor,
@@ -124,7 +128,7 @@ export function mapPdfAnnotationParseEntity(entry: TPdfAnnotationParseEntity, se
     }
 }
 
-export function mapPdfAnnotationParseForeign(entry: Extract<IPdfAnnotationParseEntry, {kind: 'foreign'}>): IPdfForeignAnnotationRecord {
+export function mapPdfAnnotationParseForeign(entry: Extract<IPdfAnnotationParseEntry, { kind: 'foreign' }>): IPdfForeignAnnotationRecord {
     if ('inlineKey' in entry) {
         return {
             kind: 'foreign',

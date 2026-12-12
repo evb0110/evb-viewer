@@ -1,4 +1,4 @@
-import {isRecord} from '@contracts/runtimeGuards';
+import { isRecord } from '@contracts/runtimeGuards';
 
 export type THostResourceTier = 'low' | 'medium' | 'high';
 export type THostPhysicalMemoryClass = 'very-low-2g' | 'very-low-4g' | 'standard';
@@ -343,7 +343,7 @@ function decodeHostGpuStatusSnapshot(value: unknown): IHostGpuStatusSnapshot | n
 }
 
 export function resolveDetectedHostResourceTier(inputs: IHostResourceTierInputs): THostResourceTier {
-    const {logicalCpus, totalRamBytes} = inputs;
+    const { logicalCpus, totalRamBytes } = inputs;
     if (logicalCpus <= 0 || totalRamBytes <= 0) {
         return 'medium';
     }
@@ -400,7 +400,7 @@ export function decodeHostResourceProfileSnapshot(value: unknown): IHostResource
         logicalCpus: value.logicalCpus,
         totalRamBytes: value.totalRamBytes,
         safeMode: value.safeMode,
-        ...(gpuStatus === undefined ? {} : {gpuStatus}),
+        ...(gpuStatus === undefined ? {} : { gpuStatus }),
         detectedTier: value.detectedTier,
         performanceMode: value.performanceMode,
         tier: value.tier,

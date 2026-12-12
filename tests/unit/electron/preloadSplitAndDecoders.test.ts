@@ -1,11 +1,11 @@
-import {describe, expect, it, vi} from 'vitest';
-import {decodeAppUpdateStatus} from '@contracts/updatesPlatformFeature';
-import {DOCUMENTS_DIR, encodeJson, MANIFEST_NAME} from '@document-store/documentDirectory';
-import type {IStorePort} from '@document-store/storePort';
-import {decodePreloadAppUpdateStatus} from '@electron/preload/preloadDecoders';
-import {PRELOAD_METHOD_ARG_MAPPERS, toPlainIpcValue} from '@electron/preload/preloadMethodArgMappers';
-import {PLATFORM_FEATURE_REGISTRY} from '@contracts/platformApiDescriptor';
-import {findUnshownUnsavedDirectories} from '@electron/file-access/findUnshownUnsavedDirectories';
+import { describe, expect, it, vi } from 'vitest';
+import { decodeAppUpdateStatus } from '@contracts/updatesPlatformFeature';
+import { DOCUMENTS_DIR, encodeJson, MANIFEST_NAME } from '@document-store/documentDirectory';
+import type { IStorePort } from '@document-store/storePort';
+import { decodePreloadAppUpdateStatus } from '@electron/preload/preloadDecoders';
+import { PRELOAD_METHOD_ARG_MAPPERS, toPlainIpcValue } from '@electron/preload/preloadMethodArgMappers';
+import { PLATFORM_FEATURE_REGISTRY } from '@contracts/platformApiDescriptor';
+import { findUnshownUnsavedDirectories } from '@electron/file-access/findUnshownUnsavedDirectories';
 
 describe('preload split decoders and arg mappers', () => {
     it('matches decodeAppUpdateStatus on valid and invalid update snapshots', () => {
@@ -36,14 +36,14 @@ describe('preload split decoders and arg mappers', () => {
             },
             null,
             'idle',
-            {phase: 'unknown', origin: 'auto', version: null, percent: null, message: null},
-            {phase: 'idle', origin: 'invalid', version: null, percent: null, message: null},
-            {phase: 'idle', origin: 'auto', reason: 'not-a-reason', version: null, percent: null, message: null},
-            {phase: 'downloading', origin: 'auto', version: '1.0.0', percent: 101, message: null},
-            {phase: 'downloading', origin: 'auto', version: '1.0.0', percent: Number.NaN, message: null},
-            {phase: 'idle', origin: 'auto', version: 'x'.repeat(129), percent: null, message: null},
-            {phase: 'idle', origin: 'auto', version: '1.0.0', percent: null, message: 'm'.repeat(4_097)},
-            {phase: 'idle', origin: 'auto', version: '1.0.0', percent: null, message: null, requestedHere: 'yes'},
+            { phase: 'unknown', origin: 'auto', version: null, percent: null, message: null },
+            { phase: 'idle', origin: 'invalid', version: null, percent: null, message: null },
+            { phase: 'idle', origin: 'auto', reason: 'not-a-reason', version: null, percent: null, message: null },
+            { phase: 'downloading', origin: 'auto', version: '1.0.0', percent: 101, message: null },
+            { phase: 'downloading', origin: 'auto', version: '1.0.0', percent: Number.NaN, message: null },
+            { phase: 'idle', origin: 'auto', version: 'x'.repeat(129), percent: null, message: null },
+            { phase: 'idle', origin: 'auto', version: '1.0.0', percent: null, message: 'm'.repeat(4_097) },
+            { phase: 'idle', origin: 'auto', version: '1.0.0', percent: null, message: null, requestedHere: 'yes' },
         ];
 
         for (const sample of samples) {
@@ -54,7 +54,7 @@ describe('preload split decoders and arg mappers', () => {
     it('covers every platform feature method that defines client.mapArgs', () => {
         const contractChannelsWithMapArgs = new Set<string>();
         for (const feature of PLATFORM_FEATURE_REGISTRY) {
-            for (const method of Object.values(feature.methods) as Array<{channel?: string; client?: {mapArgs?: unknown}}>) {
+            for (const method of Object.values(feature.methods) as Array<{ channel?: string; client?: { mapArgs?: unknown } }>) {
                 if (method.channel !== undefined && typeof method.client?.mapArgs === 'function') {
                     contractChannelsWithMapArgs.add(method.channel);
                 }
@@ -69,18 +69,18 @@ describe('preload split decoders and arg mappers', () => {
                 matchCase: true,
                 extraCallback: () => 'strip-me',
             }),
-        ).toEqual([{pdfPath: '/tmp/doc.pdf', query: 'needle', matchCase: true}]);
+        ).toEqual([{ pdfPath: '/tmp/doc.pdf', query: 'needle', matchCase: true }]);
         expect(PRELOAD_METHOD_ARG_MAPPERS['pdf:search:cancel']!(undefined)).toEqual([undefined]);
-        expect(PRELOAD_METHOD_ARG_MAPPERS['djvu:text:search']!('/tmp/doc.djvu', 'needle', {matchCase: true})).toEqual([
+        expect(PRELOAD_METHOD_ARG_MAPPERS['djvu:text:search']!('/tmp/doc.djvu', 'needle', { matchCase: true })).toEqual([
             '/tmp/doc.djvu',
             'needle',
-            {matchCase: true, wholeWord: false, useRegex: false},
+            { matchCase: true, wholeWord: false, useRegex: false },
         ]);
-        const sharedProxy = new Proxy({nested: [1, 2], flag: true}, {});
-        const plain = toPlainIpcValue({first: sharedProxy, second: sharedProxy}) as {first: unknown; second: unknown};
+        const sharedProxy = new Proxy({ nested: [1, 2], flag: true }, {});
+        const plain = toPlainIpcValue({ first: sharedProxy, second: sharedProxy }) as { first: unknown; second: unknown };
         expect(plain).toEqual({
-            first: {nested: [1, 2], flag: true},
-            second: {nested: [1, 2], flag: true},
+            first: { nested: [1, 2], flag: true },
+            second: { nested: [1, 2], flag: true },
         });
         expect(plain.first).not.toBe(sharedProxy);
         expect(plain.second).not.toBe(sharedProxy);
@@ -96,7 +96,7 @@ describe('findUnshownUnsavedDirectories', () => {
             read: vi.fn(async (path: string) => {
                 const bytes = files[path];
                 if (!bytes) {
-                    throw Object.assign(new Error(`ENOENT: ${path}`), {code: 'ENOENT'});
+                    throw Object.assign(new Error(`ENOENT: ${path}`), { code: 'ENOENT' });
                 }
                 return bytes;
             }),
@@ -114,7 +114,7 @@ describe('findUnshownUnsavedDirectories', () => {
                 history: [],
                 destination: '/tmp/clean.pdf',
                 baseline: 'w1',
-                current: {id: 1, file: 'r1.pdf', length: 10, witness: 'w1'},
+                current: { id: 1, file: 'r1.pdf', length: 10, witness: 'w1' },
             }),
             [`${DOCUMENTS_DIR}/open-only/${MANIFEST_NAME}`]: encodeJson({
                 version: 1,
@@ -123,7 +123,7 @@ describe('findUnshownUnsavedDirectories', () => {
                 history: [],
                 destination: '/tmp/open.pdf',
                 baseline: 'w1',
-                current: {id: 1, file: 'r1.pdf', length: 10, witness: 'w2', openOnly: true},
+                current: { id: 1, file: 'r1.pdf', length: 10, witness: 'w2', openOnly: true },
             }),
             [`${DOCUMENTS_DIR}/dirty-doc/${MANIFEST_NAME}`]: encodeJson({
                 version: 1,
@@ -132,7 +132,7 @@ describe('findUnshownUnsavedDirectories', () => {
                 history: [],
                 destination: '/tmp/dirty.pdf',
                 baseline: 'w1',
-                current: {id: 1, file: 'r1.pdf', length: 10, witness: 'w2'},
+                current: { id: 1, file: 'r1.pdf', length: 10, witness: 'w2' },
             }),
         };
         const settleViaCollection = vi.fn(async () => ['should-not-run']);
@@ -157,7 +157,7 @@ describe('findUnshownUnsavedDirectories', () => {
                 history: [],
                 destination: '/tmp/interrupted.pdf',
                 baseline: 'w1',
-                pendingPublish: {destination: '/tmp/interrupted.pdf', witness: 'w2'},
+                pendingPublish: { destination: '/tmp/interrupted.pdf', witness: 'w2' },
             }),
         };
         const settleViaCollection = vi.fn(async () => ['interrupted', 'already-shown']);
@@ -177,7 +177,7 @@ describe('findUnshownUnsavedDirectories', () => {
         const settleViaCollection = vi.fn(async () => ['should-not-run']);
         const failingPort = {
             list: vi.fn(async () => {
-                throw Object.assign(new Error('EIO: input/output error'), {code: 'EIO'});
+                throw Object.assign(new Error('EIO: input/output error'), { code: 'EIO' });
             }),
             read: vi.fn(),
             writeAtomic: vi.fn(),

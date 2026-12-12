@@ -9,14 +9,14 @@ import {
 } from '@i18n-core';
 // Main-process startup intentionally imports only the English fallback.
 import en from '@i18n-app/messages/en';
-import type {TTranslateArgs, TTranslationKey} from '@i18n-app';
-import {loadSettings} from '@electron/settings';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
+import type { TTranslateArgs, TTranslationKey } from '@i18n-app';
+import { loadSettings } from '@electron/settings';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
 
 type TTeArgs<TKey extends TTranslationKey> = TTranslateArgs<TKey>;
 type TMainLocaleMessages = TLocaleMessagesShapeFrom<typeof en>;
-type TMainLocaleLoader = () => Promise<{default: TMainLocaleMessages}>;
+type TMainLocaleLoader = () => Promise<{ default: TMainLocaleMessages }>;
 
 const logger = createLogger('electron-translations');
 const localeLoaders = {
@@ -67,7 +67,7 @@ export async function setElectronLocale(locale: TLocale) {
                 code: 'MAIN_ELECTRON_LOCALE_LOAD_FAILED',
                 cause: error,
             },
-            {locale: resolvedLocale, error: getErrorMessage(error)},
+            { locale: resolvedLocale, error: getErrorMessage(error) },
         );
         if (requestGeneration !== localeRequestGeneration) {
             return;
@@ -82,7 +82,7 @@ export async function initializeElectronTranslations() {
         const settings = await loadSettings();
         await setElectronLocale(settings.locale);
     } catch (error) {
-        logger.warn('Failed to initialize Electron translations', {error: getErrorMessage(error)});
+        logger.warn('Failed to initialize Electron translations', { error: getErrorMessage(error) });
         activeLocale = DEFAULT_LOCALE;
         activeMessages = en;
     }

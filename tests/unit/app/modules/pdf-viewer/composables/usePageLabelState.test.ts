@@ -1,16 +1,16 @@
-import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
+import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
 // @vitest-environment happy-dom
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import {describe, expect, it, vi} from 'vitest';
-import {nextTick, ref} from 'vue';
-import type {Ref} from 'vue';
-import {usePageLabelState} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePageLabelState';
-import {recordPdfDocumentLoadedRevision} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
-import {resolveVisiblePageLabelsDuringMetadataRefresh} from '@app/modules/pdf-viewer/engine/resolveVisiblePageLabelsDuringMetadataRefresh';
-import {PAGE_LABEL_DENSE_READ_MAX_PAGES} from '@app/modules/document-viewer/pageLabels';
-import {cast} from '@tests/helpers/cast';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import { describe, expect, it, vi } from 'vitest';
+import { nextTick, ref } from 'vue';
+import type { Ref } from 'vue';
+import { usePageLabelState } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePageLabelState';
+import { recordPdfDocumentLoadedRevision } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
+import { resolveVisiblePageLabelsDuringMetadataRefresh } from '@app/modules/pdf-viewer/engine/resolveVisiblePageLabelsDuringMetadataRefresh';
+import { PAGE_LABEL_DENSE_READ_MAX_PAGES } from '@app/modules/document-viewer/pageLabels';
+import { cast } from '@tests/helpers/cast';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
 
 function createDeferred<T>() {
     let resolve!: (value: T) => void;
@@ -93,7 +93,7 @@ describe('usePageLabelState', () => {
     });
 
     it.each([
-        {ranges: []},
+        { ranges: [] },
         {
             ranges: [
                 {
@@ -104,7 +104,7 @@ describe('usePageLabelState', () => {
                 },
             ],
         },
-    ])('keeps recovered label edits over an in-flight base-byte read, including empty ranges', async ({ranges}) => {
+    ])('keeps recovered label edits over an in-flight base-byte read, including empty ranges', async ({ ranges }) => {
         const source = usePageLabelState({
             pdfDocument: ref(null),
             totalPages: ref(3),

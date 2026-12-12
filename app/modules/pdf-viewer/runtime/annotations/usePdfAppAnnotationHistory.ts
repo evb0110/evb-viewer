@@ -1,5 +1,5 @@
-import type {IAnnotationEditorState} from '@app/types/annotations';
-import type {AnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type { IAnnotationEditorState } from '@app/types/annotations';
+import type { AnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import type {
     IPdfAppAnnotationHistoryCommand,
     TRegisterAnnotationHistoryFailureRollback,
@@ -8,8 +8,8 @@ import {
     buildAnnotationHistoryReplayFailure,
     isAnnotationHistoryPoisoningError,
 } from '@app/modules/pdf-viewer/engine/annotations/annotation-history/pdfAppAnnotationHistoryCommand';
-import type {IWorkspaceCommandSink} from '@app/types/workspaceCommand';
-import {BrowserLogger} from '@app/utils/browserLogger';
+import type { IWorkspaceCommandSink } from '@app/types/workspaceCommand';
+import { BrowserLogger } from '@app/utils/browserLogger';
 
 const MAX_HISTORY_DEPTH = 128;
 // Local annotation undo and redo stacks each use this 16 MiB cap; the
@@ -42,7 +42,7 @@ export const usePdfAppAnnotationHistory = (options: {
             notify();
         } catch (error) {
             try {
-                BrowserLogger.warn('annotations', 'Annotation history callback failed', {action, error});
+                BrowserLogger.warn('annotations', 'Annotation history callback failed', { action, error });
             } catch {
                 // Diagnostics must not turn a successful replay into a failure.
             }

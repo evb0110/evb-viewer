@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {computed, effectScope, nextTick, ref} from 'vue';
-import {usePdfViewportViewModel} from '@app/modules/pdf-viewer/runtime/viewport/usePdfViewportViewModel';
-import {createTestPdfViewportWritePort} from '@tests/helpers/createTestPdfViewportWritePort';
-import {resolvePdfRenderPerformancePolicy} from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { computed, effectScope, nextTick, ref } from 'vue';
+import { usePdfViewportViewModel } from '@app/modules/pdf-viewer/runtime/viewport/usePdfViewportViewModel';
+import { createTestPdfViewportWritePort } from '@tests/helpers/createTestPdfViewportWritePort';
+import { resolvePdfRenderPerformancePolicy } from '@app/modules/pdf-viewer/engine/pdf-render-performance/resolvePdfRenderPerformancePolicy';
 
 const performancePolicy = resolvePdfRenderPerformancePolicy({
     lowCpu: false,
@@ -168,9 +168,9 @@ describe('usePdfViewportViewModel', () => {
                 basePageWidth: ref(180),
                 basePageHeight: ref(260),
                 pageMetrics: ref([
-                    {width: 180, height: 260}, // narrow cover (R1 indicator)
-                    {width: 438, height: 632}, // body
-                    {width: 1100, height: 500}, // wide fold-out -> 1320px at 600px row height
+                    { width: 180, height: 260 }, // narrow cover (R1 indicator)
+                    { width: 438, height: 632 }, // body
+                    { width: 1100, height: 500 }, // wide fold-out -> 1320px at 600px row height
                 ]),
                 pageMetricsVersion: ref(0),
                 effectiveScale: ref(1),
@@ -240,9 +240,9 @@ describe('usePdfViewportViewModel', () => {
                 basePageWidth: ref(560),
                 basePageHeight: ref(1000),
                 pageMetrics: ref([
-                    {width: 560, height: 1000}, // narrow active page
-                    {width: 440, height: 1000}, // narrower neighbor
-                    {width: 1312, height: 900}, // wide off-screen page
+                    { width: 560, height: 1000 }, // narrow active page
+                    { width: 440, height: 1000 }, // narrower neighbor
+                    { width: 1312, height: 900 }, // wide off-screen page
                 ]),
                 pageMetricsVersion: ref(0),
                 effectiveScale,
@@ -303,9 +303,9 @@ describe('usePdfViewportViewModel', () => {
         const writePort = createTestPdfViewportWritePort();
         const container = document.createElement('div');
         Object.defineProperties(container, {
-            clientWidth: {configurable: true, value: 400},
-            clientHeight: {configurable: true, value: 400},
-            scrollWidth: {configurable: true, value: 1440},
+            clientWidth: { configurable: true, value: 400 },
+            clientHeight: { configurable: true, value: 400 },
+            scrollWidth: { configurable: true, value: 1440 },
         });
         // Row 1 is 600x500 (top 20..520), row 2 is 1400x500 (top 540..1040).
         // A diagonal scroll brings row 2 into view while visibleRange still holds [1, 1].
@@ -326,8 +326,8 @@ describe('usePdfViewportViewModel', () => {
                 basePageWidth: ref(600),
                 basePageHeight: ref(500),
                 pageMetrics: ref([
-                    {width: 600, height: 500},
-                    {width: 1400, height: 500},
+                    { width: 600, height: 500 },
+                    { width: 1400, height: 500 },
                 ]),
                 pageMetricsVersion: ref(0),
                 effectiveScale: ref(1),
@@ -367,8 +367,8 @@ describe('usePdfViewportViewModel', () => {
         const navigationAnchorPage = ref<number | null>(null);
         const writePort = createTestPdfViewportWritePort();
         const container = document.createElement('div');
-        Object.defineProperty(container, 'clientWidth', {configurable: true, value: 500});
-        Object.defineProperty(container, 'scrollWidth', {configurable: true, value: 700});
+        Object.defineProperty(container, 'clientWidth', { configurable: true, value: 500 });
+        Object.defineProperty(container, 'scrollWidth', { configurable: true, value: 700 });
         container.scrollLeft = 0;
 
         const page1 = document.createElement('div');
@@ -394,15 +394,15 @@ describe('usePdfViewportViewModel', () => {
                 basePageWidth: ref(600),
                 basePageHeight: ref(800),
                 pageMetrics: ref([
-                    {width: 300, height: 400},
-                    {width: 600, height: 800},
-                    {width: 600, height: 800},
+                    { width: 300, height: 400 },
+                    { width: 600, height: 800 },
+                    { width: 600, height: 800 },
                 ]),
                 pageMetricsVersion: ref(0),
                 doesFitHeightSpreadFitWidth: () => false,
                 effectiveScale: ref(1),
                 scaledMargin: ref(20),
-                visibleRange: ref({start: 1, end: 1}),
+                visibleRange: ref({ start: 1, end: 1 }),
                 navigationAnchorPage: computed(() => navigationAnchorPage.value),
                 physicalScrollOrigin: ref(0),
                 getCommittedPageScale: (pageNumber) => (pageNumber === 1 ? 1 : null),
@@ -445,9 +445,9 @@ describe('usePdfViewportViewModel', () => {
         const container = document.createElement('div');
         const outputScale = ref(1.25);
         Object.defineProperties(container, {
-            clientWidth: {value: 864},
-            clientHeight: {configurable: true, value: 1209},
-            clientLeft: {value: 15},
+            clientWidth: { value: 864 },
+            clientHeight: { configurable: true, value: 1209 },
+            clientLeft: { value: 15 },
         });
 
         const viewModel = scope.run(() =>
@@ -463,13 +463,13 @@ describe('usePdfViewportViewModel', () => {
                 continuousScroll: computed(() => false),
                 basePageWidth: ref(595.28),
                 basePageHeight: ref(841.89),
-                pageMetrics: ref([{width: 595.28, height: 841.89}]),
+                pageMetrics: ref([{ width: 595.28, height: 841.89 }]),
                 pageMetricsVersion: ref(0),
                 doesFitHeightSpreadFitWidth: () => false,
                 effectiveScale: ref(1.39),
                 outputScale,
                 scaledMargin: ref(20),
-                visibleRange: ref({start: 1, end: 1}),
+                visibleRange: ref({ start: 1, end: 1 }),
                 navigationAnchorPage: computed(() => null),
                 physicalScrollOrigin: ref(0),
                 scaleContainerStyle: computed(() => ({})),
@@ -507,7 +507,7 @@ describe('usePdfViewportViewModel', () => {
             expect(viewModel.containerStyle.value['--pdf-scroll-extent']).toBe('881px');
             expect(viewModel.syncHorizontalScrollForZoomMode()).toBe(false);
             // A taller viewport needs no vertical scrollbar, leaving both gutters empty.
-            Object.defineProperty(container, 'clientHeight', {value: 1210});
+            Object.defineProperty(container, 'clientHeight', { value: 1210 });
             ResizeObserverDouble.instances[0]!.trigger();
             expect(viewModel.containerStyle.value['--pdf-scroll-extent']).toBe('896px');
         } finally {

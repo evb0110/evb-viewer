@@ -1,6 +1,6 @@
 import * as v from 'valibot';
-import type {TRequestId} from '@contracts/shared';
-import {parseDocumentRef} from '@contracts/documentRef';
+import type { TRequestId } from '@contracts/shared';
+import { parseDocumentRef } from '@contracts/documentRef';
 import {
     SCAN_CLEANUP_DETECTION_ARGS_SCHEMA,
     SCAN_CLEANUP_OWNED_JOB_ARGS_SCHEMA,
@@ -106,7 +106,7 @@ export const SCAN_CLEANUP_PLATFORM_FEATURE = definePlatformFeature({
             kind: 'sync',
             args: v.strictTuple([]),
             result: supportResult,
-            browser: {method: 'getSupport'},
+            browser: { method: 'getSupport' },
             lazy: 'direct',
         },
         getPreviewPageFacts: {
@@ -224,7 +224,7 @@ export const SCAN_CLEANUP_PLATFORM_FEATURE = definePlatformFeature({
                 method: 'pruneGeneratedOutputs',
                 context: 'none',
             },
-            browser: {method: 'pruneGeneratedOutputs'},
+            browser: { method: 'pruneGeneratedOutputs' },
             lazy: 'forwarded',
         },
         getPendingCompletedOutputs: {
@@ -237,7 +237,7 @@ export const SCAN_CLEANUP_PLATFORM_FEATURE = definePlatformFeature({
                 method: 'getPendingCompletedOutputs',
                 context: 'sender',
             },
-            browser: {method: 'getPendingCompletedOutputs'},
+            browser: { method: 'getPendingCompletedOutputs' },
             optionalWhenImplemented: true,
             lazy: 'forwarded',
         },
@@ -251,7 +251,7 @@ export const SCAN_CLEANUP_PLATFORM_FEATURE = definePlatformFeature({
                 method: 'acknowledgeCompletedOutputs',
                 context: 'none',
             },
-            browser: {method: 'acknowledgeCompletedOutputs'},
+            browser: { method: 'acknowledgeCompletedOutputs' },
             optionalWhenImplemented: true,
             lazy: 'forwarded',
         },
@@ -274,19 +274,19 @@ export const SCAN_CLEANUP_PLATFORM_FEATURE = definePlatformFeature({
         onJobState: {
             kind: 'event',
             payload: jobEvent,
-            browser: {method: 'onJobState'},
+            browser: { method: 'onJobState' },
             lazy: 'forwarded',
         },
         onDetectionJobState: {
             kind: 'event',
             payload: detectionEvent,
-            browser: {method: 'onDetectionJobState'},
+            browser: { method: 'onDetectionJobState' },
             lazy: 'forwarded',
         },
         onSettingsChanged: {
             kind: 'event',
             payload: settingsChange,
-            browser: {method: 'onSettingsChanged'},
+            browser: { method: 'onSettingsChanged' },
             lazy: 'forwarded',
         },
     },
@@ -309,7 +309,7 @@ export type IScanCleanupCapability = IScanCleanupPlatformCapability & IScanClean
  */
 export type IScanCleanupSupport = v.InferOutput<typeof supportResult>;
 
-export {FULL_SCAN_CLEANUP_SUPPORT} from '@contracts/platformFeatureTransport';
+export { FULL_SCAN_CLEANUP_SUPPORT } from '@contracts/platformFeatureTransport';
 const NO_SCAN_CLEANUP_SUPPORT: IScanCleanupSupport = Object.freeze({
     preview: false,
     detection: false,

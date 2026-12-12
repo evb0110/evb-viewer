@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {resolveEditorPaneSplitBounds} from '@app/modules/workspace-shell/layout/resolveEditorPaneSplitBounds';
+import { describe, expect, it } from 'vitest';
+import { resolveEditorPaneSplitBounds } from '@app/modules/workspace-shell/layout/resolveEditorPaneSplitBounds';
 
 describe('resolveEditorPaneSplitBounds', () => {
     it('uses pixel-derived ratio limits when both panes can remain usable', () => {

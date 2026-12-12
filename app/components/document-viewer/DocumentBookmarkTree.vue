@@ -53,9 +53,9 @@
 </template>
 
 <script setup lang="ts">
-import type {CSSProperties} from 'vue';
-import {useElementSize, useVirtualList} from '@vueuse/core';
-import type {IBookmarkDropPayload, IBookmarkDropTarget, IBookmarkMenuPayload, TBookmarkDropPosition} from '@app/types/pdfOutline';
+import type { CSSProperties } from 'vue';
+import { useElementSize, useVirtualList } from '@vueuse/core';
+import type { IBookmarkDropPayload, IBookmarkDropTarget, IBookmarkMenuPayload, TBookmarkDropPosition } from '@app/types/pdfOutline';
 import {
     getDocumentBookmarkVisibleRows,
     resolveDocumentBookmarkRevealRowIndex,
@@ -64,7 +64,7 @@ import {
     type TDocumentBookmarkDisplayMode,
 } from '@app/modules/document-viewer/public';
 import DocumentBookmarkTreeItem from '@app/components/document-viewer/DocumentBookmarkTreeItem.vue';
-import {hasNoShortcutModifiers} from '@app/utils/shortcutKey';
+import { hasNoShortcutModifiers } from '@app/utils/shortcutKey';
 
 const {
     items,
@@ -99,7 +99,7 @@ const emit = defineEmits<{
         },
     ];
     'cancel-edit': [];
-    'drag-start': [payload: {id: string}];
+    'drag-start': [payload: { id: string }];
     'drag-hover': [payload: IBookmarkDropPayload];
     'drop-bookmark': [payload: IBookmarkDropPayload];
     'drag-end': [];
@@ -108,7 +108,7 @@ const emit = defineEmits<{
 const treeRef = ref<HTMLElement | null>(null);
 
 const rowMeasureRef = ref<HTMLElement | null>(null);
-const {height: measuredRowHeight} = useElementSize(rowMeasureRef);
+const { height: measuredRowHeight } = useElementSize(rowMeasureRef);
 const rowHeight = computed(() => measuredRowHeight.value || 42);
 
 const visibleRows = computed(() =>
@@ -172,7 +172,7 @@ const mountedRows = computed<IMountedBookmarkRow[]>(() => {
     }
     rows.sort((left, right) => left.index - right.index);
     return rows.map((row): IMountedBookmarkRow => {
-        const {item, depth, isExpanded} = row.data;
+        const { item, depth, isExpanded } = row.data;
         const id = item.id;
         return {
             id,
@@ -211,7 +211,7 @@ function handleFocusOut(event: FocusEvent) {
     }
 }
 
-function completeEdit(payload?: {id: string; title: string}) {
+function completeEdit(payload?: { id: string; title: string }) {
     const rowId = editingId ?? null;
     const input = document.activeElement;
     const restoreFocus =
@@ -250,7 +250,7 @@ function handleWheel(event: WheelEvent) {
     containerProps.onScroll();
 }
 
-function handleDragStart(payload: {id: string}) {
+function handleDragStart(payload: { id: string }) {
     dragSourceId.value = payload.id;
     emit('drag-start', payload);
 }
@@ -357,7 +357,7 @@ function revealRow(rowId: string) {
     }
     const rowIndex = visibleRows.value.findIndex((row) => row.item.id === rowId);
     if (rowIndex >= 0) {
-        scrollToRow(rowIndex, {behavior: 'instant'});
+        scrollToRow(rowIndex, { behavior: 'instant' });
     }
 }
 
@@ -370,7 +370,7 @@ async function focusRow(rowId: string | null, lastControl = false) {
     const row = treeRef.value?.querySelector<HTMLElement>(`[data-bookmark-id="${CSS.escape(rowId)}"]`);
     const controls = row?.querySelectorAll<HTMLElement>('button, input');
     const target = lastControl ? (controls?.item(controls.length - 1) ?? row) : row;
-    target?.focus({preventScroll: true});
+    target?.focus({ preventScroll: true });
 }
 
 // Undo can replace a focused row or hide it behind a collapsed parent. Capture
@@ -393,7 +393,7 @@ watch(visibleRows, async (rows, previousRows) => {
     }
 });
 
-defineExpose({focusActiveRow: () => focusRow(revealRowId.value)});
+defineExpose({ focusActiveRow: () => focusRow(revealRowId.value) });
 
 // Follow the active bookmark whenever it moves, and whenever a display-mode or
 // expansion change moves which row stands in for it. Expansion itself stays
@@ -408,7 +408,7 @@ watch(
             revealRow(rowId);
         }
     },
-    {flush: 'post'},
+    { flush: 'post' },
 );
 </script>
 

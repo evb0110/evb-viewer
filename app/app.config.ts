@@ -4,7 +4,7 @@ export default defineAppConfig({
             primary: 'brand',
             neutral: 'zinc',
         },
-        dropdownMenu: {slots: {viewport: 'app-scrollbar app-scroll-region--balanced'}},
+        dropdownMenu: { slots: { viewport: 'app-scrollbar app-scroll-region--balanced' } },
         icons: {
             arrowDown: 'i-ph-arrow-down',
             arrowLeft: 'i-ph-arrow-left',
@@ -63,7 +63,7 @@ export default defineAppConfig({
                         header: 'overflow-hidden app-scroll-region--balanced [@media(max-height:320px)]:py-2',
                     },
                     // In this mode Nuxt UI moves scroll ownership to the overlay.
-                    true: {overlay: 'app-scrollbar app-scroll-region--balanced'},
+                    true: { overlay: 'app-scrollbar app-scroll-region--balanced' },
                 },
             },
         },
@@ -72,12 +72,12 @@ export default defineAppConfig({
         radioGroup: {
             variants: {
                 variant: {
-                    card: {item: 'app-choice'},
-                    table: {item: 'app-choice'},
+                    card: { item: 'app-choice' },
+                    table: { item: 'app-choice' },
                 },
             },
         },
-        select: {slots: {viewport: 'app-scrollbar app-scroll-region--balanced'}},
-        selectMenu: {slots: {viewport: 'app-scrollbar app-scroll-region--balanced'}},
+        select: { slots: { viewport: 'app-scrollbar app-scroll-region--balanced' } },
+        selectMenu: { slots: { viewport: 'app-scrollbar app-scroll-region--balanced' } },
     },
 });

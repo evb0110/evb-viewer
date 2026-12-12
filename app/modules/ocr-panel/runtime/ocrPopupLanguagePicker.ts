@@ -1,6 +1,6 @@
-import {isAvailableOcrLanguageCode, OCR_MAX_LANGUAGES_PER_PAGE, type TOcrLanguageCode, type TOcrModelCode} from '@contracts/ocrLanguages';
-import type {IOcrLanguage} from '@contracts/shared';
-import type {TLocale, TTranslationKey} from '@i18n-app';
+import { isAvailableOcrLanguageCode, OCR_MAX_LANGUAGES_PER_PAGE, type TOcrLanguageCode, type TOcrModelCode } from '@contracts/ocrLanguages';
+import type { IOcrLanguage } from '@contracts/shared';
+import type { TLocale, TTranslationKey } from '@i18n-app';
 
 type TOcrLanguagePickerGroup = 'selected' | 'installed' | 'missing' | 'unavailable';
 export type TOcrLanguageModelDisplayState = 'ready' | 'missing' | 'downloading' | 'error' | 'unavailable';
@@ -95,7 +95,7 @@ export const OCR_LANGUAGE_NAME_KEYS = {
 
 function createLanguageDisplayNames(locale: TLocale) {
     try {
-        return new Intl.DisplayNames(locale, {type: 'language'});
+        return new Intl.DisplayNames(locale, { type: 'language' });
     } catch {
         return null;
     }

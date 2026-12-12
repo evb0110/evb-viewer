@@ -1,8 +1,8 @@
-import {mkdir, readFile, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {PDFDocument} from 'pdf-lib';
-import {describe, expect, it} from 'vitest';
-import {addNote, lifecycle, noteTexts, openPdfFromChooser, readDownloadBytes} from './documentLifecycleTestHelpers';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { PDFDocument } from 'pdf-lib';
+import { describe, expect, it } from 'vitest';
+import { addNote, lifecycle, noteTexts, openPdfFromChooser, readDownloadBytes } from './documentLifecycleTestHelpers';
 
 /** Desktop's verdict for a PDF, from the browser's page tool (the same Rust function). */
 async function readAppendAdmission(bytes: Uint8Array) {
@@ -13,7 +13,7 @@ async function readAppendAdmission(bytes: Uint8Array) {
         evb_pdf_page_ops_free: free,
         evb_pdf_page_ops_append_admission: admit,
     } = new WebAssembly.Instance(module, {
-        evb_host: Object.fromEntries(WebAssembly.Module.imports(module).map(({name}) => [name, () => -1])),
+        evb_host: Object.fromEntries(WebAssembly.Module.imports(module).map(({ name }) => [name, () => -1])),
     }).exports;
     if (
         !(memory instanceof WebAssembly.Memory) ||
@@ -40,7 +40,7 @@ describe('browser PDF open recovery', () => {
         async () => {
             const evidence = process.env.EVB_QPDF_REPAIR_EVIDENCE_DIR;
             if (evidence) {
-                await mkdir(evidence, {recursive: true});
+                await mkdir(evidence, { recursive: true });
             }
             const source = (await readFile(join(process.cwd(), 'tests/fixtures/electron/generated-text.pdf'))).toString('latin1');
             // startxref points into the header line, not at the cross-reference stream.
@@ -58,16 +58,16 @@ describe('browser PDF open recovery', () => {
                     mimeType: 'application/pdf',
                     buffer: damaged,
                 });
-                await page.locator('.page_container--rendered canvas').first().waitFor({timeout: 30_000});
+                await page.locator('.page_container--rendered canvas').first().waitFor({ timeout: 30_000 });
                 const text = 'Note saved into a repaired PDF';
                 await addNote(page, text, {
                     x: 200,
                     y: 200,
                 });
                 if (evidence) {
-                    await page.screenshot({path: join(evidence, 'annotated.png')});
+                    await page.screenshot({ path: join(evidence, 'annotated.png') });
                 }
-                const download = page.waitForEvent('download', {timeout: 60_000});
+                const download = page.waitForEvent('download', { timeout: 60_000 });
                 await page
                     .getByRole('button', {
                         name: 'Save',
@@ -85,7 +85,7 @@ describe('browser PDF open recovery', () => {
                 expect(Buffer.from(saved).includes(damaged.subarray(-64))).toBe(false);
             } finally {
                 if (evidence) {
-                    await page.screenshot({path: join(evidence, 'terminal.png')});
+                    await page.screenshot({ path: join(evidence, 'terminal.png') });
                 }
                 if (evidence) {
                     await writeFile(join(evidence, 'terminal.txt'), await page.locator('body').innerText());

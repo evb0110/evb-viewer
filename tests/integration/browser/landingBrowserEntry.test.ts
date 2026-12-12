@@ -1,16 +1,16 @@
-import {execFileSync, spawn} from 'node:child_process';
-import {once} from 'node:events';
-import {existsSync} from 'node:fs';
-import {mkdtemp, readFile, rm} from 'node:fs/promises';
-import {createServer, type Server as HttpsServer} from 'node:https';
-import type {AddressInfo} from 'node:net';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import {afterAll, beforeAll, expect, it, vi} from 'vitest';
-import type {Browser} from 'playwright';
-import {buildNuxtDevServerEnv} from '@scripts/electron-run/electronRunLaunchConfig';
-import {findFreePort, killProcessTree} from '@scripts/electron-run/electronRunProcessTree';
-import {closeChromiumBrowser, connectOrLaunchChromium} from './browserIntegrationChromium';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { createServer, type Server as HttpsServer } from 'node:https';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import type { Browser } from 'playwright';
+import { buildNuxtDevServerEnv } from '@scripts/electron-run/electronRunLaunchConfig';
+import { findFreePort, killProcessTree } from '@scripts/electron-run/electronRunProcessTree';
+import { closeChromiumBrowser, connectOrLaunchChromium } from './browserIntegrationChromium';
 
 const MOCK_GITHUB_RELEASE = {
     tag_name: 'v0.1.534',
@@ -85,16 +85,16 @@ beforeAll(async () => {
             '-addext',
             'subjectAltName=IP:127.0.0.1',
         ],
-        {stdio: 'ignore'},
+        { stdio: 'ignore' },
     );
     const [key, cert] = await Promise.all([readFile(keyPath), readFile(certPath)]);
-    mockGithubServer = createServer({key, cert}, (req, res) => {
+    mockGithubServer = createServer({ key, cert }, (req, res) => {
         if (req.url?.startsWith('/repos/evb0110/evb-viewer/releases')) {
-            res.writeHead(200, {'content-type': 'application/json'});
+            res.writeHead(200, { 'content-type': 'application/json' });
             res.end(JSON.stringify([MOCK_GITHUB_RELEASE]));
             return;
         }
-        res.writeHead(404, {'content-type': 'application/json'});
+        res.writeHead(404, { 'content-type': 'application/json' });
         res.end('{"message":"Not Found"}');
     });
     mockGithubServer.listen(0, '127.0.0.1');
@@ -148,7 +148,7 @@ beforeAll(async () => {
                 .catch(() => 0);
             expect(status, output).toBe(200);
         },
-        {timeout: 90_000},
+        { timeout: 90_000 },
     );
     browser = await connectOrLaunchChromium();
 });
@@ -164,7 +164,7 @@ afterAll(async () => {
             await new Promise<void>((resolveClose) => mockGithubServer.close(() => resolveClose()));
         }
         if (mockCertDir) {
-            await rm(mockCertDir, {recursive: true, force: true});
+            await rm(mockCertDir, { recursive: true, force: true });
         }
     }
 });
@@ -191,7 +191,7 @@ it.each(['evb-viewer.vercel.app', 'evb-viewer.com'])('keeps browser entry links 
                     },
                     maxRedirects: 0,
                 });
-                await route.fulfill({response});
+                await route.fulfill({ response });
             } catch (error) {
                 if (
                     !(closing || page.isClosed()) ||
@@ -229,7 +229,7 @@ it.each(['evb-viewer.vercel.app', 'evb-viewer.com'])('keeps browser entry links 
                     name: label,
                     exact: true,
                 });
-                await expect.poll(() => link.isVisible(), {message: await page.locator('body').innerText()}).toBe(true);
+                await expect.poll(() => link.isVisible(), { message: await page.locator('body').innerText() }).toBe(true);
                 const popupReady = context.waitForEvent('page');
                 await link.click();
                 const popup = await popupReady;
@@ -244,8 +244,8 @@ it.each(['evb-viewer.vercel.app', 'evb-viewer.com'])('keeps browser entry links 
     } finally {
         closing = true;
         try {
-            await page.unrouteAll({behavior: 'wait'});
-            await context.unrouteAll({behavior: 'wait'});
+            await page.unrouteAll({ behavior: 'wait' });
+            await context.unrouteAll({ behavior: 'wait' });
         } finally {
             await context.close();
         }

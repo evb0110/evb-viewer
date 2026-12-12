@@ -1,5 +1,5 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {safeDecodeURIComponent, safeGetSessionStorageItem} from '@app/utils/browserSafe';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { safeDecodeURIComponent, safeGetSessionStorageItem } from '@app/utils/browserSafe';
 
 afterEach(() => {
     vi.restoreAllMocks();

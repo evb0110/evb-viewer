@@ -1,8 +1,8 @@
-import {PDF_BOOKMARK_ORIGINAL_DESTINATION_SCHEMA, type IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
+import { PDF_BOOKMARK_ORIGINAL_DESTINATION_SCHEMA, type IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
 import * as v from 'valibot';
-import type {IBookmarkItem, TBookmarkDisplayMode} from '@app/types/pdfOutline';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {clamp} from 'es-toolkit/math';
+import type { IBookmarkItem, TBookmarkDisplayMode } from '@app/types/pdfOutline';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { clamp } from 'es-toolkit/math';
 import {
     collectBookmarkIds,
     findBookmarkLocation,
@@ -28,7 +28,7 @@ export const usePdfOutlineEditing = (
     emitBookmarksChange: () => void,
     createDraftBookmarkId: () => string,
 ) => {
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
     const editingItemId = ref<string | null>(null);
 
     function createDraftBookmark(): IBookmarkItem {
@@ -78,7 +78,7 @@ export const usePdfOutlineEditing = (
         editingItemId.value = null;
     }
 
-    function renameBookmark(payload: {id: string; title: string}) {
+    function renameBookmark(payload: { id: string; title: string }) {
         const location = findBookmarkLocation(bookmarks.value, payload.id);
         editingItemId.value = null;
         if (!location) {
@@ -353,7 +353,7 @@ export const usePdfOutlineEditing = (
         }
 
         const nextValue = !targets.every((item) => item[flag]);
-        updateBookmarkStyle(id, {[flag]: nextValue});
+        updateBookmarkStyle(id, { [flag]: nextValue });
     }
 
     function toggleBookmarkBold(id: string) {
@@ -365,7 +365,7 @@ export const usePdfOutlineEditing = (
     }
 
     function setBookmarkColor(id: string, color: string | null) {
-        updateBookmarkStyle(id, {color});
+        updateBookmarkStyle(id, { color });
     }
 
     function getValidBookmarkIds() {
@@ -448,11 +448,11 @@ export const usePdfOutlineEditing = (
                 title: title.length > 0 ? title : t('bookmarks.untitled'),
                 pageIndex: typeof item.pageIndex === 'number' ? item.pageIndex : null,
                 pageYRatio: typeof item.pageYRatio === 'number' && Number.isFinite(item.pageYRatio) ? clamp(item.pageYRatio, 0, 1) : null,
-                ...(destination?.success ? {originalDestination: destination.output} : {}),
+                ...(destination?.success ? { originalDestination: destination.output } : {}),
                 // The reactive item wraps the action in a proxy, which the
                 // metadata history cannot structuredClone.
-                ...(item.originalAction ? {originalAction: toRaw(item.originalAction)} : {}),
-                ...(item.originalNamedDest === undefined ? {} : {originalNamedDest: toRaw(item.originalNamedDest)}),
+                ...(item.originalAction ? { originalAction: toRaw(item.originalAction) } : {}),
+                ...(item.originalNamedDest === undefined ? {} : { originalNamedDest: toRaw(item.originalNamedDest) }),
                 namedDest: typeof item.dest === 'string' && item.dest.trim().length > 0 ? item.dest : null,
                 bold: item.bold,
                 italic: item.italic,

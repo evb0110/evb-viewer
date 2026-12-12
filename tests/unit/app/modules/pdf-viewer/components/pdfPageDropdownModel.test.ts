@@ -1,9 +1,9 @@
-import {describe, expect, it} from 'vitest';
-import {getPdfPageDropdownIndicatorParts, resolvePdfPageDropdownDisplayPage} from '@app/modules/pdf-viewer/engine/pdfPageDropdownModel';
-import {createPageLabelModel} from '@app/modules/document-viewer/pageLabels';
+import { describe, expect, it } from 'vitest';
+import { getPdfPageDropdownIndicatorParts, resolvePdfPageDropdownDisplayPage } from '@app/modules/pdf-viewer/engine/pdfPageDropdownModel';
+import { createPageLabelModel } from '@app/modules/document-viewer/pageLabels';
 
 function createPageLabels() {
-    return Array.from({length: 584}, (_, index) => {
+    return Array.from({ length: 584 }, (_, index) => {
         if (index === 0) {
             return 'Cover';
         }

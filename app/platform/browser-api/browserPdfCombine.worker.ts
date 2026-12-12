@@ -1,5 +1,5 @@
-import {createWasmIdentityObserver, type TObserveWasmIdentity} from '@app/platform/browser/wasmEngineIdentity';
-import {DEFAULT_TIFF_DECODE_MAX_FRAMES, readTiffFrameDimensionsFromBytes} from '@pdf-core/iterateDecodedTiffFrames';
+import { createWasmIdentityObserver, type TObserveWasmIdentity } from '@app/platform/browser/wasmEngineIdentity';
+import { DEFAULT_TIFF_DECODE_MAX_FRAMES, readTiffFrameDimensionsFromBytes } from '@pdf-core/iterateDecodedTiffFrames';
 import type {
     IBrowserPdfCombineInput,
     IBrowserPdfCombineWasmImagePreprocessing,
@@ -22,16 +22,16 @@ import {
     tryCombineImageInputsWithWasm,
     type ITryCombineImageInputsWasmOptions,
 } from '@app/platform/browser-api/tryCombineImageInputsWithWasm';
-import {handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
-import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
-import {getErrorMessage} from '@app/utils/error';
-import {classifyBrowserDirectWasmImage, readBrowserRasterImageMetadata} from '@app/platform/browser-api/browserRasterImageMetadata';
-import {exifOrientationRotationDegrees} from '@pdf-core/rasterImageMetadata';
-import {findSerializableErrorEnvelope, SerializableError} from '@contracts/serializableError';
-import {NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
-import {createBrowserPdfCombineOutputError} from '@app/platform/browser-api/browserPdfCombineLimits';
-import {createPdfCombineOutputTooLargeError} from '@contracts/pdfCombineOutputPolicy';
-import {combineImageFilesIntoStoreFile, readImageCombineHostMemorySample} from '@app/platform/browser-api/browserPdfImageCombineHost';
+import { handlePrecompiledWasmModuleMessage } from '@app/platform/browser/loadWasmWithDeadline';
+import { toTransferableUint8Array } from '@app/platform/browser/toTransferableUint8Array';
+import { getErrorMessage } from '@app/utils/error';
+import { classifyBrowserDirectWasmImage, readBrowserRasterImageMetadata } from '@app/platform/browser-api/browserRasterImageMetadata';
+import { exifOrientationRotationDegrees } from '@pdf-core/rasterImageMetadata';
+import { findSerializableErrorEnvelope, SerializableError } from '@contracts/serializableError';
+import { NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';
+import { createBrowserPdfCombineOutputError } from '@app/platform/browser-api/browserPdfCombineLimits';
+import { createPdfCombineOutputTooLargeError } from '@contracts/pdfCombineOutputPolicy';
+import { combineImageFilesIntoStoreFile, readImageCombineHostMemorySample } from '@app/platform/browser-api/browserPdfImageCombineHost';
 
 const MAX_INPUT_BYTES = BROWSER_PDF_COMBINE_MAX_REQUEST_BYTES;
 function assertImageDimensions(width: number, height: number, fileName: string) {
@@ -68,7 +68,7 @@ async function convertWorkerImageBytesToPng(fileName: string, bytes: Uint8Array)
             throw new Error('ERR_BROWSER_PDF_COMBINE_WORKER_UNSUPPORTED_IMAGE_RUNTIME');
         }
         context.drawImage(bitmap, 0, 0);
-        const pngBlob = await canvas.convertToBlob({type: 'image/png'});
+        const pngBlob = await canvas.convertToBlob({ type: 'image/png' });
         return new Uint8Array(await pngBlob.arrayBuffer());
     } finally {
         bitmap.close();
@@ -87,7 +87,7 @@ function validateWorkerInput(input: IBrowserPdfCombineInput) {
             maxPixels: BROWSER_PDF_COMBINE_MAX_IMAGE_PIXELS,
             sourceLabel: input.fileName,
         });
-        for (const {width, height} of frames) {
+        for (const { width, height } of frames) {
             assertImageDimensions(width, height, input.fileName);
         }
         if (frames.length === 0) {
@@ -158,7 +158,7 @@ function buildFlatBmpPageSizePreprocessing(inputs: IBrowserPdfCombineInput[]): I
             heightPoints: metadata.height,
         };
     });
-    return hasOverride ? {flatPageSizes} : undefined;
+    return hasOverride ? { flatPageSizes } : undefined;
 }
 
 async function prepareWorkerInput(input: IBrowserPdfCombineInput, allowDirectRaster = true): Promise<IBrowserPdfCombineInput> {
@@ -178,7 +178,7 @@ async function prepareWorkerInput(input: IBrowserPdfCombineInput, allowDirectRas
 }
 
 async function preparePageSpec(spec: IBrowserPdfCombineWasmPageSpec): Promise<IBrowserPdfCombineWasmPageSpec> {
-    const prepared: IBrowserPdfCombineWasmPageSpec = {...spec};
+    const prepared: IBrowserPdfCombineWasmPageSpec = { ...spec };
     if (spec.image) {
         const allowDirectRaster = spec.kind === 'image' && (spec.ppiCap ?? 0) === 0 && (spec.jpegQuality ?? 0) === 0;
         prepared.image = await prepareWorkerInput(spec.image, allowDirectRaster);
@@ -206,7 +206,7 @@ function addInputBytes(total: number, input: IBrowserPdfCombineInput, isPageSpec
 }
 
 async function handleCombinePdfsRequest(
-    request: Extract<TBrowserPdfCombineWorkerRequest, {type: 'combinePdfs'}>,
+    request: Extract<TBrowserPdfCombineWorkerRequest, { type: 'combinePdfs' }>,
     observeIdentity?: TObserveWasmIdentity,
 ) {
     let totalInputBytes = 0;
@@ -256,7 +256,7 @@ async function handleCombinePdfsRequest(
         if (wasmResult.data.byteLength === 0) {
             throw createBrowserPdfCombineOutputError();
         }
-        return {data: toTransferableUint8Array(wasmResult.data)};
+        return { data: toTransferableUint8Array(wasmResult.data) };
     }
     if (wasmResult.status === 'fatal') {
         throw new SerializableError(wasmResult.error);
@@ -274,13 +274,13 @@ async function handleRequest(
     if (request.type === 'combineImageFiles') {
         const data = await combineImageFilesIntoStoreFile(request.payload.inputs, request.payload.output, {
             observeIdentity,
-            onProgress: (processed, total) => self.postMessage({id: request.id, type: 'progress', processed, total}),
-            ...(request.payload.imagePageWidthPoints === undefined ? {} : {imagePageWidthPoints: request.payload.imagePageWidthPoints}),
+            onProgress: (processed, total) => self.postMessage({ id: request.id, type: 'progress', processed, total }),
+            ...(request.payload.imagePageWidthPoints === undefined ? {} : { imagePageWidthPoints: request.payload.imagePageWidthPoints }),
         });
-        return {id: request.id, type: request.type, ok: true, data};
+        return { id: request.id, type: request.type, ok: true, data };
     }
     const data = await handleCombinePdfsRequest(request, observeIdentity);
-    return {id: request.id, type: request.type, ok: true, data: data.data};
+    return { id: request.id, type: request.type, ok: true, data: data.data };
 }
 
 self.addEventListener('message', async (event: MessageEvent<unknown>) => {
@@ -289,7 +289,7 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
     }
     const postResponse = (response: TBrowserPdfCombineWorkerResponse, transfer: Transferable[] = [], engineSha256?: string) => {
         const memory = readImageCombineHostMemorySample();
-        self.postMessage({...response, memory, ...(engineSha256 ? {engineSha256} : {})}, transfer);
+        self.postMessage({ ...response, memory, ...(engineSha256 ? { engineSha256 } : {}) }, transfer);
     };
     const request = parseBrowserPdfCombineWorkerRequest(event.data);
     if (request === null) {

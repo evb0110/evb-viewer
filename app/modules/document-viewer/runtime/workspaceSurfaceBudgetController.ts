@@ -1,5 +1,5 @@
-import {resolveWorkspaceMemoryBudget} from '@app/modules/document-viewer/runtime/workspaceMemoryBudget';
-import type {TMemoryPressureLevel} from '@app/utils/viewerResidencyPolicy';
+import { resolveWorkspaceMemoryBudget } from '@app/modules/document-viewer/runtime/workspaceMemoryBudget';
+import type { TMemoryPressureLevel } from '@app/utils/viewerResidencyPolicy';
 
 export const RGBA_BYTES_PER_PIXEL = 4;
 
@@ -46,7 +46,7 @@ export interface IWorkspaceSurfaceBudgetController {
     enforceBudget: () => boolean;
     getSnapshot: () => IWorkspaceSurfaceBudgetSnapshot;
     setPressureLevel: (level: TMemoryPressureLevel) => void;
-    setBudget: (budget: {maxBytes: number; pressureLevel: TMemoryPressureLevel}) => void;
+    setBudget: (budget: { maxBytes: number; pressureLevel: TMemoryPressureLevel }) => void;
     subscribeHeadroomChange?: ((listener: () => void) => () => void) | undefined;
 }
 
@@ -110,7 +110,7 @@ export function createWorkspaceSurfaceBudgetController(configuredMaxBytes?: numb
                     entry,
                 })),
             )
-            .filter(({entry}) => entry.evict && (entry.canEvict?.() ?? true))
+            .filter(({ entry }) => entry.evict && (entry.canEvict?.() ?? true))
             .sort((left, right) => left.entry.priority - right.entry.priority || left.entry.sequence - right.entry.sequence);
     }
 
@@ -120,7 +120,7 @@ export function createWorkspaceSurfaceBudgetController(configuredMaxBytes?: numb
             return;
         }
         const candidates = getEvictionCandidates();
-        for (const {scopeId, entry} of candidates) {
+        for (const { scopeId, entry } of candidates) {
             if (reservedBytes <= effectiveMaxBytes) {
                 break;
             }
@@ -273,7 +273,7 @@ export function createWorkspaceSurfaceBudgetController(configuredMaxBytes?: numb
 
     // One eviction pass against the final cap: applying the cap and the level
     // separately would evict against whichever intermediate product is lower.
-    function setBudget(budget: {maxBytes: number; pressureLevel: TMemoryPressureLevel}) {
+    function setBudget(budget: { maxBytes: number; pressureLevel: TMemoryPressureLevel }) {
         const previousEffectiveMaxBytes = getEffectiveMaxBytes();
         maxBytes = normalizeSurfaceBytes(budget.maxBytes);
         pressureLevel = budget.pressureLevel;
@@ -297,7 +297,7 @@ export function createWorkspaceSurfaceBudgetController(configuredMaxBytes?: numb
             const bytesToReclaim = Math.max(0, reservedBytes + requestedBytes - getEffectiveMaxBytes());
             if (bytesToReclaim > 0) {
                 let reclaimableBytes = 0;
-                for (const {entry} of getEvictionCandidates()) {
+                for (const { entry } of getEvictionCandidates()) {
                     reclaimableBytes += entry.bytes;
                     if (reclaimableBytes >= bytesToReclaim) {
                         break;

@@ -1,10 +1,10 @@
-import {afterEach, expect, it} from 'vitest';
-import {readFileSync} from 'node:fs';
-import {join} from 'node:path';
-import {startElectronE2ESession, type IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {activateMenuItemAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {waitForPdfLoaded} from '@tests/e2e/electron/helpers/viewerCore';
-import {readToolbarPageIndicator} from '@tests/e2e/electron/helpers/toolbarPageIndicator';
+import { afterEach, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { startElectronE2ESession, type IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { activateMenuItemAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { waitForPdfLoaded } from '@tests/e2e/electron/helpers/viewerCore';
+import { readToolbarPageIndicator } from '@tests/e2e/electron/helpers/toolbarPageIndicator';
 
 let session: IElectronE2ESession | null = null;
 
@@ -49,9 +49,9 @@ it('opens a 1-bit CCITT Group 4 TIFF as a page with the source polarity', async 
             EVB_PDF_NATIVE_ASSEMBLER_ENABLE: '1',
         },
     });
-    const {page} = session;
+    const { page } = session;
     await page.waitForFunction(() => document.querySelector('#evb-startup-overlay') === null);
-    await activateMenuItemAsUser(page, {accelerator: 'CmdOrCtrl+O'});
+    await activateMenuItemAsUser(page, { accelerator: 'CmdOrCtrl+O' });
     await waitForPdfLoaded(page);
     await expect.poll(async () => (await readToolbarPageIndicator(page)).totalPagesText).toBe('1');
     // An inverted page would be about 0.79 dark instead of 0.21.
@@ -73,7 +73,7 @@ it('opens a 1-bit CCITT Group 4 TIFF as a page with the source polarity', async 
                     }
                     return dark / (data.length / 4);
                 }),
-            {timeout: 20_000},
+            { timeout: 20_000 },
         )
         .toBeCloseTo(sourceDarkFraction, 1);
 });

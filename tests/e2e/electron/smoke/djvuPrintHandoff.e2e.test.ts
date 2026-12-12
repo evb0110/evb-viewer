@@ -1,15 +1,15 @@
-import {execFile} from 'node:child_process';
-import {existsSync, mkdirSync, readFileSync, rmSync} from 'node:fs';
-import {join, resolve} from 'node:path';
-import {promisify} from 'node:util';
-import {decode} from 'fast-png';
-import {PDFDocument} from 'pdf-lib';
-import {afterAll, describe, expect, it} from 'vitest';
-import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
-import {resolveDjvuFixturePath, selectFixtureDescribe} from '@tests/e2e/electron/helpers/fixtures';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import type {IE2EWindow} from '@tests/e2e/electron/helpers/e2EWindow';
-import {openDjvuInApp} from '@tests/e2e/electron/helpers/viewerCore';
+import { execFile } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
+import { decode } from 'fast-png';
+import { PDFDocument } from 'pdf-lib';
+import { afterAll, describe, expect, it } from 'vitest';
+import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
+import { resolveDjvuFixturePath, selectFixtureDescribe } from '@tests/e2e/electron/helpers/fixtures';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import type { IE2EWindow } from '@tests/e2e/electron/helpers/e2EWindow';
+import { openDjvuInApp } from '@tests/e2e/electron/helpers/viewerCore';
 
 const execFileAsync = promisify(execFile);
 const PRINT_HANDOFF_TIMEOUT_MS = 240_000;
@@ -43,7 +43,7 @@ async function renderFirstPdfPage(pdfPath: string) {
     await execFileAsync(
         pdftoppmPath,
         ['-png', '-singlefile', '-r', String(PRINT_VALIDATION_DPI), '-f', '1', '-l', '1', pdfPath, renderedFirstPagePrefix],
-        {timeout: 30_000},
+        { timeout: 30_000 },
     );
 }
 
@@ -83,7 +83,7 @@ runDjvuPrintHandoffOrSkip('Electron E2E - DjVu Print Handoff', () => {
                 force: true,
                 recursive: true,
             });
-            mkdirSync(smokeDir, {recursive: true});
+            mkdirSync(smokeDir, { recursive: true });
             await openDjvuInApp(session.page, djvuFixture.path, DJVU_OPEN_TIMEOUT_MS);
 
             const result = await session.page.evaluate(
@@ -139,7 +139,7 @@ runDjvuPrintHandoffOrSkip('Electron E2E - DjVu Print Handoff', () => {
             expect(existsSync(capturedPdfPath)).toBe(true);
 
             const capturedData = readFileSync(capturedPdfPath);
-            const capturedDocument = await PDFDocument.load(capturedData, {updateMetadata: false});
+            const capturedDocument = await PDFDocument.load(capturedData, { updateMetadata: false });
             expect(capturedDocument.getPageCount()).toBe(PRINT_HANDOFF_SELECTED_PAGES.length);
 
             await renderFirstPdfPage(capturedPdfPath);

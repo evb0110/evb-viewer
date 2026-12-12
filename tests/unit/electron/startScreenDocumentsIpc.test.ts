@@ -1,16 +1,16 @@
-import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import type {IpcMainInvokeEvent} from 'electron';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import type { IpcMainInvokeEvent } from 'electron';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     DOCUMENT_MENU_PLATFORM_FEATURE,
     DOCUMENT_RECENT_FILES_PLATFORM_FEATURE,
     DOCUMENT_WINDOW_PLATFORM_FEATURE,
 } from '@contracts/documentsPlatformFeature';
-import {createEpochMs} from '@contracts/timestamps';
-import {parseDocumentRef} from '@contracts/documentRef';
-import type {IRecentFile} from '@contracts/shared';
+import { createEpochMs } from '@contracts/timestamps';
+import { parseDocumentRef } from '@contracts/documentRef';
+import type { IRecentFile } from '@contracts/shared';
 
 type TRegisteredHandler = (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown;
 
@@ -37,7 +37,7 @@ vi.mock('electron', () => ({
         getAllWindows: vi.fn(() => []),
         getFocusedWindow: vi.fn(() => null),
     },
-    shell: {showItemInFolder: (...args: unknown[]) => mocks.showItemInFolder(...args)},
+    shell: { showItemInFolder: (...args: unknown[]) => mocks.showItemInFolder(...args) },
 }));
 
 vi.mock('@electron/platform-ipc/trustedIpcSender', () => ({
@@ -112,7 +112,7 @@ describe('Start-screen document IPC split and prewarm', () => {
         };
         return {
             sender,
-            senderFrame: {url: 'evb-viewer://app/electron'},
+            senderFrame: { url: 'evb-viewer://app/electron' },
         } as unknown as IpcMainInvokeEvent;
     }
 
@@ -134,9 +134,9 @@ describe('Start-screen document IPC split and prewarm', () => {
             },
         ]);
 
-        const {registerFeatureIpcAdapters} = await import('@electron/platform-ipc/registerFeatureIpcAdapters');
-        const {handlers, ipcMain, onSubsystemLoaded} = createHarness();
-        const runtime = registerFeatureIpcAdapters(ipcMain, {onSubsystemLoaded});
+        const { registerFeatureIpcAdapters } = await import('@electron/platform-ipc/registerFeatureIpcAdapters');
+        const { handlers, ipcMain, onSubsystemLoaded } = createHarness();
+        const runtime = registerFeatureIpcAdapters(ipcMain, { onSubsystemLoaded });
 
         try {
             const event = createEvent(11);

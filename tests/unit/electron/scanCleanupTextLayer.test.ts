@@ -4,11 +4,11 @@ import {
     buildScanCleanupTextLayerPlanFromPageSizeMap,
     resolveScanCleanupTextLayerInstruction,
 } from '@evb/scan-cleanup/core/sourceTextLayer';
-import type {IRenderedCleanupOutputPage} from '@evb/scan-cleanup/core/assembleCompactScanCleanupPages';
-import type {IPdfPageSize} from '@evb/scan-cleanup/core/types';
-import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
-import {describe, expect, it, vi} from 'vitest';
-import {pageOpsPort, type TPageOpsTestDouble} from '@tests/helpers/scanCleanupTestPorts';
+import type { IRenderedCleanupOutputPage } from '@evb/scan-cleanup/core/assembleCompactScanCleanupPages';
+import type { IPdfPageSize } from '@evb/scan-cleanup/core/types';
+import { markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
+import { describe, expect, it, vi } from 'vitest';
+import { pageOpsPort, type TPageOpsTestDouble } from '@tests/helpers/scanCleanupTestPorts';
 
 const pageSize: IPdfPageSize = {
     pageNumber: 1,
@@ -85,8 +85,8 @@ describe('scan-cleanup source text layer', () => {
 
     it('keeps known glyphs on their PDF points when a B&W leaf is enlarged before thresholding', () => {
         // A 360 x 216 pt page scanned at 200 dpi, cropped to 900 x 500 px.
-        const scannedPage = {...pageSize, widthPoints: 360, heightPoints: 216};
-        const crop = {inputWidthPx: 1_000, inputHeightPx: 600, rotationDegrees: 0 as const};
+        const scannedPage = { ...pageSize, widthPoints: 360, heightPoints: 216 };
+        const crop = { inputWidthPx: 1_000, inputHeightPx: 600, rotationDegrees: 0 as const };
         const atSource = resolveScanCleanupTextLayerInstruction(
             {
                 ...output({
@@ -466,8 +466,8 @@ describe('scan-cleanup source text omission evidence', () => {
         }).then((result) => {
             expect(runPageOps).toHaveBeenCalledWith(
                 '/page-ops',
-                {kind: 'ocrTextVisibility', inputPath: '/source.pdf', pages: pages.map((page) => page.pageNumber)},
-                expect.objectContaining({commandLabel: 'evb-pdf-page-ops(ocr-text-visibility:scan-cleanup)'}),
+                { kind: 'ocrTextVisibility', inputPath: '/source.pdf', pages: pages.map((page) => page.pageNumber) },
+                expect.objectContaining({ commandLabel: 'evb-pdf-page-ops(ocr-text-visibility:scan-cleanup)' }),
             );
             return result;
         });
@@ -480,7 +480,7 @@ describe('scan-cleanup source text omission evidence', () => {
                     pageNumber: 1,
                     hiddenText: true,
                 },
-                {pageNumber: 2},
+                { pageNumber: 2 },
                 {
                     pageNumber: 3,
                     paintedText: true,
@@ -498,7 +498,7 @@ describe('scan-cleanup source text omission evidence', () => {
             count: 3,
             pages: [1, 3, 4],
         });
-        await expect(inspect([{pageNumber: 2}])).resolves.toBeUndefined();
+        await expect(inspect([{ pageNumber: 2 }])).resolves.toBeUndefined();
     });
 
     it.each([

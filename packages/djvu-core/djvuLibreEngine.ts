@@ -1,6 +1,6 @@
-import {DJVU_COMPACT_FOREGROUND_SUBSAMPLE, DJVU_COMPACT_REAL_MASK_MIN_BYTES} from '@contracts/djvuConversionPolicy';
-import {DJVU_SEARCH_MAX_PAGE_ZONES} from '@contracts/djvuResourceLimits';
-import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
+import { DJVU_COMPACT_FOREGROUND_SUBSAMPLE, DJVU_COMPACT_REAL_MASK_MIN_BYTES } from '@contracts/djvuConversionPolicy';
+import { DJVU_SEARCH_MAX_PAGE_ZONES } from '@contracts/djvuResourceLimits';
+import type { IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
 import type {
     IDjvuComponentDirectory,
     IDjvuDocInfo,
@@ -18,10 +18,10 @@ import type {
     TDjvuRenderMode,
 } from '@djvu-core/djvuLibreTypes';
 
-export type {IDjvuPageLayerSummary, TDjvuLibreModuleFactory};
-import {DJVU_OUTLINE_MAX_BYTES} from '@djvu-core/djvuOutline';
-import {DJVU_MAX_COMPONENT_BYTES, DJVU_MAX_LEGACY_BUNDLED_BYTES} from '@djvu-core/djvuSourceLayout';
-import {analyzeForegroundColorRaster, encodePbmP4, encodePpmP6} from '@djvu-core/djvuPnm';
+export type { IDjvuPageLayerSummary, TDjvuLibreModuleFactory };
+import { DJVU_OUTLINE_MAX_BYTES } from '@djvu-core/djvuOutline';
+import { DJVU_MAX_COMPONENT_BYTES, DJVU_MAX_LEGACY_BUNDLED_BYTES } from '@djvu-core/djvuSourceLayout';
+import { analyzeForegroundColorRaster, encodePbmP4, encodePpmP6 } from '@djvu-core/djvuPnm';
 
 const EVB_DJVU_OK = 0;
 const EVB_DJVU_NEED_COMPONENT = 1;

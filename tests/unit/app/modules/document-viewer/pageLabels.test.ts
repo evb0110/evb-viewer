@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
 import {
     applySparsePageLabelUpdates,
@@ -12,15 +12,15 @@ import {
     getMaxPageIndicatorLength,
     normalizePageLabelRanges,
 } from '@app/modules/document-viewer/pageLabels';
-import {ref} from 'vue';
+import { ref } from 'vue';
 import {
     formatPageLabelForDisplay,
     getPageLabelStartNumberMax,
     replacePageLabelRange,
     replacePageLabelRanges,
 } from '@pdf-core/pdfPageLabels';
-import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
-import {createDocumentAgentPageLabels} from '@app/modules/workspace-shell/agent/createDocumentAgentPageLabels';
+import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
+import { createDocumentAgentPageLabels } from '@app/modules/workspace-shell/agent/createDocumentAgentPageLabels';
 
 describe('document page labels', () => {
     it('reserves enough width for the longest formatted logical label', () => {
@@ -33,33 +33,35 @@ describe('document page labels', () => {
 
     it('falls back to numeric width when labels do not match page count', () => {
         expect(getMaxPageIndicatorLength(120, ['i', 'ii'])).toBe(3);
-        expect(getMaxPageIndicatorLength(120, createPageLabelModel(10, [{startPage: 1, style: 'R', prefix: '', startNumber: 1}]))).toBe(3);
+        expect(getMaxPageIndicatorLength(120, createPageLabelModel(10, [{ startPage: 1, style: 'R', prefix: '', startNumber: 1 }]))).toBe(
+            3,
+        );
     });
 
     it('finds the widest Roman numeral inside a range segment instead of only checking endpoints', () => {
         const romanFrontMatter = createPageLabelModel(380, [
-            {startPage: 1, style: 'R', prefix: '', startNumber: 1},
-            {startPage: 11, style: 'D', prefix: '', startNumber: 1},
+            { startPage: 1, style: 'R', prefix: '', startNumber: 1 },
+            { startPage: 11, style: 'D', prefix: '', startNumber: 1 },
         ]);
         // Page 8 is "VIII (8)" (8 chars), page 10 is "X (10)" (6 chars), page 380 is "370 (380)" (9 chars).
         expect(getMaxPageIndicatorLength(380, romanFrontMatter)).toBe('370 (380)'.length);
 
-        const romanOnly = createPageLabelModel(10, [{startPage: 1, style: 'R', prefix: '', startNumber: 1}]);
+        const romanOnly = createPageLabelModel(10, [{ startPage: 1, style: 'R', prefix: '', startNumber: 1 }]);
         // Endpoints are "I (1)" (5), "II (2)" (6), "X (10)" (6); interior page 8 is "VIII (8)" (8).
         expect(getMaxPageIndicatorLength(10, romanOnly)).toBe('VIII (8)'.length);
 
-        const longRoman = createPageLabelModel(20, [{startPage: 1, style: 'R', prefix: '', startNumber: 1}]);
+        const longRoman = createPageLabelModel(20, [{ startPage: 1, style: 'R', prefix: '', startNumber: 1 }]);
         // Interior page 18 is "XVIII (18)" (10 chars), longer than endpoints "I (1)" and "XX (20)".
         expect(getMaxPageIndicatorLength(20, longRoman)).toBe('XVIII (18)'.length);
 
-        const numericPrefixMatchingEnd = createPageLabelModel(120, [{startPage: 1, style: null, prefix: '120', startNumber: 1}]);
+        const numericPrefixMatchingEnd = createPageLabelModel(120, [{ startPage: 1, style: null, prefix: '120', startNumber: 1 }]);
         // Page 120 omits "(120)" because label === "120", while page 119 renders "120 (119)" (9 chars).
         expect(getMaxPageIndicatorLength(120, numericPrefixMatchingEnd)).toBe('120 (119)'.length);
     });
 
     it('prefers numeric page labels over physical page numbers when labels exist', () => {
         const totalPages = 348;
-        const pageLabels = Array.from({length: totalPages}, (_, index) => {
+        const pageLabels = Array.from({ length: totalPages }, (_, index) => {
             if (index < 25) {
                 return String(index + 1);
             }
@@ -114,7 +116,7 @@ describe('document page labels', () => {
             },
         ];
 
-        for (const {label, page, ranges} of cases) {
+        for (const { label, page, ranges } of cases) {
             const model = createPageLabelModel(20, ranges);
             expect(model.labelAt(page)).toMatch(new RegExp(`^${label.toLowerCase()}$`, 'i'));
             expect(findPageByPageLabelInput(label, 20, model)).toBe(page);
@@ -368,8 +370,8 @@ describe('sparse page-label edits', () => {
             8,
             [],
             [
-                {page: 6, label: 'Late'},
-                {page: 2, label: 'Early'},
+                { page: 6, label: 'Late' },
+                { page: 2, label: 'Early' },
             ],
         );
         expect(buildPageLabelsFromRanges(8, ranges)).toEqual(['1', 'Early', '3', '4', '5', 'Late', '7', '8']);
@@ -381,12 +383,12 @@ describe('sparse page-label edits', () => {
             [],
             [
                 {
-                    target: {startPage: 2, endPage: 7},
-                    replacement: {style: 'D', prefix: 'A', startNumber: 1},
+                    target: { startPage: 2, endPage: 7 },
+                    replacement: { style: 'D', prefix: 'A', startNumber: 1 },
                 },
                 {
-                    target: {startPage: 4, endPage: 5},
-                    replacement: {style: 'D', prefix: 'B', startNumber: 1},
+                    target: { startPage: 4, endPage: 5 },
+                    replacement: { style: 'D', prefix: 'B', startNumber: 1 },
                 },
             ],
         );
@@ -396,36 +398,36 @@ describe('sparse page-label edits', () => {
     it('removes an interior numbering break and resumes its numbering after the edit', () => {
         const ranges = replacePageLabelRange(
             8,
-            [{startPage: 4, style: 'D', prefix: 'Old', startNumber: 20}],
-            {startPage: 2, endPage: 6},
-            {style: 'D', prefix: 'A', startNumber: 1},
+            [{ startPage: 4, style: 'D', prefix: 'Old', startNumber: 20 }],
+            { startPage: 2, endPage: 6 },
+            { style: 'D', prefix: 'A', startNumber: 1 },
         );
         expect(buildPageLabelsFromRanges(8, ranges)).toEqual(['1', 'A1', 'A2', 'A3', 'A4', 'A5', 'Old23', 'Old24']);
     });
 
     it('matches dense last-write-wins labels for sparse edits', () => {
-        const cases = fc.integer({min: 1, max: 16}).chain((totalPages) =>
+        const cases = fc.integer({ min: 1, max: 16 }).chain((totalPages) =>
             fc.tuple(
                 fc.constant(totalPages),
                 fc.array(
                     fc.record({
-                        page: fc.integer({min: 1, max: totalPages}),
-                        label: fc.oneof(fc.string({maxLength: 12}), fc.integer({min: 1, max: totalPages}).map(String)),
+                        page: fc.integer({ min: 1, max: totalPages }),
+                        label: fc.oneof(fc.string({ maxLength: 12 }), fc.integer({ min: 1, max: totalPages }).map(String)),
                     }),
-                    {maxLength: 24},
+                    { maxLength: 24 },
                 ),
             ),
         );
         fc.assert(
             fc.property(cases, ([totalPages, updates]) => {
-                const expected = Array.from({length: totalPages}, (_, index) => String(index + 1));
-                for (const {page, label} of updates) {
+                const expected = Array.from({ length: totalPages }, (_, index) => String(index + 1));
+                for (const { page, label } of updates) {
                     expected[page - 1] = label;
                 }
                 const ranges = applySparsePageLabelUpdates(totalPages, [], updates);
                 expect(buildPageLabelsFromRanges(totalPages, ranges)).toEqual(expected);
             }),
-            {seed: 48_321, numRuns: 100},
+            { seed: 48_321, numRuns: 100 },
         );
     });
 });
@@ -570,11 +572,11 @@ describe('viewer page-label presentation', () => {
         // Matches probe/labels-past-end.pdf: 2-page PDF with Nums [0 << /S /D >> 5 << /P (Late ) >>]
         // (1-based startPage 1 and 6). Page 2 must keep "2" rather than becoming "Late ".
         const pastEndRanges: IPdfPageLabelRange[] = [
-            {startPage: 1, style: 'D', prefix: '', startNumber: 1},
-            {startPage: 6, style: null, prefix: 'Late ', startNumber: 1},
+            { startPage: 1, style: 'D', prefix: '', startNumber: 1 },
+            { startPage: 6, style: null, prefix: 'Late ', startNumber: 1 },
         ];
         const normalized = normalizePageLabelRanges(pastEndRanges, 2);
-        expect(normalized).toEqual([{startPage: 1, style: 'D', prefix: '', startNumber: 1}]);
+        expect(normalized).toEqual([{ startPage: 1, style: 'D', prefix: '', startNumber: 1 }]);
 
         const model = createPageLabelModel(2, pastEndRanges);
         expect(model.labelAt(1)).toBe('1');
@@ -583,14 +585,14 @@ describe('viewer page-label presentation', () => {
 
         // Non-positive and out-of-range starts are dropped while valid in-range siblings survive.
         const mixedRanges: IPdfPageLabelRange[] = [
-            {startPage: 0, style: null, prefix: 'Zero', startNumber: 1},
-            {startPage: -2, style: null, prefix: 'Neg', startNumber: 1},
-            {startPage: 2, style: 'r', prefix: 'p-', startNumber: 4},
-            {startPage: 99, style: null, prefix: 'Overflow', startNumber: 1},
+            { startPage: 0, style: null, prefix: 'Zero', startNumber: 1 },
+            { startPage: -2, style: null, prefix: 'Neg', startNumber: 1 },
+            { startPage: 2, style: 'r', prefix: 'p-', startNumber: 4 },
+            { startPage: 99, style: null, prefix: 'Overflow', startNumber: 1 },
         ];
         expect(normalizePageLabelRanges(mixedRanges, 3)).toEqual([
-            {startPage: 1, style: 'D', prefix: '', startNumber: 1},
-            {startPage: 2, style: 'r', prefix: 'p-', startNumber: 4},
+            { startPage: 1, style: 'D', prefix: '', startNumber: 1 },
+            { startPage: 2, style: 'r', prefix: 'p-', startNumber: 4 },
         ]);
         expect(buildPageLabelsFromRanges(3, mixedRanges)).toEqual(['1', 'p-iv', 'p-v']);
     });

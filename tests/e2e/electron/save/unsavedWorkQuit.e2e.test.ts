@@ -1,21 +1,21 @@
-import {execFileSync} from 'node:child_process';
-import {copyFileSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import {afterEach, describe, expect, it} from 'vitest';
-import {delay} from 'es-toolkit/promise';
-import {readPdfAnnotationSummary, readPdfTextAnnotationRecords} from '@tests/e2e/electron/helpers/fixtures';
-import {createCanonicalTextBoxWithPointer} from '@tests/e2e/electron/helpers/viewerAnnotations';
-import {activateMenuItemAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {waitForPdfLoaded, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { delay } from 'es-toolkit/promise';
+import { readPdfAnnotationSummary, readPdfTextAnnotationRecords } from '@tests/e2e/electron/helpers/fixtures';
+import { createCanonicalTextBoxWithPointer } from '@tests/e2e/electron/helpers/viewerAnnotations';
+import { activateMenuItemAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { waitForPdfLoaded, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
 import {
     startElectronE2ESession,
     startHostVisibleElectronE2ESession,
     type IElectronE2ESession,
 } from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {createE2ERunScopedSessionName} from '@scripts/electron-run/electronRunRunId';
-import {getSessionInfo} from '@scripts/electron-run/electronRunSessionArtifacts';
-import {isProcessAlive} from '@scripts/electron-run/electronRunProcessTree';
+import { createE2ERunScopedSessionName } from '@scripts/electron-run/electronRunRunId';
+import { getSessionInfo } from '@scripts/electron-run/electronRunSessionArtifacts';
+import { isProcessAlive } from '@scripts/electron-run/electronRunProcessTree';
 import {
     AUTOMATION_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_ENV,
     NATIVE_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_MS,
@@ -32,7 +32,7 @@ async function startQuitSession(name: string, initialOpenPaths: string[], extraE
     return startSession(createE2ERunScopedSessionName(`${name}-${Date.now()}`), {
         clean: true,
         initialOpenPaths,
-        ...(extraEnv ? {extraEnv} : {}),
+        ...(extraEnv ? { extraEnv } : {}),
     });
 }
 
@@ -46,7 +46,9 @@ function readElectronPid(session: IElectronE2ESession) {
 
 async function quitAsUser(session: IElectronE2ESession) {
     if (process.platform === 'linux') {
-        const windowId = execFileSync('xdotool', ['search', '--onlyvisible', '--pid', String(readElectronPid(session))], {encoding: 'utf8'})
+        const windowId = execFileSync('xdotool', ['search', '--onlyvisible', '--pid', String(readElectronPid(session))], {
+            encoding: 'utf8',
+        })
             .trim()
             .split('\n')[0];
         if (!windowId || !/^\d+$/u.test(windowId)) {
@@ -57,7 +59,7 @@ async function quitAsUser(session: IElectronE2ESession) {
     } else {
         // Renderer key events never reach the application menu's accelerators,
         // on macOS (Cmd-Q) or Windows (Ctrl+Q), so the page cannot press Quit.
-        await activateMenuItemAsUser(session.page, {accelerator: 'CmdOrCtrl+Q'});
+        await activateMenuItemAsUser(session.page, { accelerator: 'CmdOrCtrl+Q' });
     }
 }
 
@@ -97,7 +99,7 @@ describe('unsaved work on app Quit', () => {
         await quitAsUser(session);
         const quitOutcome = await Promise.race([
             session.page
-                .waitForFunction(() => Boolean(document.querySelector('[role="dialog"]')), {timeout: 15_000})
+                .waitForFunction(() => Boolean(document.querySelector('[role="dialog"]')), { timeout: 15_000 })
                 .then(
                     () => 'prompt' as const,
                     () => 'no-prompt' as const,
@@ -140,7 +142,7 @@ describe('unsaved work on app Quit', () => {
                         '.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-kind="text-box"]',
                     ),
                 ).some((entity) => entity.textContent?.replace(/[\u200B\uFEFF]/gu, '').trim() === text),
-            {timeout: 10_000},
+            { timeout: 10_000 },
             marker,
         );
         expect(session.page.isClosed()).toBe(false);
@@ -214,7 +216,7 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('C
                 Array.from(document.querySelectorAll('[role="dialog"] button')).some(
                     (button) => button.textContent?.trim() === 'Save changes',
                 ),
-            {timeout: 15_000},
+            { timeout: 15_000 },
         );
         // A person reading the prompt takes longer than the main process's
         // deadline for the renderer to answer a close request (#968). The
@@ -234,11 +236,11 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('C
                     (button) => button.textContent?.trim() === 'Save changes',
                 ),
             undefined,
-            {description: 'Save changes and quit'},
+            { description: 'Save changes and quit' },
         );
 
         // One 15 s budget covers both the window closing and the app exiting.
-        await expect.poll(() => pageClosed && !isProcessAlive(electronPid), {timeout: 15_000}).toBe(true);
+        await expect.poll(() => pageClosed && !isProcessAlive(electronPid), { timeout: 15_000 }).toBe(true);
         expect(
             (await readPdfTextAnnotationRecords(documentPath))
                 .filter((record) => record.subtype === '/FreeText')
@@ -270,7 +272,7 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('C
                 Array.from(document.querySelectorAll('.tab-list .tab[data-tab-id] .tab-label'))
                     .map((label) => label.textContent?.trim())
                     .join() === 'first-tab.pdf,second-tab.pdf',
-            {timeout: 60_000},
+            { timeout: 60_000 },
         );
         await waitForPdfLoaded(session.page, 60_000);
         await waitForViewerInteractive(session.page, 60_000);
@@ -284,7 +286,7 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('C
         if (process.platform === 'linux') {
             const electronPid = getSessionInfo(session.name)?.electronPid;
             expect(electronPid).toEqual(expect.any(Number));
-            const windowId = execFileSync('xdotool', ['search', '--onlyvisible', '--pid', String(electronPid)], {encoding: 'utf8'})
+            const windowId = execFileSync('xdotool', ['search', '--onlyvisible', '--pid', String(electronPid)], { encoding: 'utf8' })
                 .trim()
                 .split('\n')[0];
             if (!windowId) {
@@ -293,12 +295,12 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('C
             execFileSync('xdotool', ['windowfocus', '--sync', windowId]);
             execFileSync('xdotool', ['key', '--clearmodifiers', 'ctrl+w']);
         } else {
-            await activateMenuItemAsUser(session.page, {accelerator: 'CmdOrCtrl+W'});
+            await activateMenuItemAsUser(session.page, { accelerator: 'CmdOrCtrl+W' });
         }
 
         const outcome = await Promise.race([
             session.page
-                .waitForFunction(() => document.querySelectorAll('.tab-list .tab[data-tab-id]').length === 1, {timeout: 15_000})
+                .waitForFunction(() => document.querySelectorAll('.tab-list .tab[data-tab-id]').length === 1, { timeout: 15_000 })
                 // The wait fails as the renderer goes away, just before the page reports it closed.
                 .then(
                     () => 'one tab closed' as const,

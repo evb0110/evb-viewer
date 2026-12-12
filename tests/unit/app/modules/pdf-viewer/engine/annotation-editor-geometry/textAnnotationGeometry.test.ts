@@ -1,6 +1,6 @@
-import {describe, expect, it} from 'vitest';
-import {resizeTextAnnotation} from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/resizeTextAnnotation';
-import {rotateAnnotationPointAround} from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
+import { describe, expect, it } from 'vitest';
+import { resizeTextAnnotation } from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/resizeTextAnnotation';
+import { rotateAnnotationPointAround } from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
 
 const page = {
     width: 600,

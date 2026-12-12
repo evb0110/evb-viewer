@@ -1,5 +1,5 @@
-import type {Page} from 'puppeteer-core';
-import {evaluateInPage, waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
+import type { Page } from 'puppeteer-core';
+import { evaluateInPage, waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
 
 export const DEFAULT_TIMEOUT_MS = 30_000;
 const MIN_HOST_SIZE_PX = 100;
@@ -35,7 +35,7 @@ export async function waitForActiveWorkspaceHost(page: Page, timeoutMs = DEFAULT
 
             return visibleHosts.length === 1;
         },
-        {timeout: timeoutMs},
+        { timeout: timeoutMs },
         MIN_HOST_SIZE_PX,
     );
 }
@@ -45,7 +45,7 @@ export async function findVisiblePointInActiveHost(page: Page, selector: string,
 
     return evaluateInPage(
         page,
-        ({minHostSizePx, targetSelector, targetText}) => {
+        ({ minHostSizePx, targetSelector, targetText }) => {
             const isVisibleHost = (element: HTMLElement) => {
                 const rect = element.getBoundingClientRect();
                 const style = window.getComputedStyle(element);

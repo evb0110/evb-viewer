@@ -1,6 +1,6 @@
-import type {TPageNumber} from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
 
-import type {ExpectedOutcome, FailureReceipt} from '@contracts/diagnostics/failureReceipt';
+import type { ExpectedOutcome, FailureReceipt } from '@contracts/diagnostics/failureReceipt';
 
 /**
  * Typed result of an annotation creation attempt.
@@ -170,7 +170,7 @@ export function projectAnnotationCreationOutcome(
     cancelledReason: string,
 ): IAnnotationCreationOutcomeProjection {
     if (outcome.status === 'created') {
-        return {created: true};
+        return { created: true };
     }
     if (outcome.status === 'cancelled') {
         return {
@@ -182,6 +182,6 @@ export function projectAnnotationCreationOutcome(
         created: false,
         reason: describeAnnotationCreationFailure(outcome.reason),
         failureReason: outcome.reason,
-        ...(didCreateAnnotation(outcome) ? {pendingEditor: true} : {}),
+        ...(didCreateAnnotation(outcome) ? { pendingEditor: true } : {}),
     };
 }

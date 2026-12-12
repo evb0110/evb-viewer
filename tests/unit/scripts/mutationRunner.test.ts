@@ -1,6 +1,6 @@
-import {existsSync, readFileSync} from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     buildRustCommandPlan,
     buildTsCommandPlan,
@@ -210,7 +210,7 @@ describe('on-demand mutation runner (PR-G, #2106)', () => {
             expect(vitestConfigSource).toContain('isolate: false');
             expect(vitestConfigSource).toContain('tests/unit/packages/documentStore.test.ts');
 
-            expect(strykerConfig.thresholds).toMatchObject({break: null});
+            expect(strykerConfig.thresholds).toMatchObject({ break: null });
             expect(strykerConfig.testRunner).toBe('vitest');
         });
     });
@@ -244,43 +244,49 @@ describe('on-demand mutation runner (PR-G, #2106)', () => {
                                 status: 'Killed',
                                 mutatorName: 'ConditionalExpression',
                                 replacement: 'true',
-                                location: {start: {line: 10}},
+                                location: { start: { line: 10 } },
                             },
                             {
                                 id: '2',
                                 status: 'Survived',
                                 mutatorName: 'BooleanLiteral',
                                 replacement: 'false',
-                                location: {start: {line: 22}},
+                                location: { start: { line: 22 } },
                             },
-                            {id: '3', status: 'Ignored', mutatorName: 'StringLiteral', replacement: '""', location: {start: {line: 30}}},
+                            {
+                                id: '3',
+                                status: 'Ignored',
+                                mutatorName: 'StringLiteral',
+                                replacement: '""',
+                                location: { start: { line: 30 } },
+                            },
                             {
                                 id: '4',
                                 status: 'CompileError',
                                 mutatorName: 'BlockStatement',
                                 replacement: '{}',
-                                location: {start: {line: 40}},
+                                location: { start: { line: 40 } },
                             },
                             {
                                 id: '5',
                                 status: 'NoCoverage',
                                 mutatorName: 'ArithmeticOperator',
                                 replacement: '-',
-                                location: {start: {line: 50}},
+                                location: { start: { line: 50 } },
                             },
                             {
                                 id: '6',
                                 status: 'Timeout',
                                 mutatorName: 'ConditionalExpression',
                                 replacement: 'true',
-                                location: {start: {line: 60}},
+                                location: { start: { line: 60 } },
                             },
                             {
                                 id: '7',
                                 status: 'RuntimeError',
                                 mutatorName: 'MethodExpression',
                                 replacement: 'x',
-                                location: {start: {line: 70}},
+                                location: { start: { line: 70 } },
                             },
                         ],
                     },
@@ -291,11 +297,11 @@ describe('on-demand mutation runner (PR-G, #2106)', () => {
                 mode: 'ts',
                 targetFile: 'packages/document-store/documentDirectory.ts',
                 testFile: 'tests/unit/packages/documentStore.test.ts',
-                caps: {maxMutants: 7, timeoutSec: 300, seed: 2106},
+                caps: { maxMutants: 7, timeoutSec: 300, seed: 2106 },
                 dryRun: false,
                 entries: strykerEntries,
                 unexaminedTail: 13,
-                timings: {setupMs: 12.4, baselineMs: 850.6, executionMs: 4210.2},
+                timings: { setupMs: 12.4, baselineMs: 850.6, executionMs: 4210.2 },
             });
 
             expect(report.advisoryOnly).toBe(true);
@@ -312,9 +318,9 @@ describe('on-demand mutation runner (PR-G, #2106)', () => {
             });
             expect(report.examinedTotal).toBe(7);
             expect(report.discoveredTotal).toBe(20);
-            expect(report.timings).toEqual({setupMs: 12, baselineMs: 851, executionMs: 4210});
+            expect(report.timings).toEqual({ setupMs: 12, baselineMs: 851, executionMs: 4210 });
             expect(report.survivors).toHaveLength(1);
-            expect(report.survivors[0]).toMatchObject({id: '2', line: 22, mutator: 'BooleanLiteral'});
+            expect(report.survivors[0]).toMatchObject({ id: '2', line: 22, mutator: 'BooleanLiteral' });
 
             const human = formatHumanSummary(report);
             expect(human).toContain('advisory only');
@@ -323,10 +329,14 @@ describe('on-demand mutation runner (PR-G, #2106)', () => {
 
             const rustParsed = parseCargoMutantsOutcomes({
                 outcomes: [
-                    {scenario: 'Baseline', summary: 'Success', phase_results: [{duration: 1.5}]},
+                    { scenario: 'Baseline', summary: 'Success', phase_results: [{ duration: 1.5 }] },
                     {
                         scenario: {
-                            Mutant: {file: 'native/pdf-page-ops/src/content_parse.rs', span: {start: {line: 90}}, replacement: 'Ok(())'},
+                            Mutant: {
+                                file: 'native/pdf-page-ops/src/content_parse.rs',
+                                span: { start: { line: 90 } },
+                                replacement: 'Ok(())',
+                            },
                         },
                         summary: 'MissedMutant',
                     },
@@ -344,7 +354,7 @@ describe('on-demand mutation runner (PR-G, #2106)', () => {
         });
 
         it('deterministically samples with cap and reports unexaminedTail', () => {
-            const items = Array.from({length: 100}, (_, index) => index + 1);
+            const items = Array.from({ length: 100 }, (_, index) => index + 1);
             const first = sampleWithCap(items, 10, 2106);
             const second = sampleWithCap(items, 10, 2106);
 

@@ -87,27 +87,29 @@
         :search-session="context.sourceSearch"
         :search-focus-request="search.searchFocusRequest.value"
         @go-to-page="
-            navigation.handleGoToPage($event, {navigationSource: sidebarTabs.effectiveTab.value === 'bookmarks' ? 'bookmark' : 'thumbnail'})
+            navigation.handleGoToPage($event, {
+                navigationSource: sidebarTabs.effectiveTab.value === 'bookmarks' ? 'bookmark' : 'thumbnail',
+            })
         "
         @update:active-tab="sidebarTabs.select"
     />
 </template>
 
 <script setup lang="ts">
-import {until} from '@vueuse/core';
-import {isAbortError} from '@contracts/isAbortError';
-import {getFailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {isFailurePresentation} from '@app/composables/useFailureToast';
-import type {IAnnotationCommentSummary} from '@app/types/annotations';
-import type {TPageMoveOperation} from '@contracts/pageNumbers';
-import {PdfSidebar} from '@app/modules/pdf-viewer/public/component-exports/pdfSidebar';
-import type {IPdfThumbnailPageGeometry} from '@app/modules/pdf-viewer/public';
-import type {TDocumentPageLabelLookup} from '@app/modules/document-viewer/public';
+import { until } from '@vueuse/core';
+import { isAbortError } from '@contracts/isAbortError';
+import { getFailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { isFailurePresentation } from '@app/composables/useFailureToast';
+import type { IAnnotationCommentSummary } from '@app/types/annotations';
+import type { TPageMoveOperation } from '@contracts/pageNumbers';
+import { PdfSidebar } from '@app/modules/pdf-viewer/public/component-exports/pdfSidebar';
+import type { IPdfThumbnailPageGeometry } from '@app/modules/pdf-viewer/public';
+import type { TDocumentPageLabelLookup } from '@app/modules/document-viewer/public';
 import DocumentSourceSidebar from '@app/modules/workspace-shell/components/DocumentSourceSidebar.vue';
-import {useDocumentContext} from '@app/modules/workspace-shell/documentContext';
-import {useDocumentViewContext} from '@app/modules/workspace-shell/documentViewContext';
+import { useDocumentContext } from '@app/modules/workspace-shell/documentContext';
+import { useDocumentViewContext } from '@app/modules/workspace-shell/documentViewContext';
 
-const {documentOpening, isOpen, isActive, isSourceResizing, pageLabels} = defineProps<{
+const { documentOpening, isOpen, isActive, isSourceResizing, pageLabels } = defineProps<{
     documentOpening: boolean;
     isOpen: boolean;
     isActive: boolean;
@@ -120,9 +122,9 @@ const context = useDocumentViewContext();
 const {
     file,
     annotations,
-    metadata: {pageLabelState, bookmarkState},
+    metadata: { pageLabelState, bookmarkState },
 } = document;
-const {view, renderedSidebar, sidebarTabs, search, navigation, pageOps, annotationActions, annotationTool, annotationToolState} = context;
+const { view, renderedSidebar, sidebarTabs, search, navigation, pageOps, annotationActions, annotationTool, annotationToolState } = context;
 const pdfViewer = computed(() => view.pdfViewerRef.value);
 const thumbnailPageGeometry = computed<IPdfThumbnailPageGeometry | null>(() => {
     const viewer = pdfViewer.value;
@@ -211,7 +213,7 @@ async function searchWhenDocumentReady() {
     const request = ++latestSearchRequest;
     const identity = [file.workingCopyPath.value, file.documentRevisionToken.value];
     const query = search.searchQuery.value;
-    const options = {...search.searchOptions.value};
+    const options = { ...search.searchOptions.value };
     await until(searchDocumentReady).toBe(true);
     if (request !== latestSearchRequest || identity[0] !== file.workingCopyPath.value || identity[1] !== file.documentRevisionToken.value) {
         return;

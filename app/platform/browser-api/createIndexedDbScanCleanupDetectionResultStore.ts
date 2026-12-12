@@ -1,6 +1,6 @@
-import type {IScanCleanupDetectionResult, TScanCleanupLayoutByPage} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
-import type {createMemoryScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/createMemoryScanCleanupDetectionResultStore';
+import type { IScanCleanupDetectionResult, TScanCleanupLayoutByPage } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@contracts/scan-cleanup/inputLimits';
+import type { createMemoryScanCleanupDetectionResultStore } from '@evb/scan-cleanup/core/createMemoryScanCleanupDetectionResultStore';
 import {
     assertMaxReadPages,
     assertPageCount,
@@ -10,7 +10,7 @@ import {
     RESULT_STORE_MAX_RECORD_BYTES,
     toPersistedDetectionResult,
 } from '@evb/scan-cleanup/core/resultStoreRules';
-import {resolveBrowserCapabilityTier} from '@app/platform/browser/browserCapabilityTier';
+import { resolveBrowserCapabilityTier } from '@app/platform/browser/browserCapabilityTier';
 
 const DATABASE_PREFIX = 'evb-viewer-scan-cleanup-detection-';
 const RECORDS_STORE = 'records';
@@ -55,11 +55,11 @@ async function deleteOrphanedDatabases(factory: IDBFactory, ownName: string) {
         return;
     }
     const databases = await factory.databases().catch(() => []);
-    for (const {name} of databases) {
+    for (const { name } of databases) {
         if (name === undefined || name === ownName || !name.startsWith(DATABASE_PREFIX)) {
             continue;
         }
-        await locks.request(name, {ifAvailable: true}, async (lock) => {
+        await locks.request(name, { ifAvailable: true }, async (lock) => {
             if (lock === null) {
                 return;
             }
@@ -73,7 +73,7 @@ let windowDatabase: Promise<IDBDatabase> | null = null;
 /** This window's detection database, created on first use and kept for the window's life. */
 function openWindowDatabase() {
     windowDatabase ??= (async () => {
-        const {indexedDbFactory: factory} = resolveBrowserCapabilityTier();
+        const { indexedDbFactory: factory } = resolveBrowserCapabilityTier();
         if (!factory) {
             throw new Error('Scan cleanup detection of a document this long needs browser storage, which is unavailable here');
         }
@@ -82,7 +82,7 @@ function openWindowDatabase() {
         if (locks !== null) {
             const held = Promise.withResolvers<undefined>();
             // Held until the window goes away; the browser releases it then.
-            void locks.request(name, {mode: 'exclusive'}, () => {
+            void locks.request(name, { mode: 'exclusive' }, () => {
                 held.resolve(undefined);
                 return new Promise<undefined>(() => undefined);
             });
@@ -91,7 +91,7 @@ function openWindowDatabase() {
         await deleteOrphanedDatabases(factory, name);
         const open = factory.open(name, 1);
         open.onupgradeneeded = () => {
-            open.result.createObjectStore(RECORDS_STORE, {keyPath: ['storeId', 'pageNumber']});
+            open.result.createObjectStore(RECORDS_STORE, { keyPath: ['storeId', 'pageNumber'] });
         };
         return request(open);
     })();
@@ -209,7 +209,7 @@ export async function createIndexedDbScanCleanupDetectionResultStore(
         readPreviewSnapshot: (pageNumber, includeLayouts) =>
             enqueue(async () => ({
                 page: await readPage(pageNumber),
-                layoutByPage: includeLayouts ? {...layoutByPage} : {},
+                layoutByPage: includeLayouts ? { ...layoutByPage } : {},
             })),
         readRange: (firstPageNumber, lastPageNumberExclusive) =>
             enqueue(async () => {

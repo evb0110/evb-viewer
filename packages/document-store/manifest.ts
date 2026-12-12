@@ -1,4 +1,4 @@
-import {sameWitness} from './contentWitness';
+import { sameWitness } from './contentWitness';
 
 export const DOCUMENTS_DIR = 'documents';
 export const MANIFEST_NAME = 'manifest.json';
@@ -155,7 +155,7 @@ export function decodeManifest(bytes: Uint8Array): IManifest {
 
 /** Dirty: drafts exist, a publish is unresolved, or the current bytes are not known to equal the baseline. */
 export function isDirty(manifest: IManifest) {
-    const {current} = manifest;
+    const { current } = manifest;
     return (
         manifest.drafts !== undefined ||
         manifest.pendingPublish !== undefined ||

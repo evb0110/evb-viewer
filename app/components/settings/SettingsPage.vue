@@ -22,10 +22,10 @@
 </template>
 
 <script setup lang="ts">
-import {useEventListener, useResizeObserver} from '@vueuse/core';
+import { useEventListener, useResizeObserver } from '@vueuse/core';
 import AppToolPageShell from '@app/components/AppToolPageShell.vue';
 import SettingsContent from '@app/components/settings/SettingsContent.vue';
-import type {ISettingsPresentation, TSettingsDisclosure} from '@app/types/startSection';
+import type { ISettingsPresentation, TSettingsDisclosure } from '@app/types/startSection';
 
 const emit = defineEmits<{
     close: [];
@@ -46,7 +46,7 @@ const {
     startScroll?: HTMLElement | null | undefined;
 }>();
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const page = useTemplateRef<InstanceType<typeof AppToolPageShell>>('page');
 const content = useTemplateRef<HTMLElement>('content');
 const body = computed(() => page.value?.body);
@@ -94,8 +94,8 @@ function rememberScroll() {
     }
 }
 
-useEventListener(body, 'scroll', rememberScroll, {passive: true});
-useEventListener(() => startScroll, 'scroll', rememberScroll, {passive: true});
+useEventListener(body, 'scroll', rememberScroll, { passive: true });
+useEventListener(() => startScroll, 'scroll', rememberScroll, { passive: true });
 // Restoring deep into Settings may need the asynchronously loaded panels to grow first.
 useResizeObserver(content, restoreScroll);
 onMounted(() => {

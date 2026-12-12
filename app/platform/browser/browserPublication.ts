@@ -1,12 +1,12 @@
-import {contentOf, sameWitness} from '@document-store/contentWitness';
-import type {IPublicationPort, IPublishSource} from '@document-store/documentDirectory';
-import {isRecord} from '@contracts/runtimeGuards';
-import {fileHandleStore} from '@app/platform/browser/browserFileHandleStore';
-import {keepPickedFileCopy, keepsPickedFileCopies, readPickedFileCopy} from '@app/platform/browser/browserPickedFileCopies';
-import {blobContentWitness, openStoreFileBlob} from '@app/platform/browser/browserStorePort';
-import {runBrowserLock} from '@app/platform/browser/runBrowserLock';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getErrorMessage} from '@app/utils/error';
+import { contentOf, sameWitness } from '@document-store/contentWitness';
+import type { IPublicationPort, IPublishSource } from '@document-store/documentDirectory';
+import { isRecord } from '@contracts/runtimeGuards';
+import { fileHandleStore } from '@app/platform/browser/browserFileHandleStore';
+import { keepPickedFileCopy, keepsPickedFileCopies, readPickedFileCopy } from '@app/platform/browser/browserPickedFileCopies';
+import { blobContentWitness, openStoreFileBlob } from '@app/platform/browser/browserStorePort';
+import { runBrowserLock } from '@app/platform/browser/runBrowserLock';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getErrorMessage } from '@app/utils/error';
 
 const HANDLE_PREFIX = 'handle:';
 const DOWNLOAD_PREFIX = 'download:';
@@ -47,7 +47,7 @@ export function rememberFileHandle(key: string, handle: FileSystemFileHandle) {
 /** Keeps `handle` for `key` across reloads too, for recovery and Recent Files. */
 export async function storeFileHandle(key: string, handle: FileSystemFileHandle) {
     handles.set(key, handle);
-    await runBrowserLock(browserFileHandleLockName(key), () => fileHandleStore.put(key, {handle, name: handle.name})).catch(
+    await runBrowserLock(browserFileHandleLockName(key), () => fileHandleStore.put(key, { handle, name: handle.name })).catch(
         (error: unknown) => {
             if (isRecord(error) && (error.code === 'ENOENT' || error.name === 'NotFoundError')) {
                 return;
@@ -79,17 +79,17 @@ async function requireFileHandle(destination: string) {
     if (!handle) {
         throw new Error(`No file is known for ${destination}`);
     }
-    return {key: key!, handle};
+    return { key: key!, handle };
 }
 
 type TReadPermissionHandle = FileSystemFileHandle & {
-    queryPermission?: (descriptor: {mode: 'read'}) => Promise<PermissionState>;
-    requestPermission?: (descriptor: {mode: 'read'}) => Promise<PermissionState>;
+    queryPermission?: (descriptor: { mode: 'read' }) => Promise<PermissionState>;
+    requestPermission?: (descriptor: { mode: 'read' }) => Promise<PermissionState>;
 };
 
 async function canRead(handle: FileSystemFileHandle) {
-    const {queryPermission} = handle as TReadPermissionHandle;
-    return !queryPermission || (await queryPermission.call(handle, {mode: 'read'})) === 'granted';
+    const { queryPermission } = handle as TReadPermissionHandle;
+    return !queryPermission || (await queryPermission.call(handle, { mode: 'read' })) === 'granted';
 }
 
 /**
@@ -97,14 +97,14 @@ async function canRead(handle: FileSystemFileHandle) {
  * tabs, its copy stands in until the file can be read without asking; otherwise `prompt` asks, and a refusal throws.
  * Every read of the file itself renews its copy.
  */
-export async function readPickedFile(key: string, handle: FileSystemFileHandle, options: {prompt?: boolean} = {}) {
+export async function readPickedFile(key: string, handle: FileSystemFileHandle, options: { prompt?: boolean } = {}) {
     if ((options.prompt || keepsPickedFileCopies()) && !(await canRead(handle))) {
         const copy = await readPickedFileCopy(key, handle.name);
         if (copy) {
             return copy;
         }
-        const {requestPermission} = handle as TReadPermissionHandle;
-        if (!options.prompt || (await requestPermission?.call(handle, {mode: 'read'})) !== 'granted') {
+        const { requestPermission } = handle as TReadPermissionHandle;
+        if (!options.prompt || (await requestPermission?.call(handle, { mode: 'read' })) !== 'granted') {
             throw new DOMException('Open the file again to restore read permission.', 'NotAllowedError');
         }
     }
@@ -117,11 +117,11 @@ export async function readPickedFile(key: string, handle: FileSystemFileHandle, 
  * Asks to read the picked file a document without bytes of its own saves to, where its copy stands in for it: what is
  * built on that file, as a Save As is, then builds on it as it is now. Refused, it builds on the copy shown.
  */
-export async function readPickedFileItself(document: {current: unknown; destination?: string | null | undefined} | undefined) {
+export async function readPickedFileItself(document: { current: unknown; destination?: string | null | undefined } | undefined) {
     const key = document && !document.current ? handleKeyOf(document.destination ?? null) : null;
     const handle = key === null || !keepsPickedFileCopies() ? null : await resolveFileHandle(key);
     if (handle && !(await canRead(handle))) {
-        await (handle as TReadPermissionHandle).requestPermission?.call(handle, {mode: 'read'}).catch(() => undefined);
+        await (handle as TReadPermissionHandle).requestPermission?.call(handle, { mode: 'read' }).catch(() => undefined);
     }
 }
 
@@ -159,7 +159,7 @@ export async function publishSourceBlob(source: IPublishSource, type: string) {
     for await (const chunk of sourceChunks(source)) {
         parts.push(new Blob([chunk]));
     }
-    return new Blob(parts, {type});
+    return new Blob(parts, { type });
 }
 
 /**
@@ -176,7 +176,7 @@ export async function snapshotBlob(blob: Blob, type: string) {
         }
         parts.push(new Blob([buffer]));
     }
-    return new Blob(parts, {type});
+    return new Blob(parts, { type });
 }
 
 /** Dispatching the anchor publishes the download; nothing can take it back. */
@@ -206,13 +206,13 @@ export const browserPublication: IPublicationPort = {
         if (handleKeyOf(destination) === null) {
             return null;
         }
-        const {key, handle} = await requireFileHandle(destination);
+        const { key, handle } = await requireFileHandle(destination);
         // Recovery compares content with what a Save wrote, so it reads the file itself.
         const file = content ? await handle.getFile() : await readPickedFile(key, handle);
         return content ? `${fileFact(file)} ${await blobContentWitness(file)}` : fileFact(file);
     },
     async source(destination) {
-        const {key, handle} = await requireFileHandle(destination);
+        const { key, handle } = await requireFileHandle(destination);
         return readPickedFile(key, handle);
     },
     async publish(destination, source, expected, stage) {
@@ -221,14 +221,14 @@ export const browserPublication: IPublicationPort = {
         if (fileName !== null) {
             await stage(witness);
             downloadBlob(await publishSourceBlob(source, 'application/pdf'), fileName);
-            return {status: 'published', witness};
+            return { status: 'published', witness };
         }
-        const {key, handle} = await requireFileHandle(destination);
+        const { key, handle } = await requireFileHandle(destination);
         // Two documents can name one file (it was opened twice). Every publication to a file takes one lock, so
         // the check sees what another document's save wrote.
         return runBrowserPublishLock(async () => {
             if (expected !== null && !sameWitness(fileFact(await handle.getFile()), expected)) {
-                return {status: 'conflict'} as const;
+                return { status: 'conflict' } as const;
             }
             await stage(witness);
             const writable = await handle.createWritable();
@@ -249,8 +249,8 @@ export const browserPublication: IPublicationPort = {
                 keepPickedFileCopy(key, written);
             }
             return content === witness
-                ? ({status: 'published', witness: `${fileFact(written)} ${content}`} as const)
-                : ({status: 'conflict'} as const);
+                ? ({ status: 'published', witness: `${fileFact(written)} ${content}` } as const)
+                : ({ status: 'conflict' } as const);
         });
     },
 };

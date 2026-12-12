@@ -1,12 +1,12 @@
-import type {Ref} from 'vue';
-import {useTimeoutFn} from '@vueuse/core';
-import type {IDocumentZoomAnchor, IDocumentZoomPageLayout} from '@app/modules/document-viewer/zoomAnchor';
+import type { Ref } from 'vue';
+import { useTimeoutFn } from '@vueuse/core';
+import type { IDocumentZoomAnchor, IDocumentZoomPageLayout } from '@app/modules/document-viewer/zoomAnchor';
 import {
     captureDocumentZoomAnchor,
     resolveDocumentZoomAnchorScroll,
     resolveRetainedDocumentZoomAnchor,
 } from '@app/modules/document-viewer/zoomAnchor';
-import {DOCUMENT_WHEEL_ZOOM_GESTURE_GRACE_MS} from '@app/modules/document-viewer/input/documentWheelInteraction';
+import { DOCUMENT_WHEEL_ZOOM_GESTURE_GRACE_MS } from '@app/modules/document-viewer/input/documentWheelInteraction';
 
 interface IUseDocumentViewportLayoutLifecycleOptions {
     viewerContainer: Ref<HTMLElement | null>;
@@ -65,12 +65,12 @@ export const useDocumentViewportLayoutLifecycle = (options: IUseDocumentViewport
     let disposed = false;
     let lastPointerAnchorPacketAt = 0;
     const isResizeTransitionActive = ref(false);
-    const {start: schedulePointerAnchorRelease, stop: cancelPointerAnchorRelease} = useTimeoutFn(
+    const { start: schedulePointerAnchorRelease, stop: cancelPointerAnchorRelease } = useTimeoutFn(
         () => {
             releasePointerAnchor();
         },
         DOCUMENT_WHEEL_ZOOM_GESTURE_GRACE_MS,
-        {immediate: false},
+        { immediate: false },
     );
 
     const captureAnchor = (
@@ -350,7 +350,7 @@ export const useDocumentViewportLayoutLifecycle = (options: IUseDocumentViewport
                 // The restore frame releases the render guard before repainting.
                 scheduleAnchorRestore(readingPoint, options.captureRestoreEpoch());
             },
-            {flush: 'sync'},
+            { flush: 'sync' },
         );
     }
 
@@ -384,10 +384,10 @@ export const useDocumentViewportLayoutLifecycle = (options: IUseDocumentViewport
             // raw offset and emit a trusted scroll before the queued restore runs.
             // The queued pass remains necessary for the post-patch layout.
             if (activePointerAnchor === null && !queued?.pointerAnchor && !activeLayoutTransaction?.pointerAnchor) {
-                applyAnchor(readingPoint, epoch, {layouts});
+                applyAnchor(readingPoint, epoch, { layouts });
             }
         },
-        {flush: 'pre'},
+        { flush: 'pre' },
     );
 
     onScopeDispose(() => {

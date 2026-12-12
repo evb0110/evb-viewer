@@ -1,9 +1,9 @@
-import {closeSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, statSync, unlinkSync, writeSync} from 'node:fs';
-import {basename, dirname, join, resolve} from 'node:path';
-import type {MessagePort} from 'node:worker_threads';
-import type {INativeWasmStandardExports} from '@contracts/admitNativeWasmTool';
-import {NATIVE_ERROR_CODES, type TNativeErrorCode} from '@contracts/nativeErrors';
-import {isRecord} from '@contracts/runtimeGuards';
+import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import type { MessagePort } from 'node:worker_threads';
+import type { INativeWasmStandardExports } from '@contracts/admitNativeWasmTool';
+import { NATIVE_ERROR_CODES, type TNativeErrorCode } from '@contracts/nativeErrors';
+import { isRecord } from '@contracts/runtimeGuards';
 import {
     decodeScanCleanupWasmSubPageStage,
     SCAN_CLEANUP_WASM_PLANE_ENCODINGS,
@@ -56,7 +56,7 @@ const U32_MAX = 0xffff_ffff;
 const ENGINE_FAULT_CODE = -2;
 const WRITE_CHUNK_BYTES = 4 * 1024 * 1024;
 const MAGIC_BYTES = new TextEncoder().encode(SCAN_CLEANUP_WASM_REQUEST_MAGIC);
-const UTF8_DECODER = new TextDecoder('utf-8', {fatal: true});
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 
 interface IParsedPlaneView {
     role: TScanCleanupWasmPlaneRole;
@@ -90,7 +90,7 @@ function isCallMessage(value: unknown): value is IScanCleanupEngineWorkerCallMes
 function readSpilledRequestJsonBytes(requestJsonPath: string): Buffer {
     const fd = openSync(requestJsonPath, 'r');
     try {
-        const st = fstatSync(fd, {bigint: true});
+        const st = fstatSync(fd, { bigint: true });
         if (!st.isFile()) {
             throw new ScanCleanupEngineError(
                 'ENGINE_INVALID_REQUEST',
@@ -138,13 +138,13 @@ function writeSpilledReportFile(
     }
     const spillDir = dirname(reportStagePath);
     try {
-        mkdirSync(spillDir, {mode: 0o700});
+        mkdirSync(spillDir, { mode: 0o700 });
     } catch (error) {
         const code = (error as NodeJS.ErrnoException | null)?.code;
         if (code === 'ENOENT') {
-            mkdirSync(dirname(spillDir), {recursive: true, mode: 0o700});
+            mkdirSync(dirname(spillDir), { recursive: true, mode: 0o700 });
             try {
-                mkdirSync(spillDir, {mode: 0o700});
+                mkdirSync(spillDir, { mode: 0o700 });
             } catch (nestedError) {
                 if ((nestedError as NodeJS.ErrnoException | null)?.code !== 'EEXIST') {
                     throw nestedError;
@@ -205,7 +205,7 @@ function decodeUtf8(bytes: Uint8Array): string {
     return UTF8_DECODER.decode(bytes.buffer instanceof SharedArrayBuffer ? bytes.slice() : bytes);
 }
 
-function parseErrorEnvelope(bytes: Uint8Array, engineLabel: string): {message: string; nativeErrorCode?: TNativeErrorCode} {
+function parseErrorEnvelope(bytes: Uint8Array, engineLabel: string): { message: string; nativeErrorCode?: TNativeErrorCode } {
     const raw = decodeUtf8(bytes);
     try {
         const parsed: unknown = JSON.parse(raw);
@@ -214,12 +214,12 @@ function parseErrorEnvelope(bytes: Uint8Array, engineLabel: string): {message: s
                 typeof parsed.code === 'string' && (NATIVE_ERROR_CODES as readonly string[]).includes(parsed.code)
                     ? (parsed.code as TNativeErrorCode)
                     : undefined;
-            return code === undefined ? {message: parsed.message} : {message: parsed.message, nativeErrorCode: code};
+            return code === undefined ? { message: parsed.message } : { message: parsed.message, nativeErrorCode: code };
         }
     } catch {
         // Fall back to raw error text below.
     }
-    return {message: raw.trim() || `${engineLabel} returned an error`};
+    return { message: raw.trim() || `${engineLabel} returned an error` };
 }
 
 function parseResultFrameInPlace(frame: Uint8Array): {
@@ -361,11 +361,11 @@ function tryRealpathSync(filePath: string): string | null {
     }
 }
 
-function tryLstatSyncIdentity(filePath: string): {id: IFileIdentity; isSymlink: boolean} | null {
+function tryLstatSyncIdentity(filePath: string): { id: IFileIdentity; isSymlink: boolean } | null {
     try {
-        const st = lstatSync(filePath, {bigint: true});
+        const st = lstatSync(filePath, { bigint: true });
         return {
-            id: {dev: st.dev, ino: st.ino},
+            id: { dev: st.dev, ino: st.ino },
             isSymlink: st.isSymbolicLink(),
         };
     } catch {
@@ -375,8 +375,8 @@ function tryLstatSyncIdentity(filePath: string): {id: IFileIdentity; isSymlink: 
 
 function tryStatSyncIdentity(filePath: string): IFileIdentity | null {
     try {
-        const st = statSync(filePath, {bigint: true});
-        return {dev: st.dev, ino: st.ino};
+        const st = statSync(filePath, { bigint: true });
+        return { dev: st.dev, ino: st.ino };
     } catch {
         return null;
     }
@@ -515,9 +515,9 @@ function executeCall(
     callId: number,
     request: IScanCleanupEngineRequest,
     setActiveCallId: (id: number | null) => void,
-    ioPaths?: {requestJsonPath?: string | undefined; reportStagePath?: string | undefined},
+    ioPaths?: { requestJsonPath?: string | undefined; reportStagePath?: string | undefined },
 ): IScanCleanupEngineWireResult {
-    const {exports, isFaulted} = runtime;
+    const { exports, isFaulted } = runtime;
     const engineLabel = runtime.variant === 'threads' ? 'Scan-cleanup threaded WASM engine' : 'Scan-cleanup WASM engine';
     const totalStart = performance.now();
     if (isFaulted?.()) {
@@ -544,7 +544,7 @@ function executeCall(
     }
 
     const attachments = request.attachments ?? [];
-    const openedAttachments: Array<{roleCode: number; fd: number; size: number; path: string}> = [];
+    const openedAttachments: Array<{ roleCode: number; fd: number; size: number; path: string }> = [];
     const inputRecords: IInputFileRecord[] = [];
     let requestPtr = 0;
     let frameLen = 0;
@@ -563,7 +563,7 @@ function executeCall(
             }
             const fd = openSync(attachment.path, 'r');
             try {
-                const st = fstatSync(fd, {bigint: true});
+                const st = fstatSync(fd, { bigint: true });
                 if (!st.isFile()) {
                     throw new ScanCleanupEngineError('ENGINE_INVALID_REQUEST', `Attachment is not a regular file: ${attachment.path}`);
                 }
@@ -577,10 +577,10 @@ function executeCall(
                     resolvedPath: resolve(attachment.path),
                     realPath: tryRealpathSync(attachment.path),
                     canonicalParentPath: parentReal === null ? null : join(parentReal, basename(attachment.path)),
-                    statId: {dev: st.dev, ino: st.ino},
+                    statId: { dev: st.dev, ino: st.ino },
                     lstatId: lstatInfo?.id ?? null,
                 });
-                openedAttachments.push({roleCode, fd, size: sizeNum, path: attachment.path});
+                openedAttachments.push({ roleCode, fd, size: sizeNum, path: attachment.path });
                 totalAttachmentBytes += sizeNum;
             } catch (error) {
                 closeSync(fd);
@@ -680,7 +680,7 @@ function executeCall(
             }
             const envelope = parseErrorEnvelope(new Uint8Array(errBuffer, errPtr, errLen), engineLabel);
             throw new ScanCleanupEngineError('ENGINE_FAILED', envelope.message, {
-                ...(envelope.nativeErrorCode === undefined ? {} : {nativeErrorCode: envelope.nativeErrorCode}),
+                ...(envelope.nativeErrorCode === undefined ? {} : { nativeErrorCode: envelope.nativeErrorCode }),
             });
         }
 
@@ -714,8 +714,8 @@ function executeCall(
                 );
                 pageMetadataJson = '';
                 detailsJson = '';
-                outputsForWire = writtenOutputs.map((output) => ({...output, metadataJson: ''}));
-                reportFile = {path: ioPaths.reportStagePath, bytesWritten};
+                outputsForWire = writtenOutputs.map((output) => ({ ...output, metadataJson: '' }));
+                reportFile = { path: ioPaths.reportStagePath, bytesWritten };
             } catch (error) {
                 for (const output of writtenOutputs) {
                     for (const plane of output.planes) {
@@ -737,7 +737,7 @@ function executeCall(
             pageMetadataJson,
             detailsJson,
             outputs: outputsForWire,
-            ...(reportFile !== undefined ? {reportFile} : {}),
+            ...(reportFile !== undefined ? { reportFile } : {}),
             linearMemoryBytes,
             timings: {
                 totalMs: performance.now() - totalStart,
@@ -811,8 +811,8 @@ export function createScanCleanupEngineCallServer(port: MessagePort): IScanClean
                 ok: false,
                 code: engineError?.code ?? 'ENGINE_FAILED',
                 error: getErrorMessage(error),
-                ...(engineError?.nativeErrorCode === undefined ? {} : {nativeErrorCode: engineError.nativeErrorCode}),
-                ...(faulted ? {faulted: true} : {}),
+                ...(engineError?.nativeErrorCode === undefined ? {} : { nativeErrorCode: engineError.nativeErrorCode }),
+                ...(faulted ? { faulted: true } : {}),
             } satisfies TScanCleanupEngineWorkerReply);
         }
     });

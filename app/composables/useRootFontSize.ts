@@ -1,5 +1,5 @@
-import {useEventListener, useMutationObserver} from '@vueuse/core';
-import {BASE_ROOT_FONT_SIZE_PX, readRootFontSizePx} from '@app/utils/rootFontSize';
+import { useEventListener, useMutationObserver } from '@vueuse/core';
+import { BASE_ROOT_FONT_SIZE_PX, readRootFontSizePx } from '@app/utils/rootFontSize';
 
 /**
  * Reactive pixel size of one rem.
@@ -26,5 +26,5 @@ export const useRootFontSize = () => {
     });
     useEventListener('resize', measureRootFontSize);
 
-    return {rootFontSizePx};
+    return { rootFontSizePx };
 };

@@ -1,15 +1,15 @@
 // @vitest-environment happy-dom
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, reactive, ref, type Component} from 'vue';
-import type {IAssistantChat, IAssistantEvent, IAssistantItem, IAssistantState} from '@contracts/assistant';
-import type {IAgentAssistantChatScope, IAgentAssistantErrorEnvelope} from '@contracts/agent';
-import {requireIsoTimestamp, requireEpochMs} from '@contracts/timestamps';
-import {requireTabId} from '@contracts/windowTabs';
-import {createAssistantInstance, createAssistantState} from '@tests/helpers/createAgentAssistantStatus';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, reactive, ref, type Component } from 'vue';
+import type { IAssistantChat, IAssistantEvent, IAssistantItem, IAssistantState } from '@contracts/assistant';
+import type { IAgentAssistantChatScope, IAgentAssistantErrorEnvelope } from '@contracts/agent';
+import { requireIsoTimestamp, requireEpochMs } from '@contracts/timestamps';
+import { requireTabId } from '@contracts/windowTabs';
+import { createAssistantInstance, createAssistantState } from '@tests/helpers/createAgentAssistantStatus';
 import AgentAssistantPanel from '@app/modules/agent-panel/components/AgentAssistantPanel.vue';
 import AssistantComposer from '@app/modules/agent-panel/components/AssistantComposer.vue';
 import AssistantTimeline from '@app/modules/agent-panel/components/AssistantTimeline.vue';
-import {STORAGE_KEYS} from '@app/constants/storageKeys';
+import { STORAGE_KEYS } from '@app/constants/storageKeys';
 
 const api = vi.hoisted(() => ({
     getAssistantState: vi.fn(),
@@ -19,10 +19,12 @@ const api = vi.hoisted(() => ({
     onAssistantEvent: vi.fn(),
     reportRuntimeError: vi.fn(),
 }));
-vi.mock('@app/utils/getAgentCapability', () => ({getAgentCapability: () => api}));
-vi.mock('@app/composables/useRuntimeErrorReports', () => ({useRuntimeErrorReports: () => ({reportRuntimeError: api.reportRuntimeError})}));
+vi.mock('@app/utils/getAgentCapability', () => ({ getAgentCapability: () => api }));
+vi.mock('@app/composables/useRuntimeErrorReports', () => ({
+    useRuntimeErrorReports: () => ({ reportRuntimeError: api.reportRuntimeError }),
+}));
 vi.mock('@app/composables/useTypedI18n', () => ({
-    useTypedI18n: () => ({t: (key: string, params?: Record<string, string | number>) => key + (params ? JSON.stringify(params) : '')}),
+    useTypedI18n: () => ({ t: (key: string, params?: Record<string, string | number>) => key + (params ? JSON.stringify(params) : '') }),
 }));
 const scope: IAgentAssistantChatScope = {
     kind: 'document',
@@ -66,7 +68,7 @@ function envelope(
         code,
         message,
         retryable,
-        details: {timestamp: requireEpochMs(Date.now())},
+        details: { timestamp: requireEpochMs(Date.now()) },
     };
 }
 let current: IAssistantState;
@@ -84,7 +86,7 @@ const Button = defineComponent({
         },
     },
     setup:
-        (props, {attrs, slots}) =>
+        (props, { attrs, slots }) =>
         () =>
             h(
                 'button',
@@ -97,19 +99,19 @@ const Button = defineComponent({
             ),
 });
 const Slot = defineComponent({
-    props: {open: Boolean},
+    props: { open: Boolean },
     setup:
-        (props, {slots}) =>
+        (props, { slots }) =>
         () =>
-            h('div', {'data-open': String(props.open)}, [slots.default?.(), slots.content?.()]),
+            h('div', { 'data-open': String(props.open) }, [slots.default?.(), slots.content?.()]),
 });
 const Input = defineComponent({
     inheritAttrs: false,
-    props: {modelValue: String},
+    props: { modelValue: String },
     emits: ['update:modelValue'],
-    setup: (props, {attrs, emit, expose}) => {
+    setup: (props, { attrs, emit, expose }) => {
         const inputRef = ref<HTMLInputElement | null>(null);
-        expose({inputRef});
+        expose({ inputRef });
         return () =>
             h('input', {
                 ...attrs,
@@ -128,9 +130,9 @@ function mount(
 ) {
     const host = document.createElement('div');
     document.body.append(host);
-    const app = createApp(defineComponent({setup: () => () => h(component, props)}));
+    const app = createApp(defineComponent({ setup: () => () => h(component, props) }));
     app.component('UButton', Button);
-    app.component('UIcon', defineComponent({setup: () => () => h('span')}));
+    app.component('UIcon', defineComponent({ setup: () => () => h('span') }));
     app.component('AppTooltip', Slot);
     app.component('UPopover', Slot);
     app.component('UInput', Input);
@@ -183,13 +185,13 @@ async function draft(host: HTMLElement, text: string) {
         throw new Error('Missing composer');
     }
     input.value = text;
-    input.dispatchEvent(new Event('input', {bubbles: true}));
+    input.dispatchEvent(new Event('input', { bubbles: true }));
     await settle();
 }
 beforeEach(() => {
     localStorage.clear();
     vi.clearAllMocks();
-    current = createAssistantState({chat: chat()});
+    current = createAssistantState({ chat: chat() });
     api.getAssistantState.mockImplementation(async () => current);
     api.sendAssistantMessage.mockImplementation(async () => ({
         ok: true,
@@ -315,26 +317,26 @@ describe('assistant renderer on instance contract', () => {
         await draft(host, 'Use page 2');
         button(host, 'assistant.sendSteer').click();
         await settle();
-        expect(api.sendAssistantMessage).toHaveBeenCalledWith(expect.objectContaining({text: 'Use page 2'}));
+        expect(api.sendAssistantMessage).toHaveBeenCalledWith(expect.objectContaining({ text: 'Use page 2' }));
     });
 
     it('retries the failed turn with its own message and keeps the draft being typed', async () => {
         current.chat = chat([
-            item('first', 'user', 'First question', {turnId: 'turn-1'}),
+            item('first', 'user', 'First question', { turnId: 'turn-1' }),
             item('first-failure', 'system', 'First failed', {
                 turnId: 'turn-1',
                 status: 'failed',
                 errorEnvelope: envelope('First failed', true),
             }),
-            item('second', 'user', 'Second question', {turnId: 'turn-2'}),
-            item('second-reply', 'assistant', 'Answer', {turnId: 'turn-2'}),
+            item('second', 'user', 'Second question', { turnId: 'turn-2' }),
+            item('second-reply', 'assistant', 'Answer', { turnId: 'turn-2' }),
         ]);
         const host = mount();
         await settle();
         await draft(host, 'Half-typed follow-up');
         button(host, 'assistant.turnRetry').click();
         await settle();
-        expect(api.sendAssistantMessage).toHaveBeenCalledWith(expect.objectContaining({text: 'First question'}));
+        expect(api.sendAssistantMessage).toHaveBeenCalledWith(expect.objectContaining({ text: 'First question' }));
         expect((host.querySelector('.composer-input') as HTMLTextAreaElement).value).toBe('Half-typed follow-up');
     });
 
@@ -345,7 +347,7 @@ describe('assistant renderer on instance contract', () => {
                 status: 'failed',
                 errorEnvelope: envelope('Old failure', true),
             }),
-            item('newer', 'user', 'Newer question', {turnId: 'turn-2'}),
+            item('newer', 'user', 'Newer question', { turnId: 'turn-2' }),
         ]);
         const host = mount();
         await settle();
@@ -382,7 +384,7 @@ describe('assistant renderer on instance contract', () => {
         const host = mount();
         await settle();
         api.sendAssistantMessage.mockImplementation(async () => {
-            const old = createAssistantState({chat: chat()});
+            const old = createAssistantState({ chat: chat() });
             listener({
                 type: 'item',
                 sessionKey: 'codex:a',
@@ -418,7 +420,7 @@ describe('assistant renderer on instance contract', () => {
         await settle();
         expect(host.querySelector('.timeline-error')).toBeNull();
         expect(api.reportRuntimeError).toHaveBeenCalledOnce();
-        expect(api.reportRuntimeError).toHaveBeenCalledWith(expect.objectContaining({description: 'Another document is busy'}));
+        expect(api.reportRuntimeError).toHaveBeenCalledWith(expect.objectContaining({ description: 'Another document is busy' }));
         expect(host.querySelector('textarea')?.value).toBe('Try this');
     });
 
@@ -434,7 +436,7 @@ describe('assistant renderer on instance contract', () => {
             },
         ];
         current.chat = chat([
-            item('user', 'user', 'Read this', {attachments}),
+            item('user', 'user', 'Read this', { attachments }),
             item('error', 'system', 'Fallback', {
                 status: 'failed',
                 errorEnvelope: envelope('Retry this failure', true),
@@ -572,12 +574,12 @@ describe('assistant renderer on instance contract', () => {
                 id: 'codex-b',
                 label: 'B',
                 defaultModel: 'gpt-b',
-                models: [{id: 'gpt-b', label: 'GPT B'}],
+                models: [{ id: 'gpt-b', label: 'GPT B' }],
             }),
         );
-        const props = reactive<{activeTabId?: string; chatScope: IAgentAssistantChatScope}>({
+        const props = reactive<{ activeTabId?: string; chatScope: IAgentAssistantChatScope }>({
             activeTabId: 'tab-a',
-            chatScope: {...scope, tabId: requireTabId('tab-a')},
+            chatScope: { ...scope, tabId: requireTabId('tab-a') },
         });
         const host = mount(AgentAssistantPanel, props);
         await draft(host, 'Typed before discovery finished');
@@ -588,17 +590,17 @@ describe('assistant renderer on instance contract', () => {
         expect(host.querySelector('textarea')?.value).toBe('Typed before discovery finished');
         // Switching to a second tab keeps each tab's draft completely independent.
         props.activeTabId = 'tab-b';
-        props.chatScope = {...scope, key: 'b', title: 'b.pdf', tabId: requireTabId('tab-b')};
+        props.chatScope = { ...scope, key: 'b', title: 'b.pdf', tabId: requireTabId('tab-b') };
         await settle();
         expect(host.querySelector('textarea')?.value).toBe('');
         await draft(host, 'Draft for tab B');
         // Switching back to tab A restores tab A's draft intact.
         props.activeTabId = 'tab-a';
-        props.chatScope = {...scope, tabId: requireTabId('tab-a')};
+        props.chatScope = { ...scope, tabId: requireTabId('tab-a') };
         await settle();
         expect(host.querySelector('textarea')?.value).toBe('Typed before discovery finished');
         // Replacing the document in the SAME tab clears that tab's old draft.
-        props.chatScope = {...scope, key: 'c', title: 'c.pdf', tabId: requireTabId('tab-a')};
+        props.chatScope = { ...scope, key: 'c', title: 'c.pdf', tabId: requireTabId('tab-a') };
         await settle();
         expect(host.querySelector('textarea')?.value).toBe('');
     });
@@ -623,7 +625,7 @@ describe('assistant renderer on instance contract', () => {
     });
 
     it('never leaks the previous tab scope or header into another pending tab and preserves background stream updates', async () => {
-        api.getAssistantState.mockImplementation(async (request?: {scope?: IAgentAssistantChatScope | null}) => {
+        api.getAssistantState.mockImplementation(async (request?: { scope?: IAgentAssistantChatScope | null }) => {
             const reqScope = request?.scope ?? null;
             return createAssistantState({
                 chat: reqScope
@@ -646,7 +648,7 @@ describe('assistant renderer on instance contract', () => {
         }>({
             activeTabId: 'tab-a',
             activeDocumentName: 'a.pdf',
-            chatScope: {...scope, key: 'a', title: 'a.pdf', tabId: requireTabId('tab-a')},
+            chatScope: { ...scope, key: 'a', title: 'a.pdf', tabId: requireTabId('tab-a') },
             isChatScopePending: false,
         });
         const host = mount(AgentAssistantPanel, props);
@@ -662,7 +664,7 @@ describe('assistant renderer on instance contract', () => {
         expect(host.textContent).not.toContain('a.pdf');
 
         // Tab-b finishes opening, while tab-a streams an assistant answer in the background.
-        props.chatScope = {...scope, key: 'b', title: 'b.pdf', tabId: requireTabId('tab-b')};
+        props.chatScope = { ...scope, key: 'b', title: 'b.pdf', tabId: requireTabId('tab-b') };
         props.isChatScopePending = false;
         await settle();
         listener({
@@ -680,13 +682,13 @@ describe('assistant renderer on instance contract', () => {
                 chat: {
                     ...chat([item('bg-answer', 'assistant', 'Finished bookmarking A')]),
                     sessionKey: 'codex:a',
-                    scope: {...scope, key: 'a', title: 'a.pdf', tabId: requireTabId('tab-a')},
+                    scope: { ...scope, key: 'a', title: 'a.pdf', tabId: requireTabId('tab-a') },
                 },
             }),
         );
         props.activeTabId = 'tab-a';
         props.activeDocumentName = 'a.pdf';
-        props.chatScope = {...scope, key: 'a', title: 'a.pdf', tabId: requireTabId('tab-a')};
+        props.chatScope = { ...scope, key: 'a', title: 'a.pdf', tabId: requireTabId('tab-a') };
         await settle();
         expect(host.textContent).toContain('Finished bookmarking A');
     });
@@ -694,7 +696,7 @@ describe('assistant renderer on instance contract', () => {
     it('drops stale snapshots after switching scope', async () => {
         const first = Promise.withResolvers<IAssistantState>();
         api.getAssistantState.mockReturnValueOnce(first.promise);
-        const props = reactive({chatScope: scope});
+        const props = reactive({ chatScope: scope });
         const host = mount(AgentAssistantPanel, props);
         props.chatScope = {
             ...scope,
@@ -706,7 +708,7 @@ describe('assistant renderer on instance contract', () => {
             sessionKey: 'codex:b',
         };
         await settle();
-        first.resolve(createAssistantState({chat: chat([item('a', 'assistant', 'STALE')])}));
+        first.resolve(createAssistantState({ chat: chat([item('a', 'assistant', 'STALE')]) }));
         await settle();
         expect(host.textContent).not.toContain('STALE');
         expect(host.textContent).toContain('New document');
@@ -748,7 +750,7 @@ describe('composer keyboard and picker', () => {
             }),
         );
         expect(submit).not.toHaveBeenCalled();
-        input?.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter'}));
+        input?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
         expect(submit).toHaveBeenCalledOnce();
         expect(input?.disabled).toBe(false);
     });
@@ -763,8 +765,8 @@ describe('timeline presentation and following', () => {
                 toolName: 'read_page',
                 toolDetail: 'Page two',
             }),
-            item('answer', 'assistant', '**Partial**', {status: 'interrupted'}),
-            item('tool2', 'tool', '', {toolName: 'search'}),
+            item('answer', 'assistant', '**Partial**', { status: 'interrupted' }),
+            item('tool2', 'tool', '', { toolName: 'search' }),
         ];
         const host = mount(AssistantTimeline, {
             sessionKey: 'codex:a',
@@ -788,13 +790,13 @@ describe('timeline presentation and following', () => {
 
 it('#1608 reports a failed assistant preference write after a model choice', async () => {
     const messages: string[] = [];
-    api.reportRuntimeError.mockImplementation((presentation: {title: string; description?: string}) => {
+    api.reportRuntimeError.mockImplementation((presentation: { title: string; description?: string }) => {
         messages.push([presentation.title, presentation.description].filter(Boolean).join(' '));
     });
     current.instances[0] = createAssistantInstance({
         models: [
-            {id: 'gpt', label: 'GPT'},
-            {id: 'other', label: 'Other model'},
+            { id: 'gpt', label: 'GPT' },
+            { id: 'other', label: 'Other model' },
         ],
         defaultModel: 'gpt',
     });
@@ -840,14 +842,14 @@ describe('failed replies, provider status and presets', () => {
 
 describe('timeline viewport', () => {
     it('only intercepts plain Cmd/Ctrl+C for selected assistant text, ignoring Shift+Cmd+C and Ctrl+Cmd+C', async () => {
-        current = createAssistantState({chat: chat([item('answer', 'assistant', 'Selectable assistant text')])});
+        current = createAssistantState({ chat: chat([item('answer', 'assistant', 'Selectable assistant text')]) });
         const write = vi.fn(async () => {});
         const execCommand = vi.fn(() => true);
         const previousClipboard = Object.getOwnPropertyDescriptor(window.navigator, 'clipboard');
         const previousExecCommand = Object.getOwnPropertyDescriptor(document, 'execCommand');
         Object.defineProperty(window.navigator, 'clipboard', {
             configurable: true,
-            value: {write},
+            value: { write },
         });
         Object.defineProperty(document, 'execCommand', {
             configurable: true,
@@ -864,12 +866,12 @@ describe('timeline viewport', () => {
             selectionObj?.addRange(range);
 
             for (const init of [
-                {key: 'C', code: 'KeyC', metaKey: true, shiftKey: true},
-                {key: 'C', code: 'KeyC', ctrlKey: true, shiftKey: true},
-                {key: 'c', code: 'KeyC', ctrlKey: true, metaKey: true},
-                {key: 'c', code: 'KeyC', metaKey: true, altKey: true},
+                { key: 'C', code: 'KeyC', metaKey: true, shiftKey: true },
+                { key: 'C', code: 'KeyC', ctrlKey: true, shiftKey: true },
+                { key: 'c', code: 'KeyC', ctrlKey: true, metaKey: true },
+                { key: 'c', code: 'KeyC', metaKey: true, altKey: true },
             ]) {
-                const event = new KeyboardEvent('keydown', {...init, bubbles: true, cancelable: true});
+                const event = new KeyboardEvent('keydown', { ...init, bubbles: true, cancelable: true });
                 message.dispatchEvent(event);
                 expect(event.defaultPrevented, JSON.stringify(init)).toBe(false);
             }
@@ -903,12 +905,12 @@ describe('timeline viewport', () => {
     });
 
     it('clears model selection instead of falling back to hidden models when all models on a provider are hidden', async () => {
-        const {resolveAssistantSelection} = await import('@app/modules/agent-panel/utils/assistantSelectionPreference');
+        const { resolveAssistantSelection } = await import('@app/modules/agent-panel/utils/assistantSelectionPreference');
         const codexHidden = createAssistantInstance({
             id: 'codex',
             models: [
-                {id: 'gpt-6', label: 'GPT-6'},
-                {id: 'gpt-6-mini', label: 'GPT-6 Mini'},
+                { id: 'gpt-6', label: 'GPT-6' },
+                { id: 'gpt-6-mini', label: 'GPT-6 Mini' },
             ],
             hiddenModels: ['gpt-6', 'gpt-6-mini'],
             defaultModel: null,
@@ -916,17 +918,17 @@ describe('timeline viewport', () => {
         const claudeVisible = createAssistantInstance({
             id: 'claude',
             driver: 'claude',
-            models: [{id: 'sonnet', label: 'Sonnet'}],
+            models: [{ id: 'sonnet', label: 'Sonnet' }],
             defaultModel: 'sonnet',
         });
         // Explicit selection on codex with all models hidden clears model instead of picking a hidden model.
         expect(
             resolveAssistantSelection(
-                {instanceId: 'codex', model: 'gpt-6', effort: 'medium', speedMode: 'standard'},
+                { instanceId: 'codex', model: 'gpt-6', effort: 'medium', speedMode: 'standard' },
                 [codexHidden, claudeVisible],
                 null,
             ),
-        ).toMatchObject({instanceId: 'codex', model: ''});
+        ).toMatchObject({ instanceId: 'codex', model: '' });
         // Unspecified selection prefers the provider that has visible models.
         expect(resolveAssistantSelection(null, [codexHidden, claudeVisible], null)).toMatchObject({
             instanceId: 'claude',

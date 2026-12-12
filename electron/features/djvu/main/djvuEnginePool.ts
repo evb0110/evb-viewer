@@ -1,17 +1,17 @@
-import {readWasmFileIdentity, WasmIntegrityError, isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
-import {randomUUID} from 'node:crypto';
-import {existsSync} from 'node:fs';
-import {lstat, mkdtemp, open, rm, type FileHandle} from 'node:fs/promises';
-import {dirname, join} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import { readWasmFileIdentity, WasmIntegrityError, isWasmIntegrityError } from '@node-runtime/verifiedWasmLoader';
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { lstat, mkdtemp, open, rm, type FileHandle } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as electron from 'electron';
 import {
     DJVU_RENDER_MIN_RESIDENT_BYTES,
     DJVU_RENDER_SERIALIZE_THRESHOLD_BYTES,
     estimateDjvuRenderResidentBytes,
 } from '@contracts/djvuEngine';
-import {resolveConstrainedIdleStatefulLaneTtlMs, type IHostResourceProfileSnapshot} from '@contracts/hostResourceProfile';
-import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
+import { resolveConstrainedIdleStatefulLaneTtlMs, type IHostResourceProfileSnapshot } from '@contracts/hostResourceProfile';
+import { getHostResourceProfileSnapshot } from '@electron/resources/hostResourceProfile';
 import {
     getActiveJobBrokerLease,
     getConfiguredMainJobBroker,
@@ -20,9 +20,9 @@ import {
     type IJobResourceVector,
     type TTerminationProofSink,
 } from '@electron/resources/jobBroker';
-import {abortErrorFromSignal, raceWithAbortSignal} from '@electron/utils/abort';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {createLogger} from '@electron/utils/createLogger';
+import { abortErrorFromSignal, raceWithAbortSignal } from '@electron/utils/abort';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { createLogger } from '@electron/utils/createLogger';
 import {
     notifyDesktopEngineFamilyLaneIdle,
     openDesktopEngineLane,
@@ -30,11 +30,11 @@ import {
     type IDesktopEngineLane,
     type IOpenDesktopEngineLaneOptions,
 } from '@electron/utils/desktopEngineHostClient';
-import {isDesktopEngineHostError, type IDesktopEngineLaneStartDescriptor} from '@electron/utils/desktopEngineHostProtocol';
-import {getErrorMessage} from '@electron/utils/error';
-import {isSameFileIdentity, type IFileIdentity} from '@electron/utils/fileIdentity';
-import {captureManagedScratchTerminationProofSink} from '@electron/utils/managedScratchTemp';
-import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
+import { isDesktopEngineHostError, type IDesktopEngineLaneStartDescriptor } from '@electron/utils/desktopEngineHostProtocol';
+import { getErrorMessage } from '@electron/utils/error';
+import { isSameFileIdentity, type IFileIdentity } from '@electron/utils/fileIdentity';
+import { captureManagedScratchTerminationProofSink } from '@electron/utils/managedScratchTemp';
+import { markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
 import {
     DJVU_ENGINE_MAX_RESPONSE_BYTES,
     type IDjvuEngineStagedResponse,
@@ -150,7 +150,7 @@ interface IDjvuPoolWorker {
 
 /** The DjVuLibre WASM engine bundled beside the renderer (unpacked from ASAR in packaged builds). */
 export function resolveDjvuEngineDir() {
-    if ((electron as {app?: {isPackaged?: boolean}}).app?.isPackaged === true) {
+    if ((electron as { app?: { isPackaged?: boolean } }).app?.isPackaged === true) {
         return join(process.resourcesPath, 'app.asar.unpacked', 'nuxt-output', 'public', 'wasm');
     }
     const candidates = [
@@ -245,7 +245,7 @@ async function readAuthorizedStagedJsonResponse(
         if (cancelSignal?.aborted) {
             throw abortErrorFromSignal(cancelSignal);
         }
-        const entryStat = await raceWithAbortSignal(lstat(expectedPath, {bigint: true}), cancelSignal);
+        const entryStat = await raceWithAbortSignal(lstat(expectedPath, { bigint: true }), cancelSignal);
         if (entryStat.isSymbolicLink() || !entryStat.isFile()) {
             throw new Error('DjVu staged response path is not a regular file');
         }
@@ -260,10 +260,10 @@ async function readAuthorizedStagedJsonResponse(
             void openPromise
                 .then((opened) => opened.close().catch(() => undefined))
                 .catch(() => undefined)
-                .then(() => rm(expectedPath, {force: true}).catch(() => undefined));
+                .then(() => rm(expectedPath, { force: true }).catch(() => undefined));
             throw error;
         }
-        const fdStatPromise = handle.stat({bigint: true});
+        const fdStatPromise = handle.stat({ bigint: true });
         let fdStat;
         try {
             fdStat = await raceWithAbortSignal(fdStatPromise, cancelSignal);
@@ -274,7 +274,7 @@ async function readAuthorizedStagedJsonResponse(
             void fdStatPromise
                 .catch(() => undefined)
                 .then(() => handleToClose.close().catch(() => undefined))
-                .then(() => rm(expectedPath, {force: true}).catch(() => undefined));
+                .then(() => rm(expectedPath, { force: true }).catch(() => undefined));
             throw error;
         }
         if (!fdStat.isFile()) {
@@ -299,7 +299,7 @@ async function readAuthorizedStagedJsonResponse(
             const readPromise = handle.read(buffer, offset, toRead, offset);
             let bytesRead: number;
             try {
-                ({bytesRead} = await raceWithAbortSignal(readPromise, cancelSignal));
+                ({ bytesRead } = await raceWithAbortSignal(readPromise, cancelSignal));
             } catch (error) {
                 const handleToClose = handle;
                 handle = null;
@@ -307,7 +307,7 @@ async function readAuthorizedStagedJsonResponse(
                 void readPromise
                     .catch(() => undefined)
                     .then(() => handleToClose.close().catch(() => undefined))
-                    .then(() => rm(expectedPath, {force: true}).catch(() => undefined));
+                    .then(() => rm(expectedPath, { force: true }).catch(() => undefined));
                 throw error;
             }
             if (bytesRead <= 0) {
@@ -328,7 +328,7 @@ async function readAuthorizedStagedJsonResponse(
             await handle.close().catch(() => undefined);
         }
         if (!deferredCleanup) {
-            await rm(expectedPath, {force: true}).catch(() => undefined);
+            await rm(expectedPath, { force: true }).catch(() => undefined);
         }
     }
 }
@@ -413,7 +413,7 @@ class DjvuEnginePool {
 
     private scheduleResponseCleanupAfterExit(exitProof: Promise<boolean>, responsePath: string) {
         const cleanup = exitProof
-            .then(() => rm(responsePath, {force: true}).catch(() => undefined))
+            .then(() => rm(responsePath, { force: true }).catch(() => undefined))
             .finally(() => {
                 this.pendingResponseCleanups.delete(cleanup);
             });
@@ -456,7 +456,7 @@ class DjvuEnginePool {
                 docPages.delete(oldestPage);
             }
         }
-        docPages.set(pageNumber, {width, height});
+        docPages.set(pageNumber, { width, height });
     }
 
     private getCachedPageSize(djvuPath: string, pageNumber: number): IDjvuPageDimensions | undefined {
@@ -465,7 +465,7 @@ class DjvuEnginePool {
 
     private recordResultPageSizes(payload: TDjvuEngineRequestPayload, result: unknown) {
         if (payload.type === 'getPageInfo' && result && typeof result === 'object') {
-            const info = result as {width?: unknown; height?: unknown};
+            const info = result as { width?: unknown; height?: unknown };
             if (typeof info.width === 'number' && typeof info.height === 'number') {
                 this.recordPageSize(payload.djvuPath, payload.pageNumber, info.width, info.height);
             }
@@ -474,7 +474,7 @@ class DjvuEnginePool {
         if (payload.type === 'getPageSizes' && Array.isArray(result)) {
             const pageNumbers = payload.pageNumbers;
             for (let index = 0; index < result.length; index += 1) {
-                const item = result[index] as {width?: unknown; height?: unknown} | undefined;
+                const item = result[index] as { width?: unknown; height?: unknown } | undefined;
                 const pageNumber = pageNumbers ? pageNumbers[index] : index + 1;
                 if (pageNumber !== undefined && item && typeof item.width === 'number' && typeof item.height === 'number') {
                     this.recordPageSize(payload.djvuPath, pageNumber, item.width, item.height);
@@ -483,7 +483,7 @@ class DjvuEnginePool {
             return;
         }
         if (payload.type === 'getPageStructures' && Array.isArray(result)) {
-            for (const item of result as Array<{pageNumber?: unknown; info?: {width?: unknown; height?: unknown} | null}>) {
+            for (const item of result as Array<{ pageNumber?: unknown; info?: { width?: unknown; height?: unknown } | null }>) {
                 if (
                     typeof item?.pageNumber === 'number' &&
                     item.info &&
@@ -522,7 +522,7 @@ class DjvuEnginePool {
         return DJVU_RENDER_MIN_RESIDENT_BYTES;
     }
 
-    private endWorker(entry: IDjvuPoolWorker): {terminationAttempt: Promise<boolean>; exitProof: Promise<boolean>} {
+    private endWorker(entry: IDjvuPoolWorker): { terminationAttempt: Promise<boolean>; exitProof: Promise<boolean> } {
         if (entry.terminationAttempt) {
             return {
                 terminationAttempt: entry.terminationAttempt,
@@ -588,7 +588,7 @@ class DjvuEnginePool {
         };
     }
 
-    private parkWorker(entry: IDjvuPoolWorker): {terminationAttempt: Promise<boolean>; exitProof: Promise<boolean>} | null {
+    private parkWorker(entry: IDjvuPoolWorker): { terminationAttempt: Promise<boolean>; exitProof: Promise<boolean> } | null {
         if (entry.ending || entry.exited || entry.lane.exited || this.closed || entry.heapBytes > ENGINE_HIGH_WATER_HEAP_BYTES) {
             return this.endWorker(entry);
         }
@@ -611,11 +611,11 @@ class DjvuEnginePool {
             wasm: {
                 role: 'djvu',
                 filePath: wasmPath,
-                ...(expectedFileIdentity !== null ? {expectedFileIdentity} : {}),
+                ...(expectedFileIdentity !== null ? { expectedFileIdentity } : {}),
                 cache: true,
             },
             resourceLimits: WORKER_RESOURCE_LIMITS,
-            workerData: {engineDir},
+            workerData: { engineDir },
         };
     }
 
@@ -709,7 +709,7 @@ class DjvuEnginePool {
                             continue;
                         }
                         const lane = this.openLane(startDescriptor, {
-                            ...(signal === undefined ? {} : {signal}),
+                            ...(signal === undefined ? {} : { signal }),
                         });
                         const entry = this.createPoolEntry(lane);
                         entry.lastDjvuPath = djvuPath;
@@ -721,7 +721,7 @@ class DjvuEnginePool {
                         try {
                             await raceWithAbortSignal(lane.ready, signal);
                         } catch (error) {
-                            const {terminationAttempt, exitProof} = this.endWorker(entry);
+                            const { terminationAttempt, exitProof } = this.endWorker(entry);
                             if (serializeLargeRender) {
                                 void exitProof.then(() => {
                                     this.largeRenderActive = false;
@@ -745,7 +745,7 @@ class DjvuEnginePool {
                                 : markUnprovenNativeTermination(resolvedError, 'DjVu engine lane termination could not be confirmed');
                         }
                         if (this.closed) {
-                            const {exitProof} = this.endWorker(entry);
+                            const { exitProof } = this.endWorker(entry);
                             if (serializeLargeRender) {
                                 void exitProof.then(() => {
                                     this.largeRenderActive = false;
@@ -769,7 +769,7 @@ class DjvuEnginePool {
                         resolveWaiter();
                     };
                     this.waiters.push(wake);
-                    signal?.addEventListener('abort', wake, {once: true});
+                    signal?.addEventListener('abort', wake, { once: true });
                 });
             }
         } catch (error) {
@@ -781,7 +781,7 @@ class DjvuEnginePool {
     }
 
     public async request<TType extends TDjvuEngineWorkerRequest['type']>(
-        payload: TDjvuEngineRequestPayloadMap[TType] & {type: TType},
+        payload: TDjvuEngineRequestPayloadMap[TType] & { type: TType },
         options: {
             signal?: AbortSignal;
             timeoutMs?: number;
@@ -795,7 +795,7 @@ class DjvuEnginePool {
             typedPayload.pageNumbers !== undefined &&
             typedPayload.pageNumbers.length > DJVU_ENGINE_MAX_PAGE_NUMBERS_PER_REQUEST
         ) {
-            const {pageNumbers} = typedPayload;
+            const { pageNumbers } = typedPayload;
             const timeoutMs = options.timeoutMs ?? ENGINE_TASK_TIMEOUT_MS;
             const started = performance.now();
             const combined: unknown[] = [];
@@ -810,7 +810,7 @@ class DjvuEnginePool {
                 const slicePayload = {
                     ...typedPayload,
                     pageNumbers: pageNumbers.slice(offset, offset + DJVU_ENGINE_MAX_PAGE_NUMBERS_PER_REQUEST),
-                } as unknown as TDjvuEngineRequestPayloadMap[TType] & {type: TType};
+                } as unknown as TDjvuEngineRequestPayloadMap[TType] & { type: TType };
                 const sliceResult = await this.requestSingle<TType>(slicePayload, {
                     ...options,
                     timeoutMs: remainingTimeoutMs,
@@ -823,7 +823,7 @@ class DjvuEnginePool {
     }
 
     private async requestSingle<TType extends TDjvuEngineWorkerRequest['type']>(
-        payload: TDjvuEngineRequestPayloadMap[TType] & {type: TType},
+        payload: TDjvuEngineRequestPayloadMap[TType] & { type: TType },
         options: {
             signal?: AbortSignal;
             timeoutMs?: number;
@@ -831,7 +831,7 @@ class DjvuEnginePool {
             serializeLargeRender?: boolean;
         } = {},
     ): Promise<TDjvuEngineResultMap[TType]> {
-        const {signal, timeoutMs = ENGINE_TASK_TIMEOUT_MS, onTerminationProof, serializeLargeRender = false} = options;
+        const { signal, timeoutMs = ENGINE_TASK_TIMEOUT_MS, onTerminationProof, serializeLargeRender = false } = options;
         if (signal?.aborted) {
             throw abortErrorFromSignal(signal);
         }
@@ -867,7 +867,7 @@ class DjvuEnginePool {
             this.wakeWaiters();
         };
         const id = this.nextId++;
-        const {lane} = entry;
+        const { lane } = entry;
         const responsePath = responseDir !== undefined ? join(responseDir, `djvu-reply-${id}-${randomUUID()}.json`) : undefined;
 
         return new Promise<TDjvuEngineResultMap[TType]>((resolvePromise, rejectPromise) => {
@@ -910,7 +910,7 @@ class DjvuEnginePool {
                 }
                 terminating = true;
                 cleanup();
-                const {terminationAttempt, exitProof} = this.endWorker(entry);
+                const { terminationAttempt, exitProof } = this.endWorker(entry);
                 if (responsePath !== undefined) {
                     this.scheduleResponseCleanupAfterExit(exitProof, responsePath);
                 }
@@ -950,14 +950,14 @@ class DjvuEnginePool {
                 const settleReply = async (provenRetirement: boolean) => {
                     if (settled) {
                         if (responsePath !== undefined) {
-                            await rm(responsePath, {force: true}).catch(() => undefined);
+                            await rm(responsePath, { force: true }).catch(() => undefined);
                         }
                         return;
                     }
                     const cancelError = pendingAbortError ?? (signal?.aborted ? abortErrorFromSignal(signal) : null);
                     if (cancelError !== null) {
                         if (responsePath !== undefined) {
-                            await rm(responsePath, {force: true}).catch(() => undefined);
+                            await rm(responsePath, { force: true }).catch(() => undefined);
                         }
                         const abortErr = provenRetirement
                             ? cancelError
@@ -968,7 +968,7 @@ class DjvuEnginePool {
                     if (reply.ok) {
                         if (!provenRetirement) {
                             if (responsePath !== undefined) {
-                                await rm(responsePath, {force: true}).catch(() => undefined);
+                                await rm(responsePath, { force: true }).catch(() => undefined);
                             }
                             finish(
                                 markUnprovenNativeTermination(
@@ -1019,7 +1019,7 @@ class DjvuEnginePool {
                         finish(null, resolvedResult as TDjvuEngineResultMap[TType]);
                     } else {
                         if (responsePath !== undefined) {
-                            await rm(responsePath, {force: true}).catch(() => undefined);
+                            await rm(responsePath, { force: true }).catch(() => undefined);
                         }
                         const workerError =
                             reply.errorCode === 'wasm-integrity'
@@ -1062,7 +1062,7 @@ class DjvuEnginePool {
                 const cause = isDesktopEngineHostError(error) || isWasmIntegrityError(error) ? error : error;
                 failAfterExit(
                     pendingAbortError ??
-                        (isWasmIntegrityError(cause) ? cause : new Error(`DjVu engine worker failed: ${cause.message}`, {cause})),
+                        (isWasmIntegrityError(cause) ? cause : new Error(`DjVu engine worker failed: ${cause.message}`, { cause })),
                 );
             };
             const onExit = (code: number) => {
@@ -1073,7 +1073,7 @@ class DjvuEnginePool {
                         (hostFailure
                             ? isWasmIntegrityError(hostFailure)
                                 ? hostFailure
-                                : new Error(`DjVu engine worker exited with code ${code}: ${hostFailure.message}`, {cause: hostFailure})
+                                : new Error(`DjVu engine worker exited with code ${code}: ${hostFailure.message}`, { cause: hostFailure })
                             : new Error(`DjVu engine worker exited with code ${code}`)),
                 );
             };
@@ -1096,7 +1096,7 @@ class DjvuEnginePool {
                 pendingAbortError = abortError;
                 clearTimeout(timer);
                 try {
-                    lane.cancel({requestId: id, reason: abortError.message});
+                    lane.cancel({ requestId: id, reason: abortError.message });
                 } catch {
                     // Lane may already be closing.
                 }
@@ -1129,7 +1129,7 @@ class DjvuEnginePool {
             lane.on('message', onMessage);
             lane.on('error', onError);
             lane.on('exit', onExit);
-            signal?.addEventListener('abort', onAbort, {once: true});
+            signal?.addEventListener('abort', onAbort, { once: true });
 
             if (signal?.aborted) {
                 const retirement = this.parkWorker(entry);
@@ -1181,7 +1181,7 @@ class DjvuEnginePool {
                           }
                         : {}),
                 } as TDjvuEngineWireRequest;
-                lane.postMessage(wireRequest, {requestId: id});
+                lane.postMessage(wireRequest, { requestId: id });
             } catch (error) {
                 failAfterExit(error instanceof Error ? error : new Error(getErrorMessage(error)));
             }
@@ -1210,7 +1210,7 @@ class DjvuEnginePool {
             void Promise.allSettled([...exitProofs, ...this.pendingResponseCleanups]).then(async () => {
                 const resolvedDir = dirToRemove ?? (pendingDir ? await pendingDir.catch(() => null) : null);
                 if (resolvedDir !== null) {
-                    await rm(resolvedDir, {recursive: true, force: true}).catch(() => undefined);
+                    await rm(resolvedDir, { recursive: true, force: true }).catch(() => undefined);
                 }
             });
         }
@@ -1233,7 +1233,7 @@ export function setDjvuEngineLaneFactoryForTests(factory: TDjvuEngineLaneFactory
 }
 
 export async function runDjvuEngine<TType extends TDjvuEngineWorkerRequest['type']>(
-    payload: TDjvuEngineRequestPayloadMap[TType] & {type: TType},
+    payload: TDjvuEngineRequestPayloadMap[TType] & { type: TType },
     options: TRunDjvuEngineOptions,
 ): Promise<TDjvuEngineResultMap[TType]> {
     const signal = options.signal;
@@ -1253,9 +1253,9 @@ export async function runDjvuEngine<TType extends TDjvuEngineWorkerRequest['type
 
     if (heldLease !== undefined || configuredBroker === null) {
         return pool.request<TType>(payload, {
-            ...(signal === undefined ? {} : {signal}),
-            ...(timeoutMs === undefined ? {} : {timeoutMs}),
-            ...(callerTerminationProof === undefined ? {} : {onTerminationProof: callerTerminationProof}),
+            ...(signal === undefined ? {} : { signal }),
+            ...(timeoutMs === undefined ? {} : { timeoutMs }),
+            ...(callerTerminationProof === undefined ? {} : { onTerminationProof: callerTerminationProof }),
             serializeLargeRender,
         });
     }
@@ -1279,15 +1279,15 @@ export async function runDjvuEngine<TType extends TDjvuEngineWorkerRequest['type
                 admissionClass: 'leaf',
                 resources: leafResources,
                 memoryAdmissionTimeoutMs: options.memoryAdmissionTimeoutMs === undefined ? null : options.memoryAdmissionTimeoutMs,
-                ...(signal === undefined ? {} : {signal}),
+                ...(signal === undefined ? {} : { signal }),
             },
-            ({onTerminationProof}) => {
+            ({ onTerminationProof }) => {
                 admitted = true;
                 const mergedProof = mergeTerminationProofSinks(onTerminationProof, options.onTerminationProof);
                 return pool.request<TType>(payload, {
-                    ...(signal === undefined ? {} : {signal}),
-                    ...(timeoutMs === undefined ? {} : {timeoutMs}),
-                    ...(mergedProof === undefined ? {} : {onTerminationProof: mergedProof}),
+                    ...(signal === undefined ? {} : { signal }),
+                    ...(timeoutMs === undefined ? {} : { timeoutMs }),
+                    ...(mergedProof === undefined ? {} : { onTerminationProof: mergedProof }),
                     serializeLargeRender,
                 });
             },
