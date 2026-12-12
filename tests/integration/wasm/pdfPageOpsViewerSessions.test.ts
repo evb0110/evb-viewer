@@ -1,25 +1,25 @@
-import {renameSync, statSync, writeFileSync} from 'node:fs';
-import {mkdtemp, rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {PDFDocument, StandardFonts} from 'pdf-lib';
-import {afterEach, beforeEach, describe, expect, it} from 'vitest';
-import {FILE_REQUEST_HEADER, OPERATION_CODES} from '@contracts/browserPageOpsWasm.generated';
-import type {TPdfViewerData} from '@contracts/pdfViewerData';
+import { renameSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { FILE_REQUEST_HEADER, OPERATION_CODES } from '@contracts/browserPageOpsWasm.generated';
+import type { TPdfViewerData } from '@contracts/pdfViewerData';
 import {
     createPdfPageOpsWasmRunner,
     executeDesktopPageOpsRequest,
     PAGE_OPS_VIEWER_SESSIONS,
     type IPdfPageOpsWasmRunner,
 } from '@node-runtime/pdfPageOpsWasmRunner';
-import {loadStagedWasmFixture} from '../stagedWasmFixture';
+import { loadStagedWasmFixture } from '../stagedWasmFixture';
 
 /** A one-page PDF painting `word`; words of one length give files of one length. */
 async function pdfWith(word: string, size: [number, number] = [612, 792]): Promise<Uint8Array> {
     const document = await PDFDocument.create();
     const font = await document.embedFont(StandardFonts.Helvetica);
-    document.addPage(size).drawText(word, {font, size: 18, x: 72, y: 700});
-    return document.save({useObjectStreams: false});
+    document.addPage(size).drawText(word, { font, size: 18, x: 72, y: 700 });
+    return document.save({ useObjectStreams: false });
 }
 
 interface IObservedFrame {
@@ -36,7 +36,7 @@ describe('page-ops viewer sessions', () => {
 
     beforeEach(async () => {
         root = await mkdtemp(join(tmpdir(), 'viewer-sessions-'));
-        const {module} = loadStagedWasmFixture('public/wasm/evb-pdf-page-ops.wasm');
+        const { module } = loadStagedWasmFixture('public/wasm/evb-pdf-page-ops.wasm');
         runner = createPdfPageOpsWasmRunner(module);
         frames = [];
         observed = {
@@ -55,14 +55,14 @@ describe('page-ops viewer sessions', () => {
 
     afterEach(async () => {
         runner.dispose();
-        await rm(root, {recursive: true, force: true});
+        await rm(root, { recursive: true, force: true });
     });
 
     function readText(inputPath: string): string {
         const reply = executeDesktopPageOpsRequest(observed, {
             kind: 'readViewerData',
             inputPath,
-            query: {kind: 'text', pageNumber: 1, options: {}},
+            query: { kind: 'text', pageNumber: 1, options: {} },
         }) as TPdfViewerData;
         if (reply.kind !== 'text') {
             throw new Error(`Unexpected ${reply.kind} reply`);
@@ -74,7 +74,7 @@ describe('page-ops viewer sessions', () => {
         const reply = executeDesktopPageOpsRequest(observed, {
             kind: 'readViewerData',
             inputPath,
-            query: {kind: 'page', pageNumber: 1},
+            query: { kind: 'page', pageNumber: 1 },
         }) as TPdfViewerData;
         if (reply.kind !== 'page') {
             throw new Error(`Unexpected ${reply.kind} reply`);

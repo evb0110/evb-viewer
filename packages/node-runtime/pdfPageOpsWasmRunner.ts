@@ -24,9 +24,9 @@ import {
     readExpectedDesktopWasmSha256,
     readWasmFileIdentitySync,
 } from './verifiedWasmLoader';
-import {execFileSync} from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import * as v from 'valibot';
-import {assertNever} from '@contracts/assertNever';
+import { assertNever } from '@contracts/assertNever';
 import {
     CLASSIFY_PAGE_IMAGES_REPORT_SCHEMA,
     INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA,
@@ -34,7 +34,7 @@ import {
     REPLACE_PAGE_IMAGES_REPORT_SCHEMA,
     SCAN_CLEANUP_PAGE_OPS_REPORT_SCHEMA,
 } from '@contracts/browserPageOpsWriters';
-import {decodePageGeometry} from '@contracts/decodePageGeometry';
+import { decodePageGeometry } from '@contracts/decodePageGeometry';
 import {
     PDF_CONFORMANCE_FACTS_SCHEMA,
     PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES,
@@ -44,12 +44,12 @@ import {
     type TDesktopPageOpsMutations,
     type TDesktopPageOpsRequest,
 } from '@contracts/desktopPdfPageOps';
-import {PDF_PRINT_LAYOUT_REPORT_SCHEMA} from '@contracts/documentsPlatformFeatureSchemas';
-import {PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS, normalizePdfNativeTextBoxAppearanceMetadata} from '@contracts/nativePdfTextBoxAppearance';
-import {PDF_APPEND_ADMISSION_SCHEMA} from '@contracts/pdfAppendAdmission';
-import {PDF_DECRYPT_PASSWORD_MAX_BYTES} from '@contracts/pdfDecryptSchemas';
-import {encodeOcrTextVisibilityTail, PDF_OCR_TEXT_VISIBILITY_REPORT_SCHEMA} from '@contracts/pdfOcrTextVisibility';
-import {PDF_PAGE_DISPLAY_LIST_SCHEMA} from '@contracts/pdfPageDisplayList';
+import { PDF_PRINT_LAYOUT_REPORT_SCHEMA } from '@contracts/documentsPlatformFeatureSchemas';
+import { PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS, normalizePdfNativeTextBoxAppearanceMetadata } from '@contracts/nativePdfTextBoxAppearance';
+import { PDF_APPEND_ADMISSION_SCHEMA } from '@contracts/pdfAppendAdmission';
+import { PDF_DECRYPT_PASSWORD_MAX_BYTES } from '@contracts/pdfDecryptSchemas';
+import { encodeOcrTextVisibilityTail, PDF_OCR_TEXT_VISIBILITY_REPORT_SCHEMA } from '@contracts/pdfOcrTextVisibility';
+import { PDF_PAGE_DISPLAY_LIST_SCHEMA } from '@contracts/pdfPageDisplayList';
 import {
     PDF_PAGE_IMAGE_MAX_PIXELS,
     PDF_PAGE_IMAGE_REPORT_SCHEMA,
@@ -69,9 +69,9 @@ import {
     PDF_DECRYPT_OUTCOME_SCHEMA_VERSION,
     type TPdfNativeSaveReportWire,
 } from '@contracts/pdfPageOpsWire.generated';
-import {isRecord} from '@contracts/runtimeGuards';
-import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
-import {randomFillSync, randomUUID} from 'node:crypto';
+import { isRecord } from '@contracts/runtimeGuards';
+import type { IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
+import { randomFillSync, randomUUID } from 'node:crypto';
 import {
     chmodSync,
     closeSync,
@@ -94,8 +94,8 @@ import {
     unlinkSync,
     writeSync,
 } from 'node:fs';
-import {tmpdir, totalmem} from 'node:os';
-import {basename, dirname, join, resolve} from 'node:path';
+import { tmpdir, totalmem } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import {
     BYTES_HEADER,
     FILE_REQUEST_HEADER,
@@ -112,12 +112,12 @@ import {
     U32_BYTES,
     WRITTEN_HEADER,
 } from '@contracts/browserPageOpsWasm.generated';
-import {admitNativeWasmTool, type INativeWasmStandardExports} from '@contracts/admitNativeWasmTool';
-import {getCheckedWasmMemoryView} from '@contracts/getCheckedWasmMemoryView';
-import {NATIVE_ERROR_ENVELOPE_SCHEMA, type INativeErrorEnvelope} from '@contracts/nativeErrors';
-import {decodeSerializableErrorEnvelope} from '@contracts/serializableError';
-import {decodePdfViewerSliceResponse, encodePdfViewerSliceOptions, renderPdfPageTile} from '@wasm-runtime/pdfPageTile';
-import type {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
+import { admitNativeWasmTool, type INativeWasmStandardExports } from '@contracts/admitNativeWasmTool';
+import { getCheckedWasmMemoryView } from '@contracts/getCheckedWasmMemoryView';
+import { NATIVE_ERROR_ENVELOPE_SCHEMA, type INativeErrorEnvelope } from '@contracts/nativeErrors';
+import { decodeSerializableErrorEnvelope } from '@contracts/serializableError';
+import { decodePdfViewerSliceResponse, encodePdfViewerSliceOptions, renderPdfPageTile } from '@wasm-runtime/pdfPageTile';
+import type { WasmJobCollector } from '@wasm-runtime/wasmJobTelemetry';
 
 const MIB = 1024 * 1024;
 const FOUR_GIB = 4 * 1024 * MIB;
@@ -196,7 +196,7 @@ interface IHostExtentState {
     /** The first unsupported write: further mutations are refused and the pass replays on the ordinary path. */
     replay: AppendExtentUnsupportedError | null;
     /** The first host fault; the guest sees only -1, so a nominal guest success cannot clear it. */
-    fault: {error: unknown} | null;
+    fault: { error: unknown } | null;
     sealed: IExtentSegment | null;
 }
 
@@ -215,13 +215,13 @@ interface IFileWitness {
     ino: number;
 }
 
-type TPdfPageOpsWasmExports = INativeWasmStandardExports & {clearOutput: () => void};
+type TPdfPageOpsWasmExports = INativeWasmStandardExports & { clearOutput: () => void };
 
 function readExports(exports: WebAssembly.Exports): TPdfPageOpsWasmExports {
     const admitted = admitNativeWasmTool(exports, {
         prefix: 'evb_pdf_page_ops',
         runExport: 'run',
-        extraFunctions: {evb_pdf_page_ops_append_admission: 2, evb_pdf_page_ops_clear_output: 0},
+        extraFunctions: { evb_pdf_page_ops_append_admission: 2, evb_pdf_page_ops_clear_output: 0 },
     });
     if (!admitted.ok) {
         throw new PdfPageOpsNativeError(
@@ -230,7 +230,7 @@ function readExports(exports: WebAssembly.Exports): TPdfPageOpsWasmExports {
         );
     }
     const clearOutput = admitted.extra.evb_pdf_page_ops_clear_output;
-    return {...admitted.tool, clearOutput: () => void clearOutput()};
+    return { ...admitted.tool, clearOutput: () => void clearOutput() };
 }
 
 function readErrorEnvelope(tool: INativeWasmStandardExports, resultCode: number): INativeErrorEnvelope {
@@ -240,7 +240,7 @@ function readErrorEnvelope(tool: INativeWasmStandardExports, resultCode: number)
             ? null
             : textDecoder.decode(getCheckedWasmMemoryView(tool.memory, tool.errorPtr(), length, 'evb-pdf-page-ops').slice());
     return (
-        decodeSerializableErrorEnvelope(encoded, NATIVE_ERROR_ENVELOPE_SCHEMA, {allowBareJsonString: true}) ?? {
+        decodeSerializableErrorEnvelope(encoded, NATIVE_ERROR_ENVELOPE_SCHEMA, { allowBareJsonString: true }) ?? {
             code: 'native-failure',
             message: encoded ?? `evb-pdf-page-ops failed with result code ${resultCode}`,
         }
@@ -603,7 +603,7 @@ function isApfsDeviceSync(dev: number, directoryPath: string): boolean {
     }
     let isApfs = false;
     try {
-        execFileSync('/bin/df', ['-T', 'apfs', directoryPath], {stdio: 'ignore'});
+        execFileSync('/bin/df', ['-T', 'apfs', directoryPath], { stdio: 'ignore' });
         isApfs = true;
     } catch {
         isApfs = false;
@@ -642,17 +642,17 @@ function tryReflinkBaseSync(srcPath: string, srcFd: number, dstPath: string): bo
             return false;
         }
         const stageDir = getCloneStagingDirPath(dstPath);
-        mkdirSync(stageDir, {mode: 0o700});
+        mkdirSync(stageDir, { mode: 0o700 });
         try {
             const stageFile = join(stageDir, 'copy');
-            execFileSync('/bin/cp', ['-c', '--', srcPath, stageFile], {stdio: 'ignore'});
+            execFileSync('/bin/cp', ['-c', '--', srcPath, stageFile], { stdio: 'ignore' });
             if (!sameStatIdentity(srcStat, statSync(srcPath))) {
                 return false;
             }
             linkSync(stageFile, dstPath);
         } finally {
             try {
-                rmSync(stageDir, {recursive: true, force: true});
+                rmSync(stageDir, { recursive: true, force: true });
             } catch {
                 // Best-effort cleanup of private clone staging directory.
             }
@@ -694,12 +694,12 @@ function routePilotFirstAppendSync(
     }
     try {
         if (simulateMiss) {
-            throw Object.assign(new Error('Forced clone simulated as unsupported'), {code: 'ENOTSUP'});
+            throw Object.assign(new Error('Forced clone simulated as unsupported'), { code: 'ENOTSUP' });
         }
         copyFileSync(chain.basePath, dstPath, fsConstants.COPYFILE_EXCL | fsConstants.COPYFILE_FICLONE_FORCE);
     } catch (error) {
-        const sourceDev = fstatSync(chain.baseFd, {bigint: true}).dev;
-        if (!isForcedCloneCapabilityMiss(error, sourceDev, statSync(dirname(dstPath), {bigint: true}).dev)) {
+        const sourceDev = fstatSync(chain.baseFd, { bigint: true }).dev;
+        if (!isForcedCloneCapabilityMiss(error, sourceDev, statSync(dirname(dstPath), { bigint: true }).dev)) {
             throw new PdfPageOpsNativeError('io', `Forced clone of the Optimize input failed: ${(error as Error).message}`);
         }
         if (lstatExists(dstPath)) {
@@ -886,12 +886,12 @@ function ensureSourceLenSync(io: IHostIoContext, index: number): number {
     }
 }
 
-function ensureFdIdentitySync(entry: {fd: number | null; dev?: bigint | undefined; ino?: bigint | undefined}) {
+function ensureFdIdentitySync(entry: { fd: number | null; dev?: bigint | undefined; ino?: bigint | undefined }) {
     if (entry.fd === null || (entry.dev !== undefined && entry.ino !== undefined)) {
         return;
     }
     try {
-        const st = fstatSync(entry.fd, {bigint: true});
+        const st = fstatSync(entry.fd, { bigint: true });
         entry.dev = st.dev;
         entry.ino = st.ino;
     } catch {
@@ -1032,7 +1032,7 @@ function ensureSourceFdSync(io: IHostIoContext, index: number, openSources: Set<
         }
     }
     const fd = openSync(entry.path, 'r');
-    const st = fstatSync(fd, {bigint: true});
+    const st = fstatSync(fd, { bigint: true });
     if (!st.isFile()) {
         closeSync(fd);
         return -1;
@@ -1075,7 +1075,7 @@ export interface IPdfPageOpsWasmRunner {
     runFileRequest(
         request: Uint8Array,
         io: IHostIoContext,
-        options?: {wipeInput?: boolean; maxOutputBytes?: number},
+        options?: { wipeInput?: boolean; maxOutputBytes?: number },
     ): Uint8Array<ArrayBuffer>;
     runRawRequest(request: Uint8Array): Uint8Array<ArrayBuffer>;
     /**
@@ -1095,7 +1095,7 @@ export interface IPdfPageOpsWasmRunner {
     peakMemoryBytes?(): number;
     beginRequestMemorySample(): void;
     readRequestMemorySample(): IWasmLinearMemorySample;
-    readWorkerMemoryDisposition(): IWasmLinearMemorySample & {retirementLimitBytes: number; retireWorker: boolean};
+    readWorkerMemoryDisposition(): IWasmLinearMemorySample & { retirementLimitBytes: number; retireWorker: boolean };
     /** Routes this request's host I/O, instantiation and trap into `collector`; pass null when it ends. */
     attachRequestTelemetry?(collector: WasmJobCollector | null): void;
 }
@@ -1169,7 +1169,7 @@ export function createPdfPageOpsWasmRunner(
         if (error instanceof AppendExtentUnsupportedError) {
             extent.replay ??= error;
         } else {
-            extent.fault ??= {error};
+            extent.fault ??= { error };
         }
         return -1;
     }
@@ -1516,7 +1516,7 @@ export function createPdfPageOpsWasmRunner(
     const visibilitySessionIdentities = new Map<number, string>();
     const scanCleanupSessionIdentities = new Map<number, string>();
     /** Viewer sessions by source path, least recently used first. */
-    const viewerSessions = new Map<string, {id: number; identity: string}>();
+    const viewerSessions = new Map<string, { id: number; identity: string }>();
     let nextViewerSessionId = 1;
     let peakLinearMemoryBytes = 0;
     let requestPeakLinearBytes = 0;
@@ -1597,7 +1597,7 @@ export function createPdfPageOpsWasmRunner(
         }
         const id = nextViewerSessionId;
         nextViewerSessionId = id >= MAX_U32 ? 1 : id + 1;
-        viewerSessions.set(source.path, {id, identity: source.fdIdentity});
+        viewerSessions.set(source.path, { id, identity: source.fdIdentity });
         return id;
     }
 
@@ -1649,7 +1649,7 @@ export function createPdfPageOpsWasmRunner(
     function runInternal(
         request: Uint8Array,
         io: IHostIoContext | null,
-        runOptions: {wipeInput?: boolean; maxOutputBytes?: number} = {},
+        runOptions: { wipeInput?: boolean; maxOutputBytes?: number } = {},
     ): Uint8Array<ArrayBuffer> {
         const wipeInput = runOptions.wipeInput === true;
         const outputLimit =
@@ -1806,7 +1806,7 @@ function encodeFileRequest(options: {
     return buffer;
 }
 
-function encodeStandardRequest(options: {operation: number; insertionData?: Uint8Array}): Uint8Array {
+function encodeStandardRequest(options: { operation: number; insertionData?: Uint8Array }): Uint8Array {
     const insertionData = options.insertionData ?? new Uint8Array(0);
     const buffer = new Uint8Array(REQUEST_HEADER.bytes + insertionData.byteLength);
     const view = new DataView(buffer.buffer);
@@ -1994,7 +1994,7 @@ function withHostFiles<T>(
         maxSinkBytes?: number;
         skipFsync?: boolean;
         /** Source 0 is this witnessed chain (its base is `sourcePaths[0]`) and the sink follows the pilot `state`. */
-        appendExtents?: {input: IAppendExtentManifest; state: IHostExtentState};
+        appendExtents?: { input: IAppendExtentManifest; state: IHostExtentState };
     },
     work: (io: IHostIoContext) => {
         result: T;
@@ -2048,7 +2048,7 @@ function withHostFiles<T>(
                     );
                 }
                 try {
-                    const st = fstatSync(fd, {bigint: true});
+                    const st = fstatSync(fd, { bigint: true });
                     if (!st.isFile()) {
                         throw new PdfPageOpsNativeError('invalid-request', `PDF source is not a regular file: ${sourcePath}`);
                     }
@@ -2114,7 +2114,7 @@ function withHostFiles<T>(
             sink,
             memory: null,
         };
-        const {result, commitOutput} = work(io);
+        const { result, commitOutput } = work(io);
         if (sink?.limitExceeded) {
             throw new PdfPageOpsNativeError('too-large', `evb-pdf-page-ops sink output exceeded ${sink.maxBytes} bytes`);
         }
@@ -2272,7 +2272,7 @@ function encodeJsonTail(value: unknown): Uint8Array {
     return textEncoder.encode(JSON.stringify(value));
 }
 
-const utf8FatalDecoder = new TextDecoder('utf-8', {fatal: true});
+const utf8FatalDecoder = new TextDecoder('utf-8', { fatal: true });
 
 /** Decodes guest JSON once, after checking its byte length against the caller's cap. */
 function parseGuestJson(bytes: Uint8Array, host: IDesktopPageOpsHostOptions, label: string): unknown {
@@ -2291,7 +2291,7 @@ function parseGuestJson(bytes: Uint8Array, host: IDesktopPageOpsHostOptions, lab
 }
 
 function decodeGuestOutput<TSchema extends v.GenericSchema>(schema: TSchema, value: unknown, label: string): v.InferOutput<TSchema> {
-    const result = v.safeParse(schema, value, {abortEarly: true});
+    const result = v.safeParse(schema, value, { abortEarly: true });
     if (!result.success) {
         throw new PdfPageOpsNativeError('invalid-request', `evb-pdf-page-ops returned an invalid ${label} report`);
     }
@@ -2326,7 +2326,7 @@ function resolveBoundedJsonMaxBytes(host: IDesktopPageOpsHostOptions, ceilingByt
 }
 
 function checkViewerQuery(query: unknown): TPdfViewerQuery {
-    const parsedQuery = v.safeParse(PDF_VIEWER_QUERY_SCHEMA, query, {abortEarly: true});
+    const parsedQuery = v.safeParse(PDF_VIEWER_QUERY_SCHEMA, query, { abortEarly: true });
     if (!parsedQuery.success) {
         invalidRequest('Invalid read-viewer-data query');
     }
@@ -2345,24 +2345,24 @@ function runViewerJsonText(
     const maxOutputBytes = maxJsonBytes + BYTES_HEADER.bytes;
     const pages = isData ? [] : [checkU32(request.pageNumber, 'Page number', 1)];
     const tail = isData ? encodeJsonTail(checkViewerQuery(request.query)) : undefined;
-    return withHostFiles({sourcePaths: [request.inputPath]}, (io) => {
+    return withHostFiles({ sourcePaths: [request.inputPath] }, (io) => {
         const rawResponse = runner.runFileRequest(
             encodeFileRequest({
                 operation: isData ? OPERATION_CODES.readViewerData : OPERATION_CODES.readPageDisplayList,
                 sourceCount: 1,
                 afterPage: runner.viewerSessionId(io),
                 pages,
-                ...(tail === undefined ? {} : {tail}),
+                ...(tail === undefined ? {} : { tail }),
             }),
             io,
-            {maxOutputBytes},
+            { maxOutputBytes },
         );
         const json = readJsonResponseBytes(rawResponse);
         if (rawResponse.byteLength > maxOutputBytes || json.byteLength > maxJsonBytes) {
             throw new PdfPageOpsNativeError('too-large', `evb-pdf-page-ops ${label} response exceeded ${maxJsonBytes} bytes`);
         }
         try {
-            return {result: utf8FatalDecoder.decode(json), commitOutput: false};
+            return { result: utf8FatalDecoder.decode(json), commitOutput: false };
         } catch {
             throw new PdfPageOpsNativeError('invalid-request', `evb-pdf-page-ops returned invalid UTF-8 for ${label}`);
         }
@@ -2413,7 +2413,7 @@ const DECRYPT_OUTCOME_SCHEMA = v.variant('outcome', [
     }),
 ]);
 
-const EMPTY_PRINT_LAYOUT_REPORT = {omittedAnnotationCount: 0, warnings: []};
+const EMPTY_PRINT_LAYOUT_REPORT = { omittedAnnotationCount: 0, warnings: [] };
 const TEXT_BOX_APPEARANCE_METADATA_MAX_BYTES = 1024 * 1024;
 const PDF_PAGE_DISPLAY_LIST_RESPONSE_SCHEMA = v.nullable(PDF_PAGE_DISPLAY_LIST_SCHEMA);
 
@@ -2436,24 +2436,24 @@ function buildSaveMutationsPayloadBytes(
     const placedImageSources: string[] = [];
     const placedImages = mutations.placedImages?.map((image) => {
         if ('bytesPath' in image && typeof image.bytesPath === 'string' && image.bytesPath.length > 0 && image.bytesBase64 === undefined) {
-            const {bytesPath, ...rest} = image;
+            const { bytesPath, ...rest } = image;
             const bytesSourceIndex = firstImageSourceIndex + placedImageSources.length;
             placedImageSources.push(bytesPath);
-            return {...rest, bytesSourceIndex};
+            return { ...rest, bytesSourceIndex };
         }
         return image;
     });
     return {
         payloadBytes: encodeJsonTail({
             ...mutations,
-            ...(placedImages === undefined ? {} : {placedImages}),
+            ...(placedImages === undefined ? {} : { placedImages }),
             modifiedAt,
         }),
         placedImageSources,
     };
 }
 
-const EMPTY_HOST_IO = (): IHostIoContext => ({sources: [], extraOpenOrder: [], sink: null, memory: null});
+const EMPTY_HOST_IO = (): IHostIoContext => ({ sources: [], extraOpenOrder: [], sink: null, memory: null });
 
 type TRunnerSessionKind = 'scanCleanup' | 'visibility';
 
@@ -2542,9 +2542,9 @@ function projectIndexedSources<TPage extends object, TField extends keyof TPage>
             pathToIndex.set(filePath, index);
             extraSources.push(filePath);
         }
-        return {...page, [pagePathField]: index} as Omit<TPage, TField> & Record<TField, number>;
+        return { ...page, [pagePathField]: index } as Omit<TPage, TField> & Record<TField, number>;
     });
-    return {extraSources, pages: projected};
+    return { extraSources, pages: projected };
 }
 
 type TAnyDesktopPageOpsReply = IDesktopPageOpsReplyMap[TDesktopPageOpsKind];
@@ -2567,21 +2567,23 @@ function runPageStructureEdit(
         {
             sourcePaths,
             outputPath: request.outputPath,
-            ...(host.stagedOutputPath === undefined ? {} : {stagedOutputPath: host.stagedOutputPath}),
+            ...(host.stagedOutputPath === undefined ? {} : { stagedOutputPath: host.stagedOutputPath }),
         },
         (io) => {
             decodeWrittenResponse(
                 runner.runFileRequest(
-                    encodeFileRequest({operation: OPERATION_CODES[request.kind], sourceCount: sourcePaths.length, afterPage, pages}),
+                    encodeFileRequest({ operation: OPERATION_CODES[request.kind], sourceCount: sourcePaths.length, afterPage, pages }),
                     io,
                 ),
             );
             // Verify the staged output immediately on the same WASM instance.
-            decodeWrittenResponse(runner.runFileRequest(encodeFileRequest({operation: OPERATION_CODES.verifyWritten, sourceCount: 0}), io));
-            return {result: undefined, commitOutput: true};
+            decodeWrittenResponse(
+                runner.runFileRequest(encodeFileRequest({ operation: OPERATION_CODES.verifyWritten, sourceCount: 0 }), io),
+            );
+            return { result: undefined, commitOutput: true };
         },
     );
-    return {written: true};
+    return { written: true };
 }
 
 function runWrittenSidecar(
@@ -2600,15 +2602,15 @@ function runWrittenSidecar(
         {
             sourcePaths: [request.inputPath],
             outputPath: request.outputPath,
-            ...(host.stagedOutputPath === undefined ? {} : {stagedOutputPath: host.stagedOutputPath}),
+            ...(host.stagedOutputPath === undefined ? {} : { stagedOutputPath: host.stagedOutputPath }),
             forbidOutputAliasingInput: true,
         },
         (io) => {
-            decodeWrittenResponse(runner.runFileRequest(encodeFileRequest({operation, sourceCount: 1, afterPage}), io));
-            return {result: undefined, commitOutput: true};
+            decodeWrittenResponse(runner.runFileRequest(encodeFileRequest({ operation, sourceCount: 1, afterPage }), io));
+            return { result: undefined, commitOutput: true };
         },
     );
-    return {written: true};
+    return { written: true };
 }
 
 /**
@@ -2632,7 +2634,7 @@ function runScanCleanupRasterWrite(
         {
             sourcePaths: [request.inputPath],
             outputPath: request.outputPath,
-            ...(host.stagedOutputPath === undefined ? {} : {stagedOutputPath: host.stagedOutputPath}),
+            ...(host.stagedOutputPath === undefined ? {} : { stagedOutputPath: host.stagedOutputPath }),
             forbidOutputAliasingInput: true,
             verifyWitness: true,
             exclusive: true,
@@ -2647,7 +2649,7 @@ function runScanCleanupRasterWrite(
                         ? OPERATION_CODES.renderScanCleanupRasterFile
                         : OPERATION_CODES.extractMrcDecodedFile,
                 sourceCount: 1,
-                ...(sessionId === undefined ? {} : {afterPage: sessionId}),
+                ...(sessionId === undefined ? {} : { afterPage: sessionId }),
                 tail,
             });
             const written = runWithRunnerSession(runner, 'scanCleanup', sessionId, fdIdentity, () =>
@@ -2659,7 +2661,7 @@ function runScanCleanupRasterWrite(
                 result: {
                     written: committed,
                     report,
-                    ...(committed && keepPartials && io.sink ? {partialPath: io.sink.path} : {}),
+                    ...(committed && keepPartials && io.sink ? { partialPath: io.sink.path } : {}),
                 },
                 commitOutput: committed,
             };
@@ -2678,7 +2680,7 @@ function runExtractMrcDecodedTuple(
     request: TDesktopPageOpsRequest<'extractMrcDecodedTuple'>,
     host: IDesktopPageOpsHostOptions,
 ): TAnyDesktopPageOpsReply {
-    const {backgroundOutputPath: bgOut, foregroundOutputPath: fgOut, selectionMaskOutputPath: maskOut} = request;
+    const { backgroundOutputPath: bgOut, foregroundOutputPath: fgOut, selectionMaskOutputPath: maskOut } = request;
     for (const target of [bgOut, fgOut, maskOut]) {
         assertValidTupleOutputTarget(target, 'MRC output path');
         if (sameFileSync(request.inputPath, target)) {
@@ -2690,7 +2692,7 @@ function runExtractMrcDecodedTuple(
     }
     const pageNumber = checkU32(request.pageNumber, 'extract-mrc-decoded page number', 1);
     const backgroundFormat = request.backgroundFormat ?? 'png';
-    const {maxPixels, maxMemoryBytes} = request.instructions ?? {};
+    const { maxPixels, maxMemoryBytes } = request.instructions ?? {};
     const sessionId = checkSessionId(request.sessionId);
     const [stagedBg, stagedFg, stagedMask] = host.stagedOutputPaths ?? [
         createTempSiblingPath(bgOut),
@@ -2705,17 +2707,17 @@ function runExtractMrcDecodedTuple(
     const createdPartials: string[] = [];
     try {
         const layerPlan = [
-            {layer: 'selectionMask', targetPath: maskOut, partialPath: stagedMask},
-            {layer: 'foreground', targetPath: fgOut, partialPath: stagedFg},
-            {layer: 'background', targetPath: bgOut, partialPath: stagedBg},
+            { layer: 'selectionMask', targetPath: maskOut, partialPath: stagedMask },
+            { layer: 'foreground', targetPath: fgOut, partialPath: stagedFg },
+            { layer: 'background', targetPath: bgOut, partialPath: stagedBg },
         ] as const;
         for (const item of layerPlan) {
             const tail = encodeJsonTail({
                 pageNumber,
                 layer: item.layer,
                 backgroundFormat,
-                ...(maxPixels === undefined ? {} : {maxPixels}),
-                ...(maxMemoryBytes === undefined ? {} : {maxMemoryBytes}),
+                ...(maxPixels === undefined ? {} : { maxPixels }),
+                ...(maxMemoryBytes === undefined ? {} : { maxMemoryBytes }),
             });
             let layerCreatedPartial = false;
             const outcome = withHostFiles(
@@ -2755,7 +2757,7 @@ function runExtractMrcDecodedTuple(
                 for (const partial of createdPartials) {
                     unlinkBestEffortSync(partial);
                 }
-                return {report: outcome};
+                return { report: outcome };
             }
             const expectedLen = Number(outcome.byteLength);
             const st = statSync(item.partialPath);
@@ -2775,9 +2777,9 @@ function runExtractMrcDecodedTuple(
                 userUnit: maskReceipt.userUnit,
                 selectionMaskDecode: 'default',
                 sourceDecodePolarity: maskReceipt.sourceDecodePolarity,
-                background: {...receipts.background, path: stagedBg, partialPath: stagedBg, targetPath: bgOut},
-                foreground: {...receipts.foreground, path: stagedFg, partialPath: stagedFg, targetPath: fgOut},
-                selectionMask: {...maskReceipt, path: stagedMask, partialPath: stagedMask, targetPath: maskOut},
+                background: { ...receipts.background, path: stagedBg, partialPath: stagedBg, targetPath: bgOut },
+                foreground: { ...receipts.foreground, path: stagedFg, partialPath: stagedFg, targetPath: fgOut },
+                selectionMask: { ...maskReceipt, path: stagedMask, partialPath: stagedMask, targetPath: maskOut },
             },
         };
     } catch (error) {
@@ -2808,7 +2810,7 @@ function parseDecodePageImageRequest(raw: unknown): {
     maxPixels: number;
     expectedByteLength: number;
 } {
-    const parsed = v.safeParse(PDF_PAGE_IMAGE_REQUEST_SCHEMA, raw, {abortEarly: true});
+    const parsed = v.safeParse(PDF_PAGE_IMAGE_REQUEST_SCHEMA, raw, { abortEarly: true });
     if (!parsed.success) {
         invalidRequest('Invalid decode-page-image request');
     }
@@ -2824,7 +2826,7 @@ function parseDecodePageImageRequest(raw: unknown): {
     ) {
         invalidRequest('decode-page-image pixel budget is out of bounds');
     }
-    return {request: parsed.output, maxPixels, expectedByteLength};
+    return { request: parsed.output, maxPixels, expectedByteLength };
 }
 
 function readExactPrivateFileSync(filePath: string, expectedByteLength: number, label: string): Uint8Array<ArrayBuffer> {
@@ -2909,7 +2911,7 @@ function runReadViewerSlice(
                     tail,
                 }),
                 io,
-                {maxOutputBytes},
+                { maxOutputBytes },
             );
             if (rawResponse.byteLength > maxOutputBytes) {
                 throw new PdfPageOpsNativeError(
@@ -2934,7 +2936,7 @@ function runReadViewerSlice(
                         : 'evb-pdf-page-ops read-viewer-slice returned an empty viewer slice',
                 );
             }
-            return {result: slice, commitOutput: false};
+            return { result: slice, commitOutput: false };
         },
     );
 }
@@ -2947,7 +2949,7 @@ function runRenderPageTile(
     host: IDesktopPageOpsHostOptions,
 ): Uint8Array<ArrayBuffer> {
     const slice = runReadViewerSlice(runner, inputPath, request, host);
-    const tileModule = host.tileWasmModule ?? loadPdfTileWasmModuleSync({wasmPath: host.tileWasmPath});
+    const tileModule = host.tileWasmModule ?? loadPdfTileWasmModuleSync({ wasmPath: host.tileWasmPath });
     const pixels = renderPdfPageTile(tileModule, slice, request);
     if (!(pixels instanceof Uint8Array) || !(pixels.buffer instanceof ArrayBuffer) || pixels.byteLength !== expectedByteLength) {
         throw new PdfPageOpsNativeError(
@@ -2972,7 +2974,7 @@ function runRenderPageTileStaged(
     assertNotSymlinkTarget(stagedOutputPath, 'Output path');
     const pixels = runRenderPageTile(runner, inputPath, request, expectedByteLength, host);
     writeExclusivePrivateFileSync(stagedOutputPath, pixels, 'decoded page tile');
-    return {written: true, byteLength: expectedByteLength};
+    return { written: true, byteLength: expectedByteLength };
 }
 
 function runDecodePageImageStaged(
@@ -2981,7 +2983,7 @@ function runDecodePageImageStaged(
     host: IDesktopPageOpsHostOptions,
     stagedOutputPath: string,
 ): IStagedPageImageOutcome {
-    const {request: validated, maxPixels, expectedByteLength} = parseDecodePageImageRequest(request.request);
+    const { request: validated, maxPixels, expectedByteLength } = parseDecodePageImageRequest(request.request);
     if (stagedOutputPath.length === 0) {
         invalidRequest('decode-page-image requires a staged output path');
     }
@@ -3027,7 +3029,7 @@ function runDecodePageImageStaged(
                         tail,
                     }),
                     io,
-                    {maxOutputBytes},
+                    { maxOutputBytes },
                 );
                 if (rawResponse.byteLength > maxOutputBytes) {
                     throw new PdfPageOpsNativeError(
@@ -3044,7 +3046,7 @@ function runDecodePageImageStaged(
                 }
                 const report = decodeGuestOutput(
                     PDF_PAGE_IMAGE_REPORT_SCHEMA,
-                    parseGuestJson(written.trailing, {...host, maxResponseBytes: maxReportBytes}, 'decode-page-image'),
+                    parseGuestJson(written.trailing, { ...host, maxResponseBytes: maxReportBytes }, 'decode-page-image'),
                     'decode-page-image',
                 );
                 if (report.status === 'unsupported') {
@@ -3061,7 +3063,7 @@ function runDecodePageImageStaged(
                         );
                     }
                     return {
-                        result: {written: false, byteLength: 0},
+                        result: { written: false, byteLength: 0 },
                         commitOutput: false,
                     };
                 }
@@ -3082,7 +3084,7 @@ function runDecodePageImageStaged(
                     );
                 }
                 return {
-                    result: {written: true, byteLength: expectedByteLength},
+                    result: { written: true, byteLength: expectedByteLength },
                     commitOutput: true,
                 };
             },
@@ -3132,7 +3134,7 @@ function dispatchDesktopPageOpsRequest(
     appendOutcome: IDesktopPageOpsAppendOutcome | undefined,
 ): TAnyDesktopPageOpsReply {
     const stagedOutputPath = host.stagedOutputPath;
-    const staged = stagedOutputPath === undefined ? {} : {stagedOutputPath};
+    const staged = stagedOutputPath === undefined ? {} : { stagedOutputPath };
     switch (request.kind) {
         case 'deletePages':
         case 'extractPages':
@@ -3147,7 +3149,7 @@ function dispatchDesktopPageOpsRequest(
                 invalidRequest('In-place native mutation append requires identical input and output paths');
             }
             const hasAppearanceSource = request.appearanceSourcePath !== undefined;
-            const {payloadBytes, placedImageSources} = buildSaveMutationsPayloadBytes(
+            const { payloadBytes, placedImageSources } = buildSaveMutationsPayloadBytes(
                 request.mutations,
                 request.modifiedAt,
                 hasAppearanceSource ? 2 : 1,
@@ -3178,19 +3180,19 @@ function dispatchDesktopPageOpsRequest(
                             io,
                         ),
                     );
-                    return {result: parseGuestJson(written.trailing, host, 'save-mutations'), commitOutput: true};
+                    return { result: parseGuestJson(written.trailing, host, 'save-mutations'), commitOutput: true };
                 },
             );
             if (!Array.isArray(report) && !isRecord(report)) {
                 throw new PdfPageOpsNativeError('invalid-request', 'evb-pdf-page-ops returned an invalid save report');
             }
-            return {report: report as TPdfNativeSaveReportWire};
+            return { report: report as TPdfNativeSaveReportWire };
         }
 
         case 'parseAnnotations': {
             const pages = checkPages(request.pages, MAX_COLLECTION_ITEMS, false);
             withHostFiles(
-                {sourcePaths: [request.inputPath], outputPath: request.outputPath, ...staged, forbidOutputAliasingInput: true},
+                { sourcePaths: [request.inputPath], outputPath: request.outputPath, ...staged, forbidOutputAliasingInput: true },
                 (io) => {
                     decodeWrittenResponse(
                         runner.runFileRequest(
@@ -3203,10 +3205,10 @@ function dispatchDesktopPageOpsRequest(
                             io,
                         ),
                     );
-                    return {result: undefined, commitOutput: true};
+                    return { result: undefined, commitOutput: true };
                 },
             );
-            return {written: true};
+            return { written: true };
         }
 
         case 'pageSizes':
@@ -3219,14 +3221,14 @@ function dispatchDesktopPageOpsRequest(
             const pages = checkPages(request.pages, MAX_PATH_INPUT_PDF_PAGES, true);
             let tail: Uint8Array | undefined;
             if (request.kind === 'crop') {
-                const {top, bottom, left, right} = request.margins;
+                const { top, bottom, left, right } = request.margins;
                 if (![top, bottom, left, right].every((margin) => Number.isFinite(margin) && margin >= 0)) {
                     invalidRequest('Crop margins must be finite non-negative numbers');
                 }
-                tail = encodeJsonTail({top, bottom, left, right});
+                tail = encodeJsonTail({ top, bottom, left, right });
             }
             withHostFiles(
-                {sourcePaths: [request.inputPath], outputPath: request.outputPath, ...staged, lazyAppendBase: true, verifyWitness: true},
+                { sourcePaths: [request.inputPath], outputPath: request.outputPath, ...staged, lazyAppendBase: true, verifyWitness: true },
                 (io) => {
                     decodeWrittenResponse(
                         runner.runFileRequest(
@@ -3235,24 +3237,24 @@ function dispatchDesktopPageOpsRequest(
                                 sourceCount: 1,
                                 afterPage: request.kind === 'crop' && request.physical === true ? 1 : 0,
                                 pages,
-                                ...(tail === undefined ? {} : {tail}),
+                                ...(tail === undefined ? {} : { tail }),
                             }),
                             io,
                         ),
                     );
-                    return {result: undefined, commitOutput: true};
+                    return { result: undefined, commitOutput: true };
                 },
             );
-            return {written: true};
+            return { written: true };
         }
 
         case 'pageGeometry': {
             const pageNumber = checkU32(request.pageNumber, 'Page number', 1);
-            return withHostFiles({sourcePaths: [request.inputPath]}, (io) => {
+            return withHostFiles({ sourcePaths: [request.inputPath] }, (io) => {
                 const geometry = decodePageGeometry(
                     runJsonRequest(
                         runner,
-                        encodeFileRequest({operation: OPERATION_CODES.getPageGeometry, sourceCount: 1, pages: [pageNumber]}),
+                        encodeFileRequest({ operation: OPERATION_CODES.getPageGeometry, sourceCount: 1, pages: [pageNumber] }),
                         io,
                         host,
                         'page-geometry',
@@ -3261,7 +3263,7 @@ function dispatchDesktopPageOpsRequest(
                 if (geometry === null) {
                     throw new PdfPageOpsNativeError('invalid-request', 'evb-pdf-page-ops returned an invalid page geometry');
                 }
-                return {result: geometry, commitOutput: false};
+                return { result: geometry, commitOutput: false };
             });
         }
 
@@ -3280,15 +3282,15 @@ function dispatchDesktopPageOpsRequest(
                 query,
                 decodeGuestOutput(
                     PDF_VIEWER_DATA_SCHEMA,
-                    parseViewerJsonText(runViewerJsonText(runner, {...request, query}, host), 'read-viewer-data'),
+                    parseViewerJsonText(runViewerJsonText(runner, { ...request, query }, host), 'read-viewer-data'),
                     'read-viewer-data',
                 ),
             );
         }
         case 'decodePageImage': {
-            const {request: validated, expectedByteLength} = parseDecodePageImageRequest(request.request);
+            const { request: validated, expectedByteLength } = parseDecodePageImageRequest(request.request);
             if (!('resource' in validated)) {
-                return {pixels: runRenderPageTile(runner, request.inputPath, validated, expectedByteLength, host)};
+                return { pixels: runRenderPageTile(runner, request.inputPath, validated, expectedByteLength, host) };
             }
             const tempDir = mkdtempSync(join(tmpdir(), 'evb-page-image-'));
             try {
@@ -3298,12 +3300,12 @@ function dispatchDesktopPageOpsRequest(
                 const stagedPath = join(tempDir, `page-image-${randomUUID()}.rgba`);
                 const staged = runDecodePageImageStaged(runner, request, host, stagedPath);
                 if (!staged.written) {
-                    return {pixels: null};
+                    return { pixels: null };
                 }
-                return {pixels: readExactPrivateFileSync(stagedPath, expectedByteLength, 'decoded page image')};
+                return { pixels: readExactPrivateFileSync(stagedPath, expectedByteLength, 'decoded page image') };
             } finally {
                 try {
-                    rmSync(tempDir, {recursive: true, force: true});
+                    rmSync(tempDir, { recursive: true, force: true });
                 } catch {
                     // Best-effort cleanup of private decode temp directory.
                 }
@@ -3316,11 +3318,15 @@ function dispatchDesktopPageOpsRequest(
             if (tail !== undefined && tail.byteLength > MAX_SIDECAR_BYTES) {
                 throw new PdfPageOpsNativeError('too-large', 'Native mutations exceed the byte admission ceiling');
             }
-            return withHostFiles({sourcePaths: [request.inputPath]}, (io) => ({
+            return withHostFiles({ sourcePaths: [request.inputPath] }, (io) => ({
                 result: decodeGuestRecord(
                     runJsonRequest(
                         runner,
-                        encodeFileRequest({operation: OPERATION_CODES.readCatalog, sourceCount: 1, ...(tail === undefined ? {} : {tail})}),
+                        encodeFileRequest({
+                            operation: OPERATION_CODES.readCatalog,
+                            sourceCount: 1,
+                            ...(tail === undefined ? {} : { tail }),
+                        }),
                         io,
                         host,
                         'read-document-catalog',
@@ -3338,10 +3344,10 @@ function dispatchDesktopPageOpsRequest(
                     ? CONFORMANCE_FLAG_MARKERS_ONLY
                     : (request.strict === true ? CONFORMANCE_FLAG_STRICT : 0) |
                       (request.withMarkers === true ? CONFORMANCE_FLAG_WITH_MARKERS : 0);
-            return withHostFiles({sourcePaths: [request.inputPath]}, (io) => {
+            return withHostFiles({ sourcePaths: [request.inputPath] }, (io) => {
                 const value = runJsonRequest(
                     runner,
-                    encodeFileRequest({operation: OPERATION_CODES.conformance, afterPage: flags, sourceCount: 1}),
+                    encodeFileRequest({ operation: OPERATION_CODES.conformance, afterPage: flags, sourceCount: 1 }),
                     io,
                     host,
                     'pdf-conformance',
@@ -3357,13 +3363,13 @@ function dispatchDesktopPageOpsRequest(
         }
 
         case 'appendAdmission':
-            return withHostFiles({sourcePaths: [request.inputPath]}, (io) => ({
+            return withHostFiles({ sourcePaths: [request.inputPath] }, (io) => ({
                 result: decodeGuestOutput(
                     PDF_APPEND_ADMISSION_SCHEMA,
                     runJsonRequest(
                         runner,
                         // `afterPage: 1` selects desktop append-admission policy (with `reason`).
-                        encodeFileRequest({operation: OPERATION_CODES.appendAdmission, sourceCount: 1, afterPage: 1}),
+                        encodeFileRequest({ operation: OPERATION_CODES.appendAdmission, sourceCount: 1, afterPage: 1 }),
                         io,
                         host,
                         'append-admission',
@@ -3378,15 +3384,15 @@ function dispatchDesktopPageOpsRequest(
                 invalidRequest('repair-page-tree requires a distinct output path');
             }
             withHostFiles(
-                {sourcePaths: [request.inputPath], outputPath: request.outputPath, ...staged, lazyAppendBase: true, verifyWitness: true},
+                { sourcePaths: [request.inputPath], outputPath: request.outputPath, ...staged, lazyAppendBase: true, verifyWitness: true },
                 (io) => {
                     decodeWrittenResponse(
-                        runner.runFileRequest(encodeFileRequest({operation: OPERATION_CODES.repairPageTreeFile, sourceCount: 1}), io),
+                        runner.runFileRequest(encodeFileRequest({ operation: OPERATION_CODES.repairPageTreeFile, sourceCount: 1 }), io),
                     );
-                    return {result: undefined, commitOutput: true};
+                    return { result: undefined, commitOutput: true };
                 },
             );
-            return {written: true};
+            return { written: true };
         }
 
         case 'decrypt': {
@@ -3398,16 +3404,16 @@ function dispatchDesktopPageOpsRequest(
             const frame = encodeFileRequest({
                 operation: OPERATION_CODES.decryptFile,
                 sourceCount: 1,
-                ...(password === undefined ? {} : {tail: password}),
+                ...(password === undefined ? {} : { tail: password }),
             });
             try {
-                return withHostFiles({sourcePaths: [request.inputPath], outputPath: request.outputPath, ...staged}, (io) => {
+                return withHostFiles({ sourcePaths: [request.inputPath], outputPath: request.outputPath, ...staged }, (io) => {
                     const outcome = decodeGuestOutput(
                         DECRYPT_OUTCOME_SCHEMA,
-                        parseGuestJson(readJsonResponseBytes(runner.runFileRequest(frame, io, {wipeInput: true})), host, 'decrypt'),
+                        parseGuestJson(readJsonResponseBytes(runner.runFileRequest(frame, io, { wipeInput: true })), host, 'decrypt'),
                         'decrypt',
                     );
-                    return {result: outcome, commitOutput: outcome.outcome === 'rewritten'};
+                    return { result: outcome, commitOutput: outcome.outcome === 'rewritten' };
                 });
             } finally {
                 frame.fill(0);
@@ -3417,15 +3423,15 @@ function dispatchDesktopPageOpsRequest(
         case 'ocrTextVisibility': {
             const sessionId = checkSessionId(request.sessionId);
             const pages = checkPages(request.pages, MAX_COLLECTION_ITEMS, true);
-            return withHostFiles({sourcePaths: [request.inputPath]}, (io) => {
+            return withHostFiles({ sourcePaths: [request.inputPath] }, (io) => {
                 const fdIdentity = io.sources[0]?.fdIdentity ?? null;
                 const tail = encodeOcrTextVisibilityTail(request);
                 const guestRequest = encodeFileRequest({
                     operation: OPERATION_CODES.ocrTextVisibility,
                     sourceCount: 1,
-                    ...(sessionId === undefined ? {} : {afterPage: sessionId}),
+                    ...(sessionId === undefined ? {} : { afterPage: sessionId }),
                     pages,
-                    ...(tail ? {tail} : {}),
+                    ...(tail ? { tail } : {}),
                 });
                 const report = runWithRunnerSession(runner, 'visibility', sessionId, fdIdentity, () =>
                     decodeGuestOutput(
@@ -3434,7 +3440,7 @@ function dispatchDesktopPageOpsRequest(
                         'ocr-text-visibility',
                     ),
                 );
-                return {result: report, commitOutput: false};
+                return { result: report, commitOutput: false };
             });
         }
 
@@ -3444,7 +3450,7 @@ function dispatchDesktopPageOpsRequest(
             const kind: TRunnerSessionKind = request.kind === 'closeScanCleanupSession' ? 'scanCleanup' : 'visibility';
             try {
                 readJsonResponseBytes(closeRunnerSession(runner, kind, sessionId));
-                return {closed: true};
+                return { closed: true };
             } finally {
                 setRunnerSessionIdentity(runner, kind, sessionId, null);
             }
@@ -3454,10 +3460,10 @@ function dispatchDesktopPageOpsRequest(
             if (request.instructions.pages.length === 0) {
                 invalidRequest('ocr-text-layer requires at least one page');
             }
-            const {extraSources, pages} = projectIndexedSources(request.instructions.pages, 'source');
-            const tail = encodeJsonTail({pages});
+            const { extraSources, pages } = projectIndexedSources(request.instructions.pages, 'source');
+            const tail = encodeJsonTail({ pages });
             const sourcePaths = [request.inputPath, ...extraSources];
-            withHostFiles({sourcePaths, outputPath: request.outputPath, ...staged, lazyAppendBase: true, verifyWitness: true}, (io) => {
+            withHostFiles({ sourcePaths, outputPath: request.outputPath, ...staged, lazyAppendBase: true, verifyWitness: true }, (io) => {
                 decodeWrittenResponse(
                     runner.runFileRequest(
                         encodeFileRequest({
@@ -3470,9 +3476,9 @@ function dispatchDesktopPageOpsRequest(
                         io,
                     ),
                 );
-                return {result: undefined, commitOutput: true};
+                return { result: undefined, commitOutput: true };
             });
-            return {written: true};
+            return { written: true };
         }
 
         case 'recompressImages':
@@ -3480,15 +3486,15 @@ function dispatchDesktopPageOpsRequest(
             let tail: Uint8Array;
             let sourcePaths: string[];
             if (request.kind === 'replacePageImages') {
-                const {extraSources, pages} = projectIndexedSources(request.instructions.pages, 'replacement');
-                tail = encodeJsonTail({...request.instructions, pages});
+                const { extraSources, pages } = projectIndexedSources(request.instructions.pages, 'replacement');
+                tail = encodeJsonTail({ ...request.instructions, pages });
                 sourcePaths = [request.inputPath, ...extraSources];
             } else {
                 tail = encodeJsonTail(request.instructions);
                 sourcePaths = [request.inputPath];
             }
             const label = request.kind === 'replacePageImages' ? 'replace-page-images' : 'recompress-images';
-            const run = (appendExtents?: {input: IAppendExtentManifest; state: IHostExtentState}) =>
+            const run = (appendExtents?: { input: IAppendExtentManifest; state: IHostExtentState }) =>
                 withHostFiles(
                     {
                         sourcePaths,
@@ -3496,7 +3502,7 @@ function dispatchDesktopPageOpsRequest(
                         ...staged,
                         lazyAppendBase: true,
                         verifyWitness: true,
-                        ...(appendExtents === undefined ? {} : {appendExtents}),
+                        ...(appendExtents === undefined ? {} : { appendExtents }),
                     },
                     (io) => {
                         const written = decodeWrittenResponse(
@@ -3517,8 +3523,8 @@ function dispatchDesktopPageOpsRequest(
                         return {
                             result:
                                 request.kind === 'replacePageImages'
-                                    ? {written: writtenAny, report: decodeGuestOutput(REPLACE_PAGE_IMAGES_REPORT_SCHEMA, value, label)}
-                                    : {written: writtenAny, report: decodeGuestOutput(RECOMPRESS_IMAGES_REPORT_SCHEMA, value, label)},
+                                    ? { written: writtenAny, report: decodeGuestOutput(REPLACE_PAGE_IMAGES_REPORT_SCHEMA, value, label) }
+                                    : { written: writtenAny, report: decodeGuestOutput(RECOMPRESS_IMAGES_REPORT_SCHEMA, value, label) },
                             commitOutput: writtenAny,
                         };
                     },
@@ -3542,7 +3548,7 @@ function dispatchDesktopPageOpsRequest(
                     fault: null,
                     sealed: null,
                 };
-                const reply = run({input: pilot.input, state});
+                const reply = run({ input: pilot.input, state });
                 if (appendOutcome) {
                     appendOutcome.sealed = state.sealed;
                 }
@@ -3561,12 +3567,12 @@ function dispatchDesktopPageOpsRequest(
 
         case 'classifyPageImages': {
             const pages = checkPages(request.pages, MAX_COLLECTION_ITEMS, false);
-            return withHostFiles({sourcePaths: [request.inputPath]}, (io) => ({
+            return withHostFiles({ sourcePaths: [request.inputPath] }, (io) => ({
                 result: decodeGuestOutput(
                     CLASSIFY_PAGE_IMAGES_REPORT_SCHEMA,
                     runJsonRequest(
                         runner,
-                        encodeFileRequest({operation: OPERATION_CODES.classifyPageImages, sourceCount: 1, pages}),
+                        encodeFileRequest({ operation: OPERATION_CODES.classifyPageImages, sourceCount: 1, pages }),
                         io,
                         host,
                         'classify-page-images',
@@ -3578,12 +3584,12 @@ function dispatchDesktopPageOpsRequest(
         }
 
         case 'inspectPdfOptimize':
-            return withHostFiles({sourcePaths: [request.inputPath]}, (io) => ({
+            return withHostFiles({ sourcePaths: [request.inputPath] }, (io) => ({
                 result: decodeGuestOutput(
                     INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA,
                     runJsonRequest(
                         runner,
-                        encodeFileRequest({operation: OPERATION_CODES.inspectPdfOptimize, sourceCount: 1}),
+                        encodeFileRequest({ operation: OPERATION_CODES.inspectPdfOptimize, sourceCount: 1 }),
                         io,
                         host,
                         'inspect-pdf-optimize',
@@ -3599,7 +3605,7 @@ function dispatchDesktopPageOpsRequest(
             const label = request.kind === 'overlayText' ? 'overlay-text' : 'split-pages';
             const tail = encodeJsonTail(request.instructions);
             return withHostFiles(
-                {sourcePaths, outputPath: request.outputPath, ...staged, lazyAppendBase: true, verifyWitness: true},
+                { sourcePaths, outputPath: request.outputPath, ...staged, lazyAppendBase: true, verifyWitness: true },
                 (io) => {
                     const written = decodeWrittenResponse(
                         runner.runFileRequest(
@@ -3629,7 +3635,7 @@ function dispatchDesktopPageOpsRequest(
 
         case 'printLayout':
             return withHostFiles(
-                {sourcePaths: [request.inputPath], outputPath: request.outputPath, ...staged, lazyAppendBase: true},
+                { sourcePaths: [request.inputPath], outputPath: request.outputPath, ...staged, lazyAppendBase: true },
                 (io) => {
                     const written = decodeWrittenResponse(
                         runner.runFileRequest(
@@ -3660,9 +3666,9 @@ function dispatchDesktopPageOpsRequest(
             );
 
         case 'textBoxAppearance': {
-            const {pdfBytes, metadataBytes} = decodeTextBoxAppearanceResponse(
+            const { pdfBytes, metadataBytes } = decodeTextBoxAppearanceResponse(
                 runner.runRawRequest(
-                    encodeStandardRequest({operation: OPERATION_CODES.textBoxAppearance, insertionData: encodeJsonTail(request.request)}),
+                    encodeStandardRequest({ operation: OPERATION_CODES.textBoxAppearance, insertionData: encodeJsonTail(request.request) }),
                 ),
             );
             if (
@@ -3682,7 +3688,7 @@ function dispatchDesktopPageOpsRequest(
 
         case 'inspectScanCleanupPdf': {
             const sessionId = checkSessionId(request.sessionId);
-            const {selector} = request;
+            const { selector } = request;
             let pages: number[] = [];
             let tail: Uint8Array | undefined;
             if (selector.kind === 'pages') {
@@ -3695,14 +3701,14 @@ function dispatchDesktopPageOpsRequest(
                 }
                 tail = textEncoder.encode(`range:${String(first)}:${String(last)}`);
             }
-            return withHostFiles({sourcePaths: [request.inputPath]}, (io) => {
+            return withHostFiles({ sourcePaths: [request.inputPath] }, (io) => {
                 const fdIdentity = io.sources[0]?.fdIdentity ?? null;
                 const guestRequest = encodeFileRequest({
                     operation: OPERATION_CODES.inspectScanCleanupPdfFile,
                     sourceCount: 1,
-                    ...(sessionId === undefined ? {} : {afterPage: sessionId}),
+                    ...(sessionId === undefined ? {} : { afterPage: sessionId }),
                     pages,
-                    ...(tail === undefined ? {} : {tail}),
+                    ...(tail === undefined ? {} : { tail }),
                 });
                 const report = runWithRunnerSession(runner, 'scanCleanup', sessionId, fdIdentity, () =>
                     decodeGuestRecord(
@@ -3710,7 +3716,7 @@ function dispatchDesktopPageOpsRequest(
                         'inspect-scan-cleanup-pdf',
                     ),
                 );
-                return {result: report, commitOutput: false};
+                return { result: report, commitOutput: false };
             });
         }
 
@@ -3730,7 +3736,7 @@ function dispatchDesktopPageOpsRequest(
                 (io) => {
                     const written = decodeWrittenResponse(
                         runner.runFileRequest(
-                            encodeFileRequest({operation: OPERATION_CODES.extractMrcLayerFile, sourceCount: 1, tail}),
+                            encodeFileRequest({ operation: OPERATION_CODES.extractMrcLayerFile, sourceCount: 1, tail }),
                             io,
                         ),
                     );
@@ -3784,7 +3790,7 @@ export async function loadPdfPageOpsWasmModule(
     if (!filePath) {
         throw new PdfPageOpsNativeError('native-failure', `${PDF_PAGE_OPS_WASM_FILE_NAME} was not found`);
     }
-    const {module} = await loadVerifiedWasmModule({role: 'page-ops', filePath, expectedSha256, expectedFileIdentity: expectedIdentity});
+    const { module } = await loadVerifiedWasmModule({ role: 'page-ops', filePath, expectedSha256, expectedFileIdentity: expectedIdentity });
     return module;
 }
 
@@ -3796,7 +3802,7 @@ export async function loadPdfTileWasmModule(
         expectedSha256?: string | undefined;
     } = {},
 ): Promise<WebAssembly.Module> {
-    const filePath = options.wasmPath ?? resolvePdfTileWasmPath({pageOpsWasmPath: options.pageOpsWasmPath});
+    const filePath = options.wasmPath ?? resolvePdfTileWasmPath({ pageOpsWasmPath: options.pageOpsWasmPath });
     if (!filePath) {
         throw new PdfPageOpsNativeError('native-failure', `${PDF_TILE_WASM_FILE_NAME} was not found`);
     }
@@ -3804,7 +3810,7 @@ export async function loadPdfTileWasmModule(
         explicit: options.expectedSha256,
         stagedArtifactId: 'pdf-tile',
     });
-    const {module} = await loadVerifiedWasmModule({
+    const { module } = await loadVerifiedWasmModule({
         role: 'pdf-tile',
         filePath,
         expectedSha256,
@@ -3828,7 +3834,7 @@ function loadPdfTileWasmModuleSync(
         expectedSha256?: string | undefined;
     } = {},
 ): WebAssembly.Module {
-    const filePath = options.wasmPath ?? resolvePdfTileWasmPath({pageOpsWasmPath: options.pageOpsWasmPath});
+    const filePath = options.wasmPath ?? resolvePdfTileWasmPath({ pageOpsWasmPath: options.pageOpsWasmPath });
     if (!filePath) {
         throw new PdfPageOpsNativeError('native-failure', `${PDF_TILE_WASM_FILE_NAME} was not found`);
     }
@@ -3842,14 +3848,14 @@ function loadPdfTileWasmModuleSync(
     if (existing && existing.identity === identity && existing.sha256 === expectedSha256) {
         return existing.module;
     }
-    const {module, sha256} = loadVerifiedWasmModuleSync({
+    const { module, sha256 } = loadVerifiedWasmModuleSync({
         role: 'pdf-tile',
         filePath: resolvedPath,
         expectedSha256,
-        ...(identity === null ? {} : {expectedFileIdentity: identity}),
+        ...(identity === null ? {} : { expectedFileIdentity: identity }),
     });
     if (identity !== null) {
-        cachedSyncTileModules.set(resolvedPath, {identity, sha256, module});
+        cachedSyncTileModules.set(resolvedPath, { identity, sha256, module });
     }
     return module;
 }

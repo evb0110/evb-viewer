@@ -1,4 +1,4 @@
-import {closeSync, fstatSync, openSync, readSync, statSync, type BigIntStats} from 'node:fs';
+import { closeSync, fstatSync, openSync, readSync, statSync, type BigIntStats } from 'node:fs';
 import * as v from 'valibot';
 import {
     BYTES_HEADER,
@@ -15,9 +15,9 @@ import {
     type TPdfViewerData,
     type TPdfViewerQuery,
 } from '@contracts/pdfViewerData';
-import {abortErrorFromSignal} from '@electron/utils/abort';
-import type {IAppendExtentChain} from '@node-runtime/pdfAppendExtents';
-import {assertPdfViewerDataMatchesQuery, PdfPageOpsNativeError, resolvePdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsHost';
+import { abortErrorFromSignal } from '@electron/utils/abort';
+import type { IAppendExtentChain } from '@node-runtime/pdfAppendExtents';
+import { assertPdfViewerDataMatchesQuery, PdfPageOpsNativeError, resolvePdfPageOpsWasmPath } from '@node-runtime/pdfPageOpsHost';
 import {
     createPdfPageOpsWasmRunner,
     executeDesktopPageOpsRequest,
@@ -25,8 +25,8 @@ import {
     type IHostIoContext,
     type IPdfPageOpsWasmRunner,
 } from '@node-runtime/pdfPageOpsWasmRunner';
-import {readExpectedDesktopWasmSha256} from '@node-runtime/verifiedWasmLoader';
-import {UnsupportedPdfPageTextError, type IPdfPageTextOptions, type IPdfPageTextSource} from '@pdf-core/pdfPageText';
+import { readExpectedDesktopWasmSha256 } from '@node-runtime/verifiedWasmLoader';
+import { UnsupportedPdfPageTextError, type IPdfPageTextOptions, type IPdfPageTextSource } from '@pdf-core/pdfPageText';
 
 const DEFAULT_RUST_VIEWER_HIGH_WATER_BYTES = 64 * 1024 * 1024;
 const PDF_VIEWER_DATA_MAX_OUTPUT_BYTES = PDF_VIEWER_DATA_MAX_JSON_BYTES + BYTES_HEADER.bytes;
@@ -34,7 +34,7 @@ const PDF_PAGE_OPS_STAGED_ARTIFACT_ID = 'pdf-page-ops';
 export const PDF_SOURCE_CHANGED_ERROR_MESSAGE = 'PDF source changed during text extraction';
 
 const textEncoder = new TextEncoder();
-const utf8FatalDecoder = new TextDecoder('utf-8', {fatal: true});
+const utf8FatalDecoder = new TextDecoder('utf-8', { fatal: true });
 const requestMagicBytes = textEncoder.encode(REQUEST_MAGIC);
 
 export type TRustPdfViewerCompatibilityReason = 'unsupported-document' | 'unsupported-page-geometry' | 'unsupported-structure';
@@ -59,7 +59,7 @@ export interface IRustPdfPageViewport {
     readonly transform: readonly [number, number, number, number, number, number];
 }
 
-export type TRustPdfViewerTextContent = Extract<TPdfViewerData, {kind: 'text'}>['content'];
+export type TRustPdfViewerTextContent = Extract<TPdfViewerData, { kind: 'text' }>['content'];
 
 export interface IRustPdfViewerPage extends IPdfPageTextSource {
     readonly pageNumber: number;
@@ -68,7 +68,7 @@ export interface IRustPdfViewerPage extends IPdfPageTextSource {
     readonly userUnit: number;
     readonly hasAnnotations: boolean;
     readonly hasStructure: boolean;
-    getViewport(params: {scale: number; rotation?: number}): IRustPdfPageViewport;
+    getViewport(params: { scale: number; rotation?: number }): IRustPdfPageViewport;
     getTextContent(options?: IPdfPageTextOptions): Promise<TRustPdfViewerTextContent>;
     getStructTree(): Promise<unknown>;
     cleanup(): void;
@@ -190,7 +190,7 @@ function sameSourceWitness(left: ISourceFileWitness, right: ISourceFileWitness):
 function assertSourcePathWitness(pdfPath: string, expected: ISourceFileWitness): void {
     let current: BigIntStats;
     try {
-        current = statSync(pdfPath, {bigint: true});
+        current = statSync(pdfPath, { bigint: true });
     } catch {
         throw new Error(PDF_SOURCE_CHANGED_ERROR_MESSAGE);
     }
@@ -248,7 +248,7 @@ function decodeViewerDataResponse(rawResponse: Uint8Array, query: TPdfViewerQuer
             `evb-pdf-page-ops returned invalid read-viewer-data JSON: ${error instanceof Error ? error.message : String(error)}`,
         );
     }
-    const validated = v.safeParse(PDF_VIEWER_DATA_SCHEMA, parsedJson, {abortEarly: true});
+    const validated = v.safeParse(PDF_VIEWER_DATA_SCHEMA, parsedJson, { abortEarly: true });
     if (!validated.success) {
         throw new PdfPageOpsNativeError('invalid-request', 'evb-pdf-page-ops returned an invalid read-viewer-data report');
     }
@@ -281,7 +281,7 @@ function openZeroCopyAppendedSource(pdfPath: string, increment: Uint8Array): IZe
     }
     let st: BigIntStats;
     try {
-        st = fstatSync(fd, {bigint: true});
+        st = fstatSync(fd, { bigint: true });
         if (!st.isFile()) {
             throw new PdfPageOpsNativeError('invalid-request', `PDF source is not a regular file: ${pdfPath}`);
         }
@@ -307,7 +307,7 @@ function openZeroCopyAppendedSource(pdfPath: string, increment: Uint8Array): IZe
             throw new PdfPageOpsNativeError('io', 'Appended PDF source is closed');
         }
         assertSourcePathWitness(pdfPath, witness);
-        const fdStat = fstatSync(fd, {bigint: true});
+        const fdStat = fstatSync(fd, { bigint: true });
         if (!fdStat.isFile() || !sameSourceWitness(witnessFromStat(fdStat), witness)) {
             throw new Error(PDF_SOURCE_CHANGED_ERROR_MESSAGE);
         }
@@ -386,12 +386,12 @@ function openZeroCopyAppendedSource(pdfPath: string, increment: Uint8Array): IZe
 
 function normalizeTextQueryOptions(options: IPdfPageTextOptions | undefined) {
     return {
-        ...(options?.omitUnmappedText === undefined ? {} : {omitUnmappedText: options.omitUnmappedText}),
-        ...(options?.includeMarkedContent === undefined ? {} : {includeMarkedContent: options.includeMarkedContent}),
-        ...(options?.disableNormalization === undefined ? {} : {disableNormalization: options.disableNormalization}),
-        ...(options?.textBox === undefined ? {} : {textBox: options.textBox}),
-        ...(options?.applyActualText === undefined ? {} : {applyActualText: options.applyActualText}),
-        ...(options?.includeAnnotationText === undefined ? {} : {includeAnnotationText: options.includeAnnotationText}),
+        ...(options?.omitUnmappedText === undefined ? {} : { omitUnmappedText: options.omitUnmappedText }),
+        ...(options?.includeMarkedContent === undefined ? {} : { includeMarkedContent: options.includeMarkedContent }),
+        ...(options?.disableNormalization === undefined ? {} : { disableNormalization: options.disableNormalization }),
+        ...(options?.textBox === undefined ? {} : { textBox: options.textBox }),
+        ...(options?.applyActualText === undefined ? {} : { applyActualText: options.applyActualText }),
+        ...(options?.includeAnnotationText === undefined ? {} : { includeAnnotationText: options.includeAnnotationText }),
     };
 }
 
@@ -428,7 +428,7 @@ function runAppendedReadViewerData(
     pdfPath: string,
     query: TPdfViewerQuery,
 ): TPdfViewerData {
-    const parsedQuery = v.safeParse(PDF_VIEWER_QUERY_SCHEMA, query, {abortEarly: true});
+    const parsedQuery = v.safeParse(PDF_VIEWER_QUERY_SCHEMA, query, { abortEarly: true });
     if (!parsedQuery.success) {
         throw new PdfPageOpsNativeError('invalid-request', 'Invalid read-viewer-data query');
     }
@@ -497,7 +497,7 @@ export async function openRustPdfViewerDocument(options: IOpenRustPdfViewerDocum
             appended = openZeroCopyAppendedSource(options.pdfPath, increment);
         } else {
             try {
-                const st = statSync(options.pdfPath, {bigint: true});
+                const st = statSync(options.pdfPath, { bigint: true });
                 if (st.isFile()) {
                     plainWitness = witnessFromStat(st);
                 }
@@ -524,7 +524,7 @@ export async function openRustPdfViewerDocument(options: IOpenRustPdfViewerDocum
                     inputPath: options.pdfPath,
                     query,
                 },
-                {maxResponseBytes: PDF_VIEWER_DATA_MAX_JSON_BYTES},
+                { maxResponseBytes: PDF_VIEWER_DATA_MAX_JSON_BYTES },
             );
             if (plainWitness !== null) {
                 assertSourcePathWitness(options.pdfPath, plainWitness);
@@ -556,7 +556,7 @@ export async function openRustPdfViewerDocument(options: IOpenRustPdfViewerDocum
                 },
                 async getStructTree(): Promise<unknown> {
                     throwIfAborted(options.signal);
-                    const structResult = runQuery({kind: 'structure', pageNumber});
+                    const structResult = runQuery({ kind: 'structure', pageNumber });
                     if (structResult.kind !== 'structure') {
                         throw new RustPdfViewerCompatibilityError(
                             'unsupported-structure',
@@ -574,7 +574,7 @@ export async function openRustPdfViewerDocument(options: IOpenRustPdfViewerDocum
             };
         };
 
-        const docResult = runQuery({kind: 'document'});
+        const docResult = runQuery({ kind: 'document' });
         if (docResult.kind !== 'document') {
             throw new RustPdfViewerCompatibilityError(
                 'unsupported-document',
@@ -590,7 +590,7 @@ export async function openRustPdfViewerDocument(options: IOpenRustPdfViewerDocum
             hasDestinations: docResult.hasDestinations,
             async getPage(pageNumber: number): Promise<IRustPdfViewerPage> {
                 const textPage = openTextPage(pageNumber);
-                const pageResult = runQuery({kind: 'page', pageNumber});
+                const pageResult = runQuery({ kind: 'page', pageNumber });
                 if (pageResult.kind !== 'page') {
                     throw new RustPdfViewerCompatibilityError(
                         'unsupported-page-geometry',
@@ -598,7 +598,7 @@ export async function openRustPdfViewerDocument(options: IOpenRustPdfViewerDocum
                         pageNumber,
                     );
                 }
-                const {view, rotation, userUnit, hasAnnotations, hasStructure} = pageResult;
+                const { view, rotation, userUnit, hasAnnotations, hasStructure } = pageResult;
                 return {
                     ...textPage,
                     view,
@@ -606,7 +606,7 @@ export async function openRustPdfViewerDocument(options: IOpenRustPdfViewerDocum
                     userUnit,
                     hasAnnotations,
                     hasStructure,
-                    getViewport({scale, rotation: overrideRotation}) {
+                    getViewport({ scale, rotation: overrideRotation }) {
                         const effectiveRotation = overrideRotation === undefined ? rotation : resolveQuarterRotation(overrideRotation);
                         return computeRustPdfPageViewport(view, effectiveRotation, userUnit, scale);
                     },

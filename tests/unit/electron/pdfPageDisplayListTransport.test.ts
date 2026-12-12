@@ -1,10 +1,10 @@
-import {EventEmitter} from 'node:events';
-import {readdirSync} from 'node:fs';
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import { EventEmitter } from 'node:events';
+import { readdirSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import * as v from 'valibot';
-import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     BYTES_HEADER,
     FILE_REQUEST_HEADER,
@@ -21,8 +21,8 @@ import {
     PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES,
     type TDesktopPageOpsRequest,
 } from '@contracts/desktopPdfPageOps';
-import {PDF_PAGE_DISPLAY_LIST_SCHEMA, type TPdfPageDisplayList} from '@contracts/pdfPageDisplayList';
-import {openCommandCancellationScope} from '@electron/native-tools/commandCancellationScope';
+import { PDF_PAGE_DISPLAY_LIST_SCHEMA, type TPdfPageDisplayList } from '@contracts/pdfPageDisplayList';
+import { openCommandCancellationScope } from '@electron/native-tools/commandCancellationScope';
 import {
     setDesktopWasmOpenLaneForTests,
     type IDesktopWasmLaneHandle,
@@ -40,7 +40,7 @@ import {
     isBoundedDesktopEnginePlainData,
     type IDesktopEngineLaneStartDescriptor,
 } from '@electron/utils/desktopEngineHostProtocol';
-import {getDesktopPageOpsWriteTarget, PdfPageOpsNativeError, type IDesktopPageOpsHostOptions} from '@node-runtime/pdfPageOpsHost';
+import { getDesktopPageOpsWriteTarget, PdfPageOpsNativeError, type IDesktopPageOpsHostOptions } from '@node-runtime/pdfPageOpsHost';
 import {
     executeDesktopPageOpsRequest,
     PDF_PAGE_DISPLAY_LIST_MAX_RESPONSE_BYTES,
@@ -57,18 +57,18 @@ const mocks = vi.hoisted(() => ({
     workerPort: null as EventEmitter | null,
     workerPostMessage: vi.fn<(reply: Record<string, unknown>) => void>(),
     workerRunFileRequest: null as
-        | ((request: Uint8Array, io: IHostIoContext, options?: {wipeInput?: boolean; maxOutputBytes?: number}) => Uint8Array<ArrayBuffer>)
+        | ((request: Uint8Array, io: IHostIoContext, options?: { wipeInput?: boolean; maxOutputBytes?: number }) => Uint8Array<ArrayBuffer>)
         | null,
 }));
 
 vi.mock('node:worker_threads', async (importOriginal) => {
     const actual = await importOriginal<typeof import('node:worker_threads')>();
-    const {EventEmitter: Port} = await import('node:events');
+    const { EventEmitter: Port } = await import('node:events');
     mocks.workerPort = new Port();
     return {
         ...actual,
-        parentPort: Object.assign(mocks.workerPort, {postMessage: mocks.workerPostMessage}),
-        workerData: {kind: 'page-ops', wasmModule: {} as WebAssembly.Module},
+        parentPort: Object.assign(mocks.workerPort, { postMessage: mocks.workerPostMessage }),
+        workerData: { kind: 'page-ops', wasmModule: {} as WebAssembly.Module },
     };
 });
 
@@ -80,7 +80,7 @@ vi.mock('@node-runtime/pdfPageOpsWasmRunner', async (importOriginal) => {
             runFileRequest(
                 request: Uint8Array,
                 io: IHostIoContext,
-                options?: {wipeInput?: boolean; maxOutputBytes?: number},
+                options?: { wipeInput?: boolean; maxOutputBytes?: number },
             ): Uint8Array<ArrayBuffer> {
                 if (!mocks.workerRunFileRequest) {
                     throw new Error('Unexpected worker runFileRequest call');
@@ -130,14 +130,14 @@ const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
 const SAMPLE_DISPLAY_LIST: TPdfPageDisplayList = [
-    {op: 'save'},
-    {op: 'setFillColor', rgb: [12, 34, 56]},
+    { op: 'save' },
+    { op: 'setFillColor', rgb: [12, 34, 56] },
     {
         op: 'paint',
-        path: {ops: [3], coords: [10, 20, 100, 40]},
+        path: { ops: [3], coords: [10, 20, 100, 40] },
         fill: 'nonzero',
     },
-    {op: 'restore'},
+    { op: 'restore' },
 ];
 
 function encodeJsonReply(payload: Uint8Array | string): Uint8Array<ArrayBuffer> {
@@ -154,7 +154,7 @@ function createMockRunner(
     runFileRequest: (
         request: Uint8Array,
         io: IHostIoContext,
-        options?: {wipeInput?: boolean; maxOutputBytes?: number},
+        options?: { wipeInput?: boolean; maxOutputBytes?: number },
     ) => Uint8Array<ArrayBuffer>,
 ): IPdfPageOpsWasmRunner {
     return {
@@ -284,7 +284,7 @@ describe('desktop PageOps readPageDisplayList runner transport', () => {
     });
 
     afterEach(async () => {
-        await rm(dir, {recursive: true, force: true});
+        await rm(dir, { recursive: true, force: true });
     });
 
     it('encodes op 52 with source_count=1, after_page=0, pages=[pageNumber], no tail or sink, and decodes bare arrays or null', () => {
@@ -329,15 +329,15 @@ describe('desktop PageOps readPageDisplayList runner transport', () => {
         expect(getDesktopPageOpsSessionAffinity(request)).toBeNull();
         expect(resolvePageOpsWasmResources(request)).toEqual(PAGE_OPS_WASM_RESOURCES);
 
-        expect(executeDesktopPageOpsRequest(runner, request)).toEqual({commands: SAMPLE_DISPLAY_LIST});
+        expect(executeDesktopPageOpsRequest(runner, request)).toEqual({ commands: SAMPLE_DISPLAY_LIST });
 
         replyBody = 'null';
-        expect(executeDesktopPageOpsRequest(runner, {kind: 'readPageDisplayList', inputPath, pageNumber: 4})).toEqual({
+        expect(executeDesktopPageOpsRequest(runner, { kind: 'readPageDisplayList', inputPath, pageNumber: 4 })).toEqual({
             commands: null,
         });
 
         replyBody = '[]';
-        expect(executeDesktopPageOpsRequest(runner, {kind: 'readPageDisplayList', inputPath, pageNumber: 1})).toEqual({
+        expect(executeDesktopPageOpsRequest(runner, { kind: 'readPageDisplayList', inputPath, pageNumber: 1 })).toEqual({
             commands: [],
         });
 
@@ -362,7 +362,7 @@ describe('desktop PageOps readPageDisplayList runner transport', () => {
         const exactMaxJson = `[${' '.repeat(PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES - 2)}]`;
         expect(Buffer.byteLength(exactMaxJson, 'utf8')).toBe(PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES);
         const exactRunner = createMockRunner(() => encodeJsonReply(exactMaxJson));
-        expect(executeDesktopPageOpsRequest(exactRunner, {kind: 'readPageDisplayList', inputPath, pageNumber: 1})).toEqual({
+        expect(executeDesktopPageOpsRequest(exactRunner, { kind: 'readPageDisplayList', inputPath, pageNumber: 1 })).toEqual({
             commands: [],
         });
 
@@ -372,10 +372,10 @@ describe('desktop PageOps readPageDisplayList runner transport', () => {
         expect(() =>
             executeDesktopPageOpsRequest(
                 oversizedRunner,
-                {kind: 'readPageDisplayList', inputPath, pageNumber: 1},
-                {maxResponseBytes: PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES * 4},
+                { kind: 'readPageDisplayList', inputPath, pageNumber: 1 },
+                { maxResponseBytes: PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES * 4 },
             ),
-        ).toThrow(expect.objectContaining({code: 'too-large'}));
+        ).toThrow(expect.objectContaining({ code: 'too-large' }));
 
         // Tighter caller cap rejects before UTF-8 decode.
         let observedLimit: number | undefined;
@@ -384,8 +384,8 @@ describe('desktop PageOps readPageDisplayList runner transport', () => {
             return encodeJsonReply(Uint8Array.of(0xff, 0xff, 0xff));
         });
         expect(() =>
-            executeDesktopPageOpsRequest(tightRunner, {kind: 'readPageDisplayList', inputPath, pageNumber: 1}, {maxResponseBytes: 2}),
-        ).toThrow(expect.objectContaining({code: 'too-large'}));
+            executeDesktopPageOpsRequest(tightRunner, { kind: 'readPageDisplayList', inputPath, pageNumber: 1 }, { maxResponseBytes: 2 }),
+        ).toThrow(expect.objectContaining({ code: 'too-large' }));
         expect(observedLimit).toBe(2 + BYTES_HEADER.bytes);
     });
 
@@ -396,9 +396,9 @@ describe('desktop PageOps readPageDisplayList runner transport', () => {
             return encodeJsonReply('null');
         });
         for (const badPage of [0, -1, 1.5, Number.NaN, 0x1_0000_0000]) {
-            expect(() => executeDesktopPageOpsRequest(neverCalled, {kind: 'readPageDisplayList', inputPath, pageNumber: badPage})).toThrow(
-                expect.objectContaining({code: 'invalid-request'}),
-            );
+            expect(() =>
+                executeDesktopPageOpsRequest(neverCalled, { kind: 'readPageDisplayList', inputPath, pageNumber: badPage }),
+            ).toThrow(expect.objectContaining({ code: 'invalid-request' }));
         }
         expect(called).toBe(false);
 
@@ -407,9 +407,9 @@ describe('desktop PageOps readPageDisplayList runner transport', () => {
         expect(() =>
             executeDesktopPageOpsRequest(
                 createMockRunner(() => wrongKind),
-                {kind: 'readPageDisplayList', inputPath, pageNumber: 1},
+                { kind: 'readPageDisplayList', inputPath, pageNumber: 1 },
             ),
-        ).toThrow(expect.objectContaining({code: 'invalid-request'}));
+        ).toThrow(expect.objectContaining({ code: 'invalid-request' }));
 
         for (const badPayload of [
             Uint8Array.of(0xff, 0xfe),
@@ -425,9 +425,9 @@ describe('desktop PageOps readPageDisplayList runner transport', () => {
             expect(() =>
                 executeDesktopPageOpsRequest(
                     createMockRunner(() => encodeJsonReply(badPayload)),
-                    {kind: 'readPageDisplayList', inputPath, pageNumber: 1},
+                    { kind: 'readPageDisplayList', inputPath, pageNumber: 1 },
                 ),
-            ).toThrow(expect.objectContaining({code: 'invalid-request'}));
+            ).toThrow(expect.objectContaining({ code: 'invalid-request' }));
         }
     });
 
@@ -435,8 +435,8 @@ describe('desktop PageOps readPageDisplayList runner transport', () => {
         const failing = createMockRunner(() => {
             throw new PdfPageOpsNativeError('encrypted', 'Encrypted PDF');
         });
-        expect(() => executeDesktopPageOpsRequest(failing, {kind: 'readPageDisplayList', inputPath, pageNumber: 1})).toThrow(
-            expect.objectContaining({code: 'encrypted'}),
+        expect(() => executeDesktopPageOpsRequest(failing, { kind: 'readPageDisplayList', inputPath, pageNumber: 1 })).toThrow(
+            expect.objectContaining({ code: 'encrypted' }),
         );
     });
 });
@@ -470,56 +470,58 @@ describe('desktop PageOps worker client readPageDisplayList transport', () => {
         setDesktopWasmOpenLaneForTests(null);
         mocks.configuredBroker = null;
         mocks.workerRunFileRequest = null;
-        await rm(tempDir, {recursive: true, force: true});
+        await rm(tempDir, { recursive: true, force: true });
     });
 
     function createRealWorkerRoundtripLane() {
         const replies: Array<Record<string, unknown>> = [];
         const lane = createFakeWorkerLane((message, emit) => {
-            expect(decodeDesktopEngineHostRequest({type: 'run', lane: 1, requestId: message.id, message})).not.toBeNull();
+            expect(decodeDesktopEngineHostRequest({ type: 'run', lane: 1, requestId: message.id, message })).not.toBeNull();
             mocks.workerPostMessage.mockImplementationOnce((workerReply) => {
                 replies.push(workerReply);
-                expect(decodeDesktopEngineHostEvent({type: 'reply', lane: 1, requestId: message.id, message: workerReply})).not.toBeNull();
+                expect(
+                    decodeDesktopEngineHostEvent({ type: 'reply', lane: 1, requestId: message.id, message: workerReply }),
+                ).not.toBeNull();
                 emit(workerReply);
             });
             mocks.workerPort!.emit('message', message);
         });
-        return {lane, replies};
+        return { lane, replies };
     }
 
     it('roundtrips inline, empty, and null display list replies through the real worker and production protocol without staging files', async () => {
         let replyBody: string = JSON.stringify(SAMPLE_DISPLAY_LIST);
         mocks.workerRunFileRequest = () => encodeJsonReply(replyBody);
-        const {lane, replies} = createRealWorkerRoundtripLane();
+        const { lane, replies } = createRealWorkerRoundtripLane();
         setDesktopWasmOpenLaneForTests(lane.openLane);
 
         const result = await runDesktopPageOpsWasm(
             '/wasm/evb-pdf-page-ops.wasm',
-            {kind: 'readPageDisplayList', inputPath, pageNumber: 2},
-            {maxResponseBytes: PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES},
+            { kind: 'readPageDisplayList', inputPath, pageNumber: 2 },
+            { maxResponseBytes: PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES },
         );
-        expect(result).toEqual({commands: SAMPLE_DISPLAY_LIST});
+        expect(result).toEqual({ commands: SAMPLE_DISPLAY_LIST });
         expect(lane.messages[0]!.host).not.toHaveProperty('displayListOutputPath');
-        expect((replies[0]!.data as {displayListJsonChunks: string[]}).displayListJsonChunks).toEqual([
+        expect((replies[0]!.data as { displayListJsonChunks: string[] }).displayListJsonChunks).toEqual([
             JSON.stringify(SAMPLE_DISPLAY_LIST),
         ]);
 
         replyBody = '[]';
-        expect(await runDesktopPageOpsWasm('/wasm/evb-pdf-page-ops.wasm', {kind: 'readPageDisplayList', inputPath, pageNumber: 3})).toEqual(
-            {commands: []},
-        );
+        expect(
+            await runDesktopPageOpsWasm('/wasm/evb-pdf-page-ops.wasm', { kind: 'readPageDisplayList', inputPath, pageNumber: 3 }),
+        ).toEqual({ commands: [] });
 
         replyBody = 'null';
-        expect(await runDesktopPageOpsWasm('/wasm/evb-pdf-page-ops.wasm', {kind: 'readPageDisplayList', inputPath, pageNumber: 4})).toEqual(
-            {commands: null},
-        );
+        expect(
+            await runDesktopPageOpsWasm('/wasm/evb-pdf-page-ops.wasm', { kind: 'readPageDisplayList', inputPath, pageNumber: 4 }),
+        ).toEqual({ commands: null });
 
         expect(readdirSync(tempDir)).toEqual(['sample.pdf']);
     });
 
     it('roundtrips a dense valid >256 KiB display list as <=256 KiB JSON string chunks accepted by desktopEngineHostProtocol', async () => {
         // 7,500 valid setFillColor commands (~285 KiB JSON, >256 KiB single-string limit, >20,000 plain-data nodes).
-        const denseCommands: TPdfPageDisplayList = Array.from({length: 7_500}, (_, index) => ({
+        const denseCommands: TPdfPageDisplayList = Array.from({ length: 7_500 }, (_, index) => ({
             op: 'setFillColor' as const,
             rgb: [index % 256, (index * 3) % 256, (index * 7) % 256] as [number, number, number],
         }));
@@ -527,12 +529,12 @@ describe('desktop PageOps worker client readPageDisplayList transport', () => {
         const rawJson = JSON.stringify(denseCommands);
         expect(rawJson.length).toBeGreaterThan(CHUNK_MAX_CHARS);
         expect(Buffer.byteLength(rawJson, 'utf8')).toBeLessThan(PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES);
-        expect(isBoundedDesktopEnginePlainData({id: 1, kind: 'readPageDisplayList', ok: true, data: {commands: denseCommands}})).toBe(
+        expect(isBoundedDesktopEnginePlainData({ id: 1, kind: 'readPageDisplayList', ok: true, data: { commands: denseCommands } })).toBe(
             false,
         );
 
         mocks.workerRunFileRequest = () => encodeJsonReply(rawJson);
-        const {lane, replies} = createRealWorkerRoundtripLane();
+        const { lane, replies } = createRealWorkerRoundtripLane();
         setDesktopWasmOpenLaneForTests(lane.openLane);
 
         const result = await runDesktopPageOpsWasm('/wasm/evb-pdf-page-ops.wasm', {
@@ -540,9 +542,9 @@ describe('desktop PageOps worker client readPageDisplayList transport', () => {
             inputPath,
             pageNumber: 1,
         });
-        expect(result).toEqual({commands: denseCommands});
+        expect(result).toEqual({ commands: denseCommands });
 
-        const chunks = (replies[0]!.data as {displayListJsonChunks: string[]}).displayListJsonChunks;
+        const chunks = (replies[0]!.data as { displayListJsonChunks: string[] }).displayListJsonChunks;
         expect(chunks.length).toBeGreaterThan(1);
         for (const chunk of chunks) {
             expect(chunk.length).toBeGreaterThan(0);
@@ -555,18 +557,18 @@ describe('desktop PageOps worker client readPageDisplayList transport', () => {
         mocks.workerRunFileRequest = () => {
             throw new PdfPageOpsNativeError('encrypted', 'Encrypted PDF');
         };
-        const {lane} = createRealWorkerRoundtripLane();
+        const { lane } = createRealWorkerRoundtripLane();
         setDesktopWasmOpenLaneForTests(lane.openLane);
 
         await expect(
-            runDesktopPageOpsWasm('/wasm/evb-pdf-page-ops.wasm', {kind: 'readPageDisplayList', inputPath, pageNumber: 1}),
-        ).rejects.toMatchObject({code: 'encrypted'});
+            runDesktopPageOpsWasm('/wasm/evb-pdf-page-ops.wasm', { kind: 'readPageDisplayList', inputPath, pageNumber: 1 }),
+        ).rejects.toMatchObject({ code: 'encrypted' });
 
         // Scientific-notation floats would expand past the character bound if re-serialized; the
         // worker forwards the guest's text, so the reply stays within the bound it was admitted under.
         const verbCount = 50_000;
-        const opsJson = Array.from({length: verbCount}, () => '0').join(',');
-        const coordsJson = Array.from({length: verbCount * 2}, () => '1e20').join(',');
+        const opsJson = Array.from({ length: verbCount }, () => '0').join(',');
+        const coordsJson = Array.from({ length: verbCount * 2 }, () => '1e20').join(',');
         const expandingJson = `[{"op":"paint","path":{"ops":[${opsJson}],"coords":[${coordsJson}]},"fill":"nonzero"}]`;
         expect(Buffer.byteLength(expandingJson, 'utf8')).toBeLessThan(PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES);
         expect(JSON.stringify(JSON.parse(expandingJson)).length).toBeGreaterThan(TOTAL_MAX_CHARS);
@@ -582,23 +584,23 @@ describe('desktop PageOps worker client readPageDisplayList transport', () => {
         const oversizedJson = `[{"op":"paint","path":{"ops":[${'0,'.repeat(PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES / 2)}0],"coords":[]},"fill":"nonzero"}]`;
         mocks.workerRunFileRequest = () => encodeJsonReply(oversizedJson);
         await expect(
-            runDesktopPageOpsWasm('/wasm/evb-pdf-page-ops.wasm', {kind: 'readPageDisplayList', inputPath, pageNumber: 1}),
-        ).rejects.toMatchObject({code: 'too-large'});
+            runDesktopPageOpsWasm('/wasm/evb-pdf-page-ops.wasm', { kind: 'readPageDisplayList', inputPath, pageNumber: 1 }),
+        ).rejects.toMatchObject({ code: 'too-large' });
     });
 
     it('rejects malformed, oversized, invalid JSON, and schema-invalid display list replies at the client trust boundary', async () => {
-        const cases: Array<{data: unknown; expectedCode: 'native-failure' | 'too-large' | 'invalid-request'}> = [
-            {data: null, expectedCode: 'native-failure'},
-            {data: {commands: SAMPLE_DISPLAY_LIST}, expectedCode: 'native-failure'},
-            {data: {displayListJsonChunks: []}, expectedCode: 'native-failure'},
-            {data: {displayListJsonChunks: ['']}, expectedCode: 'native-failure'},
-            {data: {displayListJsonChunks: [123]}, expectedCode: 'native-failure'},
-            {data: {displayListJsonChunks: ['[' + ' '.repeat(CHUNK_MAX_CHARS) + ']']}, expectedCode: 'too-large'},
-            {data: {displayListJsonChunks: Array.from({length: 9}, () => ' ')}, expectedCode: 'too-large'},
-            {data: {displayListJsonChunks: ['{not-json']}, expectedCode: 'invalid-request'},
-            {data: {displayListJsonChunks: ['{"commands":[]}']}, expectedCode: 'invalid-request'},
-            {data: {displayListJsonChunks: ['[{"op":"not-a-valid-command"}]']}, expectedCode: 'invalid-request'},
-            {data: {displayListJsonChunks: ['[{"op":"save"}]']}, expectedCode: 'invalid-request'},
+        const cases: Array<{ data: unknown; expectedCode: 'native-failure' | 'too-large' | 'invalid-request' }> = [
+            { data: null, expectedCode: 'native-failure' },
+            { data: { commands: SAMPLE_DISPLAY_LIST }, expectedCode: 'native-failure' },
+            { data: { displayListJsonChunks: [] }, expectedCode: 'native-failure' },
+            { data: { displayListJsonChunks: [''] }, expectedCode: 'native-failure' },
+            { data: { displayListJsonChunks: [123] }, expectedCode: 'native-failure' },
+            { data: { displayListJsonChunks: ['[' + ' '.repeat(CHUNK_MAX_CHARS) + ']'] }, expectedCode: 'too-large' },
+            { data: { displayListJsonChunks: Array.from({ length: 9 }, () => ' ') }, expectedCode: 'too-large' },
+            { data: { displayListJsonChunks: ['{not-json'] }, expectedCode: 'invalid-request' },
+            { data: { displayListJsonChunks: ['{"commands":[]}'] }, expectedCode: 'invalid-request' },
+            { data: { displayListJsonChunks: ['[{"op":"not-a-valid-command"}]'] }, expectedCode: 'invalid-request' },
+            { data: { displayListJsonChunks: ['[{"op":"save"}]'] }, expectedCode: 'invalid-request' },
         ];
 
         for (const testCase of cases) {
@@ -613,8 +615,8 @@ describe('desktop PageOps worker client readPageDisplayList transport', () => {
             setDesktopWasmOpenLaneForTests(lane.openLane);
 
             await expect(
-                runDesktopPageOpsWasm('/wasm/evb-pdf-page-ops.wasm', {kind: 'readPageDisplayList', inputPath, pageNumber: 1}),
-            ).rejects.toMatchObject({code: testCase.expectedCode});
+                runDesktopPageOpsWasm('/wasm/evb-pdf-page-ops.wasm', { kind: 'readPageDisplayList', inputPath, pageNumber: 1 }),
+            ).rejects.toMatchObject({ code: testCase.expectedCode });
             await shutdownPdfPageOpsWorkers();
         }
         expect(readdirSync(tempDir)).toEqual(['sample.pdf']);
@@ -627,12 +629,12 @@ describe('desktop PageOps worker client readPageDisplayList transport', () => {
         });
         setDesktopWasmOpenLaneForTests(lane.openLane);
 
-        const scope = openCommandCancellationScope({prefix: 'display-list-test'});
+        const scope = openCommandCancellationScope({ prefix: 'display-list-test' });
         try {
             const pending = runDesktopPageOpsWasm(
                 '/wasm/evb-pdf-page-ops.wasm',
-                {kind: 'readPageDisplayList', inputPath, pageNumber: 1},
-                {cancelGroup: scope.name},
+                { kind: 'readPageDisplayList', inputPath, pageNumber: 1 },
+                { cancelGroup: scope.name },
             );
             await posted.promise;
             scope.cancel();

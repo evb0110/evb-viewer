@@ -39,7 +39,7 @@ export const TESSERACT_ENGINE_REVISION = '5.5.3-r4';
  * @returns {import('./lib/wasm-binary-abi.mjs').IFunction}
  */
 function wasmFunction(params, results = ['i32']) {
-    return {kind: 'func', params, results};
+    return { kind: 'func', params, results };
 }
 
 /**
@@ -47,7 +47,7 @@ function wasmFunction(params, results = ['i32']) {
  * @param {Record<string, import('./lib/wasm-binary-abi.mjs').IFunction>} functions
  */
 function functionImports(module, functions) {
-    return Object.entries(functions).map(([name, signature]) => ({module, name, ...signature}));
+    return Object.entries(functions).map(([name, signature]) => ({ module, name, ...signature }));
 }
 
 /**
@@ -60,7 +60,7 @@ function createStandardWasmToolAbi(prefix, entryPoint, extra = {}) {
     const pointerOrLength = wasmFunction([]);
     return {
         exports: {
-            memory: {kind: 'memory'},
+            memory: { kind: 'memory' },
             evb_wasm_request_allocation_abi_version: wasmFunction([]),
             [`${prefix}_alloc`]: wasmFunction(['i32']),
             [`${prefix}_free`]: wasmFunction(['i32', 'i32'], []),
@@ -72,11 +72,11 @@ function createStandardWasmToolAbi(prefix, entryPoint, extra = {}) {
             ...extra.exports,
         },
         imports: extra.imports ?? [],
-        memory: extra.memory ?? {direction: 'defined', shared: false, memory64: false},
+        memory: extra.memory ?? { direction: 'defined', shared: false, memory64: false },
     };
 }
 
-const threadedMemory = {hasMax: true, shared: true, memory64: false, initial: 96, max: 65536};
+const threadedMemory = { hasMax: true, shared: true, memory64: false, initial: 96, max: 65536 };
 const scanCleanupProgress = wasmFunction(['i32', 'i32', 'i32'], []);
 
 /** @type {Record<string, IWasmAbiSpec>} */
@@ -129,8 +129,8 @@ const firstPartyAbis = {
             evb_scan_cleanup_thread_fault_ptr: wasmFunction([]),
         },
         imports: [
-            {module: 'env', name: 'memory', kind: 'memory', limits: threadedMemory},
-            ...functionImports('env', {evb_progress: scanCleanupProgress}),
+            { module: 'env', name: 'memory', kind: 'memory', limits: threadedMemory },
+            ...functionImports('env', { evb_progress: scanCleanupProgress }),
             ...functionImports('wasi_snapshot_preview1', {
                 clock_time_get: wasmFunction(['i32', 'i64', 'i32']),
                 fd_write: wasmFunction(['i32', 'i32', 'i32', 'i32']),
@@ -140,20 +140,20 @@ const firstPartyAbis = {
                 environ_sizes_get: wasmFunction(['i32', 'i32']),
                 proc_exit: wasmFunction(['i32'], []),
             }),
-            ...functionImports('wasi', {'thread-spawn': wasmFunction(['i32'])}),
+            ...functionImports('wasi', { 'thread-spawn': wasmFunction(['i32']) }),
         ],
-        memory: {direction: 'imported', ...threadedMemory},
+        memory: { direction: 'imported', ...threadedMemory },
     }),
 };
 
 /** @type {IRequiredWebWasmAsset[]} */
 export const REQUIRED_WEB_WASM_ASSETS = [
-    ...Object.entries(firstPartyAbis).map(([relativePath, abi]) => ({relativePath, abi, requiredExports: Object.keys(abi.exports)})),
+    ...Object.entries(firstPartyAbis).map(([relativePath, abi]) => ({ relativePath, abi, requiredExports: Object.keys(abi.exports) })),
     // Emscripten minifies these engines' export names; their pinned digests identify them.
-    {relativePath: 'wasm/evb-tesseract.wasm', requiredExports: []},
-    {relativePath: `wasm/evb-tesseract-${TESSERACT_ENGINE_REVISION}.wasm`, requiredExports: []},
-    {relativePath: 'wasm/evb-qpdf.wasm', requiredExports: []},
-    {relativePath: 'wasm/evb-djvulibre.wasm', requiredExports: []},
+    { relativePath: 'wasm/evb-tesseract.wasm', requiredExports: [] },
+    { relativePath: `wasm/evb-tesseract-${TESSERACT_ENGINE_REVISION}.wasm`, requiredExports: [] },
+    { relativePath: 'wasm/evb-qpdf.wasm', requiredExports: [] },
+    { relativePath: 'wasm/evb-djvulibre.wasm', requiredExports: [] },
 ];
 
 // The rustc wrapper passes these flags where Cargo cannot see them, so Cargo
@@ -273,7 +273,7 @@ export const WASM_ARTIFACTS = artifactBuilds.map((artifact) => {
     if (!abi) {
         throw new Error(`Missing ABI for WASM artifact: ${artifact.publicRelativePath}`);
     }
-    return {...artifact, abi, requiredExports: Object.keys(abi.exports)};
+    return { ...artifact, abi, requiredExports: Object.keys(abi.exports) };
 });
 
 const PREBUILT_WASM_BASE_URL = 'https://github.com/evb0110/evb-viewer/releases/download/runtime-binaries-v2';
@@ -355,7 +355,7 @@ export function getWasmArtifactsByCrateName(crateName) {
 
 /** Canonical staged inputs grouped by the browser engine that loads them together. */
 export const BROWSER_WASM_ENGINES = [
-    ...WASM_ARTIFACTS.map(({id, publicRelativePath}) => ({
+    ...WASM_ARTIFACTS.map(({ id, publicRelativePath }) => ({
         id,
         members: [publicRelativePath],
         hosted: true,
@@ -365,8 +365,8 @@ export const BROWSER_WASM_ENGINES = [
     ...['tesseract', 'qpdf', 'djvulibre'].map((id) => ({
         id,
         members: PREBUILT_WASM_FILES.filter(
-            ({publicRelativePath}) => publicRelativePath.slice('public/wasm/'.length).split('.')[0] === `evb-${id}`,
-        ).map(({publicRelativePath}) => publicRelativePath),
+            ({ publicRelativePath }) => publicRelativePath.slice('public/wasm/'.length).split('.')[0] === `evb-${id}`,
+        ).map(({ publicRelativePath }) => publicRelativePath),
         hosted: true,
         mv3: true,
         mirror: true,
