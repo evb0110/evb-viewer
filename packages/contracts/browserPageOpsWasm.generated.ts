@@ -69,6 +69,7 @@ export const OPERATION_CODES = {
     extractMrcDecodedFile: 49,
     inspectPdfOptimize: 50,
     sha256SourceFile: 51,
+    readPageDisplayList: 52,
 } as const;
 
 export const REQUEST_HEADER = {

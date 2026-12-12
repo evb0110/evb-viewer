@@ -4,7 +4,11 @@ import {hasNativeErrorCode} from '@contracts/nativeErrors';
 import {PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS} from '@contracts/nativePdfTextBoxAppearance';
 import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
 import {assertPdfPageOpsRasterCapabilities} from '@node-runtime/pdfPageOpsRasterCapabilities';
-import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
+import {
+    PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES,
+    type IDesktopPageOpsReplyMap,
+    type TDesktopPageOpsRequest,
+} from '@contracts/desktopPdfPageOps';
 import {AppendExtentUnsupportedError} from '@node-runtime/pdfAppendExtents';
 import {
     createPdfPageOpsWasmRunner,
@@ -21,6 +25,8 @@ import {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
 
 const MAX_PASSWORD_CARRIER_BYTES = 64 * 1024;
 const MAX_REQUEST_JSON_BYTES = 64 * 1024 * 1024;
+const DISPLAY_LIST_JSON_CHUNK_MAX_CHARS = 256 * 1024;
+const DISPLAY_LIST_JSON_MAX_CHARS = PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES * 2;
 const QPDF_INLINE_STREAM_THRESHOLD_BYTES = 64 * 1024;
 const QPDF_DEFAULT_MAX_STDOUT_BYTES = 16 * 1024 * 1024;
 const QPDF_DEFAULT_MAX_STDERR_BYTES = 1 * 1024 * 1024;
@@ -80,6 +86,21 @@ interface IPageOpsWorkerHostOptions extends IDesktopPageOpsHostOptions {
     passwordByteLength?: number;
     passwordEmpty?: boolean;
     textBoxAppearanceOutputPath?: string;
+}
+
+function encodeDisplayListJsonChunks(commands: IDesktopPageOpsReplyMap['readPageDisplayList']['commands']): string[] {
+    const serialized = JSON.stringify(commands);
+    if (serialized.length === 0 || serialized.length > DISPLAY_LIST_JSON_MAX_CHARS) {
+        throw new PdfPageOpsNativeError(
+            'too-large',
+            `evb-pdf-page-ops read-page-display-list reply exceeded ${DISPLAY_LIST_JSON_MAX_CHARS} characters`,
+        );
+    }
+    const chunks: string[] = [];
+    for (let offset = 0; offset < serialized.length; offset += DISPLAY_LIST_JSON_CHUNK_MAX_CHARS) {
+        chunks.push(serialized.slice(offset, offset + DISPLAY_LIST_JSON_CHUNK_MAX_CHARS));
+    }
+    return chunks;
 }
 
 interface IPageOpsWorkerMessage {
@@ -372,6 +393,17 @@ if (startupData.kind === 'page-ops-raster-capability') {
                         transfer,
                     );
                 }
+            } else if (effectiveRequest.kind === 'readPageDisplayList') {
+                const displayList = rawData as IDesktopPageOpsReplyMap['readPageDisplayList'];
+                const displayListJsonChunks = encodeDisplayListJsonChunks(displayList.commands);
+                port.postMessage({
+                    id,
+                    kind: effectiveRequest.kind,
+                    ok: true,
+                    data: {displayListJsonChunks},
+                    ...appendExtent,
+                    ...readMemory(),
+                });
             } else {
                 port.postMessage({id, kind: effectiveRequest.kind, ok: true, data: rawData, ...appendExtent, ...readMemory()});
             }

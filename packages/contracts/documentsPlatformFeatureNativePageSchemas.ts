@@ -1,6 +1,8 @@
+import {MAX_U32} from '@contracts/browserPageOpsWasm.generated';
 import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
 import {parseDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
 import {requirePageNumber} from '@contracts/pageNumbers';
+import {PDF_PAGE_DISPLAY_LIST_SCHEMA} from '@contracts/pdfPageDisplayList';
 import {parseEpochMs, type TEpochMs} from '@contracts/timestamps';
 import * as v from 'valibot';
 import {RECENT_READING_VIEW_SCHEMA} from '@contracts/recentReadingView';
@@ -124,7 +126,19 @@ export const PDF_NATIVE_PAGE_GEOMETRY_SCHEMA = v.pipe(
     ),
 );
 
+export const PDF_PAGE_DISPLAY_LIST_OPTIONS_SCHEMA = v.object({
+    expectedDocumentRevisionToken: documentRevisionTokenSchema,
+    pageNumber: v.pipe(positiveSafeInteger, v.maxValue(MAX_U32)),
+});
+
+export const PDF_PAGE_DISPLAY_LIST_RESULT_SCHEMA = v.strictObject({
+    commands: v.nullable(PDF_PAGE_DISPLAY_LIST_SCHEMA),
+});
+
 export type IPdfOpeningGeometry = v.InferOutput<typeof PDF_OPENING_GEOMETRY_SCHEMA>;
 export type IPdfNativePageSizesExactOptions = v.InferOutput<typeof PDF_NATIVE_PAGE_SIZES_EXACT_OPTIONS_SCHEMA>;
 export type IPdfNativePageGeometryPage = v.InferOutput<typeof PDF_NATIVE_PAGE_GEOMETRY_PAGE_SCHEMA>;
 export type IPdfNativePageGeometry = v.InferOutput<typeof PDF_NATIVE_PAGE_GEOMETRY_SCHEMA>;
+export type IPdfPageDisplayListOptionsWire = v.InferOutput<typeof PDF_PAGE_DISPLAY_LIST_OPTIONS_SCHEMA>;
+export type IPdfPageDisplayListOptions = IPdfPageDisplayListOptionsWire & {signal?: AbortSignal};
+export type IPdfPageDisplayListResult = v.InferOutput<typeof PDF_PAGE_DISPLAY_LIST_RESULT_SCHEMA>;

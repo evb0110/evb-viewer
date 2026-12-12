@@ -706,7 +706,7 @@ fn record_image_use(
 /// reals as `f32`, which turns 418.08 into 418.0799865...; the shortest
 /// decimal naming that `f32` is the number its producer wrote, for any number
 /// written with up to seven significant digits.
-fn written_real(value: f64) -> f64 {
+pub(crate) fn written_real(value: f64) -> f64 {
     let single = value as f32;
     if f64::from(single) != value {
         return value;
@@ -2216,6 +2216,60 @@ pub(crate) enum RenderScanCleanupRasterFileReport {
         unsupported: &'static str,
         reason: &'static str,
     },
+}
+
+/// Read a single page from its range-backed source. JSON null declines the
+/// whole page. An empty command array is a successfully painted blank page.
+pub(crate) fn viewer_program<S: ByteSource>(
+    session: &mut ScanCleanupSourceSession<S>,
+    page_number: u32,
+) -> Result<Vec<u8>> {
+    let pages = session.ensure_pages_loaded(&[page_number])?;
+    let &(_, page_id, _) = pages.first().ok_or_else(|| {
+        domain_error(
+            NativeErrorCode::InvalidRequest,
+            "Display list page not found",
+        )
+    })?;
+    let pdf = session.source();
+    let doc = &pdf.document;
+    let decline = || Ok(b"null".to_vec());
+    let page = doc.get_dictionary(page_id)?;
+    if page.has(b"Annots") || page.has(b"Group") || catalog_has_non_device_output_intent(doc) {
+        return decline();
+    }
+    let (direct, inherited) = doc.get_page_resources(page_id)?;
+    let mut dictionaries = Vec::new();
+    for id in inherited.into_iter().rev() {
+        dictionaries.push(doc.get_dictionary(id)?);
+    }
+    let scope = resource_scope(doc, dictionaries.into_iter().chain(direct));
+    let colors = occurrence_color_space_scope(doc, &scope);
+    if colors.unestablished || colors.remaps_default_gray || colors.remaps_default_rgb {
+        return decline();
+    }
+    let stream =
+        crate::page_content_read_with_limit(doc, page_id, 512 * 1024, |id, stream, limit| {
+            pdf.with_bytes(id, stream, limit)
+        })?;
+    let (Ok(content), inline) =
+        crate::content_parse::parse_complete_content_with_inline_images(&stream)?
+    else {
+        return decline();
+    };
+    if !inline.is_empty() {
+        return decline();
+    }
+    let Ok(commands) = crate::viewer_paths::compile_paths(&content.operations) else {
+        return decline();
+    };
+    let mut output = crate::page_tree_ops::BoundedPdfWriter::new(1024 * 1024);
+    let result = serde_json::to_writer(&mut output, &commands);
+    if output.limit_exceeded {
+        return decline();
+    }
+    result?;
+    Ok(output.bytes)
 }
 
 /// Operation 48 over a reusable `ScanCleanupSourceSession`: reads only the

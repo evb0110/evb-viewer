@@ -20,6 +20,7 @@ import {
 import {decodePageGeometry} from '@contracts/decodePageGeometry';
 import {
     PDF_CONFORMANCE_FACTS_SCHEMA,
+    PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES,
     type IDesktopPageOpsReplyMap,
     type TDesktopPageOpsKind,
     type TDesktopPageOpsMutations,
@@ -30,6 +31,7 @@ import {PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS, normalizePdfNativeTextBoxAppearan
 import {PDF_APPEND_ADMISSION_SCHEMA} from '@contracts/pdfAppendAdmission';
 import {PDF_DECRYPT_PASSWORD_MAX_BYTES} from '@contracts/pdfDecryptSchemas';
 import {encodeOcrTextVisibilityTail, PDF_OCR_TEXT_VISIBILITY_REPORT_SCHEMA} from '@contracts/pdfOcrTextVisibility';
+import {PDF_PAGE_DISPLAY_LIST_SCHEMA} from '@contracts/pdfPageDisplayList';
 import {
     PDF_DECRYPT_OUTCOME_FORMAT,
     PDF_DECRYPT_OUTCOME_SCHEMA_VERSION,
@@ -98,6 +100,7 @@ const COPY_CHUNK_BYTES = 4 * MIB;
 const MAX_COLLECTION_ITEMS = 100_000;
 const MAX_PATH_INPUT_PDF_PAGES = 1_000_000;
 export const MAX_SIDECAR_BYTES = 256 * MIB;
+export const PDF_PAGE_DISPLAY_LIST_MAX_RESPONSE_BYTES = PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES + BYTES_HEADER.bytes;
 const MAX_OPEN_EXTRA_SOURCE_FDS = 16;
 const MAX_U32 = 0xffff_ffff;
 const CONFORMANCE_FLAG_STRICT = 1 << 0;
@@ -1056,7 +1059,11 @@ function renameWithRetrySync(sourcePath: string, targetPath: string) {
 
 export interface IPdfPageOpsWasmRunner {
     /** `wipeInput` zeroes the guest's copy of the request before it is freed (password frames). */
-    runFileRequest(request: Uint8Array, io: IHostIoContext, options?: {wipeInput?: boolean}): Uint8Array<ArrayBuffer>;
+    runFileRequest(
+        request: Uint8Array,
+        io: IHostIoContext,
+        options?: {wipeInput?: boolean; maxOutputBytes?: number},
+    ): Uint8Array<ArrayBuffer>;
     runRawRequest(request: Uint8Array): Uint8Array<ArrayBuffer>;
     getVisibilitySessionIdentity?(sessionId: number): string | undefined;
     setVisibilitySessionIdentity?(sessionId: number, identity: string | null): void;
@@ -1561,7 +1568,14 @@ export function createPdfPageOpsWasmRunner(
         }
     }
 
-    function runInternal(request: Uint8Array, io: IHostIoContext | null, wipeInput = false): Uint8Array<ArrayBuffer> {
+    function runInternal(
+        request: Uint8Array,
+        io: IHostIoContext | null,
+        runOptions: {wipeInput?: boolean; maxOutputBytes?: number} = {},
+    ): Uint8Array<ArrayBuffer> {
+        const wipeInput = runOptions.wipeInput === true;
+        const outputLimit =
+            runOptions.maxOutputBytes === undefined ? MAX_BUFFER_BYTES : Math.min(MAX_BUFFER_BYTES, Math.max(0, runOptions.maxOutputBytes));
         const byteLength = request.byteLength;
         if (byteLength === 0 || byteLength > MAX_BUFFER_BYTES) {
             throw new PdfPageOpsNativeError('too-large', 'evb-pdf-page-ops request exceeds the admission ceiling');
@@ -1616,10 +1630,13 @@ export function createPdfPageOpsWasmRunner(
                 envelope = readErrorEnvelope(active, resultCode);
             } else {
                 const outputLength = active.outputLen();
-                if (outputLength === 0 || outputLength > MAX_BUFFER_BYTES) {
+                if (outputLength === 0 || outputLength > outputLimit) {
                     envelope = {
-                        code: outputLength > MAX_BUFFER_BYTES ? 'too-large' : 'invalid-request',
-                        message: 'evb-pdf-page-ops returned an invalid output envelope',
+                        code: outputLength > outputLimit ? 'too-large' : 'invalid-request',
+                        message:
+                            outputLength > outputLimit
+                                ? `evb-pdf-page-ops response exceeded ${outputLimit} bytes`
+                                : 'evb-pdf-page-ops returned an invalid output envelope',
                     };
                 } else {
                     const slice = getCheckedWasmMemoryView(active.memory, active.outputPtr(), outputLength, 'evb-pdf-page-ops');
@@ -1650,7 +1667,7 @@ export function createPdfPageOpsWasmRunner(
     }
 
     return {
-        runFileRequest: (request, io, options) => runInternal(request, io, options?.wipeInput === true),
+        runFileRequest: (request, io, runOptions) => runInternal(request, io, runOptions),
         runRawRequest: (request) => runInternal(request, null),
         getVisibilitySessionIdentity,
         setVisibilitySessionIdentity,
@@ -2222,6 +2239,7 @@ const DECRYPT_OUTCOME_SCHEMA = v.variant('outcome', [
 
 const EMPTY_PRINT_LAYOUT_REPORT = {omittedAnnotationCount: 0, warnings: []};
 const TEXT_BOX_APPEARANCE_METADATA_MAX_BYTES = 1024 * 1024;
+const PDF_PAGE_DISPLAY_LIST_RESPONSE_SCHEMA = v.nullable(PDF_PAGE_DISPLAY_LIST_SCHEMA);
 
 /**
  * Projects a placed-image byte path to an out-of-band host source so raw
@@ -2829,6 +2847,41 @@ function dispatchDesktopPageOpsRequest(
                     throw new PdfPageOpsNativeError('invalid-request', 'evb-pdf-page-ops returned an invalid page geometry');
                 }
                 return {result: geometry, commitOutput: false};
+            });
+        }
+
+        case 'readPageDisplayList': {
+            const pageNumber = checkU32(request.pageNumber, 'Page number', 1);
+            const maxJsonBytes =
+                host.maxResponseBytes === undefined
+                    ? PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES
+                    : !Number.isSafeInteger(host.maxResponseBytes) || host.maxResponseBytes < 0
+                      ? invalidRequest('maxResponseBytes must be a non-negative safe integer')
+                      : Math.min(PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES, host.maxResponseBytes);
+            const maxOutputBytes = maxJsonBytes + BYTES_HEADER.bytes;
+            return withHostFiles({sourcePaths: [request.inputPath]}, (io) => {
+                const rawResponse = runner.runFileRequest(
+                    encodeFileRequest({
+                        operation: OPERATION_CODES.readPageDisplayList,
+                        sourceCount: 1,
+                        afterPage: 0,
+                        pages: [pageNumber],
+                    }),
+                    io,
+                    {maxOutputBytes},
+                );
+                if (rawResponse.byteLength > maxOutputBytes) {
+                    throw new PdfPageOpsNativeError(
+                        'too-large',
+                        `evb-pdf-page-ops read-page-display-list response exceeded ${maxOutputBytes} bytes`,
+                    );
+                }
+                const commands = decodeGuestOutput(
+                    PDF_PAGE_DISPLAY_LIST_RESPONSE_SCHEMA,
+                    parseGuestJson(readJsonResponseBytes(rawResponse), {...host, maxResponseBytes: maxJsonBytes}, 'read-page-display-list'),
+                    'read-page-display-list',
+                );
+                return {result: {commands}, commitOutput: false};
             });
         }
 

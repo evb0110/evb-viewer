@@ -1,3 +1,4 @@
+import type {TPdfPagePainter} from '@app/modules/pdf-viewer/runtime/rendering/createPdfPagePainter';
 import type {IPdfPage} from '@app/types/pdfDocument';
 import type {
     ICancelableRenderTask,
@@ -160,6 +161,7 @@ interface ICanvasPixelSize {
 }
 
 export const usePdfCanvasRenderer = (deps: {
+    paintPage?: TPdfPagePainter;
     outputScale: MaybeRefOrGetter<number>;
     viewRotation?: MaybeRefOrGetter<TPdfViewRotation>;
     defaultMaxCanvasPixels?: number | undefined;
@@ -561,7 +563,7 @@ export const usePdfCanvasRenderer = (deps: {
             totalScaleFactor: scale * userUnit,
             surfaceReservation: surfaceReservation ?? undefined,
             startRender() {
-                const task = pdfPage.render(renderContext);
+                const task = deps.paintPage?.(pdfPage, renderContext, annotationOptions.annotationInput) ?? pdfPage.render(renderContext);
                 return {
                     cancel: () => task.cancel(),
                     get onContinue() {

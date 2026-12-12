@@ -15,6 +15,7 @@ import {decodeBrowserPdfCatalog} from '@contracts/browserPdfCatalog';
 import type {IBrowserPdfCatalog, IBrowserPdfCatalogBookmark, IBrowserPdfCatalogPageLabelRange} from '@contracts/browserPdfCatalog';
 import {isRecord, isSafeWorkerRequestId} from '@contracts/runtimeGuards';
 import {PDF_OCR_TEXT_VISIBILITY_REPORT_SCHEMA, PDF_OCR_TEXT_VISIBILITY_WORKER_REQUEST_SCHEMA} from '@contracts/pdfOcrTextVisibility';
+import {PDF_PAGE_DISPLAY_LIST_SCHEMA} from '@contracts/pdfPageDisplayList';
 import {
     CLASSIFY_PAGE_IMAGES_REPORT_SCHEMA,
     INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA,
@@ -284,6 +285,11 @@ const workerRequestPayloadSchemas = {
         source: v.instance(Blob),
         pages: v.pipe(v.array(positiveIntegerSchema), v.minLength(1)),
     }),
+    /** One page's Rust PDF display list, read from `source` by range (`readPageDisplayList`). */
+    readPageDisplayList: v.strictObject({
+        source: v.instance(Blob),
+        pageNumber: positiveIntegerSchema,
+    }),
     /** Reads and incremental passes take their document as a Blob the engine reads by range. */
     readPageSizes: blobSourceSchema,
     appendAdmission: blobSourceSchema,
@@ -508,6 +514,10 @@ const pageSizesTableSchema = v.pipe(
     v.check((value) => value.pages.every((page, index) => page.pageNumber === index + 1)),
 );
 
+const readPageDisplayListResultSchema = v.strictObject({
+    commands: v.nullable(PDF_PAGE_DISPLAY_LIST_SCHEMA),
+});
+
 export const BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA = v.object({
     status: v.literal('failed'),
     error: NATIVE_ERROR_ENVELOPE_SCHEMA,
@@ -585,6 +595,7 @@ const workerResultSchemas = {
         BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA,
     ]),
     readPageSizes: v.union([pageSizesTableSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
+    readPageDisplayList: v.union([readPageDisplayListResultSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     appendAdmission: v.union([PDF_APPEND_ADMISSION_SCHEMA, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     repairPageTree: v.union([pageMutationResultSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     parseAnnotations: annotationParseResultSchema,

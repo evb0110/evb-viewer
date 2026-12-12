@@ -3,7 +3,7 @@ import {Window} from 'happy-dom';
 import {getBrowserPageOpsWorkerRequestId} from '@contracts/browserPageOpsWorker';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {effectScope, ref} from 'vue';
-import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import {BrowserPageOpsWorkerUnavailableError, runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {useWorkspacePrint} from '@app/modules/workspace-shell/composables/useWorkspacePrint';
 
@@ -917,5 +917,124 @@ describe('browserPageOpsWorkerClient', () => {
         expect(coded!.code).toBe('QUOTA_EXCEEDED');
         expect(coded!.errorEnvelope).toMatchObject({code: 'QUOTA_EXCEEDED'});
         vi.doUnmock('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+    });
+
+    it('posts readPageDisplayList source by reference and validates commands, null, typed failures and malformed payloads', async () => {
+        wasmJobTelemetryRing.clear();
+        FakeWorker.autoRespond = false;
+        const source = new Blob([Uint8Array.of(0x25, 0x50, 0x44, 0x46)]);
+
+        for (const reply of [{commands: []}, {commands: null}, {status: 'failed', error: {code: 'corrupt-xref', message: 'broken xref'}}]) {
+            const request = runBrowserPageOpsWorkerRequest('readPageDisplayList', {source, pageNumber: 3});
+            await vi.advanceTimersByTimeAsync(0);
+            const worker = FakeWorker.lastInstance!;
+            const posted = worker.postMessageCalls.at(-1)!;
+            expect(posted.transfer).toEqual([]);
+            expect(posted.message).toMatchObject({
+                type: 'readPageDisplayList',
+                payload: {pageNumber: 3},
+            });
+            expect((posted.message as {payload: {source: unknown}}).payload.source).toBeInstanceOf(Blob);
+            worker.dispatchMessage({
+                id: workerRequestId(worker),
+                type: 'readPageDisplayList',
+                ok: true,
+                data: reply,
+            });
+            await expect(request).resolves.toEqual(reply);
+        }
+
+        // The existing reusable page-ops worker handles all sequential requests without spawning extra workers.
+        expect(FakeWorker.instances).toHaveLength(1);
+        expect(wasmJobTelemetryRing.snapshot().map((entry) => entry.outcome)).toEqual(['ok', 'ok', 'native-error']);
+
+        for (const malformed of [null, [], {commands: 'bad'}, {commands: null, extra: 1}]) {
+            const request = runBrowserPageOpsWorkerRequest('readPageDisplayList', {source, pageNumber: 1});
+            await vi.advanceTimersByTimeAsync(0);
+            const worker = FakeWorker.lastInstance!;
+            worker.dispatchMessage({
+                id: workerRequestId(worker),
+                type: 'readPageDisplayList',
+                ok: true,
+                data: malformed,
+            });
+            await expect(request).rejects.toThrow('Browser worker returned an invalid result');
+        }
+    });
+
+    it('honors readPageDisplayList cancellation and worker admission without spawning beyond the pool', async () => {
+        FakeWorker.autoRespond = false;
+        const source = new Blob([Uint8Array.of(1, 2, 3)]);
+
+        const preAborted = new AbortController();
+        const preAbortReason = new Error('page changed before dispatch');
+        preAborted.abort(preAbortReason);
+        await expect(
+            runBrowserPageOpsWorkerRequest('readPageDisplayList', {source, pageNumber: 1}, {signal: preAborted.signal}),
+        ).rejects.toBe(preAbortReason);
+        expect(FakeWorker.instances).toHaveLength(0);
+
+        const canceledController = new AbortController();
+        const canceled = runBrowserPageOpsWorkerRequest(
+            'readPageDisplayList',
+            {source, pageNumber: 1},
+            {signal: canceledController.signal, admissionPriority: 'interactive'},
+        );
+        const sibling = runBrowserPageOpsWorkerRequest('readPageDisplayList', {source, pageNumber: 2}, {admissionPriority: 'batch'});
+        const queued = runBrowserPageOpsWorkerRequest('readPageDisplayList', {source, pageNumber: 3}, {admissionPriority: 'batch'});
+        await vi.advanceTimersByTimeAsync(0);
+
+        // Two reusable workers admit the first two requests; the third waits for admission.
+        expect(FakeWorker.instances).toHaveLength(2);
+        const canceledWorker = FakeWorker.instances[0]!;
+        const siblingWorker = FakeWorker.instances[1]!;
+
+        const cancelReason = new Error('navigation canceled display list');
+        canceledController.abort(cancelReason);
+        await expect(canceled).rejects.toBe(cancelReason);
+        expect(canceledWorker.terminated).toBe(true);
+        expect(siblingWorker.terminated).toBe(false);
+
+        // Late reply from the canceled worker is ignored.
+        canceledWorker.dispatchMessage({
+            id: workerRequestId(canceledWorker),
+            type: 'readPageDisplayList',
+            ok: true,
+            data: {commands: []},
+        });
+
+        await vi.advanceTimersByTimeAsync(0);
+        // The freed slot admits the queued third request onto a replacement worker for the terminated slot.
+        expect(FakeWorker.instances).toHaveLength(3);
+        const queuedWorker = FakeWorker.instances[2]!;
+
+        siblingWorker.dispatchMessage({
+            id: workerRequestId(siblingWorker),
+            type: 'readPageDisplayList',
+            ok: true,
+            data: {commands: null},
+        });
+        queuedWorker.dispatchMessage({
+            id: workerRequestId(queuedWorker),
+            type: 'readPageDisplayList',
+            ok: true,
+            data: {commands: []},
+        });
+
+        await expect(sibling).resolves.toEqual({commands: null});
+        await expect(queued).resolves.toEqual({commands: []});
+        expect(siblingWorker.terminated).toBe(false);
+        expect(queuedWorker.terminated).toBe(false);
+    });
+
+    it('refuses main-thread fallback for readPageDisplayList when workers are unavailable so the source is never copied whole', async () => {
+        vi.stubGlobal('Worker', undefined);
+        const wholeRead = vi.fn(() => Promise.reject(new Error('must never read document whole')));
+        const source = Object.assign(new Blob([Uint8Array.of(1, 2, 3, 4)]), {arrayBuffer: wholeRead});
+
+        await expect(runBrowserPageOpsWorkerRequest('readPageDisplayList', {source, pageNumber: 1})).rejects.toBeInstanceOf(
+            BrowserPageOpsWorkerUnavailableError,
+        );
+        expect(wholeRead).not.toHaveBeenCalled();
     });
 });

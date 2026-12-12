@@ -1,5 +1,6 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {requireDocumentRef} from '@contracts/documentRef';
+import {requireDocumentRevisionToken} from '@contracts/documentRevision';
 import {requirePageNumber} from '@contracts/pageNumbers';
 
 describe('browserPlatformApi lazy capability loading', () => {
@@ -260,5 +261,41 @@ describe('browserPlatformApi lazy capability loading', () => {
         expect(realDelete).not.toHaveBeenCalled();
         expect(realInsertFile).not.toHaveBeenCalled();
         expect(realExtract).not.toHaveBeenCalled();
+    });
+
+    it('forwards getPdfPageDisplayList lazily and rejects pre-aborted signals without loading file capability', async () => {
+        const getPdfPageDisplayList = vi.fn().mockResolvedValue({commands: []});
+        const createFileCapability = vi.fn(() => ({getPdfPageDisplayList}));
+        vi.doMock('@app/platform/browser-api/createBrowserDocumentsFileCapability', () => ({
+            createBrowserCombinedPdfFromPaths: vi.fn(),
+            createBrowserDocumentsFileCapability: createFileCapability,
+        }));
+
+        const {browserPlatformApi} = await import('@app/platform/browserPlatformApi');
+        const docRef = requireDocumentRef('browser://documents/a/display.pdf');
+        const token = requireDocumentRevisionToken('drt1:lazy-display');
+
+        const preAborted = new AbortController();
+        preAborted.abort();
+        await expect(
+            browserPlatformApi.documentFiles.getPdfPageDisplayList(docRef, {
+                expectedDocumentRevisionToken: token,
+                pageNumber: 1,
+                signal: preAborted.signal,
+            }),
+        ).rejects.toMatchObject({name: 'AbortError'});
+        expect(createFileCapability).not.toHaveBeenCalled();
+
+        await expect(
+            browserPlatformApi.documentFiles.getPdfPageDisplayList(docRef, {
+                expectedDocumentRevisionToken: token,
+                pageNumber: 2,
+            }),
+        ).resolves.toEqual({commands: []});
+        expect(createFileCapability).toHaveBeenCalledOnce();
+        expect(getPdfPageDisplayList).toHaveBeenCalledWith(docRef, {
+            expectedDocumentRevisionToken: token,
+            pageNumber: 2,
+        });
     });
 });

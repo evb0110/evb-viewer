@@ -25,6 +25,8 @@ import {
     PDF_OPENING_GEOMETRY_SCHEMA,
     PDF_NATIVE_PAGE_GEOMETRY_SCHEMA,
     PDF_NATIVE_PAGE_SIZES_EXACT_OPTIONS_SCHEMA,
+    PDF_PAGE_DISPLAY_LIST_OPTIONS_SCHEMA,
+    PDF_PAGE_DISPLAY_LIST_RESULT_SCHEMA,
 } from '@contracts/documentsPlatformFeatureNativePageSchemas';
 import {
     normalizePdfNativeAnnotationIdentityBindings,
@@ -200,6 +202,7 @@ const managedHandleArgs = pdfPathSchema;
 const releaseManagedHandleArgs = leaseIdArgs;
 const openingGeometryArgs = pdfPathSchema;
 const pageSizesArgs = v.strictTuple([documentRefSchema, PDF_NATIVE_PAGE_SIZES_EXACT_OPTIONS_SCHEMA]);
+const pageDisplayListArgs = v.strictTuple([documentRefSchema, PDF_PAGE_DISPLAY_LIST_OPTIONS_SCHEMA]);
 const writeFileArgs = v.strictTuple([documentRefSchema, uint8ArraySchema, optionalRevisionOptionsSchema]);
 const restoreDocumentRevisionArgs = v.strictTuple([documentRefSchema, documentRevisionTokenSchema, optionalRevisionOptionsSchema]);
 const retainDocumentRevisionsArgs = v.strictTuple([documentRefSchema, v.pipe(v.array(documentRevisionTokenSchema), v.maxLength(256))]);
@@ -590,6 +593,7 @@ const optimizePreviewPairResult = v.nullable(optimizePreviewPairSchema);
 const nativeSaveResult = nativeSaveResultSchema;
 const openingGeometryResult = v.nullable(PDF_OPENING_GEOMETRY_SCHEMA);
 const pageSizesResult = PDF_NATIVE_PAGE_GEOMETRY_SCHEMA;
+const pageDisplayListResult = PDF_PAGE_DISPLAY_LIST_RESULT_SCHEMA;
 const managedHandleResult = MANAGED_TEMP_FILE_HANDLE_SCHEMA;
 const fileStatResult = FILE_STAT_RESULT_SCHEMA;
 const booleanResult = v.boolean();
@@ -646,6 +650,8 @@ export {
     optimizeResult,
     openingGeometryArgs,
     openingGeometryResult,
+    pageDisplayListArgs,
+    pageDisplayListResult,
     pageSizesArgs,
     pageSizesResult,
     pathArgs,

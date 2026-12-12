@@ -247,6 +247,9 @@ abi! {
         // tail: the plain SHA-256 of the whole source, read in bounded
         // chunks. Answers RESPONSE_JSON `{"sha256": <lowercase hex>, "byteLength": n}`.
         OP_SHA256_SOURCE_FILE = 51 => "sha256SourceFile";
+        // FILE_REQUEST_HEADER over source 0, one page number, no tail.
+        // The reply is a display list in PDF user coordinates or JSON null.
+        OP_READ_PAGE_DISPLAY_LIST = 52 => "readPageDisplayList";
     }
     layouts {
         REQUEST_HEADER: RequestHeader {

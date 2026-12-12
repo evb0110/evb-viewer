@@ -470,6 +470,46 @@ describe('browser page-ops WASM fast path', () => {
         vi.unstubAllGlobals();
     });
 
+    it('compiles full page streams by range and never presents a partial display list as a blank or complete page', async () => {
+        const document = await PDFDocument.create();
+        const {context} = document;
+        const addPage = (...streams: string[]) => {
+            const page = document.addPage([200, 100]);
+            if (streams.length > 0) {
+                page.node.set(PDFName.of('Contents'), context.obj(streams.map((stream) => context.register(context.flateStream(stream)))));
+            }
+            return page;
+        };
+        const red = '1 0 0 rg 12 20 100 30 re f';
+        addPage(red);
+        addPage();
+        addPage(red, 'BT /F1 12 Tf (text) Tj ET');
+        addPage(red).node.set(
+            PDFName.of('Annots'),
+            context.obj([context.register(context.obj({Subtype: 'Square', Rect: [0, 0, 50, 50]}))]),
+        );
+        addPage(red, 'unknown');
+        addPage(red, '@ 0 0 30 100 re f');
+        addPage('q 2 0 0 2 10 5 cm', red + ' Q');
+        const source = rangeBlob(await document.save());
+        const wasm = await loadRangeWasmRunner();
+        const read = (pageNumber: number) => wasm.run('readPageDisplayList', {source, pageNumber});
+        const painted = (coords: number[]) => ({
+            commands: [
+                {op: 'setFillColor', rgb: [255, 0, 0]},
+                {op: 'paint', path: {ops: [3], coords}, fill: 'nonzero'},
+            ],
+        });
+        await expect(read(1)).resolves.toEqual(painted([12, 20, 100, 30]));
+        await expect(read(2)).resolves.toEqual({commands: []});
+        for (const pageNumber of [3, 4, 5, 6]) {
+            await expect(read(pageNumber)).resolves.toEqual({commands: null});
+        }
+        await expect(read(7)).resolves.toEqual(painted([34, 45, 200, 60]));
+        expect(source.log.wholeReads).toBe(0);
+        expect(source.log.slices.length).toBeGreaterThan(0);
+    });
+
     it.each(['rotate', 'crop', 'removeCrop'] as const)('preserves the signed historical revision for browser %s', async (operation) => {
         const data = new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/electron/pdf-preservation/signed.pdf')));
         const wasm = await loadWasmRunner();

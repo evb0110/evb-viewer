@@ -1,7 +1,8 @@
 import {describe, expect, it} from 'vitest';
+import * as v from 'valibot';
 import {parseBrowserSearchWorkerRequest} from '@app/platform/browser-api/browserSearchWorker.types';
 import {parseBrowserPdfCombineWorkerRequest} from '@contracts/browserPdfCombineWorker';
-import {parseBrowserPageOpsWorkerRequest} from '@contracts/browserPageOpsWorker';
+import {BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS, parseBrowserPageOpsWorkerRequest} from '@contracts/browserPageOpsWorker';
 
 describe('browser worker request parsers', () => {
     it('parses and rejects browser search worker requests', () => {
@@ -469,6 +470,61 @@ describe('browser worker request parsers', () => {
                 },
             }),
         ).toBeNull();
+        expect(
+            parseBrowserPageOpsWorkerRequest({
+                id: 181,
+                type: 'readPageDisplayList',
+                payload: {
+                    source: catalogSource,
+                    pageNumber: 2,
+                },
+            }),
+        ).toEqual({
+            id: 181,
+            type: 'readPageDisplayList',
+            payload: {
+                source: catalogSource,
+                pageNumber: 2,
+            },
+        });
+        for (const badPayload of [
+            {data, pageNumber: 2},
+            {source: data, pageNumber: 2},
+            {source: catalogSource, pageNumber: 0},
+            {source: catalogSource, pageNumber: -1},
+            {source: catalogSource, pageNumber: 1.5},
+            {source: catalogSource, pageNumber: Number.NaN},
+            {source: catalogSource},
+            {source: catalogSource, pageNumber: 2, extra: true},
+        ]) {
+            expect(
+                parseBrowserPageOpsWorkerRequest({
+                    id: 182,
+                    type: 'readPageDisplayList',
+                    payload: badPayload,
+                }),
+            ).toBeNull();
+        }
+        expect(v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readPageDisplayList, {commands: []}).success).toBe(true);
+        expect(v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readPageDisplayList, {commands: null}).success).toBe(true);
+        expect(
+            v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readPageDisplayList, {
+                status: 'failed',
+                error: {code: 'too-large', message: 'display list exceeded budget'},
+            }).success,
+        ).toBe(true);
+        for (const malformedResult of [
+            null,
+            [],
+            {},
+            {commands: undefined},
+            {commands: 'not-a-list'},
+            {commands: {}},
+            {commands: null, extra: true},
+            {commands: null, status: 'failed'},
+        ]) {
+            expect(v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readPageDisplayList, malformedResult).success).toBe(false);
+        }
         const source = new Blob([data]);
         const merge = {
             id: 11,

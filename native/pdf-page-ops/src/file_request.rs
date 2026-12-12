@@ -31,6 +31,7 @@ pub enum FileOperation {
     RepairPageTreeFile,
     ExtractMrcLayerFile,
     RenderScanCleanupRasterFile,
+    ReadPageDisplayList,
     ExtractMrcDecodedFile,
     GetPageGeometry,
     ParseAnnotations,
@@ -73,6 +74,7 @@ impl TryFrom<u32> for FileOperation {
             OP_REMOVE_CROP_FILE => Self::RemoveCropFile,
             OP_REPAIR_PAGE_TREE_FILE => Self::RepairPageTreeFile,
             OP_EXTRACT_MRC_LAYER_FILE => Self::ExtractMrcLayerFile,
+            OP_READ_PAGE_DISPLAY_LIST => Self::ReadPageDisplayList,
             OP_RENDER_SCAN_CLEANUP_RASTER_FILE => Self::RenderScanCleanupRasterFile,
             OP_EXTRACT_MRC_DECODED_FILE => Self::ExtractMrcDecodedFile,
             OP_GET_PAGE_GEOMETRY => Self::GetPageGeometry,
@@ -282,6 +284,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             | OcrTextVisibility
             | ReadPageSizes
             | AppendAdmission
+            | ReadPageDisplayList
             | InspectScanCleanupPdfFile
             | ClassifyPageImages
             | InspectPdfOptimize
@@ -356,6 +359,9 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 ClassifyPageImages => tail.is_empty(),
                 ReadCatalog => pages.is_empty(),
                 GetPageGeometry => pages.len() == 1 && tail.is_empty(),
+                ReadPageDisplayList => {
+                    after_page == 0 && pages.len() == 1 && pages[0] != 0 && tail.is_empty()
+                }
                 _ => pages.is_empty() && tail.is_empty(),
             };
         if !valid_shape {
@@ -363,6 +369,12 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         }
         let len = self.source_len(0)?;
         match operation {
+            ReadPageDisplayList => {
+                let data = self.with_scan_cleanup_session(after_page, len, |session| {
+                    crate::scan_cleanup_pdf::viewer_program(session, pages[0])
+                })?;
+                encode_bytes(RESPONSE_JSON, data)
+            }
             GetPageGeometry => encode_bytes(
                 RESPONSE_JSON,
                 serde_json::to_vec(&get_page_geometry_from_source(

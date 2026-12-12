@@ -77,6 +77,7 @@ type TBrowserPageOpsWasmRequestType = keyof IBrowserPageOpsWasmRequestMap;
 type TFileReadType =
     | 'getPageGeometry'
     | 'readPageSizes'
+    | 'readPageDisplayList'
     | 'appendAdmission'
     | 'parseAnnotations'
     | 'readCatalog'
@@ -214,19 +215,19 @@ function buildWasmRequest(request: TBrowserPageOpsWasmRequest): Uint8Array<Array
     }
 }
 
-function readJsonResult(output: Uint8Array) {
+function readJsonResult(output: Uint8Array): {ok: true; value: unknown} | {ok: false} {
     if (output.byteLength < BYTES_HEADER.bytes) {
-        return null;
+        return {ok: false};
     }
     const view = new DataView(output.buffer, output.byteOffset, output.byteLength);
     const dataLength = view.getUint32(BYTES_HEADER.dataLength, true);
     if (dataLength !== output.byteLength - BYTES_HEADER.bytes) {
-        return null;
+        return {ok: false};
     }
     try {
-        return JSON.parse(new TextDecoder().decode(output.slice(BYTES_HEADER.bytes))) as unknown;
+        return {ok: true, value: JSON.parse(new TextDecoder().decode(output.subarray(BYTES_HEADER.bytes))) as unknown};
     } catch {
-        return null;
+        return {ok: false};
     }
 }
 
@@ -328,11 +329,21 @@ function parseWasmOutput<K extends TBrowserPageOpsWasmRequestType>(type: K, outp
         type === 'sha256SourceFile' ||
         type === 'inspectScanCleanupPdf'
     ) {
-        const parsed =
-            kind === RESPONSE_JSON
-                ? v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS[type], readJsonResult(output), {abortEarly: true})
-                : null;
+        const json = kind === RESPONSE_JSON ? readJsonResult(output) : null;
+        const parsed = json?.ok ? v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS[type], json.value, {abortEarly: true}) : null;
         return parsed?.success && !isBrowserPageOpsWasmFailure(parsed.output) ? (parsed.output as IBrowserPageOpsWasmResultMap[K]) : null;
+    }
+
+    if (type === 'readPageDisplayList') {
+        if (kind !== RESPONSE_JSON) {
+            return null;
+        }
+        const json = readJsonResult(output);
+        if (!json.ok) {
+            return null;
+        }
+        const parsed = v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readPageDisplayList, {commands: json.value}, {abortEarly: true});
+        return parsed.success && !isBrowserPageOpsWasmFailure(parsed.output) ? (parsed.output as IBrowserPageOpsWasmResultMap[K]) : null;
     }
 
     if (isReportedWriterType(type)) {
@@ -343,12 +354,15 @@ function parseWasmOutput<K extends TBrowserPageOpsWasmRequestType>(type: K, outp
         if (kind !== RESPONSE_JSON) {
             return null;
         }
-        const value: unknown = readJsonResult(output);
+        const json = readJsonResult(output);
+        if (!json.ok) {
+            return null;
+        }
         if (type === 'readCatalog') {
-            const parsed = v.safeParse(wasmCatalogResultSchema, value, {abortEarly: true});
+            const parsed = v.safeParse(wasmCatalogResultSchema, json.value, {abortEarly: true});
             return parsed.success ? (parsed.output as IBrowserPageOpsWasmResultMap[K]) : null;
         }
-        const parsed = v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.conformance, value, {abortEarly: true});
+        const parsed = v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.conformance, json.value, {abortEarly: true});
         return parsed.success ? (parsed.output as IBrowserPageOpsWasmResultMap[K]) : null;
     }
 
@@ -575,7 +589,7 @@ async function runFileRead<K extends TFileReadType>(tool: IPdfPageOpsWasmExports
         sink: NO_SINK,
         copy: () => Promise.reject(new Error('A read copies nothing')),
     };
-    const tail = encodeOcrTextVisibilityTail(payload);
+    const tail = type === 'ocrTextVisibility' ? encodeOcrTextVisibilityTail(payload) : undefined;
     const output = await withOpenFiles(files, async () =>
         runFileRequest(tool, {
             operation: OPERATION_CODES[type],
@@ -785,6 +799,7 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
     if (
         type === 'getPageGeometry' ||
         type === 'readPageSizes' ||
+        type === 'readPageDisplayList' ||
         type === 'appendAdmission' ||
         type === 'parseAnnotations' ||
         type === 'readCatalog' ||

@@ -385,6 +385,7 @@ function isCpuPageOperation(type: TBrowserPageOpsWorkerRequestType) {
         type === 'printAppearances' ||
         type === 'readPageSizes' ||
         type === 'readPageCropStatuses' ||
+        type === 'readPageDisplayList' ||
         type === 'appendAdmission' ||
         type === 'repairPageTree' ||
         type === 'ocrTextVisibility' ||
@@ -413,7 +414,7 @@ async function runBrowserPageOpsWithoutWorker<K extends TBrowserPageOpsWorkerReq
     if (type === 'textBoxAppearance') {
         throw new BrowserPageOpsWorkerUnavailableError('Text appearance generation requires a worker');
     }
-    // Host-file writers read their files synchronously, which only a worker can.
+    // Host-file writers and range-backed display-list reads need a worker for synchronous range I/O.
     if (
         requireWorker ||
         type === 'pageStructure' ||
@@ -422,7 +423,8 @@ async function runBrowserPageOpsWithoutWorker<K extends TBrowserPageOpsWorkerReq
         type === 'recompressImages' ||
         type === 'replacePageImages' ||
         type === 'splitPagesFile' ||
-        type === 'overlayTextFile'
+        type === 'overlayTextFile' ||
+        type === 'readPageDisplayList'
     ) {
         throw new BrowserPageOpsWorkerUnavailableError(`The browser page operation ${type} requires a worker`);
     }

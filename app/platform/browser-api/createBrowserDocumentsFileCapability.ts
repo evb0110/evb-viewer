@@ -59,7 +59,11 @@ import {browserSettingsCapability} from '@app/platform/browser-api/browserSettin
 import {createBrowserStoreStagedArtifact} from '@app/platform/browser/browserStagedArtifact';
 import {nativePdfSemanticScope} from '@contracts/nativePdfSemanticScope';
 import {parseDocumentRef, requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {PDF_NATIVE_PAGE_SIZES_EXACT_OPTIONS_SCHEMA} from '@contracts/documentsPlatformFeatureNativePageSchemas';
+import {createAbortError} from '@contracts/isAbortError';
+import {
+    PDF_NATIVE_PAGE_SIZES_EXACT_OPTIONS_SCHEMA,
+    PDF_PAGE_DISPLAY_LIST_OPTIONS_SCHEMA,
+} from '@contracts/documentsPlatformFeatureNativePageSchemas';
 import {createEpochMs} from '@contracts/timestamps';
 import {isOneOf} from '@contracts/runtimeGuards';
 import * as v from 'valibot';
@@ -83,6 +87,10 @@ interface ICreateBrowserDocumentsFileCapabilityOptions {
 }
 type TCanonicalDocumentsFileCapability = IDocumentsFileCapability & IDocxExportFileCapability;
 const DOCX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+function abortErrorFromSignal(signal: AbortSignal) {
+    return signal.reason instanceof Error ? signal.reason : createAbortError();
+}
 
 function createValidBrowserOutputResult(): IPdfValidationResult {
     return {
@@ -514,6 +522,47 @@ export function createBrowserDocumentsFileCapability(
                 pageCount: result.pageCount,
                 pages: result.pages,
             };
+        },
+        async getPdfPageDisplayList(path, options) {
+            const signal = options?.signal;
+            if (signal?.aborted) {
+                throw abortErrorFromSignal(signal);
+            }
+            const parsedOptions = v.parse(PDF_PAGE_DISPLAY_LIST_OPTIONS_SCHEMA, options, {abortEarly: true});
+            const {
+                blob: source,
+                token,
+                byteRevision,
+                instance,
+            } = await browserDocumentStore.readableRevision(path, {
+                token: parsedOptions.expectedDocumentRevisionToken,
+            });
+            if (signal?.aborted) {
+                throw abortErrorFromSignal(signal);
+            }
+            const result = await runBrowserPageOpsWorkerRequest(
+                'readPageDisplayList',
+                {source, pageNumber: parsedOptions.pageNumber},
+                {
+                    requireWorker: true,
+                    ...(signal ? {signal} : {}),
+                },
+            );
+            if (signal?.aborted) {
+                throw abortErrorFromSignal(signal);
+            }
+            if (isBrowserPageOpsWasmFailure(result)) {
+                throw new Error(result.error.message);
+            }
+            await browserDocumentStore.assertDocumentRevisionCurrent(path, token, {
+                strict: true,
+                expectedInstance: instance,
+                ...(byteRevision === undefined ? {} : {expectedByteRevision: byteRevision}),
+            });
+            if (signal?.aborted) {
+                throw abortErrorFromSignal(signal);
+            }
+            return {commands: result.commands};
         },
         getDocumentRevision(path) {
             return browserDocumentStore.getDocumentRevision(path);

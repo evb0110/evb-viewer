@@ -1,3 +1,4 @@
+import type {TPdfPagePainter} from '@app/modules/pdf-viewer/runtime/rendering/createPdfPagePainter';
 import type {IPdfPage} from '@app/types/pdfDocument';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {AnnotationMode} from '@app/services/pdfjs/runtimeLib';
@@ -33,6 +34,7 @@ interface IPreparedPdfThumbnail {
  */
 export async function renderPdfDocumentThumbnail(options: {
     scheduler: IPdfPageRasterScheduler;
+    paintPage?: TPdfPagePainter;
     /** The view's own thumbnail source on the scheduler its linked views share. */
     sourceId: string;
     request: IDocumentPageRenderRequest;
@@ -155,13 +157,14 @@ export async function renderPdfDocumentThumbnail(options: {
                         };
                     }
                     const hiddenAnnotationIds = toPdfjsHiddenAnnotationIds(options.hiddenAnnotationIds);
-                    return page.render({
+                    const renderOptions = {
                         annotationMode: AnnotationMode?.ENABLE_STORAGE ?? AnnotationMode?.ENABLE_FORMS ?? 1,
                         canvas: prepared.canvas,
                         canvasContext: prepared.context,
                         viewport: prepared.viewport,
                         ...(hiddenAnnotationIds ? {hiddenAnnotationIds} : {}),
-                    });
+                    };
+                    return options.paintPage?.(page, renderOptions) ?? page.render(renderOptions);
                 },
                 commit(prepared) {
                     const {canvas, stopContextWatch} = prepared;

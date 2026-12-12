@@ -1,5 +1,13 @@
 import {stat} from 'fs/promises';
-import type {IPdfNativePageGeometry, IPdfNativePageSizesExactOptions, IPdfOpeningGeometry} from '@contracts/electronApiDocuments';
+import {MAX_U32} from '@contracts/browserPageOpsWasm.generated';
+import {PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES} from '@contracts/desktopPdfPageOps';
+import type {
+    IPdfNativePageGeometry,
+    IPdfNativePageSizesExactOptions,
+    IPdfOpeningGeometry,
+    IPdfPageDisplayListOptionsWire,
+    IPdfPageDisplayListResult,
+} from '@contracts/electronApiDocuments';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {createStaleRevisionError} from '@contracts/documentMutationErrors';
 import {parseDocumentRevisionToken} from '@contracts/documentRevision';
@@ -26,6 +34,7 @@ import {getRecentFiles} from '@electron/recentFiles';
 import {readingViewSourceOf, readRecentReadingViewOf} from '@electron/recentReadingViews';
 import {NativeToolBuildMismatchError} from '@electron/native-tools/runNativeToolCommand';
 import {openCommandCancellationScope} from '@electron/native-tools/commandCancellationScope';
+import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import {registerMainOperation} from '@electron/operation-lifecycle/mainOperationLifecycle';
 import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
 import {createLogger} from '@electron/utils/createLogger';
@@ -44,6 +53,7 @@ import * as v from 'valibot';
 export {readExactPageGeometry, registerNativePdfSenderCleanup};
 
 const logger = createLogger('native-pdf-metadata');
+const PAGE_DISPLAY_LIST_TIMEOUT_MS = 60 * 1_000;
 
 const NON_FATAL_OPENING_GEOMETRY_ERROR_CODES: ReadonlySet<TNativeErrorCode> = new Set([
     'encrypted',
@@ -187,6 +197,60 @@ export async function handlePdfNativePageSizes(
         pageCount: pages.length,
         pages,
     };
+}
+
+export async function handlePdfPageDisplayList(
+    context: IDocumentsSenderIdContext,
+    filePath: unknown,
+    options: IPdfPageDisplayListOptionsWire,
+): Promise<IPdfPageDisplayListResult> {
+    const expectedRevisionToken = parseDocumentRevisionToken(options?.expectedDocumentRevisionToken);
+    if (expectedRevisionToken === null) {
+        throw new Error('Document revision token is required for PDF page display list');
+    }
+    const pageNumber = requirePageNumber(options.pageNumber, MAX_U32);
+    const resolvedPath = await resolvePdfPath(context, filePath);
+    const originalBackedRead = resolveDocumentReadTransport(resolvedPath, context.senderId);
+    const revision = await getWorkingCopyRevision(resolvedPath, context.senderId);
+    if (revision.token !== expectedRevisionToken) {
+        throw createStaleRevisionError({
+            documentRef: requireDocumentRef(resolvedPath),
+            expectedRevision: expectedRevisionToken,
+            actualRevision: revision.token,
+        });
+    }
+    await assertWorkingCopyRevisionCurrent(resolvedPath, expectedRevisionToken, context.senderId);
+    const binaryPath = resolveNativePageOpsPath();
+    if (!binaryPath) {
+        throw new Error('Native page operations are required to read PDF page display list');
+    }
+    return runNativePdfRead(
+        context,
+        resolvedPath,
+        {
+            group: 'pdf-page-display-list',
+            navigation: 'Renderer navigation canceled native PDF page display-list read',
+        },
+        async (signal, cancelGroup) => {
+            throwIfAborted(signal);
+            const read = (physicalPath: string) =>
+                runDesktopPageOpsWasm(
+                    binaryPath,
+                    {kind: 'readPageDisplayList', inputPath: physicalPath, pageNumber},
+                    {
+                        timeoutMs: PAGE_DISPLAY_LIST_TIMEOUT_MS,
+                        maxResponseBytes: PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES,
+                        commandLabel: 'evb-pdf-page-ops(read-page-display-list)',
+                        signal,
+                        cancelGroup,
+                    },
+                );
+            const result = await (originalBackedRead ? originalBackedRead.read(read) : read(resolvedPath));
+            throwIfAborted(signal);
+            await assertWorkingCopyRevisionCurrent(resolvedPath, expectedRevisionToken, context.senderId);
+            return result;
+        },
+    );
 }
 
 const nativePdfPageLabelRangeSchema = v.pipe(

@@ -23,6 +23,7 @@ import type {IImageExportCapability} from '@contracts/imageExportPlatformFeature
 import type {IPageOpsCapability} from '@contracts/pageOpsPlatformFeature';
 import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
 import type {TDocumentRef} from '@contracts/documentRef';
+import {createAbortError} from '@contracts/isAbortError';
 import type {IRecentFile} from '@contracts/shared';
 import {
     OPEN_IMAGE_ACCEPT,
@@ -443,6 +444,14 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
             withFileCapability((capability) => capability.savePdfData(path, data, saveOptions, commitCallbacks)),
         getPdfNativePageSizes: (path, pageSizeOptions) =>
             withFileCapability((capability) => capability.getPdfNativePageSizes!(path, pageSizeOptions)),
+        getPdfPageDisplayList: (path, displayListOptions) => {
+            if (displayListOptions?.signal?.aborted) {
+                return Promise.reject(
+                    displayListOptions.signal.reason instanceof Error ? displayListOptions.signal.reason : createAbortError(),
+                );
+            }
+            return withFileCapability((capability) => capability.getPdfPageDisplayList(path, displayListOptions));
+        },
         releaseManagedTempFileHandle: (leaseId) => withFileCapability((capability) => capability.releaseManagedTempFileHandle!(leaseId)),
         cloneStagedPdfNativeMutationToWorkingCopy: (stagedOutput, originalPath) =>
             withFileCapability((capability) => capability.cloneStagedPdfNativeMutationToWorkingCopy!(stagedOutput, originalPath)),

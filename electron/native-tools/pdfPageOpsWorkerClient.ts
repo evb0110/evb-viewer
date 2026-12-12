@@ -4,15 +4,18 @@ import * as fs from 'node:fs';
 import {lstat, open, rm, truncate, unlink} from 'node:fs/promises';
 import {userInfo} from 'node:os';
 import {join} from 'node:path';
+import * as v from 'valibot';
 import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
 import {
     getDesktopPageOpsSessionAffinity,
+    PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES,
     type IDesktopPageOpsReplyMap,
     type TDesktopPageOpsKind,
     type TDesktopPageOpsReply,
     type TDesktopPageOpsRequest,
 } from '@contracts/desktopPdfPageOps';
 import {PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS} from '@contracts/nativePdfTextBoxAppearance';
+import {PDF_PAGE_DISPLAY_LIST_SCHEMA} from '@contracts/pdfPageDisplayList';
 import {readWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
 import {NATIVE_ERROR_CODES} from '@contracts/nativeErrors';
 import {
@@ -61,6 +64,10 @@ const DEFAULT_PAGE_OPS_TIMEOUT_MS = 15 * 60 * 1_000;
 const MAX_PASSWORD_CARRIER_BYTES = 64 * 1024;
 const PAGE_OPS_INLINE_REQUEST_MAX_BYTES = 64 * 1024;
 const PAGE_OPS_MAX_REQUEST_JSON_BYTES = 64 * 1024 * 1024;
+const DISPLAY_LIST_JSON_CHUNK_MAX_CHARS = 256 * 1024;
+const DISPLAY_LIST_JSON_MAX_CHARS = PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES * 2;
+const DISPLAY_LIST_JSON_MAX_CHUNKS = Math.ceil(DISPLAY_LIST_JSON_MAX_CHARS / DISPLAY_LIST_JSON_CHUNK_MAX_CHARS);
+const PDF_PAGE_DISPLAY_LIST_RESPONSE_SCHEMA = v.nullable(PDF_PAGE_DISPLAY_LIST_SCHEMA);
 const MANAGED_SCRATCH_MARKER_FILE = '.evb-managed-scratch.json';
 
 function readFsConstants(): typeof fs.constants {
@@ -325,6 +332,55 @@ async function readStagedTextBoxAppearanceResult(
     } finally {
         await handle.close();
     }
+}
+
+function decodeDisplayListJsonChunks(rawData: unknown): IDesktopPageOpsReplyMap['readPageDisplayList'] {
+    if (typeof rawData !== 'object' || rawData === null || Array.isArray(rawData)) {
+        throw new PdfPageOpsNativeError('native-failure', 'evb-pdf-page-ops worker returned an invalid readPageDisplayList reply');
+    }
+    const chunks = (rawData as {displayListJsonChunks?: unknown}).displayListJsonChunks;
+    if (!Array.isArray(chunks) || chunks.length === 0) {
+        throw new PdfPageOpsNativeError('native-failure', 'evb-pdf-page-ops worker returned an invalid readPageDisplayList reply');
+    }
+    if (chunks.length > DISPLAY_LIST_JSON_MAX_CHUNKS) {
+        throw new PdfPageOpsNativeError(
+            'too-large',
+            `evb-pdf-page-ops read-page-display-list reply exceeded ${DISPLAY_LIST_JSON_MAX_CHUNKS} chunks`,
+        );
+    }
+    let totalLength = 0;
+    for (const chunk of chunks) {
+        if (typeof chunk !== 'string' || chunk.length === 0) {
+            throw new PdfPageOpsNativeError('native-failure', 'evb-pdf-page-ops worker returned a malformed readPageDisplayList chunk');
+        }
+        if (chunk.length > DISPLAY_LIST_JSON_CHUNK_MAX_CHARS) {
+            throw new PdfPageOpsNativeError(
+                'too-large',
+                `evb-pdf-page-ops read-page-display-list chunk exceeded ${DISPLAY_LIST_JSON_CHUNK_MAX_CHARS} characters`,
+            );
+        }
+        totalLength += chunk.length;
+        if (totalLength > DISPLAY_LIST_JSON_MAX_CHARS) {
+            throw new PdfPageOpsNativeError(
+                'too-large',
+                `evb-pdf-page-ops read-page-display-list reply exceeded ${DISPLAY_LIST_JSON_MAX_CHARS} characters`,
+            );
+        }
+    }
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(chunks.length === 1 ? chunks[0]! : chunks.join('')) as unknown;
+    } catch (error) {
+        throw new PdfPageOpsNativeError(
+            'invalid-request',
+            `evb-pdf-page-ops read-page-display-list JSON could not be decoded: ${getErrorMessage(error)}`,
+        );
+    }
+    const validated = v.safeParse(PDF_PAGE_DISPLAY_LIST_RESPONSE_SCHEMA, parsed, {abortEarly: true});
+    if (!validated.success) {
+        throw new PdfPageOpsNativeError('invalid-request', 'evb-pdf-page-ops read-page-display-list JSON failed schema validation');
+    }
+    return {commands: validated.output};
 }
 
 export interface IRunDesktopPageOpsWasmOptions extends IDesktopWasmRunOptions {
@@ -746,6 +802,10 @@ function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDeskt
                         if (task.request.kind === 'textBoxAppearance' && expectedAppearancePath !== undefined) {
                             dispatch.assertCurrent();
                             return await readStagedTextBoxAppearanceResult(rawReplyData, expectedAppearancePath);
+                        }
+                        if (task.request.kind === 'readPageDisplayList') {
+                            dispatch.assertCurrent();
+                            return decodeDisplayListJsonChunks(rawReplyData);
                         }
                         return rawReplyData;
                     } finally {
