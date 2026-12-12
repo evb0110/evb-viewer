@@ -3786,35 +3786,19 @@ impl ObjectStreamData {
 }
 
 /// Decoded object streams, least recently used first, within
-/// `MAX_CACHED_OBJECT_STREAMS` and `max_bytes`. A member is parsed from its
+/// `MAX_CACHED_OBJECT_STREAMS` and `OBJECT_STREAM_CACHE_BYTES`. A member is parsed from its
 /// stream when it is read, so a stream evicted while some of its members are
 /// unread is decoded again only when one of them is.
+#[derive(Default)]
 struct ObjectStreamCache {
     /// Each stream by the extent of its data, as the reading revision
     /// resolved its `/Length`: the same bytes decode the same way, whichever
     /// revision reads them.
     entries: Vec<((u64, u64), Rc<ObjectStreamData>)>,
     bytes: usize,
-    /// `OBJECT_STREAM_CACHE_BYTES` for one request; less for a viewer
-    /// session, which keeps its streams between requests.
-    max_bytes: usize,
-}
-
-impl Default for ObjectStreamCache {
-    fn default() -> Self {
-        Self::with_max_bytes(OBJECT_STREAM_CACHE_BYTES)
-    }
 }
 
 impl ObjectStreamCache {
-    fn with_max_bytes(max_bytes: usize) -> Self {
-        Self {
-            entries: Vec::new(),
-            bytes: 0,
-            max_bytes,
-        }
-    }
-
     fn get(&mut self, extent: (u64, u64)) -> Option<Rc<ObjectStreamData>> {
         let at = self.entries.iter().position(|(at, _)| *at == extent)?;
         let entry = self.entries.remove(at);
@@ -3828,16 +3812,20 @@ impl ObjectStreamCache {
     fn insert(&mut self, extent: (u64, u64), mut data: ObjectStreamData) -> Rc<ObjectStreamData> {
         data.shrink();
         let data = Rc::new(data);
-        if data.bytes() > self.max_bytes {
+        if data.bytes() > OBJECT_STREAM_CACHE_BYTES {
             return data;
         }
         self.bytes += data.bytes();
         self.entries.push((extent, data.clone()));
-        while self.entries.len() > MAX_CACHED_OBJECT_STREAMS || self.bytes > self.max_bytes {
+        self.trim_to(OBJECT_STREAM_CACHE_BYTES);
+        data
+    }
+
+    fn trim_to(&mut self, max_bytes: usize) {
+        while self.entries.len() > MAX_CACHED_OBJECT_STREAMS || self.bytes > max_bytes {
             let (_, evicted) = self.entries.remove(0);
             self.bytes -= evicted.bytes();
         }
-        data
     }
 }
 
@@ -4044,7 +4032,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> Loader<'r, 'a, S> {
         let Some(data) = self.compressed(container)? else {
             return Ok(None);
         };
-        if data.bytes() > self.object_streams.borrow().max_bytes {
+        if data.bytes() > OBJECT_STREAM_CACHE_BYTES {
             self.prefetch(container, &data)?;
             return self.member(container, number, slot, take);
         }
@@ -5202,6 +5190,24 @@ mod tests {
         pdf.extend_from_slice(data.as_bytes());
         pdf.extend_from_slice(b"\nendstream\nendobj\n");
         finish_with_xref_stream(pdf, &offsets, compressed)
+    }
+
+    #[test]
+    fn viewer_session_reads_only_the_requested_object_in_a_large_stream() {
+        // Sharing the page's object stream with a large, unrelated array
+        // must not make reading the page parse that array too.
+        let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >> ";
+        let pdf = page_with_object_stream(
+            &format!("3 0 20 {} ", page.len()),
+            &format!("{page}[{}]", "121.5 341.5 140.5 350.5 ".repeat(500_001)),
+            &[(3, 10, 0), (20, 10, 1)],
+        );
+        let len = pdf.len() as u64;
+        let query = br#"{"kind":"page","pageNumber":1}"#;
+        let mut single = ViewerSourceSession::request(pdf.as_slice(), len).unwrap();
+        let mut session = ViewerSourceSession::persistent(pdf.as_slice(), len).unwrap();
+        let expected = single.read_viewer_data(query).unwrap();
+        assert_eq!(session.read_viewer_data(query).unwrap(), expected);
     }
 
     #[test]

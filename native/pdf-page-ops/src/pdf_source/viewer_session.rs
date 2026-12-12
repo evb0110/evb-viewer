@@ -27,26 +27,26 @@ pub(crate) struct ViewerSourceSession<S> {
 impl<S: ByteSource> ViewerSourceSession<S> {
     /// A session for one request.
     pub(crate) fn request(source: S, len: u64) -> Result<Self> {
-        Self::open(
-            RangeCacheSource::new(source),
-            len,
-            ObjectStreamCache::default(),
-        )
+        Self::open(RangeCacheSource::new(source), len)
     }
 
     /// A session the request runner keeps between the requests of one source.
     pub(crate) fn persistent(source: S, len: u64) -> Result<Self> {
-        Self::open(
-            RangeCacheSource::for_session(source),
-            len,
-            ObjectStreamCache::with_max_bytes(SESSION_OBJECT_STREAM_CACHE_BYTES),
-        )
+        Self::open(RangeCacheSource::for_session(source), len)
     }
 
-    fn open(source: RangeCacheSource<S>, len: u64, streams: ObjectStreamCache) -> Result<Self> {
+    /// Retention must not change which streams a read parses eagerly.
+    pub(crate) fn finish_request(&mut self) {
+        self.indexes
+            .object_streams
+            .borrow_mut()
+            .trim_to(SESSION_OBJECT_STREAM_CACHE_BYTES);
+    }
+
+    fn open(source: RangeCacheSource<S>, len: u64) -> Result<Self> {
         #[cfg(test)]
         SOURCE_PDF_OPEN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
-        let indexes = ViewerIndexes::new(&source, len, streams)?;
+        let indexes = ViewerIndexes::new(&source, len)?;
         Ok(Self {
             source,
             len,
@@ -71,18 +71,14 @@ pub(super) struct ViewerIndexes {
 
 impl ViewerIndexes {
     /// No index yet, for the source whose header `bytes` begins with.
-    pub(super) fn new<B: ByteSource + ?Sized>(
-        bytes: &B,
-        len: u64,
-        object_streams: ObjectStreamCache,
-    ) -> Result<Self> {
+    pub(super) fn new<B: ByteSource + ?Sized>(bytes: &B, len: u64) -> Result<Self> {
         let reader = Reader::new(bytes, len)?;
         Ok(Self {
             base: reader.base,
             version: reader.version,
             viewer: None,
             standard: None,
-            object_streams: Rc::new(std::cell::RefCell::new(object_streams)),
+            object_streams: SharedObjectStreams::default(),
         })
     }
 

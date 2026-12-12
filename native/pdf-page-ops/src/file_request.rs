@@ -909,6 +909,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             _ => ViewerSourceSession::persistent(input, len)?,
         };
         let result = read(&mut session)?;
+        session.finish_request();
         with_sessions(&self.viewer_sessions, |sessions| {
             let mut sessions = sessions.borrow_mut();
             if sessions.len() >= MAX_CACHED_VISIBILITY_SESSIONS {

@@ -11,7 +11,7 @@ fn read_annotations_inner<S: ByteSource + ?Sized>(
     start_index: Option<usize>,
     link_text_range_budget: u64,
 ) -> Result<Value> {
-    let mut indexes = ViewerIndexes::new(source, len, ObjectStreamCache::default())?;
+    let mut indexes = ViewerIndexes::new(source, len)?;
     super::read_annotations_inner(
         source,
         len,
@@ -1997,6 +1997,40 @@ fn blocked_link_labels_are_inert_and_limited_to_legacy_protocols() {
     ] {
         assert_eq!(blocked_link_label(raw), None, "{raw}");
     }
+}
+
+#[test]
+fn viewer_session_annotation_budget_is_independent_of_index_warmup() {
+    // Many hidden links before the first visible ones put the paginated
+    // read near its byte budget. Index reads must not prime that budget.
+    let mut annots = Vec::new();
+    let mut extras = Vec::new();
+    for i in 0..300u32 {
+        let id = (4 + i, 0);
+        let x = 20 + i % 10 * 55;
+        let y = 20 + i / 10 * 25;
+        annots.push(Object::Reference(id));
+        extras.push((
+            id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Annot", "Subtype" => "Link",
+                "Rect" => vec![x.into(), y.into(), (x + 50).into(), (y + 20).into()],
+                "F" => if i < 254 { 2 } else { 4 },
+                "A" => dictionary! {
+                    "S" => "URI",
+                    "URI" => Object::string_literal(format!("https://example.org/a/{i}")),
+                },
+            }),
+        ));
+    }
+    let pdf = build_single_page_pdf(annots, extras, None);
+    let mut session = ViewerSourceSession::persistent(pdf.as_slice(), pdf.len() as u64).unwrap();
+    let query = br#"{"kind":"annotations","pageNumber":1,"intent":"display","includeLinkText":true,"startIndex":0}"#;
+    let cold = session.read_viewer_data(query).unwrap();
+    let warm = session.read_viewer_data(query).unwrap();
+    assert_eq!(cold, warm);
+    let value: Value = serde_json::from_slice(&warm).unwrap();
+    assert_eq!(value["annotations"].as_array().unwrap().len(), 46);
 }
 
 #[test]

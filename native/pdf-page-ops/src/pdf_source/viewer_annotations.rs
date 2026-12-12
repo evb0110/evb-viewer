@@ -382,8 +382,8 @@ pub(super) fn read_annotations<S: crate::ByteSource + ?Sized>(
     let Some(intent) = AnnotationIntent::parse(intent) else {
         return Ok(unsupported());
     };
+    indexes.ensure(source, len, ObjectHeaders::Viewer)?;
     let source = RangeCacheSource::new(source);
-    indexes.ensure(&source, len, ObjectHeaders::Viewer)?;
     let bounded = BoundedByteSource::new(&source, MAX_RANGE_BYTES);
     match read_annotations_inner(
         &bounded,
