@@ -1,4 +1,4 @@
-const WORD_PATTERN = /[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}]|[-./](?=[\p{L}\p{M}\p{N}]))*/gu;
+import {ocrWordTokens} from './ocrWordTokens.mjs';
 
 const FAITHFUL_NORMALIZATION = 'NFC';
 const COMPATIBILITY_NORMALIZATION = 'NFKC + lowercase(und) + Unicode dash folding';
@@ -26,11 +26,11 @@ export function normalizeCompatibilityOcrText(value) {
 }
 
 export function tokenizeOcrWords(value) {
-    return normalizeCompatibilityOcrText(value).match(WORD_PATTERN) ?? [];
+    return ocrWordTokens(normalizeCompatibilityOcrText(value));
 }
 
 export function tokenizeFaithfulOcrWords(value) {
-    return normalizeFaithfulOcrText(value).match(WORD_PATTERN) ?? [];
+    return ocrWordTokens(normalizeFaithfulOcrText(value));
 }
 
 export function editDistance(expected, actual) {

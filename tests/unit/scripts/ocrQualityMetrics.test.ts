@@ -12,6 +12,7 @@ import {
     tokenizeFaithfulOcrWords,
     tokenizeOcrWords,
 } from '@scripts/ocrQualityMetrics.mjs';
+import {numericOcrTokens} from '@scripts/ocrWordTokens.mjs';
 
 describe('OCR quality metrics', () => {
     it('normalizes multilingual whitespace and dash variants without dropping identifiers', () => {
@@ -91,6 +92,10 @@ describe('OCR quality metrics', () => {
             cer: 3,
             wer: 1,
         });
+    });
+
+    it('checks whole identifiers alongside standalone numbers in multilingual fixtures', () => {
+        expect(numericOcrTokens('No. 417-A, 417-B, 208-К, 3.14, 9, 9')).toEqual(['417-A', '417-B', '208-К', '3.14', '9']);
     });
 
     it('requires exact normalized critical-token retention', () => {
