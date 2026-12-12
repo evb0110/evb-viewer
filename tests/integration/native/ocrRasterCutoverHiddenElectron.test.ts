@@ -11,7 +11,7 @@ import {readPdfPageText} from '@pdf-core/pdfPageText';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {createPdfjsNodeDocumentOptions} from '@tests/helpers/pdfjsNodeOracleOptions';
 import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
-import {readDesktopWasmPins} from '@scripts/desktopWasmManifest.mjs';
+import {desktopWasmDefines} from '@scripts/desktopWasmManifest.mjs';
 import {copyBuiltDesktopEngineWorkers} from '@tests/helpers/stageImageCombineWorkers';
 import {
     buildElectronExecutablePath,
@@ -399,7 +399,7 @@ async function ensureOcrHarnessPrepared(): Promise<IPreparedOcrHarness> {
             format: 'esm',
             outfile: bundledHarnessPath,
             tsconfig: join(REPO_ROOT, 'tsconfig.base.json'),
-            define: {__EVB_DESKTOP_WASM_SHA256__: JSON.stringify(readDesktopWasmPins(REPO_ROOT))},
+            define: desktopWasmDefines(REPO_ROOT),
             external: ['electron'],
             plugins: [
                 {

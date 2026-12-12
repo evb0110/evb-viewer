@@ -4,6 +4,8 @@ type TDesktopWasmPins = Partial<Record<TDesktopWasmRole, string>>;
 
 export function readDesktopWasmPins(root: string): TDesktopWasmPins;
 
+export function desktopWasmDefines(root: string, pins?: TDesktopWasmPins): Record<string, string>;
+
 export function readDesktopWasmManifest(root: string, options?: {allowMissing?: boolean}): TDesktopWasmPins;
 
 export function assertPackagedDesktopWasm(asarPath: string, manifest: TDesktopWasmPins, asar: typeof import('@electron/asar')): void;

@@ -4,7 +4,7 @@ import {resolve} from 'node:path';
 import esbuild from 'esbuild';
 import {fileURLToPath} from 'node:url';
 import {electronNodeBundleOptions, workerBundleBuildOptions} from './lib/electron-worker-build.mjs';
-import {readDesktopWasmManifest} from './desktopWasmManifest.mjs';
+import {desktopWasmDefines, readDesktopWasmManifest} from './desktopWasmManifest.mjs';
 import {computeNativeBuildIds} from './native-build-id.mjs';
 import {readBuildEnvironment, resolveBuildGitSha} from './lib/build-environment.mjs';
 
@@ -57,15 +57,10 @@ const desktopWasmManifest = readDesktopWasmManifest(REPO_ROOT, {allowMissing: tr
 const buildMetadataDefine = {
     ...buildGitShaDefine,
     __EVB_APP_VERSION__: JSON.stringify(rootAppVersion),
-    __EVB_DESKTOP_WASM_SHA256__: JSON.stringify(desktopWasmManifest),
+    ...desktopWasmDefines(REPO_ROOT, desktopWasmManifest),
     __EVB_NATIVE_BUILD_IDS__: JSON.stringify(computeNativeBuildIds(REPO_ROOT)),
 };
-const wasmAssets = JSON.parse(await readFile(resolve(REPO_ROOT, 'app/platform/browser/browserWasmAssets.generated.json'), 'utf8'));
 const mainSentryDefine = {
-    __EVB_RASTER_WASM_PATHS__: JSON.stringify({
-        pageOps: wasmAssets['evb-pdf-page-ops.wasm'].path,
-        tile: wasmAssets['evb-pdf-tile.wasm'].path,
-    }),
     ...buildMetadataDefine,
     __EVB_SENTRY_DSN__: JSON.stringify(buildEnv.SENTRY_DESKTOP_DSN?.trim() ?? ''),
     __EVB_QUALIFIED_PAGE_OPS_RASTER_SHA256__: JSON.stringify(qualifyStagedPageOpsRaster()),

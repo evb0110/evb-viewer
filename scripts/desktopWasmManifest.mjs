@@ -73,6 +73,23 @@ export function readDesktopWasmPins(root) {
     );
 }
 
+/**
+ * The isolated raster session serves only the two immutable URLs embedded
+ * in its worker. Keep Electron and the standalone raster harnesses in sync.
+ * @param {string} root
+ * @param {Record<string, string | undefined>} [pins]
+ */
+export function desktopWasmDefines(root, pins = readDesktopWasmPins(root)) {
+    const assets = JSON.parse(readFileSync(join(root, 'app/platform/browser/browserWasmAssets.generated.json'), 'utf8'));
+    return {
+        __EVB_DESKTOP_WASM_SHA256__: JSON.stringify(pins),
+        __EVB_RASTER_WASM_PATHS__: JSON.stringify({
+            pageOps: assets['evb-pdf-page-ops.wasm'].path,
+            tile: assets['evb-pdf-tile.wasm'].path,
+        }),
+    };
+}
+
 /** @param {string} root @param {{allowMissing?: boolean}} [options] */
 export function readDesktopWasmManifest(root, {allowMissing = false} = {}) {
     const pins = readDesktopWasmPins(root);
