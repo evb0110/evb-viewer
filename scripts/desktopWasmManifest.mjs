@@ -98,23 +98,14 @@ export function readDesktopWasmManifest(root, { allowMissing = false } = {}) {
     for (const [role, [path]] of Object.entries(ROLES)) {
         const expected = pins[role];
         const staged = readStage(root, path, allowMissing);
-        const copyPath = packagedPath(path);
-        const packaged = copyPath === path ? undefined : readStage(root, copyPath, true);
-        if (staged === undefined && packaged === undefined) {
+        if (staged === undefined) {
             continue;
         }
         if (typeof expected !== 'string' || !/^[0-9a-f]{64}$/u.test(expected)) {
             throw new Error(`Missing or invalid trusted Desktop WASM SHA-256 for ${role} (${path})`);
         }
-        if (staged !== undefined) {
-            assertDigest(staged, expected, path);
-        }
-        if (packaged !== undefined) {
-            assertDigest(packaged, expected, copyPath);
-        }
-        if (staged !== undefined) {
-            manifest[role] = expected;
-        }
+        assertDigest(staged, expected, path);
+        manifest[role] = expected;
     }
     return manifest;
 }
