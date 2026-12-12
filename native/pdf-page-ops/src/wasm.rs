@@ -120,6 +120,14 @@ pub extern "C" fn evb_pdf_page_ops_output_len() -> usize {
     LAST_OUTPUT.with(|slot| slot.borrow().len())
 }
 
+/// Frees the last reply once the host has copied it, so the next request
+/// does not run beside it in linear memory.
+#[cfg(all(target_family = "wasm", target_os = "unknown"))]
+#[no_mangle]
+pub extern "C" fn evb_pdf_page_ops_clear_output() {
+    LAST_OUTPUT.with(|slot| *slot.borrow_mut() = Vec::new());
+}
+
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
 #[no_mangle]
 pub extern "C" fn evb_pdf_page_ops_error_ptr() -> *const u8 {
