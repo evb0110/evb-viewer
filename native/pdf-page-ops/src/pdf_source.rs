@@ -2920,14 +2920,16 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
         })
     }
 
-    fn xref_offset_entry(&self, offset: u64, generation: u16) -> XrefEntry {
-        // Byte zero is the PDF header. A zero offset acts as a missing
-        // object and must still shadow entries from earlier revisions.
+    fn xref_offset_entry(&self, offset: u64, generation: u64) -> Option<XrefEntry> {
+        // Byte zero is the PDF header. For viewing this shadows older
+        // revisions like a free entry, whose generation is unused.
         if self.object_headers == ObjectHeaders::Viewer && offset == 0 {
-            XrefEntry::Free
-        } else {
-            XrefEntry::Offset { offset, generation }
+            return Some(XrefEntry::Free);
         }
+        Some(XrefEntry::Offset {
+            offset,
+            generation: u16::try_from(generation).ok()?,
+        })
     }
 
     fn read(bytes: &S, len: u64, offset: u64, max: usize) -> Result<Vec<u8>> {
@@ -3177,10 +3179,9 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
                     let entry_offset = cursor.unsigned()?;
                     let generation = cursor.unsigned()?;
                     let entry = match cursor.token()? {
-                        b"n" => self.xref_offset_entry(
-                            entry_offset,
-                            u16::try_from(generation).map_err(|_| Invalid)?,
-                        ),
+                        b"n" => self
+                            .xref_offset_entry(entry_offset, generation)
+                            .ok_or(Invalid)?,
                         b"f" => XrefEntry::Free,
                         _ => return Err(Invalid),
                     };
@@ -3274,10 +3275,9 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
                 }
                 let entry = match fields[0] {
                     0 => XrefEntry::Free,
-                    1 => self.xref_offset_entry(
-                        fields[1],
-                        u16::try_from(fields[2]).map_err(|_| corrupt("Invalid xref generation"))?,
-                    ),
+                    1 => self
+                        .xref_offset_entry(fields[1], fields[2])
+                        .ok_or_else(|| corrupt("Invalid xref generation"))?,
                     2 => XrefEntry::InStream {
                         container: u32::try_from(fields[1])
                             .map_err(|_| corrupt("Invalid object stream number"))?,

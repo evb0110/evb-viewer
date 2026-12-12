@@ -3922,7 +3922,12 @@ mod viewer_source {
             format!("xref\n6 1\n0000000000 00000 n \ntrailer\n<< /Size 7 /Root 1 0 R /Prev {prev_xref} >>\nstartxref\n{rev2_xref}\n%%EOF\n").as_bytes(),
         );
 
+        let mut wide_free = shadowed.clone();
+        let row = find_subslice(&wide_free[rev2_xref..], b"00000 n ").unwrap() + rev2_xref;
+        wide_free[row..row + 5].copy_from_slice(b"99999");
+
         let tolerant_cases: Vec<(&str, Vec<u8>)> = vec![
+            ("zero-offset-ignores-unused-generation", wide_free),
             (
                 "plus-header-and-xref-stream",
                 build_xref_compat_pdf(
@@ -4036,7 +4041,12 @@ mod viewer_source {
         let page_header =
             |hdr: &str| classic(&[(3, 0, None, &format!("{hdr}\n{page_min}\nendobj"))]);
 
+        let mut wide_live = classic(&[]);
+        let row = find_subslice(&wide_live, b"00000 n ").unwrap();
+        wide_live[row..row + 5].copy_from_slice(b"99999");
+
         let must_fail: Vec<(&str, Vec<u8>)> = vec![
+            ("nonzero-offset-invalid-generation", wide_live),
             ("obj-num-mismatch-plus", page_header("+99 0 obj")),
             (
                 "obj-num-mismatch-empty",
