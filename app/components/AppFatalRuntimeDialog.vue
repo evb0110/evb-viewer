@@ -117,8 +117,8 @@ const emit = defineEmits<{
     reload: [];
 }>();
 
-const dialogElement = ref<HTMLDialogElement | null>(null);
-const headingElement = ref<HTMLHeadingElement | null>(null);
+const dialogElement = useTemplateRef<HTMLDialogElement>('dialogElement');
+const headingElement = useTemplateRef<HTMLHeadingElement>('headingElement');
 const alertTitleSlot = 'title';
 const shortFailureId = computed(() => (failure ? getFailureErrorId(failure) : null));
 const dialogDescriptionIds = computed(() =>

@@ -93,7 +93,7 @@ const { t } = useTypedI18n();
 
 const PANE_SPLIT_KEYBOARD_STEP_RATIO = 0.02;
 
-const splitContainerRef = ref<HTMLElement | null>(null);
+const splitContainerRef = useTemplateRef<HTMLElement>('splitContainerRef');
 const sashRef = useTemplateRef<HTMLElement>('sashRef');
 const { width: sashWidth, height: sashHeight } = useElementSize(sashRef);
 const splitAxisSize = ref(0);

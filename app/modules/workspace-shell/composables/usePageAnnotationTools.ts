@@ -10,9 +10,9 @@ export const usePageAnnotationTools = (deps: IPageAnnotationToolsDeps) => {
     const { clearAnnotationChanges, hasAnnotationChanges } = deps;
 
     const annotationKeepActive = ref(false);
-    const annotationSettings = ref<IAnnotationSettings>({ ...DEFAULT_ANNOTATION_SETTINGS });
+    const annotationSettings = shallowRef<IAnnotationSettings>({ ...DEFAULT_ANNOTATION_SETTINGS });
     const annotationActiveCommentStableKey = ref<string | null>(null);
-    const annotationEditorState = ref<IAnnotationEditorState>({
+    const annotationEditorState = shallowRef<IAnnotationEditorState>({
         isEditing: false,
         isEmpty: true,
         hasSomethingToUndo: false,

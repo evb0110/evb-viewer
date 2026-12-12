@@ -55,7 +55,7 @@ const tooltipText = computed(() => {
 });
 const isTooltipSuppressed = ref(false);
 const isTooltipOpen = ref(false);
-const isPointerOver = ref(false);
+let isPointerOver = false;
 const shouldSuppressTooltip = computed(() => isTooltipSuppressed.value);
 const controlledTooltipOpen = computed(() => (shouldSuppressTooltip.value ? false : isTooltipOpen.value));
 const noteStyle = computed(() => ({
@@ -81,26 +81,26 @@ function suppressTooltipUntilPointerExit() {
 }
 
 function releaseTooltipAfterPointerLeave() {
-    if (!isPointerOver.value) {
+    if (!isPointerOver) {
         isTooltipSuppressed.value = false;
     }
 }
 
 function handlePointerEnter() {
-    isPointerOver.value = true;
+    isPointerOver = true;
 }
 
 function handlePointerLeave() {
-    isPointerOver.value = false;
+    isPointerOver = false;
     releaseTooltipAfterPointerLeave();
 }
 
 watch(
     () => selected,
     (isSelected) => {
-        if (isSelected && isPointerOver.value) {
+        if (isSelected && isPointerOver) {
             suppressTooltipUntilPointerExit();
-        } else if (!isPointerOver.value) {
+        } else if (!isPointerOver) {
             releaseTooltipAfterPointerLeave();
         }
     },
@@ -108,12 +108,12 @@ watch(
 
 function handleActivate(event: MouseEvent | KeyboardEvent) {
     if ('button' in event && event.shiftKey) {
-        if (isPointerOver.value) {
+        if (isPointerOver) {
             suppressTooltipUntilPointerExit();
         }
         return;
     }
-    if (isPointerOver.value) {
+    if (isPointerOver) {
         suppressTooltipUntilPointerExit();
     }
     emit('activate');

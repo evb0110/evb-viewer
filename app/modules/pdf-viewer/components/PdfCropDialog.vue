@@ -180,7 +180,7 @@ const margins = reactive<ICropMargins>({
     left: 0,
     right: 0,
 });
-const marginsDirty = ref(false);
+let marginsDirty = false;
 
 const unit = ref<TCropUnit>('pt');
 
@@ -294,7 +294,7 @@ function updateMargin(side: ICropMarginField['side'], displayValue: number | nul
     const numValue = displayValue ?? Number.NaN;
     if (Number.isFinite(numValue) && numValue >= 0) {
         margins[side] = unitToPoints(numValue, unit.value, geometry.userUnit);
-        marginsDirty.value = true;
+        marginsDirty = true;
     }
 }
 
@@ -356,7 +356,7 @@ function syncMarginsFromProps() {
     margins.bottom = initialMargins.bottom;
     margins.left = initialMargins.left;
     margins.right = initialMargins.right;
-    marginsDirty.value = false;
+    marginsDirty = false;
 }
 
 function handleApply() {
@@ -396,7 +396,7 @@ watch(
     ([isOpen, isLoading, top, bottom, left, right], previous) => {
         if (!previous || isOpen !== previous[0]) {
             if (!isOpen) {
-                marginsDirty.value = false;
+                marginsDirty = false;
                 return;
             }
             syncMarginsFromProps();
@@ -408,7 +408,7 @@ watch(
         }
         const loadingCompleted = previous[1];
         const marginsChanged = top !== previous[2] || bottom !== previous[3] || left !== previous[4] || right !== previous[5];
-        if (loadingCompleted || (marginsChanged && !marginsDirty.value)) {
+        if (loadingCompleted || (marginsChanged && !marginsDirty)) {
             syncMarginsFromProps();
         }
     },

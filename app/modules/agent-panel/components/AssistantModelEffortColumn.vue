@@ -63,7 +63,7 @@ const emit = defineEmits<{
     back: [];
 }>();
 const { t } = useTypedI18n();
-const column = ref<HTMLElement | null>(null);
+const column = useTemplateRef<HTMLElement>('column');
 const efforts = computed(() => model?.reasoningEfforts ?? []);
 const shown = computed(() => efforts.value.some((option) => option.id === effort));
 

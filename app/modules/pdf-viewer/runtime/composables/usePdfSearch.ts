@@ -170,7 +170,7 @@ export const usePdfSearch = (hookOptions: IUsePdfSearchOptions = {}) => {
     const { t } = useTypedI18n();
     const searchQuery = ref('');
     const submittedSearchQuery = ref('');
-    const searchOptions = ref<IResolvedSearchMatchOptions>({
+    const searchOptions = shallowRef<IResolvedSearchMatchOptions>({
         matchCase: false,
         wholeWord: false,
         useRegex: false,
@@ -181,7 +181,7 @@ export const usePdfSearch = (hookOptions: IUsePdfSearchOptions = {}) => {
     const currentResultNavigationId = ref(0);
     const isSearching = ref(false);
     const searchError = ref<string | null>(null);
-    const searchProgress = ref<IDocumentSearchProgress>();
+    const searchProgress = shallowRef<IDocumentSearchProgress>();
     const isTruncated = ref(false);
     let searchRunId = 0;
     let searchCommand: IScheduledPdfSearch | null = null;

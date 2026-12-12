@@ -191,7 +191,7 @@ const contextMenu = ref<{
     y: 0,
     tabId: null,
 });
-const windowTransferTargets = ref<IWindowTabTargetWindow[]>([]);
+const windowTransferTargets = shallowRef<IWindowTabTargetWindow[]>([]);
 const canUseNativeWindowTransfers = computed(() => canUseNativeWindowTabTransfers());
 const contextMenuAnchorStyle = computed(() => ({
     left: `${contextMenu.value.x}px`,

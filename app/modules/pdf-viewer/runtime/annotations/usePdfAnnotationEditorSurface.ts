@@ -252,6 +252,8 @@ export function textMarkupStyle(settings: IAnnotationSettings | null, subtype: T
     }
 }
 
+const EMPTY_SELECTED_ANNOTATIONS: readonly AnnotationEntity[] = [];
+
 export const usePdfAnnotationEditorSurface = (options: IUsePdfAnnotationEditorSurfaceOptions): IAnnotationEditorSurface => {
     const editingId = ref<AnnotationId | null>(null);
     const completeCreation = options.onCreationCompleted ?? (() => {});
@@ -267,7 +269,7 @@ export const usePdfAnnotationEditorSurface = (options: IUsePdfAnnotationEditorSu
     let pendingAnnotationCommand: Promise<unknown> | null = null;
     const entitiesByPage = options.entitiesByPage;
     const selectedIds = shallowRef<ReadonlySet<AnnotationId>>(new Set());
-    const pendingTextBoxDraftIds = reactive(new Set<AnnotationId>());
+    const pendingTextBoxDraftIds = shallowReactive(new Set<AnnotationId>());
     const restoredTextBoxDraftRects = options.textBoxDraftRects ?? new Map<string, IAnnotationMarkerRect>();
     let subscribedApplication: AnnotationApplication | null = null;
 
@@ -500,11 +502,30 @@ export const usePdfAnnotationEditorSurface = (options: IUsePdfAnnotationEditorSu
     function getSelectedAnnotations() {
         return [...selectedIds.value].flatMap((id) => editable(id) ?? []);
     }
+    const liveEntitiesById = computed(() => {
+        const map = new Map<AnnotationId, AnnotationEntity>();
+        for (const pageEntities of entitiesByPage.value.values()) {
+            for (const entity of pageEntities) {
+                map.set(entity.identity.id, entity);
+            }
+        }
+        return map;
+    });
     // Commands read the store; views read its emissions, which a store batch
     // defers until it ends.
-    const selectedAnnotations = computed(() => {
-        const live = new Map([...entitiesByPage.value.values()].flat().map((entity) => [entity.identity.id, entity]));
-        return [...selectedIds.value].flatMap((id) => live.get(id) ?? []);
+    const selectedAnnotations = computed<readonly AnnotationEntity[]>(() => {
+        if (selectedIds.value.size === 0) {
+            return EMPTY_SELECTED_ANNOTATIONS;
+        }
+        const live = liveEntitiesById.value;
+        const result: AnnotationEntity[] = [];
+        for (const id of selectedIds.value) {
+            const entity = live.get(id);
+            if (entity) {
+                result.push(entity);
+            }
+        }
+        return result;
     });
 
     function fitRotatedRectToPage(pageIndex: number, rect: IAnnotationMarkerRect, rotation: number) {
@@ -743,18 +764,24 @@ export const usePdfAnnotationEditorSurface = (options: IUsePdfAnnotationEditorSu
                 selectedIds.value = new Set();
             }
             subscribedApplication = application;
-            const liveTextBoxIds = new Set(
-                [...grouped.values()]
-                    .flat()
-                    .filter((entity) => entity.kind === 'text-box')
-                    .map((entity) => entity.identity.id),
-            );
-            [...pendingTextBoxDraftIds].forEach((annotationId) => {
-                if (!liveTextBoxIds.has(annotationId)) {
-                    clearTextBoxDraftPending(annotationId);
+            if (pendingTextBoxDraftIds.size > 0) {
+                const liveTextBoxIds = new Set<AnnotationId>();
+                for (const pageEntities of grouped.values()) {
+                    for (const entity of pageEntities) {
+                        if (entity.kind === 'text-box') {
+                            liveTextBoxIds.add(entity.identity.id);
+                        }
+                    }
                 }
-            });
-            setSelection([...selectedIds.value]);
+                [...pendingTextBoxDraftIds].forEach((annotationId) => {
+                    if (!liveTextBoxIds.has(annotationId)) {
+                        clearTextBoxDraftPending(annotationId);
+                    }
+                });
+            }
+            if (selectedIds.value.size > 0) {
+                setSelection([...selectedIds.value]);
+            }
         },
         {
             immediate: true,

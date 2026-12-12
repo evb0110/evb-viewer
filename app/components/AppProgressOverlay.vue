@@ -98,7 +98,7 @@ const {
 } = defineProps<IAppProgressOverlayProps>();
 
 const emit = defineEmits<{ cancel: [] }>();
-const overlayElement = ref<HTMLElement | null>(null);
+const overlayElement = useTemplateRef<HTMLElement>('overlayElement');
 const titleId = useId();
 const detailId = useId();
 const subDetailId = useId();

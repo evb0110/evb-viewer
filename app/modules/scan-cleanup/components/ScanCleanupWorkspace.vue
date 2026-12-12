@@ -365,11 +365,11 @@ onMounted(() => emit('ready'));
 // not: toolbar ownership is the shell's existing signal that this workspace is
 // the visible tab.
 const workspaceActive = computed(() => sourcePath !== null && toolbarActive);
-const previewPane = ref<{
+const previewPane = useTemplateRef<{
     scheduleDetailRequest: () => void;
     focusContentBox: (half: TScanCleanupOutputHalf) => Promise<void>;
-} | null>(null);
-const thumbnailRail = ref<{ showNeedsReview: () => void } | null>(null);
+}>('previewPane');
+const thumbnailRail = useTemplateRef<{ showNeedsReview: () => void }>('thumbnailRail');
 const workspaceSession = useScanCleanupWorkspaceSession({
     // Losing the source ends the session: detection and preview cancel instead
     // of queueing IPC against a working copy the main process has already

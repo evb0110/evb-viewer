@@ -211,7 +211,7 @@ async function loadClientCoordinator() {
             '@app/utils/platform',
         ],
         define: { 'import.meta.client': 'true' },
-        banner: { js: 'const { computed, reactive, effectScope, toRaw, watch } = require("vue");' },
+        banner: { js: 'const { computed, reactive, shallowReactive, effectScope, toRaw, watch } = require("vue");' },
     });
     const nodeRequire = createRequire(import.meta.url);
     const dependencies = new Map<string, unknown>([

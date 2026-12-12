@@ -89,7 +89,7 @@ export const useScanCleanupSelection = (options: IUseScanCleanupSelectionOptions
             options.saveLeader?.();
         },
     });
-    const anchor = ref(options.initialPage);
+    let anchor = options.initialPage;
     const selectedPages = shallowRef<ReadonlySet<number>>(new Set([options.initialPage]));
     const settingsTab = ref<TScanCleanupSettingsTab>('document');
     const currentPageOverride = computed(() => getPageOverride(leader.value));
@@ -519,7 +519,7 @@ export const useScanCleanupSelection = (options: IUseScanCleanupSelectionOptions
     function selectPage(page: number, intent: TScanCleanupSelectionIntent, orderedPages: TScanCleanupOrderedPages) {
         const selection = resolveScanCleanupSelection(
             {
-                anchor: anchor.value,
+                anchor,
                 leader: leader.value,
                 selectedPages: selectedPages.value,
             },
@@ -527,7 +527,7 @@ export const useScanCleanupSelection = (options: IUseScanCleanupSelectionOptions
             intent,
             orderedPages,
         );
-        anchor.value = selection.anchor;
+        anchor = selection.anchor;
         leader.value = selection.leader;
         selectedPages.value = selection.selectedPages;
         if (intent !== 'single' && selection.selectedPages.size >= 2) {
@@ -545,7 +545,7 @@ export const useScanCleanupSelection = (options: IUseScanCleanupSelectionOptions
     function resetSelection(pageCount: number, page: number) {
         const normalizedPageCount = Math.max(1, Math.trunc(pageCount));
         const nextPage = Math.min(Math.max(1, Math.trunc(page)), normalizedPageCount);
-        anchor.value = nextPage;
+        anchor = nextPage;
         leader.value = nextPage;
         selectedPages.value = new Set([nextPage]);
         settingsTab.value = 'document';
@@ -560,8 +560,8 @@ export const useScanCleanupSelection = (options: IUseScanCleanupSelectionOptions
         const selectionIsValid =
             leader.value >= 1 &&
             leader.value <= normalizedPageCount &&
-            anchor.value >= 1 &&
-            anchor.value <= normalizedPageCount &&
+            anchor >= 1 &&
+            anchor <= normalizedPageCount &&
             selectedPages.value.size > 0 &&
             [...selectedPages.value].every((page) => page >= 1 && page <= normalizedPageCount);
         if (!selectionIsValid) {
@@ -577,7 +577,7 @@ export const useScanCleanupSelection = (options: IUseScanCleanupSelectionOptions
             return;
         }
 
-        const sourcePages = new Set([leader.value, anchor.value, ...selectedPages.value]);
+        const sourcePages = new Set([leader.value, anchor, ...selectedPages.value]);
         const mappedPages = new Map<number, number>();
         for (const sourcePage of sourcePages) {
             const outputPages = pageMapping[String(sourcePage)];
@@ -600,13 +600,13 @@ export const useScanCleanupSelection = (options: IUseScanCleanupSelectionOptions
         }
 
         const mappedLeader = mappedPages.get(leader.value);
-        const mappedAnchor = mappedPages.get(anchor.value);
+        const mappedAnchor = mappedPages.get(anchor);
         if (mappedLeader === undefined || mappedAnchor === undefined) {
             resetSelection(normalizedPageCount, replacement.defaultPage);
             return;
         }
         leader.value = mappedLeader;
-        anchor.value = mappedAnchor;
+        anchor = mappedAnchor;
         selectedPages.value = new Set(mappedSelectedPages as number[]);
     }
 

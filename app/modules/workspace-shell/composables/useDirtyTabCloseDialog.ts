@@ -25,7 +25,7 @@ export const useDirtyTabCloseDialog = (deps: IUseDirtyTabCloseDialogDeps) => {
     const { t } = useTypedI18n();
     const dirtyTabCloseDialogOpen = ref(false);
     const dirtyTabCloseTargetId = ref<string | null>(null);
-    const dirtyTabCloseTarget = ref<IDirtyTabCloseTarget | null>(null);
+    const dirtyTabCloseTarget = shallowRef<IDirtyTabCloseTarget | null>(null);
     const dirtyTabCloseDialogMode = ref<TDirtyCloseDialogMode>('tab');
     let dirtyTabCloseDialogResolver: ((decision: TDirtyCloseDecision) => void) | null = null;
 

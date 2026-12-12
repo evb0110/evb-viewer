@@ -257,9 +257,9 @@ interface IResolvedPreset {
 const info = shallowRef<IInfo | null>(null);
 const infoLoading = ref(false);
 const infoError = ref<string | null>(null);
-const estimates = ref<IDjvuSizeEstimate[]>([]);
+const estimates = shallowRef<IDjvuSizeEstimate[]>([]);
 const estimatesLoading = ref(false);
-const dialogGeneration = ref(0);
+let dialogGeneration = 0;
 const selectedPresetValue = ref<TDjvuConvertDialogPresetValue>(DJVU_COMPACT_BALANCED_PRESET_VALUE);
 const preserveBookmarks = ref(true);
 const advancedRasterOpen = ref(false);
@@ -397,7 +397,7 @@ function resolveResultingDpi(subsample: number) {
 }
 
 async function loadInfo() {
-    dialogGeneration.value += 1;
+    dialogGeneration += 1;
     info.value = null;
     infoError.value = null;
     estimates.value = [];
@@ -407,7 +407,7 @@ async function loadInfo() {
         return;
     }
 
-    const generation = dialogGeneration.value;
+    const generation = dialogGeneration;
     const requestPath = djvuPath;
 
     selectedPresetValue.value = DJVU_COMPACT_BALANCED_PRESET_VALUE;
@@ -418,7 +418,7 @@ async function loadInfo() {
     try {
         const djvu = getDjvuCapability();
         const djvuInfo = await djvu.getInfo(requestPath);
-        if (generation !== dialogGeneration.value) {
+        if (generation !== dialogGeneration) {
             return;
         }
         info.value = {
@@ -433,7 +433,7 @@ async function loadInfo() {
             });
             return null;
         });
-        if (generation !== dialogGeneration.value) {
+        if (generation !== dialogGeneration) {
             return;
         }
         info.value = {
@@ -441,7 +441,7 @@ async function loadInfo() {
             pageSizes,
         };
     } catch (error) {
-        if (generation !== dialogGeneration.value) {
+        if (generation !== dialogGeneration) {
             return;
         }
         infoError.value = error instanceof Error && error.message.trim().length > 0 ? error.message : t('errors.djvu.open');
@@ -450,7 +450,7 @@ async function loadInfo() {
             error,
         });
     } finally {
-        if (generation === dialogGeneration.value) {
+        if (generation === dialogGeneration) {
             infoLoading.value = false;
         }
     }
@@ -474,18 +474,18 @@ async function loadEstimates() {
         return;
     }
 
-    const generation = dialogGeneration.value;
+    const generation = dialogGeneration;
     const requestPath = djvuPath;
     estimatesLoading.value = true;
 
     try {
         const sizeEstimates = await getDjvuCapability().estimateSizes(requestPath);
-        if (generation !== dialogGeneration.value) {
+        if (generation !== dialogGeneration) {
             return;
         }
         estimates.value = sizeEstimates;
     } catch (error) {
-        if (generation !== dialogGeneration.value) {
+        if (generation !== dialogGeneration) {
             return;
         }
         BrowserLogger.warn('djvu-convert-dialog', 'Failed to load DjVu conversion estimates', {
@@ -493,7 +493,7 @@ async function loadEstimates() {
             error,
         });
     } finally {
-        if (generation === dialogGeneration.value) {
+        if (generation === dialogGeneration) {
             estimatesLoading.value = false;
         }
     }
