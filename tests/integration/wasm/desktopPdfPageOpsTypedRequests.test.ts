@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import * as fsModule from 'node:fs';
 import { appendFileSync, copyFileSync, existsSync, openSync, utimesSync, writeFileSync } from 'node:fs';
-import { link, mkdtemp, open, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { link, mkdtemp, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { PDFDocument } from 'pdf-lib';
+import { PDFDocument, rgb } from 'pdf-lib';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { requirePageIndex } from '@contracts/pageNumbers';
 import { shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
@@ -63,6 +63,42 @@ describe('typed PageOps host requests', () => {
     afterEach(async () => {
         runner?.dispose();
         await rm(root, { recursive: true, force: true });
+    });
+
+    it('renders adjacent tiles from one prepared page and refreshes after same-size file replacement', async () => {
+        const tileWasmModule = loadStagedWasmFixture('public/wasm/evb-pdf-tile.wasm').module;
+        const makeSource = async (red: boolean) => {
+            const doc = await PDFDocument.create();
+            const page = doc.addPage([128, 64]);
+            page.drawRectangle({ x: 0, y: 0, width: 64, height: 64, color: red ? rgb(1, 0, 0) : rgb(0, 0, 1) });
+            return doc.save({ useObjectStreams: false });
+        };
+        const red = await makeSource(true);
+        const blue = await makeSource(false);
+        const size = Math.max(red.length, blue.length);
+        await writeFile(inputPath, Buffer.concat([red, Buffer.alloc(size - red.length, 32)]));
+        await writeFile(outputPath, Buffer.concat([blue, Buffer.alloc(size - blue.length, 32)]));
+        const paint = (x: number) =>
+            executeDesktopPageOpsRequest(
+                runner,
+                {
+                    kind: 'decodePageImage',
+                    inputPath,
+                    request: { pageNumber: 1, width: 64, height: 64, opaque: true, matrix: [1, 0, 0, -1, -x, 64], intent: 'display' },
+                },
+                { tileWasmModule },
+            ).pixels;
+        const reads = vi.spyOn(runner, 'runFileRequest');
+        const left = paint(0);
+        expect([...left.slice(0, 4)]).toEqual([255, 0, 0, 255]);
+        expect([...paint(64).slice(0, 4)]).toEqual([255, 255, 255, 255]);
+        expect(reads).toHaveBeenCalledTimes(1);
+        await rename(outputPath, inputPath);
+        const replaced = paint(0);
+        expect([...replaced.slice(0, 4)]).toEqual([0, 0, 255, 255]);
+        runner.dispose();
+        expect(runner.memoryBytes()).toBe(0);
+        expect(paint(0)).toEqual(replaced);
     });
 
     it('uses the Desktop guest selectors for admission, metadata page sizes, OCR, and appearance-source saves', async () => {

@@ -116,7 +116,12 @@ import { admitNativeWasmTool, type INativeWasmStandardExports } from '@contracts
 import { getCheckedWasmMemoryView } from '@contracts/getCheckedWasmMemoryView';
 import { NATIVE_ERROR_ENVELOPE_SCHEMA, type INativeErrorEnvelope } from '@contracts/nativeErrors';
 import { decodeSerializableErrorEnvelope } from '@contracts/serializableError';
-import { decodePdfViewerSliceResponse, encodePdfViewerSliceOptions, renderPdfPageTile } from '@wasm-runtime/pdfPageTile';
+import {
+    decodePdfViewerSliceResponse,
+    encodePdfViewerSliceOptions,
+    openPdfPageTileSession,
+    type IPdfPageTileSession,
+} from '@wasm-runtime/pdfPageTile';
 import type { WasmJobCollector } from '@wasm-runtime/wasmJobTelemetry';
 
 const MIB = 1024 * 1024;
@@ -1067,6 +1072,26 @@ function renameWithRetrySync(sourcePath: string, targetPath: string) {
     throw lastError;
 }
 
+interface IPreparedTilePage {
+    sourceId: number;
+    pageNumber: number;
+    module: WebAssembly.Module;
+    options: Uint8Array;
+    sliceBytes: number;
+    session: IPdfPageTileSession;
+}
+
+// Reuse only the last page. Include its linear memory in runner retirement.
+const MAX_RETAINED_TILE_BYTES = 16 * MIB;
+const MAX_RETAINED_TILE_OPTIONS = 64 * 1024;
+
+const preparedTilePages = new WeakMap<IPdfPageOpsWasmRunner, IPreparedTilePage>();
+
+function releaseTilePage(runner: IPdfPageOpsWasmRunner) {
+    preparedTilePages.get(runner)?.session.close();
+    preparedTilePages.delete(runner);
+}
+
 export interface IPdfPageOpsWasmRunner {
     /** `wipeInput` zeroes the guest's copy of the request before it is freed (password frames). */
     runFileRequest(
@@ -1519,8 +1544,12 @@ export function createPdfPageOpsWasmRunner(
     let requestPeakLinearBytes = 0;
     let generation = 0;
 
+    function memoryBytes() {
+        return (tool?.memory.buffer.byteLength ?? 0) + (preparedTilePages.get(runner)?.session.memory?.buffer.byteLength ?? 0);
+    }
+
     function recordLinearMemoryBytes() {
-        const current = tool?.memory.buffer.byteLength ?? 0;
+        const current = memoryBytes();
         if (current > peakLinearMemoryBytes) {
             peakLinearMemoryBytes = current;
         }
@@ -1549,10 +1578,14 @@ export function createPdfPageOpsWasmRunner(
         tool = null;
         visibilitySessionIdentities.clear();
         scanCleanupSessionIdentities.clear();
+        releaseTilePage(runner);
         viewerSessions.clear();
     }
 
     function closeViewerSession(id: number) {
+        if (preparedTilePages.get(runner)?.sourceId === id) {
+            releaseTilePage(runner);
+        }
         if (tool === null) {
             return;
         }
@@ -1628,7 +1661,7 @@ export function createPdfPageOpsWasmRunner(
     }
 
     function readRequestMemorySample(): IWasmLinearMemorySample {
-        const retainedLinearBytes = tool?.memory.buffer.byteLength ?? 0;
+        const retainedLinearBytes = memoryBytes();
         return {
             peakLinearBytes: Math.max(requestPeakLinearBytes, retainedLinearBytes),
             retainedLinearBytes,
@@ -1638,7 +1671,7 @@ export function createPdfPageOpsWasmRunner(
     }
 
     function maybeRecycle() {
-        if (!options.workerOwnsRetirement && (tool?.memory.buffer.byteLength ?? 0) > retirementLimitBytes()) {
+        if (!options.workerOwnsRetirement && memoryBytes() > retirementLimitBytes()) {
             dispose();
         }
     }
@@ -1741,7 +1774,7 @@ export function createPdfPageOpsWasmRunner(
         return output!;
     }
 
-    return {
+    const runner: IPdfPageOpsWasmRunner = {
         runFileRequest: (request, io, runOptions) => runInternal(request, io, runOptions),
         runRawRequest: (request) => runInternal(request, null),
         viewerSessionId,
@@ -1751,11 +1784,11 @@ export function createPdfPageOpsWasmRunner(
         setScanCleanupSessionIdentity,
         maybeRecycle,
         dispose,
-        memoryBytes: () => tool?.memory.buffer.byteLength ?? 0,
-        peakMemoryBytes: () => Math.max(peakLinearMemoryBytes, tool?.memory.buffer.byteLength ?? 0),
+        memoryBytes,
+        peakMemoryBytes: () => Math.max(peakLinearMemoryBytes, memoryBytes()),
         beginRequestMemorySample: () => {
             instanceInvalidated = false;
-            requestPeakLinearBytes = tool?.memory.buffer.byteLength ?? 0;
+            requestPeakLinearBytes = memoryBytes();
         },
         attachRequestTelemetry: (collector) => {
             telemetry = collector;
@@ -1771,6 +1804,7 @@ export function createPdfPageOpsWasmRunner(
             };
         },
     };
+    return runner;
 }
 
 function encodeFileRequest(options: {
@@ -2883,26 +2917,41 @@ function writeExclusivePrivateFileSync(filePath: string, bytes: Uint8Array, labe
     }
 }
 
-function runReadViewerSlice(
+function runRenderPageTile(
     runner: IPdfPageOpsWasmRunner,
     inputPath: string,
     request: TPdfPageTileRequest,
+    expectedByteLength: number,
     host: IDesktopPageOpsHostOptions,
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
     const maxSliceBytes = resolveBoundedJsonMaxBytes(host, PDF_VIEWER_SLICE_MAX_BYTES);
     const maxOutputBytes = maxSliceBytes + BYTES_HEADER.bytes;
     const tail = encodePdfViewerSliceOptions(request);
-    return withHostFiles(
-        {
-            sourcePaths: [inputPath],
-            verifyWitness: true,
-        },
+    const tileModule = host.tileWasmModule ?? loadPdfTileWasmModuleSync({ wasmPath: host.tileWasmPath });
+    // Even a hit opens and witnesses the source. The runner replaces its
+    // viewer ID when the opened file changes, including same-size replacements.
+    const prepared = withHostFiles<IPreparedTilePage | { slice: Uint8Array; sourceId: number }>(
+        { sourcePaths: [inputPath], verifyWitness: true },
         (io) => {
+            const sourceId = runner.viewerSessionId(io);
+            const last = preparedTilePages.get(runner);
+            if (last) {
+                if (
+                    last.sourceId === sourceId &&
+                    last.pageNumber === request.pageNumber &&
+                    last.module === tileModule &&
+                    last.sliceBytes <= maxSliceBytes &&
+                    Buffer.from(tail.buffer).equals(last.options)
+                ) {
+                    return { result: last, commitOutput: false };
+                }
+                releaseTilePage(runner);
+            }
             const rawResponse = runner.runFileRequest(
                 encodeFileRequest({
                     operation: OPERATION_CODES.readViewerSlice,
                     sourceCount: 1,
-                    afterPage: runner.viewerSessionId(io),
+                    afterPage: sourceId,
                     pages: [request.pageNumber],
                     tail,
                 }),
@@ -2932,28 +2981,43 @@ function runReadViewerSlice(
                         : 'evb-pdf-page-ops read-viewer-slice returned an empty viewer slice',
                 );
             }
-            return { result: slice, commitOutput: false };
+            return { result: { slice, sourceId }, commitOutput: false };
         },
     );
-}
-
-function runRenderPageTile(
-    runner: IPdfPageOpsWasmRunner,
-    inputPath: string,
-    request: TPdfPageTileRequest,
-    expectedByteLength: number,
-    host: IDesktopPageOpsHostOptions,
-): Uint8Array<ArrayBuffer> {
-    const slice = runReadViewerSlice(runner, inputPath, request, host);
-    const tileModule = host.tileWasmModule ?? loadPdfTileWasmModuleSync({ wasmPath: host.tileWasmPath });
-    const pixels = renderPdfPageTile(tileModule, slice, request);
-    if (!(pixels instanceof Uint8Array) || !(pixels.buffer instanceof ArrayBuffer) || pixels.byteLength !== expectedByteLength) {
-        throw new PdfPageOpsNativeError(
-            'native-failure',
-            `evb-pdf-tile returned ${pixels instanceof Uint8Array ? pixels.byteLength : 'non-binary'} bytes for expected ${expectedByteLength}-byte tile`,
-        );
+    const page =
+        'slice' in prepared
+            ? {
+                  sourceId: prepared.sourceId,
+                  pageNumber: request.pageNumber,
+                  module: tileModule,
+                  options: tail,
+                  sliceBytes: prepared.slice.byteLength,
+                  session: openPdfPageTileSession(tileModule, prepared.slice),
+              }
+            : prepared;
+    let retain = false;
+    try {
+        const pixels = page.session.render(request);
+        if (!(pixels instanceof Uint8Array) || !(pixels.buffer instanceof ArrayBuffer) || pixels.byteLength !== expectedByteLength) {
+            throw new PdfPageOpsNativeError(
+                'native-failure',
+                `evb-pdf-tile returned ${pixels instanceof Uint8Array ? pixels.byteLength : 'non-binary'} bytes for expected ${expectedByteLength}-byte tile`,
+            );
+        }
+        retain =
+            page.sourceId !== 0 &&
+            tail.length <= MAX_RETAINED_TILE_OPTIONS &&
+            (page.session.memory?.buffer.byteLength ?? Infinity) <= MAX_RETAINED_TILE_BYTES;
+        if (retain) {
+            preparedTilePages.set(runner, page);
+        }
+        return pixels;
+    } finally {
+        if (!retain) {
+            page.session.close();
+            preparedTilePages.delete(runner);
+        }
     }
-    return pixels;
 }
 
 function runRenderPageTileStaged(
