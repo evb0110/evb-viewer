@@ -206,7 +206,8 @@ describe('Electron E2E - annotation controls', () => {
                     const height = Math.floor((layout.box.height - 2 * inset) * layout.dpr);
                     const sample = (image: typeof full | typeof reference, x: number, y: number) => {
                         const canvas = createCanvas(width, height);
-                        canvas.getContext('2d').drawImage(image, x, y, width, height, 0, 0, width, height);
+                        // A fractional crop resamples already antialiased strokes a second time.
+                        canvas.getContext('2d').drawImage(image, -Math.round(x), -Math.round(y));
                         return canvas.getContext('2d').getImageData(0, 0, width, height).data;
                     };
                     const actual = sample(full, (layout.box.left + inset) * layout.dpr, (layout.box.top + inset) * layout.dpr);
@@ -229,11 +230,11 @@ describe('Electron E2E - annotation controls', () => {
                                     continue;
                                 }
                                 const offset = (y * width + x) * 4;
-                                if (
-                                    lightGlyphs
-                                        ? Math.min(pixels[offset]!, pixels[offset + 1]!, pixels[offset + 2]!) > 200
-                                        : Math.max(pixels[offset]!, pixels[offset + 1]!, pixels[offset + 2]!) < 160
-                                ) {
+                                // Apply the same contrast cutoff to white-on-black and black-on-white.
+                                const intensity = lightGlyphs
+                                    ? 255 - Math.min(pixels[offset]!, pixels[offset + 1]!, pixels[offset + 2]!)
+                                    : Math.max(pixels[offset]!, pixels[offset + 1]!, pixels[offset + 2]!);
+                                if (intensity < 160) {
                                     result.push({
                                         x,
                                         y,
