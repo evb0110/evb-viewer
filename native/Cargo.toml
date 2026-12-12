@@ -43,6 +43,12 @@ overflow-checks = true
 panic = "unwind"
 strip = "symbols"
 
+# Workspace crates keep overflow checks in release. Third-party raster, codec
+# and font crates are built without them, as upstream ships them, so their
+# pixel loops vectorize and do not carry a panic branch per add.
+[profile.release.package."*"]
+overflow-checks = false
+
 [profile.test]
 opt-level = 0
 debug = false

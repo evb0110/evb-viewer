@@ -5,6 +5,7 @@
 
 #![deny(unsafe_code)]
 
+mod render;
 mod validate;
 #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 mod wasm;
@@ -20,8 +21,8 @@ use hayro::vello_cpu::{
     Pixmap, RasterizerSettings, RenderContext, RenderSettings as VelloRenderSettings, Resources,
     TargetInit,
 };
-use hayro::{RenderCache, RenderSettings as HayroRenderSettings};
 
+use crate::render::{render_into, RenderCache, RenderSettings as HayroRenderSettings};
 use crate::validate::{invalid_request, too_large};
 
 /// Binary request magic (`EVPT`).
@@ -76,13 +77,14 @@ pub const MAX_CONTENT_STREAMS: usize = 512;
 /// Maximum filter pipeline length on a single stream.
 pub const MAX_STREAM_FILTERS: usize = 4;
 
-/// Maximum distinct linear 2x2 transform matrices (`[a, b, c, d]`) retained in a single
-/// [`RenderCache`] before resetting it.
+/// Maximum distinct linear 2x2 transform matrices (`[a, b, c, d]`) rendered before the
+/// slice's size-keyed text caches are cleared.
 ///
 /// Hayro's `outline_cache` and `hinting_cache` are keyed by `ppem` (derived from the linear
 /// transform, independent of tile translation `[e, f]`) and have no internal eviction.
-/// Translated tiles at the same zoom/rotation share one linear key without resets;
-/// multi-scale sweeps reset the cache at this ceiling so retained cache memory stays bounded.
+/// Translated tiles at the same zoom/rotation share one linear key without clears;
+/// multi-scale sweeps clear them at this ceiling so retained cache memory stays bounded.
+/// Parsed fonts and objects and the image cache (with its own byte budget) survive the clear.
 const MAX_CACHED_LINEAR_TRANSFORMS: usize = 4;
 
 /// Tile backdrop mode.
@@ -181,14 +183,14 @@ impl SinglePageSlice {
             )));
         }
 
-        let max_image_pixels = validate::validate_page_resources(&pdf.pages()[0])?;
+        let resources = validate::validate_page_resources(&pdf.pages()[0])?;
 
         Ok(Self {
-            pdf: CachedPdf::new(pdf, |_| RenderCache::new()),
+            pdf: CachedPdf::new(pdf, |_| RenderCache::new(resources.sets_transfer_functions)),
+            // Avoid pinning source pixmaps larger than four output tiles.
+            reuse_context: resources.max_image_pixels <= 4 * u64::from(MAX_TILE_PIXELS),
             cached_linear_transforms: Vec::with_capacity(MAX_CACHED_LINEAR_TRANSFORMS),
             ctx: None,
-            // Avoid pinning source pixmaps larger than four output tiles.
-            reuse_context: max_image_pixels <= 4 * u64::from(MAX_TILE_PIXELS),
             resources: Resources::new(),
         })
     }
@@ -209,7 +211,7 @@ impl SinglePageSlice {
         if !self.cached_linear_transforms.contains(&linear_key) {
             if self.cached_linear_transforms.len() >= MAX_CACHED_LINEAR_TRANSFORMS {
                 self.pdf
-                    .with_dependent_mut(|_, cache| *cache = RenderCache::new());
+                    .with_dependent_mut(|_, cache| cache.clear_scale_caches());
                 self.cached_linear_transforms.clear();
             }
             self.cached_linear_transforms.push(linear_key);
@@ -228,7 +230,7 @@ impl SinglePageSlice {
 
         let ctx = acquire_context(&mut self.ctx, w, h);
         self.pdf.with_dependent(|pdf, cache| {
-            hayro::render_into(
+            render_into(
                 &pdf.pages()[0],
                 cache,
                 &interp_settings,
@@ -267,6 +269,23 @@ impl SinglePageSlice {
     #[cfg(test)]
     pub(crate) fn cached_linear_transform_count(&self) -> usize {
         self.cached_linear_transforms.len()
+    }
+
+    /// Shrink the image budget so tests reach the tile-region path with small images.
+    #[cfg(test)]
+    pub(crate) fn set_image_budget(&mut self, max_bytes: usize) {
+        self.pdf
+            .with_dependent(|_, cache| cache.image_cache.borrow_mut().set_budget(max_bytes));
+    }
+
+    /// Retained image bytes and the number of decoded and drawn entries.
+    #[cfg(test)]
+    pub(crate) fn image_cache_stats(&self) -> (usize, usize, usize) {
+        self.pdf.with_dependent(|_, cache| {
+            let images = cache.image_cache.borrow();
+            let (decoded, drawn) = images.entry_counts();
+            (images.retained_bytes(), decoded, drawn)
+        })
     }
 }
 
@@ -456,6 +475,9 @@ fn rasterizer_settings(background: TileBackground) -> RasterizerSettings {
         ..RasterizerSettings::default()
     }
 }
+
+#[cfg(test)]
+mod image_cache_tests;
 
 #[cfg(test)]
 mod cache_tests {
