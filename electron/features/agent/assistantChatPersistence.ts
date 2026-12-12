@@ -1185,7 +1185,7 @@ export class AssistantChatPersistence {
                     results.push(result.value);
                 }
             }
-            const failure = settled.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+            const failure = settled.find((result) => result.status === 'rejected');
             if (failure) {
                 throw failure.reason;
             }

@@ -260,7 +260,7 @@ function dependencies(
                 [2, 150],
             ]),
         ),
-        renderPage: vi.fn(async (_paths, _log, pageNumber, _source, outputPath) => {
+        renderPage: vi.fn(async (_paths, _log, _pageNumber, _source, outputPath) => {
             await writeFile(outputPath, PNG);
         }),
         renderPagePpm: vi.fn(async (_paths, _log, _pageNumber, _source, outputPath) => {

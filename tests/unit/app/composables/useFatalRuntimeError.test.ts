@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ref } from 'vue';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { requireEpochMs } from '@contracts/timestamps';
 
 const stateStore = new Map<string, ReturnType<typeof ref>>();
@@ -22,9 +22,9 @@ async function createFatalRuntimeError() {
     return useFatalRuntimeError();
 }
 
-function createFailure(): FailureReceipt {
+function createFailure(): IFailureReceipt {
     return {
-        eventId: 'fedcba9876543210fedcba9876543210' as FailureReceipt['eventId'],
+        eventId: 'fedcba9876543210fedcba9876543210' as IFailureReceipt['eventId'],
         code: 'MAIN_STARTUP_CRASH',
         occurredAt: requireEpochMs(1767225600000),
         severity: 'fatal',

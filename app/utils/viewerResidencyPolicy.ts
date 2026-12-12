@@ -31,12 +31,12 @@ export interface ISelectViewerReclaimCandidatesOptions {
     protectedViewerIds?: readonly string[] | undefined;
 }
 
-const RESIDENCY_RECLAIM_PRIORITY: Record<TViewerResidencyState, number> = {
+const RESIDENCY_RECLAIM_PRIORITY = {
     hibernating: 0,
     warm: 1,
     hibernated: 2,
     active: 3,
-};
+} as const satisfies Record<TViewerResidencyState, number>;
 
 function normalizeNonNegative(value: number | undefined) {
     return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;

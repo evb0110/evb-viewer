@@ -36,5 +36,5 @@ export function createElectronPlatformApiFixture<
         startupUiScalePreference: overrides.startupUiScalePreference ?? null,
         updates: platformApi.updates,
     };
-    return electronApi as IElectronAPI & TOverrides;
+    return electronApi as IElectronAPI & NoInfer<TOverrides>;
 }

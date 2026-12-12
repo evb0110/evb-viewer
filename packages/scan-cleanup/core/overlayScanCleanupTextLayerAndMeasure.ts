@@ -1,3 +1,5 @@
+import * as v from 'valibot';
+import { isRecord } from '@contracts/runtimeGuards';
 import { decodeScanCleanupPageOpsResult } from '@contracts/scan-cleanup/nativeArtifactCodecs';
 import { readFile, stat, writeFile } from 'fs/promises';
 import { join } from 'path';
@@ -7,7 +9,14 @@ import {
     assertScanCleanupCompactSourceBudget,
     type IScanCleanupCompactSourceBudget,
 } from '@evb/scan-cleanup/core/policy/scanCleanupRepresentationPolicy';
-import type { IScanCleanupRepresentationReport } from '@evb/scan-cleanup/core/types';
+
+const COMPACT_SOURCE_BUDGET_SCHEMA = v.nullable(
+    v.object({
+        compactLayeredPages: v.number(),
+        maxOutputBytes: v.number(),
+        sourceBytes: v.number(),
+    }),
+);
 
 /**
  * Overlays the source text once over the finished output. The batches measured
@@ -38,11 +47,18 @@ export async function overlayScanCleanupTextLayerAndMeasure(
     }
     const after = await stat(stagedPdfPath);
     const reportPath = join(scratch, 'scan-cleanup-representation-report.json');
-    const report = JSON.parse(await readFile(reportPath, 'utf8')) as IScanCleanupRepresentationReport;
-    report.outputBytes = after.size;
-    report.outputToSourceByteRatio = after.size / report.sourceBytes;
-    await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`);
-    assertScanCleanupCompactSourceBudget(after.size, report.compactSourceBudget as IScanCleanupCompactSourceBudget | null);
+    const parsedReport: unknown = JSON.parse(await readFile(reportPath, 'utf8'));
+    if (!isRecord(parsedReport) || typeof parsedReport.sourceBytes !== 'number' || !Number.isFinite(parsedReport.sourceBytes)) {
+        throw new Error(`Invalid scan cleanup representation report JSON at ${reportPath}`);
+    }
+    const compactSourceBudget: IScanCleanupCompactSourceBudget | null = v.parse(
+        COMPACT_SOURCE_BUDGET_SCHEMA,
+        parsedReport.compactSourceBudget ?? null,
+    );
+    parsedReport.outputBytes = after.size;
+    parsedReport.outputToSourceByteRatio = after.size / parsedReport.sourceBytes;
+    await writeFile(reportPath, `${JSON.stringify(parsedReport, null, 2)}\n`);
+    assertScanCleanupCompactSourceBudget(after.size, compactSourceBudget);
     return {
         ...result,
         omittedSourcePages,

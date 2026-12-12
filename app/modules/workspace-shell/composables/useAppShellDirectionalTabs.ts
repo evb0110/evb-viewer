@@ -38,7 +38,7 @@ interface IUseAppShellDirectionalTabsOptions {
     linkDocumentView: (sourceTabId: string, targetTabId: string) => boolean;
     isSingletonPlaceholderCloseBlocked: (paneId: string, tabId: string) => boolean;
     isTabStartBusy?: (tabId: string) => boolean;
-    enqueueTabTransition: <T>(task: () => Promise<T>) => Promise<T>;
+    enqueueTabTransition: <T>(task: () => Promise<T>) => Promise<T | undefined>;
     changeWorkspaceLayout: TChangeWorkspaceLayout;
     moveTabToNewWindow: (tabId: string) => Promise<void>;
     moveTabToWindow: (windowId: number, tabId: string) => Promise<void>;

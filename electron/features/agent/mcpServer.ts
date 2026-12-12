@@ -56,7 +56,7 @@ let localMcpTokenPromise: Promise<string> | null = null;
 let localMcpTokenEnvOwned = false;
 let localMcpStartPromise: Promise<void> | null = null;
 let localMcpStopPromise: Promise<void> | null = null;
-let localMcpDesiredRunning = false as boolean;
+let localMcpDesiredRunning = false;
 let localMcpGeneration = 0;
 let embeddedMcpServer: Server | null = null;
 const activeMcpRequestsByServer = new WeakMap<Server, Map<AbortController, IAssistantSessionScopeBinding | null>>();
@@ -65,7 +65,7 @@ let embeddedMcpServerDescriptor: ILocalMcpServerDescriptor | null = null;
 let embeddedMcpToken: string | null = null;
 let embeddedMcpStartPromise: Promise<IEmbeddedMcpServerHandle> | null = null;
 let embeddedMcpStopPromise: Promise<void> | null = null;
-let embeddedMcpDesiredRunning = false as boolean;
+let embeddedMcpDesiredRunning = false;
 let embeddedMcpGeneration = 0;
 
 function isLocalMcpStartCurrent(generation: number) {

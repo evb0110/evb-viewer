@@ -3,6 +3,7 @@ import { copyFile, open } from 'fs/promises';
 import { join } from 'path';
 import { SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@contracts/scan-cleanup/inputLimits';
 import { getErrorMessage } from '@contracts/getErrorMessage';
+import { isRecord } from '@contracts/runtimeGuards';
 import { SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS } from '@evb/scan-cleanup/core/assembleCompactScanCleanupPages';
 import type { IScanCleanupTextLayerInstruction } from '@evb/scan-cleanup/core/compactManifest';
 import { ScanCleanupStreamingEvidenceError } from '@evb/scan-cleanup/core/errors';
@@ -26,7 +27,7 @@ export async function appendJsonLine(handle: TJsonlFileHandle, value: unknown) {
     await handle.write(line);
 }
 
-export async function* readJsonLines<T>(path: string, signal?: AbortSignal): AsyncGenerator<T> {
+export async function* readJsonLines(path: string, signal?: AbortSignal): AsyncGenerator<unknown> {
     const stream = createReadStream(path, { highWaterMark: 512 * 1024 });
     let pending = Buffer.alloc(0);
     try {
@@ -42,7 +43,8 @@ export async function* readJsonLines<T>(path: string, signal?: AbortSignal): Asy
                 const line = pending.subarray(0, newline).toString('utf8').trim();
                 pending = pending.subarray(newline + 1);
                 if (line.length > 0) {
-                    yield JSON.parse(line) as T;
+                    const parsed: unknown = JSON.parse(line);
+                    yield parsed;
                 }
                 newline = pending.indexOf(0x0a);
             }
@@ -51,7 +53,8 @@ export async function* readJsonLines<T>(path: string, signal?: AbortSignal): Asy
         if (pending.length > 0) {
             const line = pending.toString('utf8').trim();
             if (line.length > 0) {
-                yield JSON.parse(line) as T;
+                const parsed: unknown = JSON.parse(line);
+                yield parsed;
             }
         }
     } finally {
@@ -111,8 +114,8 @@ async function mergeScanCleanupPdfPathSidecarUnchecked({
             group = [];
         };
         try {
-            for await (const record of readJsonLines<{ path?: unknown }>(currentPath, signal)) {
-                if (typeof record.path !== 'string' || record.path.length === 0) {
+            for await (const record of readJsonLines(currentPath, signal)) {
+                if (!isRecord(record) || typeof record.path !== 'string' || record.path.length === 0) {
                     throw new Error('Scan cleanup batch output sidecar contains an invalid path');
                 }
                 seenCount += 1;
@@ -136,8 +139,8 @@ async function mergeScanCleanupPdfPathSidecarUnchecked({
         level += 1;
     }
     let finalPath: string | null = null;
-    for await (const record of readJsonLines<{ path?: unknown }>(currentPath, signal)) {
-        if (typeof record.path !== 'string' || record.path.length === 0) {
+    for await (const record of readJsonLines(currentPath, signal)) {
+        if (!isRecord(record) || typeof record.path !== 'string' || record.path.length === 0) {
             throw new Error('Scan cleanup merged output sidecar contains an invalid path');
         }
         if (finalPath !== null) {

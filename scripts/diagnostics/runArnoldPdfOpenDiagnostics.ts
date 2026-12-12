@@ -62,11 +62,11 @@ export function collectArnoldWorkingCopyPaths(
     return renderTrace
         .filter((entry) => ARNOLD_WORKING_PATH_TRACE_EVENTS.has(entry.event))
         .map((entry) => entry.payload.path)
-        .filter((value): value is string => typeof value === 'string' && value.length > 0);
+        .filter((value) => typeof value === 'string' && value.length > 0);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null;
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 export function collectArnoldConsoleRenderTrace(consoleEntries: ReadonlyArray<Pick<IConsoleLogEntry, 'args' | 'text'>>) {
@@ -796,21 +796,17 @@ function assertArnoldAcceptance(input: {
         }
     }
 
-    const stableHostRects = visuallySettled
-        .map((snapshot) => readSnapshotRect(snapshot, 'host'))
-        .filter((value): value is NonNullable<typeof value> => value !== null);
+    const stableHostRects = visuallySettled.map((snapshot) => readSnapshotRect(snapshot, 'host')).filter((value) => value !== null);
     const stablePageRects = input.snapshots
         .filter((snapshot) => snapshot.sampledAtMs >= firstNonblank.sampledAtMs)
         .map(readSnapshotPageRect)
-        .filter((value): value is NonNullable<typeof value> => value !== null);
+        .filter((value) => value !== null);
     const stableCanvasRects = input.snapshots
         .filter((snapshot) => snapshot.sampledAtMs >= firstNonblank.sampledAtMs)
         .map(readSnapshotCanvasRect)
-        .filter((value): value is NonNullable<typeof value> => value !== null);
+        .filter((value) => value !== null);
 
-    const stableViewerRects = visuallySettled
-        .map((snapshot) => readSnapshotRect(snapshot, 'viewer'))
-        .filter((value): value is NonNullable<typeof value> => value !== null);
+    const stableViewerRects = visuallySettled.map((snapshot) => readSnapshotRect(snapshot, 'viewer')).filter((value) => value !== null);
     assert.ok(stableViewerRects.length > 0, evidence());
     const firstViewerRect = stableViewerRects[0];
     assert.ok(firstViewerRect, evidence());

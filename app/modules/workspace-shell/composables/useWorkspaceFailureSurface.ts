@@ -3,7 +3,7 @@ import type { TTranslateFn } from '@i18n-app';
 import type { IPdfPersistFailure } from '@app/types/pdfUi';
 import { NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';
 import { findSerializableErrorEnvelope } from '@contracts/serializableError';
-import { getFailureReceipt, type FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { getFailureReceipt, type IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { getErrorMessage } from '@app/utils/error';
 import {
@@ -132,7 +132,7 @@ export const useWorkspaceFailureSurface = () => {
         operationId: string,
         reason: TWorkspaceSaveFailureReason,
         detail?: string | null,
-        existingReceipt?: FailureReceipt | IFailurePresentation,
+        existingReceipt?: IFailureReceipt | IFailurePresentation,
         diagnostics?: IPdfPersistFailure,
         saveAs?: () => void,
         options?: { persistFailure?: boolean },

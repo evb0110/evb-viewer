@@ -286,9 +286,12 @@ const recognizeLaneMemory = new WeakMap<BrowserWorkerClient<TPendingEngineReques
 const recognizeClientRasterState = new WeakMap<BrowserWorkerClient<TPendingEngineRequest>, IRecognizeClientRasterState>();
 
 export class BrowserOcrCanonicalRasterLostError extends Error {
-    public constructor(public readonly rasterId: string) {
+    public readonly rasterId: string;
+
+    public constructor(rasterId: string) {
         super(`Canonical OCR page raster "${rasterId}" is no longer resident in the worker`);
         this.name = 'BrowserOcrCanonicalRasterLostError';
+        this.rasterId = rasterId;
     }
 }
 

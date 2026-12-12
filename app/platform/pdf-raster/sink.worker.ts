@@ -1,3 +1,4 @@
+import { assertNever } from '@contracts/assertNever';
 import { getErrorMessage } from '@contracts/getErrorMessage';
 import {
     parsePdfRasterRendererToSinkMessage,
@@ -266,6 +267,8 @@ export function createPdfRasterSinkController(postReply: (message: TPdfRasterSin
                 case 'abort':
                     handleAbort(parsed);
                     break;
+                default:
+                    return assertNever(parsed);
             }
         } catch (error) {
             if (
@@ -309,9 +312,7 @@ export function createPdfRasterSinkController(postReply: (message: TPdfRasterSin
 }
 
 const isDedicatedWorkerGlobal =
-    typeof self !== 'undefined' &&
-    typeof (self as unknown as { window?: unknown }).window === 'undefined' &&
-    typeof self.postMessage === 'function';
+    typeof self !== 'undefined' && typeof Reflect.get(self, 'window') === 'undefined' && typeof self.postMessage === 'function';
 
 if (isDedicatedWorkerGlobal) {
     const controller = createPdfRasterSinkController((message, transfer) => {

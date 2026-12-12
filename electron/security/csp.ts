@@ -172,7 +172,7 @@ export function setupContentSecurityPolicy() {
     session.defaultSession.setPermissionCheckHandler((webContents, permission, _requestingOrigin, details) => {
         return isTrustedClipboardRequest(permission, details.requestingUrl ?? webContents?.getURL(), details.isMainFrame);
     });
-    session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback, details) => {
         callback(isTrustedClipboardRequest(permission, details.requestingUrl, details.isMainFrame));
     });
 

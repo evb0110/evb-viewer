@@ -86,7 +86,7 @@
 
 <script setup lang="ts">
 import { formatFailurePresentationCopy, getFailureErrorId } from '@app/composables/useFailureToast';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 
 const {
     copied,
@@ -106,7 +106,7 @@ const {
     detail: string | null;
     detailLabel: string;
     errorIdLabel: string;
-    failure?: FailureReceipt | null;
+    failure?: IFailureReceipt | null;
     open: boolean;
     reloadLabel: string;
     title: string;
@@ -123,12 +123,12 @@ const alertTitleSlot = 'title';
 const shortFailureId = computed(() => (failure ? getFailureErrorId(failure) : null));
 const dialogDescriptionIds = computed(() =>
     ['fatal-runtime-description', shortFailureId.value ? 'fatal-runtime-error-id' : null, detail ? 'fatal-runtime-detail' : null]
-        .filter((id): id is string => Boolean(id))
+        .filter((id) => id !== null)
         .join(' '),
 );
 
 function getLocalDetails() {
-    return [description, detail].filter((value): value is string => Boolean(value?.trim())).join('\n') || undefined;
+    return [description, detail].filter((value) => value !== null && value.trim().length > 0).join('\n') || undefined;
 }
 
 function handleCopy() {

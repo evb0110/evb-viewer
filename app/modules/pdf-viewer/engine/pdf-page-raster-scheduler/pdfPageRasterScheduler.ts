@@ -912,9 +912,7 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
     // active view's visible pages stay protected across interrupted work.
     async function cancelSource(sourceId: string, cancelOptions?: { demoteResidents?: boolean }) {
         const cancelled = [...new Set([...queued.values(), ...inFlight.values()])].filter((work) => work.sourceId === sourceId);
-        const workSettlements = cancelled
-            .map((work) => work.execution)
-            .filter((execution): execution is Promise<void> => execution !== null);
+        const workSettlements = cancelled.map((work) => work.execution).filter((execution) => execution !== null);
         for (const work of cancelled) {
             cancelWork(work, 'source-cancelled');
         }
@@ -1017,9 +1015,7 @@ export function createPdfPageRasterScheduler(options: ICreatePdfPageRasterSchedu
     }
 
     async function runDisposal() {
-        const workSettlements = [...inFlight.values()]
-            .map((work) => work.execution)
-            .filter((execution): execution is Promise<void> => execution !== null);
+        const workSettlements = [...inFlight.values()].map((work) => work.execution).filter((execution) => execution !== null);
         invalidate({
             documentFence: options.documentFence,
             reason: 'scheduler-disposed',

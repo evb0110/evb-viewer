@@ -16,7 +16,7 @@ export function resolveNuxtTypecheckRun({ argv = process.argv.slice(2), cwd = pr
     // when Nuxt shells out through npm internals during typecheck.
     for (const key of Object.keys(childEnv)) {
         if (key.startsWith('npm_config_') && key !== 'npm_config_user_agent') {
-            delete childEnv[key];
+            Reflect.deleteProperty(childEnv, key);
         }
     }
 
@@ -69,25 +69,55 @@ async function runTypecheck() {
         return runNode([nuxtBin, 'typecheck'], workspaceDir, env);
     }
 
+    const landingDir = path.join(workspaceDir, 'landing');
+    const hasLandingWorkspace = existsSync(path.join(landingDir, 'tsconfig.json'));
+    const skipLandingPrepare = !cold && env.EVB_NUXT_PREPARED === '1' && existsSync(path.join(landingDir, '.nuxt', 'tsconfig.app.json'));
+    const landingEnv = {
+        ...env,
+        EVB_NUXT_OUTPUT_DIR: path.join(cacheDir, 'landing-nuxt-output'),
+        NODE_ENV: env.NODE_ENV || 'production',
+    };
+
     if (!skipPrepare) {
         const prepareResult = await runNode([nuxtBin, 'prepare'], workspaceDir, env);
         if (prepareResult.code !== 0) {
             return prepareResult;
         }
     }
+    if (hasLandingWorkspace && !skipLandingPrepare) {
+        const landingPrepareResult = await runNode([nuxtBin, 'prepare'], landingDir, landingEnv);
+        if (landingPrepareResult.code !== 0) {
+            return landingPrepareResult;
+        }
+    }
 
-    // Both compilers read Nuxt declarations, so start them after generation.
+    // All compilers read Nuxt declarations, so start them after generation.
     const vueTypecheck = runNode([vueTscBin, '--noEmit'], workspaceDir, { ...env, NODE_ENV: env.NODE_ENV || 'production' });
+    /** @type {ICompilerOutput[]} */
+    const landingOutput = [];
+    const landingTypecheck = hasLandingWorkspace
+        ? runNode([vueTscBin, '--build', ...(cold ? ['--force'] : [])], landingDir, landingEnv, landingOutput)
+        : Promise.resolve({
+              code: 0,
+              signal: null,
+          });
     // Preserve the serial command's diagnostics and exit status when Vue fails.
     /** @type {ICompilerOutput[]} */
     const workspaceOutput = [];
     const workspaceArgs = ['scripts/run-workspace-package-typecheck.mjs', '--all', ...(cold ? ['--cold'] : [])];
-    const [vueResult, workspaceResult] = await Promise.all([
+    const [vueResult, landingResult, workspaceResult] = await Promise.all([
         vueTypecheck,
+        landingTypecheck,
         runNode(workspaceArgs, workspaceDir, process.env, workspaceOutput),
     ]);
     if (vueResult.code !== 0) {
         return vueResult;
+    }
+    for (const { stream, chunk } of landingOutput) {
+        stream.write(chunk);
+    }
+    if (landingResult.code !== 0) {
+        return landingResult;
     }
 
     for (const { stream, chunk } of workspaceOutput) {

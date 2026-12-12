@@ -1,6 +1,6 @@
 import { clamp } from 'es-toolkit/math';
 import type { IRendererLogEntry, TRendererLogLevel } from '@contracts/electronApiCommon';
-import { decodeFailureReceipt, type FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { decodeFailureReceipt, type IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { isRecord } from '@contracts/runtimeGuards';
 import { stringifyJson } from '@contracts/stringifyJson';
 import { CORE_IPC_SEND_CHANNELS } from '@electron/platform-ipc/coreContract';
@@ -127,7 +127,7 @@ interface INormalizedRendererLogEntry {
     message: string;
     timestamp: string;
     data?: TLogData;
-    failureRef?: FailureReceipt;
+    failureRef?: IFailureReceipt;
 }
 
 const RENDERER_LOG_TIMESTAMP_MAX_CHARS = 128;

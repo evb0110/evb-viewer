@@ -277,7 +277,7 @@ async function applyManagedScratchRecord(scratchPath: string) {
         return false;
     }
     const entries = text.split('\n').slice(0, -1).map(parseManagedScratchRecordLine);
-    if (!entries.every((entry): entry is TManagedScratchRecordEntry => entry !== null)) {
+    if (!entries.every((entry) => entry !== null)) {
         logger.warn('Keeping the entire managed scratch record because a line is unreadable', { recordPath });
         return false;
     }

@@ -471,7 +471,11 @@ it('rejects default baseline-checked stageAppend on externally replaced picked f
 class MemoryDirectory {
     public readonly kind = 'directory';
     public readonly entries = new Map<string, MemoryDirectory | MemoryFile>();
-    public constructor(public readonly name: string) {}
+    public readonly name: string;
+
+    public constructor(name: string) {
+        this.name = name;
+    }
     public async getDirectoryHandle(name: string, options: { create?: boolean } = {}) {
         return this.entry(name, options.create, () => new MemoryDirectory(name));
     }
@@ -500,7 +504,11 @@ class MemoryDirectory {
 class MemoryFile {
     public readonly kind = 'file';
     public bytes = new Uint8Array();
-    public constructor(public readonly name: string) {}
+    public readonly name: string;
+
+    public constructor(name: string) {
+        this.name = name;
+    }
     public async getFile() {
         return new File([this.bytes], this.name);
     }

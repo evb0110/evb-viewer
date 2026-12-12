@@ -1,6 +1,6 @@
 import { useFailureToast } from '@app/composables/useFailureToast';
 import { getErrorMessage } from '@app/utils/error';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import type { TPageNumber } from '@contracts/pageNumbers';
 import type { Ref } from 'vue';
@@ -40,10 +40,10 @@ export type { IPageRenderStallPayload } from '@app/modules/pdf-viewer/engine/pdf
 const EMPTY_ID_SET: ReadonlySet<string> = new Set<string>();
 
 interface IPdfAnnotationProjection {
-    readonly hiddenAnnotationIds: Readonly<Ref<Set<string>>>;
+    readonly hiddenAnnotationIds: Readonly<Ref<ReadonlySet<string>>>;
     readonly annotationProjectionReady: Readonly<Ref<boolean>>;
-    readonly canvasHiddenAnnotationIds: Readonly<Ref<Set<string>>>;
-    readonly thumbnailHiddenAnnotationIds: Readonly<Ref<Set<string>>>;
+    readonly canvasHiddenAnnotationIds: Readonly<Ref<ReadonlySet<string>>>;
+    readonly thumbnailHiddenAnnotationIds: Readonly<Ref<ReadonlySet<string>>>;
     /** A page's paint identity, empty for a page without annotations. */
     paintIdentity(pageNumber: number): string;
     preparePagePaint(
@@ -77,11 +77,13 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
     const { t } = useTypedI18n();
     const viewport = options.viewport;
     const projection = shallowRef<IPdfAnnotationProjection | null>(null);
-    const hiddenAnnotationIds = computed(() => projection.value?.hiddenAnnotationIds.value ?? (EMPTY_ID_SET as Set<string>));
+    const hiddenAnnotationIds = computed<ReadonlySet<string>>(() => projection.value?.hiddenAnnotationIds.value ?? EMPTY_ID_SET);
     const annotationProjectionReady = computed(() => projection.value?.annotationProjectionReady.value ?? true);
-    const canvasHiddenAnnotationIds = computed(() => projection.value?.canvasHiddenAnnotationIds.value ?? (EMPTY_ID_SET as Set<string>));
-    const thumbnailHiddenAnnotationIds = computed(
-        () => projection.value?.thumbnailHiddenAnnotationIds.value ?? (EMPTY_ID_SET as Set<string>),
+    const canvasHiddenAnnotationIds = computed<ReadonlySet<string>>(
+        () => projection.value?.canvasHiddenAnnotationIds.value ?? EMPTY_ID_SET,
+    );
+    const thumbnailHiddenAnnotationIds = computed<ReadonlySet<string>>(
+        () => projection.value?.thumbnailHiddenAnnotationIds.value ?? EMPTY_ID_SET,
     );
     const { pdfDocument, numPages, isLoading } = options.document;
     const searchPageMatches = options.searchPageMatches ?? new Map<number, IPdfPageMatches>();
@@ -232,7 +234,7 @@ export const usePdfPageRenderer = (options: IUsePdfPageRendererOptions) => {
     function presentPageFailure(
         pageNumber: TPageNumber,
         report: {
-            receipt: FailureReceipt;
+            receipt: IFailureReceipt;
             error: unknown;
             description: string;
             retry?: (() => Promise<unknown>) | undefined;

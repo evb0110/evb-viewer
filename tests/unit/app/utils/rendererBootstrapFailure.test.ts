@@ -1,14 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { requireEpochMs } from '@contracts/timestamps';
 
 const mocks = vi.hoisted(() => ({ browserLogger: { error: vi.fn() } }));
 
 vi.mock('@app/utils/browserLogger', () => ({ BrowserLogger: mocks.browserLogger }));
 
-function createFailure(eventId: string): FailureReceipt {
+function createFailure(eventId: string): IFailureReceipt {
     return {
-        eventId: eventId as FailureReceipt['eventId'],
+        eventId: eventId as IFailureReceipt['eventId'],
         code: 'UNCLASSIFIED_RENDERER_ERROR',
         occurredAt: requireEpochMs(1767225600000),
         severity: 'error',

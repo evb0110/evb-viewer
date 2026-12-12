@@ -911,13 +911,13 @@ describe('release policy', () => {
     });
 
     it('pins the shared build to its producer digest and attests it once with the final release assets', () => {
-        type TJob = {
+        interface IJob {
             needs?: string | string[];
             outputs?: Record<string, string>;
             permissions?: Record<string, string>;
             steps: Array<IWorkflowStep & { id?: string; uses?: string; with?: Record<string, unknown> }>;
-        };
-        const releaseWorkflow = cast<{ jobs: Record<string, TJob> }>(
+        }
+        const releaseWorkflow = cast<{ jobs: Record<string, IJob> }>(
             getStaticYAMLValue(parseYAML(readFileSync(resolve(process.cwd(), '.github/workflows/release.yml'), 'utf8'))),
         );
         const { prepare_shared: prepareShared, package: packageJob, finalize } = releaseWorkflow.jobs;

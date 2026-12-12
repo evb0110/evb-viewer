@@ -46,11 +46,13 @@ function estimateEntryBytes(entry: IScanCleanupDetectionSessionCacheEntry) {
 }
 
 class ScanCleanupDetectionSessionCache extends Map<string, IScanCleanupDetectionSessionCacheEntry> {
+    private readonly limits: Readonly<IScanCleanupDetectionSessionCacheLimits>;
     private readonly entryBytes = new Map<string, number>();
     private retainedBytes = 0;
 
-    constructor(private readonly limits: Readonly<IScanCleanupDetectionSessionCacheLimits>) {
+    constructor(limits: Readonly<IScanCleanupDetectionSessionCacheLimits>) {
         super();
+        this.limits = limits;
     }
 
     get bytes() {
@@ -224,7 +226,11 @@ export function promoteScanCleanupDetectionState(options: {
 
 /** Drops all revisions for each of several lifecycle aliases. */
 export function discardScanCleanupDetectionStateForAliases(documentKeys: ReadonlyArray<string | null | undefined>) {
-    const aliases = new Set(documentKeys.filter((documentKey): documentKey is string => Boolean(documentKey)).map(documentKeyFor));
+    const aliases = new Set(
+        documentKeys.flatMap((documentKey) =>
+            typeof documentKey === 'string' && documentKey.length > 0 ? [documentKeyFor(documentKey)] : [],
+        ),
+    );
     if (aliases.size === 0) {
         return;
     }

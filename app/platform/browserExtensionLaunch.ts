@@ -107,7 +107,7 @@ function clearBrowserExtensionLaunchUrl() {
         return;
     }
     const state = readHistoryStateRecord();
-    delete state[BROWSER_EXTENSION_LAUNCHED_DOCUMENT_STATE_KEY];
+    Reflect.deleteProperty(state, BROWSER_EXTENSION_LAUNCHED_DOCUMENT_STATE_KEY);
     history.replaceState(state, '', removeBrowserExtensionDocumentUrl(location.href));
 }
 

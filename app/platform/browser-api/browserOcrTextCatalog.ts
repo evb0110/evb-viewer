@@ -226,8 +226,24 @@ async function readTextPages(
                 let pageText: string;
                 let pageLayout: IDocumentTextPageLayout | undefined;
                 try {
+                    const streamTextContent = page.streamTextContent;
+                    const getStructTree = page.getStructTree;
+                    const adaptedPage: IPdfPageTextSource = {
+                        view: page.view,
+                        getTextContent: (textOptions) => page.getTextContent(textOptions),
+                        ...(typeof streamTextContent === 'function'
+                            ? {
+                                  streamTextContent: (textOptions) => streamTextContent.call(page, textOptions),
+                              }
+                            : {}),
+                        ...(typeof getStructTree === 'function'
+                            ? {
+                                  getStructTree: () => getStructTree.call(page),
+                              }
+                            : {}),
+                    };
                     const result = await awaitWithAbort(
-                        readPdfPageText(page as unknown as IPdfPageTextSource, {
+                        readPdfPageText(adaptedPage, {
                             purpose: 'catalog',
                             ...(entry === undefined ? {} : { visibility: entry.visibility }),
                             maxOutputBytes: maxPageOutputBytes,

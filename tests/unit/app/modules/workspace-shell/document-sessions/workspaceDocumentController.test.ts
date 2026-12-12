@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ref } from 'vue';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import { requireDocumentRevisionToken, type IDocumentRevisionChangedEvent } from '@contracts/documentRevision';
 import { requireEpochMs } from '@contracts/timestamps';
@@ -242,7 +242,7 @@ const receipt = {
     code: 'RENDERER_PDF_DOCUMENT_LOAD_FAILED',
     occurredAt: requireEpochMs(1_790_000_000_000),
     severity: 'error',
-} as FailureReceipt;
+} as IFailureReceipt;
 
 function createSessions() {
     const tabs = ref<ITab[]>([{ id: 'tab-1' }]);
@@ -256,7 +256,7 @@ function createSessions() {
     };
 }
 
-function openThatFails(failure: FailureReceipt | null) {
+function openThatFails(failure: IFailureReceipt | null) {
     const { session, tabs } = createSessions();
     const opened = session.runOpen(
         {

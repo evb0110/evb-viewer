@@ -2,7 +2,7 @@ import type { IScanCleanupTextLayerInstruction } from '@evb/scan-cleanup/core/co
 import type { IRenderedCleanupOutputPage } from '@evb/scan-cleanup/core/assembleCompactScanCleanupPages';
 import { type TScanCleanupRunPageOps, assertCanonicalPdfPageSizes, type IPdfPageSize } from '@evb/scan-cleanup/core/types';
 import { resolveScanCleanupMatchedCanvasPlacement } from '@evb/scan-cleanup/core/policy/documentCanvas';
-import { decodePdfOcrTextVisibilityReport } from '@contracts/pdfOcrTextVisibility';
+import type { decodePdfOcrTextVisibilityReport } from '@contracts/pdfOcrTextVisibility';
 import type { TScanCleanupSummary } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import { requirePageNumber } from '@contracts/pageNumbers';
 

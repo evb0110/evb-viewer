@@ -3,7 +3,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import type { MessagePort } from 'node:worker_threads';
 import type { INativeWasmStandardExports } from '@contracts/admitNativeWasmTool';
 import { NATIVE_ERROR_CODES, type TNativeErrorCode } from '@contracts/nativeErrors';
-import { isRecord } from '@contracts/runtimeGuards';
+import { isErrnoException, isRecord } from '@contracts/runtimeGuards';
 import {
     decodeScanCleanupWasmSubPageStage,
     SCAN_CLEANUP_WASM_PLANE_ENCODINGS,
@@ -140,13 +140,13 @@ function writeSpilledReportFile(
     try {
         mkdirSync(spillDir, { mode: 0o700 });
     } catch (error) {
-        const code = (error as NodeJS.ErrnoException | null)?.code;
+        const code = isErrnoException(error) ? error.code : undefined;
         if (code === 'ENOENT') {
             mkdirSync(dirname(spillDir), { recursive: true, mode: 0o700 });
             try {
                 mkdirSync(spillDir, { mode: 0o700 });
             } catch (nestedError) {
-                if ((nestedError as NodeJS.ErrnoException | null)?.code !== 'EEXIST') {
+                if (!isErrnoException(nestedError) || nestedError.code !== 'EEXIST') {
                     throw nestedError;
                 }
             }

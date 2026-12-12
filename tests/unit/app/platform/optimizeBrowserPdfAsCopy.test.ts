@@ -30,8 +30,11 @@ const state = vi.hoisted(() => ({
  */
 const syncBlobs = vi.hoisted(() => {
     class SyncBlob extends Blob {
-        public constructor(public readonly content: Uint8Array) {
+        public readonly content: Uint8Array;
+
+        public constructor(content: Uint8Array) {
             super([content as Uint8Array<ArrayBuffer>]);
+            this.content = content;
         }
 
         public override slice(start = 0, end = this.content.byteLength) {

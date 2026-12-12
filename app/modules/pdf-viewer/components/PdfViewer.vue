@@ -1,6 +1,5 @@
 <template>
     <div
-        ref="viewerHost"
         class="relative min-h-full w-full"
         data-pdf-viewer-host
         :class="{
@@ -139,7 +138,6 @@ const emit = ((event: string, ...args: unknown[]) => {
 const controller = usePdfViewerFeatureController(props, emit, chassisAuthority);
 const {
     t,
-    viewerHost,
     viewerContainer,
     viewerClass,
     containerStyle,

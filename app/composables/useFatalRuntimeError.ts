@@ -1,5 +1,5 @@
 import type { IFailurePresentation } from '@app/composables/useFailureToast';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 
 export type TFatalRuntimeErrorKind = 'runtime' | 'startup';
 
@@ -8,7 +8,7 @@ export interface IFatalRuntimeError {
     detail: string | null;
     source: string;
     occurredAt: number;
-    failure: FailureReceipt | null;
+    failure: IFailureReceipt | null;
     title: string | null;
     description: string | null;
 }
@@ -18,7 +18,7 @@ function isSameFatalRuntimeError(
     kind: TFatalRuntimeErrorKind,
     detail: string | null,
     source: string,
-    failure: FailureReceipt | null,
+    failure: IFailureReceipt | null,
 ) {
     return Boolean(
         current &&

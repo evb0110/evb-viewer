@@ -32,13 +32,22 @@ interface IHostImports {
 }
 
 class RangeTrackingBlob extends Blob {
+    private readonly sourceBytes: Uint8Array;
+    public readonly log: { slices: Array<{ start: number; end: number }>; wholeReads: number };
+    private readonly offset: number;
+    private readonly length: number;
+
     public constructor(
-        private readonly sourceBytes: Uint8Array,
-        public readonly log: { slices: Array<{ start: number; end: number }>; wholeReads: number } = { slices: [], wholeReads: 0 },
-        private readonly offset = 0,
-        private readonly length = sourceBytes.byteLength,
+        sourceBytes: Uint8Array,
+        log: { slices: Array<{ start: number; end: number }>; wholeReads: number } = { slices: [], wholeReads: 0 },
+        offset = 0,
+        length = sourceBytes.byteLength,
     ) {
         super([]);
+        this.sourceBytes = sourceBytes;
+        this.log = log;
+        this.offset = offset;
+        this.length = length;
     }
 
     public override get size() {

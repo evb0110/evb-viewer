@@ -429,7 +429,7 @@ describe('saved RTL OCR search', () => {
                         const texts = spans.map((span) => clean(span.textContent ?? ''));
                         const start = texts.join('').indexOf(clean(word));
                         let offset = 0;
-                        const lineSpans = spans.filter((span, spanIndex) => {
+                        const lineSpans = spans.filter((_span, spanIndex) => {
                             const before = offset;
                             offset += texts[spanIndex]!.length;
                             return start >= 0 && offset > start && before < start + clean(word).length;

@@ -6,9 +6,7 @@ export type THostMemoryPressureLevel = 'none' | 'moderate' | 'critical';
 export type TDocumentSavePerformanceTier = 'low' | 'balanced' | 'high';
 export type TPerformanceMode = 'auto' | THostResourceTier;
 
-export interface IHostGpuStatusSnapshot {
-    readonly [featureName: string]: string;
-}
+export type IHostGpuStatusSnapshot = Readonly<Record<string, string>>;
 
 const CANVAS_GPU_FEATURES = ['2d_canvas', 'gpu_compositing', 'rasterization'] as const;
 

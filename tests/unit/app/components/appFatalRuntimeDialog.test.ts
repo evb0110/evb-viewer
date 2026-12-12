@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp, defineComponent, h, nextTick, ref } from 'vue';
 import AppFatalRuntimeDialog from '@app/components/AppFatalRuntimeDialog.vue';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { requireEpochMs } from '@contracts/timestamps';
 
 const AlertStub = defineComponent({
@@ -33,7 +33,7 @@ const activeUnmounts = new Set<() => void>();
 function mountDialog(
     detail: string | null = 'Error: renderer failed',
     initiallyOpen = true,
-    failure: FailureReceipt | null = null,
+    failure: IFailureReceipt | null = null,
     errorIdLabel = 'Error ID',
 ) {
     const host = document.createElement('div');
@@ -144,8 +144,8 @@ describe('AppFatalRuntimeDialog', () => {
     });
 
     it('shows one short localized Error ID and copies the full receipt with local details', async () => {
-        const failure: FailureReceipt = {
-            eventId: '0123456789abcdef0123456789abcdef' as FailureReceipt['eventId'],
+        const failure: IFailureReceipt = {
+            eventId: '0123456789abcdef0123456789abcdef' as IFailureReceipt['eventId'],
             code: 'UNCLASSIFIED_RENDERER_ERROR',
             occurredAt: requireEpochMs(Date.now()),
             severity: 'error',

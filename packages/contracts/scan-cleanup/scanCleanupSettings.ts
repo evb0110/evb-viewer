@@ -384,12 +384,27 @@ export function parseScanCleanupPreferenceJson(raw: string | null | undefined) {
     }
 }
 
+function clonePlainPreferenceData(value: unknown): unknown {
+    if (Array.isArray(value)) {
+        return value.map((item) => (item === undefined ? null : clonePlainPreferenceData(item)));
+    }
+    if (isRecord(value)) {
+        const cloned: Record<string, unknown> = {};
+        for (const [key, entry] of Object.entries(value)) {
+            if (entry !== undefined) {
+                cloned[key] = clonePlainPreferenceData(entry);
+            }
+        }
+        return cloned;
+    }
+    return value;
+}
+
 export function cloneScanCleanupPreferenceValue<T>(value: T): T {
-    const serialized = stringifyJson(value);
-    if (serialized === undefined) {
+    if (value === null || typeof value !== 'object') {
         return value;
     }
-    return JSON.parse(serialized) as T;
+    return clonePlainPreferenceData(value) as T;
 }
 
 /** Options as plain data, with each page override's inherited defaults attached. */

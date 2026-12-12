@@ -27,6 +27,7 @@ import {
 import {
     parseDocumentRef, type TDocumentRef,
 } from '@contracts/documentRef';
+import { isErrnoException } from '@contracts/runtimeGuards';
 import { atomicReplace } from '@electron/utils/atomicReplace';
 import { getLegacyAppTempDirPath } from '@electron/utils/appTempDir';
 import { formatScanCleanupOutputName } from '@evb/scan-cleanup/core/formatScanCleanupOutputName';
@@ -110,7 +111,7 @@ async function readCompletedOutputJournal(baseDir: string) {
     try {
         raw = await readFile(journalPath, 'utf8');
     } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        if (isErrnoException(error) && error.code === 'ENOENT') {
             return [] as ICompletedOutputJournalEntry[];
         }
         throw error;
@@ -332,7 +333,7 @@ async function pruneOutputRoot(
     try {
         entries = await readdir(outputRoot, { withFileTypes: true });
     } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        if (isErrnoException(error) && error.code === 'ENOENT') {
             return 0;
         }
         throw error;

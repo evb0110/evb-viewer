@@ -6,7 +6,7 @@ import { uniq, uniqBy } from 'es-toolkit/array';
 import { isEqual } from 'es-toolkit/predicate';
 import { RECENT_FILES_LIMIT, type IRecentFile } from '@contracts/shared';
 import { STORED_RECENT_READING_VIEW_SCHEMA } from '@contracts/recentReadingView';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { inferDocumentRefBackend, isNativeLegacyDocumentRef, parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import { createEpochMs, isEpochMs, parseEpochMs, type TEpochMs } from '@contracts/timestamps';
 import { isErrnoException } from '@contracts/runtimeGuards';
@@ -65,7 +65,7 @@ class RecentFileStatTimeoutError extends Error {
     }
 }
 
-function attachFailureReceipt(error: unknown, receipt: FailureReceipt | undefined) {
+function attachFailureReceipt(error: unknown, receipt: IFailureReceipt | undefined) {
     if (!receipt || typeof error !== 'object' || error === null) {
         return error;
     }

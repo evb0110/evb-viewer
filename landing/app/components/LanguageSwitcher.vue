@@ -45,7 +45,7 @@ interface ILanguageOption {
   name: string;
 }
 
-const LOCALE_FLAG_ICONS: Record<TLocale, string> = {
+const LOCALE_FLAG_ICONS = {
   en: 'i-circle-flags-gb',
   ru: 'i-circle-flags-ru',
   fr: 'i-circle-flags-fr',
@@ -55,7 +55,7 @@ const LOCALE_FLAG_ICONS: Record<TLocale, string> = {
   pt: 'i-circle-flags-pt',
   'pt-BR': 'i-circle-flags-br',
   nl: 'i-circle-flags-nl',
-};
+} as const satisfies Readonly<Record<TLocale, string>>;
 
 const fallbackLanguageOption: ILanguageOption = {
   code: DEFAULT_LOCALE,

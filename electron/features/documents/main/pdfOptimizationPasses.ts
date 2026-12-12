@@ -86,12 +86,14 @@ function runPageOpsPass<K extends TDesktopPageOpsKind>(
  */
 export class OptimizeAppendChain {
     manifest: IAppendExtentManifest;
+    private readonly sourceHandle: FileHandle;
+    private readonly source: IExtentSegment;
+    readonly simulateCloneMiss: boolean;
 
-    private constructor(
-        private readonly sourceHandle: FileHandle,
-        private readonly source: IExtentSegment,
-        readonly simulateCloneMiss: boolean,
-    ) {
+    private constructor(sourceHandle: FileHandle, source: IExtentSegment, simulateCloneMiss: boolean) {
+        this.sourceHandle = sourceHandle;
+        this.source = source;
+        this.simulateCloneMiss = simulateCloneMiss;
         this.manifest = { segments: [source] };
     }
 

@@ -141,12 +141,12 @@ export interface IBrowserScanCleanupPreviewBase {
 }
 
 export class BrowserScanCleanupEngineError extends Error {
-    public constructor(
-        public readonly code: string,
-        message: string,
-    ) {
+    public readonly code: string;
+
+    public constructor(code: string, message: string) {
         super(message);
         this.name = 'BrowserScanCleanupEngineError';
+        this.code = code;
     }
 }
 

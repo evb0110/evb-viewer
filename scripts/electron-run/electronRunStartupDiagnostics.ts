@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { isRecord } from '@contracts/runtimeGuards';
 import { projectRoot } from '@scripts/electron-run/projectRoot';
 
 const COMMAND_TIMEOUT_MS = 1_500;
@@ -81,13 +82,11 @@ function runCommand(command: string, args: string[]): IStartupDiagnosticCommandR
             error: '',
         };
     } catch (error) {
-        const candidate = error as {
-            stdout?: unknown;
-            stderr?: unknown;
-            message?: unknown;
-        };
-        const output = [toText(candidate.stdout), toText(candidate.stderr)].filter(Boolean).join('\n');
-        const message = typeof candidate.message === 'string' ? candidate.message : String(error);
+        const stdout = isRecord(error) ? error.stdout : undefined;
+        const stderr = isRecord(error) ? error.stderr : undefined;
+        const output = [toText(stdout), toText(stderr)].filter(Boolean).join('\n');
+        const message =
+            error instanceof Error ? error.message : isRecord(error) && typeof error.message === 'string' ? error.message : String(error);
         return {
             ok: false,
             output,

@@ -1,3 +1,4 @@
+import * as v from 'valibot';
 import { DJVU_COMPACT_FOREGROUND_SUBSAMPLE, DJVU_COMPACT_REAL_MASK_MIN_BYTES } from '@contracts/djvuConversionPolicy';
 import { DJVU_SEARCH_MAX_PAGE_ZONES } from '@contracts/djvuResourceLimits';
 import type { IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
@@ -51,6 +52,86 @@ const DIRM_TYPE_FLAGS: Record<IDjvuDocInfo['files'][number]['type'], number> = {
 };
 
 const utf8Decoder = new TextDecoder();
+
+const DJVU_ROTATION_SCHEMA = v.picklist([0, 90, 180, 270] as const);
+
+const DJVU_DOC_INFO_SCHEMA: v.GenericSchema<unknown, IDjvuDocInfo> = v.object({
+    pageCount: v.number(),
+    docType: v.picklist(['single', 'bundled', 'indirect', 'old-bundled', 'old-indexed', 'unknown'] as const),
+    hasOutline: v.boolean(),
+    files: v.array(
+        v.object({
+            id: v.string(),
+            name: v.string(),
+            title: v.string(),
+            type: v.picklist(['page', 'include', 'thumbnail', 'shared-anno'] as const),
+            pageNumber: v.nullable(v.number()),
+            size: v.number(),
+        }),
+    ),
+});
+
+const DJVU_PAGE_INFO_SCHEMA: v.GenericSchema<unknown, IDjvuPageInfo> = v.object({
+    width: v.number(),
+    height: v.number(),
+    rawWidth: v.number(),
+    rawHeight: v.number(),
+    dpi: v.number(),
+    rotation: DJVU_ROTATION_SCHEMA,
+    pageType: v.picklist(['bitonal', 'photo', 'compound', 'unknown'] as const),
+});
+
+const DJVU_PAGE_LAYER_CHUNK_SCHEMA = v.object({
+    present: v.boolean(),
+    kind: v.string(),
+    bytes: v.number(),
+    width: v.nullable(v.number()),
+    height: v.nullable(v.number()),
+});
+
+const DJVU_PAGE_STRUCTURE_SCHEMA: v.GenericSchema<unknown, IDjvuPageStructure> = v.object({
+    pageNumber: v.number(),
+    pageBytes: v.number(),
+    rotation: DJVU_ROTATION_SCHEMA,
+    info: v.nullable(
+        v.object({
+            width: v.number(),
+            height: v.number(),
+            dpi: v.number(),
+        }),
+    ),
+    hasMask: v.boolean(),
+    maskBytes: v.nullable(v.number()),
+    background: v.nullable(DJVU_PAGE_LAYER_CHUNK_SCHEMA),
+    foreground: v.nullable(DJVU_PAGE_LAYER_CHUNK_SCHEMA),
+});
+
+const DJVU_OUTLINE_ITEM_SCHEMA: v.GenericSchema<unknown, IDjvuOutlineRawItem> = v.object({
+    title: v.string(),
+    url: v.string(),
+    children: v.lazy(() => v.array(DJVU_OUTLINE_ITEM_SCHEMA)),
+});
+
+const DJVU_OUTLINE_SCHEMA = v.array(DJVU_OUTLINE_ITEM_SCHEMA);
+
+const DJVU_PAGE_TEXT_RAW_SCHEMA: v.GenericSchema<unknown, IDjvuPageTextRaw> = v.object({
+    text: v.string(),
+    pageWidth: v.number(),
+    pageHeight: v.number(),
+    zones: v.array(
+        v.object({
+            type: v.string(),
+            lineId: v.number(),
+            xmin: v.number(),
+            ymin: v.number(),
+            xmax: v.number(),
+            ymax: v.number(),
+            text: v.string(),
+        }),
+    ),
+});
+
+const DJVU_METADATA_SCHEMA = v.record(v.string(), v.string());
 
 /** How a host supplies the compiled DjVuLibre Emscripten engine to a worker. */
 export interface IDjvuLibreEngineSource {
@@ -333,15 +414,16 @@ export function createDjvuLibreEngine(source: IDjvuLibreEngineSource): IDjvuLibr
                 }
             };
 
-            const callJson = <T>(invoke: () => number): Promise<T> =>
+            const callJson = <T>(invoke: () => number, schema: v.GenericSchema<unknown, T>): Promise<T> =>
                 withModuleLock(async () => {
                     await callWithComponentRetry(invoke);
-                    return JSON.parse(takeOutputText(mod)) as T;
+                    const parsed: unknown = JSON.parse(takeOutputText(mod));
+                    return v.parse(schema, parsed);
                 });
 
             const doc: IDjvuLibreDocument = {
                 getDocInfo() {
-                    return callJson<IDjvuDocInfo>(() => mod._evb_djvu_get_doc_info(handle));
+                    return callJson(() => mod._evb_djvu_get_doc_info(handle), DJVU_DOC_INFO_SCHEMA);
                 },
                 async getComponentDirectory() {
                     const info = await doc.getDocInfo();
@@ -354,10 +436,10 @@ export function createDjvuLibreEngine(source: IDjvuLibreEngineSource): IDjvuLibr
                     };
                 },
                 getPageInfo(pageNumber) {
-                    return callJson<IDjvuPageInfo>(() => mod._evb_djvu_get_page_info(handle, pageNumber - 1));
+                    return callJson(() => mod._evb_djvu_get_page_info(handle, pageNumber - 1), DJVU_PAGE_INFO_SCHEMA);
                 },
                 getPageStructure(pageNumber) {
-                    return callJson<IDjvuPageStructure>(() => mod._evb_djvu_get_page_structure(handle, pageNumber - 1));
+                    return callJson(() => mod._evb_djvu_get_page_structure(handle, pageNumber - 1), DJVU_PAGE_STRUCTURE_SCHEMA);
                 },
                 async getPageLayerSummary(pageNumber, defaultForegroundSubsample = DJVU_COMPACT_FOREGROUND_SUBSAMPLE) {
                     const structure = await doc.getPageStructure(pageNumber);
@@ -522,14 +604,16 @@ export function createDjvuLibreEngine(source: IDjvuLibreEngineSource): IDjvuLibr
                             mod._evb_djvu_release_output();
                             throw new Error(`DjVu outline metadata exceeded ${DJVU_OUTLINE_MAX_BYTES} bytes`);
                         }
-                        return JSON.parse(takeOutputText(mod)) as IDjvuOutlineRawItem[];
+                        const parsed: unknown = JSON.parse(takeOutputText(mod));
+                        return v.parse(DJVU_OUTLINE_SCHEMA, parsed);
                     });
                 },
                 getPageText(pageNumber, textOptions = {}) {
                     const includeZones = textOptions.includeZones ?? true;
                     const maxZones = textOptions.maxZones ?? DJVU_SEARCH_MAX_PAGE_ZONES;
-                    return callJson<IDjvuPageTextRaw>(() =>
-                        mod._evb_djvu_get_page_text(handle, pageNumber - 1, includeZones ? 1 : 0, maxZones),
+                    return callJson(
+                        () => mod._evb_djvu_get_page_text(handle, pageNumber - 1, includeZones ? 1 : 0, maxZones),
+                        DJVU_PAGE_TEXT_RAW_SCHEMA,
                     );
                 },
                 pageHasText(pageNumber) {
@@ -549,7 +633,7 @@ export function createDjvuLibreEngine(source: IDjvuLibreEngineSource): IDjvuLibr
                     return false;
                 },
                 getMetadata() {
-                    return callJson<Record<string, string>>(() => mod._evb_djvu_get_metadata(handle));
+                    return callJson(() => mod._evb_djvu_get_metadata(handle), DJVU_METADATA_SCHEMA);
                 },
                 clearCache() {
                     if (!closed) {

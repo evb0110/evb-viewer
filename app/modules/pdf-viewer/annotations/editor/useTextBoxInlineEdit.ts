@@ -39,7 +39,12 @@ export interface ITextBoxInlineEdit {
     handleBlur(event?: Pick<FocusEvent, 'relatedTarget'>): void;
 }
 
-function readEditorText(element: HTMLElement) {
+interface IEditorTextTarget {
+    readonly innerText?: unknown;
+    readonly textContent: string | null;
+}
+
+function readEditorText(element: IEditorTextTarget) {
     const innerText = element.innerText;
     return normalizeAnnotationText(typeof innerText === 'string' ? innerText : (element.textContent ?? ''));
 }
@@ -66,8 +71,16 @@ function placeEditorCaret(element: HTMLElement, point: IAnnotationTextEditPoint 
     selection.addRange(range);
 }
 
-function isEditorElement(value: EventTarget | null): value is HTMLElement {
-    return typeof value === 'object' && value !== null && 'textContent' in value;
+function isEditorElement(value: EventTarget | null): value is EventTarget & IEditorTextTarget {
+    if (typeof HTMLElement !== 'undefined') {
+        return value instanceof HTMLElement;
+    }
+    return (
+        typeof value === 'object' &&
+        value !== null &&
+        'textContent' in value &&
+        (value.textContent === null || typeof value.textContent === 'string')
+    );
 }
 
 export const useTextBoxInlineEdit = (options: ITextBoxInlineEditOptions): ITextBoxInlineEdit => {

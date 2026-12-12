@@ -14,7 +14,7 @@ import type {
     IScanCleanupWorkerPaths,
     TScanCleanupLog,
 } from '@evb/scan-cleanup/core/types';
-import { type TScanCleanupRunQpdf } from '@evb/scan-cleanup/core/types';
+import type { TScanCleanupRunQpdf } from '@evb/scan-cleanup/core/types';
 
 import { type TPageOpsTestDouble, pageOpsPort, writingPageOps, writingQpdf } from '@tests/helpers/scanCleanupTestPorts';
 import { resolveScanCleanupPageScopeLazy } from '@evb/scan-cleanup/core/pageScope';

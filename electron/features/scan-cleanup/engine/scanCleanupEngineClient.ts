@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { lstat, mkdir, open, readFile, realpath, rename, rm, stat, unlink } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isRecord } from '@contracts/runtimeGuards';
+import { isErrnoException, isRecord } from '@contracts/runtimeGuards';
 import type { ISystemMemoryInfo } from '@contracts/systemPlatformFeature';
 import { SCAN_CLEANUP_IPC_PREFIX } from '@evb/scan-cleanup/core/scratchCleanup';
 import { readRasterImageMetadataByRangeAsync } from '@pdf-core/rasterImageMetadata';
@@ -29,7 +29,7 @@ import {
     type IDesktopEngineLane,
     type IOpenDesktopEngineLaneOptions,
 } from '@electron/utils/desktopEngineHostClient';
-import { type IDesktopEngineLaneStartDescriptor } from '@electron/utils/desktopEngineHostProtocol';
+import type { IDesktopEngineLaneStartDescriptor } from '@electron/utils/desktopEngineHostProtocol';
 import { getErrorMessage } from '@electron/utils/error';
 import { getUnprovenNativeTerminationDetail, markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
 import { resolveUnpackedWorkerPath } from '@electron/utils/workerTask';
@@ -55,6 +55,7 @@ import {
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineModule';
 import {
     createScanCleanupEnginePartialPath,
+    decodeScanCleanupEngineHostReply,
     isScanCleanupEngineError,
     SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS,
     SCAN_CLEANUP_ENGINE_MAX_REPORT_BYTES,
@@ -68,7 +69,6 @@ import {
     type IScanCleanupEngineWireResult,
     type TScanCleanupEngineAttachmentRole,
     type TScanCleanupEngineErrorCode,
-    type TScanCleanupEngineHostReply,
     type TScanCleanupEngineVariant,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineProtocol';
 
@@ -670,7 +670,7 @@ async function ensureSpillRootCreated(root: ISpillRootState): Promise<void> {
     try {
         await mkdir(root.dirPath, { mode: 0o700 });
     } catch (error) {
-        if ((error as NodeJS.ErrnoException | null)?.code !== 'EEXIST') {
+        if (!isErrnoException(error) || error.code !== 'EEXIST') {
             throw error;
         }
         // Only tolerate EEXIST if another call inside this same process could have
@@ -841,11 +841,15 @@ async function resolveWireEngineResult(
         typeof parsed.detailsJson !== 'string' ||
         !Array.isArray(parsed.outputMetadataJsons) ||
         parsed.outputMetadataJsons.length !== baseResult.outputs.length ||
-        !parsed.outputMetadataJsons.every((entry): entry is string => typeof entry === 'string')
+        !parsed.outputMetadataJsons.every((entry) => typeof entry === 'string')
     ) {
         throw new ScanCleanupEngineError('ENGINE_INVALID_RESULT', 'Scan-cleanup engine report file has an invalid payload shape');
     }
-    const payload = parsed as unknown as IScanCleanupEngineSpilledReportPayload;
+    const payload: IScanCleanupEngineSpilledReportPayload = {
+        pageMetadataJson: parsed.pageMetadataJson,
+        detailsJson: parsed.detailsJson,
+        outputMetadataJsons: parsed.outputMetadataJsons,
+    };
     return {
         ...baseResult,
         pageMetadataJson: payload.pageMetadataJson,
@@ -1061,6 +1065,10 @@ async function openManagedEngineGroup(
     if (generation !== shutdownGeneration) {
         throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', 'Scan-cleanup engine client shut down during startup');
     }
+    const threadedWorkerData: IScanCleanupEngineThreadedLaneWorkerData = {
+        threads: selection.threads,
+        ...(maximumMemoryPages === undefined ? {} : { maximumMemoryPages }),
+    };
     const startDescriptor: IDesktopEngineLaneStartDescriptor =
         selection.variant === 'threads'
             ? {
@@ -1072,10 +1080,7 @@ async function openManagedEngineGroup(
                       expectedFileIdentity: wasmFileIdentity,
                       cache: true,
                   },
-                  workerData: {
-                      threads: selection.threads,
-                      ...(maximumMemoryPages === undefined ? {} : { maximumMemoryPages }),
-                  } satisfies IScanCleanupEngineThreadedLaneWorkerData as unknown as Record<string, unknown>,
+                  workerData: { ...threadedWorkerData },
               }
             : {
                   kind: 'scan-cleanup-serial',
@@ -1272,7 +1277,7 @@ async function commitStagedOutputs(
             try {
                 await lstat(commit.destinationPath);
             } catch (error) {
-                if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+                if (isErrnoException(error) && error.code === 'ENOENT') {
                     destinationExisted = false;
                 } else {
                     throw error;
@@ -1366,10 +1371,13 @@ async function dispatchCallOnGroup(
         };
 
         const onMessage = (rawReply: unknown) => {
-            if (settled || terminating || !isRecord(rawReply)) {
+            if (settled || terminating) {
                 return;
             }
-            const reply = rawReply as unknown as TScanCleanupEngineHostReply;
+            const reply = decodeScanCleanupEngineHostReply(rawReply);
+            if (reply === null) {
+                return;
+            }
             if (reply.type === 'progress' && reply.callId === callId) {
                 try {
                     onProgress?.({

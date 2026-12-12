@@ -258,7 +258,7 @@ export function createPageIdentityDeltaPageMapper(delta: IPageIdentityDelta): (p
         };
     }
     const mappings = (delta.ranges ?? [])
-        .filter((range): range is IPageIdentityRangeMapping => range.kind === 'retain' || range.kind === 'move')
+        .filter((range) => range.kind === 'retain' || range.kind === 'move')
         .sort((left, right) => left.fromPageNumber - right.fromPageNumber);
     const overlapping = mappings.some((range, index) => {
         const previous = mappings[index - 1];

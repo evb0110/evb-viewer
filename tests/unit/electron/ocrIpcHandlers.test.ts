@@ -8,7 +8,7 @@ import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTermin
 import * as v from 'valibot';
 import { createOcrPassInitKey, OCR_PASS_PLANS_SCHEMA } from '@contracts/browserOcrEngine';
 import { createTesseractPassPlan } from '@ocr-core/tesseractRecipe';
-import { type TOcrEngineHostEvent, type TOcrEngineHostRequest } from '@electron/features/ocr/main/ocrEngineHostProtocol';
+import type { TOcrEngineHostEvent, TOcrEngineHostRequest } from '@electron/features/ocr/main/ocrEngineHostProtocol';
 import { JobBroker } from '@electron/resources/jobBroker';
 import type { TRegisteredHandler } from '@tests/unit/electron/helpers/ipcRegistryHarness';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -920,11 +920,13 @@ class FakeUtilityChild extends EventEmitter {
     exitOnShutdown = true;
     exited = false;
     killed = false;
-    constructor(
-        readonly path: string,
-        readonly serviceName: string | undefined,
-    ) {
+    readonly path: string;
+    readonly serviceName: string | undefined;
+
+    constructor(path: string, serviceName: string | undefined) {
         super();
+        this.path = path;
+        this.serviceName = serviceName;
         if (FakeUtilityChild.autoSpawn) {
             void Promise.resolve().then(() => this.spawn());
         }

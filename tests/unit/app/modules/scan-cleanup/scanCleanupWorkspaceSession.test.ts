@@ -51,7 +51,7 @@ import {
     setScanCleanupRunError,
 } from '@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator';
 import { encodeSerializableErrorEnvelope } from '@contracts/serializableError';
-import type { TScanCleanupJobClosure } from '@contracts/scan-cleanup/ipc';
+import type { IScanCleanupJobClosure } from '@contracts/scan-cleanup/ipc';
 
 const capability = vi.hoisted(() => ({ value: null as IScanCleanupCapability | null }));
 vi.mock('@app/utils/getScanCleanupCapability', () => ({ getScanCleanupCapability: () => capability.value }));
@@ -243,7 +243,7 @@ function completedLargeDetectionState(summary = placementAnchorSummary(0)): TSca
 
 function capabilityHarness() {
     let nextJob = 0;
-    let detectionListener: (state: TScanCleanupDetectionJobState | TScanCleanupJobClosure) => void = () => undefined;
+    let detectionListener: (state: TScanCleanupDetectionJobState | IScanCleanupJobClosure) => void = () => undefined;
     let runListener: (state: TScanCleanupJobState) => void = () => undefined;
     const value: IScanCleanupCapability = {
         getSupport: () => FULL_SCAN_CLEANUP_SUPPORT,
@@ -280,7 +280,7 @@ function capabilityHarness() {
         onSettingsChanged: vi.fn(() => () => undefined),
     };
     return {
-        emitDetection: (state: TScanCleanupDetectionJobState | TScanCleanupJobClosure) => detectionListener(state),
+        emitDetection: (state: TScanCleanupDetectionJobState | IScanCleanupJobClosure) => detectionListener(state),
         emitRun: (state: TScanCleanupJobState) => runListener(state),
         value,
     };

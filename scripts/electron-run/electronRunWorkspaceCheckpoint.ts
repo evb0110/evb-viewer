@@ -1,5 +1,7 @@
 import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import * as v from 'valibot';
+import { isRecord } from '@contracts/runtimeGuards';
 import { decodeManifest, isDirty } from '@document-store/documentDirectory';
 import { electronAppTempDirPath } from '@scripts/electron-run/electronRunSessionPaths';
 
@@ -24,16 +26,43 @@ function listWorkspaceRecoveryRecordPaths(name: string) {
     }
 }
 
-interface IStoredRecord {
-    tabs?: Record<string, { directory?: string }>;
-    layout?: { checkpoint?: { tabs?: Array<Record<string, unknown> & { tabId?: string }> } };
-}
+const storedTabEntrySchema = v.looseObject({
+    directory: v.exactOptional(v.string()),
+});
+
+const storedCheckpointTabSchema = v.looseObject({
+    tabId: v.exactOptional(v.string()),
+});
+
+const storedCheckpointSchema = v.looseObject({
+    capturedAt: v.exactOptional(v.number()),
+    tabs: v.exactOptional(v.array(storedCheckpointTabSchema)),
+});
+
+const storedRecordSchema = v.looseObject({
+    tabs: v.exactOptional(v.record(v.string(), storedTabEntrySchema)),
+    layout: v.exactOptional(
+        v.looseObject({
+            checkpoint: v.exactOptional(storedCheckpointSchema),
+        }),
+    ),
+});
+
+type TStoredRecord = v.InferOutput<typeof storedRecordSchema>;
+
+const draftsRecoverySchema = v.looseObject({
+    annotationRecovery: v.optional(
+        v.looseObject({
+            artifactId: v.optional(v.string()),
+        }),
+    ),
+});
 
 /**
  * Each tab as the app restores it: whether it holds unsaved work and its unsaved annotations come from its document's
  * manifest and drafts, which the checkpoint names but does not copy.
  */
-function withDocumentState(name: string, stored: IStoredRecord) {
+function withDocumentState(name: string, stored: TStoredRecord) {
     const documents = join(electronAppTempDirPath(name), 'document-store', 'documents');
     const checkpoint = stored.layout?.checkpoint;
     return (
@@ -46,14 +75,11 @@ function withDocumentState(name: string, stored: IStoredRecord) {
                         return { ...tab, isDirty: false };
                     }
                     const manifest = decodeManifest(readFileSync(join(documents, directory, 'manifest.json')));
-                    const drafts =
-                        manifest.drafts === undefined
-                            ? undefined
-                            : (
-                                  JSON.parse(readFileSync(join(documents, directory, manifest.drafts), 'utf8')) as {
-                                      annotationRecovery?: unknown;
-                                  }
-                              ).annotationRecovery;
+                    let drafts: unknown;
+                    if (manifest.drafts !== undefined) {
+                        const parsedDrafts: unknown = JSON.parse(readFileSync(join(documents, directory, manifest.drafts), 'utf8'));
+                        drafts = isRecord(parsedDrafts) ? parsedDrafts.annotationRecovery : undefined;
+                    }
                     return { ...tab, isDirty: isDirty(manifest), ...(drafts === undefined ? {} : { annotationRecovery: drafts }) };
                 } catch {
                     return { ...tab, isDirty: false };
@@ -68,8 +94,13 @@ export function readWorkspaceRecoveryRecords<T extends { checkpoint?: { captured
     return listWorkspaceRecoveryRecordPaths(name)
         .flatMap((path) => {
             try {
-                const checkpoint = withDocumentState(name, JSON.parse(readFileSync(path, 'utf8')) as IStoredRecord);
-                return checkpoint ? [{ checkpoint } as unknown as T] : [];
+                const raw: unknown = JSON.parse(readFileSync(path, 'utf8'));
+                const checkpoint = withDocumentState(name, v.parse(storedRecordSchema, raw));
+                if (!checkpoint) {
+                    return [];
+                }
+                const record: { checkpoint?: { capturedAt?: number } } = { checkpoint };
+                return [record as T];
             } catch {
                 return [];
             }
@@ -111,9 +142,8 @@ export function readAnnotationRecoveryDraft(name: string, artifactId: string) {
         }
         for (const entry of entries.filter((file) => file.startsWith('drafts-') && file.endsWith('.json'))) {
             try {
-                const drafts = JSON.parse(readFileSync(join(documents, directory, entry), 'utf8')) as {
-                    annotationRecovery?: { artifactId?: string };
-                };
+                const rawDrafts: unknown = JSON.parse(readFileSync(join(documents, directory, entry), 'utf8'));
+                const drafts = v.parse(draftsRecoverySchema, rawDrafts);
                 if (drafts.annotationRecovery?.artifactId === artifactId) {
                     return JSON.stringify(drafts.annotationRecovery);
                 }

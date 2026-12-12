@@ -365,7 +365,7 @@ function deriveCanonicalSaveInputs(plan: ISerializationPlan, capabilities: IPdfS
             shapes: capabilities.shapes,
             deletedShapeAnnotationIds: capabilities.deletedEmbeddedShapeAnnotationIds,
             deletedShapeStableKeys: capabilities.deletedEmbeddedShapeStableKeys,
-            placedImages: changedEntities.filter((entity): entity is IPlacedImageEntity => entity.kind === 'placed-image'),
+            placedImages: changedEntities.filter((entity) => entity.kind === 'placed-image'),
         }),
         replayableCanonicalStickyNoteStableKeys,
     };
@@ -655,8 +655,8 @@ function buildClassifiedNativeMutationProjection(
     const projectedDeleteTargetSet = new Set(projectedDeleteTargetKeys);
     const hasExactNativeDeleteCoverage =
         pendingDeleteTargetKeys.length === annotationDeletes.length &&
-        pendingDeleteTargetKeys.every((key): key is string => key !== null) &&
-        projectedDeleteTargetKeys.every((key): key is string => key !== null) &&
+        pendingDeleteTargetKeys.every((key) => key !== null) &&
+        projectedDeleteTargetKeys.every((key) => key !== null) &&
         pendingDeleteTargetSet.size === pendingDeleteTargetKeys.length &&
         projectedDeleteTargetSet.size === projectedDeleteTargetKeys.length &&
         pendingDeleteTargetKeys.every((key) => projectedDeleteTargetSet.has(key));

@@ -41,7 +41,15 @@ function isRouterHistoryState(state: unknown): state is TExtensionHistoryState {
         return false;
     }
     const candidate = state as Record<string, unknown>;
-    return typeof candidate.current === 'string' && typeof candidate.position === 'number';
+    return (
+        (candidate.back === null || typeof candidate.back === 'string') &&
+        typeof candidate.current === 'string' &&
+        (candidate.forward === null || typeof candidate.forward === 'string') &&
+        typeof candidate.position === 'number' &&
+        Number.isFinite(candidate.position) &&
+        typeof candidate.replaced === 'boolean' &&
+        (candidate.scroll === null || (typeof candidate.scroll === 'object' && !Array.isArray(candidate.scroll)))
+    );
 }
 
 function computeScrollPosition(): HistoryState {

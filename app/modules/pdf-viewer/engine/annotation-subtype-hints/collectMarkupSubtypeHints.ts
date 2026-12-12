@@ -46,7 +46,7 @@ function isValidMarkerRect(value: unknown): value is IAnnotationMarkerRect {
     );
 }
 
-function shouldCollectMarkupSubtypeHint(comment: IAnnotationCommentSummary, subtype: TMarkupSubtype) {
+function shouldCollectMarkupSubtypeHint(subtype: TMarkupSubtype) {
     if (subtype === 'Highlight') {
         return true;
     }
@@ -73,7 +73,7 @@ export function collectMarkupSubtypeHints(
         }
         const pageMarkupIndex = pageMarkupIndexes.get(comment.pageIndex) ?? 0;
         pageMarkupIndexes.set(comment.pageIndex, pageMarkupIndex + 1);
-        if (!shouldCollectMarkupSubtypeHint(comment, subtype)) {
+        if (!shouldCollectMarkupSubtypeHint(subtype)) {
             continue;
         }
         hints.push({

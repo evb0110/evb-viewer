@@ -1,8 +1,6 @@
 import { createLogger } from '@electron/utils/createLogger';
 
-interface IElectronPerfDetails {
-    [key: string]: unknown;
-}
+type IElectronPerfDetails = Record<string, unknown>;
 
 const perfLogger = createLogger('perf');
 

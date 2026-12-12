@@ -1842,6 +1842,381 @@ const vueLifecycleAndScopeRule = makeArchitectureRule('Enforce Vue lifecycle, wa
     };
 });
 
+const TS_PRODUCTION_ROOT_RE = /^(?:app|electron|packages|server|landing|scripts)\//u;
+const TS_ROOT_CONFIG_FILES = new Set(['nuxt.config.ts', 'vitest.config.ts', 'vitest.shared.config.ts']);
+
+function isProductionTsSource(fileName) {
+    if (
+        !/\.(?:ts|tsx|mts|cts|vue)$/u.test(fileName) ||
+        fileName.endsWith('.d.ts') ||
+        fileName.endsWith('.d.mts') ||
+        fileName.endsWith('.generated.ts') ||
+        /\.(?:test|spec)\.[^.]+$/u.test(fileName)
+    ) {
+        return false;
+    }
+    return TS_PRODUCTION_ROOT_RE.test(fileName) || TS_ROOT_CONFIG_FILES.has(fileName);
+}
+
+function isJsonParseCall(node) {
+    return (
+        node?.type === 'CallExpression' &&
+        node.callee?.type === 'MemberExpression' &&
+        !node.callee.computed &&
+        node.callee.object?.type === 'Identifier' &&
+        node.callee.object.name === 'JSON' &&
+        node.callee.property?.type === 'Identifier' &&
+        node.callee.property.name === 'parse'
+    );
+}
+
+function isAwaitResponseJsonCall(node) {
+    if (node?.type !== 'AwaitExpression') {
+        return false;
+    }
+    const call = unwrapParenthesized(node.argument);
+    return call?.type === 'CallExpression' && getMemberName(call.callee) === 'json' && call.arguments.length === 0;
+}
+
+function isPromiseLikeTypeNode(node) {
+    return (
+        node?.type === 'TSTypeReference' &&
+        node.typeName?.type === 'Identifier' &&
+        (node.typeName.name === 'Promise' || node.typeName.name === 'PromiseLike')
+    );
+}
+
+const tsNoUnsafeTypeEscapesRule = makeArchitectureRule(
+    'Disallow unsafe TypeScript type escapes (double casts, as never, JSON.parse casts, catch error casts, boolean widening, void value unions)',
+    (context) => {
+        const fileName = toRepoPath(context.physicalFilename ?? context.filename);
+        if (!isProductionTsSource(fileName)) {
+            return {};
+        }
+
+        const catchParamStack = [];
+
+        return {
+            CatchClause(node) {
+                const names = new Set();
+                if (node.param) {
+                    collectPatternNames(node.param, names);
+                }
+                catchParamStack.push(names);
+            },
+            'CatchClause:exit'() {
+                catchParamStack.pop();
+            },
+            TSAsExpression(node) {
+                const inner = unwrapParenthesized(node.expression);
+                const targetType = node.typeAnnotation;
+
+                if (
+                    inner?.type === 'TSAsExpression' &&
+                    (inner.typeAnnotation?.type === 'TSUnknownKeyword' || inner.typeAnnotation?.type === 'TSAnyKeyword')
+                ) {
+                    context.report({
+                        node,
+                        message:
+                            'Avoid double type assertions (`as unknown as T`); fix the underlying type contract or validate at the boundary.',
+                    });
+                    return;
+                }
+
+                if (
+                    targetType?.type === 'TSNeverKeyword' ||
+                    (targetType?.type === 'TSArrayType' && targetType.elementType?.type === 'TSNeverKeyword')
+                ) {
+                    context.report({
+                        node,
+                        message: 'Avoid `as never` type escapes; model the generic or discriminated union contract directly.',
+                    });
+                    return;
+                }
+
+                if ((isJsonParseCall(inner) || isAwaitResponseJsonCall(inner)) && targetType?.type !== 'TSUnknownKeyword') {
+                    context.report({
+                        node,
+                        message:
+                            'Do not assert the result of JSON.parse() or response.json() directly; parse as unknown and validate with Valibot or a type guard.',
+                    });
+                    return;
+                }
+
+                if (inner?.type === 'Literal' && typeof inner.value === 'boolean' && targetType?.type === 'TSBooleanKeyword') {
+                    context.report({
+                        node,
+                        message:
+                            'Annotate the variable (`let flag: boolean = false`) instead of widening a boolean literal with `as boolean`.',
+                    });
+                    return;
+                }
+
+                if (
+                    inner?.type === 'Identifier' &&
+                    targetType?.type !== 'TSUnknownKeyword' &&
+                    catchParamStack.some((names) => names.has(inner.name))
+                ) {
+                    context.report({
+                        node,
+                        message: `Do not cast caught error "${inner.name}" with \`as\`; narrow it with \`instanceof Error\`, \`isErrnoException()\`, or a type guard.`,
+                    });
+                }
+            },
+            TSUnionType(node) {
+                const voidNode = node.types.find((member) => member.type === 'TSVoidKeyword');
+                if (!voidNode) {
+                    return;
+                }
+                const otherMembers = node.types.filter((member) => member.type !== 'TSVoidKeyword');
+                if (otherMembers.length > 0 && otherMembers.every((member) => isPromiseLikeTypeNode(member))) {
+                    return;
+                }
+                context.report({
+                    node: voidNode,
+                    message: 'Do not use `void` inside a value union; use `undefined` instead.',
+                });
+            },
+            TSEnumDeclaration(node) {
+                context.report({
+                    node,
+                    message: 'Do not use TypeScript `enum`; use `as const` object/tuple tables and string literal unions instead.',
+                });
+            },
+        };
+    },
+);
+
+const AUTO_INFERRED_ARRAY_PREDICATE_METHODS = new Set(['filter', 'find', 'every']);
+
+function isNullOrUndefinedExpr(node) {
+    const expr = unwrapParenthesized(node);
+    return (expr?.type === 'Literal' && expr.value === null) || (expr?.type === 'Identifier' && expr.name === 'undefined');
+}
+
+function isSimpleNarrowingCheck(node, paramName) {
+    const expr = unwrapParenthesized(node);
+    if (!expr) {
+        return false;
+    }
+    if (expr.type === 'BinaryExpression') {
+        const left = unwrapParenthesized(expr.left);
+        const right = unwrapParenthesized(expr.right);
+        if (expr.operator === '!==' || expr.operator === '!=') {
+            if (left?.type === 'Identifier' && left.name === paramName && isNullOrUndefinedExpr(right)) {
+                return true;
+            }
+            if (right?.type === 'Identifier' && right.name === paramName && isNullOrUndefinedExpr(left)) {
+                return true;
+            }
+        }
+        if (expr.operator === '===') {
+            const isTypeofParam = (n) =>
+                n?.type === 'UnaryExpression' &&
+                n.operator === 'typeof' &&
+                unwrapParenthesized(n.argument)?.type === 'Identifier' &&
+                unwrapParenthesized(n.argument).name === paramName;
+            if ((isTypeofParam(left) && right?.type === 'Literal') || (isTypeofParam(right) && left?.type === 'Literal')) {
+                return true;
+            }
+            const isParamProp = (n) =>
+                n?.type === 'MemberExpression' &&
+                !n.computed &&
+                unwrapParenthesized(n.object)?.type === 'Identifier' &&
+                unwrapParenthesized(n.object).name === paramName;
+            if (
+                (isParamProp(left) && (right?.type === 'Literal' || right?.type === 'Identifier')) ||
+                (isParamProp(right) && (left?.type === 'Literal' || left?.type === 'Identifier'))
+            ) {
+                return true;
+            }
+            if (
+                (left?.type === 'Identifier' && left.name === paramName && (right?.type === 'Literal' || right?.type === 'Identifier')) ||
+                (right?.type === 'Identifier' && right.name === paramName && (left?.type === 'Literal' || left?.type === 'Identifier'))
+            ) {
+                return true;
+            }
+        }
+        if (expr.operator === 'instanceof' && left?.type === 'Identifier' && left.name === paramName) {
+            return true;
+        }
+    }
+    if (expr.type === 'LogicalExpression' && expr.operator === '||') {
+        return isSimpleNarrowingCheck(expr.left, paramName) && isSimpleNarrowingCheck(expr.right, paramName);
+    }
+    return false;
+}
+
+function isBooleanWrapperOnParam(node, paramName) {
+    const expr = unwrapParenthesized(node);
+    if (
+        expr?.type !== 'CallExpression' ||
+        expr.callee?.type !== 'Identifier' ||
+        expr.callee.name !== 'Boolean' ||
+        expr.arguments.length !== 1
+    ) {
+        return false;
+    }
+    const arg = unwrapParenthesized(expr.arguments[0]);
+    if (arg?.type === 'Identifier' && arg.name === paramName) {
+        return true;
+    }
+    if (arg?.type === 'ChainExpression') {
+        const inner = unwrapParenthesized(arg.expression);
+        if (
+            inner?.type === 'CallExpression' &&
+            inner.callee?.type === 'MemberExpression' &&
+            !inner.callee.computed &&
+            unwrapParenthesized(inner.callee.object)?.type === 'Identifier' &&
+            unwrapParenthesized(inner.callee.object).name === paramName
+        ) {
+            return true;
+        }
+    }
+    return false;
+}
+
+const tsNoRedundantInlineTypePredicateRule = makeArchitectureRule(
+    'Disallow redundant inline array-callback type predicates that TypeScript 5.5+ infers automatically',
+    (context) => {
+        const fileName = toRepoPath(context.physicalFilename ?? context.filename);
+        if (!isProductionTsSource(fileName)) {
+            return {};
+        }
+
+        return {
+            CallExpression(node) {
+                const methodName = getMemberName(node.callee);
+                if (!methodName || !AUTO_INFERRED_ARRAY_PREDICATE_METHODS.has(methodName)) {
+                    return;
+                }
+                const callback = unwrapParenthesized(node.arguments[0]);
+                if (
+                    callback?.type !== 'ArrowFunctionExpression' ||
+                    callback.body?.type === 'BlockStatement' ||
+                    callback.params.length !== 1 ||
+                    callback.params[0]?.type !== 'Identifier'
+                ) {
+                    return;
+                }
+                const predicate = callback.returnType?.typeAnnotation;
+                if (
+                    predicate?.type !== 'TSTypePredicate' ||
+                    predicate.asserts ||
+                    predicate.parameterName?.type !== 'Identifier' ||
+                    predicate.parameterName.name !== callback.params[0].name
+                ) {
+                    return;
+                }
+
+                const paramName = callback.params[0].name;
+                const body = unwrapParenthesized(callback.body);
+                if (isBooleanWrapperOnParam(body, paramName)) {
+                    context.report({
+                        node: predicate,
+                        message:
+                            'Avoid `Boolean(...)` with an explicit type predicate; write an explicit narrowing check (e.g. `value !== null && value.length > 0`) so TypeScript infers and verifies the predicate automatically.',
+                    });
+                    return;
+                }
+                if (
+                    isSimpleNarrowingCheck(body, paramName) ||
+                    (body?.type === 'LogicalExpression' &&
+                        body.operator === '&&' &&
+                        (isSimpleNarrowingCheck(body.left, paramName) || isSimpleNarrowingCheck(body.right, paramName)))
+                ) {
+                    context.report({
+                        node: predicate,
+                        message:
+                            'Remove redundant inline type predicate (`x is T`); TypeScript 5.5+ infers and verifies this narrowing check automatically.',
+                    });
+                }
+            },
+        };
+    },
+);
+
+const MESSAGE_LISTENER_METHODS = new Set(['on', 'once', 'addListener']);
+
+const tsNoAsyncMessageListenerRule = makeArchitectureRule(
+    'Disallow passing async callbacks directly to EventEmitter/MessagePort "message" listeners',
+    (context) => {
+        const fileName = toRepoPath(context.physicalFilename ?? context.filename);
+        if (!isProductionTsSource(fileName)) {
+            return {};
+        }
+
+        return {
+            CallExpression(node) {
+                const methodName = getMemberName(node.callee);
+                if (!methodName || !MESSAGE_LISTENER_METHODS.has(methodName) || getLiteralValue(node.arguments[0]) !== 'message') {
+                    return;
+                }
+                const listener = unwrapParenthesized(node.arguments[1]);
+                if ((listener?.type === 'ArrowFunctionExpression' || listener?.type === 'FunctionExpression') && listener.async) {
+                    context.report({
+                        node: listener,
+                        message:
+                            'Do not pass an async listener directly to `.on("message", ...)`; wrap it in a synchronous callback with explicit rejection handling.',
+                    });
+                }
+            },
+        };
+    },
+);
+
+const noLegacyEslintDisableRule = makeArchitectureRule('Disallow legacy eslint-disable comments in an oxlint repository', (context) => ({
+    Program() {
+        const sourceCode = context.sourceCode ?? context.getSourceCode?.();
+        const comments = sourceCode?.getAllComments?.() ?? [];
+        for (const comment of comments) {
+            if (/^\s*eslint-disable(?:-next-line|-line)?\b/u.test(comment.value)) {
+                context.report({
+                    loc: comment.loc,
+                    message: 'Use oxlint-disable directives (or remove the suppression) instead of legacy eslint-disable comments.',
+                });
+            }
+        }
+    },
+}));
+
+const tsInterfaceNamingRule = makeArchitectureRule(
+    'Enforce I-prefix naming on TypeScript interface declarations outside ambient module augmentations',
+    (context) => {
+        const fileName = toRepoPath(context.physicalFilename ?? context.filename);
+        if (
+            !/\.(?:ts|tsx|mts|cts|vue)$/u.test(fileName) ||
+            fileName.endsWith('.d.ts') ||
+            fileName.endsWith('.d.mts') ||
+            fileName.endsWith('.generated.ts')
+        ) {
+            return {};
+        }
+
+        let ambientModuleDepth = 0;
+
+        return {
+            TSModuleDeclaration() {
+                ambientModuleDepth += 1;
+            },
+            'TSModuleDeclaration:exit'() {
+                ambientModuleDepth -= 1;
+            },
+            TSInterfaceDeclaration(node) {
+                if (ambientModuleDepth > 0 || node.id?.type !== 'Identifier') {
+                    return;
+                }
+                if (!/^I[A-Z]/u.test(node.id.name)) {
+                    context.report({
+                        node: node.id,
+                        message: `TypeScript interface "${node.id.name}" must start with "I" followed by an uppercase letter (e.g. "I${node.id.name}").`,
+                    });
+                }
+            },
+        };
+    },
+);
+
 export default {
     rules: {
         ...architectureRules,
@@ -1895,5 +2270,10 @@ export default {
         'vue-computed-purity': vueComputedPurityRule,
         'vue-reactivity-integrity': vueReactivityIntegrityRule,
         'vue-lifecycle-and-scope': vueLifecycleAndScopeRule,
+        'ts-no-unsafe-type-escapes': tsNoUnsafeTypeEscapesRule,
+        'ts-no-redundant-inline-type-predicate': tsNoRedundantInlineTypePredicateRule,
+        'ts-no-async-message-listener': tsNoAsyncMessageListenerRule,
+        'no-legacy-eslint-disable': noLegacyEslintDisableRule,
+        'ts-interface-naming': tsInterfaceNamingRule,
     },
 };

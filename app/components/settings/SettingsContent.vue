@@ -135,7 +135,7 @@
 import type { ISettingsData, TAppLocale, TAppTheme, TDefaultZoomPreset, TTabMemoryPolicy, TPdfViewMode } from '@contracts/shared';
 import type { TPerformanceMode } from '@contracts/hostResourceProfile';
 import type { IAgentMcpIntegrationStatus } from '@contracts/agent';
-import type { ExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
+import type { IExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
 import { ANNOTATION_COLOR_SWATCHES } from '@app/constants/pdfColors';
 import type { IFailurePresentation } from '@app/composables/useFailureToast';
 import { useFailureToast } from '@app/composables/useFailureToast';
@@ -541,7 +541,7 @@ async function updateAssistantPanelEnabled(enabled: boolean) {
     await assistantPanelPreferenceSave;
 }
 
-function showExpectedAssistantOutcome(action: TAssistantFailureAction, expected: ExpectedOutcome, description: string) {
+function showExpectedAssistantOutcome(action: TAssistantFailureAction, expected: IExpectedOutcome, description: string) {
     BrowserLogger.warn('settings', 'Assistant settings operation was not completed', {
         action,
         expected,

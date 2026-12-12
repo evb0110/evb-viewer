@@ -1,7 +1,7 @@
 import { markRaw, toRaw } from 'vue';
 import type { IFailurePresentation } from '@app/composables/useFailureToast';
 import type { ILiveDiagnosticLease } from '@app/utils/failureReporter';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 
 export interface IRuntimeErrorReport {
     id: string;
@@ -12,7 +12,7 @@ export interface IRuntimeErrorReport {
     source: string;
     count: number;
     occurredAt: number;
-    failure: FailureReceipt | null;
+    failure: IFailureReceipt | null;
     pendingDiagnostic?: ILiveDiagnosticLease | undefined;
 }
 

@@ -34,13 +34,15 @@ class FakeUtilityChild extends EventEmitter implements IDesktopEngineUtilityProc
     exitOnKill = false;
     exited = false;
     killed = false;
+    readonly modulePath: string;
+    readonly args: string[];
+    readonly options: { serviceName: string; stdio: 'ignore' };
 
-    constructor(
-        readonly modulePath: string,
-        readonly args: string[],
-        readonly options: { serviceName: string; stdio: 'ignore' },
-    ) {
+    constructor(modulePath: string, args: string[], options: { serviceName: string; stdio: 'ignore' }) {
         super();
+        this.modulePath = modulePath;
+        this.args = args;
+        this.options = options;
     }
 
     spawn() {

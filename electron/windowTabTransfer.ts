@@ -87,7 +87,11 @@ export class WindowTabTransferBroker {
 
     private readonly readyWindowIds = new Set<number>();
 
-    constructor(private readonly deps: IWindowTabTransferBrokerDeps) {}
+    private readonly deps: IWindowTabTransferBrokerDeps;
+
+    constructor(deps: IWindowTabTransferBrokerDeps) {
+        this.deps = deps;
+    }
 
     async requestTransfer(
         sourceWindowId: number,

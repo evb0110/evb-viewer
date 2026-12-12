@@ -4,18 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import {
-    PDFArray,
-    PDFDict,
-    PDFDocument,
-    PDFHexString,
-    PDFName,
-    PDFRawStream,
-    PDFRef,
-    PDFStream,
-    PDFString,
-    decodePDFRawStream,
-} from 'pdf-lib';
+import type { PDFRef } from 'pdf-lib';
+import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRawStream, PDFStream, PDFString, decodePDFRawStream } from 'pdf-lib';
 import type { IScanCleanupOptions } from '@contracts/scan-cleanup/domain';
 import type { IScanCleanupWasmRenderPageRequest } from '@contracts/scan-cleanup/browserScanCleanupWasm';
 import { decodeScanCleanupProvenanceStampHex } from '@evb/scan-cleanup/core/provenanceStamp';

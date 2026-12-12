@@ -19,7 +19,7 @@ import {
     U32_BYTES,
     WRITTEN_HEADER,
 } from '@contracts/browserPageOpsWasm.generated';
-import { type IBrowserQpdfFileRunResult, type IBrowserQpdfInterleaveRun } from '@contracts/browserQpdfEngine';
+import type { IBrowserQpdfFileRunResult, IBrowserQpdfInterleaveRun } from '@contracts/browserQpdfEngine';
 import type { TDjvuLibreModuleFactory } from '@djvu-core/djvuLibreTypes';
 import { executeDesktopQpdfCommand, loadQpdfModuleFactory, type TQpdfEmscriptenFactory } from '@node-runtime/qpdfWasmRunner';
 import { extractQpdfWarnings, QPDF_SUCCESS_EXIT_CODES, type TQpdfCommand } from '@pdf-core/qpdfCommands';

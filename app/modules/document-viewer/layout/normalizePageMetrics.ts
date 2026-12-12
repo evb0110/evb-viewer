@@ -151,7 +151,7 @@ function collectKnownMetricEntries(
                           }
                         : null;
                 })
-                .filter((entry): entry is IKnownMetricEntry => entry !== null);
+                .filter((entry) => entry !== null);
         }
     }
 

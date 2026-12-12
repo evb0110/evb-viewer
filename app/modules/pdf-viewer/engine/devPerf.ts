@@ -1,8 +1,6 @@
 import { BrowserLogger } from '@app/utils/browserLogger';
 
-interface IDevPerfDetails {
-    [key: string]: unknown;
-}
+type IDevPerfDetails = Record<string, unknown>;
 
 // A synchronous measurement this long drops frames; it is worth a warning in
 // the dev terminal rather than a debug record.

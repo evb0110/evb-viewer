@@ -920,7 +920,7 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
                     ...(geometry ? { geometry } : {}),
                     generation: textBoxDraftGenerations.get(annotationId) ?? 0,
                 };
-            }).filter((draft): draft is NonNullable<typeof draft> => draft !== null);
+            }).filter((draft) => draft !== null);
             return captureCanonicalAnnotationRecovery(annotationApplication.value.store, (entities) => [
                 ...drafts,
                 ...(typeof additionalDrafts === 'function' ? additionalDrafts(entities) : additionalDrafts),

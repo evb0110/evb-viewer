@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Page } from 'puppeteer-core';
 import { delay } from 'es-toolkit/promise';
+import { isFiniteNumber, isRecord } from '@contracts/runtimeGuards';
 import type { IDiagnosticFrameCaptureResult } from '@scripts/diagnostics/diagnosticFrameCapture';
 import { goToPageViaToolbar } from '@tests/e2e/electron/helpers/viewerCore';
 import {
@@ -528,14 +529,20 @@ function readRenderTracePage(entry: { payload?: Record<string, unknown> }, keys:
     return null;
 }
 
-function readNumberArray(value: unknown) {
-    return Array.isArray(value) ? value.filter((item): item is number => typeof item === 'number' && Number.isFinite(item)) : [];
+function readNumberArray(value: unknown): number[] {
+    if (!Array.isArray(value)) {
+        return [];
+    }
+    const items: readonly unknown[] = value;
+    return items.filter(isFiniteNumber);
 }
 
 function readVisiblePages(sample: Record<string, unknown>) {
-    return Array.isArray(sample.visiblePages)
-        ? sample.visiblePages.filter((item): item is Record<string, unknown> => item !== null && typeof item === 'object')
-        : [];
+    if (!Array.isArray(sample.visiblePages)) {
+        return [];
+    }
+    const items: readonly unknown[] = sample.visiblePages;
+    return items.filter(isRecord);
 }
 
 function readToolbarPage(sample: Record<string, unknown>) {
@@ -721,7 +728,7 @@ function summarizeSampleRuns(
     };
 }
 
-function readPageInfoGeometry(pageInfo: Record<string, unknown>) {
+function readPageInfoGeometry(pageInfo: Record<string, unknown>): IPageSampleGeometry | null {
     const width = readFiniteNumber(pageInfo.width);
     const height = readFiniteNumber(pageInfo.height);
     if (width === null || height === null) {
@@ -754,7 +761,7 @@ function getTargetFeedbackGeometrySummary(options: { finalTargetPage: number | n
     const geometries = feedbackSamples
         .map((sample) => readPageInfoForPage(sample, finalTargetPage))
         .map((pageInfo) => (pageInfo ? readPageInfoGeometry(pageInfo) : null))
-        .filter((geometry): geometry is IPageSampleGeometry => geometry !== null);
+        .filter((geometry) => geometry !== null);
     if (geometries.length === 0) {
         return {
             firstMismatchSample: null,

@@ -1,3 +1,4 @@
+import { assertNever } from '@contracts/assertNever';
 import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
 import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
 import { isEqual } from 'es-toolkit/predicate';
@@ -123,24 +124,29 @@ export const useWorkspaceMetadataHistory = (deps: {
         written?: IWorkspaceMetadataSnapshot[TField],
     ) {
         const snapshot = captureCurrentSnapshot();
-        const clean = written === undefined ? snapshot[field!] : structuredClone(written);
-        cleanSnapshot.value =
-            field && cleanSnapshot.value
-                ? {
-                      ...cleanSnapshot.value,
-                      [field]: clean,
-                  }
-                : snapshot;
+        if (field === undefined) {
+            cleanSnapshot.value = snapshot;
+            currentSnapshot.value = snapshot;
+            syncDirtyFlags(snapshot);
+            return;
+        }
+        const clean = written === undefined ? snapshot[field] : structuredClone(written);
+        cleanSnapshot.value = cleanSnapshot.value
+            ? {
+                  ...cleanSnapshot.value,
+                  [field]: clean,
+              }
+            : snapshot;
         currentSnapshot.value = snapshot;
         // A field read clears only its own flag. The other field may be
         // between a reload's clear and its own read, which is no edit.
-        const dirty = field !== undefined && !isEqual(snapshot[field], clean);
+        const dirty = !isEqual(snapshot[field], clean);
         if (field === 'bookmarkItems') {
             deps.bookmarksDirty.value = dirty;
         } else if (field === 'pageLabelRanges') {
             deps.pageLabelsDirty.value = dirty;
         } else {
-            syncDirtyFlags(snapshot);
+            assertNever(field);
         }
     }
 

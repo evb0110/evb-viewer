@@ -1,5 +1,6 @@
 import { copyFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, isAbsolute, join } from 'node:path';
+import { isRecord } from '@contracts/runtimeGuards';
 import type { TScanCleanupLog } from '@evb/scan-cleanup/core/types';
 
 export interface IScanCleanupEvidenceFileSystem {
@@ -65,7 +66,11 @@ export async function preserveScanCleanupJsonEvidence(
     const reportFileName = 'scan-cleanup-representation-report.json';
     if (jsonFiles.includes(reportFileName)) {
         const reportPath = join(evidenceDir, reportFileName);
-        const report = JSON.parse(await fileSystem.readFile(reportPath, 'utf8')) as Record<string, unknown>;
+        const parsedReport: unknown = JSON.parse(await fileSystem.readFile(reportPath, 'utf8'));
+        if (!isRecord(parsedReport)) {
+            throw new Error(`Invalid scan cleanup representation report JSON at ${reportPath}`);
+        }
+        const report = parsedReport;
         for (const field of ['outputMappingsSidecarPath', 'pagesSidecarPath']) {
             const value = report[field];
             if (typeof value !== 'string') {

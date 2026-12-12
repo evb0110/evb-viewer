@@ -1,7 +1,7 @@
 import { trackWebEvent } from '@app/utils/trackWebEvent';
 import type { TTranslateFn } from '@i18n-app';
 import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
-import { getFailureReceipt, type ExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
+import { getFailureReceipt, type IExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
 import type { IDocumentDirectOpenRequest, IDocumentsOpenCapability, TOpenFileResult } from '@contracts/electronApiDocuments';
 import type { TDocumentOpenOutcome } from '@app/types/documentOpenOutcome';
@@ -212,7 +212,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
         BrowserLogger.warn(RECENT_OPEN_LOG_SECTION, 'Document open returned no document', {
             kind: 'expected',
             code: 'handled-absence',
-        } satisfies ExpectedOutcome);
+        } satisfies IExpectedOutcome);
         state.error.value = message;
         state.failurePresentation.value = null;
     }
@@ -508,7 +508,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
             const normalizedPaths = paths
                 .filter((path) => path.trim().length > 0)
                 .map((path) => parseDocumentRef(path))
-                .filter((path): path is TDocumentRef => path !== null);
+                .filter((path) => path !== null);
 
             if (normalizedPaths.length === 0) {
                 const message = deps.t('errors.file.invalid');

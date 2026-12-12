@@ -149,7 +149,7 @@ function normalizeBookmarkPageYRatioValue(pageIndex: number | null, value: numbe
     return pageIndex !== null && typeof value === 'number' && Number.isFinite(value) ? clampBookmarkPageYRatio(value) : null;
 }
 
-function normalizeBookmarkPageYRatioForComparison(pageIndex: number, value: number | null | undefined) {
+function normalizeBookmarkPageYRatioForComparison(value: number | null | undefined) {
     const normalized = typeof value === 'number' && Number.isFinite(value) ? clampBookmarkPageYRatio(value) : 0;
     return Number(normalized.toFixed(6));
 }
@@ -162,7 +162,7 @@ function getBookmarkDestinationKey(bookmark: Pick<IPdfBookmarkEntry, 'pageIndex'
     if (pageIndex === null) {
         return null;
     }
-    return `page:${pageIndex}:${normalizeBookmarkPageYRatioForComparison(pageIndex, bookmark.pageYRatio)}`;
+    return `page:${pageIndex}:${normalizeBookmarkPageYRatioForComparison(bookmark.pageYRatio)}`;
 }
 
 function normalizeBookmarkEntry(

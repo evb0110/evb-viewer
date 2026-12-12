@@ -25,7 +25,7 @@ export function stripRetiredNativeToolEnv(
         extraBlockedTools: EXTRA_RETIRED_NATIVE_TOOL_BINARIES,
     });
     for (const key of RETIRED_NATIVE_TOOL_ENV_VARS) {
-        delete cleaned[key];
+        Reflect.deleteProperty(cleaned, key);
     }
     return cleaned;
 }

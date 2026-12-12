@@ -23,7 +23,7 @@ import type {
     IScanCleanupRawPreviewEvent,
     TScanCleanupDetectionJobState,
     TScanCleanupDetectionStartResult,
-    TScanCleanupJobClosure,
+    IScanCleanupJobClosure,
     TScanCleanupJobState,
     TScanCleanupPreviewWireResult,
     TScanCleanupStartResult,
@@ -79,8 +79,8 @@ const startResult = trusted<TScanCleanupStartResult>();
 const placementAnchorCalibrationResult = trusted<IScanCleanupPlacementAnchorCalibration>();
 const jobState = trusted<TScanCleanupJobState | null>();
 const detectionJobState = trusted<TScanCleanupDetectionJobState | null>();
-const jobEvent = trusted<TScanCleanupJobState | TScanCleanupJobClosure>();
-const detectionEvent = trusted<TScanCleanupDetectionJobState | TScanCleanupJobClosure>();
+const jobEvent = trusted<TScanCleanupJobState | IScanCleanupJobClosure>();
+const detectionEvent = trusted<TScanCleanupDetectionJobState | IScanCleanupJobClosure>();
 const settingsFile = trusted<IScanCleanupSettingsResult>();
 const settingsChange = trusted<{
     settings: IScanCleanupGlobalPreferences;

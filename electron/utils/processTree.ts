@@ -1,4 +1,5 @@
 import { promisify } from 'node:util';
+import { isErrnoException } from '@contracts/runtimeGuards';
 import { clamp } from 'es-toolkit/math';
 import { delay } from 'es-toolkit/promise';
 
@@ -50,7 +51,7 @@ function isPidAlive(pid: number) {
         processTreeRuntime.kill(pid, 0);
         return true;
     } catch (error) {
-        return !(error instanceof Error && (error as NodeJS.ErrnoException).code === 'ESRCH');
+        return !(error instanceof Error && isErrnoException(error) && error.code === 'ESRCH');
     }
 }
 
@@ -63,7 +64,7 @@ function isProcessGroupAlive(pid: number) {
         processTreeRuntime.kill(-pid, 0);
         return true;
     } catch (error) {
-        return !(error instanceof Error && (error as NodeJS.ErrnoException).code === 'ESRCH');
+        return !(error instanceof Error && isErrnoException(error) && error.code === 'ESRCH');
     }
 }
 

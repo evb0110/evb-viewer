@@ -1,4 +1,4 @@
-import { type TObserveWasmIdentity } from '@app/platform/browser/wasmEngineIdentity';
+import type { TObserveWasmIdentity } from '@app/platform/browser/wasmEngineIdentity';
 import { getErrorMessage } from '@app/utils/error';
 import type {
     IBrowserPdfCombineInput,

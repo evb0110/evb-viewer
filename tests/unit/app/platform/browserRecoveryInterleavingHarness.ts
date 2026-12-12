@@ -49,7 +49,7 @@ export class TestLockManager implements LockManager {
 
     public acquireExternal(name: string): Promise<(() => void) | null> {
         return new Promise((resolve) => {
-            let release = () => undefined as void;
+            let release: () => void = () => {};
             const heldPromise = new Promise<void>((resolveHeld) => {
                 release = resolveHeld;
             });
@@ -275,8 +275,11 @@ export interface IBrowserRecoveryWindow {
 
 class ClusterBroadcastChannel {
     private readonly listeners = new Set<(event: MessageEvent<unknown>) => void>();
+    public readonly name: string;
 
-    public constructor(public readonly name: string) {}
+    public constructor(name: string) {
+        this.name = name;
+    }
 
     public addEventListener(type: string, listener: (event: MessageEvent<unknown>) => void) {
         if (type === 'message') {

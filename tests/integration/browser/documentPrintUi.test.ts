@@ -425,7 +425,7 @@ describe('browser document lifecycle UI', () => {
                 });
                 await page.locator('.page_container--rendered canvas').first().waitFor({ timeout: 30_000 });
 
-                type TRcSheet = {
+                interface IRcSheet {
                     width: number;
                     height: number;
                     darkInTextRect: number;
@@ -433,18 +433,18 @@ describe('browser document lifecycle UI', () => {
                     cyanInExplicitAp: number;
                     redNonPrintInk: number;
                     totalNonWhite: number;
-                };
+                }
                 const readSheets = async () => {
                     await expect
                         .poll(() => page.evaluate(() => Boolean(Reflect.get(window, '__rcPrintSheets'))), { timeout: 20_000 })
                         .toBe(true);
                     return page.evaluate(() => {
-                        const sheets = Reflect.get(window, '__rcPrintSheets') as TRcSheet[];
+                        const sheets = Reflect.get(window, '__rcPrintSheets') as IRcSheet[];
                         Reflect.deleteProperty(window, '__rcPrintSheets');
                         return sheets;
                     });
                 };
-                const assertPage1Printed = (sheet: TRcSheet, expectedGeometry: 'raw' | 'a4') => {
+                const assertPage1Printed = (sheet: IRcSheet, expectedGeometry: 'raw' | 'a4') => {
                     expect(sheet.darkInTextRect).toBeGreaterThan(2_000);
                     expect(sheet.darkOutsideTextRect).toBe(0);
                     expect(sheet.cyanInExplicitAp).toBeGreaterThan(5_000);

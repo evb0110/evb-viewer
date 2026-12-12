@@ -634,6 +634,11 @@ function createManagedOpeningGeometryJob(
         }
     };
 
+    const deferred = Promise.withResolvers<IPdfNativePageGeometry>();
+    const settled = deferred.promise.then(
+        () => undefined,
+        () => undefined,
+    );
     const job: IManagedOpeningGeometryJob = {
         entry,
         resolvedPath: options.resolvedPath,
@@ -642,20 +647,15 @@ function createManagedOpeningGeometryJob(
         invalidated: false,
         consumed: false,
         settledGeometry: null,
-        promise: Promise.resolve() as unknown as Promise<IPdfNativePageGeometry>,
-        settled: Promise.resolve(),
+        promise: deferred.promise,
+        settled,
         cancel,
         attachSender,
     };
     ensureDocumentLifecycleListeners();
     activeJobsByEntry.set(entry, job);
     attachSender(options.sender);
-    const promise = run();
-    const settled = promise.then(
-        () => undefined,
-        () => undefined,
-    );
-    Object.assign(job, { promise, settled });
+    void run().then(deferred.resolve, deferred.reject);
     return job;
 }
 

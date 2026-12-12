@@ -997,9 +997,13 @@ async function runBatchedScanCleanupDetection<TDocument>(
             return sourcePageByManifestIndex.get(pageNumber);
         };
         const readAnalyzedPage = async (nativeProgress: TNativeScanCleanupProgressV3, sourcePageNumber: number) => {
-            const metadata = decodeNativeScanCleanupPageMetadataJson(
-                await fileSystem.readFile(manifestPages[nativeProgress.pageNumber! - 1]!.pageMetadataPath, 'utf8'),
-            );
+            const manifestPage = nativeProgress.pageNumber !== undefined ? manifestPages[nativeProgress.pageNumber - 1] : undefined;
+            if (manifestPage === undefined) {
+                throw new ScanCleanupContractError(
+                    `Scan cleanup detection reported invalid manifest page ${String(nativeProgress.pageNumber)}`,
+                );
+            }
+            const metadata = decodeNativeScanCleanupPageMetadataJson(await fileSystem.readFile(manifestPage.pageMetadataPath, 'utf8'));
             // An accepted wider view replaces the page's geometry with its MediaBox.
             const sourcePage =
                 metadata.alternateView === true ? alternateMediaByPage.get(sourcePageNumber) : batchPageByNumber.get(sourcePageNumber);

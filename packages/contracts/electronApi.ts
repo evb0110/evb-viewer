@@ -26,11 +26,11 @@ export type * from '@contracts/searchPlatformFeature';
 export type * from '@contracts/settingsPlatformFeature';
 export type * from '@contracts/shellPlatformFeature';
 
-export type IElectronAPI = IPlatformApi & {
+export interface IElectronAPI extends IPlatformApi {
     diagnostics: IDiagnosticsRendererCapability;
     /** The host main passed to this window at creation, readable before the first layout. */
     startupHostEnvironment: Readonly<IHostEnvironmentSnapshot> | null;
     /** The stored UI scale preference at window creation, readable before settings load. */
     startupUiScalePreference: TUiScalePreference | null;
     updates: IUpdatesCapability;
-};
+}

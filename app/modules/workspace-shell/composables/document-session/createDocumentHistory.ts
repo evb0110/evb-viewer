@@ -221,7 +221,7 @@ export function createDocumentHistory(state: IDocumentSessionState, deps: ICreat
     /** The revision a byte mutation wrote becomes a history entry; returns the job that loads it, or null. */
     async function reloadWorkingCopyIntoHistory(opts?: {
         pageIdentityDelta?: IPageIdentityDelta;
-        beforePageIdentityMap?: () => (() => void) | void;
+        beforePageIdentityMap?: () => (() => void) | undefined;
     }) {
         const path = state.workingCopyPath.value;
         if (!path) {

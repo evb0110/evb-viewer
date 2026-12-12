@@ -9,29 +9,29 @@
             :style="surfaceStyle"
         >
             <template
-                v-for="pageNumber in mountedPages"
-                :key="pageNumber"
+                v-for="entry in mountedPageEntries"
+                :key="entry.pageNumber"
             >
                 <Teleport
-                    v-if="getChassisOpeningShellTarget(pageNumber)"
-                    :to="getChassisOpeningShellTarget(pageNumber)!"
+                    v-if="entry.chassisTarget"
+                    :to="entry.chassisTarget"
                 >
-                    <DocumentPageSourcePageVisual v-bind="getPageVisualProps(pageNumber, true)" />
+                    <DocumentPageSourcePageVisual v-bind="getPageVisualProps(entry.pageNumber, true)" />
                 </Teleport>
                 <section
                     v-else
-                    :ref="(element) => setPageElement(pageNumber, element)"
+                    :ref="(element) => setPageElement(entry.pageNumber, element)"
                     class="document-source-viewer__page"
                     :class="{
                         'document-source-viewer__page--hidden': isPagePaintHidden,
                     }"
-                    :style="getPageStyle(pageNumber)"
-                    :data-page-number="pageNumber"
-                    :data-document-page-number="pageNumber"
-                    :data-page-source-visual="presentation.getVisual(pageNumber)"
+                    :style="getPageStyle(entry.pageNumber)"
+                    :data-page-number="entry.pageNumber"
+                    :data-document-page-number="entry.pageNumber"
+                    :data-page-source-visual="presentation.getVisual(entry.pageNumber)"
                     data-testid="document-page-source-page"
                 >
-                    <DocumentPageSourcePageVisual v-bind="getPageVisualProps(pageNumber)" />
+                    <DocumentPageSourcePageVisual v-bind="getPageVisualProps(entry.pageNumber)" />
                 </section>
             </template>
         </div>
@@ -89,6 +89,12 @@ const {
     readZoom: () => zoom,
 });
 const viewerRuntime = injectDocumentViewerRuntime();
+const mountedPageEntries = computed(() =>
+    mountedPages.value.map((pageNumber) => ({
+        pageNumber,
+        chassisTarget: getChassisOpeningShellTarget(pageNumber),
+    })),
+);
 const isPagePaintHidden = computed(() => (viewerRuntime?.livePagePaintMode.value ?? 'visible') !== 'visible');
 const EMPTY_SEARCH_MATCH_ENTRIES: readonly IDocumentPageSourceSearchMatchEntry[] = Object.freeze([]);
 const searchResultsByPageIndex = computed<ReadonlyMap<number, readonly IDocumentPageSourceSearchMatchEntry[]>>(() => {

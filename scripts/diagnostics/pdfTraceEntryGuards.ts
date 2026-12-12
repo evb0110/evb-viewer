@@ -1,7 +1,7 @@
 import type { IPdfNavLogEntry, IPdfRenderTraceEntry } from '@contracts/pdfDiagnostics';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null;
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function isPdfNavLogEntry(value: unknown): value is IPdfNavLogEntry {

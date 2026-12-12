@@ -62,7 +62,7 @@ export async function mapScanCleanupRasterPages<T, R>(
         }
     });
     const settled = await Promise.allSettled(workers);
-    const rejected = settled.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+    const rejected = settled.find((result) => result.status === 'rejected');
     if (rejected) {
         throw rejected.reason;
     }

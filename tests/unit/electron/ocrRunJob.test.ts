@@ -384,14 +384,14 @@ describe('runOcrJob', () => {
     it('holds the checkpoint directory a page engine of unproven exit may read until its exit is proven', async () => {
         const proof = Promise.withResolvers<boolean>();
         const checkpointDirs: string[] = [];
-        type TMergeInput = {
+        interface IMergeInput {
             sessionId: string;
             pages: AsyncIterable<{ layerPath: string }>;
             onInputsRetained?: (exitProof: Promise<boolean>) => void;
-        };
+        }
         const merge =
             (retain: boolean) =>
-            async ({ sessionId, pages, onInputsRetained }: TMergeInput) => {
+            async ({ sessionId, pages, onInputsRetained }: IMergeInput) => {
                 for await (const checkpoint of pages) {
                     checkpointDirs.push(dirname(checkpoint.layerPath));
                 }

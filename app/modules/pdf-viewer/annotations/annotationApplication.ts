@@ -125,12 +125,11 @@ export function toCanonicalShapeEntity(shape: IShapeAnnotation, id: AnnotationId
  * revision-frontier save sessions.
  */
 export class AnnotationApplication {
+    readonly documentKey: string;
     readonly store: AnnotationStore;
 
-    constructor(
-        readonly documentKey: string,
-        store = new AnnotationStore(),
-    ) {
+    constructor(documentKey: string, store = new AnnotationStore()) {
+        this.documentKey = documentKey;
         this.store = store;
     }
 

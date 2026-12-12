@@ -263,12 +263,15 @@ export function createValidatedIpcMainRegistrar(
     };
 }
 
-export function registerPlatformFeatureHandlers<TFeature extends TAnyDefinedPlatformFeature>(
-    registrar: IValidatedIpcMainRegistrar<never, IpcMainInvokeEvent>,
-    feature: TFeature,
-    bindings: TFeatureMainBindings<TFeature, IpcMainInvokeEvent>,
+export interface IPlatformFeatureMainRegistrar {
+    handle: (channel: string, handler: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => void;
+}
+
+export function registerUntypedPlatformFeatureHandlers(
+    registrar: IPlatformFeatureMainRegistrar,
+    feature: TAnyDefinedPlatformFeature,
+    bindings: object,
 ) {
-    const untypedBindings: object = bindings;
     const senderContext = (event: IpcMainInvokeEvent) => ({
         sender: event.sender,
         senderId: event.sender.id,
@@ -279,7 +282,7 @@ export function registerPlatformFeatureHandlers<TFeature extends TAnyDefinedPlat
             continue;
         }
         registrar.handle(spec.channel, (event, ...args: unknown[]) => {
-            const binding: unknown = Reflect.get(untypedBindings, spec.main.method);
+            const binding: unknown = Reflect.get(bindings, spec.main.method);
             if (typeof binding !== 'function') {
                 throw new Error(`Missing platform feature main binding: ${spec.main.method}`);
             }
@@ -292,7 +295,7 @@ export function registerPlatformFeatureHandlers<TFeature extends TAnyDefinedPlat
             continue;
         }
         registrar.handle(spec.subscription.channel, (event) => {
-            const binding: unknown = Reflect.get(untypedBindings, spec.subscription!.main.method);
+            const binding: unknown = Reflect.get(bindings, spec.subscription!.main.method);
             if (typeof binding !== 'function') {
                 throw new Error(`Missing platform feature main binding: ${spec.subscription!.main.method}`);
             }
@@ -301,6 +304,14 @@ export function registerPlatformFeatureHandlers<TFeature extends TAnyDefinedPlat
             return undefined;
         });
     }
+}
+
+export function registerPlatformFeatureHandlers<TFeature extends TAnyDefinedPlatformFeature>(
+    registrar: IPlatformFeatureMainRegistrar,
+    feature: TFeature,
+    bindings: TFeatureMainBindings<TFeature, IpcMainInvokeEvent>,
+) {
+    registerUntypedPlatformFeatureHandlers(registrar, feature, bindings);
 }
 
 export interface IValidatedIpcMainEventRegistrar {

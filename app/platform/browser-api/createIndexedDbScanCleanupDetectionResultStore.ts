@@ -1,5 +1,8 @@
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { SCAN_CLEANUP_DOCUMENT_PRIOR_SCHEMA, SCAN_CLEANUP_LAYOUT_CLASSIFICATIONS } from '@contracts/scan-cleanup/domain';
 import type { IScanCleanupDetectionResult, TScanCleanupLayoutByPage } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import { SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@contracts/scan-cleanup/inputLimits';
+import * as v from 'valibot';
 import type { createMemoryScanCleanupDetectionResultStore } from '@evb/scan-cleanup/core/createMemoryScanCleanupDetectionResultStore';
 import {
     assertMaxReadPages,
@@ -21,6 +24,22 @@ interface IRecordRow {
     storeId: string;
     pageNumber: number;
     record: string;
+}
+
+const PERSISTED_DETECTION_RESULT_SCHEMA = v.looseObject({
+    pageNumber: v.pipe(v.number(), v.integer(), v.minValue(1), v.transform(requirePageNumber)),
+    classification: v.picklist(SCAN_CLEANUP_LAYOUT_CLASSIFICATIONS),
+    confidence: v.pipe(v.number(), v.finite()),
+    cutterXPx: v.nullable(v.pipe(v.number(), v.finite())),
+    tier1Verdict: v.picklist(SCAN_CLEANUP_LAYOUT_CLASSIFICATIONS),
+    reconciled: v.boolean(),
+    clusterAgreement: v.pipe(v.number(), v.finite()),
+    documentPrior: v.nullable(SCAN_CLEANUP_DOCUMENT_PRIOR_SCHEMA),
+});
+
+function parseDetectionResultRecord(raw: string): IScanCleanupDetectionResult {
+    const parsed: unknown = JSON.parse(raw);
+    return v.parse(PERSISTED_DETECTION_RESULT_SCHEMA, parsed) as IScanCleanupDetectionResult;
 }
 
 function request<T>(operation: IDBRequest<T>) {
@@ -182,7 +201,7 @@ export async function createIndexedDbScanCleanupDetectionResultStore(
                 .objectStore(RECORDS_STORE)
                 .getAll(IDBKeyRange.bound([storeId, firstPageNumber], [storeId, lastPageNumberExclusive - 1])),
         )) as IRecordRow[];
-        return rows.map((row) => JSON.parse(row.record) as IScanCleanupDetectionResult);
+        return rows.map((row) => parseDetectionResultRecord(row.record));
     };
     const readPage = async (pageNumber: number) => {
         assertOpen();
@@ -192,11 +211,11 @@ export async function createIndexedDbScanCleanupDetectionResultStore(
         }
         const buffered = pending.get(pageNumber);
         if (buffered !== undefined) {
-            return JSON.parse(buffered) as IScanCleanupDetectionResult;
+            return parseDetectionResultRecord(buffered);
         }
         const transaction = database.transaction(RECORDS_STORE, 'readonly');
         const row = (await request(transaction.objectStore(RECORDS_STORE).get([storeId, pageNumber]))) as IRecordRow | undefined;
-        return row === undefined ? undefined : (JSON.parse(row.record) as IScanCleanupDetectionResult);
+        return row === undefined ? undefined : parseDetectionResultRecord(row.record);
     };
     return {
         pageCount,
