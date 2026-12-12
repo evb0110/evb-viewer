@@ -293,3 +293,97 @@ describe('continuous DjVu navigation in Chromium', () => {
         BROWSER_TEST_TIMEOUT_MS,
     );
 });
+
+describe('stencil mask painting in Chromium', () => {
+    it(
+        'tints a 300 dpi page mask at device size with the pixels of the full-size tint',
+        async () => {
+            // A stencil mask paints the fill colour through its alpha. Tinting
+            // after reduction must match the full-size tinted image that the
+            // previous path reduced: the same production downsample, as an image.
+            const bundle = join(temporaryDirectory, 'stencil-mask.js');
+            await build({
+                bundle: true,
+                stdin: {
+                    resolveDir: process.cwd(),
+                    contents: `
+                    import { paintPdfPageImage } from '@app/modules/pdf-viewer/runtime/rendering/paintPdfPageImage';
+                    const width = 2480, height = 3508, ink = [24, 38, 128];
+                    function scan(tint) {
+                        const pixels = new Uint8ClampedArray(width * height * 4);
+                        let seed = 7;
+                        const random = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+                        for (let line = 0; line < 70; line++) {
+                            const top = 200 + line * 44;
+                            for (let x = 200; x < width - 200; x++) {
+                                if (random() < 0.55) continue;
+                                const stroke = 8 + Math.floor(random() * 24);
+                                for (let y = top; y < top + stroke; y++) {
+                                    const i = (y * width + x) * 4;
+                                    pixels.set(tint ? [...ink, 255] : [255, 255, 255, 255], i);
+                                }
+                            }
+                        }
+                        return createImageBitmap(new ImageData(pixels, width, height));
+                    }
+                    globalThis.compareStencilMask = async (scales) => {
+                        const [mask, tinted] = await Promise.all([scan(false), scan(true)]);
+                        const results = [];
+                        for (const scale of scales) {
+                            const pageWidth = Math.round(595 * scale), pageHeight = Math.round(842 * scale);
+                            const paint = (bitmap, isMask) => {
+                                const ctx = new OffscreenCanvas(pageWidth, pageHeight).getContext('2d');
+                                ctx.fillStyle = '#fff';
+                                ctx.fillRect(0, 0, pageWidth, pageHeight);
+                                ctx.setTransform(scale, 0, 0, -scale, 0, pageHeight);
+                                ctx.fillStyle = 'rgb(' + ink.join(',') + ')';
+                                paintPdfPageImage(ctx, { op: 'image', resource: 'Im0', width, height, matrix: [595, 0, 0, 842, 0, 0], mask: isMask }, bitmap);
+                                return ctx.getImageData(0, 0, pageWidth, pageHeight).data;
+                            };
+                            const actual = paint(mask, true), expected = paint(tinted, false);
+                            let maxDiff = 0, inked = 0;
+                            for (let i = 0; i < actual.length; i++) {
+                                maxDiff = Math.max(maxDiff, Math.abs(actual[i] - expected[i]));
+                                if ((i & 3) === 0 && actual[i] < 128) inked++;
+                            }
+                            results.push({ scale, maxDiff, inked });
+                        }
+                        return results;
+                    };
+                `,
+                },
+                format: 'iife',
+                outfile: bundle,
+                platform: 'browser',
+                tsconfig: resolve(process.cwd(), 'tsconfig.json'),
+            });
+            const browser = await connectOrLaunchChromium();
+            try {
+                const page = await browser.newPage();
+                await page.route('http://stencil-mask.test/', (route) =>
+                    route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }),
+                );
+                await page.goto('http://stencil-mask.test/');
+                await page.addScriptTag({ path: bundle });
+                // Rail thumbnail, fit width and 100% on a 2x display.
+                const results = await page.evaluate(
+                    (scales) =>
+                        (
+                            Reflect.get(globalThis, 'compareStencilMask') as (
+                                scales: number[],
+                            ) => Promise<{ scale: number; maxDiff: number; inked: number }[]>
+                        )(scales),
+                    [0.4, 1.5, 2.67],
+                );
+                for (const { maxDiff, inked } of results) {
+                    expect(inked).toBeGreaterThan(1000);
+                    // 8-bit premultiplied alpha rounds the two orders differently.
+                    expect(maxDiff).toBeLessThanOrEqual(2);
+                }
+            } finally {
+                await closeChromiumBrowser(browser);
+            }
+        },
+        BROWSER_TEST_TIMEOUT_MS,
+    );
+});
