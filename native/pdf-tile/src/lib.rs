@@ -47,8 +47,11 @@ pub const MAX_TILE_PIXELS: u32 = 4_000_000;
 /// Hard maximum width or height per tile (`u16::MAX` = 65,535).
 pub const MAX_TILE_DIMENSION: u32 = u16::MAX as u32;
 
-/// Maximum declared pixels (`Width * Height`) for any reachable Image XObject or mask (64 MP).
+/// General pixel limit for an Image XObject or mask. See MAX_FAX_PIXELS for single scans.
 pub const MAX_IMAGE_PIXELS: u64 = 64_000_000;
+/// One unmasked, single-use bilevel fax scan can stay in the renderer's
+/// one-channel path, including A3 pages scanned at 600 DPI.
+const MAX_FAX_PIXELS: u64 = 80_000_000;
 /// Maximum decoded byte length for a page content stream, Form XObject, or Pattern (16 MiB).
 pub const MAX_CONTENT_STREAM_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum cumulative decoded non-image stream bytes scanned for one page (64 MiB).

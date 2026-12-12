@@ -1076,3 +1076,79 @@ fn decompression_and_resource_work_caps_reject_bombs_before_decode() {
     assert_eq!(rgba.len(), 20 * 10 * 4);
     assert!(rgba.chunks_exact(4).all(|p| p[3] == 255));
 }
+
+#[test]
+fn high_resolution_fax_scans_require_a_single_mask_free_grayscale_draw() {
+    const FAX: &str = "/Width 8000 /Height 10000 /ColorSpace /DeviceGray \
+        /BitsPerComponent 1 /Filter /CCITTFaxDecode \
+        /DecodeParms << /K -1 /BlackIs1 true /Columns 8000 /EndOfBlock false >>";
+    let open = |image: &str, content: &str, resources: &str| {
+        let mut pdf = MiniPdfBuilder::new();
+        // Group 4 vertical-0 per row repeats the white reference line. BlackIs1
+        // gives black samples, distinguishable from the white tile backdrop.
+        pdf.add_obj(stream_obj(
+            &format!("/Type /XObject /Subtype /Image {image}"),
+            &[255; 1250],
+        ));
+        pdf.add_obj(stream_obj("", content.as_bytes()));
+        pdf.add_obj(format!(
+            "<< /Type /Page /Parent 4 0 R /MediaBox [0 0 80 100] /Contents 2 0 R \
+            /Resources << /XObject << /Scan 1 0 R >> {resources} >> >>"
+        ));
+        pdf.add_obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        let catalog = pdf.add_obj("<< /Type /Catalog /Pages 4 0 R >>");
+        SinglePageSlice::open(pdf.finish(catalog))
+    };
+    let draw = "q 80 0 0 100 0 0 cm /Scan Do Q";
+    let mut slice = open(FAX, draw, "").unwrap();
+    let rgba = slice
+        .render_tile(
+            80,
+            100,
+            TileBackground::OpaqueWhite,
+            [1., 0., 0., -1., 0., 100.],
+        )
+        .unwrap();
+    assert_eq!(pixel_at(&rgba, 80, 40, 50), [0, 0, 0, 255]);
+    // Only the dictionary paired with the fax filter sets its Columns. A
+    // null entry there selects the default 1728, even after another filter.
+    let array = "/Width 8 /Height 60000 /Filter [/ASCIIHexDecode /CCITTFaxDecode] \
+        /DecodeParms [<< /Columns 90000 >> << /Columns 8 >>]";
+    open(array, draw, "").unwrap();
+    for image in [
+        array
+            .replace("90000", "8")
+            .replace("<< /Columns 8 >>]", "null]"),
+        FAX.replace("/Height 10000", "/Height 10001"),
+        FAX.replace("DeviceGray", "DeviceRGB"),
+        FAX.replace("Component 1", "Component 8"),
+        FAX.replace("CCITTFaxDecode", "FlateDecode"),
+        FAX.replace("CCITTFaxDecode", "JBIG2Decode"),
+        FAX.replace("/Columns 8000", "/Columns 8100"),
+        format!("{FAX} /Mask [0 0]"),
+        format!("{FAX} /ImageMask true"),
+        format!("{FAX} /Decode [0.2 0.8]"),
+        "/Width 1 /Height 60000 /Filter /CCITTFaxDecode /DecodeParms << /Columns 5000 >>".into(),
+        "/Width 1 /Height 60000 /Filter /CCITTFaxDecode".into(),
+    ] {
+        assert_eq!(
+            open(&image, draw, "").unwrap_err().code,
+            NativeErrorCode::TooLarge,
+            "{image}"
+        );
+    }
+    for (body, resources) in [
+        ("/Scan Do /Scan Do", ""),
+        ("BI /W 1 /H 1 /CS /G /BPC 8 ID x EI /Scan Do", ""),
+        (
+            draw,
+            "/ExtGState << /GS << /TR [/Identity /Identity /Identity /Identity] >> >>",
+        ),
+        (draw, "/Font << /F << /Subtype /Type3 >> >>"),
+    ] {
+        assert_eq!(
+            open(FAX, body, resources).unwrap_err().code,
+            NativeErrorCode::TooLarge
+        );
+    }
+}

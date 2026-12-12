@@ -9,9 +9,9 @@ use miniz_oxide::inflate::core::{decompress, DecompressorOxide};
 use miniz_oxide::inflate::TINFLStatus;
 
 use crate::{
-    MAX_CONTENT_STREAMS, MAX_CONTENT_STREAM_BYTES, MAX_IMAGE_DECODED_BYTES, MAX_IMAGE_PIXELS,
-    MAX_RESOURCE_DEPTH, MAX_RESOURCE_OBJECTS, MAX_STREAM_FILTERS, MAX_TILE_DIMENSION,
-    MAX_TILE_PIXELS, MAX_TOTAL_DECODED_BYTES, MAX_TOTAL_IMAGE_DECODED_BYTES,
+    MAX_CONTENT_STREAMS, MAX_CONTENT_STREAM_BYTES, MAX_FAX_PIXELS, MAX_IMAGE_DECODED_BYTES,
+    MAX_IMAGE_PIXELS, MAX_RESOURCE_DEPTH, MAX_RESOURCE_OBJECTS, MAX_STREAM_FILTERS,
+    MAX_TILE_DIMENSION, MAX_TILE_PIXELS, MAX_TOTAL_DECODED_BYTES, MAX_TOTAL_IMAGE_DECODED_BYTES,
 };
 
 const MIN_ABS_DETERMINANT: f64 = 1e-18;
@@ -156,7 +156,45 @@ pub(crate) fn validate_page_resources(page: &Page<'_>) -> Result<u64, NativeErro
     let mut budget = ResourceBudget::new();
     validate_page_contents(page.raw(), &mut budget)?;
     validate_resources(page.resources(), 0, &mut budget)?;
+    if budget.max_image_pixels > MAX_IMAGE_PIXELS && !single_scan_page(page) {
+        return Err(too_large(
+            "High-resolution fax requires one direct grayscale image draw",
+        ));
+    }
     Ok(budget.max_image_pixels)
+}
+
+// Multiple draws can retain multiple source pixmaps. Forms, patterns,
+// transfer functions and Type 3 glyphs can invoke additional programs.
+fn single_scan_page(page: &Page<'_>) -> bool {
+    let res = page.resources();
+    if res.x_objects.len() != 1
+        || !res.ext_g_states.is_empty()
+        || !res.patterns.is_empty()
+        || res.color_spaces.contains_key(b"DefaultGray")
+        || res.fonts.keys().any(|name| {
+            !matches!(
+                res.fonts
+                    .get::<Dict<'_>>(name)
+                    .and_then(|font| font.get::<Name<'_>>(b"Subtype"))
+                    .as_deref(),
+                Some(b"Type0" | b"Type1" | b"TrueType")
+            )
+        })
+        || page.raw().get::<Stream<'_>>(b"Contents").is_none()
+    {
+        return false;
+    }
+    let mut ops = page.operations();
+    let mut painted = false;
+    while let Some(op) = ops.next() {
+        match &**op.operator {
+            b"Do" if !painted => painted = true,
+            b"Do" | b"BI" => return false,
+            _ => {}
+        }
+    }
+    painted
 }
 
 fn validate_page_contents(
@@ -276,7 +314,7 @@ fn scan_xobject_stream(
     let subtype = dict.get::<Name<'_>>(b"Subtype");
     match subtype.as_deref() {
         Some(b"Image") => {
-            budget.max_image_pixels = budget.max_image_pixels.max(check_image_dict(dict)?);
+            budget.max_image_pixels = budget.max_image_pixels.max(check_image_dict(dict, depth)?);
             let decoded_len = validate_stream_decompression(stream, MAX_IMAGE_DECODED_BYTES, true)?;
             budget.charge_image_decoded(decoded_len)?;
             if let Some(smask) = dict.get::<Stream<'_>>(b"SMask") {
@@ -533,7 +571,7 @@ fn scan_non_image_stream(
     budget.charge_decoded(decoded_len)
 }
 
-fn check_image_dict(dict: &Dict<'_>) -> Result<u64, NativeError> {
+fn image_dimensions(dict: &Dict<'_>) -> (u32, u32) {
     let width = dict
         .get::<u32>(b"Width")
         .or_else(|| dict.get::<u32>(b"W"))
@@ -542,13 +580,60 @@ fn check_image_dict(dict: &Dict<'_>) -> Result<u64, NativeError> {
         .get::<u32>(b"Height")
         .or_else(|| dict.get::<u32>(b"H"))
         .unwrap_or(0);
+    (width, height)
+}
+
+fn check_image_dict(dict: &Dict<'_>, depth: u32) -> Result<u64, NativeError> {
+    let (width, height) = image_dimensions(dict);
     let pixels = u64::from(width) * u64::from(height);
-    if pixels > MAX_IMAGE_PIXELS {
+    if pixels > MAX_IMAGE_PIXELS
+        && (depth != 1
+            || pixels > MAX_FAX_PIXELS
+            || width > MAX_TILE_DIMENSION
+            || height > MAX_TILE_DIMENSION
+            || !is_grayscale_fax(dict))
+    {
         return Err(too_large(format!(
             "Embedded image resource {width}x{height} ({pixels} px) exceeds the {MAX_IMAGE_PIXELS} px ceiling"
         )));
     }
     Ok(pixels)
+}
+
+fn is_grayscale_fax(dict: &Dict<'_>) -> bool {
+    if dict.get::<Name<'_>>(b"Filter").as_deref() != Some(b"CCITTFaxDecode")
+        || dict.get::<Name<'_>>(b"ColorSpace").as_deref() != Some(b"DeviceGray")
+        || dict.get::<u32>(b"BitsPerComponent") != Some(1)
+        || [
+            b"ImageMask".as_slice(),
+            b"SMask",
+            b"Mask",
+            b"SMaskInData",
+            b"F",
+            b"IM",
+            b"CS",
+            b"D",
+            b"BPC",
+            b"DP",
+            b"W",
+            b"H",
+        ]
+        .iter()
+        .any(|key| dict.contains_key(key))
+    {
+        return false;
+    }
+    if !dict.contains_key(b"Decode") {
+        return true;
+    }
+    let Some(decode) = dict.get::<Array<'_>>(b"Decode") else {
+        return false;
+    };
+    let mut values = decode.iter::<f32>();
+    matches!(
+        (values.next(), values.next(), values.next()),
+        (Some(0.), Some(1.), None) | (Some(1.), Some(0.), None)
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -583,27 +668,40 @@ impl StreamFilter {
     }
 }
 
-fn parse_stream_filters(dict: &Dict<'_>) -> Result<Vec<StreamFilter>, NativeError> {
+// Use the same parameter pairing as hayro: a single name takes a dictionary,
+// while each filter array slot takes the dictionary at that exact index.
+fn parse_stream_filters<'a>(dict: &Dict<'a>) -> Result<Vec<(StreamFilter, Dict<'a>)>, NativeError> {
     let mut filters = Vec::new();
     if let Some(name) = dict
         .get::<Name<'_>>(b"F")
         .or_else(|| dict.get::<Name<'_>>(b"Filter"))
     {
         if let Some(filter) = StreamFilter::from_name(name.as_ref()) {
-            filters.push(filter);
+            let params = dict
+                .get::<Dict<'_>>(b"DP")
+                .or_else(|| dict.get::<Dict<'_>>(b"DecodeParms"));
+            filters.push((filter, params.unwrap_or_default()));
         }
     } else if let Some(array) = dict
         .get::<Array<'_>>(b"F")
         .or_else(|| dict.get::<Array<'_>>(b"Filter"))
     {
-        for name in array.iter::<Name<'_>>() {
-            if filters.len() >= MAX_STREAM_FILTERS {
+        let mut params = dict
+            .get::<Array<'_>>(b"DP")
+            .or_else(|| dict.get::<Array<'_>>(b"DecodeParms"))
+            .map(|array| array.iter::<Object<'_>>());
+        for (index, name) in array.iter::<Name<'_>>().enumerate() {
+            if index >= MAX_STREAM_FILTERS {
                 return Err(too_large(format!(
                     "PDF stream filter chain exceeds the {MAX_STREAM_FILTERS}-filter ceiling"
                 )));
             }
+            let param = params
+                .as_mut()
+                .and_then(|p| p.next())
+                .and_then(Object::into_dict);
             if let Some(filter) = StreamFilter::from_name(name.as_ref()) {
-                filters.push(filter);
+                filters.push((filter, param.unwrap_or_default()));
             }
         }
     }
@@ -626,36 +724,26 @@ fn validate_stream_decompression(
     }
 
     let filters = parse_stream_filters(dict)?;
-    if filters.len() > MAX_STREAM_FILTERS {
-        return Err(too_large(format!(
-            "PDF stream filter chain length {} exceeds the {MAX_STREAM_FILTERS}-filter ceiling",
-            filters.len()
-        )));
-    }
-
-    let mut expanding_count = 0usize;
-    for &filter in &filters {
-        if matches!(
-            filter,
-            StreamFilter::Flate | StreamFilter::Lzw | StreamFilter::RunLength
-        ) {
-            expanding_count += 1;
+    let mut expanding = false;
+    for (filter, params) in &filters {
+        match filter {
+            StreamFilter::Flate | StreamFilter::Lzw | StreamFilter::RunLength => {
+                if expanding {
+                    return Err(too_large(
+                        "Chained expanding PDF stream filters are not allowed",
+                    ));
+                }
+                expanding = true;
+            }
+            StreamFilter::CcittFax if is_image => check_ccitt_params(dict, params)?,
+            _ => {}
         }
-    }
-    if expanding_count > 1 {
-        return Err(too_large(
-            "Chained expanding PDF stream filters are not allowed",
-        ));
-    }
-
-    if is_image && filters.contains(&StreamFilter::CcittFax) {
-        check_ccitt_params(dict)?;
     }
 
     let raw = stream.raw_data();
     let mut data: Cow<'_, [u8]> = raw;
 
-    for (index, &filter) in filters.iter().enumerate() {
+    for (index, (filter, params)) in filters.into_iter().enumerate() {
         if index == 0 && filter == StreamFilter::Crypt {
             continue;
         }
@@ -673,7 +761,7 @@ fn validate_stream_decompression(
                 return measure_run_length_bounded(&data, max_decoded_bytes);
             }
             StreamFilter::Lzw => {
-                let early_change = filter_early_change(dict, index);
+                let early_change = params.get::<u8>(b"EarlyChange") != Some(0);
                 return measure_lzw_bounded(&data, early_change, max_decoded_bytes);
             }
             StreamFilter::Dct
@@ -695,54 +783,23 @@ fn validate_stream_decompression(
     Ok(data.len())
 }
 
-fn check_ccitt_params(dict: &Dict<'_>) -> Result<(), NativeError> {
-    let check_one = |params: &Dict<'_>| -> Result<(), NativeError> {
-        let columns = params.get::<u32>(b"Columns").unwrap_or(1728);
-        let rows = params.get::<u32>(b"Rows").unwrap_or(0);
-        let pixels = u64::from(columns) * u64::from(rows);
-        if pixels > MAX_IMAGE_PIXELS {
-            return Err(too_large(format!(
-                "CCITT image parameters {columns}x{rows} ({pixels} px) exceed the {MAX_IMAGE_PIXELS} px ceiling"
-            )));
-        }
-        Ok(())
+fn check_ccitt_params(dict: &Dict<'_>, params: &Dict<'_>) -> Result<(), NativeError> {
+    let (width, height) = image_dimensions(dict);
+    let large = u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS;
+    let limit = if large {
+        MAX_FAX_PIXELS
+    } else {
+        MAX_IMAGE_PIXELS
     };
-
-    if let Some(params) = dict
-        .get::<Dict<'_>>(b"DP")
-        .or_else(|| dict.get::<Dict<'_>>(b"DecodeParms"))
-    {
-        check_one(&params)?;
-    } else if let Some(params_array) = dict
-        .get::<Array<'_>>(b"DP")
-        .or_else(|| dict.get::<Array<'_>>(b"DecodeParms"))
-    {
-        for params in params_array.filter_iter::<Dict<'_>>() {
-            check_one(&params)?;
-        }
+    let columns = params.get::<u32>(b"Columns").unwrap_or(1728);
+    // Hayro uses the image height even when Rows is missing or smaller.
+    let rows = height.max(params.get::<u32>(b"Rows").unwrap_or(0));
+    if (large && columns != width) || u64::from(columns) * u64::from(rows) > limit {
+        return Err(too_large(format!(
+            "CCITT image parameters {columns}x{rows} exceed the image budget"
+        )));
     }
     Ok(())
-}
-
-fn filter_early_change(dict: &Dict<'_>, filter_index: usize) -> bool {
-    let params = dict
-        .get::<Dict<'_>>(b"DP")
-        .or_else(|| dict.get::<Dict<'_>>(b"DecodeParms"))
-        .or_else(|| {
-            dict.get::<Array<'_>>(b"DP")
-                .or_else(|| dict.get::<Array<'_>>(b"DecodeParms"))
-                .and_then(|array| {
-                    array
-                        .iter::<Object<'_>>()
-                        .nth(filter_index)
-                        .and_then(|obj| obj.into_dict())
-                })
-        });
-
-    params
-        .and_then(|p| p.get::<u8>(b"EarlyChange"))
-        .map(|value| value != 0)
-        .unwrap_or(true)
 }
 
 fn zlib_body(data: &[u8]) -> Option<&[u8]> {
