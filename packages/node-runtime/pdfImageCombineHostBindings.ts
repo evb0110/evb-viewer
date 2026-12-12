@@ -9,15 +9,15 @@ import {
     statSync,
     writeSync,
 } from 'node:fs';
-import {admitNativeWasmTool, type INativeWasmStandardExports} from '@contracts/admitNativeWasmTool';
-import {getCheckedWasmMemoryView} from '@contracts/getCheckedWasmMemoryView';
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {NATIVE_ERROR_ENVELOPE_SCHEMA, type INativeErrorEnvelope, type TNativeErrorCode} from '@contracts/nativeErrors';
-import type {TPdfImageCombineProgress} from '@contracts/pdfImageCombineProgress';
-import {PDF_IMAGE_COMBINE_HOST_ABI_VERSION, PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME} from '@contracts/pdfImageCombineHostAbi';
-import {ImageCombineHostRefusal, type IImageCombineHostInputs, type IImageCombineHostSink} from '@contracts/pdfImageCombineHostImports';
-import {decodeSerializableErrorEnvelope} from '@contracts/serializableError';
-import type {IWorkerFileIdentity} from './pdfImageCombineWorkerProtocol';
+import { admitNativeWasmTool, type INativeWasmStandardExports } from '@contracts/admitNativeWasmTool';
+import { getCheckedWasmMemoryView } from '@contracts/getCheckedWasmMemoryView';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { NATIVE_ERROR_ENVELOPE_SCHEMA, type INativeErrorEnvelope, type TNativeErrorCode } from '@contracts/nativeErrors';
+import type { TPdfImageCombineProgress } from '@contracts/pdfImageCombineProgress';
+import { PDF_IMAGE_COMBINE_HOST_ABI_VERSION, PDF_IMAGE_COMBINE_HOST_WASM_FILE_NAME } from '@contracts/pdfImageCombineHostAbi';
+import { ImageCombineHostRefusal, type IImageCombineHostInputs, type IImageCombineHostSink } from '@contracts/pdfImageCombineHostImports';
+import { decodeSerializableErrorEnvelope } from '@contracts/serializableError';
+import type { IWorkerFileIdentity } from './pdfImageCombineWorkerProtocol';
 
 const textDecoder = new TextDecoder();
 
@@ -38,11 +38,11 @@ export class PdfImageCombineHostNativeError extends Error {
 }
 
 export function instantiateImageCombineHost(module: WebAssembly.Module, imports: WebAssembly.Imports): INativeWasmStandardExports {
-    const {exports} = new WebAssembly.Instance(module, imports);
+    const { exports } = new WebAssembly.Instance(module, imports);
     const admitted = admitNativeWasmTool(exports, {
         prefix: 'evb_pdf_image_combine',
         runExport: 'build_pdf_host',
-        abiVersion: {export: 'evb_pdf_image_combine_host_abi_version', version: PDF_IMAGE_COMBINE_HOST_ABI_VERSION},
+        abiVersion: { export: 'evb_pdf_image_combine_host_abi_version', version: PDF_IMAGE_COMBINE_HOST_ABI_VERSION },
     });
     if (!admitted.ok) {
         throw new PdfImageCombineHostNativeError(
@@ -60,7 +60,7 @@ export function readHostErrorEnvelope(tool: INativeWasmStandardExports, resultCo
             ? null
             : textDecoder.decode(getCheckedWasmMemoryView(tool.memory, tool.errorPtr(), length, 'evb-pdf-image-combine-host').slice());
     return (
-        decodeSerializableErrorEnvelope(encoded, NATIVE_ERROR_ENVELOPE_SCHEMA, {allowBareJsonString: true}) ?? {
+        decodeSerializableErrorEnvelope(encoded, NATIVE_ERROR_ENVELOPE_SCHEMA, { allowBareJsonString: true }) ?? {
             code: 'native-failure',
             message: encoded ?? `evb-pdf-image-combine-host failed with result code ${resultCode}`,
         }
@@ -115,11 +115,11 @@ export function inspectOutputIdentityNonBlocking(outputPath: string): IWorkerFil
     let fd: number | null = null;
     try {
         fd = openSync(outputPath, openNonBlockingReadFlags());
-        const st = fstatSync(fd, {bigint: true});
+        const st = fstatSync(fd, { bigint: true });
         if (!st.isFile()) {
             throw new PdfImageCombineHostNativeError('native-failure', `Output is not a regular file: ${outputPath}`);
         }
-        return {dev: st.dev, ino: st.ino, canon: canonicalPathBestEffort(outputPath)};
+        return { dev: st.dev, ino: st.ino, canon: canonicalPathBestEffort(outputPath) };
     } catch (error) {
         if (error instanceof PdfImageCombineHostNativeError) {
             throw error;
@@ -129,11 +129,11 @@ export function inspectOutputIdentityNonBlocking(outputPath: string): IWorkerFil
             return null;
         }
         if (code === 'EACCES' || code === 'EPERM') {
-            const st = statSync(outputPath, {bigint: true});
+            const st = statSync(outputPath, { bigint: true });
             if (!st.isFile()) {
                 throw new PdfImageCombineHostNativeError('native-failure', `Output is not a regular file: ${outputPath}`);
             }
-            return {dev: st.dev, ino: st.ino, canon: canonicalPathBestEffort(outputPath)};
+            return { dev: st.dev, ino: st.ino, canon: canonicalPathBestEffort(outputPath) };
         }
         throw new PdfImageCombineHostNativeError('io', getErrorMessage(error));
     } finally {
@@ -204,7 +204,7 @@ export function fileHostInputs(options: IFileHostInputsOptions): IImageCombineHo
             }
             const fd = openSync(inputPath, openNonBlockingReadFlags());
             try {
-                const st = fstatSync(fd, {bigint: true});
+                const st = fstatSync(fd, { bigint: true });
                 if (!st.isFile()) {
                     throw new ImageCombineHostRefusal('nativeFailure', `Input is not a regular file: ${inputPath}`);
                 }
@@ -251,7 +251,7 @@ export function fileHostSink(
             }
             action();
         } catch (error) {
-            throw new Error(formatWriteErrnoMessage(error, phase), {cause: error});
+            throw new Error(formatWriteErrnoMessage(error, phase), { cause: error });
         }
     };
     return {

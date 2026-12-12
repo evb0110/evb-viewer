@@ -1,4 +1,4 @@
-import {isAbortError} from '@contracts/isAbortError';
+import { isAbortError } from '@contracts/isAbortError';
 import type {
     IScanCleanupPreviewCancelRequest,
     IScanCleanupPreviewCapability,
@@ -6,16 +6,16 @@ import type {
     IScanCleanupRawPreviewEvent,
     TScanCleanupPreviewWireResult,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {TRequestId} from '@contracts/shared';
+import type { TRequestId } from '@contracts/shared';
 import {
     renderBrowserScanCleanupWorkspacePreview,
     type IBrowserScanCleanupPreviewBase,
     type IBrowserScanCleanupPreviewRendering,
     type IScanCleanupPreviewPageInput,
 } from '@app/platform/browser-api/browserScanCleanupJob';
-import type {IRendererHeavyWorkHold} from '@app/platform/browser-api/rendererHeavyWork';
+import type { IRendererHeavyWorkHold } from '@app/platform/browser-api/rendererHeavyWork';
 
-type TPreviewResult = Extract<TScanCleanupPreviewWireResult, {pageMetadata: unknown}>;
+type TPreviewResult = Extract<TScanCleanupPreviewWireResult, { pageMetadata: unknown }>;
 
 export interface IOpenedScanCleanupPreviewPage {
     readonly plannedRequest: IScanCleanupPreviewRequest;
@@ -88,7 +88,7 @@ const NOOP_HEAVY_HOLD: IRendererHeavyWorkHold = Object.freeze({
 
 /** What makes two base previews the same picture; a detail adds only its viewport. */
 function baseIdentity(request: IScanCleanupPreviewRequest) {
-    const {requestId: _requestId, visible: _visible, detail: _detail, ...identity} = request;
+    const { requestId: _requestId, visible: _visible, detail: _detail, ...identity } = request;
     return JSON.stringify(identity);
 }
 
@@ -113,7 +113,7 @@ export function createScanCleanupRendererPreview(options: IScanCleanupRendererPr
         });
 
     let activeWork: IPreviewWork | null = null;
-    const retiringEntries = new Set<{readonly work: IPreviewWork; readonly settled: Promise<void>}>();
+    const retiringEntries = new Set<{ readonly work: IPreviewWork; readonly settled: Promise<void> }>();
     let retainedBase: IRetainedBase | null = null;
     let currentGeneration = 0;
 
@@ -213,17 +213,17 @@ export function createScanCleanupRendererPreview(options: IScanCleanupRendererPr
         return work.promise.then(
             (rendering) => {
                 if (work.controller.signal.aborted || rendering.result.canceled === true) {
-                    return {canceled: true as const};
+                    return { canceled: true as const };
                 }
                 return {
                     ...(rendering.result as TPreviewResult),
                     requestId,
-                    ...(rendering.base === null ? {} : {basePreviewId: work.id}),
+                    ...(rendering.base === null ? {} : { basePreviewId: work.id }),
                 };
             },
             (error: unknown) => {
                 if (work.controller.signal.aborted || isAbortError(error)) {
-                    return {canceled: true as const};
+                    return { canceled: true as const };
                 }
                 throw error;
             },
@@ -330,7 +330,7 @@ export function createScanCleanupRendererPreview(options: IScanCleanupRendererPr
             retained.pageNumber !== request.pageNumber ||
             (viewport.outputMode !== 'mixed' && retained.value.outputMode !== viewport.outputMode)
         ) {
-            return Promise.resolve({canceled: true, staleBase: true});
+            return Promise.resolve({ canceled: true, staleBase: true });
         }
         return launchWork({
             kind: 'detail',
@@ -338,12 +338,12 @@ export function createScanCleanupRendererPreview(options: IScanCleanupRendererPr
             request,
             supersedeReason: 'Scan cleanup preview detail superseded previous work.',
             run: (generation, signal) =>
-                executePreview({...retained.request, requestId: request.requestId, detail: viewport}, generation, signal, retained.value),
+                executePreview({ ...retained.request, requestId: request.requestId, detail: viewport }, generation, signal, retained.value),
         });
     }
 
     async function clearMatching(predicate: (entry: IPreviewWork | IRetainedBase) => boolean, clearRetained: boolean): Promise<boolean> {
-        const {matchedActive, toAwait} = await admit(() => {
+        const { matchedActive, toAwait } = await admit(() => {
             const match = activeWork !== null && predicate(activeWork) ? activeWork : null;
             const matchingRetirements: Promise<void>[] = [];
             for (const entry of retiringEntries) {
@@ -362,7 +362,7 @@ export function createScanCleanupRendererPreview(options: IScanCleanupRendererPr
             if (clearRetained && retainedBase !== null && predicate(retainedBase)) {
                 retainedBase = null;
             }
-            return {matchedActive: match !== null, toAwait: matchingRetirements};
+            return { matchedActive: match !== null, toAwait: matchingRetirements };
         });
         if (toAwait.length > 0) {
             await Promise.allSettled(toAwait);
@@ -377,15 +377,15 @@ export function createScanCleanupRendererPreview(options: IScanCleanupRendererPr
         preview(request) {
             // Only the selected visible page or a detail over its retained base is admitted.
             if (request.visible !== true && request.detail === undefined) {
-                return Promise.resolve({canceled: true});
+                return Promise.resolve({ canceled: true });
             }
             return admit(async () => {
                 if (request.detail !== undefined) {
-                    return {settled: startDetail(request, request.detail)};
+                    return { settled: startDetail(request, request.detail) };
                 }
                 const planned = options.prepareRequest ? await options.prepareRequest(request) : request;
-                return {settled: startBase(planned, baseIdentity(planned))};
-            }).then(({settled: resultPromise}) => resultPromise);
+                return { settled: startBase(planned, baseIdentity(planned)) };
+            }).then(({ settled: resultPromise }) => resultPromise);
         },
 
         async cancelPreview(request: IScanCleanupPreviewCancelRequest) {

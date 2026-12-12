@@ -1,8 +1,8 @@
-import type {ComputedRef, Ref} from 'vue';
-import {whenever} from '@vueuse/core';
-import type {IAppUpdateStatus} from '@contracts/updatesPlatformFeature';
-import {useFailureToast} from '@app/composables/useFailureToast';
-import type {IUpdateDialogState} from '@app/composables/useAppUpdates';
+import type { ComputedRef, Ref } from 'vue';
+import { whenever } from '@vueuse/core';
+import type { IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
+import { useFailureToast } from '@app/composables/useFailureToast';
+import type { IUpdateDialogState } from '@app/composables/useAppUpdates';
 
 // A ready update keeps its Restart item in the status bar, so its notice may
 // leave on its own instead of waiting over the document.
@@ -21,9 +21,9 @@ interface IUseAppShellUpdatesDialogOptions {
 }
 
 export const useAppShellUpdatesDialog = (options: IUseAppShellUpdatesDialogOptions) => {
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
     const toast = useToast();
-    const {presentFailureToast, presentNoticeToast} = useFailureToast();
+    const { presentFailureToast, presentNoticeToast } = useFailureToast();
 
     // Offers and finished background downloads must not block the reader with
     // a modal, so they appear as non-blocking corner toasts alongside the
@@ -74,7 +74,7 @@ export const useAppShellUpdatesDialog = (options: IUseAppShellUpdatesDialogOptio
                 ],
             }).id;
         },
-        {immediate: true},
+        { immediate: true },
     );
     onScopeDispose(removeOfferToast);
 
@@ -96,12 +96,12 @@ export const useAppShellUpdatesDialog = (options: IUseAppShellUpdatesDialogOptio
             } else if (status.phase === 'idle' && status.reason === 'update-applied') {
                 presentNoticeToast({
                     tone: 'success',
-                    title: t('updates.appliedTitle', {version}),
+                    title: t('updates.appliedTitle', { version }),
                     description: t('updates.appliedDescription'),
                 });
             }
         },
-        {immediate: true},
+        { immediate: true },
     );
 
     const updatesDialogTitle = computed(() => {
@@ -132,15 +132,15 @@ export const useAppShellUpdatesDialog = (options: IUseAppShellUpdatesDialogOptio
         const version = options.updatesDialogVersion.value ?? t('updates.unknownVersion');
 
         if (options.updatesDialog.value.kind === 'ready') {
-            return t('updates.readyDescription', {version});
+            return t('updates.readyDescription', { version });
         }
         if (options.updatesDialog.value.kind === 'available') {
-            return t('updates.availableDescription', {version});
+            return t('updates.availableDescription', { version });
         }
 
         switch (options.updatesDialog.value.phase) {
             case 'available':
-                return t('updates.availableDescription', {version});
+                return t('updates.availableDescription', { version });
             case 'checking':
                 return t('updates.checkingDescription');
             case 'downloading': {
@@ -151,9 +151,9 @@ export const useAppShellUpdatesDialog = (options: IUseAppShellUpdatesDialogOptio
                 });
             }
             case 'no-update':
-                return t('updates.upToDateDescription', {version});
+                return t('updates.upToDateDescription', { version });
             case 'error':
-                return t('updates.errorDescription', {message: options.updatesDialog.value.message ?? t('updates.unknownError')});
+                return t('updates.errorDescription', { message: options.updatesDialog.value.message ?? t('updates.unknownError') });
             case 'unsupported':
                 return options.updatesDialog.value.message ?? t('updates.unsupportedDescription');
         }

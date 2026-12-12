@@ -1,9 +1,9 @@
-import type {TAnnotationTool, TMarkupSubtype} from '@app/types/annotations';
-import type {TAnnotationCreationOutcome} from '@app/modules/pdf-viewer/engine/annotations/annotationCreationOutcome';
-import type {IHighlightPageGeometry} from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/buildHighlightQuadsFromSelection';
-import type {IAnnotationMarkupStyle} from '@app/modules/pdf-viewer/runtime/annotations/createAnnotationSelectionLifecycle';
-import type {TSelectionGeometryResolution} from '@app/modules/pdf-viewer/runtime/sessions/resolvePdfAnnotationSelectionGeometry';
-import type {AnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type { TAnnotationTool, TMarkupSubtype } from '@app/types/annotations';
+import type { TAnnotationCreationOutcome } from '@app/modules/pdf-viewer/engine/annotations/annotationCreationOutcome';
+import type { IHighlightPageGeometry } from '@app/modules/pdf-viewer/engine/annotation-highlight-geometry/buildHighlightQuadsFromSelection';
+import type { IAnnotationMarkupStyle } from '@app/modules/pdf-viewer/runtime/annotations/createAnnotationSelectionLifecycle';
+import type { TSelectionGeometryResolution } from '@app/modules/pdf-viewer/runtime/sessions/resolvePdfAnnotationSelectionGeometry';
+import type { AnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 
 export interface ICreatePdfAnnotationSelectionMarkupRequest {
     range: Range;
@@ -34,11 +34,11 @@ export const createPdfAnnotationSelectionMarkup =
         isRequestCurrent: () => boolean = () => true,
     ): Promise<TAnnotationCreationOutcome> => {
         if (request.requireActiveTool && !isRequestCurrent()) {
-            return {status: 'cancelled'};
+            return { status: 'cancelled' };
         }
         const geometry = await options.resolveGeometry(request.range);
         if (geometry.status === 'stale') {
-            return {status: 'cancelled'};
+            return { status: 'cancelled' };
         }
         if (geometry.status === 'failed') {
             return {
@@ -47,7 +47,7 @@ export const createPdfAnnotationSelectionMarkup =
             };
         }
         if (!isRequestCurrent()) {
-            return {status: 'cancelled'};
+            return { status: 'cancelled' };
         }
         const createdIds = options.createHighlights(geometry.pages, request);
         const firstCreatedId = createdIds[0];

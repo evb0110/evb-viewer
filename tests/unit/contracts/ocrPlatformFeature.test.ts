@@ -1,8 +1,8 @@
-import {describe, expect, it, vi} from 'vitest';
-import {OCR_PLATFORM_FEATURE} from '@contracts/ocrPlatformFeature';
-import {decodeOcrLanguages} from '@contracts/ocrLanguages';
-import {createPlatformFeaturePreloadClient} from '@electron/preload/ipcClient';
-import type {IpcRenderer} from 'electron';
+import { describe, expect, it, vi } from 'vitest';
+import { OCR_PLATFORM_FEATURE } from '@contracts/ocrPlatformFeature';
+import { decodeOcrLanguages } from '@contracts/ocrLanguages';
+import { createPlatformFeaturePreloadClient } from '@electron/preload/ipcClient';
+import type { IpcRenderer } from 'electron';
 
 describe('OCR platform feature', () => {
     it('forwards trusted main OCR language results in preload while decodeOcrLanguages validates wire payloads', async () => {

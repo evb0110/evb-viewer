@@ -1,4 +1,4 @@
-import type {IDjvuCompactForegroundColor} from '@contracts/djvuConversionPolicy';
+import type { IDjvuCompactForegroundColor } from '@contracts/djvuConversionPolicy';
 
 /** Emscripten module surface exported by `scripts/build-djvulibre-wasm.sh`. */
 export interface IDjvuLibreEmscriptenModule {

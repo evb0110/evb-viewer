@@ -4,7 +4,7 @@ import {
     createBrowserExtensionViewerUrl,
     isBrowserExtensionOpenNativelyRequest,
 } from '@contracts/browserExtensionLaunch';
-import {createDocumentRedirectRules, createOpenNativelyRule} from './documentRedirectRules';
+import { createDocumentRedirectRules, createOpenNativelyRule } from './documentRedirectRules';
 
 // Tabs the viewer handed back to Chrome, one session entry per tab holding the
 // document URL Chrome opens there. The entry ends when the tab shows anything
@@ -29,7 +29,7 @@ async function setNativeTab(tabId: number, url: string | null) {
         });
         return;
     }
-    await chrome.storage.session.set({[nativeTabKey(tabId)]: url});
+    await chrome.storage.session.set({ [nativeTabKey(tabId)]: url });
     try {
         await chrome.declarativeNetRequest.updateSessionRules({
             removeRuleIds: [tabId],
@@ -52,7 +52,7 @@ async function installRedirectRules() {
 async function openNatively(tabId: number, url: string) {
     await setNativeTab(tabId, url);
     try {
-        await chrome.tabs.update(tabId, {url});
+        await chrome.tabs.update(tabId, { url });
     } catch (error) {
         await setNativeTab(tabId, null).catch(() => undefined);
         throw error;
@@ -65,7 +65,7 @@ async function openLocalDocument(tabId: number, url: string) {
     if (!(await chrome.extension.isAllowedFileSchemeAccess()) || (await readNativeTab(tabId)) === url) {
         return;
     }
-    await chrome.tabs.update(tabId, {url: createBrowserExtensionViewerUrl(chrome.runtime.getURL(''), url)});
+    await chrome.tabs.update(tabId, { url: createBrowserExtensionViewerUrl(chrome.runtime.getURL(''), url) });
 }
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -75,7 +75,7 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 
 chrome.action.onClicked.addListener(() => {
-    void chrome.tabs.create({url: chrome.runtime.getURL(BROWSER_EXTENSION_VIEWER_PAGE)});
+    void chrome.tabs.create({ url: chrome.runtime.getURL(BROWSER_EXTENSION_VIEWER_PAGE) });
 });
 
 chrome.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {

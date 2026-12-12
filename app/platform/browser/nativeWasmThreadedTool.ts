@@ -1,7 +1,7 @@
-import {getErrorMessage} from '@app/utils/error';
-import {compileWasmWithDeadline, readWasmModuleDigest, resolveWasmUrl} from '@app/platform/browser/loadWasmWithDeadline';
-import {admitNativeWasmTool, type INativeWasmStandardExports, type INativeWasmToolAbi} from '@contracts/admitNativeWasmTool';
-import {createNativeWasmLineWriter, createNativeWasmThreadImports, createNativeWasmThreadMemory} from '@contracts/nativeWasmThreadHost';
+import { getErrorMessage } from '@app/utils/error';
+import { compileWasmWithDeadline, readWasmModuleDigest, resolveWasmUrl } from '@app/platform/browser/loadWasmWithDeadline';
+import { admitNativeWasmTool, type INativeWasmStandardExports, type INativeWasmToolAbi } from '@contracts/admitNativeWasmTool';
+import { createNativeWasmLineWriter, createNativeWasmThreadImports, createNativeWasmThreadMemory } from '@contracts/nativeWasmThreadHost';
 import type {
     INativeWasmThreadLoadMessage,
     INativeWasmThreadStartMessage,
@@ -92,8 +92,11 @@ function withDeadline<T>(work: Promise<T>, deadline: Promise<never>) {
  * instance is returned after every worker instantiates its thread and
  * acknowledges startup.
  */
-export function createNativeWasmThreadedInstances(descriptor: INativeWasmToolAbi & {label: string}, threads: INativeWasmThreadsDescriptor) {
-    const {prefix, label} = descriptor;
+export function createNativeWasmThreadedInstances(
+    descriptor: INativeWasmToolAbi & { label: string },
+    threads: INativeWasmThreadsDescriptor,
+) {
+    const { prefix, label } = descriptor;
     const startThreadsExport = `${prefix}_start_threads`;
     const faultPointerExport = `${prefix}_thread_fault_ptr`;
     let compiled: Promise<WebAssembly.Module> | null = null;
@@ -190,7 +193,7 @@ export function createNativeWasmThreadedInstances(descriptor: INativeWasmToolAbi
             const admitted = admitNativeWasmTool(instance.exports, {
                 ...descriptor,
                 expectedMemory: memory,
-                extraFunctions: {_initialize: 0, [startThreadsExport]: 1, [faultPointerExport]: 0},
+                extraFunctions: { _initialize: 0, [startThreadsExport]: 1, [faultPointerExport]: 0 },
             });
             if (!admitted.ok) {
                 throw new Error(admitted.reason);
@@ -234,11 +237,11 @@ export function createNativeWasmThreadedInstances(descriptor: INativeWasmToolAbi
             throw error;
         }
         try {
-            return {...(await start(module)), digest: readWasmModuleDigest(module)};
+            return { ...(await start(module)), digest: readWasmModuleDigest(module) };
         } catch (error) {
-            throw new NativeWasmThreadStartError(`The ${label} could not start its threads: ${getErrorMessage(error)}`, {cause: error});
+            throw new NativeWasmThreadStartError(`The ${label} could not start its threads: ${getErrorMessage(error)}`, { cause: error });
         }
     }
 
-    return {instantiate};
+    return { instantiate };
 }

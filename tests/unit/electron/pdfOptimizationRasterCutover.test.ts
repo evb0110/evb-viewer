@@ -1,12 +1,12 @@
-import {existsSync} from 'node:fs';
-import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {requireRequestId} from '@contracts/shared';
-import {encodePnm} from '@ocr-core/ppmRaster';
-import type {ICreatePdfDerivedViewOptions, IPdfDerivedView} from '@electron/pdf/pdfDerivedView';
-import type {IPdfPageSize} from '@electron/pdf/pdfPageSizes';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { requireRequestId } from '@contracts/shared';
+import { encodePnm } from '@ocr-core/ppmRaster';
+import type { ICreatePdfDerivedViewOptions, IPdfDerivedView } from '@electron/pdf/pdfDerivedView';
+import type { IPdfPageSize } from '@electron/pdf/pdfPageSizes';
 import type {
     IOpenPdfRasterJobOptions,
     IPdfRasterJob,
@@ -15,8 +15,8 @@ import type {
     IPdfRasterPageRequest,
     IPdfRasterPageResult,
 } from '@electron/pdf/pdfRasterHost';
-import type {IReplacementPage} from '@electron/features/documents/main/pdfOptimizationPasses';
-import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
+import type { IReplacementPage } from '@electron/features/documents/main/pdfOptimizationPasses';
+import { getUnprovenNativeTerminationDetail, markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
 
 const state = vi.hoisted(() => ({
     appReady: true,
@@ -25,7 +25,7 @@ const state = vi.hoisted(() => ({
     openCalls: [] as IOpenPdfRasterJobOptions[],
     probeCalls: [] as IPdfRasterPageProbeRequest[],
     renderCalls: [] as IPdfRasterPageRequest[],
-    closeCalls: [] as Array<{keepStagedOutputs?: boolean; reason?: string}>,
+    closeCalls: [] as Array<{ keepStagedOutputs?: boolean; reason?: string }>,
     derivedViewCalls: [] as ICreatePdfDerivedViewOptions[],
     derivedViewDisposeCalls: 0,
     forEachChunkCalls: 0,
@@ -41,10 +41,10 @@ const state = vi.hoisted(() => ({
         | ((options?: {
               keepStagedOutputs?: boolean;
               reason?: string;
-          }) => Promise<{terminationProven: boolean; closeDurationMs: number; scratchRemoved: boolean; stagedDir: string}>)
+          }) => Promise<{ terminationProven: boolean; closeDurationMs: number; scratchRemoved: boolean; stagedDir: string }>)
         | null,
     derivedViewImpl: null as ((options: ICreatePdfDerivedViewOptions) => Promise<IPdfDerivedView>) | null,
-    derivedViewDisposeImpl: null as (() => Promise<{removed: boolean; terminationProven: boolean}>) | null,
+    derivedViewDisposeImpl: null as (() => Promise<{ removed: boolean; terminationProven: boolean }>) | null,
 }));
 
 vi.mock('electron', () => ({
@@ -71,16 +71,16 @@ vi.mock('@electron/pdf/pdfDerivedView', async (importOriginal) => {
                 return state.derivedViewImpl(options);
             }
             const stageDir = join(options.scratchRoot ?? state.tempRoot, 'mock-derived-view');
-            await mkdir(stageDir, {recursive: true});
+            await mkdir(stageDir, { recursive: true });
             const derivedPath = join(stageDir, 'uncropped.pdf');
             await writeFile(derivedPath, Buffer.from('%PDF-1.4\n%derived\n%%EOF\n', 'ascii'));
-            const witness = {dev: '2', ino: '2', size: '24', mtimeNs: '2'};
+            const witness = { dev: '2', ino: '2', size: '24', mtimeNs: '2' };
             return {
                 kind: options.kind,
                 path: derivedPath,
                 stageDir,
                 witness,
-                sourceWitness: options.sourceWitness ?? {dev: '1', ino: '1', size: '1024', mtimeNs: '1'},
+                sourceWitness: options.sourceWitness ?? { dev: '1', ino: '1', size: '1024', mtimeNs: '1' },
                 assertCurrent: async () => undefined,
                 trackConsumerTerminationProof: () => undefined,
                 dispose: async () => {
@@ -89,8 +89,8 @@ vi.mock('@electron/pdf/pdfDerivedView', async (importOriginal) => {
                     if (state.derivedViewDisposeImpl) {
                         return state.derivedViewDisposeImpl();
                     }
-                    await rm(stageDir, {recursive: true, force: true});
-                    return {removed: true, terminationProven: true};
+                    await rm(stageDir, { recursive: true, force: true });
+                    return { removed: true, terminationProven: true };
                 },
             };
         },
@@ -108,7 +108,7 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
                 return state.openImpl(options);
             }
             const stagedDir = join(options.scratchRoot ?? state.tempRoot, 'mock-raster-staged');
-            await mkdir(stagedDir, {recursive: true});
+            await mkdir(stagedDir, { recursive: true });
             let seq = 0;
             return {
                 jobId: 'mock-job-1',
@@ -118,7 +118,7 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
                 rendererStartTime: '1000.0',
                 engineIdentity: 'pdfjs-mock',
                 stagedDir,
-                sourceWitness: options.expectedSourceWitness ?? {dev: '1', ino: '1', size: '1024', mtimeNs: '1'},
+                sourceWitness: options.expectedSourceWitness ?? { dev: '1', ino: '1', size: '1024', mtimeNs: '1' },
                 probePage: async (request: IPdfRasterPageProbeRequest) => {
                     state.probeCalls.push(request);
                     state.callOrder.push(`probePage:${request.page}`);
@@ -187,7 +187,7 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
                         return state.closeImpl(closeOptions);
                     }
                     if (!closeOptions?.keepStagedOutputs) {
-                        await rm(stagedDir, {recursive: true, force: true});
+                        await rm(stagedDir, { recursive: true, force: true });
                     }
                     return {
                         terminationProven: true,
@@ -199,7 +199,7 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
                 cleanupStagedOutputs: async () => {
                     state.cleanupCalls += 1;
                     state.callOrder.push('cleanupStagedOutputs');
-                    await rm(stagedDir, {recursive: true, force: true});
+                    await rm(stagedDir, { recursive: true, force: true });
                 },
             };
         },
@@ -252,25 +252,25 @@ vi.mock('@electron/image/tryCreatePdfWithNativeImageCombiner', () => ({
 }));
 
 vi.mock('@electron/features/documents/main/pdfOptimizationPasses', () => ({
-    OptimizeAppendChain: {open: async () => null},
+    OptimizeAppendChain: { open: async () => null },
     classifyPageImages: async (_inputPath: string, firstPage: number, lastPage: number) =>
         new Map(
-            Array.from({length: Math.max(0, lastPage - firstPage + 1)}, (_, index) => [
+            Array.from({ length: Math.max(0, lastPage - firstPage + 1) }, (_, index) => [
                 firstPage + index,
-                {outcome: 'eligible', sourceDpi: null, directRecompressEligible: false},
+                { outcome: 'eligible', sourceDpi: null, directRecompressEligible: false },
             ]),
         ),
-    replacePageImages: async (paths: {output: string}, pages: IReplacementPage[]) => {
+    replacePageImages: async (paths: { output: string }, pages: IReplacementPage[]) => {
         state.replacedPageRequests.push(...pages);
         // Write a strictly smaller PDF so optimizePdfToFile publishes outcome='saved'.
         await writeFile(paths.output, Buffer.from('%PDF-1.4\n%small\n', 'ascii'));
         return pages.map((p) => p.pageNumber);
     },
-    recompressImages: async () => ({format: 'evb-pdf-recompress-images', images: [], pages: []}),
+    recompressImages: async () => ({ format: 'evb-pdf-recompress-images', images: [], pages: [] }),
 }));
 
 vi.mock('@electron/features/documents/main/pdfSaveAsOptimization', async () => {
-    const {copyFile} = await import('node:fs/promises');
+    const { copyFile } = await import('node:fs/promises');
     return {
         rewritePdfForOptimize: async (sourcePath: string, outputPath: string) => copyFile(sourcePath, outputPath),
     };
@@ -291,9 +291,9 @@ vi.mock('@electron/features/documents/main/pdfConformance', () => ({
     }),
 }));
 
-const {PdfRasterHostError} = await import('@electron/pdf/pdfRasterHost');
-const {PdfDerivedViewError} = await import('@electron/pdf/pdfDerivedView');
-const {optimizePdfToFile, planOptimizePdfRasterPage} = await import('@electron/features/documents/main/pdfOptimization');
+const { PdfRasterHostError } = await import('@electron/pdf/pdfRasterHost');
+const { PdfDerivedViewError } = await import('@electron/pdf/pdfDerivedView');
+const { optimizePdfToFile, planOptimizePdfRasterPage } = await import('@electron/features/documents/main/pdfOptimization');
 
 const tempDirs: string[] = [];
 
@@ -330,7 +330,7 @@ function resetState() {
 afterEach(async () => {
     resetState();
     while (tempDirs.length > 0) {
-        await rm(tempDirs.pop()!, {recursive: true, force: true});
+        await rm(tempDirs.pop()!, { recursive: true, force: true });
     }
 });
 
@@ -357,7 +357,7 @@ describe('planOptimizePdfRasterPage D26 planning (no pdftoppm fallback)', () => 
             },
             200,
         );
-        expect(offCrop).toMatchObject({kind: 'render', requiresRemoveCrop: true});
+        expect(offCrop).toMatchObject({ kind: 'render', requiresRemoveCrop: true });
 
         const missingUserUnit = planOptimizePdfRasterPage(
             {
@@ -370,7 +370,7 @@ describe('planOptimizePdfRasterPage D26 planning (no pdftoppm fallback)', () => 
             },
             200,
         );
-        expect(missingUserUnit).toMatchObject({kind: 'probe', probeReason: 'unprovable-user-unit'});
+        expect(missingUserUnit).toMatchObject({ kind: 'probe', probeReason: 'unprovable-user-unit' });
 
         const invalidBox = planOptimizePdfRasterPage(
             {
@@ -384,7 +384,7 @@ describe('planOptimizePdfRasterPage D26 planning (no pdftoppm fallback)', () => 
             },
             200,
         );
-        expect(invalidBox).toMatchObject({kind: 'probe', probeReason: 'unprovable-box'});
+        expect(invalidBox).toMatchObject({ kind: 'probe', probeReason: 'unprovable-box' });
 
         // Oversized raster (> 80 MP Optimize preset cap) -> skip (keeps original content).
         const over80Mp = planOptimizePdfRasterPage(
@@ -399,7 +399,7 @@ describe('planOptimizePdfRasterPage D26 planning (no pdftoppm fallback)', () => 
             },
             300,
         );
-        expect(over80Mp).toMatchObject({kind: 'skip', skipReason: 'raster-too-large'});
+        expect(over80Mp).toMatchObject({ kind: 'skip', skipReason: 'raster-too-large' });
 
         // Extreme edge (> 40,000 px Optimize preset cap) -> skip.
         const over40kEdge = planOptimizePdfRasterPage(
@@ -414,7 +414,7 @@ describe('planOptimizePdfRasterPage D26 planning (no pdftoppm fallback)', () => 
             },
             200,
         );
-        expect(over40kEdge).toMatchObject({kind: 'skip', skipReason: 'raster-too-large'});
+        expect(over40kEdge).toMatchObject({ kind: 'skip', skipReason: 'raster-too-large' });
     });
 });
 
@@ -457,12 +457,12 @@ describe('optimizePdfToFile D26 raster host orchestration', () => {
         const result = await optimizePdfToFile(
             inputPath,
             outputPath,
-            {preset: 'balancedScanned'},
-            {requestId: requireRequestId('opt-offcrop')},
+            { preset: 'balancedScanned' },
+            { requestId: requireRequestId('opt-offcrop') },
         );
         expect(result.outcome).toBe('saved');
         expect(state.derivedViewCalls).toHaveLength(1);
-        expect(state.derivedViewCalls[0]).toMatchObject({kind: 'remove-crop', pages: [1]});
+        expect(state.derivedViewCalls[0]).toMatchObject({ kind: 'remove-crop', pages: [1] });
         expect(state.openCalls[0]?.derivedView).toBeDefined();
         expect(state.openCalls[0]?.sourcePath).toBe(state.openCalls[0]?.derivedView?.path);
         expect(state.derivedViewDisposeCalls).toBe(1);
@@ -500,7 +500,12 @@ describe('optimizePdfToFile D26 raster host orchestration', () => {
         const unprovenOut = join(dir, 'offcrop-unproven.out.pdf');
         let caught: unknown;
         try {
-            await optimizePdfToFile(inputPath, unprovenOut, {preset: 'balancedScanned'}, {requestId: requireRequestId('opt-offcrop-k1')});
+            await optimizePdfToFile(
+                inputPath,
+                unprovenOut,
+                { preset: 'balancedScanned' },
+                { requestId: requireRequestId('opt-offcrop-k1') },
+            );
         } catch (error) {
             caught = error;
         }
@@ -516,21 +521,21 @@ describe('optimizePdfToFile D26 raster host orchestration', () => {
         for (const fatalCode of ['SOURCE_REPLACED', 'DEADLINE_EXCEEDED', 'CANCELED'] as const) {
             resetState();
             state.tempRoot = dir;
-            state.pageSizes = [{pageNumber: 1, xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 200, rotation: 0, userUnit: 1}];
+            state.pageSizes = [{ pageNumber: 1, xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 200, rotation: 0, userUnit: 1 }];
             state.renderImpl = async () => {
                 throw new PdfRasterHostError('render', fatalCode, `Fatal ${fatalCode}`);
             };
             const outPath = join(dir, `out-${fatalCode}.pdf`);
             await expect(
-                optimizePdfToFile(inputPath, outPath, {preset: 'balancedScanned'}, {requestId: requireRequestId(`opt-${fatalCode}`)}),
-            ).rejects.toMatchObject({code: fatalCode});
+                optimizePdfToFile(inputPath, outPath, { preset: 'balancedScanned' }, { requestId: requireRequestId(`opt-${fatalCode}`) }),
+            ).rejects.toMatchObject({ code: fatalCode });
             expect(existsSync(outPath)).toBe(false);
         }
 
         // TERMINATION_UNPROVEN during close after a skippable page error must take precedence!
         resetState();
         state.tempRoot = dir;
-        state.pageSizes = [{pageNumber: 1, xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 200, rotation: 0, userUnit: 1}];
+        state.pageSizes = [{ pageNumber: 1, xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 200, rotation: 0, userUnit: 1 }];
         state.renderImpl = async () => {
             throw new PdfRasterHostError('render', 'RENDER_FAILED', 'Synthetic render error');
         };
@@ -543,7 +548,7 @@ describe('optimizePdfToFile D26 raster host orchestration', () => {
         const outUnproven = join(dir, 'out-unproven.pdf');
         let caught: unknown;
         try {
-            await optimizePdfToFile(inputPath, outUnproven, {preset: 'balancedScanned'}, {requestId: requireRequestId('opt-k1')});
+            await optimizePdfToFile(inputPath, outUnproven, { preset: 'balancedScanned' }, { requestId: requireRequestId('opt-k1') });
         } catch (error) {
             caught = error;
         }

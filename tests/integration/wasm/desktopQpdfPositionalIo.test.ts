@@ -1,24 +1,24 @@
-import {link, mkdtemp, readFile, readdir, rm, stat, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {build} from 'esbuild';
-import {PDFDocument} from 'pdf-lib';
-import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
-import {setDesktopWasmOpenLaneForTests} from '@electron/native-tools/desktopWasmWorkerPool';
-import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {createBuiltWorkerPageOpsQpdfTestLane} from '../../helpers/pageOpsQpdfTestLane';
+import { link, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { build } from 'esbuild';
+import { PDFDocument } from 'pdf-lib';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setDesktopWasmOpenLaneForTests } from '@electron/native-tools/desktopWasmWorkerPool';
+import { runDesktopQpdfWasm, shutdownQpdfWasmWorkers } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { createBuiltWorkerPageOpsQpdfTestLane } from '../../helpers/pageOpsQpdfTestLane';
 import {
     executeDesktopQpdfCommand,
     loadQpdfModuleFactory,
     type IExecuteDesktopQpdfOptions,
     type TQpdfEmscriptenFactory,
 } from '@node-runtime/qpdfWasmRunner';
-import {QPDF_FS_ERRNO, type IQpdfEmscriptenFs, type IQpdfFileStream} from '@pdf-core/qpdfPositionalFileSystem';
-import {createPdfPageOpsWasmRunner, executeDesktopPageOpsRequest} from '@node-runtime/pdfPageOpsWasmRunner';
-import {readExtentWitness, type IAppendExtentManifest, type IExtentSegment} from '@node-runtime/pdfAppendExtents';
-import {createMultiPagePdf} from '../pdfPageOpsWasmFixture';
-import {writeQpdfRangeFixture} from '../qpdfRangeFixture';
-import {loadStagedWasmFixture, resolvePinnedWasmGlue} from '../stagedWasmFixture';
+import { QPDF_FS_ERRNO, type IQpdfEmscriptenFs, type IQpdfFileStream } from '@pdf-core/qpdfPositionalFileSystem';
+import { createPdfPageOpsWasmRunner, executeDesktopPageOpsRequest } from '@node-runtime/pdfPageOpsWasmRunner';
+import { readExtentWitness, type IAppendExtentManifest, type IExtentSegment } from '@node-runtime/pdfAppendExtents';
+import { createMultiPagePdf } from '../pdfPageOpsWasmFixture';
+import { writeQpdfRangeFixture } from '../qpdfRangeFixture';
+import { loadStagedWasmFixture, resolvePinnedWasmGlue } from '../stagedWasmFixture';
 
 type TPositionedIo = (fd: number, buffer: Uint8Array, offset: number, length: number, position: number) => number;
 
@@ -32,7 +32,7 @@ const host = vi.hoisted(() => ({
 
 vi.mock('node:fs', async (importOriginal) => {
     const fs = await importOriginal<typeof import('node:fs')>();
-    return {...fs, readSync: host.read, writeSync: host.write, fsyncSync: host.sync, closeSync: host.close};
+    return { ...fs, readSync: host.read, writeSync: host.write, fsyncSync: host.sync, closeSync: host.close };
 });
 
 interface IGuestFs extends IQpdfEmscriptenFs {
@@ -40,7 +40,7 @@ interface IGuestFs extends IQpdfEmscriptenFs {
     close(stream: IQpdfFileStream): void;
     read(stream: IQpdfFileStream, buffer: Uint8Array, offset: number, length: number, position: number): number;
     write(stream: IQpdfFileStream, buffer: Uint8Array, offset: number, length: number, position: number): number;
-    stat(path: string): {size: number};
+    stat(path: string): { size: number };
 }
 
 describe('Desktop qpdf positional I/O with the pinned guest', () => {
@@ -73,7 +73,7 @@ describe('Desktop qpdf positional I/O with the pinned guest', () => {
     });
 
     afterEach(async () => {
-        await rm(root, {recursive: true, force: true});
+        await rm(root, { recursive: true, force: true });
     });
 
     afterAll(async () => {
@@ -94,7 +94,7 @@ describe('Desktop qpdf positional I/O with the pinned guest', () => {
         return executeDesktopQpdfCommand(
             wasm.module,
             observedFactory,
-            {command: 'rewrite', inputPath, outputPath},
+            { command: 'rewrite', inputPath, outputPath },
             {
                 stagedOutputPath: stagePath,
                 allowedExitCodes: [0, 3],
@@ -127,7 +127,7 @@ describe('Desktop qpdf positional I/O with the pinned guest', () => {
                 expect(tail).toEqual(stale);
                 guest.close(stream);
             },
-            {deferPublish: true},
+            { deferPublish: true },
         );
 
         expect(result.exitCode).toBe(0);
@@ -139,7 +139,7 @@ describe('Desktop qpdf positional I/O with the pinned guest', () => {
 
     it('returns the early cached read count, bypasses reads at declared EOF, and exposes a cache fill failure as guest EIO', async () => {
         const real = await fs;
-        const {size} = real.statSync(inputPath);
+        const { size } = real.statSync(inputPath);
         await expect(
             rewrite((guest) => {
                 const stream = guest.open('/in/0.pdf', 'r');
@@ -154,7 +154,7 @@ describe('Desktop qpdf positional I/O with the pinned guest', () => {
                 expect(host.read).toHaveBeenCalledTimes(reads);
                 guest.close(stream);
             }),
-        ).rejects.toMatchObject({exitCode: 2});
+        ).rejects.toMatchObject({ exitCode: 2 });
         await expectUnpublished();
 
         await expect(
@@ -163,10 +163,10 @@ describe('Desktop qpdf positional I/O with the pinned guest', () => {
                 host.read.mockImplementationOnce(() => {
                     throw new Error('injected desktop read error');
                 });
-                expect(() => guest.read(stream, new Uint8Array(6), 0, 6, 0)).toThrow(expect.objectContaining({errno: QPDF_FS_ERRNO.EIO}));
+                expect(() => guest.read(stream, new Uint8Array(6), 0, 6, 0)).toThrow(expect.objectContaining({ errno: QPDF_FS_ERRNO.EIO }));
                 guest.close(stream);
             }),
-        ).resolves.toMatchObject({exitCode: 0});
+        ).resolves.toMatchObject({ exitCode: 0 });
         await expectPages(outputPath);
     });
 
@@ -176,14 +176,14 @@ describe('Desktop qpdf positional I/O with the pinned guest', () => {
             real.writeSync(fd, buffer, offset, Math.min(length, 17), position),
         );
 
-        await expect(rewrite()).resolves.toMatchObject({exitCode: 0});
+        await expect(rewrite()).resolves.toMatchObject({ exitCode: 0 });
         await expectPages(outputPath);
         expect(await readdir(root)).toEqual(['destination.pdf', 'input.pdf']);
     });
 
     it.each(['zero progress', 'ENOSPC'])('reaches the guest as ENOSPC for %s and leaves the destination intact', async (mode) => {
         const real = await fs;
-        const full = Object.assign(new Error('injected full disk'), {code: 'ENOSPC'});
+        const full = Object.assign(new Error('injected full disk'), { code: 'ENOSPC' });
         host.write.mockImplementation(() => {
             if (mode === 'zero progress') {
                 return 0;
@@ -194,16 +194,16 @@ describe('Desktop qpdf positional I/O with the pinned guest', () => {
             rewrite((guest) => {
                 const stream = guest.open('/out/0.pdf', 'r+');
                 expect(() => guest.write(stream, Uint8Array.of(42), 0, 1, 2 ** 31 + 9)).toThrow(
-                    expect.objectContaining({errno: QPDF_FS_ERRNO.ENOSPC}),
+                    expect.objectContaining({ errno: QPDF_FS_ERRNO.ENOSPC }),
                 );
                 expect(guest.stat('/out/0.pdf').size).toBe(0);
                 guest.close(stream);
             }),
-        ).rejects.toMatchObject({exitCode: 2});
+        ).rejects.toMatchObject({ exitCode: 2 });
         await expectUnpublished();
 
         host.write.mockImplementation(real.writeSync);
-        await expect(rewrite()).resolves.toMatchObject({exitCode: 0});
+        await expect(rewrite()).resolves.toMatchObject({ exitCode: 0 });
         await expectPages(outputPath);
     });
 
@@ -227,11 +227,11 @@ describe('Desktop qpdf positional I/O with the pinned guest', () => {
         });
         await expect(rewrite()).rejects.toBe(fault);
         expect(stageFd).toBeDefined();
-        expect(() => real.fstatSync(stageFd!)).toThrow(expect.objectContaining({code: 'EBADF'}));
+        expect(() => real.fstatSync(stageFd!)).toThrow(expect.objectContaining({ code: 'EBADF' }));
         await expectUnpublished();
 
         host.close.mockImplementation(real.closeSync);
-        await expect(rewrite()).resolves.toMatchObject({exitCode: 0});
+        await expect(rewrite()).resolves.toMatchObject({ exitCode: 0 });
         await expectPages(outputPath);
     });
 
@@ -242,7 +242,7 @@ describe('Desktop qpdf positional I/O with the pinned guest', () => {
         }
         const original = await readFile(inputPath);
         await expect(
-            executeDesktopQpdfCommand(wasm.module, factory, {command: 'rewrite', inputPath, outputPath: alias}),
+            executeDesktopQpdfCommand(wasm.module, factory, { command: 'rewrite', inputPath, outputPath: alias }),
         ).rejects.toMatchObject({
             code: 'invalid-request',
             message: expect.stringContaining('refuses to write output over an input file'),
@@ -256,7 +256,7 @@ describe('Desktop qpdf positional I/O with the pinned guest', () => {
     it('rewrites a sparse PDF with xref offsets past 2 GiB and refuses a single stream of that size', async () => {
         await writeQpdfRangeFixture(inputPath, 'Sparse page', 223, 'sparse');
         expect((await stat(inputPath)).size).toBeGreaterThan(2 ** 31);
-        await expect(rewrite()).resolves.toMatchObject({exitCode: 0});
+        await expect(rewrite()).resolves.toMatchObject({ exitCode: 0 });
         const published = await readFile(outputPath);
         expect(published.byteLength).toBeLessThan(4096);
         const document = await PDFDocument.load(published);
@@ -286,7 +286,7 @@ describe('Desktop qpdf positional I/O with the pinned guest', () => {
 
         const controller = new AbortController();
         const reason = new Error('canceled on the worker receipt');
-        const receipts: {reply: unknown; stage: Uint8Array | undefined; destination: string}[] = [];
+        const receipts: { reply: unknown; stage: Uint8Array | undefined; destination: string }[] = [];
         host.onWorkerReply.mockImplementationOnce((reply) => {
             const name = real
                 .readdirSync(root)
@@ -305,19 +305,19 @@ describe('Desktop qpdf positional I/O with the pinned guest', () => {
             }),
         );
         const onTerminationProof = vi.fn<(proof: Promise<boolean>) => void>();
-        const command = {command: 'rewrite', inputPath, outputPath} as const;
+        const command = { command: 'rewrite', inputPath, outputPath } as const;
         try {
-            await expect(runDesktopQpdfWasm(command, {wasmPath: wasm.path, signal: controller.signal, onTerminationProof})).rejects.toBe(
+            await expect(runDesktopQpdfWasm(command, { wasmPath: wasm.path, signal: controller.signal, onTerminationProof })).rejects.toBe(
                 reason,
             );
-            expect(receipts).toMatchObject([{reply: {ok: true, data: {exitCode: 0}}, destination: existingDestination}]);
+            expect(receipts).toMatchObject([{ reply: { ok: true, data: { exitCode: 0 } }, destination: existingDestination }]);
             expect((await PDFDocument.load(receipts[0]!.stage!)).getPageCount()).toBe(2);
             expect(onTerminationProof).toHaveBeenCalledOnce();
             await expect(onTerminationProof.mock.calls[0]![0]).resolves.toBe(true);
             expect(await readFile(outputPath, 'utf8')).toBe(existingDestination);
             expect(await readdir(root)).toEqual(['destination.pdf', 'input.pdf', 'pdf-page-ops-worker.mjs']);
 
-            await expect(runDesktopQpdfWasm(command, {wasmPath: wasm.path})).resolves.toMatchObject({exitCode: 0});
+            await expect(runDesktopQpdfWasm(command, { wasmPath: wasm.path })).resolves.toMatchObject({ exitCode: 0 });
             await expectPages(outputPath);
         } finally {
             await shutdownQpdfWasmWorkers();
@@ -368,25 +368,25 @@ describe('Desktop qpdf finalization over an Optimize append extent chain', () =>
         const runner = createPdfPageOpsWasmRunner(loadStagedWasmFixture('public/wasm/evb-pdf-page-ops.wasm').module);
         try {
             const pass = (input: string, output: string, page: number, manifest?: IAppendExtentManifest) => {
-                const outcome = {sealed: null as IExtentSegment | null};
+                const outcome = { sealed: null as IExtentSegment | null };
                 executeDesktopPageOpsRequest(
                     runner,
                     {
                         kind: 'recompressImages',
                         inputPath: input,
                         outputPath: output,
-                        instructions: {targetDpi: 150, quality: 60, maxByteRatio: 0.9, skipPages: [3 - page]},
+                        instructions: { targetDpi: 150, quality: 60, maxByteRatio: 0.9, skipPages: [3 - page] },
                     },
-                    manifest === undefined ? {} : {appendExtents: {input: manifest, allowTail: true, simulateCloneMiss: true}},
+                    manifest === undefined ? {} : { appendExtents: { input: manifest, allowTail: true, simulateCloneMiss: true } },
                     outcome,
                 );
                 return outcome.sealed;
             };
             pass(basePath, join(root, 'control-1.pdf'), 1);
             pass(join(root, 'control-1.pdf'), controlPath, 2);
-            chain = {segments: [{path: basePath, witness: readExtentWitness(basePath)}]};
+            chain = { segments: [{ path: basePath, witness: readExtentWitness(basePath) }] };
             for (const page of [1, 2]) {
-                chain = {segments: [...chain.segments, pass(basePath, join(root, `pilot-${page}.pdf`), page, chain)!]};
+                chain = { segments: [...chain.segments, pass(basePath, join(root, `pilot-${page}.pdf`), page, chain)!] };
             }
         } finally {
             runner.dispose();
@@ -394,26 +394,26 @@ describe('Desktop qpdf finalization over an Optimize append extent chain', () =>
     });
 
     afterEach(async () => {
-        await rm(root, {recursive: true, force: true});
+        await rm(root, { recursive: true, force: true });
     });
 
     function finalize(inputPath: string, outputPath: string, linearize: boolean, options: IExecuteDesktopQpdfOptions = {}) {
         return executeDesktopQpdfCommand(
             qpdf.module,
             factory,
-            {command: 'optimize-rewrite', inputPath, outputPath, optimize: {compressStreams: true, linearize}},
-            {allowedExitCodes: [0, 3], ...options},
+            { command: 'optimize-rewrite', inputPath, outputPath, optimize: { compressStreams: true, linearize } },
+            { allowedExitCodes: [0, 3], ...options },
         );
     }
 
     it.each([false, true])('writes the same PDF from the chain as from the full copy (linearize %s)', async (linearize) => {
         expect(chain.segments).toHaveLength(3);
         await finalize(controlPath, join(root, 'out-control.pdf'), linearize);
-        await finalize(basePath, join(root, 'out-pilot.pdf'), linearize, {appendExtentInput: chain});
+        await finalize(basePath, join(root, 'out-pilot.pdf'), linearize, { appendExtentInput: chain });
         const pilot = await readFile(join(root, 'out-pilot.pdf'));
         expect(withoutIds(pilot)).toEqual(withoutIds(await readFile(join(root, 'out-control.pdf'))));
         expect((await PDFDocument.load(pilot)).getPageCount()).toBe(2);
-        const {stdout} = await finalizeCheck(join(root, 'out-pilot.pdf'), linearize);
+        const { stdout } = await finalizeCheck(join(root, 'out-pilot.pdf'), linearize);
         expect(stdout).toContain(linearize ? 'File is linearized' : 'File is not linearized');
     });
 
@@ -421,8 +421,8 @@ describe('Desktop qpdf finalization over an Optimize append extent chain', () =>
         return executeDesktopQpdfCommand(
             qpdf.module,
             factory,
-            {command: 'check', inputPath: path},
-            {allowedExitCodes: linearize ? [0] : [0, 3]},
+            { command: 'check', inputPath: path },
+            { allowedExitCodes: linearize ? [0] : [0, 3] },
         );
     }
 
@@ -441,7 +441,7 @@ describe('Desktop qpdf finalization over an Optimize append extent chain', () =>
                         throw new Error('injected tail read error');
                     });
                     expect(() => guest.read(stream, new Uint8Array(6), 0, 6, baseSize + 1)).toThrow(
-                        expect.objectContaining({errno: QPDF_FS_ERRNO.EIO}),
+                        expect.objectContaining({ errno: QPDF_FS_ERRNO.EIO }),
                     );
                     guest.close(stream);
                     return instance.callMain(args);
@@ -456,11 +456,11 @@ describe('Desktop qpdf finalization over an Optimize append extent chain', () =>
                     command: 'optimize-rewrite',
                     inputPath: basePath,
                     outputPath: destination,
-                    optimize: {compressStreams: true, linearize: false},
+                    optimize: { compressStreams: true, linearize: false },
                 },
-                {allowedExitCodes: [0, 3], appendExtentInput: chain},
+                { allowedExitCodes: [0, 3], appendExtentInput: chain },
             ),
-        ).rejects.toMatchObject({code: 'io', message: expect.stringContaining('host file fault')});
+        ).rejects.toMatchObject({ code: 'io', message: expect.stringContaining('host file fault') });
         expect(await readFile(destination, 'utf8')).toBe('Previously published PDF');
     });
 
@@ -468,21 +468,21 @@ describe('Desktop qpdf finalization over an Optimize append extent chain', () =>
         const stage = join(root, 'stage.pdf');
         await writeFile(stage, 'not a qpdf stage');
         await expect(
-            finalize(basePath, join(root, 'out.pdf'), false, {appendExtentInput: chain, stagedOutputPath: stage}),
-        ).rejects.toMatchObject({code: 'EEXIST'});
+            finalize(basePath, join(root, 'out.pdf'), false, { appendExtentInput: chain, stagedOutputPath: stage }),
+        ).rejects.toMatchObject({ code: 'EEXIST' });
         expect(await readFile(stage, 'utf8')).toBe('not a qpdf stage');
 
         const tail = chain.segments[1]!.path;
         const tailBytes = await readFile(tail);
-        await expect(finalize(basePath, tail, false, {appendExtentInput: chain})).rejects.toMatchObject({
+        await expect(finalize(basePath, tail, false, { appendExtentInput: chain })).rejects.toMatchObject({
             code: 'invalid-request',
             message: expect.stringContaining('refuses to write output over an input file'),
         });
         expect(await readFile(tail)).toEqual(tailBytes);
-        await expect(finalize(join(root, 'control-1.pdf'), join(root, 'out.pdf'), false, {appendExtentInput: chain})).rejects.toMatchObject(
-            {
-                code: 'invalid-request',
-            },
-        );
+        await expect(
+            finalize(join(root, 'control-1.pdf'), join(root, 'out.pdf'), false, { appendExtentInput: chain }),
+        ).rejects.toMatchObject({
+            code: 'invalid-request',
+        });
     });
 });

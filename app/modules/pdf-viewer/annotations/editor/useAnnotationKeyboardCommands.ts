@@ -1,7 +1,7 @@
-import type {IAnnotationEditorSurface} from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
-import type {TPageRotation} from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {hasCommandShortcutModifiers, hasNoShortcutModifiers, readShortcutKey} from '@app/utils/shortcutKey';
+import type { IAnnotationEditorSurface } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
+import type { TPageRotation } from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { hasCommandShortcutModifiers, hasNoShortcutModifiers, readShortcutKey } from '@app/utils/shortcutKey';
 
 interface IAnnotationKeyboardEvent {
     readonly key: string;
@@ -79,7 +79,7 @@ export const useAnnotationKeyboardCommands = (options: IUseAnnotationKeyboardCom
             }
             return true;
         }
-        if ((hasCommandShortcutModifiers(event) || hasCommandShortcutModifiers(event, {shift: true})) && readShortcutKey(event) === 'z') {
+        if ((hasCommandShortcutModifiers(event) || hasCommandShortcutModifiers(event, { shift: true })) && readShortcutKey(event) === 'z') {
             const handled = event.shiftKey ? options.surface.redo() : options.surface.undo();
             if (handled instanceof Promise) {
                 event.preventDefault();

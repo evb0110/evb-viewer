@@ -1,10 +1,10 @@
-import {existsSync} from 'node:fs';
-import {mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {MessageChannel, type MessagePort} from 'node:worker_threads';
-import {afterEach, describe, expect, it} from 'vitest';
-import type {INativeWasmStandardExports} from '@contracts/admitNativeWasmTool';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { MessageChannel, type MessagePort } from 'node:worker_threads';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { INativeWasmStandardExports } from '@contracts/admitNativeWasmTool';
 import {
     SCAN_CLEANUP_WASM_ATTACHMENT_INPUT,
     SCAN_CLEANUP_WASM_OP_RENDER_PAGE,
@@ -29,7 +29,7 @@ interface IDecodedFrame {
     magic: string;
     header: number[];
     json: string;
-    attachments: Array<{role: number; bytes: number[]}>;
+    attachments: Array<{ role: number; bytes: number[] }>;
 }
 
 interface IEngineDouble {
@@ -57,7 +57,7 @@ afterEach(async () => {
     for (const port of ports.splice(0)) {
         port.close();
     }
-    await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, {recursive: true, force: true})));
+    await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
 // Frames are little-endian, as are all Desktop targets.
@@ -86,7 +86,7 @@ function createEngineDouble(
     behavior: TRunBehavior,
     memoryPages = 2,
 ): IEngineDouble {
-    const memory = new WebAssembly.Memory({initial: memoryPages, maximum: memoryPages, shared: variant === 'threads'});
+    const memory = new WebAssembly.Memory({ initial: memoryPages, maximum: memoryPages, shared: variant === 'threads' });
     const liveAllocations = new Map<number, number>();
     const frames: IDecodedFrame[] = [];
     let nextPointer = 1024;
@@ -122,12 +122,12 @@ function createEngineDouble(
             run: (pointer, length) => {
                 const bytes = new Uint8Array(memory.buffer, pointer, length).slice();
                 const view = new DataView(bytes.buffer);
-                const header = Array.from({length: 5}, (_, index) => view.getUint32(4 + index * 4, true));
+                const header = Array.from({ length: 5 }, (_, index) => view.getUint32(4 + index * 4, true));
                 const attachmentCount = header[4]!;
                 let offset = 24 + attachmentCount * 8;
                 const json = new TextDecoder().decode(bytes.subarray(offset, offset + header[3]!));
                 offset += header[3]!;
-                const attachments = Array.from({length: attachmentCount}, (_, index) => {
+                const attachments = Array.from({ length: attachmentCount }, (_, index) => {
                     const size = view.getUint32(28 + index * 8, true);
                     const attachment = {
                         role: view.getUint32(24 + index * 8, true),
@@ -136,7 +136,7 @@ function createEngineDouble(
                     offset += size;
                     return attachment;
                 });
-                const frame = {magic: new TextDecoder().decode(bytes.subarray(0, 4)), header, json, attachments};
+                const frame = { magic: new TextDecoder().decode(bytes.subarray(0, 4)), header, json, attachments };
                 frames.push(frame);
                 server.reportProgress(SCAN_CLEANUP_WASM_SUB_PAGE_STAGE_RENDER, 1, 2);
                 return behavior(frame, engine);
@@ -162,7 +162,7 @@ async function setup(variant: TVariant, behavior: TRunBehavior, memoryPages = 2)
         exports: engine.exports,
         moduleSha256: 'a'.repeat(64),
         ...(variant === 'threads'
-            ? {isFaulted: () => Atomics.load(new Int32Array(engine.exports.memory.buffer), FAULT_CELL >>> 2) !== 0}
+            ? { isFaulted: () => Atomics.load(new Int32Array(engine.exports.memory.buffer), FAULT_CELL >>> 2) !== 0 }
             : {}),
     });
     const dir = await mkdtemp(join(tmpdir(), 'evb-scan-cleanup-call-core-'));
@@ -173,26 +173,26 @@ async function setup(variant: TVariant, behavior: TRunBehavior, memoryPages = 2)
     const request: IScanCleanupEngineRequest = {
         operation: 'render-page',
         requestJson: '{"options":"κ"}',
-        attachments: [{role: 'input', path: inputPath}],
-        outputs: [{outputIndex: 0, role: 'composite', path: outputPath, encoding: 'pnm'}],
+        attachments: [{ role: 'input', path: inputPath }],
+        outputs: [{ outputIndex: 0, role: 'composite', path: outputPath, encoding: 'pnm' }],
     };
     const call = async (
         callId: number,
         override: Partial<IScanCleanupEngineRequest> = {},
-        extra: {requestJsonPath?: string; reportStagePath?: string} = {},
+        extra: { requestJsonPath?: string; reportStagePath?: string } = {},
     ) => {
-        channel.port2.postMessage({type: 'call', callId, request: {...request, ...override}, ...extra});
+        channel.port2.postMessage({ type: 'call', callId, request: { ...request, ...override }, ...extra });
         await expect.poll(() => replies.some((reply) => reply.type === 'call-result' && reply.callId === callId)).toBe(true);
         return replies.find((reply) => reply.type === 'call-result' && reply.callId === callId)!;
     };
-    return {server, engine, replies, dir, inputPath, outputPath, call};
+    return { server, engine, replies, dir, inputPath, outputPath, call };
 }
 
 describe('scan-cleanup engine call core', () => {
     it.each(['single', 'threads'] as const)(
         '%s: frames the request, stages a PNM partial, and frees the request buffer',
         async (variant) => {
-            const {server, engine, replies, dir, outputPath, call} = await setup(variant, (frame, engine) => engine.echo(frame));
+            const { server, engine, replies, dir, outputPath, call } = await setup(variant, (frame, engine) => engine.echo(frame));
             server.reportProgress(SCAN_CLEANUP_WASM_SUB_PAGE_STAGE_RENDER, 0, 2);
 
             const reply = await call(7);
@@ -202,12 +202,12 @@ describe('scan-cleanup engine call core', () => {
                     magic: SCAN_CLEANUP_WASM_REQUEST_MAGIC,
                     header: [SCAN_CLEANUP_WASM_REQUEST_VERSION, SCAN_CLEANUP_WASM_OP_RENDER_PAGE, SCAN_CLEANUP_WASM_PLANES_RAW, 16, 1],
                     json: '{"options":"κ"}',
-                    attachments: [{role: SCAN_CLEANUP_WASM_ATTACHMENT_INPUT, bytes: PIXELS}],
+                    attachments: [{ role: SCAN_CLEANUP_WASM_ATTACHMENT_INPUT, bytes: PIXELS }],
                 },
             ]);
             // Progress reaches the parent only while the call is inside `run`.
             expect(replies.filter((message) => message.type === 'progress')).toEqual([
-                {type: 'progress', callId: 7, stage: 'render', completed: 1, total: 2},
+                { type: 'progress', callId: 7, stage: 'render', completed: 1, total: 2 },
             ]);
             expect(reply).toMatchObject({
                 ok: true,
@@ -247,12 +247,12 @@ describe('scan-cleanup engine call core', () => {
 
             // Spilled requestJsonPath and oversized reportStagePath round-trip without crossing inline JSON limits.
             if (variant === 'single') {
-                const largeDetails = JSON.stringify({bulk: 'z'.repeat(SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS + 64)});
+                const largeDetails = JSON.stringify({ bulk: 'z'.repeat(SCAN_CLEANUP_ENGINE_IPC_INLINE_JSON_MAX_CHARS + 64) });
                 const spillSetup = await setup('single', (frame, self) => self.echo(frame, largeDetails), 6);
                 const requestJsonPath = join(spillSetup.dir, 'spilled-request.json');
                 const reportStagePath = join(spillSetup.dir, 'spilled-report.json');
                 await writeFile(requestJsonPath, '{"from":"file"}', 'utf8');
-                const spillReply = await spillSetup.call(8, {requestJson: ''}, {requestJsonPath, reportStagePath});
+                const spillReply = await spillSetup.call(8, { requestJson: '' }, { requestJsonPath, reportStagePath });
                 expect(spillSetup.engine.frames[0]?.json).toBe('{"from":"file"}');
                 expect(spillReply).toMatchObject({
                     type: 'call-result',
@@ -285,10 +285,12 @@ describe('scan-cleanup engine call core', () => {
         ['single', 'Scan-cleanup WASM engine returned an error'],
         ['threads', 'Scan-cleanup threaded WASM engine returned an error'],
     ] as const)('%s: reports engine status errors without faulting and still frees the request', async (variant, fallback) => {
-        const {engine, dir, call} = await setup(variant, (_frame, engine) => engine.fail(1, ''));
-        expect(await call(1)).toEqual({type: 'call-result', callId: 1, ok: false, code: 'ENGINE_FAILED', error: fallback});
+        const { engine, dir, call } = await setup(variant, (_frame, engine) => engine.fail(1, ''));
+        expect(await call(1)).toEqual({ type: 'call-result', callId: 1, ok: false, code: 'ENGINE_FAILED', error: fallback });
 
-        const coded = await setup(variant, (_frame, engine) => engine.fail(1, JSON.stringify({message: 'bad xref', code: 'corrupt-xref'})));
+        const coded = await setup(variant, (_frame, engine) =>
+            engine.fail(1, JSON.stringify({ message: 'bad xref', code: 'corrupt-xref' })),
+        );
         expect(await coded.call(2)).toEqual({
             type: 'call-result',
             callId: 2,
@@ -302,15 +304,15 @@ describe('scan-cleanup engine call core', () => {
     });
 
     it.each(['single', 'threads'] as const)('%s: rejects an output that aliases an input before running the engine', async (variant) => {
-        const {engine, inputPath, call} = await setup(variant, (frame, engine) => engine.echo(frame));
-        const reply = await call(3, {outputs: [{outputIndex: 0, role: 'composite', path: inputPath, encoding: 'pnm'}]});
-        expect(reply).toMatchObject({ok: false, code: 'ENGINE_INVALID_REQUEST'});
+        const { engine, inputPath, call } = await setup(variant, (frame, engine) => engine.echo(frame));
+        const reply = await call(3, { outputs: [{ outputIndex: 0, role: 'composite', path: inputPath, encoding: 'pnm' }] });
+        expect(reply).toMatchObject({ ok: false, code: 'ENGINE_INVALID_REQUEST' });
         expect(engine.frames).toHaveLength(0);
         expect([...(await readFile(inputPath))]).toEqual(PIXELS);
     });
 
     it('threads: a Rayon fault leaves the allocator untouched, stages nothing, and poisons later calls', async () => {
-        const {engine, dir, call} = await setup('threads', (_frame, self) => {
+        const { engine, dir, call } = await setup('threads', (_frame, self) => {
             self.setFault();
             return -2;
         });
@@ -337,10 +339,10 @@ describe('scan-cleanup engine call core', () => {
     });
 
     it('single: a trapped run is a plain engine failure that still frees the request', async () => {
-        const {engine, call} = await setup('single', () => {
+        const { engine, call } = await setup('single', () => {
             throw new WebAssembly.RuntimeError('unreachable');
         });
-        expect(await call(6)).toEqual({type: 'call-result', callId: 6, ok: false, code: 'ENGINE_FAILED', error: 'unreachable'});
+        expect(await call(6)).toEqual({ type: 'call-result', callId: 6, ok: false, code: 'ENGINE_FAILED', error: 'unreachable' });
         expect(engine.liveAllocations.size).toBe(0);
     });
 });

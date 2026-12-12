@@ -1,6 +1,6 @@
-import {randomUUID} from 'node:crypto';
-import {mkdir} from 'node:fs/promises';
-import {join} from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import electron from 'electron';
 import {
     ASSISTANT_MAX_IMAGE_ATTACHMENTS,
@@ -10,7 +10,7 @@ import {
     type IAgentAssistantModelOption,
     type IAgentCommandSuccessor,
 } from '@contracts/agent';
-import {AGENT_PLATFORM_FEATURE, type IAgentEventMap} from '@contracts/agentPlatformFeature';
+import { AGENT_PLATFORM_FEATURE, type IAgentEventMap } from '@contracts/agentPlatformFeature';
 import {
     ASSISTANT_DRIVER_LABELS,
     assistantSessionKey,
@@ -31,16 +31,16 @@ import {
     type TAssistantDriver,
     type TAssistantItemStatus,
 } from '@contracts/assistant';
-import {ASSISTANT_DEFAULT_EFFORT} from '@contracts/agentModels';
-import {isRecord} from '@contracts/runtimeGuards';
-import {createIsoTimestamp} from '@contracts/timestamps';
-import {parseTabId, type TTabId} from '@contracts/windowTabs';
+import { ASSISTANT_DEFAULT_EFFORT } from '@contracts/agentModels';
+import { isRecord } from '@contracts/runtimeGuards';
+import { createIsoTimestamp } from '@contracts/timestamps';
+import { parseTabId, type TTabId } from '@contracts/windowTabs';
 import {
     AssistantChatPersistence,
     type IPersistedAssistantChatSession,
     type IPersistedAssistantMessage,
 } from '@electron/features/agent/assistantChatPersistence';
-import {createAssistantErrorEnvelope, sanitizeAssistantProviderText} from '@electron/features/agent/assistantErrorEnvelope';
+import { createAssistantErrorEnvelope, sanitizeAssistantProviderText } from '@electron/features/agent/assistantErrorEnvelope';
 import {
     assistantInstanceLabel,
     getAssistantInstanceConfigs,
@@ -57,31 +57,31 @@ import {
     setActiveAssistantMcpSessionScope,
     setAssistantTurnSuccessorListener,
 } from '@electron/features/agent/assistantMcpSessionScope';
-import {normalizeOutgoingMessageRequest} from '@electron/features/agent/assistantOutgoingMessage';
-import {resolveAssistantPresetInstructions} from '@electron/features/agent/assistantPresetWorkflows';
-import type {IAssistantSessionScopeBinding} from '@electron/features/agent/assistantMcpSessionScope';
-import {waitForBoundedOperation} from '@node-runtime/waitForBoundedOperation';
-import {isCodexAppServerRequestTimeoutError} from '@electron/features/agent/codexAppServerClient';
-import {ASSISTANT_MCP_SERVER_NAME, ASSISTANT_MODEL_CONFIG_DIR} from '@electron/features/agent/codexAssistantConfig';
-import {resolveCodexCliPath} from '@electron/features/agent/codexCli';
-import {identifyAssistantExecutable, resolveInstalledAssistantExecutable} from '@electron/features/agent/assistantLocalSetups';
-import {CodexInstanceRuntime, type ICodexThreadListener} from '@electron/features/agent/codexInstanceRuntime';
+import { normalizeOutgoingMessageRequest } from '@electron/features/agent/assistantOutgoingMessage';
+import { resolveAssistantPresetInstructions } from '@electron/features/agent/assistantPresetWorkflows';
+import type { IAssistantSessionScopeBinding } from '@electron/features/agent/assistantMcpSessionScope';
+import { waitForBoundedOperation } from '@node-runtime/waitForBoundedOperation';
+import { isCodexAppServerRequestTimeoutError } from '@electron/features/agent/codexAppServerClient';
+import { ASSISTANT_MCP_SERVER_NAME, ASSISTANT_MODEL_CONFIG_DIR } from '@electron/features/agent/codexAssistantConfig';
+import { resolveCodexCliPath } from '@electron/features/agent/codexCli';
+import { identifyAssistantExecutable, resolveInstalledAssistantExecutable } from '@electron/features/agent/assistantLocalSetups';
+import { CodexInstanceRuntime, type ICodexThreadListener } from '@electron/features/agent/codexInstanceRuntime';
 import {
     getClaudeAgentSdkInfo,
     isClaudeAuthErrorMessage,
     isCustomClaudeApiEndpoint,
     resolveClaudeProbeAuth,
 } from '@electron/features/agent/claudeProviderMetadata';
-import type {ClaudeAgentAssistantSession} from '@electron/features/agent/claudeAgentSdkAssistant';
-import type {IPiChatCallbacks, PiAssistantSession} from '@electron/features/agent/piInstanceRuntime';
-import {abortActiveEmbeddedMcpRequests, shutdownEmbeddedMcpServer, startEmbeddedMcpServer} from '@electron/features/agent/mcpServer';
-import {loadSettings} from '@electron/settings';
-import {te} from '@electron/te';
-import {createKeyedSerialQueue} from '@electron/utils/createKeyedSerialQueue';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import {sendPlatformEvent} from '@electron/utils/sendPlatformEvent';
-import {getAllRegisteredAppWindows, getWindowByIdFromRegistry} from '@electron/window/registry';
+import type { ClaudeAgentAssistantSession } from '@electron/features/agent/claudeAgentSdkAssistant';
+import type { IPiChatCallbacks, PiAssistantSession } from '@electron/features/agent/piInstanceRuntime';
+import { abortActiveEmbeddedMcpRequests, shutdownEmbeddedMcpServer, startEmbeddedMcpServer } from '@electron/features/agent/mcpServer';
+import { loadSettings } from '@electron/settings';
+import { te } from '@electron/te';
+import { createKeyedSerialQueue } from '@electron/utils/createKeyedSerialQueue';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { sendPlatformEvent } from '@electron/utils/sendPlatformEvent';
+import { getAllRegisteredAppWindows, getWindowByIdFromRegistry } from '@electron/window/registry';
 
 const logger = createLogger('agent-assistant-service');
 const MAX_CACHED_SESSIONS = 64;
@@ -135,7 +135,7 @@ interface IChatSession {
 }
 
 const instances = new Map<string, IInstanceEntry>();
-const activeProbes = new Map<IInstanceEntry, {controller: AbortController; done: Promise<void>}>();
+const activeProbes = new Map<IInstanceEntry, { controller: AbortController; done: Promise<void> }>();
 const sessions = new Map<string, IChatSession>();
 const sessionKeyByOwner = new Map<string, string>();
 const ownerByBaseKey = new Map<string, string>();
@@ -144,13 +144,13 @@ const runTabAdmission = createKeyedSerialQueue();
 const runBaseKeyClaim = createKeyedSerialQueue();
 const persistence = new AssistantChatPersistence({
     onError: (message, error) =>
-        logger.warn('Assistant chat persistence event', {message, error: sanitizeAssistantProviderText(getErrorMessage(error))}),
+        logger.warn('Assistant chat persistence event', { message, error: sanitizeAssistantProviderText(getErrorMessage(error)) }),
 });
 let sessionsReady: Promise<void> | null = null;
 
 const binaryResolvers: IAssistantBinaryResolvers = {
     codex: (env) => resolveCodexCliPath(env),
-    claude: async (env) => (await getClaudeAgentSdkInfo({env})).executablePath,
+    claude: async (env) => (await getClaudeAgentSdkInfo({ env })).executablePath,
     pi: (env) => resolveInstalledAssistantExecutable('pi', env),
 };
 
@@ -164,7 +164,7 @@ function publishToWindows(windows: readonly Electron.BrowserWindow[], event: IAs
             window,
             AGENT_PLATFORM_FEATURE.eventChannels.onAssistantEvent,
             event,
-            (error) => logger.warn('Failed to send assistant event', {error: sanitizeAssistantProviderText(getErrorMessage(error))}),
+            (error) => logger.warn('Failed to send assistant event', { error: sanitizeAssistantProviderText(getErrorMessage(error)) }),
         );
     }
 }
@@ -173,8 +173,8 @@ function publish(event: IAssistantEvent) {
     publishToWindows(getAllRegisteredAppWindows(), event);
 }
 
-function publishSessionEvent(session: IChatSession, event: Exclude<IAssistantEvent, {type: 'instances'}>) {
-    const tagged = session.ownerTabId ? {...event, tabId: session.ownerTabId} : event;
+function publishSessionEvent(session: IChatSession, event: Exclude<IAssistantEvent, { type: 'instances' }>) {
+    const tagged = session.ownerTabId ? { ...event, tabId: session.ownerTabId } : event;
     if (session.ownerWindowId !== null) {
         const target = getWindowByIdFromRegistry(session.ownerWindowId);
         if (target) {
@@ -193,7 +193,7 @@ function revokeSessionMcpToken(session: IChatSession) {
 }
 
 async function embeddedMcpForSession(session: IChatSession) {
-    const {descriptor} = await startEmbeddedMcpServer();
+    const { descriptor } = await startEmbeddedMcpServer();
     session.mcpToken ??= issueAssistantMcpToken(session.key);
     return {
         url: descriptor.url,
@@ -286,12 +286,12 @@ function assistantDir(name: string) {
 
 async function assistantCwd() {
     const cwd = assistantDir('cwd');
-    await mkdir(cwd, {recursive: true});
+    await mkdir(cwd, { recursive: true });
     return cwd;
 }
 
 async function embeddedMcp() {
-    const {descriptor, token} = await startEmbeddedMcpServer();
+    const { descriptor, token } = await startEmbeddedMcpServer();
     return {
         url: descriptor.url,
         token,
@@ -320,7 +320,7 @@ function mergeInstanceModels(
         const customName = custom.name?.trim();
         return {
             ...model,
-            ...(customName ? {label: customName, shortLabel: customName} : {}),
+            ...(customName ? { label: customName, shortLabel: customName } : {}),
             isCustom: true,
         };
     });
@@ -383,7 +383,7 @@ function codexSignInMessage(homePath: string | null, configuredBinary?: string |
               command,
               home: JSON.stringify(homePath),
           })
-        : te('dialogs.agentAssistant.codexSignIn', {command});
+        : te('dialogs.agentAssistant.codexSignIn', { command });
 }
 
 function claudeSignInMessage(configDir: string | null | undefined, configuredBinary?: string | null) {
@@ -394,7 +394,7 @@ function claudeSignInMessage(configDir: string | null | undefined, configuredBin
               command,
               home: JSON.stringify(trimmed),
           })
-        : te('dialogs.agentAssistant.claudeSignIn', {command});
+        : te('dialogs.agentAssistant.claudeSignIn', { command });
 }
 
 function piSignInMessage(agentDir: string | null | undefined, configuredBinary?: string | null) {
@@ -405,7 +405,7 @@ function piSignInMessage(agentDir: string | null | undefined, configuredBinary?:
               command,
               home: JSON.stringify(trimmed),
           })
-        : te('dialogs.agentAssistant.piSignIn', {command});
+        : te('dialogs.agentAssistant.piSignIn', { command });
 }
 
 function initialStatus(config: IAssistantInstanceConfig, previous?: IAssistantInstanceStatus): IAssistantInstanceStatus {
@@ -414,19 +414,19 @@ function initialStatus(config: IAssistantInstanceConfig, previous?: IAssistantIn
         id: config.id,
         driver: config.driver,
         label: assistantInstanceLabel(config),
-        ...(config.accentColor ? {accentColor: config.accentColor} : {}),
+        ...(config.accentColor ? { accentColor: config.accentColor } : {}),
         enabled: config.enabled,
         state: config.enabled ? (previous?.state ?? 'checking') : 'disabled',
         auth: previous?.auth ?? 'unknown',
-        ...(previous?.authLabel ? {authLabel: previous.authLabel} : {}),
-        ...(config.enabled && previous?.message ? {message: previous.message} : {}),
+        ...(previous?.authLabel ? { authLabel: previous.authLabel } : {}),
+        ...(config.enabled && previous?.message ? { message: previous.message } : {}),
         binaryPath: previous?.binaryPath ?? null,
         version: previous?.version ?? null,
         homePath: previous?.homePath ?? null,
         customEndpoint: previous?.customEndpoint ?? false,
         account: previous?.account ?? null,
         models: previous?.models ?? models,
-        ...(config.hiddenModels?.length ? {hiddenModels: [...config.hiddenModels]} : {}),
+        ...(config.hiddenModels?.length ? { hiddenModels: [...config.hiddenModels] } : {}),
         defaultModel: previous?.defaultModel ?? defaultModelOf(models, null, config.hiddenModels),
         checkedAt: previous?.checkedAt ?? null,
     };
@@ -440,14 +440,16 @@ function publishInstances() {
 }
 
 function instanceStatuses() {
-    return [...instances.values()].map((entry) => ({...entry.status}));
+    return [...instances.values()].map((entry) => ({ ...entry.status }));
 }
 
-function updateStatus(entry: IInstanceEntry, patch: Partial<IAssistantInstanceStatus>, options?: {trustedMessage?: boolean}) {
+function updateStatus(entry: IInstanceEntry, patch: Partial<IAssistantInstanceStatus>, options?: { trustedMessage?: boolean }) {
     const next = {
         ...entry.status,
         ...patch,
-        ...(patch.message ? {message: options?.trustedMessage ? patch.message : createAssistantErrorEnvelope(patch.message).message} : {}),
+        ...(patch.message
+            ? { message: options?.trustedMessage ? patch.message : createAssistantErrorEnvelope(patch.message).message }
+            : {}),
     };
     if (patch.message === undefined && 'message' in patch) {
         delete next.message;
@@ -555,7 +557,7 @@ async function syncInstancesNow() {
 
 async function probeEntry(entry: IInstanceEntry, signal: AbortSignal) {
     const startedAt = Date.now();
-    const {config} = entry;
+    const { config } = entry;
     if (!config.enabled) {
         updateStatus(entry, {
             state: 'disabled',
@@ -563,7 +565,7 @@ async function probeEntry(entry: IInstanceEntry, signal: AbortSignal) {
         });
         return;
     }
-    updateStatus(entry, {state: 'checking'});
+    updateStatus(entry, { state: 'checking' });
     let context;
     try {
         context = await resolveAssistantLaunchContext(config.id, binaryResolvers);
@@ -606,7 +608,7 @@ async function probeEntry(entry: IInstanceEntry, signal: AbortSignal) {
         const version = await identifyAssistantExecutable(config.driver, context.binaryPath, context.env, signal);
         signal.throwIfAborted();
         if (!version) {
-            throw new Error(te('dialogs.agentAssistant.invalidExecutable', {provider: ASSISTANT_DRIVER_LABELS[config.driver]}));
+            throw new Error(te('dialogs.agentAssistant.invalidExecutable', { provider: ASSISTANT_DRIVER_LABELS[config.driver] }));
         }
         if (config.driver === 'codex' && entry.codex) {
             const result = await entry.codex.probe(undefined, Math.max(1, ASSISTANT_MODEL_PROBE_DEADLINE_MS - (Date.now() - startedAt)));
@@ -636,12 +638,12 @@ async function probeEntry(entry: IInstanceEntry, signal: AbortSignal) {
                     ),
                     checkedAt: nowIso(),
                 },
-                {trustedMessage: useCliGuidance},
+                { trustedMessage: useCliGuidance },
             );
             return;
         }
         if (config.driver === 'pi') {
-            const {probePiAssistant} = await import('@electron/features/agent/piInstanceRuntime');
+            const { probePiAssistant } = await import('@electron/features/agent/piInstanceRuntime');
             const result = await probePiAssistant(
                 context,
                 await assistantCwd(),
@@ -671,11 +673,11 @@ async function probeEntry(entry: IInstanceEntry, signal: AbortSignal) {
                     defaultModel: defaultModelOf(mergedModels, result.defaultModel, entry.config.hiddenModels),
                     checkedAt: nowIso(),
                 },
-                {trustedMessage: useCliGuidance},
+                { trustedMessage: useCliGuidance },
             );
             return;
         }
-        const {discoverClaudeAssistantModels} = await import('@electron/features/agent/claudeAgentSdkAssistant');
+        const { discoverClaudeAssistantModels } = await import('@electron/features/agent/claudeAgentSdkAssistant');
         const cwd = await assistantCwd();
         signal.throwIfAborted();
         const result = await discoverClaudeAssistantModels(
@@ -717,7 +719,7 @@ async function probeEntry(entry: IInstanceEntry, signal: AbortSignal) {
                 defaultModel: defaultModelOf(models, result.models.find((model) => model.isDefault)?.id ?? null, entry.config.hiddenModels),
                 checkedAt: nowIso(),
             },
-            {trustedMessage: useCliGuidance},
+            { trustedMessage: useCliGuidance },
         );
     } catch (error) {
         if (signal.aborted) {
@@ -737,7 +739,7 @@ async function probeEntry(entry: IInstanceEntry, signal: AbortSignal) {
                 message: useCliGuidance ? claudeSignInMessage(context.env.CLAUDE_CONFIG_DIR, configuredBinary) : message,
                 checkedAt: nowIso(),
             },
-            {trustedMessage: useCliGuidance},
+            { trustedMessage: useCliGuidance },
         );
     }
 }
@@ -756,7 +758,7 @@ function startProbe(entry: IInstanceEntry, force = false) {
             }),
         )
         .finally(() => activeProbes.delete(entry));
-    activeProbes.set(entry, {controller, done});
+    activeProbes.set(entry, { controller, done });
 }
 
 // ---------------------------------------------------------------------------
@@ -774,11 +776,11 @@ function toItem(message: IPersistedAssistantMessage): IAssistantItem {
         createdAt: message.createdAt,
         text: message.text,
         status,
-        ...(message.attachments ? {attachments: message.attachments} : {}),
-        ...(message.toolName ? {toolName: message.toolName} : {}),
-        ...(message.toolDetail ? {toolDetail: message.toolDetail} : {}),
-        ...(message.completedAt ? {completedAt: message.completedAt} : {}),
-        ...(errorEnvelope ? {errorEnvelope} : {}),
+        ...(message.attachments ? { attachments: message.attachments } : {}),
+        ...(message.toolName ? { toolName: message.toolName } : {}),
+        ...(message.toolDetail ? { toolDetail: message.toolDetail } : {}),
+        ...(message.completedAt ? { completedAt: message.completedAt } : {}),
+        ...(errorEnvelope ? { errorEnvelope } : {}),
     };
 }
 
@@ -790,11 +792,11 @@ function toMessage(item: IAssistantItem): IPersistedAssistantMessage {
         createdAt: item.createdAt,
         turnId: item.turnId,
         status: item.status,
-        ...(item.attachments ? {attachments: item.attachments} : {}),
-        ...(item.toolName ? {toolName: item.toolName} : {}),
-        ...(item.toolDetail ? {toolDetail: item.toolDetail} : {}),
-        ...(item.completedAt ? {completedAt: item.completedAt} : {}),
-        ...(item.errorEnvelope ? {errorEnvelope: item.errorEnvelope} : {}),
+        ...(item.attachments ? { attachments: item.attachments } : {}),
+        ...(item.toolName ? { toolName: item.toolName } : {}),
+        ...(item.toolDetail ? { toolDetail: item.toolDetail } : {}),
+        ...(item.completedAt ? { completedAt: item.completedAt } : {}),
+        ...(item.errorEnvelope ? { errorEnvelope: item.errorEnvelope } : {}),
     };
 }
 
@@ -815,7 +817,7 @@ function persistedScope(session: IChatSession): IAgentAssistantChatScope {
 function persistedSession(session: IChatSession): IPersistedAssistantChatSession {
     return {
         provider: session.driver,
-        ...(session.instanceId === session.driver ? {} : {instanceId: session.instanceId}),
+        ...(session.instanceId === session.driver ? {} : { instanceId: session.instanceId }),
         scope: persistedScope(session),
         model: session.model,
         effort: session.effort,
@@ -893,7 +895,7 @@ function ensureSessionsReady() {
             }
         })
         .catch((error: unknown) => {
-            logger.warn('Assistant chats could not be recovered', {error: sanitizeAssistantProviderText(getErrorMessage(error))});
+            logger.warn('Assistant chats could not be recovered', { error: sanitizeAssistantProviderText(getErrorMessage(error)) });
         });
     return sessionsReady;
 }
@@ -1033,8 +1035,8 @@ async function resolveOrOpenSession(
     scope: IAgentAssistantChatScope,
     instanceId: string,
     windowId: number | null,
-    createSession?: (resolved: {sessionKey: string; baseKey: string; persisted: boolean}) => IChatSession,
-): Promise<{session: IChatSession | null; sessionKey: string; baseKey: string; persisted: boolean}> {
+    createSession?: (resolved: { sessionKey: string; baseKey: string; persisted: boolean }) => IChatSession,
+): Promise<{ session: IChatSession | null; sessionKey: string; baseKey: string; persisted: boolean }> {
     await ensureSessionsReady();
     const baseKey = assistantSessionKey(instanceId, scope.key);
     if (isWindowGone(windowId)) {
@@ -1184,7 +1186,7 @@ async function openSession(
 ) {
     const tabId = parseTabId(scope.tabId);
     const ownerKey = ownerKeyOf(windowId, tabId, entry.config.id);
-    const resolved = await resolveOrOpenSession(scope, entry.config.id, windowId, ({sessionKey, baseKey, persisted}) => ({
+    const resolved = await resolveOrOpenSession(scope, entry.config.id, windowId, ({ sessionKey, baseKey, persisted }) => ({
         key: sessionKey,
         baseKey,
         persisted,
@@ -1347,10 +1349,10 @@ function createBinding(session: IChatSession, windowId: number): IAssistantSessi
         tabId,
         documentSessionKey: session.scope.documentSessionKey ?? null,
         documentRef: session.scope.documentRef ?? null,
-        ...(session.scope.documentBackend === undefined ? {} : {documentBackend: session.scope.documentBackend}),
+        ...(session.scope.documentBackend === undefined ? {} : { documentBackend: session.scope.documentBackend }),
         documentInstanceId: session.scope.documentInstanceId ?? null,
         documentIdentity: session.scope.documentIdentity ?? null,
-        ...(session.scope.commandTarget === undefined ? {} : {commandTarget: {...session.scope.commandTarget}}),
+        ...(session.scope.commandTarget === undefined ? {} : { commandTarget: { ...session.scope.commandTarget } }),
     };
 }
 
@@ -1371,13 +1373,13 @@ setAssistantTurnSuccessorListener((binding, successor: IAgentCommandSuccessor) =
     }
     session.binding = {
         ...current,
-        commandTarget: {...successor.commandTarget},
-        documentIdentity: successor.documentIdentity && {...successor.documentIdentity},
+        commandTarget: { ...successor.commandTarget },
+        documentIdentity: successor.documentIdentity && { ...successor.documentIdentity },
     };
     session.scope = {
         ...session.scope,
-        commandTarget: {...successor.commandTarget},
-        documentIdentity: successor.documentIdentity && {...successor.documentIdentity},
+        commandTarget: { ...successor.commandTarget },
+        documentIdentity: successor.documentIdentity && { ...successor.documentIdentity },
     };
     setActiveAssistantMcpSessionScope(session.binding);
     return true;
@@ -1427,7 +1429,7 @@ function applyCodexItem(session: IChatSession, turnId: string, item: Record<stri
         id,
         turnId,
         createdAt: existing?.createdAt ?? nowIso(),
-        ...(completed ? {completedAt: nowIso()} : {}),
+        ...(completed ? { completedAt: nowIso() } : {}),
     };
     switch (item.type) {
         case 'agentMessage':
@@ -1537,7 +1539,7 @@ function codexListener(session: IChatSession): ICodexThreadListener {
                             usage: {
                                 inputTokens: last.inputTokens,
                                 outputTokens: last.outputTokens,
-                                ...(typeof last.cachedInputTokens === 'number' ? {cachedInputTokens: last.cachedInputTokens} : {}),
+                                ...(typeof last.cachedInputTokens === 'number' ? { cachedInputTokens: last.cachedInputTokens } : {}),
                             },
                         });
                     }
@@ -1557,7 +1559,7 @@ function codexListener(session: IChatSession): ICodexThreadListener {
                         finishTurn(
                             session,
                             'failed',
-                            turnError ?? session.pendingError ?? te('dialogs.agentAssistant.replyFailed', {provider: 'Codex'}),
+                            turnError ?? session.pendingError ?? te('dialogs.agentAssistant.replyFailed', { provider: 'Codex' }),
                         );
                     } else {
                         finishTurn(session, 'done');
@@ -1638,7 +1640,7 @@ function claudeCallbacks(session: IChatSession, claudeConfigDir: string | undefi
                 text: '',
                 toolName: activity.name.replace(`mcp__${ASSISTANT_MCP_SERVER_NAME}__`, ''),
                 status: activity.phase === 'running' ? 'streaming' : activity.phase,
-                ...(activity.phase !== 'running' ? {completedAt: nowIso()} : {}),
+                ...(activity.phase !== 'running' ? { completedAt: nowIso() } : {}),
             });
         },
         onUsage: (providerTurnId: string | null, usage: NonNullable<IAssistantTurn['usage']>) => {
@@ -1685,7 +1687,7 @@ function claudeCallbacks(session: IChatSession, claudeConfigDir: string | undefi
                             auth: 'unauthenticated',
                             message: useCliGuidance ? claudeSignInMessage(claudeConfigDir, configuredBinary) : message,
                         },
-                        {trustedMessage: useCliGuidance},
+                        { trustedMessage: useCliGuidance },
                     );
                 }
             }
@@ -1778,9 +1780,9 @@ function piCallbacks(session: IChatSession): IPiChatCallbacks {
                 createdAt: existing?.createdAt ?? nowIso(),
                 text: '',
                 toolName: activity.name,
-                ...(toolDetail ? {toolDetail} : {}),
+                ...(toolDetail ? { toolDetail } : {}),
                 status: activity.phase === 'running' ? 'streaming' : activity.phase,
-                ...(activity.phase !== 'running' ? {completedAt: nowIso()} : {}),
+                ...(activity.phase !== 'running' ? { completedAt: nowIso() } : {}),
             });
         },
         onUsage: (turnId, usage) => {
@@ -1818,7 +1820,7 @@ function resolveSelection(requested: IAssistantSelection | undefined): IAssistan
     if (!entry) {
         return null;
     }
-    const {models} = entry.status;
+    const { models } = entry.status;
     const visibleModels = visibleModelsOf(models, entry.config.hiddenModels);
     if (models.length > 0 && visibleModels.length === 0) {
         return {
@@ -1931,7 +1933,7 @@ export async function getAgentAssistantState(
         if (entry.config.enabled) {
             startProbe(entry, request?.probe === true);
         } else if (entry.status.state !== 'disabled') {
-            updateStatus(entry, {state: 'disabled'});
+            updateStatus(entry, { state: 'disabled' });
         }
     }
     return buildState(request?.scope, request?.selection, options?.windowId ?? null);
@@ -2054,7 +2056,7 @@ async function startCodexTurn(
         throw new TurnEndedError();
     }
     if (session.items.some((item) => item.kind === 'assistant') && !opened.resumed) {
-        addSystemNotice(session, te('dialogs.agentAssistant.freshContext', {provider: 'Codex'}));
+        addSystemNotice(session, te('dialogs.agentAssistant.freshContext', { provider: 'Codex' }));
     }
     session.providerThreadId = opened.threadId;
     let providerTurnId: string;
@@ -2126,11 +2128,12 @@ async function startClaudeTurn(
         session.claude = null;
     }
     if (!session.claude) {
-        const {ClaudeAgentAssistantSession, hasClaudeSessionTranscript} = await import('@electron/features/agent/claudeAgentSdkAssistant');
+        const { ClaudeAgentAssistantSession, hasClaudeSessionTranscript } =
+            await import('@electron/features/agent/claudeAgentSdkAssistant');
         const mcp = await embeddedMcpForSession(session);
         const resumable = session.providerThreadId !== null && (await hasClaudeSessionTranscript(context.env, session.providerThreadId));
         if (!resumable && session.items.some((item) => item.kind === 'assistant')) {
-            addSystemNotice(session, te('dialogs.agentAssistant.freshContext', {provider: 'Claude'}));
+            addSystemNotice(session, te('dialogs.agentAssistant.freshContext', { provider: 'Claude' }));
         }
         const claude = new ClaudeAgentAssistantSession({
             cwd: await assistantCwd(),
@@ -2200,7 +2203,7 @@ async function startPiTurn(
     }
     let created = false;
     if (!session.pi) {
-        const [{PiAssistantSession}, mcp, cwd] = await Promise.all([
+        const [{ PiAssistantSession }, mcp, cwd] = await Promise.all([
             import('@electron/features/agent/piInstanceRuntime'),
             embeddedMcpForSession(session),
             assistantCwd(),
@@ -2209,7 +2212,7 @@ async function startPiTurn(
             throw new TurnEndedError();
         }
         if (session.items.some((item) => item.kind === 'assistant')) {
-            addSystemNotice(session, te('dialogs.agentAssistant.freshContext', {provider: ASSISTANT_DRIVER_LABELS.pi}));
+            addSystemNotice(session, te('dialogs.agentAssistant.freshContext', { provider: ASSISTANT_DRIVER_LABELS.pi }));
         }
         session.pi = new PiAssistantSession({
             cwd,
@@ -2334,7 +2337,7 @@ async function sendAdmitted(request: IAssistantSendRequest, options: IAgentAssis
         createdAt: nowIso(),
         text: normalized.text,
         status: 'completed',
-        ...(normalized.attachments.length > 0 ? {attachments: normalized.attachments} : {}),
+        ...(normalized.attachments.length > 0 ? { attachments: normalized.attachments } : {}),
     });
     setTurn(session, {
         id: turnId,
@@ -2383,7 +2386,7 @@ async function sendAdmitted(request: IAssistantSendRequest, options: IAgentAssis
 
 export async function interruptAgentAssistant(request: IAssistantChatRequest, options?: IAgentAssistantWindowContext) {
     const windowId = options?.windowId ?? null;
-    const {session} = await resolveSessionForScope(request.scope, request.instanceId, windowId);
+    const { session } = await resolveSessionForScope(request.scope, request.instanceId, windowId);
     if (session) {
         await interruptActiveTurn(session);
     }
@@ -2405,7 +2408,7 @@ export async function resetAgentAssistantChat(request: IAssistantChatRequest, op
     const windowId = options?.windowId ?? null;
     const queueKey = tabAdmissionKey(parseTabId(request.scope.tabId), windowId, request.scope.key);
     return runTabAdmission(queueKey, async () => {
-        const {session} = await resolveSessionForScope(request.scope, request.instanceId, windowId);
+        const { session } = await resolveSessionForScope(request.scope, request.instanceId, windowId);
         if (session) {
             const eventTargetWindow = session.ownerWindowId;
             const eventTargetTab = session.ownerTabId;
@@ -2418,7 +2421,7 @@ export async function resetAgentAssistantChat(request: IAssistantChatRequest, op
             detachSessionOwnership(session);
             const emptyEvent = {
                 type: 'chat' as const,
-                ...(eventTargetTab ? {tabId: eventTargetTab} : {}),
+                ...(eventTargetTab ? { tabId: eventTargetTab } : {}),
                 chat: {
                     sessionKey: session.key,
                     scope: request.scope,
@@ -2484,7 +2487,7 @@ export async function disposeAgentAssistantTab(
             'after its tab closed',
         ),
     );
-    return {ok: true};
+    return { ok: true };
 }
 
 async function disposeWindowSessions(windowId: number) {

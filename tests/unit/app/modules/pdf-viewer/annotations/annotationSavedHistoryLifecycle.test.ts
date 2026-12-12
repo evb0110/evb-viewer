@@ -1,11 +1,11 @@
-import {describe, expect, it} from 'vitest';
-import {AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
-import type {AnnotationStore} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
-import {asAnnotationId, type AnnotationEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {normalizePdfNativeMutationSet} from '@contracts/nativePdfMutations';
-import {buildNativeMarkupMutationForSave} from '@app/modules/pdf-viewer/annotations/persistence/nativeMarkupProjection';
-import {mapPdfAnnotationParseEntity} from '@app/modules/pdf-viewer/runtime/sessions/mapPdfAnnotationParseEntity';
+import { describe, expect, it } from 'vitest';
+import { AnnotationApplication } from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import type { AnnotationStore } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+import { asAnnotationId, type AnnotationEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { normalizePdfNativeMutationSet } from '@contracts/nativePdfMutations';
+import { buildNativeMarkupMutationForSave } from '@app/modules/pdf-viewer/annotations/persistence/nativeMarkupProjection';
+import { mapPdfAnnotationParseEntity } from '@app/modules/pdf-viewer/runtime/sessions/mapPdfAnnotationParseEntity';
 
 const rect = {
     left: 0.2,
@@ -87,13 +87,13 @@ function edit(store: AnnotationStore, original: AnnotationEntity, step: number) 
     const id = original.identity.id;
     switch (original.kind) {
         case 'note':
-            return store.updateNote(id, {contents: `edit-${step}`});
+            return store.updateNote(id, { contents: `edit-${step}` });
         case 'text-box':
-            return store.updateTextBox(id, {text: `edit-${step}`});
+            return store.updateTextBox(id, { text: `edit-${step}` });
         case 'text-markup':
-            return store.updateTextMarkup(id, {contents: `edit-${step}`});
+            return store.updateTextMarkup(id, { contents: `edit-${step}` });
         case 'shape':
-            return store.updateShape(id, {strokeWidth: step + 2});
+            return store.updateShape(id, { strokeWidth: step + 2 });
         case 'placed-image':
             return store.updatePlacedImage(id, {
                 rect: {
@@ -184,7 +184,7 @@ describe('saved markup author history', () => {
         }
         const created = app.store.createTextMarkup({
             ...original,
-            identity: {id: original.identity.id},
+            identity: { id: original.identity.id },
             persistedRevision: -1,
             author: 'Анна כהן',
             color: '#ffd400',
@@ -197,7 +197,7 @@ describe('saved markup author history', () => {
             changedComments: comments,
             annotationWorkDirty: true,
         });
-        const hint = normalizePdfNativeMutationSet({markup}, 'mutations').markup!.hints[0]!;
+        const hint = normalizePdfNativeMutationSet({ markup }, 'mutations').markup!.hints[0]!;
         expect(hint.author).toBe(created.author);
         expect(hint.color).toBe('#ffd400');
         expect(hint.opacity).toBe(0.35);

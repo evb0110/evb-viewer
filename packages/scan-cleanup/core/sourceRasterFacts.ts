@@ -3,7 +3,7 @@
  * image as I1 (`inspect-scan-cleanup-pdf`) reports it. Mask rows carry their
  * parent image's object number.
  */
-import {isScanCleanupCompactLayeredRaster, type IDetectedPageRaster, type ISourceDpiDetectionResult} from '@evb/scan-cleanup/core/types';
+import { isScanCleanupCompactLayeredRaster, type IDetectedPageRaster, type ISourceDpiDetectionResult } from '@evb/scan-cleanup/core/types';
 
 export interface IScanCleanupRasterRow {
     pageNumber: number;
@@ -42,7 +42,7 @@ export function reduceScanCleanupRasterRows(rows: Iterable<IScanCleanupRasterRow
             width: number;
         }>
     >();
-    for (const {pageNumber, type, width, height, bitsPerComponent, objectId, xPpi, yPpi} of rows) {
+    for (const { pageNumber, type, width, height, bitsPerComponent, objectId, xPpi, yPpi } of rows) {
         const dpi = Math.max(Number.isFinite(xPpi) ? xPpi : 0, Number.isFinite(yPpi) ? yPpi : 0);
         const pixelArea = width * height;
         if (!Number.isFinite(pageNumber) || pageNumber <= 0) {

@@ -1,5 +1,5 @@
-import type {ICreateTabOptions, ITab} from '@app/types/tabs';
-import {clamp} from 'es-toolkit/math';
+import type { ICreateTabOptions, ITab } from '@app/types/tabs';
+import { clamp } from 'es-toolkit/math';
 import type {
     IEditorLayoutLeafNode,
     IEditorLayoutSplitNode,
@@ -7,23 +7,23 @@ import type {
     TEditorLayoutNode,
     TPaneDirection,
 } from '@contracts/editorPanes';
-import {createPaneId, parsePaneId} from '@contracts/editorPanes';
-import {createTabId, parseTabId, type TTabId} from '@contracts/windowTabs';
-import {removeLeafNode, replaceLeafWithSplit, updateLayoutSplitRatio} from '@app/modules/workspace-shell/editor-panes/layoutTree';
-import {findDirectionalPaneId} from '@app/modules/workspace-shell/editor-panes/findDirectionalPaneId';
-import {LEGACY_MIN_SPLIT_RATIO} from '@app/modules/workspace-shell/layout/resolveEditorPaneSplitBounds';
+import { createPaneId, parsePaneId } from '@contracts/editorPanes';
+import { createTabId, parseTabId, type TTabId } from '@contracts/windowTabs';
+import { removeLeafNode, replaceLeafWithSplit, updateLayoutSplitRatio } from '@app/modules/workspace-shell/editor-panes/layoutTree';
+import { findDirectionalPaneId } from '@app/modules/workspace-shell/editor-panes/findDirectionalPaneId';
+import { LEGACY_MIN_SPLIT_RATIO } from '@app/modules/workspace-shell/layout/resolveEditorPaneSplitBounds';
 import {
     arraysEqual,
     isEditorPanesStateNormalized,
     normalizeEditorPanesState,
 } from '@app/modules/workspace-shell/editor-panes/normalization';
-import type {IWorkspaceCheckpoint} from '@contracts/workspaceCheckpoint';
+import type { IWorkspaceCheckpoint } from '@contracts/workspaceCheckpoint';
 
 /**
  * The pane graph: tab ids, their order, panes and layout. A tab's document
  * lives in its document controller; `isTabEmpty` asks it.
  */
-export const useEditorPanesManager = (managerOptions: {isTabEmpty: (tabId: string) => boolean}) => {
+export const useEditorPanesManager = (managerOptions: { isTabEmpty: (tabId: string) => boolean }) => {
     const panes = useState<IEditorPaneState[]>('editorPanes:panes', () => []);
     const tabs = useState<ITab[]>('editorPanes:tabs', () => []);
     const layout = useState<TEditorLayoutNode | null>('editorPanes:layout', () => null);
@@ -117,7 +117,7 @@ export const useEditorPanesManager = (managerOptions: {isTabEmpty: (tabId: strin
     }
 
     function restoreWorkspaceCheckpointGraph(checkpoint: IWorkspaceCheckpoint) {
-        tabs.value = checkpoint.tabs.map((tab) => ({id: tab.tabId}));
+        tabs.value = checkpoint.tabs.map((tab) => ({ id: tab.tabId }));
         panes.value = checkpoint.panes.map((pane) => ({
             paneId: pane.paneId,
             tabIds: [...pane.tabIds],
@@ -290,7 +290,7 @@ export const useEditorPanesManager = (managerOptions: {isTabEmpty: (tabId: strin
             };
         }
 
-        const tab: ITab = {id: createTabId()};
+        const tab: ITab = { id: createTabId() };
         const tabId = parseTabId(tab.id);
         if (tabId === null) {
             throw new TypeError('Created tab ID is invalid');

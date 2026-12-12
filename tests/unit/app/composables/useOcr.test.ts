@@ -1,21 +1,21 @@
 import type * as TTypedI18nModule from '@app/composables/useTypedI18n';
 import type * as TAsyncHelpersModule from '@app/utils/asyncHelpers';
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {effectScope, ref, type EffectScope} from 'vue';
-import type {IOcrCompleteResult, IOcrDiagnostic, IOcrProgress} from '@contracts/electronApiOcr';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {TRequestId} from '@contracts/shared';
-import {requireEpochMs} from '@contracts/timestamps';
-import {MAX_OCR_RUN_REPORT_ITEMS} from '@app/utils/ocr/ocrTypes';
-import {cast} from '@tests/helpers/cast';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { effectScope, ref, type EffectScope } from 'vue';
+import type { IOcrCompleteResult, IOcrDiagnostic, IOcrProgress } from '@contracts/electronApiOcr';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { TRequestId } from '@contracts/shared';
+import { requireEpochMs } from '@contracts/timestamps';
+import { MAX_OCR_RUN_REPORT_ITEMS } from '@app/utils/ocr/ocrTypes';
+import { cast } from '@tests/helpers/cast';
 
 const ocr = vi.hoisted(() => {
     const progressListeners = new Set<(progress: IOcrProgress) => void>();
     const completeListeners = new Set<(result: IOcrCompleteResult) => void>();
-    const started: {requestId: TRequestId | null} = {requestId: null};
+    const started: { requestId: TRequestId | null } = { requestId: null };
     return {
         progressListeners,
         completeListeners,
@@ -24,10 +24,10 @@ const ocr = vi.hoisted(() => {
             getLanguages: vi.fn(async () => []),
             createSearchablePdf: vi.fn(async (_path: string, _pages: unknown, requestId: TRequestId) => {
                 started.requestId = requestId;
-                return {started: true, jobId: 'job-1', installed: []};
+                return { started: true, jobId: 'job-1', installed: [] };
             }),
-            cancel: vi.fn(async () => ({canceled: true})),
-            acknowledgeResultFile: vi.fn(async () => ({cleaned: true})),
+            cancel: vi.fn(async () => ({ canceled: true })),
+            acknowledgeResultFile: vi.fn(async () => ({ cleaned: true })),
             onProgress: (listener: (progress: IOcrProgress) => void) => {
                 progressListeners.add(listener);
                 return () => progressListeners.delete(listener);
@@ -41,12 +41,12 @@ const ocr = vi.hoisted(() => {
 });
 
 vi.mock('@app/utils/platform', () => ({
-    getPlatformAPI: () => ({ocr: ocr.capability}),
+    getPlatformAPI: () => ({ ocr: ocr.capability }),
     requestBrowserToolPanelPrewarm: vi.fn(),
 }));
-const browserLogger = vi.hoisted(() => ({debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn()}));
+const browserLogger = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 
-vi.mock('@app/utils/browserLogger', () => ({BrowserLogger: browserLogger}));
+vi.mock('@app/utils/browserLogger', () => ({ BrowserLogger: browserLogger }));
 vi.mock('@app/utils/asyncHelpers', async (importOriginal) => ({
     ...(await importOriginal<typeof TAsyncHelpersModule>()),
     waitForVisualFrames: async () => undefined,
@@ -59,10 +59,10 @@ vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     }),
 }));
 const toastAdd = vi.hoisted(() => vi.fn());
-vi.stubGlobal('useToast', () => ({add: toastAdd}));
+vi.stubGlobal('useToast', () => ({ add: toastAdd }));
 
-const {useOcr} = await import('@app/composables/useOcr');
-const {useOcrPopupPresenter} = await import('@app/modules/ocr-panel/runtime/useOcrPopupPresenter');
+const { useOcr } = await import('@app/composables/useOcr');
+const { useOcrPopupPresenter } = await import('@app/modules/ocr-panel/runtime/useOcrPopupPresenter');
 
 const documentRef = requireDocumentRef('browser://documents/ocr/book.pdf');
 
@@ -86,11 +86,11 @@ function existingTextSkipped(pageNumber: number): IOcrDiagnostic {
 
 /** Starts a ten-page run and returns its request id once the backend has it. */
 async function startRun(state: ReturnType<typeof useOcr>) {
-    state.settings.value = {...state.settings.value, pageRange: 'all'};
+    state.settings.value = { ...state.settings.value, pageRange: 'all' };
     ocr.started.requestId = null;
     const run = state.runOcr(1, 10, documentRef);
     await vi.waitFor(() => expect(ocr.started.requestId).not.toBeNull());
-    return {run, requestId: ocr.started.requestId!};
+    return { run, requestId: ocr.started.requestId! };
 }
 
 function emitProgress(progress: IOcrProgress) {
@@ -122,15 +122,15 @@ describe('useOcr run state', () => {
 
     it('counts the pages the backend recognizes and keeps the finished run report with warnings beside page errors', async () => {
         const state = mountOcr();
-        const {run, requestId} = await startRun(state);
+        const { run, requestId } = await startRun(state);
         expect(state.progress.value.totalPages).toBe(10);
 
         // Six of the ten pages kept their own text: the backend recognizes four.
-        emitProgress({requestId, phase: 'processing', status: 'running', currentPage: 3, processedCount: 2, totalPages: 4});
+        emitProgress({ requestId, phase: 'processing', status: 'running', currentPage: 3, processedCount: 2, totalPages: 4 });
         expect(state.progress.value.totalPages).toBe(4);
         expect(state.progressPercent.value).toBe(50);
 
-        emitProgress({requestId, phase: 'processing', status: 'running', currentPage: 9, processedCount: 4, totalPages: 4});
+        emitProgress({ requestId, phase: 'processing', status: 'running', currentPage: 9, processedCount: 4, totalPages: 4 });
         emitComplete({
             requestId,
             success: true,
@@ -164,7 +164,7 @@ describe('useOcr run state', () => {
 
     it('settles the last backend stage when a run that created its PDF ends', async () => {
         const state = mountOcr();
-        const {run, requestId} = await startRun(state);
+        const { run, requestId } = await startRun(state);
         emitProgress({
             requestId,
             phase: 'indexing',
@@ -188,14 +188,14 @@ describe('useOcr run state', () => {
         });
         await run;
 
-        expect(state.progress.value).toMatchObject({isRunning: false, status: 'idle', phase: null});
+        expect(state.progress.value).toMatchObject({ isRunning: false, status: 'idle', phase: null });
         expect(state.error.value).toBe('Scheduled pages 1-10: existing-text probe was unavailable under replace-all policy');
     });
 
     it('says creating the searchable PDF failed only for a run that did not create it', async () => {
         const state = mountOcr();
         const failed = await startRun(state);
-        emitComplete({requestId: failed.requestId, success: false, errors: ['Page 2: failed'], diagnostics: []});
+        emitComplete({ requestId: failed.requestId, success: false, errors: ['Page 2: failed'], diagnostics: [] });
         await failed.run;
         expect(state.error.value).toBe('errors.ocr.createSearchablePdf: Page 2: failed');
         expect(state.progress.value.phase).toBeNull();
@@ -209,7 +209,7 @@ describe('useOcr run state', () => {
                 code: 'OCR_WORKER_UNAVAILABLE',
                 message: 'Worker exited',
                 retryable: true,
-                details: {timestamp: requireEpochMs(1234)},
+                details: { timestamp: requireEpochMs(1234) },
             },
             diagnostics: [],
         });
@@ -219,10 +219,10 @@ describe('useOcr run state', () => {
 
     it('keeps a bounded number of errors and diagnostics and counts the rest', async () => {
         const state = mountOcr();
-        const {run, requestId} = await startRun(state);
-        const errors = Array.from({length: MAX_OCR_RUN_REPORT_ITEMS + 70}, (_, index) => `Page ${index + 1}: failed`);
-        const diagnostics = Array.from({length: MAX_OCR_RUN_REPORT_ITEMS + 20}, (_, index) => warning(index + 1));
-        emitComplete({requestId, success: false, errors, diagnostics});
+        const { run, requestId } = await startRun(state);
+        const errors = Array.from({ length: MAX_OCR_RUN_REPORT_ITEMS + 70 }, (_, index) => `Page ${index + 1}: failed`);
+        const diagnostics = Array.from({ length: MAX_OCR_RUN_REPORT_ITEMS + 20 }, (_, index) => warning(index + 1));
+        emitComplete({ requestId, success: false, errors, diagnostics });
         await run;
 
         const report = state.lastRunReport.value!;
@@ -233,7 +233,7 @@ describe('useOcr run state', () => {
         // A new run starts without the last run's report.
         const next = await startRun(state);
         expect(state.lastRunReport.value).toBeNull();
-        emitComplete({requestId: next.requestId, success: false, outcome: 'no-pages-to-process', errors: [], diagnostics: []});
+        emitComplete({ requestId: next.requestId, success: false, outcome: 'no-pages-to-process', errors: [], diagnostics: [] });
         await next.run;
         expect(state.lastRunReport.value?.outcome).toBe('no-pages-to-process');
     });
@@ -241,7 +241,7 @@ describe('useOcr run state', () => {
     // The completion the desktop job manager sends when every page read without words.
     it('tells the user a page kept its text when OCR read no words on it, without reporting a failure', async () => {
         const state = mountOcr();
-        const {run, requestId} = await startRun(state);
+        const { run, requestId } = await startRun(state);
         emitComplete({
             requestId,
             success: false,
@@ -271,7 +271,7 @@ describe('useOcr run state', () => {
             success: false,
             outcome: 'no-pages-to-process',
             errors: [],
-            diagnostics: Array.from({length: 198}, (_, index) => existingTextSkipped(index + 1)),
+            diagnostics: Array.from({ length: 198 }, (_, index) => existingTextSkipped(index + 1)),
         });
         await multi.run;
         expect(toastAdd).toHaveBeenLastCalledWith({
@@ -327,7 +327,7 @@ describe('useOcr run state', () => {
     });
 
     it("gives the assistant's ocr.status the model download counters and the retained report of each run", async () => {
-        ocr.capability.getLanguages.mockResolvedValue(cast([{code: 'eng', script: 'latin', direction: 'ltr', modelState: 'missing'}]));
+        ocr.capability.getLanguages.mockResolvedValue(cast([{ code: 'eng', script: 'latin', direction: 'ltr', modelState: 'missing' }]));
         scope = effectScope();
         const applyResult = vi.fn(async () => true);
         const presenter = scope.run(() =>
@@ -343,9 +343,9 @@ describe('useOcr run state', () => {
         )!;
         const startAgentRun = async () => {
             ocr.started.requestId = null;
-            const run = presenter.runOcrForAgent({pageRange: 'all', languages: ['eng'], supersessionPolicy: 'replace-evb', open: false});
+            const run = presenter.runOcrForAgent({ pageRange: 'all', languages: ['eng'], supersessionPolicy: 'replace-evb', open: false });
             await vi.waitFor(() => expect(ocr.started.requestId).not.toBeNull());
-            return {run, requestId: ocr.started.requestId!};
+            return { run, requestId: ocr.started.requestId! };
         };
 
         // A partly failed run: the model downloads, one page fails, one warns.
@@ -367,7 +367,7 @@ describe('useOcr run state', () => {
             totalPages: 10,
             modelDownload,
         });
-        expect(presenter.getAgentOcrSnapshot()).toMatchObject({isRunning: true, phase: 'model-prep', modelDownload, lastRun: null});
+        expect(presenter.getAgentOcrSnapshot()).toMatchObject({ isRunning: true, phase: 'model-prep', modelDownload, lastRun: null });
         emitProgress({
             requestId: first.requestId,
             phase: 'processing',
@@ -377,7 +377,7 @@ describe('useOcr run state', () => {
             totalPages: 3,
         });
         expect(presenter.getAgentOcrSnapshot().modelDownload).toBeNull();
-        const errors = Array.from({length: MAX_OCR_RUN_REPORT_ITEMS + 2}, (_, index) => `Page ${index + 1}: failed`);
+        const errors = Array.from({ length: MAX_OCR_RUN_REPORT_ITEMS + 2 }, (_, index) => `Page ${index + 1}: failed`);
         emitComplete({
             requestId: first.requestId,
             success: true,
@@ -408,8 +408,8 @@ describe('useOcr run state', () => {
 
         // The next run starts without the last report and ends with its own: every page blank.
         const second = await startAgentRun();
-        expect(presenter.getAgentOcrSnapshot()).toMatchObject({outcome: null, lastRun: null});
-        emitComplete({requestId: second.requestId, success: false, outcome: 'no-pages-to-process', errors: [], diagnostics: []});
+        expect(presenter.getAgentOcrSnapshot()).toMatchObject({ outcome: null, lastRun: null });
+        emitComplete({ requestId: second.requestId, success: false, outcome: 'no-pages-to-process', errors: [], diagnostics: [] });
         await expect(second.run).resolves.toMatchObject({
             ok: true,
             warning: 'ocr.noPagesToProcess',
@@ -436,24 +436,24 @@ describe('useOcr run state', () => {
             selectedLanguages: ['eng', 'ell', 'heb', 'rus'],
         };
 
-        const {run, requestId} = await startRun(state);
+        const { run, requestId } = await startRun(state);
         expect(ocr.capability.createSearchablePdf).toHaveBeenCalledWith(
             documentRef,
-            expect.objectContaining({languages: ['eng', 'ell', 'heb', 'rus']}),
+            expect.objectContaining({ languages: ['eng', 'ell', 'heb', 'rus'] }),
             requestId,
             expect.any(Object),
         );
-        emitComplete({requestId, success: false, outcome: 'no-pages-to-process', errors: [], diagnostics: []});
+        emitComplete({ requestId, success: false, outcome: 'no-pages-to-process', errors: [], diagnostics: [] });
         await run;
     });
 
     it.each([
-        {languages: [], label: 'empty selection'},
-        {languages: ['hebx'], label: 'unsupported code'},
-        {languages: [' eng '], label: 'untrimmed code'},
-        {languages: ['eng', 'eng'], label: 'duplicate codes'},
-        {languages: ['eng', 'rus', 'ell', 'heb', 'ara'], label: 'more than 4 languages'},
-    ])('rejects $label via validateOcrLanguageSelection before entering run progress', async ({languages}) => {
+        { languages: [], label: 'empty selection' },
+        { languages: ['hebx'], label: 'unsupported code' },
+        { languages: [' eng '], label: 'untrimmed code' },
+        { languages: ['eng', 'eng'], label: 'duplicate codes' },
+        { languages: ['eng', 'rus', 'ell', 'heb', 'ara'], label: 'more than 4 languages' },
+    ])('rejects $label via validateOcrLanguageSelection before entering run progress', async ({ languages }) => {
         const state = mountOcr();
         state.settings.value = {
             ...state.settings.value,

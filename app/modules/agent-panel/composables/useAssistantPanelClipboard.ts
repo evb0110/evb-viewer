@@ -1,20 +1,20 @@
-import type {TTranslateFn} from '@i18n-app';
-import {useRuntimeErrorReports} from '@app/composables/useRuntimeErrorReports';
-import {captureAssistantFailure} from '@app/modules/agent-panel/utils/assistantFailure';
-import {hasCommandShortcutModifiers, readShortcutKey} from '@app/utils/shortcutKey';
-import {defaultDocument, tryOnScopeDispose, useClipboard, useTimeoutFn} from '@vueuse/core';
+import type { TTranslateFn } from '@i18n-app';
+import { useRuntimeErrorReports } from '@app/composables/useRuntimeErrorReports';
+import { captureAssistantFailure } from '@app/modules/agent-panel/utils/assistantFailure';
+import { hasCommandShortcutModifiers, readShortcutKey } from '@app/utils/shortcutKey';
+import { defaultDocument, tryOnScopeDispose, useClipboard, useTimeoutFn } from '@vueuse/core';
 
-export const useAssistantPanelClipboard = (options: {t: TTranslateFn}) => {
+export const useAssistantPanelClipboard = (options: { t: TTranslateFn }) => {
     const copiedMessageId = ref<string | null>(null);
     const panelRef = ref<HTMLElement | null>(null);
-    const {reportRuntimeError} = useRuntimeErrorReports();
-    const {copy} = useClipboard();
+    const { reportRuntimeError } = useRuntimeErrorReports();
+    const { copy } = useClipboard();
     const copiedReset = useTimeoutFn(
         () => {
             copiedMessageId.value = null;
         },
         1800,
-        {immediate: false},
+        { immediate: false },
     );
 
     const isCopyShortcut = (event: KeyboardEvent) =>
@@ -46,7 +46,7 @@ export const useAssistantPanelClipboard = (options: {t: TTranslateFn}) => {
         const isInPanel =
             nodeInPanel(selection.anchorNode) ||
             nodeInPanel(selection.focusNode) ||
-            Array.from({length: selection.rangeCount}).some((_, index) => rangeIntersectsPanel(selection.getRangeAt(index)));
+            Array.from({ length: selection.rangeCount }).some((_, index) => rangeIntersectsPanel(selection.getRangeAt(index)));
         const text = isInPanel ? selection.toString() : '';
         return text.trim().length > 0 ? text : '';
     };

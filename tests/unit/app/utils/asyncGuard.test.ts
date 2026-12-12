@@ -1,5 +1,5 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {guardAsync} from '@app/utils/asyncGuard';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { guardAsync } from '@app/utils/asyncGuard';
 
 const loggerSpies = vi.hoisted(() => ({
     error: vi.fn(),
@@ -9,7 +9,7 @@ const loggerSpies = vi.hoisted(() => ({
     warn: vi.fn(),
 }));
 
-vi.mock('@app/utils/browserLogger', () => ({BrowserLogger: loggerSpies}));
+vi.mock('@app/utils/browserLogger', () => ({ BrowserLogger: loggerSpies }));
 
 describe('asyncGuard', () => {
     beforeEach(() => {
@@ -32,7 +32,7 @@ describe('asyncGuard', () => {
             'Failed to run task',
             expect.objectContaining({
                 category: 'background-diagnostic',
-                error: expect.objectContaining({message: 'boom'}),
+                error: expect.objectContaining({ message: 'boom' }),
             }),
         );
     });

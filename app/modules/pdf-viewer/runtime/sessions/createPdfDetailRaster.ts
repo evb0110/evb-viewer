@@ -1,6 +1,6 @@
-import type {Ref} from 'vue';
-import type {TPageNumber} from '@contracts/pageNumbers';
-import type {TPdfViewRotation} from '@contracts/shared';
+import type { Ref } from 'vue';
+import type { TPageNumber } from '@contracts/pageNumbers';
+import type { TPdfViewRotation } from '@contracts/shared';
 import type {
     IPdfPageRasterScheduler,
     IPdfRasterDemand,
@@ -14,11 +14,11 @@ import {
     type IPdfPageRegion,
     type usePdfCanvasRenderer,
 } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfCanvasRenderer';
-import type {TPdfPageResources} from '@app/modules/pdf-viewer/runtime/rendering/pdfPageResources';
-import {DEFAULT_MAX_RASTER_DIMENSION, resolveBoundedRasterDimensions} from '@app/modules/document-viewer/public';
-import {resolvePdfPagePixelGrid, resolvePdfRegionPixelDimensions} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
-import type {IPdfLayerRenderResult} from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
-import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
+import type { TPdfPageResources } from '@app/modules/pdf-viewer/runtime/rendering/pdfPageResources';
+import { DEFAULT_MAX_RASTER_DIMENSION, resolveBoundedRasterDimensions } from '@app/modules/document-viewer/public';
+import { resolvePdfPagePixelGrid, resolvePdfRegionPixelDimensions } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
+import type { IPdfLayerRenderResult } from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
+import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
 
 const SCALE_RELATIVE_TOLERANCE = 0.000_1;
 // A side keeps at most half the visible size as margin, so a pan renders at
@@ -78,7 +78,7 @@ export function resolvePdfDetailArea(input: {
     baseDensity: number;
     current: IPdfPageRegion | null;
 }): IPdfPageRegion | 'current' | null {
-    const {visible, current} = input;
+    const { visible, current } = input;
     if (current && current.x0 <= visible.x0 && current.y0 <= visible.y0 && current.x1 >= visible.x1 && current.y1 >= visible.y1) {
         const isLopsided = (before: number, after: number, startsInside: boolean, endsInside: boolean) =>
             (startsInside && after > MAX_MARGIN_IMBALANCE * before) || (endsInside && before > MAX_MARGIN_IMBALANCE * after);
@@ -295,7 +295,7 @@ export function createPdfDetailRaster(options: {
                     base: job.base,
                 },
                 maxCanvasPixels: options.budgetPixels,
-                ...(options.maxCanvasDimension === undefined ? {} : {maxCanvasDimension: options.maxCanvasDimension}),
+                ...(options.maxCanvasDimension === undefined ? {} : { maxCanvasDimension: options.maxCanvasDimension }),
                 hiddenAnnotationIds: options.getHiddenAnnotationIds,
                 onContextLost: (canvas) => {
                     contextLostKeys.add(job.demand.renderKey);
@@ -324,7 +324,7 @@ export function createPdfDetailRaster(options: {
         start: (prepared) => prepared.render.startRender(),
         additionalResourceBytes: (prepared) => prepared.render.additionalResourceBytes,
         commit(prepared, _demand, commitRaster) {
-            const {job, render} = prepared;
+            const { job, render } = prepared;
             const host = options.getMountedTarget(job.pageNumber)?.detailHost;
             if (!host || !isJobCurrent(job)) {
                 return false;

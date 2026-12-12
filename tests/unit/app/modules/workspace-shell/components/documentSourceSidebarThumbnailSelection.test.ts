@@ -2,15 +2,15 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {defineComponent, h, nextTick, shallowRef} from 'vue';
-import type {PropType} from 'vue';
-import {requireDocumentRef} from '@contracts/documentRef';
-import type {IDocumentBookmarkTreeItem} from '@app/modules/document-viewer/bookmarks/documentBookmarks';
-import type {IDocumentPageSource, IDocumentRenderLease} from '@app/modules/document-viewer/public';
-import type {TDocumentSidebarTab} from '@app/modules/document-viewer/sidebar/documentSidebarTabs';
-import type {IDocumentThumbnailCommittedState} from '@app/modules/document-viewer/thumbnails/createDocumentThumbnailScheduler';
-import type {IDocumentThumbnailVirtualItem} from '@app/modules/document-viewer/thumbnails/useDocumentThumbnailController';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { defineComponent, h, nextTick, shallowRef } from 'vue';
+import type { PropType } from 'vue';
+import { requireDocumentRef } from '@contracts/documentRef';
+import type { IDocumentBookmarkTreeItem } from '@app/modules/document-viewer/bookmarks/documentBookmarks';
+import type { IDocumentPageSource, IDocumentRenderLease } from '@app/modules/document-viewer/public';
+import type { TDocumentSidebarTab } from '@app/modules/document-viewer/sidebar/documentSidebarTabs';
+import type { IDocumentThumbnailCommittedState } from '@app/modules/document-viewer/thumbnails/createDocumentThumbnailScheduler';
+import type { IDocumentThumbnailVirtualItem } from '@app/modules/document-viewer/thumbnails/useDocumentThumbnailController';
 import DocumentSourceSidebar from '@app/modules/workspace-shell/components/DocumentSourceSidebar.vue';
 import {
     createDocumentSearchSessionDouble,
@@ -48,7 +48,7 @@ vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     useTypedI18n: () => ({
         t: (key: string) => key,
-        locale: {value: 'en'},
+        locale: { value: 'en' },
     }),
 }));
 
@@ -57,7 +57,7 @@ function stub(marker: string) {
         default: defineComponent({
             inheritAttrs: false,
             setup:
-                (_props, {attrs, slots}) =>
+                (_props, { attrs, slots }) =>
                 () =>
                     h(
                         'div',
@@ -87,7 +87,7 @@ vi.mock('@app/components/document-viewer/DocumentBookmarkTree.vue', async () => 
             },
             emits: ['activate'],
             setup:
-                (props, {emit}) =>
+                (props, { emit }) =>
                 () =>
                     vue.h(
                         'div',
@@ -122,9 +122,9 @@ vi.mock('@app/components/sidebar/AppSidebarShell.vue', async () => {
             },
             emits: ['update:model-value'],
             setup:
-                (_props, {slots}) =>
+                (_props, { slots }) =>
                 () =>
-                    vue.h('aside', {'data-shell-stub': ''}, slots.default?.()),
+                    vue.h('aside', { 'data-shell-stub': '' }, slots.default?.()),
         }),
     };
 });
@@ -154,7 +154,7 @@ function createSource(): IDocumentPageSource {
                     },
                 ]),
         },
-        thumbnailProvider: {renderThumbnail: vi.fn(async () => createSurfaceLease())},
+        thumbnailProvider: { renderThumbnail: vi.fn(async () => createSurfaceLease()) },
         getPageMetrics: vi.fn(async () => ({
             widthPoints: 500,
             heightPoints: 700,
@@ -230,7 +230,7 @@ async function mountSidebar(tab: TDocumentSidebarTab) {
                             required: true,
                         },
                     },
-                    setup: (props) => () => h('span', {'data-icon': props.name}),
+                    setup: (props) => () => h('span', { 'data-icon': props.name }),
                 }),
             );
         },
@@ -259,7 +259,7 @@ describe('DocumentSourceSidebar thumbnail selection', () => {
     it('forwards the ctrl-click that selected a thumbnail row', async () => {
         const sidebar = await mountSidebar('thumbnails');
 
-        const click = clickRow(sidebar.host, 2, {ctrlKey: true});
+        const click = clickRow(sidebar.host, 2, { ctrlKey: true });
 
         expect(sidebar.navigations).toHaveLength(1);
         expect(sidebar.navigations[0]?.pageNumber).toBe(2);
@@ -271,7 +271,7 @@ describe('DocumentSourceSidebar thumbnail selection', () => {
         const sidebar = await mountSidebar('bookmarks');
 
         const row = sidebar.host.querySelector<HTMLElement>('[data-bookmark-row]');
-        row?.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+        row?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
         await nextTick();
 
         expect(sidebar.navigations).toEqual([

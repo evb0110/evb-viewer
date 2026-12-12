@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {resolveWheelTargetPage} from '@app/modules/document-viewer/single-page-wheel/singlePageWheelNavigation';
+import { describe, expect, it } from 'vitest';
+import { resolveWheelTargetPage } from '@app/modules/document-viewer/single-page-wheel/singlePageWheelNavigation';
 
 describe('singlePageWheelNavigation', () => {
     it('moves one page in single-page mode and one spread in facing modes', () => {

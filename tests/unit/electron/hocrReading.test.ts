@@ -1,9 +1,9 @@
-import {readFileSync} from 'node:fs';
-import {join} from 'node:path';
-import {gunzipSync} from 'node:zlib';
-import {describe, expect, it} from 'vitest';
-import {hocrPagesToLines, hocrWordText, readHocrLines, readHocrPages, type IHocrPage} from '@ocr-core/hocrReading';
-import {buildOcrPageLayer, ocrPageLayerWords} from '@ocr-core/ocrPageLayer';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
+import { describe, expect, it } from 'vitest';
+import { hocrPagesToLines, hocrWordText, readHocrLines, readHocrPages, type IHocrPage } from '@ocr-core/hocrReading';
+import { buildOcrPageLayer, ocrPageLayerWords } from '@ocr-core/ocrPageLayer';
 
 const RLM = '\u200F';
 const LRM = '\u200E';
@@ -57,7 +57,7 @@ function readLines(hocr: string) {
 
 describe('readHocrPages', () => {
     it.each([
-        {label: 'keeps a word with repeated bbox whitespace', box: '10  0 40 20', attributes: '', text: 'word', expected: 'word'},
+        { label: 'keeps a word with repeated bbox whitespace', box: '10  0 40 20', attributes: '', text: 'word', expected: 'word' },
         {
             label: 'inherits RTL when the word direction is auto',
             box: '10 0 40 20',
@@ -72,15 +72,15 @@ describe('readHocrPages', () => {
             text: 'µ',
             expected: 'μ',
         },
-    ])('$label in the structured page layer', ({box, attributes, text, expected}) => {
+    ])('$label in the structured page layer', ({ box, attributes, text, expected }) => {
         const hocr = hocrDocument(
             page(`<p class='ocr_par' dir='rtl'>
 ${line(1, 'bbox 0 0 80 20', [word(1, box, 95, text, attributes)])}
 </p>`),
         );
-        const layer = buildOcrPageLayer(readHocrPages(hocr), {width: 1600, height: 400});
+        const layer = buildOcrPageLayer(readHocrPages(hocr), { width: 1600, height: 400 });
 
-        expect(ocrPageLayerWords(layer)).toEqual([{text: expected, bbox: [10, 0, 40, 20], direction: 'rtl', spaceAfter: false}]);
+        expect(ocrPageLayerWords(layer)).toEqual([{ text: expected, bbox: [10, 0, 40, 20], direction: 'rtl', spaceAfter: false }]);
     });
 
     it('reads the page, block, paragraph, line and word hierarchy Tesseract writes without character boxes', () => {
@@ -119,22 +119,22 @@ ${line(3, 'bbox 1001 260 1518 335; baseline -0.002 -8', [
                                         kind: 'line',
                                         box: [81, 67, 1109, 124],
                                         letterHeight: 57,
-                                        baseline: {slope: 0, intercept: -14},
+                                        baseline: { slope: 0, intercept: -14 },
                                         direction: 'ltr',
                                         lang: 'eng',
                                         words: [
-                                            {text: 'The', box: [81, 67, 177, 110], confidence: 96, direction: 'ltr', lang: 'eng'},
-                                            {text: 'quick', box: [198, 67, 342, 124], confidence: 93, direction: 'ltr', lang: 'eng'},
+                                            { text: 'The', box: [81, 67, 177, 110], confidence: 96, direction: 'ltr', lang: 'eng' },
+                                            { text: 'quick', box: [198, 67, 342, 124], confidence: 93, direction: 'ltr', lang: 'eng' },
                                         ],
                                     },
                                     {
                                         kind: 'line',
                                         box: [81, 177, 725, 234],
                                         letterHeight: 57,
-                                        baseline: {slope: 0.001, intercept: -1},
+                                        baseline: { slope: 0.001, intercept: -1 },
                                         direction: 'ltr',
                                         lang: 'eng',
-                                        words: [{text: 'fox', box: [81, 177, 162, 220], confidence: 17, direction: 'ltr', lang: 'eng'}],
+                                        words: [{ text: 'fox', box: [81, 177, 162, 220], confidence: 17, direction: 'ltr', lang: 'eng' }],
                                     },
                                 ],
                             },
@@ -152,12 +152,12 @@ ${line(3, 'bbox 1001 260 1518 335; baseline -0.002 -8', [
                                         kind: 'line',
                                         box: [1001, 260, 1518, 335],
                                         letterHeight: 57,
-                                        baseline: {slope: -0.002, intercept: -8},
+                                        baseline: { slope: -0.002, intercept: -8 },
                                         direction: 'rtl',
                                         lang: 'ara',
                                         words: [
-                                            {text: 'الحمد', box: [1410, 263, 1516, 300], confidence: 92, direction: 'rtl', lang: 'ara'},
-                                            {text: 'PDF', box: [1001, 260, 1089, 300], confidence: 46, direction: 'ltr', lang: 'eng'},
+                                            { text: 'الحمد', box: [1410, 263, 1516, 300], confidence: 92, direction: 'rtl', lang: 'ara' },
+                                            { text: 'PDF', box: [1001, 260, 1089, 300], confidence: 46, direction: 'ltr', lang: 'eng' },
                                         ],
                                     },
                                 ],
@@ -186,17 +186,17 @@ ${line(2, 'bbox 0 100 900 200; baseline 0 -5', [word(5, '0 100 200 200', 90, 'pl
    </div>`),
         );
 
-        expect(readWords(hocr).map(({text, direction, lang}) => ({text, direction, lang}))).toEqual([
-            {text: 'שלום', direction: 'rtl', lang: 'heb'},
-            {text: 'Viewer', direction: 'rtl', lang: 'eng'},
-            {text: '2024', direction: 'ltr', lang: 'heb'},
-            {text: 'עולם', direction: 'rtl', lang: 'yid'},
-            {text: 'plain', direction: 'ltr', lang: undefined},
-            {text: 'שלום', direction: 'rtl', lang: undefined},
+        expect(readWords(hocr).map(({ text, direction, lang }) => ({ text, direction, lang }))).toEqual([
+            { text: 'שלום', direction: 'rtl', lang: 'heb' },
+            { text: 'Viewer', direction: 'rtl', lang: 'eng' },
+            { text: '2024', direction: 'ltr', lang: 'heb' },
+            { text: 'עולם', direction: 'rtl', lang: 'yid' },
+            { text: 'plain', direction: 'ltr', lang: undefined },
+            { text: 'שלום', direction: 'rtl', lang: undefined },
         ]);
-        expect(readLines(hocr).map(({direction, lang}) => ({direction, lang}))).toEqual([
-            {direction: 'rtl', lang: 'heb'},
-            {direction: 'ltr', lang: undefined},
+        expect(readLines(hocr).map(({ direction, lang }) => ({ direction, lang }))).toEqual([
+            { direction: 'rtl', lang: 'heb' },
+            { direction: 'ltr', lang: undefined },
         ]);
         expect(Object.hasOwn(readLines(hocr)[1]!, 'lang')).toBe(false);
     });
@@ -217,14 +217,14 @@ ${line(7, 'bbox 300 300 400 900; textangle 180; baseline 0 -3', [word(7, '300 30
         );
 
         const lines = readLines(hocr);
-        expect(lines.map(({baseline, textAngle}) => ({baseline, textAngle}))).toEqual([
-            {baseline: {slope: 0.003, intercept: -13}, textAngle: undefined},
-            {baseline: {slope: -0.041, intercept: 1.5}, textAngle: undefined},
-            {baseline: {slope: 0, intercept: 0}, textAngle: undefined},
-            {baseline: undefined, textAngle: 90},
-            {baseline: undefined, textAngle: 270},
-            {baseline: undefined, textAngle: undefined},
-            {baseline: undefined, textAngle: 180},
+        expect(lines.map(({ baseline, textAngle }) => ({ baseline, textAngle }))).toEqual([
+            { baseline: { slope: 0.003, intercept: -13 }, textAngle: undefined },
+            { baseline: { slope: -0.041, intercept: 1.5 }, textAngle: undefined },
+            { baseline: { slope: 0, intercept: 0 }, textAngle: undefined },
+            { baseline: undefined, textAngle: 90 },
+            { baseline: undefined, textAngle: 270 },
+            { baseline: undefined, textAngle: undefined },
+            { baseline: undefined, textAngle: 180 },
         ]);
         // Tesseract rounds tiny slopes to `-0`; the reader's zero is a plain zero.
         expect(Object.is(lines[2]!.baseline!.slope, 0)).toBe(true);
@@ -384,7 +384,7 @@ ${word(6, '0 900 50 950', 90, 'pageless')}`);
                                     kind: 'line',
                                     box: [0, 900, 50, 950],
                                     direction: 'ltr',
-                                    words: [{text: 'pageless', box: [0, 900, 50, 950], confidence: 90, direction: 'ltr'}],
+                                    words: [{ text: 'pageless', box: [0, 900, 50, 950], confidence: 90, direction: 'ltr' }],
                                 },
                             ],
                         },

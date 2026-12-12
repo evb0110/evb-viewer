@@ -1,19 +1,19 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {effectScope, computed, ref, nextTick} from 'vue';
-import {useWorkspaceAnnotationSession} from '@app/modules/workspace-shell/composables/useWorkspaceAnnotationSession';
-import {ANNOTATION_NOTE_SAVE_DEBOUNCE_MS} from '@app/constants/timeouts';
-import {requireEpochMs} from '@contracts/timestamps';
-import {asAnnotationId} from '@app/modules/pdf-viewer/public';
-import {createPdfDocumentAnnotations} from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {createComment, createHarness} from '@tests/unit/app/modules/workspace-shell/composables/useAnnotationNoteWindowsTestFixtures';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { effectScope, computed, ref, nextTick } from 'vue';
+import { useWorkspaceAnnotationSession } from '@app/modules/workspace-shell/composables/useWorkspaceAnnotationSession';
+import { ANNOTATION_NOTE_SAVE_DEBOUNCE_MS } from '@app/constants/timeouts';
+import { requireEpochMs } from '@contracts/timestamps';
+import { asAnnotationId } from '@app/modules/pdf-viewer/public';
+import { createPdfDocumentAnnotations } from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { createComment, createHarness } from '@tests/unit/app/modules/workspace-shell/composables/useAnnotationNoteWindowsTestFixtures';
 
-vi.mock('@app/composables/useFailureToast', () => ({useFailureToast: () => ({presentNoticeToast: vi.fn()})}));
+vi.mock('@app/composables/useFailureToast', () => ({ useFailureToast: () => ({ presentNoticeToast: vi.fn() }) }));
 
 describe('useAnnotationNoteWindows', () => {
     it('keeps a recovered note draft until its canonical comment projection arrives', async () => {
-        const {deps, windows} = createHarness();
+        const { deps, windows } = createHarness();
         const comment = deps.annotationComments.value[0]!;
         deps.annotationComments.value = [];
 
@@ -36,7 +36,7 @@ describe('useAnnotationNoteWindows', () => {
     });
 
     it('captures only completed dirty note drafts with an independent generation', () => {
-        const {windows} = createHarness();
+        const { windows } = createHarness();
 
         windows.handleOpenAnnotationNote(createComment());
         windows.updateAnnotationNoteText('ann:0:note-1:0', 'Typed note');
@@ -56,7 +56,7 @@ describe('useAnnotationNoteWindows', () => {
     });
 
     it('keeps a note dirty when the draft changes during an asynchronous save', async () => {
-        const {deps, windows} = createHarness(
+        const { deps, windows } = createHarness(
             createComment({
                 source: 'pdf',
                 annotationName: null,
@@ -99,7 +99,7 @@ describe('useAnnotationNoteWindows', () => {
             source: 'editor',
             text: 'Initial note',
         });
-        const {deps, windows} = createHarness(comment);
+        const { deps, windows } = createHarness(comment);
 
         windows.handleOpenAnnotationNote(comment);
         const note = windows.findAnnotationNoteWindow('ann:0:pdfjs_internal_editor_0');
@@ -125,7 +125,7 @@ describe('useAnnotationNoteWindows', () => {
             uid: 'pdfjs_internal_editor_0',
             source: 'editor',
         });
-        const {deps, windows} = createHarness(comment);
+        const { deps, windows } = createHarness(comment);
 
         deps.updateAnnotationCommentInViewer.mockReturnValue(false);
 
@@ -147,7 +147,7 @@ describe('useAnnotationNoteWindows', () => {
     });
 
     it('keeps the exact draft dirty when asynchronous viewer persistence rejects', async () => {
-        const {deps, windows} = createHarness();
+        const { deps, windows } = createHarness();
         deps.updateAnnotationCommentInViewer.mockImplementation(() => Promise.reject(new Error('viewer unavailable')) as never);
 
         windows.handleOpenAnnotationNote(deps.annotationComments.value[0]!);
@@ -169,7 +169,7 @@ describe('useAnnotationNoteWindows', () => {
         async (failureKind) => {
             let retry: (() => void) | undefined;
             const committed: string[] = [];
-            const {deps, windows} = createHarness(createComment(), {
+            const { deps, windows } = createHarness(createComment(), {
                 reportNoteFailure: (input) => {
                     retry = input.retry;
                     return {
@@ -224,7 +224,7 @@ describe('useAnnotationNoteWindows', () => {
                 draftText: 'Reopened draft',
                 dirty: true,
             });
-            await windows.closeAllAnnotationNotes({saveIfDirty: false});
+            await windows.closeAllAnnotationNotes({ saveIfDirty: false });
         },
     );
 
@@ -232,7 +232,7 @@ describe('useAnnotationNoteWindows', () => {
         vi.useFakeTimers();
         const comment = createComment();
         const noteId = 'ann:0:note-1:0';
-        const {deps, windows} = createHarness(comment);
+        const { deps, windows } = createHarness(comment);
         // The viewer can only write a note its store holds.
         deps.updateAnnotationCommentInViewer.mockImplementation((id) =>
             deps.annotationComments.value.some((candidate) => candidate.appAnnotationId === id),
@@ -276,7 +276,7 @@ describe('useAnnotationNoteWindows', () => {
     it('closes a dirty window when its note is explicitly deleted, and does not reopen it', async () => {
         const comment = createComment();
         const noteId = 'ann:0:note-1:0';
-        const {deps, windows} = createHarness(comment);
+        const { deps, windows } = createHarness(comment);
 
         windows.handleOpenAnnotationNote(comment);
         windows.updateAnnotationNoteText(noteId, 'Typed before the deletion');
@@ -319,7 +319,7 @@ describe('useAnnotationNoteWindows', () => {
                 height: 0.0016,
             },
         });
-        const {deps, windows} = createHarness(existingPdfNote);
+        const { deps, windows } = createHarness(existingPdfNote);
         deps.annotationComments.value = [existingPdfNote, newEditorNote];
         deps.updateAnnotationCommentInViewer.mockImplementation((annotationId, text) => {
             deps.annotationComments.value = deps.annotationComments.value.map((comment) =>
@@ -385,7 +385,7 @@ describe('useAnnotationNoteWindows', () => {
             markerRect: movedRect,
             modifiedAt: requireEpochMs(200),
         });
-        const {deps, windows} = createHarness(original);
+        const { deps, windows } = createHarness(original);
 
         windows.handleOpenAnnotationNote(original);
         deps.annotationComments.value = [moved];
@@ -428,7 +428,7 @@ describe('useAnnotationNoteWindows', () => {
                 height: 0.001,
             },
         });
-        const {deps, windows} = createHarness(transient);
+        const { deps, windows } = createHarness(transient);
 
         windows.handleOpenAnnotationNote(transient);
         deps.annotationComments.value = [unrelated];
@@ -464,7 +464,7 @@ describe('useAnnotationNoteWindows', () => {
             subtype: 'FreeText',
             markerRect,
         });
-        const {deps, windows} = createHarness(openEditorNote);
+        const { deps, windows } = createHarness(openEditorNote);
 
         windows.handleOpenAnnotationNote(openEditorNote);
         windows.updateAnnotationNoteText('ann:0:pdfjs_internal_editor_0', 'Dirty draft of the open note');
@@ -514,7 +514,7 @@ describe('useAnnotationNoteWindows', () => {
                 height: 0.001,
             },
         });
-        const {deps, windows} = createHarness(transient);
+        const { deps, windows } = createHarness(transient);
 
         windows.handleOpenAnnotationNote(transient);
         deps.annotationComments.value = [persisted];
@@ -567,7 +567,7 @@ describe('useAnnotationNoteWindows', () => {
         });
 
         it('submits the latest draft as soon as a save that blocked the debounce settles', async () => {
-            const {deps, windows, settle, typeText} = createAsyncSaveHarness();
+            const { deps, windows, settle, typeText } = createAsyncSaveHarness();
 
             await typeText('First draft');
             await vi.advanceTimersByTimeAsync(ANNOTATION_NOTE_SAVE_DEBOUNCE_MS);
@@ -597,7 +597,7 @@ describe('useAnnotationNoteWindows', () => {
         });
 
         it('answers a Save made mid-flight once the draft typed since is stored', async () => {
-            const {deps, windows, settle, typeText} = createAsyncSaveHarness();
+            const { deps, windows, settle, typeText } = createAsyncSaveHarness();
 
             await typeText('First draft');
             await vi.advanceTimersByTimeAsync(ANNOTATION_NOTE_SAVE_DEBOUNCE_MS);
@@ -619,7 +619,7 @@ describe('useAnnotationNoteWindows', () => {
         });
 
         it('surfaces a rejected save to a joined request without retrying the same draft', async () => {
-            const {deps, rejections, windows, typeText} = createAsyncSaveHarness();
+            const { deps, rejections, windows, typeText } = createAsyncSaveHarness();
 
             await typeText('First draft');
             await vi.advanceTimersByTimeAsync(ANNOTATION_NOTE_SAVE_DEBOUNCE_MS);
@@ -676,7 +676,7 @@ describe('useAnnotationNoteWindows', () => {
         });
 
         it('discards a hosted note by saving empty text and then closing its window', async () => {
-            const {deps, settleRequest, windows} = createClosingHarness();
+            const { deps, settleRequest, windows } = createClosingHarness();
 
             const discarding = windows.discardAnnotationNote(noteId);
             await nextTick();
@@ -692,7 +692,7 @@ describe('useAnnotationNoteWindows', () => {
         });
 
         it('keeps the window and its error when discarding a hosted note fails to save', async () => {
-            const {settleRequest, windows} = createClosingHarness();
+            const { settleRequest, windows } = createClosingHarness();
 
             const discarding = windows.discardAnnotationNote(noteId);
             await nextTick();
@@ -704,7 +704,7 @@ describe('useAnnotationNoteWindows', () => {
 
         it('keeps a note opened while a close-all was still draining its saves', async () => {
             const otherId = 'ann:1:note-2:0';
-            const {deps, settleRequest, typeText, windows} = createClosingHarness();
+            const { deps, settleRequest, typeText, windows } = createClosingHarness();
 
             await typeText('Draft A');
             const closing = windows.closeAllAnnotationNotes();
@@ -798,7 +798,7 @@ describe('useAnnotationNoteWindows', () => {
         });
 
         it('leaves a note retained past teardown untouched when its save fulfils', async () => {
-            const {scope, settleRequest, typeText, windows} = createScopedAsyncSaveHarness();
+            const { scope, settleRequest, typeText, windows } = createScopedAsyncSaveHarness();
 
             await typeText('Draft A');
             const retained = windows.findAnnotationNoteWindow(noteId);
@@ -850,7 +850,7 @@ describe('document unsaved annotation state', () => {
         )!;
         const session = scope.run(() =>
             useWorkspaceAnnotationSession({
-                views: {pdfViewer: computed(() => null)},
+                views: { pdfViewer: computed(() => null) },
                 pdfDocument: ref(null),
                 documentAnnotations,
                 reportNoteFailure: vi.fn(),
@@ -860,7 +860,7 @@ describe('document unsaved annotation state', () => {
         const createStoredNote = (id: string) => {
             documentAnnotations.application.value.store.createNote({
                 kind: 'note',
-                identity: {id: asAnnotationId(id)},
+                identity: { id: asAnnotationId(id) },
                 pageIndex: requirePageIndex(0),
                 revision: 0,
                 persistedRevision: -1,
@@ -922,7 +922,7 @@ describe('document unsaved annotation state', () => {
             session.updateAnnotationNoteText(other.appAnnotationId!, 'Initial note');
             expect(session.hasUnsavedAnnotationChanges.value).toBe(false);
 
-            session.handleAnnotationModified({forceDirty: true});
+            session.handleAnnotationModified({ forceDirty: true });
             session.updateAnnotationNoteText(id, 'Initial noteX');
             session.updateAnnotationNoteText(id, 'Initial note');
             expect(session.hasUnsavedAnnotationChanges.value).toBe(true);

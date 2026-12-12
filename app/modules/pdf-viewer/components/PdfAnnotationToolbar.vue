@@ -14,7 +14,7 @@
                 <button
                     type="button"
                     class="tool-button"
-                    :class="{'is-active': tool === toolItem.id}"
+                    :class="{ 'is-active': tool === toolItem.id }"
                     :data-tool="toolItem.id"
                     :aria-label="toolItem.label"
                     :aria-pressed="tool === toolItem.id"
@@ -31,7 +31,7 @@
 </template>
 
 <script setup lang="ts">
-import type {TAnnotationTool} from '@app/types/annotations';
+import type { TAnnotationTool } from '@app/types/annotations';
 
 interface IToolItem {
     id: TAnnotationTool;
@@ -43,11 +43,11 @@ interface IProps {
     tool: TAnnotationTool;
 }
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 
-const {tool: toolProp} = defineProps<IProps>();
+const { tool: toolProp } = defineProps<IProps>();
 
-const emit = defineEmits<{'set-tool': [tool: TAnnotationTool]}>();
+const emit = defineEmits<{ 'set-tool': [tool: TAnnotationTool] }>();
 
 const tool = computed(() => toolProp);
 

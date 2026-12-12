@@ -1,9 +1,9 @@
-import {describe, expect, it} from 'vitest';
-import {AGENT_PLATFORM_FEATURE} from '@contracts/agentPlatformFeature';
-import {DJVU_PLATFORM_FEATURE} from '@contracts/djvuPlatformFeature';
-import {DOCUMENT_FILES_PLATFORM_FEATURE, DOCUMENT_OPEN_PLATFORM_FEATURE} from '@contracts/documentsPlatformFeature';
-import {OCR_PLATFORM_FEATURE} from '@contracts/ocrPlatformFeature';
-import {PDF_DECRYPT_PASSWORD_MAX_BYTES} from '@contracts/pdfDecryptSchemas';
+import { describe, expect, it } from 'vitest';
+import { AGENT_PLATFORM_FEATURE } from '@contracts/agentPlatformFeature';
+import { DJVU_PLATFORM_FEATURE } from '@contracts/djvuPlatformFeature';
+import { DOCUMENT_FILES_PLATFORM_FEATURE, DOCUMENT_OPEN_PLATFORM_FEATURE } from '@contracts/documentsPlatformFeature';
+import { OCR_PLATFORM_FEATURE } from '@contracts/ocrPlatformFeature';
+import { PDF_DECRYPT_PASSWORD_MAX_BYTES } from '@contracts/pdfDecryptSchemas';
 
 const AGENT_CHANNELS = AGENT_PLATFORM_FEATURE.invokeChannels;
 const AGENT_IPC_CODECS = AGENT_PLATFORM_FEATURE.ipcCodecs;
@@ -74,7 +74,7 @@ describe('feature IPC codec maps', () => {
         } as const;
 
         expect(codec?.decodeResult(refusal)).toEqual(refusal);
-        expect(() => codec?.decodeResult({...refusal, reason: 'future-refusal'})).toThrow();
+        expect(() => codec?.decodeResult({ ...refusal, reason: 'future-refusal' })).toThrow();
     });
 
     it('preserves only an affirmative native mutation postcondition proof', () => {
@@ -161,15 +161,15 @@ describe('feature IPC codec maps', () => {
         expect(
             DOCUMENT_OPEN_PLATFORM_FEATURE.ipcCodecs[DOCUMENT_OPEN_PLATFORM_FEATURE.invokeChannels.openDocumentDirect].decodeArgs([
                 '/documents/scan.pdf',
-                {password: 'correct-password'},
+                { password: 'correct-password' },
             ]),
-        ).toEqual(['/documents/scan.pdf', {password: 'correct-password'}]);
+        ).toEqual(['/documents/scan.pdf', { password: 'correct-password' }]);
         expect(
             DOCUMENT_OPEN_PLATFORM_FEATURE.ipcCodecs[DOCUMENT_OPEN_PLATFORM_FEATURE.invokeChannels.openDocumentDirect].decodeArgs([
                 '/documents/scan.pdf',
-                {recordRecent: false},
+                { recordRecent: false },
             ]),
-        ).toEqual(['/documents/scan.pdf', {recordRecent: false}]);
+        ).toEqual(['/documents/scan.pdf', { recordRecent: false }]);
         expect(
             DOCUMENT_OPEN_PLATFORM_FEATURE.ipcCodecs[DOCUMENT_OPEN_PLATFORM_FEATURE.invokeChannels.openDocumentDirect].decodeArgs([
                 '/documents/scan.pdf',
@@ -179,13 +179,13 @@ describe('feature IPC codec maps', () => {
         expect(() =>
             DOCUMENT_OPEN_PLATFORM_FEATURE.ipcCodecs[DOCUMENT_OPEN_PLATFORM_FEATURE.invokeChannels.openDocumentDirect].decodeArgs([
                 '/documents/scan.pdf',
-                {recordRecent: 'no'},
+                { recordRecent: 'no' },
             ]),
         ).toThrow();
         expect(() =>
             DOCUMENT_OPEN_PLATFORM_FEATURE.ipcCodecs[DOCUMENT_OPEN_PLATFORM_FEATURE.invokeChannels.openDocumentDirect].decodeArgs([
                 '/documents/scan.pdf',
-                {recordRecent: false, extra: true},
+                { recordRecent: false, extra: true },
             ]),
         ).toThrow();
         expect(() =>
@@ -205,7 +205,7 @@ describe('feature IPC codec maps', () => {
         expect(() =>
             DOCUMENT_OPEN_PLATFORM_FEATURE.ipcCodecs[DOCUMENT_OPEN_PLATFORM_FEATURE.invokeChannels.openDocumentDirect].decodeArgs([
                 '/documents/scan.pdf',
-                {password: 'x'.repeat(PDF_DECRYPT_PASSWORD_MAX_BYTES + 1)},
+                { password: 'x'.repeat(PDF_DECRYPT_PASSWORD_MAX_BYTES + 1) },
             ]),
         ).toThrow(`password exceeds the ${PDF_DECRYPT_PASSWORD_MAX_BYTES}-byte limit`);
         const multibytePassword = '🔒'.repeat(Math.ceil((PDF_DECRYPT_PASSWORD_MAX_BYTES + 1) / 4));
@@ -213,7 +213,7 @@ describe('feature IPC codec maps', () => {
         expect(() =>
             DOCUMENT_OPEN_PLATFORM_FEATURE.ipcCodecs[DOCUMENT_OPEN_PLATFORM_FEATURE.invokeChannels.openDocumentDirect].decodeArgs([
                 '/documents/scan.pdf',
-                {password: multibytePassword},
+                { password: multibytePassword },
             ]),
         ).toThrow(`password exceeds the ${PDF_DECRYPT_PASSWORD_MAX_BYTES}-byte limit`);
         expect(() =>
@@ -277,7 +277,7 @@ describe('feature IPC codec maps', () => {
                         effort: 'high',
                         speedMode: 'standard',
                     },
-                    attachments: Array.from({length: 9}, () => ({})),
+                    attachments: Array.from({ length: 9 }, () => ({})),
                 },
             ]),
         ).toThrow('assistant attachments exceeds maximum item count (8)');
@@ -287,14 +287,14 @@ describe('feature IPC codec maps', () => {
                 '/tmp/a.djvu',
                 {
                     orientation: 'auto',
-                    pageNumbers: Array.from({length: 100_001}, (_, index) => index + 1),
+                    pageNumbers: Array.from({ length: 100_001 }, (_, index) => index + 1),
                     viewMode: 'single',
                 },
             ]),
         ).toThrow('pageNumbers exceeds maximum item count (100000)');
 
         expect(() =>
-            ocrCodec(OCR_CHANNELS.createSearchablePdf).decodeArgs(['/tmp/a.pdf', Array.from({length: 100_001}), 'request-1']),
+            ocrCodec(OCR_CHANNELS.createSearchablePdf).decodeArgs(['/tmp/a.pdf', Array.from({ length: 100_001 }), 'request-1']),
         ).toThrow('pages exceeds maximum size (100000)');
     });
 });

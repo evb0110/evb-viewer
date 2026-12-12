@@ -8,28 +8,28 @@ import {
     type TBrowserOcrImage,
     type TBrowserOcrRecognizeRequest,
 } from '@contracts/browserOcrEngine';
-import {OCR_LANGUAGE_MODEL_BYTES, type TOcrModelCode} from '@contracts/ocrLanguages';
-import {BROWSER_OCR_ENGINE_GLUE_PATH, BROWSER_OCR_ENGINE_WASM_PATH} from '@app/platform/browser/browserToolWasmPaths';
-import {compileWasmWithDeadline, handlePrecompiledWasmModuleMessage, resolveWasmUrl} from '@app/platform/browser/loadWasmWithDeadline';
-import {assembleBrowserPdfRasterPpm} from '@app/platform/browser-api/assembleBrowserPdfRasterPpm';
-import {isBrowserOcrStorageFullError, readCachedOcrModel} from '@app/platform/browser-api/browserOcrModels';
-import {getBrowserPageOpsWorkerRequestId} from '@contracts/browserPageOpsWorker';
-import {getErrorMessage} from '@app/utils/error';
-import type {TOcrErrorCode} from '@contracts/electronApiOcr';
-import type {ISerializableErrorEnvelope} from '@contracts/serializableError';
-import {createTesseractEngine, type TTesseractModuleFactory} from '@ocr-core/tesseractEngine';
+import { OCR_LANGUAGE_MODEL_BYTES, type TOcrModelCode } from '@contracts/ocrLanguages';
+import { BROWSER_OCR_ENGINE_GLUE_PATH, BROWSER_OCR_ENGINE_WASM_PATH } from '@app/platform/browser/browserToolWasmPaths';
+import { compileWasmWithDeadline, handlePrecompiledWasmModuleMessage, resolveWasmUrl } from '@app/platform/browser/loadWasmWithDeadline';
+import { assembleBrowserPdfRasterPpm } from '@app/platform/browser-api/assembleBrowserPdfRasterPpm';
+import { isBrowserOcrStorageFullError, readCachedOcrModel } from '@app/platform/browser-api/browserOcrModels';
+import { getBrowserPageOpsWorkerRequestId } from '@contracts/browserPageOpsWorker';
+import { getErrorMessage } from '@app/utils/error';
+import type { TOcrErrorCode } from '@contracts/electronApiOcr';
+import type { ISerializableErrorEnvelope } from '@contracts/serializableError';
+import { createTesseractEngine, type TTesseractModuleFactory } from '@ocr-core/tesseractEngine';
 
 declare const self: DedicatedWorkerGlobalScope;
 
 let peakWasmMemoryBytes = 0;
 let cachedModelBytes = 0;
-let retainedRaster: {id: string; ppm: Uint8Array} | null = null;
+let retainedRaster: { id: string; ppm: Uint8Array } | null = null;
 const requestedModels = new Set<TOcrModelCode>();
 const recognizeWithEngine = createTesseractEngine({
     loadEngine: async () => {
         // Load the glue and binary from the same immutable cohort.
         const [imported, module] = await Promise.all([
-            import(/* @vite-ignore */ resolveWasmUrl(BROWSER_OCR_ENGINE_GLUE_PATH)) as Promise<{default: TTesseractModuleFactory}>,
+            import(/* @vite-ignore */ resolveWasmUrl(BROWSER_OCR_ENGINE_GLUE_PATH)) as Promise<{ default: TTesseractModuleFactory }>,
             compileWasmWithDeadline(resolveWasmUrl(BROWSER_OCR_ENGINE_WASM_PATH)),
         ]);
         return {
@@ -79,7 +79,7 @@ async function recognize(payload: TBrowserOcrRecognizeRequest['payload']): Promi
     }
     const ppm = readRaster(payload.image);
     if (payload.retainRasterId !== undefined) {
-        retainedRaster = {id: payload.retainRasterId, ppm};
+        retainedRaster = { id: payload.retainRasterId, ppm };
     }
     try {
         return await recognizeWithEngine({
@@ -119,14 +119,14 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
     }
     if (request.type === 'take-raster') {
         if (retainedRaster !== null && retainedRaster.id === request.payload.rasterId) {
-            const {ppm} = retainedRaster;
+            const { ppm } = retainedRaster;
             retainedRaster = null;
             self.postMessage(
                 {
                     id: request.id,
                     ok: true,
                     type: request.type,
-                    data: {image: ppm},
+                    data: { image: ppm },
                     ...readMemory(),
                 },
                 [ppm.buffer],
@@ -137,7 +137,7 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
             id: request.id,
             ok: true,
             type: request.type,
-            data: {image: null},
+            data: { image: null },
             ...readMemory(),
         });
         return;
@@ -174,7 +174,7 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
             id: request.id,
             ok: false,
             error: message,
-            ...(errorEnvelope === undefined ? {} : {errorEnvelope}),
+            ...(errorEnvelope === undefined ? {} : { errorEnvelope }),
             ...readMemory(),
         });
     } finally {

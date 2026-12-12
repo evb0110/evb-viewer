@@ -1,11 +1,11 @@
-import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {copyFile, readFile, writeFile, rm} from 'node:fs/promises';
-import {existsSync, mkdtempSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import {describe, expect, it, onTestFinished} from 'vitest';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {readWorkspaceStateValues} from '@tests/e2e/electron/helpers/workspaceExpose';
+import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { copyFile, readFile, writeFile, rm } from 'node:fs/promises';
+import { existsSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { readWorkspaceStateValues } from '@tests/e2e/electron/helpers/workspaceExpose';
 import {
     openDjvuInApp,
     openPdfInApp,
@@ -13,15 +13,15 @@ import {
     waitForDjvuLoaded,
     waitForPdfLoaded,
 } from '@tests/e2e/electron/helpers/viewerCore';
-import {readToolbarPageIndicator} from '@tests/e2e/electron/helpers/toolbarPageIndicator';
-import {waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {OVERSIZED_OUTLINE_NAVM_CHUNK, setDjvuNavmChunkInFile} from '@tests/e2e/electron/helpers/djvuFixtureWriter';
+import { readToolbarPageIndicator } from '@tests/e2e/electron/helpers/toolbarPageIndicator';
+import { waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { OVERSIZED_OUTLINE_NAVM_CHUNK, setDjvuNavmChunkInFile } from '@tests/e2e/electron/helpers/djvuFixtureWriter';
 
 const sourcePath = resolve('tests/fixtures/djvu/sources/bookmark-component-ids.djvu');
 
 describe('DjVu converted bookmark destinations', () => {
-    const sessions = createElectronE2ESessionFixture({sessionName: () => `e2e-djvu-bookmark-destinations-${Date.now()}`});
+    const sessions = createElectronE2ESessionFixture({ sessionName: () => `e2e-djvu-bookmark-destinations-${Date.now()}` });
 
     it('reports bookmark metadata failure and preserves the existing destination', async () => {
         const directory = mkdtempSync(join(tmpdir(), 'evb-e2e-djvu-outline-failure-'));
@@ -39,7 +39,7 @@ describe('DjVu converted bookmark destinations', () => {
         const session = await sessions.restart({
             clean: true,
             sessionName: () => `e2e-djvu-outline-failure-${Date.now()}`,
-            extraEnv: {EVB_E2E_SAVE_DIALOG_PATH: outputPath},
+            extraEnv: { EVB_E2E_SAVE_DIALOG_PATH: outputPath },
         });
         await openDjvuInApp(session.page, djvuPath, 120_000);
         await waitForDjvuLoaded(session.page, 120_000);
@@ -51,7 +51,7 @@ describe('DjVu converted bookmark destinations', () => {
                 const radio = document.querySelector<HTMLButtonElement>('[role="radio"][value="direct-1"]');
                 return Boolean(radio && !radio.disabled);
             },
-            {timeout: 30_000},
+            { timeout: 30_000 },
         );
         await clickAsUser(session.page, '[role="radio"][value="direct-1"]');
         await expect
@@ -85,7 +85,7 @@ describe('DjVu converted bookmark destinations', () => {
                 ),
             );
         await expect
-            .poll(async () => (await hasFailure()) || (await readFile(outputPath, 'utf8')) !== previousBytes, {timeout: 60_000})
+            .poll(async () => (await hasFailure()) || (await readFile(outputPath, 'utf8')) !== previousBytes, { timeout: 60_000 })
             .toBe(true);
         expect(await hasFailure(), 'the failed preservation is visible').toBe(true);
         expect(await readFile(outputPath, 'utf8'), 'failure leaves previous destination bytes intact').toBe(previousBytes);
@@ -127,7 +127,7 @@ describe('DjVu converted bookmark destinations', () => {
                 );
                 return button !== undefined;
             },
-            {timeout: 30_000},
+            { timeout: 30_000 },
         );
         await clickAsUser(session.page, '.convert-advanced-toggle');
         await waitForFunctionInPage(
@@ -136,13 +136,13 @@ describe('DjVu converted bookmark destinations', () => {
                 const radio = document.querySelector<HTMLButtonElement>('[role="radio"][value="direct-1"]');
                 return Boolean(radio && !radio.disabled);
             },
-            {timeout: 30_000},
+            { timeout: 30_000 },
         );
         await clickAsUser(session.page, '[role="radio"][value="direct-1"]');
         await waitForFunctionInPage(
             session.page,
             () => document.querySelector('[role="radio"][value="direct-1"]')?.getAttribute('aria-checked') === 'true',
-            {timeout: 5_000},
+            { timeout: 5_000 },
         );
         await clickFoundAsUser(
             session.page,
@@ -158,9 +158,9 @@ describe('DjVu converted bookmark destinations', () => {
                 timeoutMs: 30_000,
             },
         );
-        await expect.poll(() => existsSync(outputPath), {timeout: 300_000}).toBe(true);
-        const {stdout: outlineJson} = await runDesktopQpdfWasm(
-            {command: 'inspect', inspect: {kind: 'json', key: 'outlines', inputPath: outputPath}},
+        await expect.poll(() => existsSync(outputPath), { timeout: 300_000 }).toBe(true);
+        const { stdout: outlineJson } = await runDesktopQpdfWasm(
+            { command: 'inspect', inspect: { kind: 'json', key: 'outlines', inputPath: outputPath } },
             {
                 commandLabel: 'qpdf(e2e-djvu-outlines)',
             },
@@ -203,8 +203,8 @@ describe('DjVu converted bookmark destinations', () => {
         // closing document instead of opening the saved file.
         await expect
             .poll(
-                async () => (await readWorkspaceStateValues<{originalPath?: string | null}>(session.page, ['originalPath'])).originalPath,
-                {timeout: 10_000},
+                async () => (await readWorkspaceStateValues<{ originalPath?: string | null }>(session.page, ['originalPath'])).originalPath,
+                { timeout: 10_000 },
             )
             .toBeNull();
         await openPdfInApp(session.page, outputPath, 120_000);
@@ -221,7 +221,9 @@ describe('DjVu converted bookmark destinations', () => {
             expect(bookmarkRow, `bookmark row accessible name is ${title}`).not.toBeNull();
             expect(await bookmarkRow!.evaluate((element) => element.matches('.document-bookmark-item__row'))).toBe(true);
             await clickAsUser(session.page, bookmarkRow!);
-            await expect.poll(async () => (await readToolbarPageIndicator(session.page)).renderedPage, {timeout: 15_000}).toBe(pageNumber);
+            await expect
+                .poll(async () => (await readToolbarPageIndicator(session.page)).renderedPage, { timeout: 15_000 })
+                .toBe(pageNumber);
             expect((await readToolbarPageIndicator(session.page)).renderedPage).toBe(pageNumber);
         }
     });

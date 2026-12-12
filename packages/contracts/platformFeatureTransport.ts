@@ -8,19 +8,19 @@
 const NATIVE_IPC_TIMEOUT_MS = 30 * 60 * 1_000;
 
 /** Provided by preload itself (sync or local), never forwarded over IPC. */
-const DIRECT = {direct: true} as const;
-const OPTIONAL_DIRECT = {direct: true, optional: true} as const;
+const DIRECT = { direct: true } as const;
+const OPTIONAL_DIRECT = { direct: true, optional: true } as const;
 
 function long<const TChannel extends string>(channel: TChannel) {
-    return {channel, timeoutMs: NATIVE_IPC_TIMEOUT_MS} as const;
+    return { channel, timeoutMs: NATIVE_IPC_TIMEOUT_MS } as const;
 }
 
 /** A forwarded method's channel, a timed method, a direct member, or an event. */
 export type TPlatformMemberTransport =
     | string
-    | {readonly channel: string; readonly timeoutMs: number}
-    | {readonly direct: true; readonly optional?: true}
-    | {readonly event: string; readonly subscription?: string};
+    | { readonly channel: string; readonly timeoutMs: number }
+    | { readonly direct: true; readonly optional?: true }
+    | { readonly event: string; readonly subscription?: string };
 
 type TTransportMembers = Readonly<Record<string, TPlatformMemberTransport>>;
 
@@ -54,9 +54,9 @@ function defineTransports<const TRows extends Record<string, TTransportMembers>>
                 channels.add(channel);
             }
         }
-        transports[key] = {key, path: NESTED_PATHS[key] ?? [key], members};
+        transports[key] = { key, path: NESTED_PATHS[key] ?? [key], members };
     }
-    return transports as {readonly [TKey in keyof TRows & string]: IPlatformFeatureTransport<TKey, TRows[TKey]>};
+    return transports as { readonly [TKey in keyof TRows & string]: IPlatformFeatureTransport<TKey, TRows[TKey]> };
 }
 
 export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
@@ -72,11 +72,11 @@ export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
         saveAssistantInstances: 'agent:saveAssistantInstances',
         submitWorkspaceSnapshot: 'agent:submitWorkspaceSnapshot',
         submitCommandResponse: 'agent:submitCommandResponse',
-        onMcpIntegrationChanged: {event: 'agent:mcpIntegrationChanged'},
-        onAssistantEvent: {event: 'agent:assistantEvent'},
-        onWorkspaceSnapshotRequest: {event: 'agent:workspaceSnapshotRequest'},
-        onCommandCancelRequest: {event: 'agent:commandCancelRequest'},
-        onCommandRequest: {event: 'agent:commandRequest'},
+        onMcpIntegrationChanged: { event: 'agent:mcpIntegrationChanged' },
+        onAssistantEvent: { event: 'agent:assistantEvent' },
+        onWorkspaceSnapshotRequest: { event: 'agent:workspaceSnapshotRequest' },
+        onCommandCancelRequest: { event: 'agent:commandCancelRequest' },
+        onCommandRequest: { event: 'agent:commandRequest' },
     },
     djvu: {
         startOpenForViewing: long('djvu:open:start'),
@@ -96,11 +96,11 @@ export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
         renderPagePreview: long('djvu:renderPagePreview'),
         estimateSizes: long('djvu:estimateSizes'),
         cleanupTemp: 'djvu:cleanupTemp',
-        onProgress: {event: 'djvu:progress', subscription: 'djvu:progress:subscribe'},
-        onConvertComplete: {event: 'djvu:convert:complete'},
-        onOpenComplete: {event: 'djvu:open:complete'},
-        onTextSearchProgress: {event: 'djvu:text:progress'},
-        onMenuConvertToPdf: {event: 'menu:convertToPdf'},
+        onProgress: { event: 'djvu:progress', subscription: 'djvu:progress:subscribe' },
+        onConvertComplete: { event: 'djvu:convert:complete' },
+        onOpenComplete: { event: 'djvu:open:complete' },
+        onTextSearchProgress: { event: 'djvu:text:progress' },
+        onMenuConvertToPdf: { event: 'menu:convertToPdf' },
     },
     documentFiles: {
         readFile: 'file:read',
@@ -139,56 +139,56 @@ export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
         commitStagedPdfNativeMutations: 'file:commitStagedPdfNativeMutations',
         cloneStagedPdfNativeMutationToWorkingCopy: long('file:cloneStagedPdfNativeMutationToWorkingCopy'),
         replaceWorkingCopyFromStagedPdfNativeMutation: long('file:replaceWorkingCopyFromStagedPdfNativeMutation'),
-        onDocumentRevisionChanged: {event: 'document:revision:changed'},
+        onDocumentRevisionChanged: { event: 'document:revision:changed' },
     },
     documentMenu: {
         setMenuDocumentState: 'menu:setDocumentState',
         setMenuTabCount: 'menu:setTabCount',
-        onPdfOptimizeProgress: {event: 'pdf:optimize:progress'},
-        onMenuOpenPdf: {event: 'menu:openPdf'},
-        onMenuInsertImageFromFile: {event: 'menu:insertImageFromFile'},
-        onMenuPasteImageFromClipboard: {event: 'menu:pasteImageFromClipboard'},
-        onMenuSave: {event: 'menu:save'},
-        onMenuRepairSave: {event: 'menu:repairSave'},
-        onMenuOptimizePdfForInteraction: {event: 'menu:optimizePdfForInteraction'},
-        onMenuSaveAs: {event: 'menu:saveAs'},
-        onMenuPrint: {event: 'menu:print'},
-        onMenuPrintCurrentPage: {event: 'menu:printCurrentPage'},
-        onMenuExportDocx: {event: 'menu:exportDocx'},
-        onMenuExportImages: {event: 'menu:exportImages'},
-        onMenuExportMultiPageTiff: {event: 'menu:exportMultiPageTiff'},
-        onMenuZoomIn: {event: 'menu:zoomIn'},
-        onMenuZoomOut: {event: 'menu:zoomOut'},
-        onMenuActualSize: {event: 'menu:actualSize'},
-        onMenuFitWidth: {event: 'menu:fitWidth'},
-        onMenuFitHeight: {event: 'menu:fitHeight'},
-        onMenuToggleContinuousScroll: {event: 'menu:toggleContinuousScroll'},
-        onMenuViewModeSingle: {event: 'menu:viewModeSingle'},
-        onMenuViewModeFacing: {event: 'menu:viewModeFacing'},
-        onMenuViewModeFacingFirstSingle: {event: 'menu:viewModeFacingFirstSingle'},
-        onMenuViewRotationCw: {event: 'menu:viewRotationCw'},
-        onMenuViewRotationCcw: {event: 'menu:viewRotationCcw'},
-        onMenuNavigateBack: {event: 'menu:navigateBack'},
-        onMenuNavigateForward: {event: 'menu:navigateForward'},
-        onMenuToggleAssistant: {event: 'menu:toggleAssistant'},
-        onMenuFind: {event: 'menu:find'},
-        onMenuUndo: {event: 'menu:undo'},
-        onMenuRedo: {event: 'menu:redo'},
-        onMenuDeletePages: {event: 'menu:deletePages'},
-        onMenuExtractPages: {event: 'menu:extractPages'},
-        onMenuRotateCw: {event: 'menu:rotateCw'},
-        onMenuRotateCcw: {event: 'menu:rotateCcw'},
-        onMenuInsertPages: {event: 'menu:insertPages'},
-        onMenuOpenRecentFile: {event: 'menu:openRecentFile'},
-        onMenuOpenExternalPaths: {event: 'menu:openExternalPaths'},
-        onMenuClearRecentFiles: {event: 'menu:clearRecentFiles'},
+        onPdfOptimizeProgress: { event: 'pdf:optimize:progress' },
+        onMenuOpenPdf: { event: 'menu:openPdf' },
+        onMenuInsertImageFromFile: { event: 'menu:insertImageFromFile' },
+        onMenuPasteImageFromClipboard: { event: 'menu:pasteImageFromClipboard' },
+        onMenuSave: { event: 'menu:save' },
+        onMenuRepairSave: { event: 'menu:repairSave' },
+        onMenuOptimizePdfForInteraction: { event: 'menu:optimizePdfForInteraction' },
+        onMenuSaveAs: { event: 'menu:saveAs' },
+        onMenuPrint: { event: 'menu:print' },
+        onMenuPrintCurrentPage: { event: 'menu:printCurrentPage' },
+        onMenuExportDocx: { event: 'menu:exportDocx' },
+        onMenuExportImages: { event: 'menu:exportImages' },
+        onMenuExportMultiPageTiff: { event: 'menu:exportMultiPageTiff' },
+        onMenuZoomIn: { event: 'menu:zoomIn' },
+        onMenuZoomOut: { event: 'menu:zoomOut' },
+        onMenuActualSize: { event: 'menu:actualSize' },
+        onMenuFitWidth: { event: 'menu:fitWidth' },
+        onMenuFitHeight: { event: 'menu:fitHeight' },
+        onMenuToggleContinuousScroll: { event: 'menu:toggleContinuousScroll' },
+        onMenuViewModeSingle: { event: 'menu:viewModeSingle' },
+        onMenuViewModeFacing: { event: 'menu:viewModeFacing' },
+        onMenuViewModeFacingFirstSingle: { event: 'menu:viewModeFacingFirstSingle' },
+        onMenuViewRotationCw: { event: 'menu:viewRotationCw' },
+        onMenuViewRotationCcw: { event: 'menu:viewRotationCcw' },
+        onMenuNavigateBack: { event: 'menu:navigateBack' },
+        onMenuNavigateForward: { event: 'menu:navigateForward' },
+        onMenuToggleAssistant: { event: 'menu:toggleAssistant' },
+        onMenuFind: { event: 'menu:find' },
+        onMenuUndo: { event: 'menu:undo' },
+        onMenuRedo: { event: 'menu:redo' },
+        onMenuDeletePages: { event: 'menu:deletePages' },
+        onMenuExtractPages: { event: 'menu:extractPages' },
+        onMenuRotateCw: { event: 'menu:rotateCw' },
+        onMenuRotateCcw: { event: 'menu:rotateCcw' },
+        onMenuInsertPages: { event: 'menu:insertPages' },
+        onMenuOpenRecentFile: { event: 'menu:openRecentFile' },
+        onMenuOpenExternalPaths: { event: 'menu:openExternalPaths' },
+        onMenuClearRecentFiles: { event: 'menu:clearRecentFiles' },
     },
     documentOpen: {
         openDocumentDirect: 'dialog:openPdfDirect',
         openDocumentDirectBatch: long('dialog:openPdfDirectBatch'),
         cancelOpenDocumentDirectBatch: 'dialog:openPdfDirectBatch:cancel',
         forgetKeptOriginal: 'dialog:keptOriginal:forget',
-        onOpenDocumentDirectBatchProgress: {event: 'dialog:openPdfDirectBatch:progress'},
+        onOpenDocumentDirectBatchProgress: { event: 'dialog:openPdfDirectBatch:progress' },
     },
     documentPdf: {
         analyzePdfConformance: long('pdf:analyzeConformance'),
@@ -196,8 +196,8 @@ export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
         printPdfData: 'pdf:printData',
         cancelPdfPrint: 'pdf:print:cancel',
         printPdfPath: 'pdf:printPath',
-        onNativePrintDialogOpened: {event: 'pdf:print:native-dialog-opened'},
-        onPrintLayoutReport: {event: 'pdf:print:layout-report'},
+        onNativePrintDialogOpened: { event: 'pdf:print:native-dialog-opened' },
+        onPrintLayoutReport: { event: 'pdf:print:layout-report' },
     },
     documentPicker: {
         openDocumentDialog: 'dialog:openPdf',
@@ -239,18 +239,18 @@ export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
         setZenMode: 'host:setZenMode',
         restoreNormalWindow: 'host:restoreNormalWindow',
         writeBugReportBundle: 'host:writeBugReportBundle',
-        onEnvironmentChange: {event: 'host:environmentChanged'},
-        onRasterBudgetChange: {event: 'host:rasterBudgetChanged'},
-        onMemoryPressureChange: {event: 'host:memoryPressureChanged'},
-        onZenModeChange: {event: 'host:zenModeChanged'},
-        onWheelScrollSequenceChange: {event: 'host:wheelScrollSequenceChanged'},
+        onEnvironmentChange: { event: 'host:environmentChanged' },
+        onRasterBudgetChange: { event: 'host:rasterBudgetChanged' },
+        onMemoryPressureChange: { event: 'host:memoryPressureChanged' },
+        onZenModeChange: { event: 'host:zenModeChanged' },
+        onWheelScrollSequenceChange: { event: 'host:wheelScrollSequenceChanged' },
     },
     imageExport: {
-        captureCurrentView: {channel: 'pdfExport:region', timeoutMs: 60_000},
+        captureCurrentView: { channel: 'pdfExport:region', timeoutMs: 60_000 },
         exportPdfToImages: long('pdfExport:images'),
         exportPdfToMultiPageTiff: long('pdfExport:multipage-tiff'),
         cancelExport: 'pdfExport:cancel',
-        onProgress: {event: 'pdfExport:progress', subscription: 'pdfExport:progress:subscribe'},
+        onProgress: { event: 'pdfExport:progress', subscription: 'pdfExport:progress:subscribe' },
     },
     ocr: {
         cancel: 'ocr:cancel',
@@ -261,8 +261,8 @@ export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
         resolveDocumentOcrPage: long('ocr:resolveDocumentOcrPage'),
         acknowledgeResultFile: 'ocr:ackResultFile',
         createSearchablePdf: long('ocr:createSearchablePdf'),
-        onProgress: {event: 'ocr:progress', subscription: 'ocr:progress:subscribe'},
-        onComplete: {event: 'ocr:complete'},
+        onProgress: { event: 'ocr:progress', subscription: 'ocr:progress:subscribe' },
+        onComplete: { event: 'ocr:complete' },
     },
     pageOps: {
         renderTextBoxAppearance: long('page-ops:text-box-appearance'),
@@ -300,22 +300,22 @@ export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
         acknowledgeCompletedOutputs: 'scan-cleanup:output:acknowledge',
         getSettings: 'scan-cleanup:settings:get',
         updateSettings: 'scan-cleanup:settings:update',
-        onJobState: {event: 'scan-cleanup:job:state'},
-        onDetectionJobState: {event: 'scan-cleanup:detect-all:state'},
-        onSettingsChanged: {event: 'scan-cleanup:settings:changed'},
+        onJobState: { event: 'scan-cleanup:job:state' },
+        onDetectionJobState: { event: 'scan-cleanup:detect-all:state' },
+        onSettingsChanged: { event: 'scan-cleanup:settings:changed' },
     },
     search: {
         run: long('pdf:search'),
         warmIndex: long('pdf:search:warmIndex'),
         cancel: 'pdf:search:cancel',
         resetCache: 'pdf:search:resetCache',
-        onProgress: {event: 'pdf:search:progress', subscription: 'pdf:search:progress:subscribe'},
+        onProgress: { event: 'pdf:search:progress', subscription: 'pdf:search:progress:subscribe' },
     },
     settings: {
         get: 'settings:get',
         getRecoveryNotice: 'settings:getRecoveryNotice',
         save: 'settings:save',
-        onChanged: {event: 'settings:changed'},
+        onChanged: { event: 'settings:changed' },
     },
     shell: {
         openExternal: 'shell:openExternal',
@@ -324,7 +324,7 @@ export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
         getMemoryInfo: DIRECT,
         acquireRendererHeavyWork: long('system:rendererHeavyWork:acquire'),
         releaseRendererHeavyWork: 'system:rendererHeavyWork:release',
-        onRendererHeavyWorkReclaim: {event: 'system:rendererHeavyWork:reclaim'},
+        onRendererHeavyWorkReclaim: { event: 'system:rendererHeavyWork:reclaim' },
     },
     updates: {
         getState: 'updates:getState',
@@ -333,7 +333,7 @@ export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
         install: 'updates:install',
         defer: 'updates:defer',
         skipVersion: 'updates:skipVersion',
-        onStatus: {event: 'updates:status'},
+        onStatus: { event: 'updates:status' },
     },
     windowTabs: {
         transfer: 'tabs:transfer',
@@ -348,11 +348,11 @@ export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
         resumeWorkspaceCheckpoint: 'workspace:checkpointResume',
         claimWorkspaceCheckpoint: 'workspace:checkpointClaim',
         acknowledgeWorkspaceCheckpoint: 'workspace:checkpointAcknowledge',
-        onIncomingTransfer: {event: 'tabs:incomingTransfer'},
-        onWindowAction: {event: 'menu:windowTabsAction'},
-        onMenuNewTab: {event: 'menu:newTab'},
-        onMenuCloseTab: {event: 'menu:closeTab'},
-        onMenuSplitEditor: {event: 'menu:splitEditor'},
+        onIncomingTransfer: { event: 'tabs:incomingTransfer' },
+        onWindowAction: { event: 'menu:windowTabsAction' },
+        onMenuNewTab: { event: 'menu:newTab' },
+        onMenuCloseTab: { event: 'menu:closeTab' },
+        onMenuSplitEditor: { event: 'menu:splitEditor' },
     },
 });
 

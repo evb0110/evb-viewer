@@ -1,9 +1,9 @@
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import {isEqual} from 'es-toolkit/predicate';
-import type {TPageIndex} from '@contracts/pageNumbers';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import { isEqual } from 'es-toolkit/predicate';
+import type { TPageIndex } from '@contracts/pageNumbers';
 
-import {clamp} from 'es-toolkit/math';
-import {normalizeBookmarkColor} from '@app/utils/pdfOutlineHelpers';
+import { clamp } from 'es-toolkit/math';
+import { normalizeBookmarkColor } from '@app/utils/pdfOutlineHelpers';
 
 function normalizeTitle(title: string | null | undefined) {
     return typeof title === 'string' ? title.trim() : '';

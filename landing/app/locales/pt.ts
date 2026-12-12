@@ -3,7 +3,7 @@ export default {
         title: 'EVB Viewer',
         description:
             'Ferramentas offline para limpar digitalizações brutas e ficheiros DjVu, fazer OCR, adicionar anotações e exportar PDFs no macOS, Windows e Linux. Gratuito e com licença MIT.',
-        seo: {titleTemplate: '{title} · EVB Viewer'},
+        seo: { titleTemplate: '{title} · EVB Viewer' },
     },
     header: {
         nav: {

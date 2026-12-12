@@ -1,18 +1,18 @@
-import {getCliErrorMessage} from './lib/cli-error.mjs';
-import {getCargoBuildEnvironment, getCargoRustflags} from './lib/build-environment.mjs';
-import {spawn} from 'node:child_process';
-import {mkdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
+import { getCliErrorMessage } from './lib/cli-error.mjs';
+import { getCargoBuildEnvironment, getCargoRustflags } from './lib/build-environment.mjs';
+import { spawn } from 'node:child_process';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {countWasmBulkMemory, lowerWasmBulkMemory} from './lib/lower-wasm-bulk-memory.mjs';
-import {assertWasmBinaryAbi} from './lib/wasm-binary-abi.mjs';
+import { fileURLToPath } from 'node:url';
+import { countWasmBulkMemory, lowerWasmBulkMemory } from './lib/lower-wasm-bulk-memory.mjs';
+import { assertWasmBinaryAbi } from './lib/wasm-binary-abi.mjs';
 import {
     discardCargoBuildFromOtherWrapperFlags,
     getCargoArtifactPath,
     parseCargoToolBuildRequest,
     resolveCargoTargetDirectory,
 } from './cargo-artifacts.mjs';
-import {getWasmArtifactsByCrateName} from './wasm-artifacts.mjs';
+import { getWasmArtifactsByCrateName } from './wasm-artifacts.mjs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const usage = `Usage: node scripts/build-wasm-tool.mjs <tool> [--dry-run]
@@ -21,7 +21,7 @@ Builds the WASM files of a crate registered in scripts/wasm-artifacts.mjs,
 one per registered Rust target.
 Use --dry-run to resolve and print the build plans without invoking Cargo.`;
 
-export function createWasmToolBuildPlan({artifact, env = process.env, outputDir = undefined, projectRoot: root}) {
+export function createWasmToolBuildPlan({ artifact, env = process.env, outputDir = undefined, projectRoot: root }) {
     const featureArgs = artifact.cargoFeatures?.length ? ['--features', artifact.cargoFeatures.join(',')] : [];
     const targetDirArgs = artifact.cargoTargetDir ? ['--target-dir', artifact.cargoTargetDir] : [];
     return {
@@ -38,7 +38,7 @@ export function createWasmToolBuildPlan({artifact, env = process.env, outputDir 
             ...featureArgs,
             ...targetDirArgs,
         ],
-        ...(artifact.cargoTargetDir ? {cargoTargetDir: artifact.cargoTargetDir} : {}),
+        ...(artifact.cargoTargetDir ? { cargoTargetDir: artifact.cargoTargetDir } : {}),
         destinationPath: outputDir
             ? path.join(outputDir, path.basename(artifact.publicRelativePath))
             : path.join(root, artifact.publicRelativePath),
@@ -64,13 +64,13 @@ let partialSequence = 0;
  */
 async function writeWasmArtifact(destinationPath, bytes, artifact) {
     assertWasmBinaryAbi(bytes, artifact.abi, `${artifact.label} (${path.relative(projectRoot, destinationPath)})`);
-    await mkdir(path.dirname(destinationPath), {recursive: true});
+    await mkdir(path.dirname(destinationPath), { recursive: true });
     const partialPath = `${destinationPath}.${process.pid}.${++partialSequence}.partial`;
     try {
         await writeFile(partialPath, bytes);
         await rename(partialPath, destinationPath);
     } finally {
-        await rm(partialPath, {force: true});
+        await rm(partialPath, { force: true });
     }
 }
 
@@ -82,7 +82,7 @@ async function writeWasmArtifact(destinationPath, bytes, artifact) {
  */
 export async function stageWasmArtifact(sourcePath, artifact, destinationPath = path.join(projectRoot, artifact.publicRelativePath)) {
     const original = await readFile(sourcePath);
-    const {bytes, lowered} = artifact.lowerBulkMemory ? lowerWasmBulkMemory(original) : {bytes: original, lowered: null};
+    const { bytes, lowered } = artifact.lowerBulkMemory ? lowerWasmBulkMemory(original) : { bytes: original, lowered: null };
     if (lowered) {
         const left = countWasmBulkMemory(bytes);
         if (left.copy + left.fill > 0) {
@@ -113,11 +113,11 @@ function resolveTool(toolId) {
  * @param {{cwd: string, env: NodeJS.ProcessEnv}} options
  * @returns {Promise<void>}
  */
-export function runCargo(args, {cwd, env}) {
+export function runCargo(args, { cwd, env }) {
     return new Promise((resolve, reject) => {
         /** @param {number | null} status @param {unknown} [cause] */
         const fail = (status, cause) =>
-            reject(new Error(`cargo ${args.join(' ')} failed with status ${status ?? 'unknown'}`, cause ? {cause} : undefined));
+            reject(new Error(`cargo ${args.join(' ')} failed with status ${status ?? 'unknown'}`, cause ? { cause } : undefined));
         const child = spawn('cargo', args, {
             cwd,
             env,
@@ -133,7 +133,7 @@ export function runCargo(args, {cwd, env}) {
  * @param {import('./wasm-artifacts.mjs').IWasmArtifact} artifact
  * @param {{outputDir?: string}} [options]
  */
-export async function buildWasmArtifact(artifact, {outputDir} = {}) {
+export async function buildWasmArtifact(artifact, { outputDir } = {}) {
     const plan = createWasmToolBuildPlan({
         artifact,
         outputDir,
@@ -150,7 +150,7 @@ export async function buildWasmArtifact(artifact, {outputDir} = {}) {
         rustTarget: plan.rustTarget,
         targetDirectory: cargoTargetDirectory,
     });
-    const {env} = getCargoBuildEnvironment({
+    const { env } = getCargoBuildEnvironment({
         projectRoot,
         extraRustflags: artifact.rustflags,
     });
@@ -181,7 +181,7 @@ export async function runWasmToolBuilder(argv = process.argv.slice(2)) {
         return;
     }
 
-    const {artifacts, tool} = await resolveTool(request.toolId);
+    const { artifacts, tool } = await resolveTool(request.toolId);
     const outputDir = request.outputDir ? path.resolve(projectRoot, request.outputDir) : undefined;
     if (request.dryRun) {
         console.log(
@@ -203,7 +203,7 @@ export async function runWasmToolBuilder(argv = process.argv.slice(2)) {
         return;
     }
     for (const artifact of artifacts) {
-        await buildWasmArtifact(artifact, {outputDir});
+        await buildWasmArtifact(artifact, { outputDir });
     }
 }
 

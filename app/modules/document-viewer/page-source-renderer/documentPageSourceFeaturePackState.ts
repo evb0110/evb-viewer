@@ -1,29 +1,29 @@
-import {isAbortError} from '@contracts/isAbortError';
-import type {ComponentPublicInstance, Ref} from 'vue';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {IZoomStateAccess, TDocumentViewMode, TZoomMode} from '@contracts/shared';
-import type {IDocumentSearchMatch} from '@app/modules/document-viewer/search/documentSearch';
+import { isAbortError } from '@contracts/isAbortError';
+import type { ComponentPublicInstance, Ref } from 'vue';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { IZoomStateAccess, TDocumentViewMode, TZoomMode } from '@contracts/shared';
+import type { IDocumentSearchMatch } from '@app/modules/document-viewer/search/documentSearch';
 import type {
     IDocumentPageMetrics,
     IDocumentPageSource,
     IDocumentSourceCapabilities,
 } from '@app/modules/document-viewer/source/documentPageSource';
-import type {IDocumentViewerRuntime} from '@app/modules/document-viewer/runtime/documentViewerRuntime';
-import type {workspaceSurfaceBudgetController} from '@app/modules/document-viewer/runtime/workspaceSurfaceBudgetController';
+import type { IDocumentViewerRuntime } from '@app/modules/document-viewer/runtime/documentViewerRuntime';
+import type { workspaceSurfaceBudgetController } from '@app/modules/document-viewer/runtime/workspaceSurfaceBudgetController';
 import {
     createDocumentTransitionChannel,
     type IDocumentTransition,
 } from '@app/modules/document-viewer/lifecycle/createDocumentTransitionChannel';
-import {createDjvuPageSource} from '@app/modules/document-viewer/source/createDjvuPageSource';
-import {resolveDocumentPageSourceOpeningFrame} from '@app/modules/document-viewer/layout/resolveDocumentPageSourceOpeningFrame';
+import { createDjvuPageSource } from '@app/modules/document-viewer/source/createDjvuPageSource';
+import { resolveDocumentPageSourceOpeningFrame } from '@app/modules/document-viewer/layout/resolveDocumentPageSourceOpeningFrame';
 import {
     createProvisionalDocumentPageMetrics,
     hydrateRemainingDocumentPageMetrics,
     loadInitialDocumentPageMetric,
     type TDocumentPageMetricsCollection,
 } from '@app/modules/document-viewer/page-source-renderer/loadPrioritizedDocumentPageMetrics';
-import {createDjvuPagePreviewSourceFromPath} from '@app/platform/browser-api/public';
+import { createDjvuPagePreviewSourceFromPath } from '@app/platform/browser-api/public';
 
 /** Keep background DjVu metric work within the visible and render-priority window. */
 const DOCUMENT_SOURCE_BACKGROUND_METRIC_HYDRATION_MAX_PAGES = 128;
@@ -41,8 +41,8 @@ export interface IDocumentPageSourceTransition extends IDocumentTransition<IDocu
 export function createDocumentPageSourceOpenJob() {
     const abort = new AbortController();
     const visual = Promise.withResolvers<boolean>();
-    abort.signal.addEventListener('abort', () => visual.resolve(false), {once: true});
-    return {abort, visual: visual.promise, settleVisual: visual.resolve};
+    abort.signal.addEventListener('abort', () => visual.resolve(false), { once: true });
+    return { abort, visual: visual.promise, settleVisual: visual.resolve };
 }
 export type TDocumentPageSourceOpenJob = ReturnType<typeof createDocumentPageSourceOpenJob>;
 export function createDocumentPageSourceLifecycle(options: {
@@ -137,7 +137,7 @@ export function createDocumentPageSourceLifecycle(options: {
                     fence: readFence(),
                 });
             },
-            {flush: 'sync'},
+            { flush: 'sync' },
         );
         watch(
             options.readIsActive,
@@ -156,7 +156,7 @@ export function createDocumentPageSourceLifecycle(options: {
                     fence,
                 });
             },
-            {flush: 'post'},
+            { flush: 'post' },
         );
     }
     return {
@@ -196,7 +196,7 @@ export interface IDocumentPageSourceFeaturePackEmit {
     (event: 'update:totalPages', value: number): void;
     (event: 'update:sourceCapabilities', value: IDocumentSourceCapabilities): void;
     (event: 'loadError', value: unknown): void;
-    (event: 'initial-visual-ready', value: {pageNumber: number}): void;
+    (event: 'initial-visual-ready', value: { pageNumber: number }): void;
 }
 export async function openDocumentPageSource(
     transition: IDocumentPageSourceTransition,

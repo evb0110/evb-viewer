@@ -1,28 +1,28 @@
-import {useTypedI18n} from '@app/composables/useTypedI18n';
-import {until} from '@vueuse/core';
-import type {ComputedRef, Ref} from 'vue';
-import {installScanCleanupRunCoordinator, pruneScanCleanupOutputs} from '@app/modules/scan-cleanup/public/runtime';
-import type {IWorkspaceExpose} from '@app/types/workspaceExpose';
-import type {IWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { useTypedI18n } from '@app/composables/useTypedI18n';
+import { until } from '@vueuse/core';
+import type { ComputedRef, Ref } from 'vue';
+import { installScanCleanupRunCoordinator, pruneScanCleanupOutputs } from '@app/modules/scan-cleanup/public/runtime';
+import type { IWorkspaceExpose } from '@app/types/workspaceExpose';
+import type { IWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import {
     findDocumentTabId,
     resolveScanCleanupOwnerTabId,
     createScanCleanupOutputSaveAs,
 } from '@app/modules/workspace-shell/composables/scanCleanupOutputTab';
-import {getDocumentOpenCapability, getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
-import type {TOpenFileResult} from '@contracts/electronApiDocuments';
-import {createRequestId} from '@contracts/shared';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {getDocumentRefBaseName} from '@app/utils/documentRef';
-import type {TTranslateFn} from '@i18n-app';
-import type {ITabViewSessionState} from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
-import type {ITabPlacement} from '@app/types/tabs';
+import { getDocumentOpenCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
+import type { TOpenFileResult } from '@contracts/electronApiDocuments';
+import { createRequestId } from '@contracts/shared';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { getDocumentRefBaseName } from '@app/utils/documentRef';
+import type { TTranslateFn } from '@i18n-app';
+import type { ITabViewSessionState } from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
+import type { ITabPlacement } from '@app/types/tabs';
 
 export function resolveScanCleanupEntryViewState(viewState: ITabViewSessionState): ITabViewSessionState {
     if (viewState.surfaceMode === 'scan-cleanup') {
         return viewState;
     }
-    const {scanCleanup: _scanCleanup, ...freshViewState} = viewState;
+    const { scanCleanup: _scanCleanup, ...freshViewState } = viewState;
     return {
         ...freshViewState,
         surfaceMode: 'scan-cleanup',
@@ -110,7 +110,7 @@ export async function openScanCleanupGeneratedPdf(
     if (signal.aborted) {
         return false;
     }
-    signal.addEventListener('abort', cancelOpen, {once: true});
+    signal.addEventListener('abort', cancelOpen, { once: true });
     // Both listeners are detached on every exit, including a synchronous throw
     // from the open call: the signal outlives this open, so anything left
     // attached to it accumulates for the rest of the handoff.
@@ -124,12 +124,12 @@ export async function openScanCleanupGeneratedPdf(
         // to claim it.
         const abandoned = new Promise<typeof ABANDONED_OPEN>((resolve) => {
             abandonOpenHandler = () => resolve(ABANDONED_OPEN);
-            signal.addEventListener('abort', abandonOpenHandler, {once: true});
+            signal.addEventListener('abort', abandonOpenHandler, { once: true });
         });
         const settled = await Promise.race([
             open.then(
-                (result) => ({result}),
-                (error: unknown) => ({error}),
+                (result) => ({ result }),
+                (error: unknown) => ({ error }),
             ),
             abandoned,
         ]);
@@ -207,7 +207,7 @@ export const useScanCleanupRunCoordinator = (
     captureForeground: () => () => boolean,
 ) => {
     const toast = useToast();
-    const {locale} = useTypedI18n();
+    const { locale } = useTypedI18n();
     const cleanup = installScanCleanupRunCoordinator({
         // An output reopened after a reload may be back in its tab from the
         // workspace checkpoint already; that tab is the output. A replayed
@@ -269,6 +269,6 @@ export const useScanCleanupRunCoordinator = (
                 void pruneScanCleanupOutputs().catch(() => undefined);
             }
         },
-        {immediate: true},
+        { immediate: true },
     );
 };

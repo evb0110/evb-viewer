@@ -1,4 +1,4 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     hasElectronAPI: vi.fn<() => boolean>(() => false),
@@ -7,10 +7,10 @@ const mocks = vi.hoisted(() => ({
     analyticsModuleLoaded: vi.fn(),
 }));
 
-vi.mock('@app/utils/platform', () => ({hasElectronAPI: mocks.hasElectronAPI}));
+vi.mock('@app/utils/platform', () => ({ hasElectronAPI: mocks.hasElectronAPI }));
 vi.mock('@vercel/analytics/nuxt/runtime', () => {
     mocks.analyticsModuleLoaded();
-    return {injectAnalytics: mocks.injectAnalytics};
+    return { injectAnalytics: mocks.injectAnalytics };
 });
 
 describe('webAnalytics.client plugin', () => {
@@ -20,7 +20,7 @@ describe('webAnalytics.client plugin', () => {
         mocks.hasElectronAPI.mockReturnValue(false);
         mocks.analyticsEnabled = false;
         vi.stubGlobal('defineNuxtPlugin', (plugin: () => void) => plugin);
-        vi.stubGlobal('useRuntimeConfig', () => ({public: {analyticsEnabled: mocks.analyticsEnabled}}));
+        vi.stubGlobal('useRuntimeConfig', () => ({ public: { analyticsEnabled: mocks.analyticsEnabled } }));
     });
 
     afterEach(() => {
@@ -31,14 +31,14 @@ describe('webAnalytics.client plugin', () => {
         mocks.hasElectronAPI.mockReturnValue(false);
         mocks.analyticsEnabled = 1;
 
-        const {default: plugin} = await import('@app/plugins/webAnalytics.client');
+        const { default: plugin } = await import('@app/plugins/webAnalytics.client');
         plugin({} as never);
         await vi.dynamicImportSettled();
 
         expect(mocks.analyticsModuleLoaded).toHaveBeenCalledOnce();
         expect(mocks.injectAnalytics).toHaveBeenCalledOnce();
         const config = mocks.injectAnalytics.mock.calls[0]?.[0] as {
-            beforeSend: (event: {url: string; type: string}) => {url: string; type: string};
+            beforeSend: (event: { url: string; type: string }) => { url: string; type: string };
         };
         expect(
             config.beforeSend({

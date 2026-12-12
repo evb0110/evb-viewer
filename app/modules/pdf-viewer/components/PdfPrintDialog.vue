@@ -99,7 +99,7 @@
                 <span class="inline-flex items-center justify-center gap-2">
                     <UIcon
                         :name="isPreparing ? 'i-ph-circle-notch' : 'i-ph-printer'"
-                        :class="['size-4 shrink-0', {'animate-spin motion-reduce:animate-none': isPreparing}]"
+                        :class="['size-4 shrink-0', { 'animate-spin motion-reduce:animate-none': isPreparing }]"
                         aria-hidden="true"
                     />
                     <span>{{ t('print.action') }}</span>
@@ -110,15 +110,15 @@
 </template>
 
 <script setup lang="ts">
-import {whenever} from '@vueuse/core';
+import { whenever } from '@vueuse/core';
 import PdfPageScopeRadioGroup from '@app/modules/pdf-viewer/components/PdfPageScopeRadioGroup.vue';
-import type {TPdfViewMode} from '@contracts/shared';
-import {parsePrintPageRangeSelectionInput, type TPrintOrientation} from '@app/utils/pdfPrintShared';
-import {usePdfPageScopeSelection, type TPdfPageScope} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfPageScopeSelection';
-import type {TPageSelection} from '@pdf-core/pdfPageSelection';
-import {pageSelectionCount} from '@pdf-core/pdfPageSelection';
+import type { TPdfViewMode } from '@contracts/shared';
+import { parsePrintPageRangeSelectionInput, type TPrintOrientation } from '@app/utils/pdfPrintShared';
+import { usePdfPageScopeSelection, type TPdfPageScope } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfPageScopeSelection';
+import type { TPageSelection } from '@pdf-core/pdfPageSelection';
+import { pageSelectionCount } from '@pdf-core/pdfPageSelection';
 
-const open = defineModel<boolean>('open', {required: true});
+const open = defineModel<boolean>('open', { required: true });
 
 const {
     currentPage,
@@ -151,7 +151,7 @@ const emit = defineEmits<{
     ];
 }>();
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 
 const summaryId = useId();
 
@@ -173,7 +173,7 @@ const viewMode = ref<TPdfViewMode>('single');
 const orientation = ref<TPrintOrientation>('auto');
 
 const rangeSelection = computed(() => parsePrintPageRangeSelectionInput(rangeInput.value, totalPages));
-const {rangeInput, normalizedSelectedPageSelection, rangeTouched, resolveScopedPageSelection, resetScopeForOpen, scope} =
+const { rangeInput, normalizedSelectedPageSelection, rangeTouched, resolveScopedPageSelection, resetScopeForOpen, scope } =
     usePdfPageScopeSelection({
         currentPage: () => currentPage,
         resolveRangeSelection: () => rangeSelection.value,
@@ -189,18 +189,18 @@ const scopeOptions = computed(() => {
     }> = [
         {
             value: 'all',
-            label: t('print.scopeAll', {count: totalPages}),
+            label: t('print.scopeAll', { count: totalPages }),
         },
         {
             value: 'current',
-            label: t('print.scopeCurrent', {page: currentPage}),
+            label: t('print.scopeCurrent', { page: currentPage }),
         },
     ];
 
     if (pageSelectionCount(normalizedSelectedPageSelection.value) > 0) {
         options.push({
             value: 'selected',
-            label: t('print.scopeSelected', {count: pageSelectionCount(normalizedSelectedPageSelection.value)}),
+            label: t('print.scopeSelected', { count: pageSelectionCount(normalizedSelectedPageSelection.value) }),
         });
     }
 
@@ -337,7 +337,7 @@ function handleSubmit() {
     }
 
     emit('submit', {
-        ...(pageSelection !== undefined ? {pageSelection} : {}),
+        ...(pageSelection !== undefined ? { pageSelection } : {}),
         viewMode: viewMode.value,
         orientation: orientation.value,
     });

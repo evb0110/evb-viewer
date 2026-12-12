@@ -1,4 +1,4 @@
-import {execFileSync} from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 
 // Only release builds stamp package.json (release.yml writes the tag's version
 // before building and never commits it), so every other build names its own
@@ -23,7 +23,7 @@ export function describeReleaseVersion(projectRoot) {
     try {
         git(['fetch', '--quiet', '--no-tags', 'origin', 'refs/tags/v*:refs/tags/v*']);
     } catch (error) {
-        throw new Error('Cannot name the viewer version: fetching release tags from origin failed.', {cause: error});
+        throw new Error('Cannot name the viewer version: fetching release tags from origin failed.', { cause: error });
     }
     let description;
     try {
@@ -40,7 +40,7 @@ export function describeReleaseVersion(projectRoot) {
             'HEAD',
         ]);
     } catch (error) {
-        throw new Error('Cannot name the viewer version: no release tag reaches HEAD.', {cause: error});
+        throw new Error('Cannot name the viewer version: no release tag reaches HEAD.', { cause: error });
     }
     const parts = description.match(/^v(?<version>\d+\.\d+\.\d+)-(?<commitsSinceTag>\d+)-g(?<commit>[0-9a-f]+)$/u)?.groups;
     if (!parts?.version || !parts.commitsSinceTag || !parts.commit) {
@@ -55,6 +55,6 @@ export function describeReleaseVersion(projectRoot) {
 
 /** @param {string} projectRoot */
 export function resolveViewerAppVersion(projectRoot) {
-    const {version, commitsSinceTag, commit} = describeReleaseVersion(projectRoot);
+    const { version, commitsSinceTag, commit } = describeReleaseVersion(projectRoot);
     return commitsSinceTag === 0 ? version : `${version}+${commit}`;
 }

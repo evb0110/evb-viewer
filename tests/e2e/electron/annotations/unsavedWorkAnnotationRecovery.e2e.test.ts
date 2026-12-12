@@ -1,5 +1,5 @@
-import {encode} from 'fast-png';
-import {validateCanonicalAnnotationRecovery} from '@app/modules/pdf-viewer/annotations/domain/annotationRecovery';
+import { encode } from 'fast-png';
+import { validateCanonicalAnnotationRecovery } from '@app/modules/pdf-viewer/annotations/domain/annotationRecovery';
 import {
     appendFileSync,
     copyFileSync,
@@ -12,10 +12,10 @@ import {
     watch,
     writeFileSync,
 } from 'node:fs';
-import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {tmpdir} from 'node:os';
-import {basename, join, resolve} from 'node:path';
-import {afterEach, describe, expect, it, onTestFinished} from 'vitest';
+import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { tmpdir } from 'node:os';
+import { basename, join, resolve } from 'node:path';
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
 import {
     createMultiPageTextFixturePdf,
     createOutlinePageLabelFixturePdf,
@@ -24,7 +24,7 @@ import {
     readPdfMetadataWithQpdf,
     readPdfTextAnnotationRecords,
 } from '@tests/e2e/electron/helpers/fixtures';
-import {createStickyNoteWithPointer, createCanonicalTextBoxWithPointer} from '@tests/e2e/electron/helpers/viewerAnnotations';
+import { createStickyNoteWithPointer, createCanonicalTextBoxWithPointer } from '@tests/e2e/electron/helpers/viewerAnnotations';
 import {
     clickVisibleToolbarButton,
     openDocumentSidebarTab,
@@ -33,25 +33,25 @@ import {
     waitForPdfLoaded,
     waitForViewerInteractive,
 } from '@tests/e2e/electron/helpers/viewerCore';
-import {activatePaneByTab, createNewWorkspaceTab, splitActiveTabFromTabMenu} from '@tests/e2e/electron/helpers/workspaceTabs';
-import {callWorkspaceCommand} from '@tests/e2e/electron/helpers/workspaceExpose';
+import { activatePaneByTab, createNewWorkspaceTab, splitActiveTabFromTabMenu } from '@tests/e2e/electron/helpers/workspaceTabs';
+import { callWorkspaceCommand } from '@tests/e2e/electron/helpers/workspaceExpose';
 import {
     waitForCrashCheckpointPath,
     waitForWholeAnnotationInventory,
 } from '@tests/e2e/electron/nightly/large-pdf/largePdfAnnotationSaveShared';
-import {startElectronE2ESession, type IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { startElectronE2ESession, type IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
 import {
     hasWorkspaceCrashCheckpoint,
     readAnnotationRecoveryDraft,
     readWorkspaceRecoveryRecords,
     workspaceCheckpointDirectory,
 } from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
-import {stopSingleSession} from '@scripts/electron-run/stopSession';
-import {getSessionInfo} from '@scripts/electron-run/electronRunSessionArtifacts';
-import {isProcessAlive} from '@scripts/electron-run/electronRunProcessTree';
-import {decodeWorkspaceCheckpoint} from '@contracts/workspaceCheckpoint';
-import type {IE2EWindow} from '@tests/e2e/electron/helpers/e2EWindow';
-import {PDFArray, PDFDict, PDFDocument, PDFName, PDFRef, PDFString} from 'pdf-lib';
+import { stopSingleSession } from '@scripts/electron-run/stopSession';
+import { getSessionInfo } from '@scripts/electron-run/electronRunSessionArtifacts';
+import { isProcessAlive } from '@scripts/electron-run/electronRunProcessTree';
+import { decodeWorkspaceCheckpoint } from '@contracts/workspaceCheckpoint';
+import type { IE2EWindow } from '@tests/e2e/electron/helpers/e2EWindow';
+import { PDFArray, PDFDict, PDFDocument, PDFName, PDFRef, PDFString } from 'pdf-lib';
 
 const FIXTURE_PATH = resolve(process.cwd(), 'tests/fixtures/electron/test-scanned.pdf');
 
@@ -112,7 +112,7 @@ describe('checkpointed annotation recovery', () => {
     it('A46 restores an acknowledged note after a second crash while startup is password-gated', async () => {
         outputDirectory = mkdtempSync(join(tmpdir(), 'evb-acknowledged-note-'));
         const evidenceDirectory = resolve('.devkit/checks/e2e');
-        mkdirSync(evidenceDirectory, {recursive: true});
+        mkdirSync(evidenceDirectory, { recursive: true });
         const sourcePath = join(outputDirectory, 'accepted-note.pdf');
         const encryptedPath = join(outputDirectory, 'startup-password.pdf');
         copyFileSync(FIXTURE_PATH, sourcePath);
@@ -130,13 +130,13 @@ describe('checkpointed annotation recovery', () => {
             x: 0.4,
             y: 0.31,
         });
-        await session.page.waitForSelector('.editor-pane.is-active .tab.is-active.is-dirty', {visible: true});
+        await session.page.waitForSelector('.editor-pane.is-active .tab.is-active.is-dirty', { visible: true });
         interface INoteRecord {
             checkpoint: {
                 capturedAt: number;
                 tabs: Array<{
                     isDirty: boolean;
-                    annotationRecovery?: {artifactId: string; payload?: unknown};
+                    annotationRecovery?: { artifactId: string; payload?: unknown };
                 }>;
             };
         }
@@ -144,7 +144,7 @@ describe('checkpointed annotation recovery', () => {
         // Drafts now commit independently of layout, so either can arrive last.
         // The test's existing deadline still bounds a missing receipt.
         const recoveryDirectory = join(workspaceCheckpointDirectory(session.name), '..');
-        mkdirSync(recoveryDirectory, {recursive: true});
+        mkdirSync(recoveryDirectory, { recursive: true });
         const originalRecord = await new Promise<INoteRecord>((resolveRecord, reject) => {
             const check = () => {
                 const record = readWorkspaceRecoveryRecords<INoteRecord>(session!.name).find((candidate) =>
@@ -159,7 +159,7 @@ describe('checkpointed annotation recovery', () => {
                     resolveRecord(record);
                 }
             };
-            const watcher = watch(recoveryDirectory, {recursive: true}, check);
+            const watcher = watch(recoveryDirectory, { recursive: true }, check);
             onTestFinished(() => watcher.close());
             watcher.once('error', reject);
             check();
@@ -167,7 +167,7 @@ describe('checkpointed annotation recovery', () => {
         const artifact = originalRecord.checkpoint.tabs.find((tab) => tab.annotationRecovery)!.annotationRecovery!;
         expect(JSON.stringify(artifact.payload)).toContain(marker);
         const capturedAt = originalRecord.checkpoint.capturedAt;
-        await session.page.screenshot({path: join(evidenceDirectory, 'note-before-first-crash.png')});
+        await session.page.screenshot({ path: join(evidenceDirectory, 'note-before-first-crash.png') });
         await session.browser.disconnect();
         await stopSingleSession(session.name, {
             preserveWorkspaceCheckpoint: true,
@@ -179,7 +179,7 @@ describe('checkpointed annotation recovery', () => {
             clean: false,
             initialOpenPaths: [encryptedPath],
         });
-        await session.page.waitForSelector('[role="dialog"] input[type="password"]', {visible: true});
+        await session.page.waitForSelector('[role="dialog"] input[type="password"]', { visible: true });
         // Recovery protection must survive replay acknowledgement while the
         // external startup open is waiting for its password.
         const afterAcknowledgement = readWorkspaceRecoveryRecords<INoteRecord>(session.name);
@@ -194,7 +194,7 @@ describe('checkpointed annotation recovery', () => {
                 2,
             ),
         );
-        await session.page.screenshot({path: join(evidenceDirectory, 'password-gated-after-acknowledgement.png')});
+        await session.page.screenshot({ path: join(evidenceDirectory, 'password-gated-after-acknowledgement.png') });
         expect.soft(afterAcknowledgement).toHaveLength(1);
         expect(readFileSync(sourcePath)).toEqual(sourceBytes);
         await session.browser.disconnect();
@@ -204,12 +204,12 @@ describe('checkpointed annotation recovery', () => {
         });
         session = null;
 
-        session = await startElectronE2ESession(name, {clean: false});
+        session = await startElectronE2ESession(name, { clean: false });
         try {
             await session.page.waitForSelector('.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-kind="note"]', {
                 visible: true,
             });
-            await session.page.waitForSelector('.tab.is-dirty', {visible: true});
+            await session.page.waitForSelector('.tab.is-dirty', { visible: true });
             // A visible note window can cover its page marker. Open the same
             // note from the annotations sidebar to check its recovered text.
             await openDocumentSidebarTab(session.page, 'Annotations');
@@ -225,7 +225,7 @@ describe('checkpointed annotation recovery', () => {
                 marker,
             );
             expect(readFileSync(sourcePath)).toEqual(sourceBytes);
-            await session.page.screenshot({path: join(evidenceDirectory, 'note-after-second-crash.png')});
+            await session.page.screenshot({ path: join(evidenceDirectory, 'note-after-second-crash.png') });
         } catch (error) {
             console.log(await session.captureFailureArtifacts('a46-second-crash'));
             throw error;
@@ -237,11 +237,11 @@ describe('checkpointed annotation recovery', () => {
         outputDirectory = mkdtempSync(join(tmpdir(), 'evb-text-commit-escape-'));
         const sourcePath = join(outputDirectory, 'accepted-text.pdf');
         copyFileSync(await createMultiPageTextFixturePdf(`commit-escape-${Date.now()}.pdf`, 1), sourcePath);
-        const {gate, hook} = writeTextProtectionHoldHook(outputDirectory, 'Text protection failed');
+        const { gate, hook } = writeTextProtectionHoldHook(outputDirectory, 'Text protection failed');
         session = await startElectronE2ESession(`e2e-text-commit-escape-${Date.now()}`, {
             clean: true,
             initialOpenPaths: [sourcePath],
-            extraEnv: {NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require=${JSON.stringify(hook)}`},
+            extraEnv: { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require=${JSON.stringify(hook)}` },
         });
         await waitForPdfLoaded(session.page, 60_000);
         await waitForViewerInteractive(session.page, 60_000);
@@ -251,7 +251,7 @@ describe('checkpointed annotation recovery', () => {
             x: 0.4,
             y: 0.3,
         });
-        await expect.poll(() => existsSync(`${gate}.held`), {timeout: 30_000}).toBe(true);
+        await expect.poll(() => existsSync(`${gate}.held`), { timeout: 30_000 }).toBe(true);
         await session.page.keyboard.press('Escape');
         writeFileSync(`${gate}.release`, '');
         const selector = `.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-kind="text-box"][data-annotation-id="${annotationId}"]`;
@@ -264,7 +264,7 @@ describe('checkpointed annotation recovery', () => {
                             editing: entity.classList.contains('is-editing'),
                         }))
                         .catch(() => null),
-                {timeout: 10_000},
+                { timeout: 10_000 },
             )
             .toEqual({
                 text: marker,
@@ -272,7 +272,7 @@ describe('checkpointed annotation recovery', () => {
             });
         await saveViaVisibleToolbarWithDeadline(session.page, 30_000, sourcePath);
         expect(await readPdfTextAnnotationRecords(sourcePath)).toEqual(
-            expect.arrayContaining([expect.objectContaining({contents: marker})]),
+            expect.arrayContaining([expect.objectContaining({ contents: marker })]),
         );
     });
 
@@ -295,7 +295,7 @@ describe('checkpointed annotation recovery', () => {
             x: 0.4,
             y: 0.31,
         });
-        await session.page.waitForSelector('.editor-pane.is-active .tab.is-active.is-dirty', {visible: true});
+        await session.page.waitForSelector('.editor-pane.is-active .tab.is-active.is-dirty', { visible: true });
 
         const signaled = session;
         const electronPid = getSessionInfo(signaled.name)?.electronPid;
@@ -303,14 +303,14 @@ describe('checkpointed annotation recovery', () => {
             throw new Error('The Electron main pid was missing');
         }
         process.kill(electronPid, 'SIGTERM');
-        await expect.poll(() => isProcessAlive(electronPid), {timeout: 8_000}).toBe(false);
+        await expect.poll(() => isProcessAlive(electronPid), { timeout: 8_000 }).toBe(false);
         expect(readFileSync(sourcePath)).toEqual(sourceBytes);
         expect(hasWorkspaceCrashCheckpoint(signaled.name)).toBe(true);
         await signaled.browser.disconnect();
-        await stopSingleSession(signaled.name, {preserveWorkspaceCheckpoint: true});
+        await stopSingleSession(signaled.name, { preserveWorkspaceCheckpoint: true });
 
         session = null;
-        session = await startElectronE2ESession(sessionName, {clean: false});
+        session = await startElectronE2ESession(sessionName, { clean: false });
         await waitForPdfLoaded(session.page, 60_000);
         await waitForViewerInteractive(session.page, 60_000);
         await session.page.waitForFunction(
@@ -320,27 +320,27 @@ describe('checkpointed annotation recovery', () => {
                         '.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-kind="text-box"]',
                     ),
                 ).some((entity) => entity.textContent?.trim() === text),
-            {timeout: 30_000},
+            { timeout: 30_000 },
             marker,
         );
         await clickVisibleToolbarButton(session.page, 'Save');
         await expect
-            .poll(() => readPdfTextAnnotationRecords(sourcePath), {timeout: 30_000})
-            .toEqual(expect.arrayContaining([expect.objectContaining({contents: marker})]));
+            .poll(() => readPdfTextAnnotationRecords(sourcePath), { timeout: 30_000 })
+            .toEqual(expect.arrayContaining([expect.objectContaining({ contents: marker })]));
     });
 
-    it.each([{action: 'double-click', fault: 'ENOSPC'}])(
+    it.each([{ action: 'double-click', fault: 'ENOSPC' }])(
         'hands the newest text to one linked editor with $action during $fault draft storage',
-        async ({action, fault}) => {
+        async ({ action, fault }) => {
             outputDirectory = mkdtempSync(join(tmpdir(), 'evb-linked-text-handoff-'));
             const sourcePath = join(outputDirectory, 'linked-sidebar.pdf');
             copyFileSync(await createMultiPageTextFixturePdf(`linked-sidebar-${Date.now()}.pdf`, 3), sourcePath);
             const originalBytes = readFileSync(sourcePath);
-            const {gate, hook} = writeTextProtectionHoldHook(outputDirectory, 'ENOSPC: linked draft storage failed');
+            const { gate, hook } = writeTextProtectionHoldHook(outputDirectory, 'ENOSPC: linked draft storage failed');
             session = await startElectronE2ESession(`e2e-linked-sidebar-${Date.now()}`, {
                 clean: true,
                 initialOpenPaths: [sourcePath],
-                extraEnv: {NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require=${JSON.stringify(hook)}`},
+                extraEnv: { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require=${JSON.stringify(hook)}` },
             });
             await waitForPdfLoaded(session.page, 60_000);
             await waitForViewerInteractive(session.page, 60_000);
@@ -351,25 +351,25 @@ describe('checkpointed annotation recovery', () => {
             );
             const targetPane = panes[0]!;
             const marker = `Linked sidebar ${action} ${fault}`;
-            const id = await createCanonicalTextBoxWithPointer(session.page, marker, {x: 0.3, y: 0.4});
-            await session.page.waitForSelector('.editor-pane.is-active [contenteditable="true"]', {hidden: true});
+            const id = await createCanonicalTextBoxWithPointer(session.page, marker, { x: 0.3, y: 0.4 });
+            await session.page.waitForSelector('.editor-pane.is-active [contenteditable="true"]', { hidden: true });
             writeFileSync(`${gate}.arm`, '');
             if (fault === 'ENOSPC') {
                 writeFileSync(`${gate}.reject`, '');
             }
-            await clickAsUser(session.page, `.editor-pane.is-active [data-annotation-id="${id}"]`, {count: 2});
-            await session.page.waitForSelector('.editor-pane.is-active [contenteditable="true"]', {visible: true});
+            await clickAsUser(session.page, `.editor-pane.is-active [data-annotation-id="${id}"]`, { count: 2 });
+            await session.page.waitForSelector('.editor-pane.is-active [contenteditable="true"]', { visible: true });
             const selectAllModifier = process.platform === 'darwin' ? 'Meta' : 'Control';
             await session.page.keyboard.down(selectAllModifier);
             await session.page.keyboard.press('KeyA');
             await session.page.keyboard.up(selectAllModifier);
             await session.page.keyboard.press('ArrowRight');
             await session.page.keyboard.type(' newest');
-            await expect.poll(() => existsSync(`${gate}.held`), {timeout: 30_000}).toBe(true);
+            await expect.poll(() => existsSync(`${gate}.held`), { timeout: 30_000 }).toBe(true);
             await activatePaneByTab(session.page, targetPane);
             await openDocumentSidebarTab(session.page, 'annotations');
             const row = `.editor-pane[data-editor-pane-id="${targetPane}"] .note-item[data-annotation-id="${id}"] .note-item-content`;
-            await clickAsUser(session.page, row, {count: action === 'double-click' ? 2 : 1});
+            await clickAsUser(session.page, row, { count: action === 'double-click' ? 2 : 1 });
             if (action === 'Enter') {
                 await session.page.keyboard.press('Enter');
             }
@@ -381,7 +381,7 @@ describe('checkpointed annotation recovery', () => {
                     const editor = document.querySelector<HTMLElement>('.editor-pane.is-active [contenteditable="true"]');
                     return editors.length === 1 && editor?.textContent === text && document.activeElement === editor;
                 },
-                {timeout: 30_000},
+                { timeout: 30_000 },
                 `${marker} newest`,
             );
             await session.page.keyboard.type(' final');
@@ -392,7 +392,7 @@ describe('checkpointed annotation recovery', () => {
                 await session.page.waitForFunction(
                     () =>
                         Array.from(document.querySelectorAll('.app-toast-failure')).some((toast) => toast.textContent?.includes('ENOSPC')),
-                    {timeout: 30_000},
+                    { timeout: 30_000 },
                 );
             }
             rmSync(`${gate}.arm`);
@@ -461,7 +461,7 @@ if (process.type === 'browser') {
             session = await startElectronE2ESession(sessionName, {
                 clean: true,
                 initialOpenPaths: [sourcePath],
-                extraEnv: {NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require=${JSON.stringify(hook)}`},
+                extraEnv: { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require=${JSON.stringify(hook)}` },
             });
             await waitForPdfLoaded(session.page, 60_000);
             await waitForViewerInteractive(session.page, 60_000);
@@ -470,10 +470,10 @@ if (process.type === 'browser') {
                 x: 0.4,
                 y: 0.31,
             });
-            await session.page.waitForSelector('.editor-pane.is-active .tab.is-active.is-dirty', {visible: true});
+            await session.page.waitForSelector('.editor-pane.is-active .tab.is-active.is-dirty', { visible: true });
             await waitForCrashCheckpointPath(session.name, sourcePath);
             await clickVisibleToolbarButton(session.page, 'Save');
-            await expect.poll(() => existsSync(held), {timeout: 60_000}).toBe(true);
+            await expect.poll(() => existsSync(held), { timeout: 60_000 }).toBe(true);
 
             const crashed = session;
             const electronPid = getSessionInfo(crashed.name)?.electronPid;
@@ -501,7 +501,7 @@ if (process.type === 'browser') {
             }
             const onDiskBeforeRestart = readFileSync(sourcePath);
 
-            session = await startElectronE2ESession(sessionName, {clean: false});
+            session = await startElectronE2ESession(sessionName, { clean: false });
             await waitForPdfLoaded(session.page, 60_000);
             await session.page.waitForFunction(
                 (text: string) =>
@@ -510,7 +510,7 @@ if (process.type === 'browser') {
                             '.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-kind="text-box"]',
                         ),
                     ).some((entity) => entity.textContent?.trim() === text),
-                {timeout: 60_000},
+                { timeout: 60_000 },
                 marker,
             );
             const ownedFiles = () =>
@@ -520,14 +520,14 @@ if (process.type === 'browser') {
             // At the displaced cut the PDF still holds what the Save published, so recovery acknowledges it.
             await session.page.waitForSelector(
                 `.editor-pane.is-active .tab.is-active${cut === 'displaced' ? ':not(.is-dirty)' : '.is-dirty'}`,
-                {visible: true},
+                { visible: true },
             );
             if (cut === 'displaced') {
                 expect(readFileSync(sourcePath)).toEqual(onDiskBeforeRestart);
                 expect(ownedFiles()).toEqual(['save-crash.pdf']);
                 return;
             }
-            await session.page.waitForFunction(() => document.body.textContent?.includes('during the save or later'), {timeout: 30_000});
+            await session.page.waitForFunction(() => document.body.textContent?.includes('during the save or later'), { timeout: 30_000 });
             expect(readFileSync(sourcePath)).toEqual(onDiskBeforeRestart);
             expect(readFileSync(join(outputDirectory, 'save-crash (original).pdf'))).toEqual(sourceBytes);
             expect(ownedFiles()).toEqual(['save-crash (original).pdf', 'save-crash.pdf']);
@@ -538,8 +538,8 @@ if (process.type === 'browser') {
     // failure is still told, naming its cause.
     it('writes the edits when their recovery protection fails', async () => {
         outputDirectory = mkdtempSync(join(tmpdir(), 'evb-save-protection-'));
-        const folder = join(outputDirectory, ...Array.from({length: 6}, (_, index) => `recovery-component-${index}-${'x'.repeat(80)}`));
-        mkdirSync(folder, {recursive: true});
+        const folder = join(outputDirectory, ...Array.from({ length: 6 }, (_, index) => `recovery-component-${index}-${'x'.repeat(80)}`));
+        mkdirSync(folder, { recursive: true });
         const sourcePath = join(folder, 'protected-source.pdf');
         const otherPath = join(folder, 'unrelated-source.pdf');
         const fixture = await createMultiPageTextFixturePdf(`save-protection-${Date.now()}.pdf`, 3);
@@ -560,7 +560,7 @@ if(process.type==='browser'){
         session = await startElectronE2ESession(`e2e-save-protection-${Date.now()}`, {
             clean: true,
             initialOpenPaths: [sourcePath, otherPath],
-            extraEnv: {NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require=${JSON.stringify(hook)}`},
+            extraEnv: { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require=${JSON.stringify(hook)}` },
         });
         await waitForPdfLoaded(session.page, 60_000);
         await clickFoundAsUser(
@@ -570,7 +570,7 @@ if(process.type==='browser'){
                     tab.querySelector('.tab-label')?.textContent?.includes(name),
                 ),
             basename(sourcePath),
-            {description: 'protected-source.pdf tab'},
+            { description: 'protected-source.pdf tab' },
         );
         await waitForActiveDocumentSource(session.page, sourcePath, 30_000);
         await waitForViewerInteractive(session.page, 30_000);
@@ -580,18 +580,18 @@ if(process.type==='browser'){
             x: 0.3,
             y: 0.3,
         });
-        await session.page.waitForSelector('.editor-pane.is-active .tab.is-active.is-dirty', {visible: true});
+        await session.page.waitForSelector('.editor-pane.is-active .tab.is-active.is-dirty', { visible: true });
         await session.page.waitForFunction(
             (text: string) =>
                 Array.from(document.querySelectorAll<HTMLElement>('.editor-pane.is-active [data-annotation-kind="text-box"]')).some(
                     (entity) => entity.textContent?.trim() === text && !entity.classList.contains('is-editing'),
                 ),
-            {timeout: 30_000},
+            { timeout: 30_000 },
             marker,
         );
-        await expect.poll(() => existsSync(`${gate}.rejected`), {timeout: 30_000}).toBe(true);
+        await expect.poll(() => existsSync(`${gate}.rejected`), { timeout: 30_000 }).toBe(true);
         const failures = () => session!.page.$$eval('.app-toast-failure', (nodes) => nodes.map((node) => node.textContent ?? ''));
-        await expect.poll(async () => (await failures()).some((text) => text.includes('ENOSPC')), {timeout: 30_000}).toBe(true);
+        await expect.poll(async () => (await failures()).some((text) => text.includes('ENOSPC')), { timeout: 30_000 }).toBe(true);
         const rectangle = await session.page.evaluate((text: string) => {
             const recovery = (window as IE2EWindow).__evbTestApi?.getActiveWorkspaceHandle()?.captureCanonicalAnnotationRecovery?.();
             const entity = recovery?.entities.find((candidate) => candidate.kind === 'text-box' && candidate.text === text);
@@ -603,9 +603,9 @@ if(process.type==='browser'){
 
         await clickVisibleToolbarButton(session.page, 'Save');
         await expect
-            .poll(() => readPdfTextAnnotationRecords(sourcePath), {timeout: 30_000})
-            .toEqual(expect.arrayContaining([expect.objectContaining({contents: marker})]));
-        await session.page.waitForSelector('.editor-pane.is-active .tab.is-active.is-dirty', {hidden: true});
+            .poll(() => readPdfTextAnnotationRecords(sourcePath), { timeout: 30_000 })
+            .toEqual(expect.arrayContaining([expect.objectContaining({ contents: marker })]));
+        await session.page.waitForSelector('.editor-pane.is-active .tab.is-active.is-dirty', { hidden: true });
         expect((await failures()).filter((text) => text.includes('Failed to save file'))).toEqual([]);
         const pdf = await PDFDocument.load(readFileSync(sourcePath));
         const page = pdf.getPage(0);
@@ -618,7 +618,7 @@ if(process.type==='browser'){
             ?.lookupMaybe(PDFName.of('Rect'), PDFArray)
             ?.asArray()
             .map((value) => Number(String(value)));
-        const {width, height} = page.getSize();
+        const { width, height } = page.getSize();
         const expectedRectangle = [
             rectangle.left * width,
             (1 - rectangle.top - rectangle.height) * height,
@@ -639,7 +639,7 @@ if(process.type==='browser'){
         copyFileSync(FIXTURE_PATH, sourcePath);
         const sourceBytes = readFileSync(sourcePath);
         const sessionName = `e2e-unsaved-annotation-${Date.now()}`;
-        const saveAsEnv = {EVB_E2E_SAVE_DIALOG_PATH: destinationPath};
+        const saveAsEnv = { EVB_E2E_SAVE_DIALOG_PATH: destinationPath };
         session = await startElectronE2ESession(sessionName, {
             clean: true,
             extraEnv: saveAsEnv,
@@ -663,7 +663,7 @@ if(process.type==='browser'){
                               checkpoint?: {
                                   tabs?: Array<{
                                       isDirty?: boolean;
-                                      annotationRecovery?: {artifactId?: string};
+                                      annotationRecovery?: { artifactId?: string };
                                   }>;
                               };
                           }
@@ -673,13 +673,13 @@ if(process.type==='browser'){
                         return null;
                     }
                     const payload = JSON.parse(readAnnotationRecoveryDraft(session!.name, recovery.artifactId) ?? '{}') as {
-                        payload?: {entities?: Array<{text?: string}>};
+                        payload?: { entities?: Array<{ text?: string }> };
                     };
                     return payload.payload?.entities ?? null;
                 },
-                {timeout: 60_000},
+                { timeout: 60_000 },
             )
-            .toEqual(expect.arrayContaining([expect.objectContaining({text: marker})]));
+            .toEqual(expect.arrayContaining([expect.objectContaining({ text: marker })]));
         expect(readFileSync(sourcePath)).toEqual(sourceBytes);
 
         const crashed = session;
@@ -701,7 +701,7 @@ if(process.type==='browser'){
                         '.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-kind="text-box"]',
                     ),
                 ).some((entity) => entity.textContent?.trim() === text),
-            {timeout: 60_000},
+            { timeout: 60_000 },
             marker,
         );
         await openDocumentSidebarTab(session.page, 'Annotations', 30_000);
@@ -710,7 +710,7 @@ if(process.type==='browser'){
                 Array.from(document.querySelectorAll<HTMLElement>('.editor-pane.is-active .notes-list .note-item')).some((item) =>
                     item.textContent?.includes(text),
                 ),
-            {timeout: 30_000},
+            { timeout: 30_000 },
             marker,
         );
 
@@ -719,7 +719,7 @@ if(process.type==='browser'){
             value: true,
         });
         expect(await readPdfTextAnnotationRecords(destinationPath)).toEqual(
-            expect.arrayContaining([expect.objectContaining({contents: marker})]),
+            expect.arrayContaining([expect.objectContaining({ contents: marker })]),
         );
         expect(readFileSync(sourcePath)).toEqual(sourceBytes);
     });
@@ -736,7 +736,7 @@ if(process.type==='browser'){
             page.node.set(
                 PDFName.of('Annots'),
                 heavy.context.obj(
-                    Array.from({length: 150}, (_, index) =>
+                    Array.from({ length: 150 }, (_, index) =>
                         heavy.context.register(
                             heavy.context.obj({
                                 Type: PDFName.of('Annot'),
@@ -758,30 +758,30 @@ if(process.type==='browser'){
         writeFileSync(sourcePath, await heavy.save());
         const sourceBytes = readFileSync(sourcePath);
         const sessionName = `e2e-heavy-annotation-recovery-${Date.now()}`;
-        const saveAsEnv = {EVB_E2E_SAVE_DIALOG_PATH: destinationPath};
-        session = await startElectronE2ESession(sessionName, {clean: true, extraEnv: saveAsEnv, initialOpenPaths: [sourcePath]});
+        const saveAsEnv = { EVB_E2E_SAVE_DIALOG_PATH: destinationPath };
+        session = await startElectronE2ESession(sessionName, { clean: true, extraEnv: saveAsEnv, initialOpenPaths: [sourcePath] });
         await waitForPdfLoaded(session.page, 60_000);
         await waitForViewerInteractive(session.page, 60_000);
         // The store has read every comment, so the full snapshot main captured would exceed the budget.
         await waitForWholeAnnotationInventory(session.page);
         const marker = `Protected beside 600 comments ${Date.now()}`;
-        await createCanonicalTextBoxWithPointer(session.page, marker, {x: 0.4, y: 0.15});
+        await createCanonicalTextBoxWithPointer(session.page, marker, { x: 0.4, y: 0.15 });
         await expect
             .poll(
                 () => {
                     const entry = readWorkspaceRecoveryRecords(session!.name)[0] as
-                        {checkpoint?: {tabs?: Array<{annotationRecovery?: {artifactId?: string}}>}} | undefined;
+                        { checkpoint?: { tabs?: Array<{ annotationRecovery?: { artifactId?: string } }> } } | undefined;
                     const artifactId = entry?.checkpoint?.tabs?.[0]?.annotationRecovery?.artifactId;
                     return artifactId ? (readAnnotationRecoveryDraft(session!.name, artifactId)?.includes(marker) ?? false) : false;
                 },
-                {timeout: 60_000},
+                { timeout: 60_000 },
             )
             .toBe(true);
 
         const crashed = session;
         await crashed.browser.disconnect();
-        await stopSingleSession(crashed.name, {preserveWorkspaceCheckpoint: true, crashElectronBeforeStop: true});
-        session = await startElectronE2ESession(sessionName, {clean: false, extraEnv: saveAsEnv});
+        await stopSingleSession(crashed.name, { preserveWorkspaceCheckpoint: true, crashElectronBeforeStop: true });
+        session = await startElectronE2ESession(sessionName, { clean: false, extraEnv: saveAsEnv });
         await waitForPdfLoaded(session.page, 60_000);
         await waitForViewerInteractive(session.page, 60_000);
         await session.page.waitForFunction(
@@ -791,11 +791,11 @@ if(process.type==='browser'){
                         '.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-kind="text-box"]',
                     ),
                 ).some((entity) => entity.textContent?.trim() === text),
-            {timeout: 60_000},
+            { timeout: 60_000 },
             marker,
         );
 
-        await expect(callWorkspaceCommand<boolean>(session.page, 'handleSaveAs')).resolves.toEqual({called: true, value: true});
+        await expect(callWorkspaceCommand<boolean>(session.page, 'handleSaveAs')).resolves.toEqual({ called: true, value: true });
         const records = await readPdfTextAnnotationRecords(destinationPath);
         expect(records.filter((record) => record.contents === marker)).toHaveLength(1);
         expect(records.filter((record) => record.contents.endsWith(comment))).toHaveLength(600);
@@ -831,7 +831,7 @@ if(process.type==='browser'){
         const sessionName = `e2e-recovery-isolation-${Date.now()}`;
         session = await startElectronE2ESession(sessionName, {
             clean: true,
-            extraEnv: {EVB_E2E_OPEN_IMAGE_PATH: imagePath},
+            extraEnv: { EVB_E2E_OPEN_IMAGE_PATH: imagePath },
             initialOpenPaths: [imageDocumentPath, noteDocumentPath],
         });
         const clickTab = (fileName: string) =>
@@ -842,13 +842,13 @@ if(process.type==='browser'){
                         tab.querySelector('.tab-label')?.textContent?.includes(name),
                     ),
                 fileName,
-                {description: `${fileName} tab`},
+                { description: `${fileName} tab` },
             );
         await waitForPdfLoaded(session.page, 60_000);
         await clickTab(basename(imageDocumentPath));
         await waitForActiveDocumentSource(session.page, imageDocumentPath, 30_000);
         await waitForViewerInteractive(session.page, 30_000);
-        await clickAsUser(session.page, '.editor-pane.is-active .page_container[data-page="1"]', {button: 'right'});
+        await clickAsUser(session.page, '.editor-pane.is-active .page_container[data-page="1"]', { button: 'right' });
         await clickFoundAsUser(
             session.page,
             () =>
@@ -856,7 +856,7 @@ if(process.type==='browser'){
                     (item) => item.textContent?.trim() === 'Insert Image from File...',
                 ),
             null,
-            {description: 'Insert Image from File menu item'},
+            { description: 'Insert Image from File menu item' },
         );
         await session.page.waitForSelector('.editor-pane.is-active .pdf-image-placement', {
             visible: true,
@@ -904,7 +904,7 @@ if(process.type==='browser'){
                         ),
                     };
                 },
-                {timeout: 20_000},
+                { timeout: 20_000 },
             )
             .toEqual({
                 imageProtected: true,
@@ -918,7 +918,7 @@ if(process.type==='browser'){
             crashElectronBeforeStop: true,
         });
         session = null;
-        session = await startElectronE2ESession(sessionName, {clean: false});
+        session = await startElectronE2ESession(sessionName, { clean: false });
         await waitForPdfLoaded(session.page, 60_000);
         await clickTab(basename(noteDocumentPath));
         await waitForActiveDocumentSource(session.page, noteDocumentPath, 30_000);
@@ -928,13 +928,13 @@ if(process.type==='browser'){
                 Array.from(document.querySelectorAll<HTMLElement>('.editor-pane.is-active [data-annotation-kind="text-box"]')).some(
                     (entity) => entity.textContent?.trim() === text,
                 ),
-            {timeout: 20_000},
+            { timeout: 20_000 },
             marker,
         );
         await clickVisibleToolbarButton(session.page, 'Save');
         await expect
-            .poll(() => readPdfTextAnnotationRecords(noteDocumentPath), {timeout: 30_000})
-            .toEqual(expect.arrayContaining([expect.objectContaining({contents: marker})]));
+            .poll(() => readPdfTextAnnotationRecords(noteDocumentPath), { timeout: 30_000 })
+            .toEqual(expect.arrayContaining([expect.objectContaining({ contents: marker })]));
         await clickTab(basename(imageDocumentPath));
         await waitForActiveDocumentSource(session.page, imageDocumentPath, 30_000);
         await waitForViewerInteractive(session.page, 30_000);
@@ -987,7 +987,7 @@ if(process.type==='browser'){
         await waitForViewerInteractive(session.page, 60_000);
         await openDocumentSidebarTab(session.page, 'Bookmarks');
         await clickAsUser(session.page, '.document-bookmarks-toolbar__actions button');
-        await session.page.waitForSelector('.pdf-bookmarks-tree', {visible: true});
+        await session.page.waitForSelector('.pdf-bookmarks-tree', { visible: true });
         await clickFoundAsUser(
             session.page,
             (title: string) =>
@@ -1000,9 +1000,9 @@ if(process.type==='browser'){
                 description: 'Existing bookmark context menu',
             },
         );
-        await session.page.waitForSelector('.bookmarks-context-menu .pdf-context-menu__action', {visible: true});
+        await session.page.waitForSelector('.bookmarks-context-menu .pdf-context-menu__action', { visible: true });
         await clickAsUser(session.page, '.bookmarks-context-menu .pdf-context-menu__action');
-        await session.page.waitForSelector('.pdf-bookmark-item-input', {visible: true});
+        await session.page.waitForSelector('.pdf-bookmark-item-input', { visible: true });
         await session.page.keyboard.down(process.platform === 'darwin' ? 'Meta' : 'Control');
         await session.page.keyboard.press('A');
         await session.page.keyboard.up(process.platform === 'darwin' ? 'Meta' : 'Control');
@@ -1020,7 +1020,7 @@ if(process.type==='browser'){
                         .map((record) => decodeWorkspaceCheckpoint(record.checkpoint))
                         .find((checkpoint) => checkpoint?.tabs.some((tab) => tab.isDirty))
                         ?.tabs.map((tab) => tab.tabId),
-                {timeout: 30_000},
+                { timeout: 30_000 },
             )
             .toEqual(expectedTabIds);
         expect(readFileSync(sourcePath)).toEqual(sourceBytes);
@@ -1032,16 +1032,16 @@ if(process.type==='browser'){
             crashElectronBeforeStop: true,
         });
         session = null;
-        session = await startElectronE2ESession(sessionName, {clean: false});
+        session = await startElectronE2ESession(sessionName, { clean: false });
         await waitForPdfLoaded(session.page, 60_000);
         await waitForViewerInteractive(session.page, 60_000);
         await expect.poll(tabIds).toEqual(expectedTabIds);
         await openDocumentSidebarTab(session.page, 'Bookmarks');
-        await expect.poll(bookmarkTitles, {timeout: 20_000}).toContain(editedTitle);
+        await expect.poll(bookmarkTitles, { timeout: 20_000 }).toContain(editedTitle);
         expect(readFileSync(sourcePath)).toEqual(sourceBytes);
         await clickVisibleToolbarButton(session.page, 'Save');
         await expect
-            .poll(async () => (await readPdfMetadataWithQpdf(sourcePath)).outlines.map((item) => item.title), {timeout: 30_000})
+            .poll(async () => (await readPdfMetadataWithQpdf(sourcePath)).outlines.map((item) => item.title), { timeout: 30_000 })
             .toContain(editedTitle);
     });
 
@@ -1059,7 +1059,7 @@ if(process.type==='browser'){
         const clickTab = (paneSelector: string, fileName: string) =>
             clickFoundAsUser(
                 session!.page,
-                (query: {selector: string; name: string}) =>
+                (query: { selector: string; name: string }) =>
                     Array.from(document.querySelectorAll<HTMLElement>(`${query.selector} .tab[data-tab-id]`)).find((candidate) =>
                         candidate.querySelector('.tab-label')?.textContent?.includes(query.name),
                     ),
@@ -1067,7 +1067,7 @@ if(process.type==='browser'){
                     selector: paneSelector,
                     name: fileName,
                 },
-                {description: `${fileName} tab in ${paneSelector}`},
+                { description: `${fileName} tab in ${paneSelector}` },
             );
         const paneIds = () =>
             session!.page.$$eval('.editor-pane', (panes) => panes.map((pane) => (pane as HTMLElement).dataset.editorPaneId ?? ''));
@@ -1101,7 +1101,7 @@ if(process.type==='browser'){
                         const shared = tabs.filter((tab) => tab.fileName === basename(sharedPath));
                         return shared.length === 2 && shared[0]?.workingCopyRef && shared[0].workingCopyRef === shared[1]?.workingCopyRef;
                     },
-                    {timeout: 60_000},
+                    { timeout: 60_000 },
                 )
                 .toBeTruthy();
 
@@ -1113,7 +1113,7 @@ if(process.type==='browser'){
             });
             // The crashed session is stopped; a failed restart must not stop it again.
             session = null;
-            session = await startElectronE2ESession(sessionName, {clean: false});
+            session = await startElectronE2ESession(sessionName, { clean: false });
             await waitForPdfLoaded(session.page, 60_000);
 
             // An edit through the shown view of the split reaches its hidden view.
@@ -1137,7 +1137,7 @@ if(process.type==='browser'){
                         )
                     );
                 },
-                {timeout: 60_000},
+                { timeout: 60_000 },
                 restoredLeft!,
                 marker,
             );
@@ -1148,8 +1148,8 @@ if(process.type==='browser'){
             await waitForViewerInteractive(session.page, 30_000);
             await clickVisibleToolbarButton(session.page, 'Save');
             await expect
-                .poll(() => readPdfTextAnnotationRecords(sharedPath), {timeout: 30_000})
-                .toEqual(expect.arrayContaining([expect.objectContaining({contents: marker})]));
+                .poll(() => readPdfTextAnnotationRecords(sharedPath), { timeout: 30_000 })
+                .toEqual(expect.arrayContaining([expect.objectContaining({ contents: marker })]));
         } finally {
             await session?.stop();
             session = null;

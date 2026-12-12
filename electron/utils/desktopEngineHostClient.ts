@@ -1,20 +1,20 @@
-import {EventEmitter} from 'node:events';
-import {dirname} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import { EventEmitter } from 'node:events';
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as electron from 'electron';
-import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
+import { WORKER_BUNDLES_BY_ID } from '@electron-worker-bundles/electronWorkerBundles.js';
 import {
     isConstrainedHostMemory,
     resolveConstrainedEmptyEngineHostKeepaliveMs,
     type THostMemoryPressureLevel,
 } from '@contracts/hostResourceProfile';
-import {createAbortError} from '@contracts/isAbortError';
+import { createAbortError } from '@contracts/isAbortError';
 import {
     getConfiguredHostTotalRamBytes,
     getHostMemoryPressureLevel,
     onHostMemoryPressureChange,
 } from '@electron/resources/hostMemoryPressureMonitor';
-import {createLogger} from '@electron/utils/createLogger';
+import { createLogger } from '@electron/utils/createLogger';
 import {
     DESKTOP_ENGINE_HOST_SERVICE_NAMES,
     DesktopEngineHostDisplacedError,
@@ -31,7 +31,7 @@ import {
     type TDesktopEngineHostRequest,
     type TDesktopEngineLaneKind,
 } from '@electron/utils/desktopEngineHostProtocol';
-import {resolveUnpackedWorkerPath} from '@electron/utils/workerTask';
+import { resolveUnpackedWorkerPath } from '@electron/utils/workerTask';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const log = createLogger('desktop-engine-host');
@@ -68,7 +68,7 @@ export interface IDesktopEngineUtilityProcess {
 export type TDesktopEngineUtilityProcessFork = (
     modulePath: string,
     args: string[],
-    options: {serviceName: string; stdio: 'ignore'},
+    options: { serviceName: string; stdio: 'ignore' },
 ) => IDesktopEngineUtilityProcess;
 
 export interface IDesktopEngineHostClock {
@@ -107,8 +107,8 @@ export interface IDesktopEngineLane {
     readonly failure: Error | undefined;
     readonly exited: boolean;
     readonly exitProof: Promise<number>;
-    postMessage(message: unknown, options?: {requestId?: number | undefined}): void;
-    cancel(options?: {requestId?: number | undefined; reason?: string | undefined; message?: unknown}): void;
+    postMessage(message: unknown, options?: { requestId?: number | undefined }): void;
+    cancel(options?: { requestId?: number | undefined; reason?: string | undefined; message?: unknown }): void;
     terminate(): Promise<number>;
     on(event: 'message', listener: (message: unknown, meta: IDesktopEngineLaneReplyMeta) => void): this;
     on(event: 'error', listener: (error: Error) => void): this;
@@ -191,7 +191,7 @@ const DEFAULT_CLOCK: IDesktopEngineHostClock = {
 function defaultForkUtilityProcess(
     modulePath: string,
     args: string[],
-    options: {serviceName: string; stdio: 'ignore'},
+    options: { serviceName: string; stdio: 'ignore' },
 ): IDesktopEngineUtilityProcess {
     return electron.utilityProcess.fork(modulePath, args, options);
 }
@@ -214,7 +214,7 @@ function toAbortReasonError(signal: AbortSignal): Error {
     return createAbortError(typeof reason === 'string' && reason.length > 0 ? reason : 'Desktop engine lane startup was aborted');
 }
 
-type TNormalizedStartDescriptor = Extract<TDesktopEngineHostRequest, {type: 'start'}>['start'];
+type TNormalizedStartDescriptor = Extract<TDesktopEngineHostRequest, { type: 'start' }>['start'];
 
 interface IHostProcess {
     readonly generation: number;
@@ -288,7 +288,7 @@ class DesktopEngineHostLane extends EventEmitter implements IDesktopEngineLane {
             this.startupAbortListener = () => {
                 this.handleStartupFailure(toAbortReasonError(signal));
             };
-            signal.addEventListener('abort', this.startupAbortListener, {once: true});
+            signal.addEventListener('abort', this.startupAbortListener, { once: true });
         }
         const startupTimeoutMs = options?.startupTimeoutMs;
         if (startupTimeoutMs !== undefined && Number.isFinite(startupTimeoutMs) && startupTimeoutMs >= 0) {
@@ -349,14 +349,14 @@ class DesktopEngineHostLane extends EventEmitter implements IDesktopEngineLane {
         }
     }
 
-    postMessage(message: unknown, options?: {requestId?: number | undefined}): void {
+    postMessage(message: unknown, options?: { requestId?: number | undefined }): void {
         if (this.exited || this.terminating) {
             return;
         }
         const request: TDesktopEngineHostRequest = {
             type: 'run',
             lane: this.id,
-            ...(options?.requestId !== undefined ? {requestId: options.requestId} : {}),
+            ...(options?.requestId !== undefined ? { requestId: options.requestId } : {}),
             message,
         };
         if (this.host === null) {
@@ -366,16 +366,16 @@ class DesktopEngineHostLane extends EventEmitter implements IDesktopEngineLane {
         this.dispatchToHost(this.host, request);
     }
 
-    cancel(options?: {requestId?: number | undefined; reason?: string | undefined; message?: unknown}): void {
+    cancel(options?: { requestId?: number | undefined; reason?: string | undefined; message?: unknown }): void {
         if (this.exited || this.terminating) {
             return;
         }
         const request: TDesktopEngineHostRequest = {
             type: 'cancel',
             lane: this.id,
-            ...(options?.requestId !== undefined ? {requestId: options.requestId} : {}),
-            ...(options?.reason !== undefined ? {reason: options.reason} : {}),
-            ...(options?.message !== undefined ? {message: options.message} : {}),
+            ...(options?.requestId !== undefined ? { requestId: options.requestId } : {}),
+            ...(options?.reason !== undefined ? { reason: options.reason } : {}),
+            ...(options?.message !== undefined ? { message: options.message } : {}),
         };
         if (this.host === null) {
             this.pendingRequests.push(request);
@@ -467,7 +467,7 @@ class DesktopEngineHostLane extends EventEmitter implements IDesktopEngineLane {
  * isolation for late events.
  */
 export function createDesktopEngineHostController(options: IDesktopEngineHostControllerOptions): IDesktopEngineHostController {
-    const {family} = options;
+    const { family } = options;
     const serviceName = DESKTOP_ENGINE_HOST_SERVICE_NAMES[family];
     const fork = options.fork ?? defaultForkUtilityProcess;
     const clock = options.clock ?? DEFAULT_CLOCK;
@@ -574,7 +574,7 @@ export function createDesktopEngineHostController(options: IDesktopEngineHostCon
             return;
         }
         retire(host);
-        send(host, {type: 'shutdown'});
+        send(host, { type: 'shutdown' });
         armKill(host);
     };
 
@@ -590,7 +590,7 @@ export function createDesktopEngineHostController(options: IDesktopEngineHostCon
             lanes: host.lanes.size,
         });
         retire(host);
-        const error = new DesktopEngineHostProtocolError(family, reason, {generation: host.generation});
+        const error = new DesktopEngineHostProtocolError(family, reason, { generation: host.generation });
         for (const lane of host.lanes.values()) {
             lane.fail(error);
         }
@@ -700,7 +700,7 @@ export function createDesktopEngineHostController(options: IDesktopEngineHostCon
                 host.killPending = false;
                 host.killReason = undefined;
                 if (host.closing) {
-                    send(host, {type: 'shutdown'});
+                    send(host, { type: 'shutdown' });
                 }
                 armKill(host, reason);
             }
@@ -727,7 +727,7 @@ export function createDesktopEngineHostController(options: IDesktopEngineHostCon
             }
             const event = decodeDesktopEngineHostEvent(value);
             if (!event) {
-                const {lane: laneId} = readAttributableDesktopEngineFrameIds(value);
+                const { lane: laneId } = readAttributableDesktopEngineFrameIds(value);
                 const target = laneId !== undefined ? host.lanes.get(laneId) : undefined;
                 if (!target) {
                     abandon(host, 'sent a message main cannot decode');
@@ -757,13 +757,13 @@ export function createDesktopEngineHostController(options: IDesktopEngineHostCon
             switch (event.type) {
                 case 'ready':
                     host.lastActivityAt = clock.now();
-                    lane.markReady(event.details !== undefined ? {details: event.details} : {});
+                    lane.markReady(event.details !== undefined ? { details: event.details } : {});
                     return;
                 case 'reply':
                     host.lastActivityAt = clock.now();
                     lane.emit('message', event.message, {
-                        ...(event.requestId !== undefined ? {requestId: event.requestId} : {}),
-                        ...(event.progress !== undefined ? {progress: event.progress} : {}),
+                        ...(event.requestId !== undefined ? { requestId: event.requestId } : {}),
+                        ...(event.progress !== undefined ? { progress: event.progress } : {}),
                     });
                     return;
                 case 'error':
@@ -838,7 +838,7 @@ export function createDesktopEngineHostController(options: IDesktopEngineHostCon
                 exitCode: code,
                 pid: host.child.pid,
                 lanes: liveLanes.length,
-                ...(host.diagnostic ? {diagnostic: host.diagnostic} : {}),
+                ...(host.diagnostic ? { diagnostic: host.diagnostic } : {}),
             });
             for (const lane of liveLanes) {
                 lane.fail(error);
@@ -920,7 +920,7 @@ export function createDesktopEngineHostController(options: IDesktopEngineHostCon
                 throw new DesktopEngineHostProtocolError(family, `lane kind "${start.kind}" does not belong to family "${family}"`);
             }
             const normalizedStart = normalizeDesktopEngineLaneStartDescriptor(start);
-            if (!decodeDesktopEngineHostRequest({type: 'start', lane: 0, start: normalizedStart})) {
+            if (!decodeDesktopEngineHostRequest({ type: 'start', lane: 0, start: normalizedStart })) {
                 throw new DesktopEngineHostProtocolError(family, `invalid start descriptor for lane kind "${start.kind}"`);
             }
             if (laneOptions?.signal?.aborted) {
@@ -1091,7 +1091,7 @@ export function createDesktopEngineHostRegistry(options: IDesktopEngineHostRegis
             clock: options.clock,
             idleKeepaliveMs: options.idleKeepaliveMs,
             ...(options.idleKeepaliveMs === undefined
-                ? {resolveIdleKeepaliveMs: () => resolveDesktopEngineHostIdleKeepaliveMs(getTotalRamBytes())}
+                ? { resolveIdleKeepaliveMs: () => resolveDesktopEngineHostIdleKeepaliveMs(getTotalRamBytes()) }
                 : {}),
             exitGraceMs: options.exitGraceMs,
             onHostBecameIdle: () => enforceIdleFamilyCap(),

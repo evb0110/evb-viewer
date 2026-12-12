@@ -1,6 +1,6 @@
-import {createHash, randomUUID} from 'node:crypto';
-import {createReadStream} from 'node:fs';
-import {mkdir, open, rename, rm, stat} from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { mkdir, open, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import {
     NATIVE_RESOURCE_PLATFORM_ARCHES,
@@ -201,7 +201,7 @@ export function validateRuntimeBinaryManifest(manifest: IRuntimeBinaryManifest) 
 function archivePathFor(
     cacheDirectory: string,
     manifest: IRuntimeBinaryManifest,
-    entry: Pick<IRuntimeBinaryManifestEntry, 'archiveKind' | 'archiveSha256'> & {cacheKey: string},
+    entry: Pick<IRuntimeBinaryManifestEntry, 'archiveKind' | 'archiveSha256'> & { cacheKey: string },
 ) {
     return path.join(
         cacheDirectory,
@@ -219,7 +219,7 @@ async function sha256File(filePath: string) {
 }
 
 async function removePartialDownload(partPath: string) {
-    await rm(partPath, {force: true}).catch(() => undefined);
+    await rm(partPath, { force: true }).catch(() => undefined);
 }
 
 async function fetchVerifiedRuntimeArchiveEntry({
@@ -237,7 +237,7 @@ async function fetchVerifiedRuntimeArchiveEntry({
     cacheKey: string;
     transport: TRuntimeBinaryArchiveTransport;
 }): Promise<string> {
-    await mkdir(cacheDirectory, {recursive: true});
+    await mkdir(cacheDirectory, { recursive: true });
     const archivePath = archivePathFor(cacheDirectory, manifest, {
         ...entry,
         cacheKey,
@@ -247,9 +247,9 @@ async function fetchVerifiedRuntimeArchiveEntry({
         if (cacheStats.size === entry.archiveBytes && (await sha256File(archivePath)) === entry.archiveSha256) {
             return archivePath;
         }
-        await rm(archivePath, {force: true});
+        await rm(archivePath, { force: true });
     } catch {
-        await rm(archivePath, {force: true}).catch(() => undefined);
+        await rm(archivePath, { force: true }).catch(() => undefined);
     }
 
     const partialPath = `${archivePath}.part-${randomUUID()}`;

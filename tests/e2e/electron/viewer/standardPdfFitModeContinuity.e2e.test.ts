@@ -1,9 +1,9 @@
-import {describe, expect, it} from 'vitest';
-import {delay} from 'es-toolkit/promise';
-import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {createBlankFixturePdf, createCorruptPdfFixture, createMultiPageTextFixturePdf} from '@tests/e2e/electron/helpers/fixtures';
-import type {IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { describe, expect, it } from 'vitest';
+import { delay } from 'es-toolkit/promise';
+import { clickAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { createBlankFixturePdf, createCorruptPdfFixture, createMultiPageTextFixturePdf } from '@tests/e2e/electron/helpers/fixtures';
+import type { IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
 import {
     clickVisibleToolbarButton,
     ensureSidebarOpen,
@@ -13,7 +13,7 @@ import {
     waitForPdfLoaded,
     waitForToolbarCurrentPage,
 } from '@tests/e2e/electron/helpers/viewerCore';
-import {evaluateInPage, waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
+import { evaluateInPage, waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
 import {
     getWorkspaceToolbarSnapshot,
     requireWorkspaceCommand,
@@ -28,7 +28,7 @@ import {
     summarizeCommittedSurfaceTiming,
     waitForCommittedSurfaceSamples,
 } from '@tests/e2e/electron/helpers/viewerCommittedSurfaceContract';
-import {waitForAnimationFrames, wheelPdfViewportAndWaitForSettlement} from '@tests/e2e/electron/helpers/viewerVirtualizationContract';
+import { waitForAnimationFrames, wheelPdfViewportAndWaitForSettlement } from '@tests/e2e/electron/helpers/viewerVirtualizationContract';
 
 const OPEN_TIMEOUT_MS = 60_000;
 const SETTLE_TIMEOUT_MS = 30_000;
@@ -199,7 +199,7 @@ async function waitForFitSettlement(session: IElectronE2ESession, expectedPage: 
                 container.classList.contains('page_container--rendered')
             );
         },
-        {timeout: RENDER_SETTLE_TIMEOUT_MS},
+        { timeout: RENDER_SETTLE_TIMEOUT_MS },
         expectedPage,
     );
     await waitForAnimationFrames(session.page, 4);
@@ -326,7 +326,7 @@ async function readOpenPhaseLedger(session: IElectronE2ESession): Promise<IOpenP
         ) => {
             const traceWindow = window as Window & IPdfRenderTraceWindow;
             const entries = traceWindow.__getPdfRenderTrace?.() ?? traceWindow.__pdfRenderTraceBuffer ?? [];
-            const readTraceAt = (entry: {payload: Record<string, unknown>} | undefined) => {
+            const readTraceAt = (entry: { payload: Record<string, unknown> } | undefined) => {
                 const value = entry?.payload.traceAtMs;
                 return typeof value === 'number' ? value : null;
             };
@@ -533,31 +533,31 @@ async function waitForNoWorkspaceOpening(session: IElectronE2ESession) {
                     debugState !== undefined &&
                     debugState !== null &&
                     debugState.workspaces.every(
-                        ({toolbarSnapshot}) =>
+                        ({ toolbarSnapshot }) =>
                             !toolbarSnapshot?.hasPdf || toolbarSnapshot.initialVisualReady || toolbarSnapshot.hasOpenError,
                     )
                 );
             },
-            {timeout: SETTLE_TIMEOUT_MS},
+            { timeout: SETTLE_TIMEOUT_MS },
         );
     } catch (error) {
         const stuckState = await evaluateInPage(session.page, () => {
             const debugState = (
-                window as {__evbTestApi?: {collectWorkspaceDebugState?: () => unknown}}
+                window as { __evbTestApi?: { collectWorkspaceDebugState?: () => unknown } }
             ).__evbTestApi?.collectWorkspaceDebugState?.();
             return JSON.stringify(debugState);
         });
-        throw new Error(`A workspace still claims an open: ${stuckState}`, {cause: error});
+        throw new Error(`A workspace still claims an open: ${stuckState}`, { cause: error });
     }
 }
 
 async function activateWorkspaceTabById(session: IElectronE2ESession, tabId: string) {
-    await clickAsUser(session.page, `.tab-list .tab[data-tab-id="${tabId}"]`, {timeoutMs: 5_000});
+    await clickAsUser(session.page, `.tab-list .tab[data-tab-id="${tabId}"]`, { timeoutMs: 5_000 });
     await waitForFunctionInPage(
         session.page,
         (targetTabId: string) =>
             document.querySelector(`.workspace-host[data-workspace-tab-id="${targetTabId}"][data-workspace-active="true"]`) !== null,
-        {timeout: OPEN_TIMEOUT_MS},
+        { timeout: OPEN_TIMEOUT_MS },
         tabId,
     );
 }
@@ -594,7 +594,7 @@ async function waitForSemanticPageAuthority(session: IElectronE2ESession, expect
                 container.classList.contains('page_container--rendered')
             );
         },
-        {timeout: RENDER_SETTLE_TIMEOUT_MS},
+        { timeout: RENDER_SETTLE_TIMEOUT_MS },
         expectedPage,
     );
 }
@@ -741,7 +741,7 @@ async function startOpenGenerationProbe(session: IElectronE2ESession) {
                 totalPages:
                     Number(
                         (
-                            window as {__evbTestApi?: {getActiveToolbarSnapshot?: () => {totalPages?: number} | null}}
+                            window as { __evbTestApi?: { getActiveToolbarSnapshot?: () => { totalPages?: number } | null } }
                         ).__evbTestApi?.getActiveToolbarSnapshot?.()?.totalPages ?? 0,
                     ) || null,
                 visibleSidebars,
@@ -934,7 +934,7 @@ describe('standard PDF.js fit-mode continuity', () => {
 
         // Sidebar closed: presentation must not change the fit contract.
         await requireWorkspaceCommand(session.page, 'handleToggleSidebar');
-        await waitForWorkspaceToolbarSnapshot(session.page, {showSidebar: false}, {timeoutMs: SETTLE_TIMEOUT_MS});
+        await waitForWorkspaceToolbarSnapshot(session.page, { showSidebar: false }, { timeoutMs: SETTLE_TIMEOUT_MS });
         await waitForFunctionInPage(
             session.page,
             () => {
@@ -949,7 +949,7 @@ describe('standard PDF.js fit-mode continuity', () => {
                     sidebar.getBoundingClientRect().width <= 0.5
                 );
             },
-            {timeout: SETTLE_TIMEOUT_MS},
+            { timeout: SETTLE_TIMEOUT_MS },
         );
         await waitForFitSettlement(session, DEEP_PAGE);
 
@@ -1083,9 +1083,9 @@ describe('standard PDF.js fit-mode continuity', () => {
                 session.page,
                 (expectedTotal: number) =>
                     (
-                        window as {__evbTestApi?: {getActiveToolbarSnapshot?: () => {totalPages?: number} | null}}
+                        window as { __evbTestApi?: { getActiveToolbarSnapshot?: () => { totalPages?: number } | null } }
                     ).__evbTestApi?.getActiveToolbarSnapshot?.()?.totalPages === expectedTotal,
-                {timeout: OPEN_TIMEOUT_MS},
+                { timeout: OPEN_TIMEOUT_MS },
                 DEEP_PDF_PAGE_COUNT,
             );
             await waitForPdfLoaded(session.page, OPEN_TIMEOUT_MS);
@@ -1150,7 +1150,7 @@ describe('standard PDF.js fit-mode continuity', () => {
                     })),
                     trace: await readRawPdfRenderTrace(session, 120),
                 })}`,
-                {cause: error},
+                { cause: error },
             );
         }
 

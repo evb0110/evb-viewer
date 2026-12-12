@@ -1,17 +1,17 @@
-import {rm} from 'node:fs/promises';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { rm } from 'node:fs/promises';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     clearPdfPageOpsRasterCapabilityCacheForTests,
     detectSourceDpiDetails,
     detectSourceDpiFromPageSizes,
 } from '@electron/pdf/sourceDpiDetection';
-import {detectSourceDpiDetails as detectCoreSourceDpiDetails} from '@evb/scan-cleanup/core/sourceDpiDetection';
-import type {IScanCleanupRunPageOpsOptions} from '@evb/scan-cleanup/core/types';
-import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
-import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
-import {pageOpsPort, type TPageOpsTestDouble} from '@tests/helpers/scanCleanupTestPorts';
+import { detectSourceDpiDetails as detectCoreSourceDpiDetails } from '@evb/scan-cleanup/core/sourceDpiDetection';
+import type { IScanCleanupRunPageOpsOptions } from '@evb/scan-cleanup/core/types';
+import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
+import { getUnprovenNativeTerminationDetail, markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
+import { pageOpsPort, type TPageOpsTestDouble } from '@tests/helpers/scanCleanupTestPorts';
 
-const mocks = vi.hoisted(() => ({runPageOps: vi.fn()}));
+const mocks = vi.hoisted(() => ({ runPageOps: vi.fn() }));
 
 vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
     probeDesktopPageOpsRasterCapabilities: vi.fn(),
@@ -60,7 +60,7 @@ function mockI1SingleResponse(
 ) {
     mocks.runPageOps.mockImplementation(async (_wasmPath: string, request: TDesktopPageOpsRequest) => {
         if (request.kind === 'closeScanCleanupSession') {
-            return {closed: true};
+            return { closed: true };
         }
         return {
             pageCount,
@@ -70,7 +70,7 @@ function mockI1SingleResponse(
                 rasterInventoryComplete: page.rasterInventoryComplete ?? true,
                 ...(page.rasterInventoryIncompleteReason === undefined
                     ? {}
-                    : {rasterInventoryIncompleteReason: page.rasterInventoryIncompleteReason}),
+                    : { rasterInventoryIncompleteReason: page.rasterInventoryIncompleteReason }),
                 hasAnnotations: false,
             })),
         };
@@ -84,7 +84,7 @@ describe('ocr dpi detection (I1 page-ops Wasm)', () => {
     });
 
     afterEach(async () => {
-        await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, {recursive: true, force: true})));
+        await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
     });
 
     it('derives every page raster from verified full-page image metadata without claiming complete compact coverage', async () => {
@@ -148,18 +148,18 @@ describe('ocr dpi detection (I1 page-ops Wasm)', () => {
     it('uses each page dominant raster instead of a tiny high-DPI object', async () => {
         mockI1SingleResponse(
             [
-                {pageNumber: 1, rasterUses: []},
-                {pageNumber: 2, rasterUses: []},
-                {pageNumber: 3, rasterUses: []},
+                { pageNumber: 1, rasterUses: [] },
+                { pageNumber: 2, rasterUses: [] },
+                { pageNumber: 3, rasterUses: [] },
                 {
                     pageNumber: 4,
-                    rasterUses: [makeUse({widthPx: 2630, heightPx: 2159, objectNumber: 3721, xPpi: 72, yPpi: 72})],
+                    rasterUses: [makeUse({ widthPx: 2630, heightPx: 2159, objectNumber: 3721, xPpi: 72, yPpi: 72 })],
                 },
                 {
                     pageNumber: 5,
                     rasterUses: [
-                        makeUse({widthPx: 1617, heightPx: 2800, objectNumber: 4330, xPpi: 239, yPpi: 239}),
-                        makeUse({widthPx: 100, heightPx: 100, objectNumber: 4331, xPpi: 300, yPpi: 300}),
+                        makeUse({ widthPx: 1617, heightPx: 2800, objectNumber: 4330, xPpi: 239, yPpi: 239 }),
+                        makeUse({ widthPx: 100, heightPx: 100, objectNumber: 4331, xPpi: 300, yPpi: 300 }),
                     ],
                 },
             ],
@@ -242,7 +242,7 @@ describe('ocr dpi detection (I1 page-ops Wasm)', () => {
             [
                 {
                     pageNumber: 1,
-                    rasterUses: [makeUse({widthPx: 300, heightPx: 300, objectNumber: 0, xPpi: 150, yPpi: 150})],
+                    rasterUses: [makeUse({ widthPx: 300, heightPx: 300, objectNumber: 0, xPpi: 150, yPpi: 150 })],
                 },
             ],
             1,
@@ -263,7 +263,15 @@ describe('ocr dpi detection (I1 page-ops Wasm)', () => {
                 {
                     pageNumber: 1,
                     rasterUses: [
-                        makeUse({kind: 'image', widthPx: 800, heightPx: 1200, bitsPerComponent: 8, objectNumber: 10, xPpi: 100, yPpi: 100}),
+                        makeUse({
+                            kind: 'image',
+                            widthPx: 800,
+                            heightPx: 1200,
+                            bitsPerComponent: 8,
+                            objectNumber: 10,
+                            xPpi: 100,
+                            yPpi: 100,
+                        }),
                         makeUse({
                             kind: 'smask',
                             widthPx: 4800,
@@ -338,22 +346,22 @@ describe('ocr dpi detection (I1 page-ops Wasm)', () => {
         const sessionIds = new Set<number | undefined>();
         mocks.runPageOps.mockImplementation(async (_wasmPath: string, request: TDesktopPageOpsRequest) => {
             if (request.kind === 'closeScanCleanupSession') {
-                return {closed: true};
+                return { closed: true };
             }
             if (request.kind !== 'inspectScanCleanupPdf' || request.selector.kind !== 'range') {
                 throw new Error(`unexpected PageOps request ${request.kind}`);
             }
-            const {first: firstPage, last} = request.selector;
+            const { first: firstPage, last } = request.selector;
             seenRanges.push(`${String(firstPage)}:${String(last)}`);
             sessionIds.add(request.sessionId);
             const lastPage = Math.min(4096, last);
             return {
                 pageCount: 4096,
-                pages: Array.from({length: lastPage - firstPage + 1}, (_unused, idx) => ({
+                pages: Array.from({ length: lastPage - firstPage + 1 }, (_unused, idx) => ({
                     pageNumber: firstPage + idx,
                     rasterInventoryComplete: true,
                     hasAnnotations: false,
-                    rasterUses: [makeUse({widthPx: 1800, heightPx: 2700, objectNumber: 3421, xPpi: 360, yPpi: 360})],
+                    rasterUses: [makeUse({ widthPx: 1800, heightPx: 2700, objectNumber: 3421, xPpi: 360, yPpi: 360 })],
                 })),
             };
         });
@@ -380,7 +388,15 @@ describe('ocr dpi detection (I1 page-ops Wasm)', () => {
                 {
                     pageNumber: 1,
                     rasterUses: [
-                        makeUse({kind: 'image', widthPx: 706, heightPx: 1067, bitsPerComponent: 8, objectNumber: 10, xPpi: 120, yPpi: 120}),
+                        makeUse({
+                            kind: 'image',
+                            widthPx: 706,
+                            heightPx: 1067,
+                            bitsPerComponent: 8,
+                            objectNumber: 10,
+                            xPpi: 120,
+                            yPpi: 120,
+                        }),
                         makeUse({
                             kind: 'image',
                             widthPx: 2119,
@@ -419,11 +435,11 @@ describe('ocr dpi detection (I1 page-ops Wasm)', () => {
             [
                 {
                     pageNumber: 1,
-                    rasterUses: [makeUse({widthPx: 1200, heightPx: 1800, xPpi: 300, yPpi: 300})],
+                    rasterUses: [makeUse({ widthPx: 1200, heightPx: 1800, xPpi: 300, yPpi: 300 })],
                 },
                 {
                     pageNumber: 2,
-                    rasterUses: [makeUse({widthPx: 1200, heightPx: 1800, xPpi: 300, yPpi: 300})],
+                    rasterUses: [makeUse({ widthPx: 1200, heightPx: 1800, xPpi: 300, yPpi: 300 })],
                 },
             ],
             3,
@@ -456,7 +472,7 @@ describe('ocr dpi detection (I1 page-ops Wasm)', () => {
         const seenOptions: IScanCleanupRunPageOpsOptions[] = [];
         const runPageOps = vi.fn<TPageOpsTestDouble>(async (_wasmPath, request, options) => {
             if (request.kind === 'closeScanCleanupSession') {
-                return {closed: true} as never;
+                return { closed: true } as never;
             }
             if (options !== undefined) {
                 seenOptions.push(options);
@@ -468,7 +484,7 @@ describe('ocr dpi detection (I1 page-ops Wasm)', () => {
                         pageNumber: 1,
                         rasterInventoryComplete: true,
                         hasAnnotations: false,
-                        rasterUses: [makeUse({widthPx: 2400, heightPx: 3600, xPpi: 300, yPpi: 300})],
+                        rasterUses: [makeUse({ widthPx: 2400, heightPx: 3600, xPpi: 300, yPpi: 300 })],
                     },
                 ],
             } as never;

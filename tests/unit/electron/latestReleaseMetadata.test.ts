@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {decodeLatestReleaseTag} from '@electron/updates/decodeLatestReleaseTag';
+import { describe, expect, it } from 'vitest';
+import { decodeLatestReleaseTag } from '@electron/updates/decodeLatestReleaseTag';
 
 describe('decodeLatestReleaseTag', () => {
     it('reconstructs the release tag from valid update metadata', () => {
@@ -14,7 +14,7 @@ describe('decodeLatestReleaseTag', () => {
         ).toBe('v1.2.3');
     });
 
-    it.each([null, {release: {tag: 123}}])('rejects malformed update metadata (%j)', (value) => {
+    it.each([null, { release: { tag: 123 } }])('rejects malformed update metadata (%j)', (value) => {
         expect(decodeLatestReleaseTag(value)).toBeNull();
     });
 });

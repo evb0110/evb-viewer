@@ -1,10 +1,10 @@
-import {basename, dirname, extname, join} from 'path';
-import {stageNativeCombineInputs} from '@electron/image/pdfCombineShared';
-import {tryWritePdfFromInputPathsNative} from '@electron/image/tryCreatePdfFromInputPathsNative';
-import {PdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
-import type {IJobBrokerRunContext} from '@electron/resources/jobBroker';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-export {isPdfPath, isDjvuPath, isPdfOrImagePath, isSupportedOpenPath} from '@electron/utils/documentFileTypes';
+import { basename, dirname, extname, join } from 'path';
+import { stageNativeCombineInputs } from '@electron/image/pdfCombineShared';
+import { tryWritePdfFromInputPathsNative } from '@electron/image/tryCreatePdfFromInputPathsNative';
+import { PdfCombineCapabilityError } from '@contracts/pdfCombineErrors';
+import type { IJobBrokerRunContext } from '@electron/resources/jobBroker';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+export { isPdfPath, isDjvuPath, isPdfOrImagePath, isSupportedOpenPath } from '@electron/utils/documentFileTypes';
 
 export interface ICreatePdfFromInputPathsProgress {
     processed: number;
@@ -62,7 +62,7 @@ export async function createPdfFileFromInputPaths(inputPaths: string[], outputPa
         throw new PdfCombineCapabilityError(
             'native-failure',
             'Native PDF combine did not produce an output file for the path-backed input set',
-            {operation: 'pdf-combine'},
+            { operation: 'pdf-combine' },
         );
     } catch (error) {
         retainStagedInputs = getUnprovenNativeTerminationDetail(error) !== undefined;

@@ -1,4 +1,4 @@
-import type {StorageLike} from '@vueuse/core';
+import type { StorageLike } from '@vueuse/core';
 
 interface IStorageLike {
     getItem?: (key: string) => string | null;
@@ -11,7 +11,7 @@ export type TLocalStorageReadResult =
           status: 'present';
           value: string;
       }
-    | {status: 'absent'}
+    | { status: 'absent' }
     | {
           status: 'unavailable';
           error: Error;
@@ -42,7 +42,7 @@ export function readLocalStorageItem(key: string): TLocalStorageReadResult {
     try {
         const value = storage.getItem(key);
         return value === null
-            ? {status: 'absent'}
+            ? { status: 'absent' }
             : {
                   status: 'present',
                   value,

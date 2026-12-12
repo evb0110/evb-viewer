@@ -1,7 +1,7 @@
 import * as v from 'valibot';
-import {AGENT_ANNOTATION_REF_SCHEMA} from '@contracts/agent';
-import {ANNOTATION_TOOLS, DRAWABLE_SHAPE_TOOLS} from '@contracts/annotations';
-export {AGENT_OCR_RUN_INPUT_SCHEMA as OCR_RUN_INPUT_SCHEMA} from '@contracts/agentOcr';
+import { AGENT_ANNOTATION_REF_SCHEMA } from '@contracts/agent';
+import { ANNOTATION_TOOLS, DRAWABLE_SHAPE_TOOLS } from '@contracts/annotations';
+export { AGENT_OCR_RUN_INPUT_SCHEMA as OCR_RUN_INPUT_SCHEMA } from '@contracts/agentOcr';
 
 const TAB_ID_SCHEMA = v.pipe(v.string(), v.description('Optional tab id. Defaults to the active tab.'));
 const OBJECT_VALUE_SCHEMA = v.record(v.string(), v.unknown());
@@ -12,7 +12,7 @@ export const OBJECT_OUTPUT_SCHEMA = {
 };
 
 export const EMPTY_INPUT_SCHEMA = v.strictObject({});
-export const TAB_INPUT_SCHEMA = v.strictObject({tabId: v.optional(TAB_ID_SCHEMA)});
+export const TAB_INPUT_SCHEMA = v.strictObject({ tabId: v.optional(TAB_ID_SCHEMA) });
 export const PAGE_INPUT_SCHEMA = v.strictObject({
     tabId: v.optional(TAB_ID_SCHEMA),
     page: v.pipe(v.number(), v.description('One-based page number.')),
@@ -94,7 +94,7 @@ export const CAPTURE_PAGE_IMAGE_INPUT_SCHEMA = v.strictObject({
     width: v.optional(v.pipe(v.number(), v.description('Optional normalized crop width from 0 to 1.'))),
     height: v.optional(v.pipe(v.number(), v.description('Optional normalized crop height from 0 to 1.'))),
 });
-export const OPEN_SIDEBAR_TAB_INPUT_SCHEMA = v.strictObject({tab: v.picklist(['annotations', 'bookmarks', 'thumbnails', 'search'])});
+export const OPEN_SIDEBAR_TAB_INPUT_SCHEMA = v.strictObject({ tab: v.picklist(['annotations', 'bookmarks', 'thumbnails', 'search']) });
 const annotationRefInputProperties = {
     stableKey: v.optional(v.pipe(v.string(), v.description('Stable annotation key from evb://document/{tabId}/annotations or /notes.'))),
     annotationId: v.optional(v.string()),
@@ -115,7 +115,7 @@ export const ANNOTATION_COLOR_INPUT_SCHEMA = v.intersect([
     }),
     AGENT_ANNOTATION_REF_SCHEMA,
 ]);
-export const ANNOTATION_TOOL_INPUT_SCHEMA = v.strictObject({tool: v.picklist(ANNOTATION_TOOLS)});
+export const ANNOTATION_TOOL_INPUT_SCHEMA = v.strictObject({ tool: v.picklist(ANNOTATION_TOOLS) });
 export const ANNOTATION_TEXT_MARKUP_INPUT_SCHEMA = v.intersect([
     v.strictObject({
         page: v.optional(v.pipe(v.number(), v.description('One-based PDF page number containing the text. Defaults to the current page.'))),
@@ -140,7 +140,7 @@ export const ANNOTATION_TEXT_MARKUP_INPUT_SCHEMA = v.intersect([
         ),
         openNote: v.optional(v.pipe(v.boolean(), v.description('Alias for withNote.'))),
     }),
-    v.union([v.object({text: v.unknown()}), v.object({query: v.unknown()})]),
+    v.union([v.object({ text: v.unknown() }), v.object({ query: v.unknown() })]),
 ]);
 export const ANNOTATION_POINT_NOTE_INPUT_SCHEMA = v.strictObject({
     page: v.optional(v.pipe(v.number(), v.description('One-based PDF page number. Defaults to the current page.'))),
@@ -174,7 +174,7 @@ export const ANNOTATION_SHAPE_INPUT_SCHEMA = v.intersect([
         opacity: v.optional(v.pipe(v.number(), v.description('Opacity from 0 to 1.'))),
         strokeWidth: v.optional(v.pipe(v.number(), v.description('Stroke width in viewer annotation units.'))),
     }),
-    v.union([v.object({shape: v.unknown()}), v.object({tool: v.unknown()})]),
+    v.union([v.object({ shape: v.unknown() }), v.object({ tool: v.unknown() })]),
 ]);
 
 const PAGE_LABEL_STYLE_SCHEMA = v.pipe(
@@ -277,12 +277,12 @@ const BOOKMARK_PATH_SELECTOR_SCHEMA = v.pipe(
     v.description('Zero-based bookmark paths to target in one metadata edit.'),
 );
 const BOOKMARK_PATH_ITEMS_SCHEMA = v.pipe(
-    v.array(v.strictObject({path: BOOKMARK_PATH_REQUIRED_SCHEMA})),
+    v.array(v.strictObject({ path: BOOKMARK_PATH_REQUIRED_SCHEMA })),
     v.minLength(1),
     v.description('Alias for paths using objects returned by bookmarks.read flat entries.'),
 );
 const BOOKMARK_PATH_BOOKMARKS_SCHEMA = v.pipe(
-    v.array(v.strictObject({path: BOOKMARK_PATH_REQUIRED_SCHEMA})),
+    v.array(v.strictObject({ path: BOOKMARK_PATH_REQUIRED_SCHEMA })),
     v.minLength(1),
     v.description('Alias for items.'),
 );
@@ -354,7 +354,7 @@ export const BOOKMARK_TREE_INPUT_SCHEMA = v.strictObject({
     outline: v.optional(v.pipe(v.array(BOOKMARK_FLAT_ENTRY_SCHEMA), v.description('Alias for entries.'))),
 });
 export const BOOKMARK_PLAN_INPUT_SCHEMA = BOOKMARK_TREE_INPUT_SCHEMA;
-const {parentPath: _parentPath, index: _index, ...BOOKMARK_UPDATE_ENTRY_PROPERTIES} = BOOKMARK_ENTRY_PROPERTIES;
+const { parentPath: _parentPath, index: _index, ...BOOKMARK_UPDATE_ENTRY_PROPERTIES } = BOOKMARK_ENTRY_PROPERTIES;
 export const BOOKMARK_ADD_INPUT_SCHEMA = v.strictObject({
     ...BOOKMARK_REVISION_PROPERTIES,
     ...BOOKMARK_ENTRY_PROPERTIES,
@@ -385,10 +385,10 @@ const BOOKMARK_DELETE_BATCH_PROPERTIES = {
 export const BOOKMARK_DELETE_BATCH_INPUT_SCHEMA = v.intersect([
     v.strictObject(BOOKMARK_DELETE_BATCH_PROPERTIES),
     v.union([
-        v.object({paths: v.unknown()}),
-        v.object({items: v.unknown()}),
-        v.object({bookmarks: v.unknown()}),
-        v.object({path: v.unknown()}),
+        v.object({ paths: v.unknown() }),
+        v.object({ items: v.unknown() }),
+        v.object({ bookmarks: v.unknown() }),
+        v.object({ path: v.unknown() }),
     ]),
 ]);
 const BOOKMARK_SET_STYLE_PROPERTIES = {
@@ -428,18 +428,18 @@ export const BOOKMARK_SET_STYLE_INPUT_SCHEMA = v.intersect([
     v.intersect([
         v.strictObject(BOOKMARK_SET_STYLE_PROPERTIES),
         v.union([
-            v.object({paths: v.unknown()}),
-            v.object({items: v.unknown()}),
-            v.object({bookmarks: v.unknown()}),
-            v.object({path: v.unknown()}),
-            v.object({range: v.unknown()}),
-            v.object({depth: v.unknown()}),
-            v.object({level: v.unknown()}),
+            v.object({ paths: v.unknown() }),
+            v.object({ items: v.unknown() }),
+            v.object({ bookmarks: v.unknown() }),
+            v.object({ path: v.unknown() }),
+            v.object({ range: v.unknown() }),
+            v.object({ depth: v.unknown() }),
+            v.object({ level: v.unknown() }),
         ]),
     ]),
-    v.union([v.object({bold: v.unknown()}), v.object({italic: v.unknown()}), v.object({color: v.unknown()})]),
+    v.union([v.object({ bold: v.unknown() }), v.object({ italic: v.unknown() }), v.object({ color: v.unknown() })]),
 ]);
-export const VIEW_MODE_INPUT_SCHEMA = v.strictObject({mode: v.picklist(['single', 'facing', 'facing-first-single'])});
+export const VIEW_MODE_INPUT_SCHEMA = v.strictObject({ mode: v.picklist(['single', 'facing', 'facing-first-single']) });
 export const INSERT_PAGES_INPUT_SCHEMA = v.strictObject({
     afterPage: v.optional(
         v.pipe(

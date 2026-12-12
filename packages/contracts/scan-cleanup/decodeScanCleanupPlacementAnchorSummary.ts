@@ -5,7 +5,7 @@ import {
     SCAN_CLEANUP_INPUT_MAX_PAGE_NUMBER,
     SCAN_CLEANUP_PLACEMENT_ANCHOR_SUMMARY_MAX_CLUSTERS,
 } from '@contracts/scan-cleanup/inputLimits';
-import {SCAN_CLEANUP_PLACEMENT_MAX_OFFSET_POINTS} from '@contracts/scan-cleanup/sourceCleanupGeometryCodecs';
+import { SCAN_CLEANUP_PLACEMENT_MAX_OFFSET_POINTS } from '@contracts/scan-cleanup/sourceCleanupGeometryCodecs';
 
 const finite = v.pipe(v.number(), v.finite());
 const normalized = v.pipe(finite, v.minValue(0), v.maxValue(1));

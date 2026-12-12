@@ -1,4 +1,4 @@
-import {isWasmSha256} from '@contracts/precompiledWasmModule';
+import { isWasmSha256 } from '@contracts/precompiledWasmModule';
 import type {
     INativeScanCleanupPageMetadataV3,
     TScanCleanupProgress,
@@ -10,16 +10,16 @@ import type {
     IScanCleanupWasmRenderPageResult,
     TScanCleanupWasmRenderInkConsistency,
 } from '@contracts/scan-cleanup/browserScanCleanupWasm';
-import type {CleanupOptions, OutputPlanes, PageOutput} from '@contracts/scan-cleanup/nativeWire.generated';
-import {SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
+import type { CleanupOptions, OutputPlanes, PageOutput } from '@contracts/scan-cleanup/nativeWire.generated';
+import { SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@contracts/scan-cleanup/inputLimits';
 import {
     isScanCleanupInkSampleEligible,
     resolveScanCleanupInkCalibration,
     type IScanCleanupInkEngine,
 } from '@contracts/scan-cleanup/scanCleanupInkCalibration';
-import {isAbortError} from '@contracts/isAbortError';
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {isQpdfSuccessExitCode} from '@pdf-core/qpdfCommands';
+import { isAbortError } from '@contracts/isAbortError';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { isQpdfSuccessExitCode } from '@pdf-core/qpdfCommands';
 import {
     buildScanCleanupPdfPageGeometry,
     resolveSourceDpi,
@@ -27,8 +27,11 @@ import {
     type IPdfPageSize,
     type IRunScanCleanupPipelineRequest,
 } from '@evb/scan-cleanup/core/types';
-import {createArrayBackedPdfPageSizeStore} from '@evb/scan-cleanup/core/createArrayBackedPdfPageSizeStore';
-import {createScanCleanupActivePageTracker, type TEmitScanCleanupProgress} from '@evb/scan-cleanup/core/createScanCleanupProgressReporter';
+import { createArrayBackedPdfPageSizeStore } from '@evb/scan-cleanup/core/createArrayBackedPdfPageSizeStore';
+import {
+    createScanCleanupActivePageTracker,
+    type TEmitScanCleanupProgress,
+} from '@evb/scan-cleanup/core/createScanCleanupProgressReporter';
 import {
     buildScanCleanupConversionProvenanceStamp,
     buildScanCleanupLosslessPageOpsInstructions,
@@ -57,17 +60,17 @@ import {
     type IScanCleanupRenderedOutput,
     type IScanCleanupSourceMrcLayers,
 } from '@evb/scan-cleanup/core/scanCleanupOutputComposition';
-import {composeScanCleanupStampBuildIds} from '@evb/scan-cleanup/core/provenanceStamp';
-import {selectScanCleanupPageRasterFacts, toScanCleanupPageRasterSource} from '@evb/scan-cleanup/core/sourceRasterFacts';
-import {buildScanCleanupTextLayerPlanFromPageSizeMap, reduceScanCleanupSourceTextOmission} from '@evb/scan-cleanup/core/sourceTextLayer';
-import type {IScanCleanupTextLayerInstruction} from '@evb/scan-cleanup/core/compactManifest';
-import {buildScanCleanupPageOpsInstructions} from '@evb/scan-cleanup/core/compactManifest';
+import { composeScanCleanupStampBuildIds } from '@evb/scan-cleanup/core/provenanceStamp';
+import { selectScanCleanupPageRasterFacts, toScanCleanupPageRasterSource } from '@evb/scan-cleanup/core/sourceRasterFacts';
+import { buildScanCleanupTextLayerPlanFromPageSizeMap, reduceScanCleanupSourceTextOmission } from '@evb/scan-cleanup/core/sourceTextLayer';
+import type { IScanCleanupTextLayerInstruction } from '@evb/scan-cleanup/core/compactManifest';
+import { buildScanCleanupPageOpsInstructions } from '@evb/scan-cleanup/core/compactManifest';
 import {
     assertScanCleanupCompactSourceBudget,
     resolveScanCleanupCompactSourceBudget,
     resolveSourceMrcLayerRejection,
 } from '@evb/scan-cleanup/core/policy/scanCleanupRepresentationPolicy';
-import {buildShapeOnlyNativeScanCleanupManifest} from '@evb/scan-cleanup/core/policy/assembleNativeScanCleanupManifest';
+import { buildShapeOnlyNativeScanCleanupManifest } from '@evb/scan-cleanup/core/policy/assembleNativeScanCleanupManifest';
 import {
     resolveScanCleanupPipelineMaxPixels,
     SCAN_CLEANUP_MAX_DIMENSION_PX,
@@ -80,11 +83,11 @@ import {
     resolveScanCleanupRasterRenderLimits,
     SCAN_CLEANUP_RASTER_MAX_PIXELS,
 } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
-import type {TScanCleanupPageScope} from '@evb/scan-cleanup/core/pageScope';
-import {ScanCleanupContractError, ScanCleanupPdfValidationError, ScanCleanupStreamingEvidenceError} from '@evb/scan-cleanup/core/errors';
-import {createPagePlanResolver} from '@evb/scan-cleanup/core/createPagePlanResolver';
-import {mapScanCleanupRasterPages} from '@evb/scan-cleanup/core/pageBatches';
-import {runBoundedRasterProducerConsumer} from '@evb/scan-cleanup/core/streamingRasterHandoff';
+import type { TScanCleanupPageScope } from '@evb/scan-cleanup/core/pageScope';
+import { ScanCleanupContractError, ScanCleanupPdfValidationError, ScanCleanupStreamingEvidenceError } from '@evb/scan-cleanup/core/errors';
+import { createPagePlanResolver } from '@evb/scan-cleanup/core/createPagePlanResolver';
+import { mapScanCleanupRasterPages } from '@evb/scan-cleanup/core/pageBatches';
+import { runBoundedRasterProducerConsumer } from '@evb/scan-cleanup/core/streamingRasterHandoff';
 import {
     estimateBrowserScanCleanupEngineBytes,
     resetDrainingBrowserScanCleanupWorkers,
@@ -98,17 +101,17 @@ import {
     type IBrowserMrcLayerPlan,
     type IBrowserSourceMrcLayers,
 } from '@app/platform/browser-api/browserScanCleanupMrcLayers';
-import {resolveBrowserPageLanes} from '@app/platform/browser-api/browserWorkerClient';
-import {runBrowserPdfCombineWorkerRequest} from '@app/platform/browser-api/browserPdfCombineWorkerClient';
-import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
-import {BrowserPageOpsWorkerUnavailableError} from '@app/platform/browser-api/browserPageOpsWorkerUnavailableError';
-import {PdfPageOpsCapabilityError} from '@contracts/pageOpsErrors';
-import {isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
-import {createOrderedPdfMerge, sha256PdfSourceFile} from '@app/platform/browser-api/browserPageOpsCore';
-import {runBrowserQpdfCommand, runBrowserQpdfCompactInterleave} from '@app/platform/browser-api/browserQpdfEngineClient';
-import {sha256Hex} from '@app/platform/browser/browserStagedArtifact';
-import {createBrowserScanCleanupScratch, type TBrowserScanCleanupScratch} from '@app/platform/browser-api/browserScanCleanupScratch';
-import type {IBrowserQpdfInterleaveRun} from '@contracts/browserQpdfEngine';
+import { resolveBrowserPageLanes } from '@app/platform/browser-api/browserWorkerClient';
+import { runBrowserPdfCombineWorkerRequest } from '@app/platform/browser-api/browserPdfCombineWorkerClient';
+import { runBrowserPageOpsWorkerRequest } from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import { BrowserPageOpsWorkerUnavailableError } from '@app/platform/browser-api/browserPageOpsWorkerUnavailableError';
+import { PdfPageOpsCapabilityError } from '@contracts/pageOpsErrors';
+import { isBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
+import { createOrderedPdfMerge, sha256PdfSourceFile } from '@app/platform/browser-api/browserPageOpsCore';
+import { runBrowserQpdfCommand, runBrowserQpdfCompactInterleave } from '@app/platform/browser-api/browserQpdfEngineClient';
+import { sha256Hex } from '@app/platform/browser/browserStagedArtifact';
+import { createBrowserScanCleanupScratch, type TBrowserScanCleanupScratch } from '@app/platform/browser-api/browserScanCleanupScratch';
+import type { IBrowserQpdfInterleaveRun } from '@contracts/browserQpdfEngine';
 import {
     renderPageRaster,
     runBrowserScanCleanupAnalysis,
@@ -189,9 +192,9 @@ async function readSourceBlob(context: IBrowserConversionContext): Promise<Blob>
     if (context.sourceBlob !== null) {
         return context.sourceBlob;
     }
-    const {source} = context;
+    const { source } = context;
     if (source.source === undefined) {
-        context.sourceBlob = new Blob([asArrayBufferView(await context.readSource())], {type: 'application/pdf'});
+        context.sourceBlob = new Blob([asArrayBufferView(await context.readSource())], { type: 'application/pdf' });
         return context.sourceBlob;
     }
     await source.assertCurrent?.();
@@ -207,7 +210,7 @@ async function readSourceBlob(context: IBrowserConversionContext): Promise<Blob>
 async function withSourceBlob<T>(context: IBrowserConversionContext, use: (blob: Blob) => Promise<T>) {
     const sourceBlob = await readSourceBlob(context);
     const result = await use(sourceBlob).catch(async (error: unknown) => {
-        const {refreshSource} = context.source;
+        const { refreshSource } = context.source;
         // A bounded copy is never stale; only the revision's own File is refreshed.
         if (context.source.source !== undefined && isStaleBlobError(error) && refreshSource && !context.signal.aborted) {
             context.sourceBlob = await refreshSource();
@@ -298,12 +301,12 @@ function planeExtension(plane: IScanCleanupWasmPlane) {
 function declaredOutputPlanes(output: PageOutput): OutputPlanes {
     const background = output.backgroundOutputPath?.split('.').pop();
     return {
-        ...(output.bilevelOutputPath == null ? {} : {bilevel: true}),
-        ...(background === 'png' || background === 'ppm' || background === 'pgm' ? {background} : {}),
-        ...(output.foregroundMaskOutputPath == null ? {} : {foregroundMask: true}),
-        ...(output.foregroundAlphaOutputPath == null ? {} : {foregroundAlpha: true}),
-        ...(output.pictureMaskOutputPath == null ? {} : {pictureMask: true}),
-        ...(output.tonePreservationAlphaOutputPath == null ? {} : {tonePreservationAlpha: true}),
+        ...(output.bilevelOutputPath == null ? {} : { bilevel: true }),
+        ...(background === 'png' || background === 'ppm' || background === 'pgm' ? { background } : {}),
+        ...(output.foregroundMaskOutputPath == null ? {} : { foregroundMask: true }),
+        ...(output.foregroundAlphaOutputPath == null ? {} : { foregroundAlpha: true }),
+        ...(output.pictureMaskOutputPath == null ? {} : { pictureMask: true }),
+        ...(output.tonePreservationAlphaOutputPath == null ? {} : { tonePreservationAlpha: true }),
     };
 }
 
@@ -362,7 +365,7 @@ export async function runBrowserScanCleanupConversion(
 }
 
 async function runConversionWithScratch(
-    {request: inputRequest, source, readSource, signal, onProgress}: IRunBrowserScanCleanupConversionInput,
+    { request: inputRequest, source, readSource, signal, onProgress }: IRunBrowserScanCleanupConversionInput,
     scratch: TBrowserScanCleanupScratch,
 ): Promise<IBrowserScanCleanupConversionResult> {
     // Reclaim any retiring warm-canceled preview worker immediately so a 1-page
@@ -480,10 +483,10 @@ async function runConversionWithScratch(
                         : runRasterConversion(browserContext, coordinated.rasterSource, finalPageSizeStore);
                 },
                 async validateAndPublish(coordinated, pdfBlob) {
-                    const {pageNumbers, pageCount, summary, emitProgress, signal: opSignal} = coordinated;
+                    const { pageNumbers, pageCount, summary, emitProgress, signal: opSignal } = coordinated;
                     emitProgress('handoff', 0, pageCount, []);
                     opSignal.throwIfAborted();
-                    const check = await runBrowserQpdfCommand('check', pdfBlob, {signal: opSignal});
+                    const check = await runBrowserQpdfCommand('check', pdfBlob, { signal: opSignal });
                     opSignal.throwIfAborted();
                     if (!isQpdfSuccessExitCode(check.exitCode)) {
                         throw new ScanCleanupPdfValidationError(
@@ -518,7 +521,7 @@ async function runRasterConversion(
     rasterSource: Parameters<typeof planScanCleanupFinalPages>[0]['rasterSource'],
     pageSizeStore: ReturnType<typeof createArrayBackedPdfPageSizeStore>,
 ) {
-    const {request, signal, summary, emitProgress, pageNumbers, pageCount, options, documentCanvas} = context;
+    const { request, signal, summary, emitProgress, pageNumbers, pageCount, options, documentCanvas } = context;
     const output = createOrderedPdfMerge({
         signal,
         admissionPriority: 'batch',
@@ -548,7 +551,7 @@ async function runRasterConversion(
     };
     publishRendering();
     // Each batch calibrates the document's ink from its own pages alone, as each Desktop child run does.
-    await context.forEachBatch(async ({pageNumbers: batchPageNumbers, request: batchRequest}) => {
+    await context.forEachBatch(async ({ pageNumbers: batchPageNumbers, request: batchRequest }) => {
         const planned = await planScanCleanupFinalPages(
             {
                 request: batchRequest,
@@ -579,10 +582,10 @@ async function runRasterConversion(
             canvasScope: 'document',
             qualityPath: 'raster',
             options,
-            ...(documentCanvas === null ? {} : {documentCanvas}),
+            ...(documentCanvas === null ? {} : { documentCanvas }),
             experimental: {
                 autoDewarp: request.options.autoDewarp ?? false,
-                ...(request.options.autoDewarpDepth === undefined ? {} : {autoDewarpDepth: request.options.autoDewarpDepth}),
+                ...(request.options.autoDewarpDepth === undefined ? {} : { autoDewarpDepth: request.options.autoDewarpDepth }),
             },
             pages: planned.rasterPlans.map((plan) => ({
                 inputPath: `/browser/source-${plan.pageNumber}.ppm`,
@@ -621,7 +624,7 @@ async function runRasterConversion(
             estimateItemBytes: (manifestPage, index) => {
                 const plan = planned.rasterPlans[index]!;
                 const maxPixels = resolveScanCleanupPipelineMaxPixels(plan.resolvedOutputMode, undefined);
-                const {expectedWidthPx: widthPx, expectedHeightPx: heightPx} = resolveScanCleanupRasterRenderLimits(
+                const { expectedWidthPx: widthPx, expectedHeightPx: heightPx } = resolveScanCleanupRasterRenderLimits(
                     planned.pageGeometryByNumber.get(plan.pageNumber)!,
                     plan.dpi,
                     maxPixels,
@@ -632,7 +635,7 @@ async function runRasterConversion(
                     estimateBrowserScanCleanupEngineBytes(
                         pixels,
                         plan.resolvedOutputMode !== 'bw' && plan.resolvedOutputMode !== 'grayscale',
-                        resolveScanCleanupBilevelEnlargementPixels(pixels, manifestPage.options, {widthPx, heightPx}),
+                        resolveScanCleanupBilevelEnlargementPixels(pixels, manifestPage.options, { widthPx, heightPx }),
                     ) + (mrcPlan === undefined ? 0 : estimateBrowserMrcLayerBytes(mrcPlan))
                 );
             },
@@ -679,10 +682,10 @@ async function runRasterConversion(
                                     sourcePageIndex: manifestPage.sourcePageIndex,
                                     canvasScope: 'document',
                                     renderMode: 'final',
-                                    ...(manifestPage.documentPrior == null ? {} : {documentPrior: manifestPage.documentPrior}),
-                                    ...(manifest.documentCanvas === undefined ? {} : {documentCanvas: manifest.documentCanvas}),
-                                    ...(manifestPage.pdfPage == null ? {} : {pdfPage: manifestPage.pdfPage}),
-                                    ...(inkConsistency === undefined ? {} : {inkConsistency}),
+                                    ...(manifestPage.documentPrior == null ? {} : { documentPrior: manifestPage.documentPrior }),
+                                    ...(manifest.documentCanvas === undefined ? {} : { documentCanvas: manifest.documentCanvas }),
+                                    ...(manifestPage.pdfPage == null ? {} : { pdfPage: manifestPage.pdfPage }),
+                                    ...(inkConsistency === undefined ? {} : { inkConsistency }),
                                     outputs: manifestPage.outputs.map(declaredOutputPlanes),
                                 },
                                 analysisPlane,
@@ -743,23 +746,23 @@ async function runRasterConversion(
                             drawnOutputs.some((pageOutput) => pageOutput.metadata.layeredForegroundKind === 'source-mrc')
                         ) {
                             combineInputs.push(
-                                {fileName: sourceMrcPlanes.foregroundPath, data: sourceLayers!.foreground},
-                                {fileName: sourceMrcPlanes.selectionMaskPath, data: sourceLayers!.trustedMrc.selection},
+                                { fileName: sourceMrcPlanes.foregroundPath, data: sourceLayers!.foreground },
+                                { fileName: sourceMrcPlanes.selectionMaskPath, data: sourceLayers!.trustedMrc.selection },
                             );
                         }
                         const combined = await runBrowserPdfCombineWorkerRequest(
                             'combinePdfs',
                             {
                                 inputs: combineInputs,
-                                wasmImagePreprocessing: {compactManifestLines},
+                                wasmImagePreprocessing: { compactManifestLines },
                             },
                             pageSignal,
-                            {onEngineIdentity: context.engines.observe('pdfImageCombine')},
+                            { onEngineIdentity: context.engines.observe('pdfImageCombine') },
                         );
                         context.engines.throwIfChanged();
                         combinedData = combined.data;
                     }
-                    const {planes: _combinedPlanes, ...preparedForCommit} = prepared;
+                    const { planes: _combinedPlanes, ...preparedForCommit } = prepared;
                     activePages.finish(pageNumber);
                     if (!pageSignal.aborted) {
                         const previousSize = completedPageNumbers.size;
@@ -783,7 +786,7 @@ async function runRasterConversion(
                 }
             },
             consumeChunk: async (chunk) => {
-                for (const {index, prepared, combinedData} of chunk) {
+                for (const { index, prepared, combinedData } of chunk) {
                     const manifestPage = manifest.pages[index]!;
                     const plan = planned.rasterPlans[index]!;
                     const pageNumber = plan.pageNumber;
@@ -836,7 +839,7 @@ async function runRasterConversion(
     const sourceByteLength = (await readSourceBlob(context)).size;
     const sourceSha256 = await hashSourceRevision(context);
     const outputMappings = buildScanCleanupOutputMappings(outputPages, renderedPages.emptyOutputMappings);
-    const {stampHex} = buildScanCleanupConversionProvenanceStamp({
+    const { stampHex } = buildScanCleanupConversionProvenanceStamp({
         options,
         pageNumbers,
         qualityPath: 'raster',
@@ -1046,7 +1049,7 @@ const inkEligibilityOf = (options: CleanupOptions) => ({
 async function calibrateSourceMrcInk(
     context: IBrowserConversionContext,
     batch: ISourceMrcBatch,
-    {pages, concurrency}: {pages: readonly ISourceMrcInkPage[]; concurrency: number},
+    { pages, concurrency }: { pages: readonly ISourceMrcInkPage[]; concurrency: number },
 ) {
     const eligible = pages.filter(
         (page) => batch.plans.has(page.pageNumber) && isScanCleanupInkSampleEligible(inkEligibilityOf(page.options)),
@@ -1123,7 +1126,7 @@ async function calibrateSourceMrcInk(
             sourcePageIndex: page.pageNumber - 1,
             ...inkEligibilityOf(page.options),
             ...limits(page.options),
-            ...(batch.plans.has(page.pageNumber) ? {trustedMrc: trustedMrcOf(page)} : {}),
+            ...(batch.plans.has(page.pageNumber) ? { trustedMrc: trustedMrcOf(page) } : {}),
         })),
         // Desktop calibrates from every eligible page and then samples each page once.
         inkCalibrationPages: accepted.map((page) => ({
@@ -1164,7 +1167,7 @@ function nameSourceMrcPlanes(pageNumber: number, layers: IBrowserSourceMrcLayers
  */
 function compactInterleaveRuns(outputPages: readonly TRenderedOutput[]) {
     const runs: IBrowserQpdfInterleaveRun[] = [];
-    const nextPage = {primary: 1, secondary: 1};
+    const nextPage = { primary: 1, secondary: 1 };
     for (const outputPage of outputPages) {
         const source = outputPage.preservedSource === undefined ? 'secondary' : 'primary';
         const page = nextPage[source]++;
@@ -1172,7 +1175,7 @@ function compactInterleaveRuns(outputPages: readonly TRenderedOutput[]) {
         if (run?.source === source) {
             run.lastPage = page;
         } else {
-            runs.push({source, firstPage: page, lastPage: page});
+            runs.push({ source, firstPage: page, lastPage: page });
         }
     }
     return runs;
@@ -1194,7 +1197,7 @@ async function assembleWithCompactSourcePages(
     provenanceStampHex: string,
 ): Promise<Blob> {
     const instructions = buildScanCleanupPageOpsInstructions(
-        outputPages.flatMap(({preservedSource: page}) =>
+        outputPages.flatMap(({ preservedSource: page }) =>
             page === undefined
                 ? []
                 : [
@@ -1205,7 +1208,7 @@ async function assembleWithCompactSourcePages(
                               {
                                   cropRect: page.cropRect,
                                   contentTransform: page.contentTransform,
-                                  ...(page.sourceClipRect ? {sourceClipRect: page.sourceClipRect} : {}),
+                                  ...(page.sourceClipRect ? { sourceClipRect: page.sourceClipRect } : {}),
                               },
                           ],
                       },
@@ -1229,7 +1232,7 @@ async function assembleWithCompactSourcePages(
         new ScanCleanupContractError(`qpdf could not assemble the retained source pages (exit ${String(exitCode)}): ${stderr.trim()}`);
     return context.scratch.write('scan-cleanup-assembly.pdf', async (output) => {
         if (output === null) {
-            const interleaved = await runBrowserQpdfCompactInterleave(split.pdf, secondary, runs, {signal: context.signal});
+            const interleaved = await runBrowserQpdfCompactInterleave(split.pdf, secondary, runs, { signal: context.signal });
             context.signal.throwIfAborted();
             if (!isQpdfSuccessExitCode(interleaved.exitCode) || interleaved.output === null) {
                 throw refuse(interleaved.exitCode, interleaved.stderr);
@@ -1266,7 +1269,7 @@ interface IPreparedRenderedPage extends IScanCleanupRenderedPage<TPlaneName> {
 
 /** The rendered page through the shared reducer, its outputs read back from the worker's encoded planes. */
 async function prepareRenderedPage(context: IBrowserConversionContext, input: IPrepareRenderedPageInput): Promise<IPreparedRenderedPage> {
-    const {pageNumber, pageMetadata, rendered} = input;
+    const { pageNumber, pageMetadata, rendered } = input;
     const required = new Map<TPlaneName, IScanCleanupWasmPlane>();
     const page = await resolveScanCleanupRenderedPage<TPlaneName>({
         request: context.request,
@@ -1297,14 +1300,14 @@ async function prepareRenderedPage(context: IBrowserConversionContext, input: IP
                         return Promise.resolve(name(found));
                     },
                     readLayerDimensions: (planeName) => {
-                        const {width, height, encoding} = required.get(planeName)!;
-                        return Promise.resolve({width, height, isColor: encoding === 'ppm'});
+                        const { width, height, encoding } = required.get(planeName)!;
+                        return Promise.resolve({ width, height, isColor: encoding === 'ppm' });
                     },
                 };
             });
             const intentionallyBlankOutputCount =
                 pageMetadata.blankOutputsSkipped > 0 ? Math.max(0, input.declaredOutputCount - pageMetadata.outputCount) : 0;
-            return Promise.resolve({outputs, intentionallyBlankOutputCount});
+            return Promise.resolve({ outputs, intentionallyBlankOutputCount });
         },
         plannedDpi: input.plan.dpi,
         resolvePageOutputMode: input.resolvePageOutputMode,
@@ -1364,7 +1367,7 @@ async function runLosslessConversion(
     rasterSource: Parameters<typeof planScanCleanupFinalPages>[0]['rasterSource'],
     pageSizeStore: ReturnType<typeof createArrayBackedPdfPageSizeStore>,
 ) {
-    const {request, signal, summary, emitProgress, pageNumbers, pageCount, documentCanvas} = context;
+    const { request, signal, summary, emitProgress, pageNumbers, pageCount, documentCanvas } = context;
     const documentDpi = resolveSourceDpi(rasterSource.documentDpi);
     const analyzedPages: IScanCleanupAnalyzedLosslessPage[] = [];
     const pageMetadataBySource = new Map<number, INativeScanCleanupPageMetadataV3>();
@@ -1381,7 +1384,7 @@ async function runLosslessConversion(
         });
     };
     publishClassifying();
-    await context.forEachBatch(async ({pageNumbers: batchPageNumbers, request: batchRequest}) => {
+    await context.forEachBatch(async ({ pageNumbers: batchPageNumbers, request: batchRequest }) => {
         const pagePlanResolver = createPagePlanResolver(batchRequest, () => undefined, 'lossless');
         const facts = await Promise.all(
             batchPageNumbers.map(async (pageNumber) => {
@@ -1402,10 +1405,10 @@ async function runLosslessConversion(
             canvasScope: 'document',
             qualityPath: 'lossless',
             options: request.options,
-            ...(documentCanvas === null ? {} : {documentCanvas}),
+            ...(documentCanvas === null ? {} : { documentCanvas }),
             experimental: {
                 autoDewarp: request.options.autoDewarp ?? false,
-                ...(request.options.autoDewarpDepth === undefined ? {} : {autoDewarpDepth: request.options.autoDewarpDepth}),
+                ...(request.options.autoDewarpDepth === undefined ? {} : { autoDewarpDepth: request.options.autoDewarpDepth }),
             },
             pages: facts.map((page) => ({
                 inputPath: `/browser/analysis-${String(page.pageNumber)}.ppm`,
@@ -1415,7 +1418,7 @@ async function runLosslessConversion(
                 dpi: page.analysisDpi,
                 ...(batchRequest.layoutByPage?.[String(page.pageNumber)] === undefined
                     ? {}
-                    : {observedLayout: batchRequest.layoutByPage[String(page.pageNumber)]!}),
+                    : { observedLayout: batchRequest.layoutByPage[String(page.pageNumber)]! }),
                 ...pagePlanResolver.resolve(page.pageNumber),
                 pdfPage: buildScanCleanupPdfPageGeometry(page.view, page.sourceDpi),
                 pageMetadataPath: `/browser/analysis-${String(page.pageNumber)}.json`,
@@ -1433,10 +1436,10 @@ async function runLosslessConversion(
             })),
             canvasScope: 'document',
             renderMode: 'final',
-            ...(documentCanvas === null ? {} : {documentCanvas}),
+            ...(documentCanvas === null ? {} : { documentCanvas }),
             signal,
             onEngineIdentity: context.engines.observeScanCleanup,
-            estimatePixels: ({index}) => pageRasterPixels(facts[index]!.view, facts[index]!.analysisDpi, SCAN_CLEANUP_RASTER_MAX_PIXELS),
+            estimatePixels: ({ index }) => pageRasterPixels(facts[index]!.view, facts[index]!.analysisDpi, SCAN_CLEANUP_RASTER_MAX_PIXELS),
             rasterize: async (job, jobSignal) => {
                 const page = facts[job.index]!;
                 const raster = await rasterizePage(context, page.view, page.analysisDpi, SCAN_CLEANUP_RASTER_MAX_PIXELS, jobSignal);
@@ -1490,7 +1493,7 @@ async function runLosslessConversion(
         }
     });
     activePages.clear();
-    const {allOutputs, outputMappings} = finalizeScanCleanupLosslessOutputs({
+    const { allOutputs, outputMappings } = finalizeScanCleanupLosslessOutputs({
         request,
         pageNumbers,
         analyzedPages,
@@ -1500,7 +1503,7 @@ async function runLosslessConversion(
     });
     const sourceByteLength = (await readSourceBlob(context)).size;
     const sourceSha256 = await hashSourceRevision(context);
-    const {stampHex} = buildScanCleanupConversionProvenanceStamp({
+    const { stampHex } = buildScanCleanupConversionProvenanceStamp({
         options: request.options,
         pageNumbers,
         qualityPath: 'lossless',
@@ -1533,7 +1536,7 @@ async function runLosslessConversion(
         options: request.options,
         ...(rasterSource.compactLayeredPageCountComplete === false
             ? {}
-            : {compactLayeredPageCount: rasterSource.compactLayeredPageCount ?? 0}),
+            : { compactLayeredPageCount: rasterSource.compactLayeredPageCount ?? 0 }),
         partialRun: request.sourcePageNumbers !== undefined || request.sourcePageRange !== undefined,
         sourceBytes: sourceByteLength,
     });

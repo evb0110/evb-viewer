@@ -1,4 +1,4 @@
-import type {IArguments} from '@scripts/release/runPackagedScanCleanupVerification';
+import type { IArguments } from '@scripts/release/runPackagedScanCleanupVerification';
 import path from 'node:path';
 
 function parseArguments(argv: string[]): IArguments {
@@ -71,5 +71,5 @@ function parseArguments(argv: string[]): IArguments {
 // Validate before loading the verifier: its module graph includes the Electron
 // e2e session helpers, which a bad invocation must not wait for.
 const args = parseArguments(process.argv.slice(2));
-const {runPackagedScanCleanupVerification} = await import('@scripts/release/runPackagedScanCleanupVerification');
+const { runPackagedScanCleanupVerification } = await import('@scripts/release/runPackagedScanCleanupVerification');
 await runPackagedScanCleanupVerification(args);

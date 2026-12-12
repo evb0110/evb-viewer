@@ -1,7 +1,7 @@
 type TProcessEnv = Record<string, string | undefined>;
 
 interface IRuntimeGlobal {
-    process?: {env?: TProcessEnv};
+    process?: { env?: TProcessEnv };
 }
 
 export function getRuntimeEnv(): TProcessEnv {

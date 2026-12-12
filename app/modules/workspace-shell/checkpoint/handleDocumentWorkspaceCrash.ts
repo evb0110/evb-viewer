@@ -1,6 +1,6 @@
-import {getErrorMessage} from '@app/utils/error';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getFailureReceipt} from '@contracts/diagnostics/failureReceipt';
+import { getErrorMessage } from '@app/utils/error';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 
 interface IDocumentWorkspaceCrashOptions {
     tabId: string;
@@ -39,7 +39,7 @@ export function handleDocumentWorkspaceCrash(
                 info,
                 error: errorDiagnostic,
             },
-            {code: 'RENDERER_WORKSPACE_OPERATION_FAILED'},
+            { code: 'RENDERER_WORKSPACE_OPERATION_FAILED' },
         );
     return failure;
 }

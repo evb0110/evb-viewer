@@ -1,6 +1,6 @@
-import {refreshMenu} from '@electron/menu';
-import {te} from '@electron/te';
-import type {IDocumentsWindowContext} from '@electron/features/documents/documentsContexts';
+import { refreshMenu } from '@electron/menu';
+import { te } from '@electron/te';
+import type { IDocumentsWindowContext } from '@electron/features/documents/documentsContexts';
 
 const MAX_WINDOW_TITLE_LENGTH = 512;
 

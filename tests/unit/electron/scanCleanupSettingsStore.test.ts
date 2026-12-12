@@ -1,15 +1,15 @@
-import {mkdtemp, readFile, readdir, rename, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import { mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     createDefaultScanCleanupSettingsFile,
     decodeScanCleanupSettingsUpdateRequest,
     SCAN_CLEANUP_DOCUMENT_OVERRIDE_MAX_AGE_MS,
 } from '@contracts/scan-cleanup/scanCleanupSettings';
-import {createRequestId} from '@contracts/shared';
-import type {IScanCleanupSettingsChange} from '@contracts/scan-cleanup/scanCleanupSettings';
-import {createScanCleanupSettingsStore} from '@electron/features/scan-cleanup/createScanCleanupSettingsStore';
+import { createRequestId } from '@contracts/shared';
+import type { IScanCleanupSettingsChange } from '@contracts/scan-cleanup/scanCleanupSettings';
+import { createScanCleanupSettingsStore } from '@electron/features/scan-cleanup/createScanCleanupSettingsStore';
 
 const temporaryDirectories: string[] = [];
 
@@ -58,9 +58,9 @@ describe('file-backed scan-cleanup settings store', () => {
         const initial = createDefaultScanCleanupSettingsFile();
         initial.settings.readingOrder = 'rtl';
         await writeFile(filePath, `${JSON.stringify(initial)}\n`, 'utf8');
-        const store = createScanCleanupSettingsStore({filePath});
+        const store = createScanCleanupSettingsStore({ filePath });
 
-        const updated = await store.update({settingsPatch: {skipBlankPages: true}});
+        const updated = await store.update({ settingsPatch: { skipBlankPages: true } });
 
         expect(updated.settings).toMatchObject({
             readingOrder: 'rtl',
@@ -100,7 +100,7 @@ describe('file-backed scan-cleanup settings store', () => {
         const olderReply = store
             .update(
                 decodeScanCleanupSettingsUpdateRequest({
-                    settingsPatch: {readingOrder: 'rtl'},
+                    settingsPatch: { readingOrder: 'rtl' },
                     requestId: firstId,
                 }),
             )
@@ -111,7 +111,7 @@ describe('file-backed scan-cleanup settings store', () => {
         await started;
         const newerReply = store.update(
             decodeScanCleanupSettingsUpdateRequest({
-                settingsPatch: {readingOrder: 'ltr'},
+                settingsPatch: { readingOrder: 'ltr' },
                 requestId: secondId,
             }),
         );
@@ -155,7 +155,7 @@ describe('file-backed scan-cleanup settings store', () => {
         await expect(
             store.update(
                 decodeScanCleanupSettingsUpdateRequest({
-                    settingsPatch: {readingOrder: 'rtl'},
+                    settingsPatch: { readingOrder: 'rtl' },
                     requestId: failedId,
                 }),
             ),
@@ -166,7 +166,7 @@ describe('file-backed scan-cleanup settings store', () => {
         const retryId = createRequestId();
         await store.update(
             decodeScanCleanupSettingsUpdateRequest({
-                settingsPatch: {readingOrder: 'rtl'},
+                settingsPatch: { readingOrder: 'rtl' },
                 requestId: retryId,
             }),
         );
@@ -178,7 +178,7 @@ describe('file-backed scan-cleanup settings store', () => {
         const filePath = await createStoreFile();
         const corruptRaw = '{"schemaVersion":1,"settings":';
         await writeFile(filePath, corruptRaw, 'utf8');
-        const logger = {warn: vi.fn()};
+        const logger = { warn: vi.fn() };
         const store = createScanCleanupSettingsStore({
             filePath,
             logger,
@@ -231,7 +231,7 @@ describe('file-backed scan-cleanup settings store', () => {
         const updated = await store.update({
             document: {
                 sourceSha256,
-                patch: {resetOverrides: true},
+                patch: { resetOverrides: true },
             },
         });
 
@@ -269,8 +269,8 @@ describe('file-backed scan-cleanup settings store', () => {
         const freshHash = 'c'.repeat(64);
         const initial = createDefaultScanCleanupSettingsFile();
         initial.documentOverrides = {
-            [oldHash]: {lastUsedAtMs: now - SCAN_CLEANUP_DOCUMENT_OVERRIDE_MAX_AGE_MS - 1},
-            [freshHash]: {lastUsedAtMs: now - SCAN_CLEANUP_DOCUMENT_OVERRIDE_MAX_AGE_MS},
+            [oldHash]: { lastUsedAtMs: now - SCAN_CLEANUP_DOCUMENT_OVERRIDE_MAX_AGE_MS - 1 },
+            [freshHash]: { lastUsedAtMs: now - SCAN_CLEANUP_DOCUMENT_OVERRIDE_MAX_AGE_MS },
         };
         await writeFile(filePath, JSON.stringify(initial), 'utf8');
         const store = createScanCleanupSettingsStore({

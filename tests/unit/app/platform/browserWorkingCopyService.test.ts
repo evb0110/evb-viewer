@@ -1,32 +1,32 @@
 import type * as TBrowserWindowTabs from '@app/platform/browserWindowTabs';
 import type * as TBrowserPageOpsWorkerClient from '@app/platform/browser-api/browserPageOpsWorkerClient';
 import type * as TBrowserQpdfEngineClient from '@app/platform/browser-api/browserQpdfEngineClient';
-import {mkdtemp, rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {collectDocuments} from '@document-store/collectDocuments';
-import {decodeManifest, type IManifest, isDirty} from '@document-store/documentDirectory';
-import {createNodeStorePort} from '@document-store/nodeStorePort';
-import {readWorkspaceCheckpoints} from '@document-store/workspaceCheckpoint';
-import {browserDocumentStore as windowDocumentStore} from '@app/platform/browser/browserDocumentRepository';
-import {browserPublication} from '@app/platform/browser/browserPublication';
-import {createMemoryStorePort} from '@app/platform/browser/browserStorePort';
-import {nameBrowserWorkspaceDirectory} from '@app/platform/browser/browserWorkspaceRecovery';
-import {afterEach, beforeEach, describe, expect, it, onTestFinished, vi} from 'vitest';
-import {createFileSystemFileHandle, MemoryStorage} from '@tests/unit/app/platform/browserPlatformTestDoubles';
-import {createBrowserExtensionViewerUrl} from '@contracts/browserExtensionLaunch';
-import {MAX_DOCUMENT_ALLOCATION_BYTES} from '@contracts/electronApiDocuments';
-import {PDF_DECRYPT_PASSWORD_MAX_BYTES} from '@contracts/pdfDecryptSchemas';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { collectDocuments } from '@document-store/collectDocuments';
+import { decodeManifest, type IManifest, isDirty } from '@document-store/documentDirectory';
+import { createNodeStorePort } from '@document-store/nodeStorePort';
+import { readWorkspaceCheckpoints } from '@document-store/workspaceCheckpoint';
+import { browserDocumentStore as windowDocumentStore } from '@app/platform/browser/browserDocumentRepository';
+import { browserPublication } from '@app/platform/browser/browserPublication';
+import { createMemoryStorePort } from '@app/platform/browser/browserStorePort';
+import { nameBrowserWorkspaceDirectory } from '@app/platform/browser/browserWorkspaceRecovery';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { createFileSystemFileHandle, MemoryStorage } from '@tests/unit/app/platform/browserPlatformTestDoubles';
+import { createBrowserExtensionViewerUrl } from '@contracts/browserExtensionLaunch';
+import { MAX_DOCUMENT_ALLOCATION_BYTES } from '@contracts/electronApiDocuments';
+import { PDF_DECRYPT_PASSWORD_MAX_BYTES } from '@contracts/pdfDecryptSchemas';
 import type * as TBrowserDocumentStore from '@app/platform/browserDocumentStore';
-import {BrowserDocumentStore} from '@app/platform/browserDocumentStore';
+import { BrowserDocumentStore } from '@app/platform/browserDocumentStore';
 import * as workingCopyService from '@app/platform/browser-api/browserWorkingCopyService';
 
-const serviceState = vi.hoisted(() => ({store: null as BrowserDocumentStore | null}));
+const serviceState = vi.hoisted(() => ({ store: null as BrowserDocumentStore | null }));
 
 vi.mock('@app/platform/browserWindowTabs', async (importOriginal) => ({
     ...(await importOriginal<typeof TBrowserWindowTabs>()),
     reserveBrowserDocumentWorkingCopy: async (fileName: string) => {
-        const {createBrowserDocumentRef} = await import('@app/platform/browser/browserDocumentRefs');
+        const { createBrowserDocumentRef } = await import('@app/platform/browser/browserDocumentRefs');
         return createBrowserDocumentRef(fileName);
     },
     retireBrowserDocumentWorkingCopy: async () => {},
@@ -83,7 +83,7 @@ vi.mock('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm', () => ({
 }));
 // The combine stores its output as the document the caller names; here its bytes come from `combinedPdfRun`.
 vi.mock('@app/platform/browser-api/createCombinedPdfFromPaths', () => ({
-    createCombinedPdfFromPaths: async (paths: string[], progress: unknown, output: {fileName: string}) =>
+    createCombinedPdfFromPaths: async (paths: string[], progress: unknown, output: { fileName: string }) =>
         serviceState.store!.createStoredDocument(output.fileName, await combinedPdfRun(paths, progress), {
             ...output,
             mimeType: 'application/pdf',
@@ -133,8 +133,8 @@ describe('browser working-copy decryption', () => {
         vi.unstubAllGlobals();
         vi.restoreAllMocks();
         vi.clearAllMocks();
-        vi.stubGlobal('window', {localStorage: new MemoryStorage()});
-        vi.stubGlobal('document', {cookie: ''});
+        vi.stubGlobal('window', { localStorage: new MemoryStorage() });
+        vi.stubGlobal('document', { cookie: '' });
         serviceState.store = new BrowserDocumentStore();
         wasmRun.mockReset();
         wasmRun.mockResolvedValue(DECRYPT_OPENED);
@@ -142,7 +142,7 @@ describe('browser working-copy decryption', () => {
         probeSignedOverride.run = null;
         normalizeAppendBaseRun.mockReset();
         normalizeAppendBaseRun.mockImplementation(async () => {
-            const {BrowserQpdfEngineUnavailableError} = await import('@app/platform/browser-api/browserQpdfEngineClient');
+            const { BrowserQpdfEngineUnavailableError } = await import('@app/platform/browser-api/browserQpdfEngineClient');
             throw new BrowserQpdfEngineUnavailableError('This browser cannot run the qpdf engine worker');
         });
         combinedPdfRun.mockReset();
@@ -154,7 +154,7 @@ describe('browser working-copy decryption', () => {
     });
 
     it('passes the transient password to the writer and replaces the working copy only after success', async () => {
-        const {browserDocumentStore, decryptBrowserWorkingCopy} = await loadService();
+        const { browserDocumentStore, decryptBrowserWorkingCopy } = await loadService();
         const workingPath = await browserDocumentStore.createStoredDocument('protected.pdf', ENCRYPTED_PDF, {
             ...PDF_SOURCE_OPTIONS,
             kind: 'working',
@@ -166,19 +166,19 @@ describe('browser working-copy decryption', () => {
             wasEncrypted: true,
         });
         expect(wasmRun).toHaveBeenCalledOnce();
-        expect(wasmRun.mock.calls[0]!.slice(0, 2)).toEqual(['decrypt', {source: expect.any(Blob), password: 'correct-password'}]);
-        const passedBlob = (wasmRun.mock.calls[0]![1] as {source: Blob}).source;
+        expect(wasmRun.mock.calls[0]!.slice(0, 2)).toEqual(['decrypt', { source: expect.any(Blob), password: 'correct-password' }]);
+        const passedBlob = (wasmRun.mock.calls[0]![1] as { source: Blob }).source;
         expect(new Uint8Array(await passedBlob.arrayBuffer())).toEqual(ENCRYPTED_PDF);
         await expect(browserDocumentStore.read(workingPath)).resolves.toEqual(DECRYPTED_PDF);
     });
 
     it('opens encrypted PDFs without making them recoverable: no file starts clean, a picked file stays unnamed until its first edit', async () => {
-        const {browserDocumentStore, openDocumentPaths} = await loadService();
+        const { browserDocumentStore, openDocumentPaths } = await loadService();
         // A durable store on disk, shared with the window checkpoint writer, so its persisted checkpoint can be read.
         const root = await mkdtemp(join(process.env.TMPDIR ?? tmpdir(), 'working-copy-open-'));
-        onTestFinished(() => rm(root, {recursive: true, force: true}));
-        const durable = {port: createNodeStorePort(root), publication: browserPublication};
-        const stores = {durable, memory: {port: createMemoryStorePort(), publication: browserPublication}};
+        onTestFinished(() => rm(root, { recursive: true, force: true }));
+        const durable = { port: createNodeStorePort(root), publication: browserPublication };
+        const stores = { durable, memory: { port: createMemoryStorePort(), publication: browserPublication } };
         vi.spyOn(browserDocumentStore, 'stores').mockResolvedValue(stores);
         vi.spyOn(windowDocumentStore, 'stores').mockResolvedValue(stores);
         const windowId = 'opened-documents-window';
@@ -199,30 +199,33 @@ describe('browser working-copy decryption', () => {
         const openPicked = async () => {
             const handle = createFileSystemFileHandle({
                 name: 'picked.pdf',
-                getFile: async () => new File([ENCRYPTED_PDF], 'picked.pdf', {lastModified: 1}),
+                getFile: async () => new File([ENCRYPTED_PDF], 'picked.pdf', { lastModified: 1 }),
             });
-            const pickedPath = await browserDocumentStore.registerFile(await handle.getFile(), {...PDF_SOURCE_OPTIONS, saveHandle: handle});
+            const pickedPath = await browserDocumentStore.registerFile(await handle.getFile(), {
+                ...PDF_SOURCE_OPTIONS,
+                saveHandle: handle,
+            });
             wasmRun.mockResolvedValueOnce(decryptRewritten());
-            const opened = await openDocumentPaths([pickedPath], undefined, {password: 'correct-password'});
+            const opened = await openDocumentPaths([pickedPath], undefined, { password: 'correct-password' });
             if (opened?.kind !== 'pdf') {
                 throw new Error('Expected an opened PDF');
             }
-            return {workingPath: opened.workingPath, doc: (await browserDocumentStore.requireEntry(opened.workingPath)).doc!};
+            return { workingPath: opened.workingPath, doc: (await browserDocumentStore.requireEntry(opened.workingPath)).doc! };
         };
         wasmRun.mockResolvedValueOnce(decryptRewritten());
 
-        const result = await openDocumentPaths([sourcePath], undefined, {password: 'correct-password'});
+        const result = await openDocumentPaths([sourcePath], undefined, { password: 'correct-password' });
         if (result?.kind !== 'pdf') {
             throw new Error('Expected an opened PDF');
         }
 
-        expect(result).toMatchObject({wasEncrypted: true});
+        expect(result).toMatchObject({ wasEncrypted: true });
         expect(manifests).not.toHaveLength(0);
         expect(manifests.filter(isDirty)).toEqual([]);
         await expect(browserDocumentStore.read(result.workingPath)).resolves.toEqual(DECRYPTED_PDF);
         const unedited = await openPicked();
         // The picked file stays the baseline Save checks, so the decrypted copy differs from it, yet no edit named it.
-        expect(unedited.doc.state()).toMatchObject({dirty: true, destination: expect.stringMatching(/^handle:/u)});
+        expect(unedited.doc.state()).toMatchObject({ dirty: true, destination: expect.stringMatching(/^handle:/u) });
         expect((await browserDocumentStore.requireEntry(unedited.workingPath)).memoryOnly).toBe(false);
         expect(await named()).toEqual([]);
         expect((await collect(unedited.doc.id)).removed).toEqual([unedited.doc.id]);
@@ -230,16 +233,16 @@ describe('browser working-copy decryption', () => {
         expect((await collect(noFile.id)).removed).toEqual([noFile.id]);
 
         const edited = await openPicked();
-        const {token} = await browserDocumentStore.getDocumentRevision(edited.workingPath);
+        const { token } = await browserDocumentStore.getDocumentRevision(edited.workingPath);
         await browserDocumentStore.write(edited.workingPath, new TextEncoder().encode('%PDF-1.7\nedited\n'), {
             expectedDocumentRevisionToken: token,
         });
         expect(await named()).toEqual([edited.doc.id]);
-        expect(await collect(edited.doc.id)).toMatchObject({removed: [], unsaved: [edited.doc.id], unreadable: []});
+        expect(await collect(edited.doc.id)).toMatchObject({ removed: [], unsaved: [edited.doc.id], unreadable: [] });
     });
 
     it('returns a typed wrong-password result without changing the encrypted working copy', async () => {
-        const {browserDocumentStore, decryptBrowserWorkingCopy} = await loadService();
+        const { browserDocumentStore, decryptBrowserWorkingCopy } = await loadService();
         const workingPath = await browserDocumentStore.createStoredDocument('protected.pdf', ENCRYPTED_PDF, {
             ...PDF_SOURCE_OPTIONS,
             kind: 'working',
@@ -260,7 +263,7 @@ describe('browser working-copy decryption', () => {
     });
 
     it('removes a browser working copy when decryption fails before producing a typed outcome', async () => {
-        const {browserDocumentStore, createBrowserWorkingCopyFromBytes} = await loadService();
+        const { browserDocumentStore, createBrowserWorkingCopyFromBytes } = await loadService();
         const remove = vi.spyOn(browserDocumentStore, 'remove');
         wasmRun.mockResolvedValueOnce({
             status: 'failed',
@@ -281,7 +284,7 @@ describe('browser working-copy decryption', () => {
     });
 
     it('opens a small plaintext PDF as plain when the decrypt probe hits a structural too-large cap, while refusing an oversized encrypted PDF', async () => {
-        const {browserDocumentStore, openDocumentPaths} = await loadService();
+        const { browserDocumentStore, openDocumentPaths } = await loadService();
         const smallPlaintext = new TextEncoder().encode('%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n');
         const smallSource = await browserDocumentStore.createStoredDocument('many-xref-entries.pdf', smallPlaintext, PDF_SOURCE_OPTIONS);
         wasmRun.mockResolvedValueOnce({
@@ -293,7 +296,7 @@ describe('browser working-copy decryption', () => {
         });
 
         const opened = await openDocumentPaths([smallSource]);
-        expect(opened).toMatchObject({kind: 'pdf', originalPath: smallSource});
+        expect(opened).toMatchObject({ kind: 'pdf', originalPath: smallSource });
         expect(opened).not.toHaveProperty('wasEncrypted');
 
         // An encrypted PDF above MAX_DOCUMENT_ALLOCATION_BYTES still throws the desktop-app refusal.
@@ -305,8 +308,8 @@ describe('browser working-copy decryption', () => {
         const readableRevisionSpy = vi.spyOn(browserDocumentStore, 'readableRevision').mockImplementationOnce(async (ref) => {
             const actual = await BrowserDocumentStore.prototype.readableRevision.call(browserDocumentStore, ref);
             const oversizedBlob = new Blob([ENCRYPTED_PDF]);
-            Object.defineProperty(oversizedBlob, 'size', {value: MAX_DOCUMENT_ALLOCATION_BYTES + 1});
-            return {...actual, blob: oversizedBlob};
+            Object.defineProperty(oversizedBlob, 'size', { value: MAX_DOCUMENT_ALLOCATION_BYTES + 1 });
+            return { ...actual, blob: oversizedBlob };
         });
         wasmRun.mockResolvedValueOnce({
             status: 'failed',
@@ -323,23 +326,23 @@ describe('browser working-copy decryption', () => {
     });
 
     it('treats literal /Encrypt comment bytes as plaintext when OP_DECRYPT_FILE reports opened', async () => {
-        const {browserDocumentStore, openDocumentPaths} = await loadService();
+        const { browserDocumentStore, openDocumentPaths } = await loadService();
         const commentPdf = new TextEncoder().encode('%PDF-1.7\n% /Encrypt 99 0 R\n%%EOF\n');
         const sourcePath = await browserDocumentStore.createStoredDocument('encrypt-comment.pdf', commentPdf, PDF_SOURCE_OPTIONS);
         wasmRun.mockResolvedValueOnce(DECRYPT_OPENED);
 
         const result = await openDocumentPaths([sourcePath]);
-        expect(result).toMatchObject({kind: 'pdf', originalPath: sourcePath});
+        expect(result).toMatchObject({ kind: 'pdf', originalPath: sourcePath });
         expect(result).not.toHaveProperty('wasEncrypted');
     });
 
     it('repairs corrupt-xref snapshots before re-running decrypt and probing signatures', async () => {
-        const {browserDocumentStore, openDocumentPaths} = await loadService();
+        const { browserDocumentStore, openDocumentPaths } = await loadService();
         const damaged = new TextEncoder().encode('%PDF-1.7\ncorrupt-xref\n');
         const repaired = new TextEncoder().encode('%PDF-1.7\nrepaired-plain\n');
         const sourcePath = await browserDocumentStore.createStoredDocument('corrupt-open.pdf', damaged, PDF_SOURCE_OPTIONS);
         wasmRun
-            .mockResolvedValueOnce({status: 'failed', error: {code: 'corrupt-xref', message: 'damaged xref'}})
+            .mockResolvedValueOnce({ status: 'failed', error: { code: 'corrupt-xref', message: 'damaged xref' } })
             .mockResolvedValueOnce(DECRYPT_OPENED);
         normalizeAppendBaseRun.mockResolvedValueOnce({
             verdict: 'repairable',
@@ -349,13 +352,13 @@ describe('browser working-copy decryption', () => {
         probeSignedOverride.run = async () => false;
 
         const result = await openDocumentPaths([sourcePath]);
-        expect(result).toMatchObject({kind: 'pdf', originalPath: sourcePath});
+        expect(result).toMatchObject({ kind: 'pdf', originalPath: sourcePath });
         expect(result).not.toHaveProperty('wasEncrypted');
         expect(wasmRun).toHaveBeenCalledTimes(2);
     });
 
     it('rejects an oversized password before invoking the browser writer', async () => {
-        const {browserDocumentStore, decryptBrowserWorkingCopy} = await loadService();
+        const { browserDocumentStore, decryptBrowserWorkingCopy } = await loadService();
         const workingPath = await browserDocumentStore.createStoredDocument('protected.pdf', ENCRYPTED_PDF, {
             ...PDF_SOURCE_OPTIONS,
             kind: 'working',
@@ -368,7 +371,7 @@ describe('browser working-copy decryption', () => {
     });
 
     it('removes the working copy when publication fails after decryption', async () => {
-        const {browserDocumentStore, openDocumentPaths} = await loadService();
+        const { browserDocumentStore, openDocumentPaths } = await loadService();
         const sourcePath = await browserDocumentStore.createStoredDocument('protected.pdf', ENCRYPTED_PDF, PDF_SOURCE_OPTIONS);
         wasmRun.mockResolvedValueOnce(decryptRewritten());
         const remove = vi.spyOn(browserDocumentStore, 'remove');
@@ -393,9 +396,9 @@ describe('browser working-copy decryption', () => {
                 throw new Error('IndexedDB access denied');
             },
         });
-        const {browserDocumentStore, openDocumentPaths} = await loadService();
+        const { browserDocumentStore, openDocumentPaths } = await loadService();
         const sourcePath = await browserDocumentStore.registerFile(
-            new File([DECRYPTED_PDF], 'volatile.pdf', {type: 'application/pdf'}),
+            new File([DECRYPTED_PDF], 'volatile.pdf', { type: 'application/pdf' }),
             PDF_SOURCE_OPTIONS,
         );
 
@@ -412,7 +415,7 @@ describe('browser working-copy decryption', () => {
     });
 
     it('rejects decrypted output for an input revision changed while CPU work was pending', async () => {
-        const {browserDocumentStore, decryptBrowserWorkingCopy} = await loadService();
+        const { browserDocumentStore, decryptBrowserWorkingCopy } = await loadService();
         const workingPath = await browserDocumentStore.createStoredDocument('protected.pdf', ENCRYPTED_PDF, {
             ...PDF_SOURCE_OPTIONS,
             kind: 'working',
@@ -427,7 +430,7 @@ describe('browser working-copy decryption', () => {
         await writerStarted.promise;
         const revision = await browserDocumentStore.getDocumentRevision(workingPath);
         const replacement = new TextEncoder().encode('%PDF-1.7\nNew accepted bytes');
-        await browserDocumentStore.write(workingPath, replacement, {expectedDocumentRevisionToken: revision.token});
+        await browserDocumentStore.write(workingPath, replacement, { expectedDocumentRevisionToken: revision.token });
         const rejection = expect(decryption).rejects.toThrow('STALE_REVISION');
         writerResult.resolve(decryptRewritten());
         await rejection;
@@ -436,9 +439,9 @@ describe('browser working-copy decryption', () => {
 
     // Undo brings a revision's token back, so a token read apart from the bytes could name bytes it never held.
     it('refuses a repair whose working copy was edited and undone while its input was read', async () => {
-        const {browserDocumentStore, repairBrowserWorkingCopy} = loadService();
+        const { browserDocumentStore, repairBrowserWorkingCopy } = loadService();
         const damaged = new TextEncoder().encode('%PDF-1.7\nrevision A, damaged\n');
-        const working = await browserDocumentStore.createStoredDocument('damaged.pdf', damaged, {...PDF_SOURCE_OPTIONS, kind: 'working'});
+        const working = await browserDocumentStore.createStoredDocument('damaged.pdf', damaged, { ...PDF_SOURCE_OPTIONS, kind: 'working' });
         const revisionA = (await browserDocumentStore.getDocumentRevision(working)).token;
         const readableBlob = browserDocumentStore.readableBlob.bind(browserDocumentStore);
         vi.spyOn(browserDocumentStore, 'readableBlob').mockImplementationOnce(async (ref) => {
@@ -449,7 +452,7 @@ describe('browser working-copy decryption', () => {
             await browserDocumentStore.restoreRevision(working, revisionA, (await browserDocumentStore.getDocumentRevision(working)).token);
             return blob;
         });
-        const {runBrowserQpdfCommand} = await import('@app/platform/browser-api/browserQpdfEngineClient');
+        const { runBrowserQpdfCommand } = await import('@app/platform/browser-api/browserQpdfEngineClient');
         const rewrite = vi.mocked(runBrowserQpdfCommand).mockImplementationOnce(async () => ({
             exitCode: 0,
             stdout: '',
@@ -457,14 +460,14 @@ describe('browser working-copy decryption', () => {
             output: new TextEncoder().encode('%PDF-1.7\nrepaired\n'),
         }));
 
-        await expect(repairBrowserWorkingCopy(working)).rejects.toMatchObject({code: 'STALE_REVISION'});
+        await expect(repairBrowserWorkingCopy(working)).rejects.toMatchObject({ code: 'STALE_REVISION' });
         expect(rewrite).not.toHaveBeenCalled();
         await expect(browserDocumentStore.read(working)).resolves.toEqual(damaged);
-        await expect(browserDocumentStore.getDocumentRevision(working)).resolves.toMatchObject({token: revisionA});
+        await expect(browserDocumentStore.getDocumentRevision(working)).resolves.toMatchObject({ token: revisionA });
     });
 
     it('rejects repair when a concurrent stageAppend materializes changed picked bytes while qpdf runs', async () => {
-        const {browserDocumentStore, repairBrowserWorkingCopy} = loadService();
+        const { browserDocumentStore, repairBrowserWorkingCopy } = loadService();
         const bytesA = new TextEncoder().encode('%PDF-1.7\nrevision A, damaged\n');
         const bytesB = new TextEncoder().encode('%PDF-1.7\nchanged picked file B, longer content\n');
         let currentFile = new File([bytesA], 'picked.pdf', {
@@ -482,7 +485,7 @@ describe('browser working-copy decryption', () => {
         const working = await browserDocumentStore.cloneAsWorkingCopy(picked);
         const tokenA = (await browserDocumentStore.getDocumentRevision(working)).token;
 
-        const {runBrowserQpdfCommand} = await import('@app/platform/browser-api/browserQpdfEngineClient');
+        const { runBrowserQpdfCommand } = await import('@app/platform/browser-api/browserQpdfEngineClient');
         const qpdfStarted = Promise.withResolvers<undefined>();
         const qpdfResult = Promise.withResolvers<{
             exitCode: number;
@@ -512,7 +515,7 @@ describe('browser working-copy decryption', () => {
                 await file.writeAt(base, appendedTail);
                 return base + appendedTail.byteLength;
             },
-            {allowForeignBase: true},
+            { allowForeignBase: true },
         );
         expect(lease).toEqual(expect.any(String));
         const stagedToken = (await browserDocumentStore.getDocumentRevision(working)).token;
@@ -525,21 +528,21 @@ describe('browser working-copy decryption', () => {
             output: new TextEncoder().encode('%PDF-1.7\nrepaired A\n'),
         });
 
-        await expect(repair).rejects.toMatchObject({code: 'STALE_REVISION'});
-        await expect(browserDocumentStore.getDocumentRevision(working)).resolves.toMatchObject({token: stagedToken});
+        await expect(repair).rejects.toMatchObject({ code: 'STALE_REVISION' });
+        await expect(browserDocumentStore.getDocumentRevision(working)).resolves.toMatchObject({ token: stagedToken });
         const stagedBlob = await browserDocumentStore.appendedContent(working, lease!);
         expect(new Uint8Array(await stagedBlob.arrayBuffer())).toEqual(new Uint8Array([...bytesB, ...appendedTail]));
         await expect(browserDocumentStore.read(working)).resolves.toEqual(bytesB);
     });
 
     it('rejects a queued ordinary write derived from file A when stageAppend materializes changed picked file B', async () => {
-        const {browserDocumentStore} = loadService();
+        const { browserDocumentStore } = loadService();
         const root = await mkdtemp(join(process.env.TMPDIR ?? tmpdir(), 'working-copy-queued-'));
-        onTestFinished(() => rm(root, {recursive: true, force: true}));
-        const durable = {port: createNodeStorePort(root), publication: browserPublication};
+        onTestFinished(() => rm(root, { recursive: true, force: true }));
+        const durable = { port: createNodeStorePort(root), publication: browserPublication };
         vi.spyOn(browserDocumentStore, 'stores').mockResolvedValue({
             durable,
-            memory: {port: createMemoryStorePort(), publication: browserPublication},
+            memory: { port: createMemoryStorePort(), publication: browserPublication },
         });
         const bytesA = new TextEncoder().encode('%PDF-1.7\nrevision A\n');
         const bytesB = new TextEncoder().encode('%PDF-1.7\nchanged picked file B, longer content\n');
@@ -569,7 +572,7 @@ describe('browser working-copy decryption', () => {
         const appendedTail = new TextEncoder().encode('\n% staged append on B');
         try {
             const writeFailure = browserDocumentStore
-                .write(working, new TextEncoder().encode('%PDF-1.7\nwrite derived from A\n'), {expectedDocumentRevisionToken: tokenA})
+                .write(working, new TextEncoder().encode('%PDF-1.7\nwrite derived from A\n'), { expectedDocumentRevisionToken: tokenA })
                 .then(
                     () => null,
                     (error: unknown) => error,
@@ -587,12 +590,12 @@ describe('browser working-copy decryption', () => {
                     await file.writeAt(base, appendedTail);
                     return base + appendedTail.byteLength;
                 },
-                {allowForeignBase: true},
+                { allowForeignBase: true },
             );
             expect(lease).toEqual(expect.any(String));
 
             editedRelease.resolve(undefined);
-            await expect(writeFailure).resolves.toMatchObject({code: 'STALE_REVISION'});
+            await expect(writeFailure).resolves.toMatchObject({ code: 'STALE_REVISION' });
 
             await browserDocumentStore.commitAppend(working, tokenA, lease!);
             await expect(browserDocumentStore.read(working)).resolves.toEqual(new Uint8Array([...bytesB, ...appendedTail]));
@@ -603,11 +606,11 @@ describe('browser working-copy decryption', () => {
     });
 
     it('rejects save({commit}) and stageAppend after release and lock handoff without mutating the second store', async () => {
-        const {browserDocumentStore} = loadService();
+        const { browserDocumentStore } = loadService();
         const root = await mkdtemp(join(process.env.TMPDIR ?? tmpdir(), 'working-copy-save-handoff-'));
-        onTestFinished(() => rm(root, {recursive: true, force: true}));
+        onTestFinished(() => rm(root, { recursive: true, force: true }));
         const basePort = createNodeStorePort(root);
-        let pauseWriteAtomic: {started: PromiseWithResolvers<undefined>; release: PromiseWithResolvers<undefined>} | null = null;
+        let pauseWriteAtomic: { started: PromiseWithResolvers<undefined>; release: PromiseWithResolvers<undefined> } | null = null;
         const durablePort: typeof basePort = {
             ...basePort,
             async writeAtomic(path, bytes) {
@@ -622,11 +625,11 @@ describe('browser working-copy decryption', () => {
                 await basePort.writeAtomic(path, bytes);
             },
         };
-        const durable = {port: durablePort, publication: browserPublication};
-        const memory = {port: createMemoryStorePort(), publication: browserPublication};
-        vi.spyOn(browserDocumentStore, 'stores').mockResolvedValue({durable, memory});
+        const durable = { port: durablePort, publication: browserPublication };
+        const memory = { port: createMemoryStorePort(), publication: browserPublication };
+        vi.spyOn(browserDocumentStore, 'stores').mockResolvedValue({ durable, memory });
         const secondStore = new BrowserDocumentStore();
-        vi.spyOn(secondStore, 'stores').mockResolvedValue({durable, memory});
+        vi.spyOn(secondStore, 'stores').mockResolvedValue({ durable, memory });
 
         const bytesA = new TextEncoder().encode('%PDF-1.7\nsave handoff A\n');
         const appendedTail = new TextEncoder().encode('%appended-tail\n');
@@ -646,7 +649,7 @@ describe('browser working-copy decryption', () => {
             release: Promise.withResolvers<undefined>(),
         };
         const pausedCommit = pauseWriteAtomic;
-        const staleSave = browserDocumentStore.save(working, tokenA, {commit: lease!}).then(
+        const staleSave = browserDocumentStore.save(working, tokenA, { commit: lease! }).then(
             () => null,
             (error: unknown) => error,
         );
@@ -659,7 +662,7 @@ describe('browser working-copy decryption', () => {
         // A second store takes over the directory and owns it exclusively.
         const secondBytes = await secondStore.read(working);
         expect(secondBytes).toEqual(new Uint8Array([...bytesA, ...appendedTail]));
-        await expect(staleSave).resolves.toMatchObject({code: 'STALE_REVISION'});
+        await expect(staleSave).resolves.toMatchObject({ code: 'STALE_REVISION' });
         await secondStore.release(working);
 
         // Also verify restoreRevision paused in nameEdited rejects cleanly after release or byteRevision advance.
@@ -687,7 +690,7 @@ describe('browser working-copy decryption', () => {
             await editedStarted.promise;
             await browserDocumentStore.release(undoWorking);
             editedRelease.resolve(undefined);
-            await expect(staleRestore).resolves.toMatchObject({code: 'STALE_REVISION'});
+            await expect(staleRestore).resolves.toMatchObject({ code: 'STALE_REVISION' });
         } finally {
             editedRelease.resolve(undefined);
             browserDocumentStore.onDirectoryEdited = async () => {};
@@ -695,7 +698,7 @@ describe('browser working-copy decryption', () => {
     });
 
     it('preserves signed-original Save As guard across browser open-time repair and decryption without guarding healthy or unsigned files', async () => {
-        const {browserDocumentStore, openDocumentPaths} = await loadService();
+        const { browserDocumentStore, openDocumentPaths } = await loadService();
         const originalBytes = new TextEncoder().encode('%PDF-1.7\noriginal-signed-or-damaged\n%%EOF\n');
         const rewrittenBytes = new TextEncoder().encode('%PDF-1.7\nrewritten-base\n%%EOF\n');
         const probeInputs: Uint8Array[] = [];
@@ -705,7 +708,7 @@ describe('browser working-copy decryption', () => {
             probeInputs.push(input instanceof Blob ? new Uint8Array(await input.arrayBuffer()) : input.slice());
             return true;
         };
-        normalizeAppendBaseRun.mockResolvedValueOnce({verdict: 'repairable', output: new Blob([rewrittenBytes]), stderr: ''});
+        normalizeAppendBaseRun.mockResolvedValueOnce({ verdict: 'repairable', output: new Blob([rewrittenBytes]), stderr: '' });
         const signedDamagedSource = await browserDocumentStore.createStoredDocument(
             'signed-damaged.pdf',
             originalBytes,
@@ -718,13 +721,13 @@ describe('browser working-copy decryption', () => {
             requiresSaveAsOnFirstSave: true,
         });
         expect(probeInputs).toEqual([originalBytes]);
-        await expect(browserDocumentStore.read((signedDamagedResult as {workingPath: string}).workingPath)).resolves.toEqual(
+        await expect(browserDocumentStore.read((signedDamagedResult as { workingPath: string }).workingPath)).resolves.toEqual(
             rewrittenBytes,
         );
 
         // (b) Signed + healthy xref (not rewritten): skips probe and does NOT set requiresSaveAsOnFirstSave.
         probeInputs.length = 0;
-        normalizeAppendBaseRun.mockResolvedValueOnce({verdict: 'appendable', output: null, stderr: ''});
+        normalizeAppendBaseRun.mockResolvedValueOnce({ verdict: 'appendable', output: null, stderr: '' });
         const signedHealthySource = await browserDocumentStore.createStoredDocument(
             'signed-healthy.pdf',
             originalBytes,
@@ -740,7 +743,7 @@ describe('browser working-copy decryption', () => {
 
         // (c) Unsigned + damaged xref (normalized): probe returns false, does NOT set requiresSaveAsOnFirstSave.
         probeSignedOverride.run = async () => false;
-        normalizeAppendBaseRun.mockResolvedValueOnce({verdict: 'repairable', output: new Blob([rewrittenBytes]), stderr: ''});
+        normalizeAppendBaseRun.mockResolvedValueOnce({ verdict: 'repairable', output: new Blob([rewrittenBytes]), stderr: '' });
         const unsignedDamagedSource = await browserDocumentStore.createStoredDocument(
             'unsigned-damaged.pdf',
             originalBytes,
@@ -760,13 +763,13 @@ describe('browser working-copy decryption', () => {
             return true;
         };
         wasmRun.mockResolvedValueOnce(decryptRewritten());
-        normalizeAppendBaseRun.mockResolvedValueOnce({verdict: 'appendable', output: null, stderr: ''});
+        normalizeAppendBaseRun.mockResolvedValueOnce({ verdict: 'appendable', output: null, stderr: '' });
         const signedEncryptedSource = await browserDocumentStore.createStoredDocument(
             'signed-encrypted.pdf',
             ENCRYPTED_PDF,
             PDF_SOURCE_OPTIONS,
         );
-        const signedEncryptedResult = await openDocumentPaths([signedEncryptedSource], undefined, {password: 'secret'});
+        const signedEncryptedResult = await openDocumentPaths([signedEncryptedSource], undefined, { password: 'secret' });
         expect(signedEncryptedResult).toMatchObject({
             kind: 'pdf',
             originalPath: signedEncryptedSource,
@@ -778,13 +781,13 @@ describe('browser working-copy decryption', () => {
         // Unsigned + encrypted: decrypted bytes probe unsigned -> wasEncrypted without requiresSaveAsOnFirstSave.
         probeSignedOverride.run = async () => false;
         wasmRun.mockResolvedValueOnce(decryptRewritten());
-        normalizeAppendBaseRun.mockResolvedValueOnce({verdict: 'appendable', output: null, stderr: ''});
+        normalizeAppendBaseRun.mockResolvedValueOnce({ verdict: 'appendable', output: null, stderr: '' });
         const unsignedEncryptedSource = await browserDocumentStore.createStoredDocument(
             'unsigned-encrypted.pdf',
             ENCRYPTED_PDF,
             PDF_SOURCE_OPTIONS,
         );
-        const unsignedEncryptedResult = await openDocumentPaths([unsignedEncryptedSource], undefined, {password: 'secret'});
+        const unsignedEncryptedResult = await openDocumentPaths([unsignedEncryptedSource], undefined, { password: 'secret' });
         expect(unsignedEncryptedResult).toMatchObject({
             kind: 'pdf',
             originalPath: unsignedEncryptedSource,
@@ -803,7 +806,7 @@ describe('browser working-copy decryption', () => {
         wasmRun.mockResolvedValueOnce(decryptRewritten(DECRYPTED_PDF));
         normalizeAppendBaseRun.mockImplementationOnce(async (input) => {
             admissionInputs.push(input);
-            return {verdict: 'repairable', output: new Blob([rewrittenBytes], {type: 'application/pdf'}), stderr: ''};
+            return { verdict: 'repairable', output: new Blob([rewrittenBytes], { type: 'application/pdf' }), stderr: '' };
         });
         const signedEncryptedRepairableSource = await browserDocumentStore.createStoredDocument(
             'signed-encrypted-repairable.pdf',
@@ -822,14 +825,14 @@ describe('browser working-copy decryption', () => {
         expect(admissionInputs[0]).toBeInstanceOf(Blob);
         expect(rawProbeInputs[0]).toBe(admissionInputs[0]);
         expect(new Uint8Array(await (rawProbeInputs[0] as Blob).arrayBuffer())).toEqual(DECRYPTED_PDF);
-        await expect(browserDocumentStore.read((signedEncryptedRepairableResult as {workingPath: string}).workingPath)).resolves.toEqual(
+        await expect(browserDocumentStore.read((signedEncryptedRepairableResult as { workingPath: string }).workingPath)).resolves.toEqual(
             rewrittenBytes,
         );
     });
 
     it('rejects browser Save As overwriting a protected signed original handle (isSameEntry) and succeeds to a different handle', async () => {
-        const {browserDocumentStore, openDocumentPaths} = await loadService();
-        const {savePdfAsFromWorkingCopy} = await import('@app/platform/browser-api/browserSaveTargets');
+        const { browserDocumentStore, openDocumentPaths } = await loadService();
+        const { savePdfAsFromWorkingCopy } = await import('@app/platform/browser-api/browserSaveTargets');
         const originalBytes = new TextEncoder().encode('%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n');
         const rewrittenBytes = new TextEncoder().encode('%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Rewritten true >>\nendobj\n%%EOF\n');
         let storedOriginalBytes = originalBytes.slice();
@@ -843,7 +846,7 @@ describe('browser working-copy decryption', () => {
         const originalHandle = Object.assign(
             createFileSystemFileHandle({
                 name: 'signed-original.pdf',
-                getFile: async () => new File([storedOriginalBytes], 'signed-original.pdf', {type: 'application/pdf', lastModified: 100}),
+                getFile: async () => new File([storedOriginalBytes], 'signed-original.pdf', { type: 'application/pdf', lastModified: 100 }),
             }),
             {
                 queryPermission: vi.fn(async () => 'granted'),
@@ -854,7 +857,7 @@ describe('browser working-copy decryption', () => {
         const aliasHandle = Object.assign(
             createFileSystemFileHandle({
                 name: 'signed-original.pdf',
-                getFile: async () => new File([storedOriginalBytes], 'signed-original.pdf', {type: 'application/pdf', lastModified: 100}),
+                getFile: async () => new File([storedOriginalBytes], 'signed-original.pdf', { type: 'application/pdf', lastModified: 100 }),
                 isSameEntry: async (other) => other === originalHandle,
             }),
             {
@@ -867,7 +870,7 @@ describe('browser working-copy decryption', () => {
         const copyHandle = Object.assign(
             createFileSystemFileHandle({
                 name: 'signed-copy.pdf',
-                getFile: async () => new File([savedCopyBytes], 'signed-copy.pdf', {type: 'application/pdf', lastModified: 200}),
+                getFile: async () => new File([savedCopyBytes], 'signed-copy.pdf', { type: 'application/pdf', lastModified: 200 }),
                 isSameEntry: async () => false,
             }),
             {
@@ -883,31 +886,31 @@ describe('browser working-copy decryption', () => {
         ) as unknown as FileSystemFileHandle;
 
         probeSignedOverride.run = async () => true;
-        normalizeAppendBaseRun.mockResolvedValueOnce({verdict: 'repairable', output: new Blob([rewrittenBytes]), stderr: ''});
+        normalizeAppendBaseRun.mockResolvedValueOnce({ verdict: 'repairable', output: new Blob([rewrittenBytes]), stderr: '' });
         const sourceRef = await browserDocumentStore.createStoredDocument('signed-original.pdf', originalBytes, {
             ...PDF_SOURCE_OPTIONS,
             saveHandle: originalHandle,
             storageMode: 'handle',
         });
         const opened = await openDocumentPaths([sourceRef]);
-        expect(opened).toMatchObject({kind: 'pdf', originalPath: sourceRef, requiresSaveAsOnFirstSave: true});
-        const workingPath = (opened as {workingPath: import('@contracts/documentRef').TDocumentRef}).workingPath;
+        expect(opened).toMatchObject({ kind: 'pdf', originalPath: sourceRef, requiresSaveAsOnFirstSave: true });
+        const workingPath = (opened as { workingPath: import('@contracts/documentRef').TDocumentRef }).workingPath;
 
         const pickerMock = vi
             .fn<() => Promise<FileSystemFileHandle>>()
             .mockResolvedValueOnce(aliasHandle)
             .mockResolvedValueOnce(copyHandle);
-        vi.stubGlobal('window', {showSaveFilePicker: pickerMock});
+        vi.stubGlobal('window', { showSaveFilePicker: pickerMock });
 
         try {
-            const {getBrowserProtectedSignedOriginal} = await import('@app/platform/browser-api/browserWorkingCopyDecrypt');
+            const { getBrowserProtectedSignedOriginal } = await import('@app/platform/browser-api/browserWorkingCopyDecrypt');
             expect(getBrowserProtectedSignedOriginal(workingPath)).not.toBeNull();
             const revision = await browserDocumentStore.getDocumentRevision(workingPath);
 
             // Picking a handle with isSameEntry(originalHandle) === true must be rejected without writing to the original handle.
-            await expect(savePdfAsFromWorkingCopy(workingPath, undefined, {expectedDocumentRevisionToken: revision.token})).rejects.toThrow(
-                'Cannot overwrite the signed original PDF',
-            );
+            await expect(
+                savePdfAsFromWorkingCopy(workingPath, undefined, { expectedDocumentRevisionToken: revision.token }),
+            ).rejects.toThrow('Cannot overwrite the signed original PDF');
             expect(originalCreateWritable).not.toHaveBeenCalled();
             expect(storedOriginalBytes).toEqual(originalBytes);
 
@@ -919,7 +922,7 @@ describe('browser working-copy decryption', () => {
                 stderr: '',
                 output: null,
             });
-            const savedRef = await savePdfAsFromWorkingCopy(workingPath, undefined, {expectedDocumentRevisionToken: revision.token});
+            const savedRef = await savePdfAsFromWorkingCopy(workingPath, undefined, { expectedDocumentRevisionToken: revision.token });
             expect(savedRef).toBeTruthy();
             expect(originalCreateWritable).not.toHaveBeenCalled();
             expect(storedOriginalBytes).toEqual(originalBytes);
@@ -933,8 +936,8 @@ describe('browser working-copy decryption', () => {
     });
 
     it('refuses plain fallback on under-limit too-large decrypt failure when /Encrypt marker is present, while allowing plaintext PDFs', async () => {
-        const {browserDocumentStore} = await loadService();
-        const {decryptBrowserWorkingCopy} = await import('@app/platform/browser-api/browserWorkingCopyDecrypt');
+        const { browserDocumentStore } = await loadService();
+        const { decryptBrowserWorkingCopy } = await import('@app/platform/browser-api/browserWorkingCopyDecrypt');
         const encryptedTrailerBytes = new TextEncoder().encode(
             '%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\ntrailer << /Root 1 0 R /Encrypt 2 0 R >>\n%%EOF\n',
         );
@@ -955,37 +958,37 @@ describe('browser working-copy decryption', () => {
             },
         });
         try {
-            const encryptedOutcome = await decryptBrowserWorkingCopy(encryptedRef, undefined, {fileName: 'struct-limit-encrypted.pdf'});
-            expect(encryptedOutcome).toEqual({outcome: 'unsupported', wasEncrypted: true});
+            const encryptedOutcome = await decryptBrowserWorkingCopy(encryptedRef, undefined, { fileName: 'struct-limit-encrypted.pdf' });
+            expect(encryptedOutcome).toEqual({ outcome: 'unsupported', wasEncrypted: true });
 
-            const plainOutcome = await decryptBrowserWorkingCopy(plainRef, undefined, {fileName: 'struct-limit-plain.pdf'});
-            expect(plainOutcome).toEqual({outcome: 'plain', wasEncrypted: false});
+            const plainOutcome = await decryptBrowserWorkingCopy(plainRef, undefined, { fileName: 'struct-limit-plain.pdf' });
+            expect(plainOutcome).toEqual({ outcome: 'plain', wasEncrypted: false });
         } finally {
             pageOpsWorkerOverride.run = null;
         }
     });
 
     it('probes structural signature with conformance-repair retry and fails closed when inconclusive', async () => {
-        const {probeBrowserPdfSignedOrInconclusive} = await import('@app/platform/browser-api/browserQpdfEngineClient');
-        const {SerializableError} = await import('@contracts/serializableError');
+        const { probeBrowserPdfSignedOrInconclusive } = await import('@app/platform/browser-api/browserQpdfEngineClient');
+        const { SerializableError } = await import('@contracts/serializableError');
         const rawBytes = new TextEncoder().encode('%PDF-1.7\ndamaged-original\n%%EOF\n');
         const repairedBytes = new TextEncoder().encode('%PDF-1.7\nrepaired-for-conformance\n%%EOF\n');
-        let qpdfResponder: (payload: {command: string; input: Uint8Array | Blob}) =>
+        let qpdfResponder: (payload: { command: string; input: Uint8Array | Blob }) =>
             | {
                   ok: true;
-                  data: {exitCode: number; stdout: string; stderr: string; output: Uint8Array | null};
+                  data: { exitCode: number; stdout: string; stderr: string; output: Uint8Array | null };
               }
             | {
                   ok: false;
                   error: string;
               } = () => ({
             ok: true,
-            data: {exitCode: 0, stdout: '', stderr: '', output: repairedBytes.slice()},
+            data: { exitCode: 0, stdout: '', stderr: '', output: repairedBytes.slice() },
         });
         const qpdfCommands: string[] = [];
 
         class FakeQpdfWorker extends EventTarget {
-            public postMessage(message: {id: number; type: string; payload?: {command: string; input: Uint8Array | Blob}}) {
+            public postMessage(message: { id: number; type: string; payload?: { command: string; input: Uint8Array | Blob } }) {
                 if (message.type !== 'run' || !message.payload) {
                     return;
                 }
@@ -995,8 +998,8 @@ describe('browser working-copy decryption', () => {
                     this.dispatchEvent(
                         new MessageEvent('message', {
                             data: reply.ok
-                                ? {id: message.id, ok: true, type: message.type, data: reply.data}
-                                : {id: message.id, ok: false, error: reply.error},
+                                ? { id: message.id, ok: true, type: message.type, data: reply.data }
+                                : { id: message.id, ok: false, error: reply.error },
                         }),
                     );
                 });
@@ -1023,7 +1026,7 @@ describe('browser working-copy decryption', () => {
         pageOpsWorkerOverride.run = async () => {
             attempt += 1;
             if (attempt === 1) {
-                throw new SerializableError({code: 'native-failure', message: 'corrupt xref'});
+                throw new SerializableError({ code: 'native-failure', message: 'corrupt xref' });
             }
             return facts(false);
         };
@@ -1036,7 +1039,7 @@ describe('browser working-copy decryption', () => {
         pageOpsWorkerOverride.run = async () => {
             attempt += 1;
             if (attempt === 1) {
-                throw new SerializableError({code: 'corrupt-xref', message: 'corrupt xref'});
+                throw new SerializableError({ code: 'corrupt-xref', message: 'corrupt xref' });
             }
             return facts(true);
         };
@@ -1045,9 +1048,9 @@ describe('browser working-copy decryption', () => {
 
         // 4. Inconclusive probe (conformance-repair fails) fails closed to true.
         qpdfCommands.length = 0;
-        qpdfResponder = () => ({ok: true, data: {exitCode: 2, stdout: '', stderr: 'unable to recover', output: null}});
+        qpdfResponder = () => ({ ok: true, data: { exitCode: 2, stdout: '', stderr: 'unable to recover', output: null } });
         pageOpsWorkerOverride.run = async () => {
-            throw new SerializableError({code: 'corrupt-xref', message: 'corrupt xref'});
+            throw new SerializableError({ code: 'corrupt-xref', message: 'corrupt xref' });
         };
         await expect(probeBrowserPdfSignedOrInconclusive(rawBytes)).resolves.toBe(true);
         expect(qpdfCommands).toEqual(['conformance-repair']);
@@ -1055,7 +1058,7 @@ describe('browser working-copy decryption', () => {
         // 5. AbortError is propagated, never swallowed.
         const controller = new AbortController();
         controller.abort(new DOMException('canceled', 'AbortError'));
-        await expect(probeBrowserPdfSignedOrInconclusive(rawBytes, {signal: controller.signal})).rejects.toMatchObject({
+        await expect(probeBrowserPdfSignedOrInconclusive(rawBytes, { signal: controller.signal })).rejects.toMatchObject({
             name: 'AbortError',
         });
         pageOpsWorkerOverride.run = null;
@@ -1070,14 +1073,14 @@ describe('Chrome extension launch', () => {
     beforeEach(() => {
         vi.unstubAllGlobals();
         vi.restoreAllMocks();
-        vi.stubGlobal('window', {localStorage: new MemoryStorage()});
-        vi.stubGlobal('document', {cookie: ''});
+        vi.stubGlobal('window', { localStorage: new MemoryStorage() });
+        vi.stubGlobal('document', { cookie: '' });
         serviceState.store = new BrowserDocumentStore();
         normalizeAppendBaseRun.mockReset();
-        normalizeAppendBaseRun.mockResolvedValue({verdict: 'appendable', output: null, stderr: ''});
+        normalizeAppendBaseRun.mockResolvedValue({ verdict: 'appendable', output: null, stderr: '' });
         const viewerUrl = new URL(createBrowserExtensionViewerUrl('chrome-extension://evb-viewer-test/', DOCUMENT_URL));
         vi.stubGlobal('location', viewerUrl);
-        const history = {state: null as unknown, replaceState: (state: unknown) => void (history.state = state)};
+        const history = { state: null as unknown, replaceState: (state: unknown) => void (history.state = state) };
         vi.stubGlobal('history', history);
     });
 
@@ -1096,7 +1099,7 @@ describe('Chrome extension launch', () => {
      */
     async function recordingStore() {
         const root = await mkdtemp(join(process.env.TMPDIR ?? tmpdir(), 'extension-launch-'));
-        onTestFinished(() => rm(root, {recursive: true, force: true}));
+        onTestFinished(() => rm(root, { recursive: true, force: true }));
         const port = createNodeStorePort(root);
         const writes: number[] = [];
         const opened = new Map<string, number>();
@@ -1112,7 +1115,7 @@ describe('Chrome extension launch', () => {
                     opened.set(path, opened.get(path)! - 1);
                 };
                 if (!/\/r\d+\.pdf$/u.test(path)) {
-                    return {...file, close};
+                    return { ...file, close };
                 }
                 return {
                     ...file,
@@ -1137,10 +1140,10 @@ describe('Chrome extension launch', () => {
                 }
             },
         };
-        const durable = {port: recorded, publication: browserPublication};
+        const durable = { port: recorded, publication: browserPublication };
         vi.spyOn(serviceState.store!, 'stores').mockResolvedValue({
             durable,
-            memory: {port: createMemoryStorePort(), publication: browserPublication},
+            memory: { port: createMemoryStorePort(), publication: browserPublication },
         });
         const manifests = async () =>
             (
@@ -1182,31 +1185,31 @@ describe('Chrome extension launch', () => {
                 offset = Math.min(bytes.byteLength, offset + size);
             },
         });
-        return {body, mostHeld: () => mostHeld, cancelled: () => cancelled};
+        return { body, mostHeld: () => mostHeld, cancelled: () => cancelled };
     }
 
     function serve(body: ReadableStream<Uint8Array>, headers: Record<string, string> = {}, status = 200) {
-        const fetchMock = vi.fn(async () => new Response(body, {headers, status}));
+        const fetchMock = vi.fn(async () => new Response(body, { headers, status }));
         vi.stubGlobal('fetch', fetchMock);
         return fetchMock;
     }
 
     function chromeRuntime() {
         const sendMessage = vi.fn(async () => true);
-        vi.stubGlobal('chrome', {runtime: {sendMessage}});
+        vi.stubGlobal('chrome', { runtime: { sendMessage } });
         return sendMessage;
     }
 
-    async function runExtensionLaunch(prefetched?: {url: string; controller: AbortController; response: Promise<Response>}) {
-        const {createBrowserExtensionLaunchSession} = await import('@app/platform/browserExtensionLaunch');
-        const {openBrowserExtensionDocument} = await import('@app/platform/browser-api/openBrowserExtensionDocument');
-        const session = createBrowserExtensionLaunchSession({prefetched});
+    async function runExtensionLaunch(prefetched?: { url: string; controller: AbortController; response: Promise<Response> }) {
+        const { createBrowserExtensionLaunchSession } = await import('@app/platform/browserExtensionLaunch');
+        const { openBrowserExtensionDocument } = await import('@app/platform/browser-api/openBrowserExtensionDocument');
+        const session = createBrowserExtensionLaunchSession({ prefetched });
         const ref = await openBrowserExtensionDocument(session);
-        return {session, ref};
+        return { session, ref };
     }
 
     it('streams a downloaded PDF into the store byte for byte, holding one batch of it at a time, and opens it from its file', async () => {
-        const {BROWSER_DOCUMENT_CHUNK_SIZE} = await import('@app/platform/browserDocumentStore');
+        const { BROWSER_DOCUMENT_CHUNK_SIZE } = await import('@app/platform/browserDocumentStore');
         const store = await recordingStore();
         const pdf = new TextEncoder().encode(`%PDF-1.7\n${'0123456789'.repeat(950_000)}\n%%EOF\n`);
         const served = servedBody(pdf, store.written);
@@ -1216,18 +1219,18 @@ describe('Chrome extension launch', () => {
         });
         const sendMessage = chromeRuntime();
 
-        const {session, ref} = await runExtensionLaunch();
+        const { session, ref } = await runExtensionLaunch();
 
-        expect(fetchMock).toHaveBeenCalledWith(DOCUMENT_URL, {credentials: 'include', signal: expect.any(AbortSignal)});
+        expect(fetchMock).toHaveBeenCalledWith(DOCUMENT_URL, { credentials: 'include', signal: expect.any(AbortSignal) });
         expect(sendMessage).not.toHaveBeenCalled();
         expect(ref).not.toBeNull();
         expect(history.state).toBeNull();
         session.markOpened(ref!);
-        expect((history.state as {evbExtensionDocument: string}).evbExtensionDocument).toBe(ref);
+        expect((history.state as { evbExtensionDocument: string }).evbExtensionDocument).toBe(ref);
         const entry = await serviceState.store!.requireEntry(ref!);
-        expect(entry).toMatchObject({kind: 'source', fileName: 'report.pdf', mimeType: 'application/pdf'});
-        expect(sameBytes(await serviceState.store!.read(ref!, {maxBytes: pdf.byteLength}), pdf)).toBe(true);
-        expect(entry.doc!.state()).toMatchObject({dirty: false});
+        expect(entry).toMatchObject({ kind: 'source', fileName: 'report.pdf', mimeType: 'application/pdf' });
+        expect(sameBytes(await serviceState.store!.read(ref!, { maxBytes: pdf.byteLength }), pdf)).toBe(true);
+        expect(entry.doc!.state()).toMatchObject({ dirty: false });
         // Batches of at most one store chunk, and no more than about one batch held beyond what reached the store.
         expect(store.writes).toHaveLength(Math.ceil(pdf.byteLength / BROWSER_DOCUMENT_CHUNK_SIZE));
         expect(Math.max(...store.writes)).toBeLessThanOrEqual(BROWSER_DOCUMENT_CHUNK_SIZE);
@@ -1235,9 +1238,9 @@ describe('Chrome extension launch', () => {
 
         // Opening it as the workspace does hands the append admission the stored file, not bytes read into the window.
         const read = vi.spyOn(serviceState.store!, 'read');
-        const {openDocumentPaths} = await loadService();
+        const { openDocumentPaths } = await loadService();
         const opened = await openDocumentPaths([ref!]);
-        expect(opened).toMatchObject({kind: 'pdf'});
+        expect(opened).toMatchObject({ kind: 'pdf' });
         expect(read).not.toHaveBeenCalled();
         const [input] = normalizeAppendBaseRun.mock.calls[0]! as [unknown];
         expect(input).toBeInstanceOf(Blob);
@@ -1251,11 +1254,11 @@ describe('Chrome extension launch', () => {
             'content-type': 'application/pdf',
         });
         await runExtensionLaunch();
-        expect(sendMessage).toHaveBeenLastCalledWith({type: expect.any(String), url: DOCUMENT_URL});
+        expect(sendMessage).toHaveBeenLastCalledWith({ type: expect.any(String), url: DOCUMENT_URL });
 
         // The connection drops after the first batch of it reached the store.
         const pdf = new TextEncoder().encode(`%PDF-1.7\n${'0123456789'.repeat(600_000)}`);
-        serve(servedBody(pdf, store.written, 5_000_000).body, {'content-type': 'application/pdf'});
+        serve(servedBody(pdf, store.written, 5_000_000).body, { 'content-type': 'application/pdf' });
         await runExtensionLaunch();
         expect(sendMessage).toHaveBeenCalledTimes(2);
         expect(history.state).toBeNull();
@@ -1266,7 +1269,7 @@ describe('Chrome extension launch', () => {
 
         // The whole document arrives, and its first manifest replaces the old one but reports failure.
         store.failManifest();
-        serve(servedBody(pdf, store.written).body, {'content-type': 'application/pdf'});
+        serve(servedBody(pdf, store.written).body, { 'content-type': 'application/pdf' });
         await runExtensionLaunch();
         expect(sendMessage).toHaveBeenCalledTimes(3);
         expect(history.state).toBeNull();
@@ -1278,16 +1281,16 @@ describe('Chrome extension launch', () => {
     });
 
     // A part of a PDF: 206 with its range.
-    it.each([{status: 206, headers: {'content-range': 'bytes 0-4095/10000'}}])(
+    it.each([{ status: 206, headers: { 'content-range': 'bytes 0-4095/10000' } }])(
         'hands Chrome a $status response to a PDF, stops its download and keeps nothing of it ($headers)',
-        async ({status, headers}) => {
+        async ({ status, headers }) => {
             const store = await recordingStore();
             const sendMessage = chromeRuntime();
             const range = new TextEncoder().encode(`%PDF-1.7\n${'0'.repeat(4086)}`);
             const served = servedBody(range, store.written);
-            serve(served.body, {'content-type': 'application/pdf', ...headers}, status);
+            serve(served.body, { 'content-type': 'application/pdf', ...headers }, status);
             await runExtensionLaunch();
-            expect(sendMessage).toHaveBeenCalledExactlyOnceWith({type: expect.any(String), url: DOCUMENT_URL});
+            expect(sendMessage).toHaveBeenCalledExactlyOnceWith({ type: expect.any(String), url: DOCUMENT_URL });
             expect(served.cancelled()).toBe(true);
             expect(history.state).toBeNull();
             expect(store.writes).toEqual([]);
@@ -1303,7 +1306,7 @@ describe('Chrome extension launch', () => {
         const fetchMock = vi.fn();
         vi.stubGlobal('fetch', fetchMock);
 
-        const {session, ref} = await runExtensionLaunch({
+        const { session, ref } = await runExtensionLaunch({
             url: DOCUMENT_URL,
             controller: new AbortController(),
             response: Promise.resolve(
@@ -1322,8 +1325,8 @@ describe('Chrome extension launch', () => {
         expect(ref).not.toBeNull();
         session.markOpened(ref!);
         const entry = await serviceState.store!.requireEntry(ref!);
-        expect(entry).toMatchObject({kind: 'source', fileName: 'prefetched.pdf', mimeType: 'application/pdf'});
-        expect(sameBytes(await serviceState.store!.read(ref!, {maxBytes: pdf.byteLength}), pdf)).toBe(true);
+        expect(entry).toMatchObject({ kind: 'source', fileName: 'prefetched.pdf', mimeType: 'application/pdf' });
+        expect(sameBytes(await serviceState.store!.read(ref!, { maxBytes: pdf.byteLength }), pdf)).toBe(true);
 
         // A prefetched non-PDF HTML body is still sniffed, cancelled, and handed back to Chrome natively.
         history.replaceState(null, '');
@@ -1333,19 +1336,19 @@ describe('Chrome extension launch', () => {
             controller: new AbortController(),
             response: Promise.resolve(
                 new Response(htmlServed.body, {
-                    headers: {'content-type': 'application/pdf'},
+                    headers: { 'content-type': 'application/pdf' },
                     status: 200,
                 }),
             ),
         });
         expect(fetchMock).not.toHaveBeenCalled();
-        expect(sendMessage).toHaveBeenCalledExactlyOnceWith({type: expect.any(String), url: DOCUMENT_URL});
+        expect(sendMessage).toHaveBeenCalledExactlyOnceWith({ type: expect.any(String), url: DOCUMENT_URL });
         expect(history.state).toBeNull();
     });
 
     it('supports explicit Open in Chrome hand-back and rejects the launch when Chrome refuses hand-back', async () => {
-        const {createBrowserExtensionLaunchSession} = await import('@app/platform/browserExtensionLaunch');
-        const {openBrowserExtensionDocument} = await import('@app/platform/browser-api/openBrowserExtensionDocument');
+        const { createBrowserExtensionLaunchSession } = await import('@app/platform/browserExtensionLaunch');
+        const { openBrowserExtensionDocument } = await import('@app/platform/browser-api/openBrowserExtensionDocument');
         await recordingStore();
         const sendMessage = chromeRuntime();
         const controller = new AbortController();
@@ -1363,7 +1366,7 @@ describe('Chrome extension launch', () => {
         const handedBack = await session.openInChrome();
         expect(handedBack).toBe(true);
         expect(controller.signal.aborted).toBe(true);
-        expect(sendMessage).toHaveBeenCalledExactlyOnceWith({type: expect.any(String), url: DOCUMENT_URL});
+        expect(sendMessage).toHaveBeenCalledExactlyOnceWith({ type: expect.any(String), url: DOCUMENT_URL });
         expect(await session.document).toBeNull();
         expect(await runPromise).toBeNull();
 
@@ -1385,9 +1388,9 @@ describe('Chrome extension launch', () => {
     });
 
     it('blocks automatic Chrome hand-back on download failure when another tab or dirty document is open (S4)', async () => {
-        const {createBrowserExtensionLaunchSession, setBrowserExtensionAutoHandBackGuard} =
+        const { createBrowserExtensionLaunchSession, setBrowserExtensionAutoHandBackGuard } =
             await import('@app/platform/browserExtensionLaunch');
-        const {openBrowserExtensionDocument} = await import('@app/platform/browser-api/openBrowserExtensionDocument');
+        const { openBrowserExtensionDocument } = await import('@app/platform/browser-api/openBrowserExtensionDocument');
         await recordingStore();
         const sendMessage = chromeRuntime();
         const cleanupGuard = setBrowserExtensionAutoHandBackGuard(() => false);
@@ -1412,8 +1415,8 @@ describe('Chrome extension launch', () => {
     });
 
     it('aborts an in-flight ReadableStream transfer cleanly on Cancel and Open in Chrome without leaving a stored copy', async () => {
-        const {createBrowserExtensionLaunchSession} = await import('@app/platform/browserExtensionLaunch');
-        const {openBrowserExtensionDocument} = await import('@app/platform/browser-api/openBrowserExtensionDocument');
+        const { createBrowserExtensionLaunchSession } = await import('@app/platform/browserExtensionLaunch');
+        const { openBrowserExtensionDocument } = await import('@app/platform/browser-api/openBrowserExtensionDocument');
         const store = await recordingStore();
         const sendMessage = chromeRuntime();
         const prefix = new TextEncoder().encode('%PDF-1.7\n');
@@ -1442,7 +1445,7 @@ describe('Chrome extension launch', () => {
                                 streamCancelled = true;
                                 reject(new DOMException('aborted', 'AbortError'));
                             },
-                            {once: true},
+                            { once: true },
                         );
                     });
                 },
@@ -1512,7 +1515,7 @@ describe('Chrome extension launch', () => {
         expect(await handBackRun).toBeNull();
         expect(await handBackSession.document).toBeNull();
         expect(handBackStream.wasCancelled()).toBe(true);
-        expect(sendMessage).toHaveBeenCalledExactlyOnceWith({type: expect.any(String), url: DOCUMENT_URL});
+        expect(sendMessage).toHaveBeenCalledExactlyOnceWith({ type: expect.any(String), url: DOCUMENT_URL });
         expect(await store.documents()).toEqual([]);
     });
 
@@ -1523,12 +1526,12 @@ describe('Chrome extension launch', () => {
             startBrowserExtensionLaunch,
             takePendingBrowserExtensionLaunch,
         } = await import('@app/platform/browserExtensionLaunch');
-        const {openBrowserExtensionDocument} = await import('@app/platform/browser-api/openBrowserExtensionDocument');
+        const { openBrowserExtensionDocument } = await import('@app/platform/browser-api/openBrowserExtensionDocument');
         const store = await recordingStore();
         const pdf = new TextEncoder().encode(`%PDF-1.7\n${'0123456789'.repeat(1_000)}\n%%EOF\n`);
 
         // 1. Revoked owner calling markOpened after recovery preservation must not write history state.
-        serve(servedBody(pdf, store.written).body, {'content-type': 'application/pdf'});
+        serve(servedBody(pdf, store.written).body, { 'content-type': 'application/pdf' });
         const launchA = startBrowserExtensionLaunch()!;
         const oldOwner = Symbol('old-tab');
         const oldClaim = takePendingBrowserExtensionLaunch(oldOwner)!;
@@ -1544,7 +1547,7 @@ describe('Chrome extension launch', () => {
         expect(stagedA.resume()).toBe(false);
 
         // 2. Cancelling a settled unopened launch also removes its OPFS copy, while an already-opened copy is preserved.
-        serve(servedBody(pdf, store.written).body, {'content-type': 'application/pdf'});
+        serve(servedBody(pdf, store.written).body, { 'content-type': 'application/pdf' });
         const launchB = startBrowserExtensionLaunch()!;
         const refB = await openBrowserExtensionDocument(launchB);
         expect(refB).not.toBeNull();
@@ -1552,7 +1555,7 @@ describe('Chrome extension launch', () => {
         await Promise.resolve();
         expect(await serviceState.store!.exists(refB!)).toBe(false);
 
-        serve(servedBody(pdf, store.written).body, {'content-type': 'application/pdf'});
+        serve(servedBody(pdf, store.written).body, { 'content-type': 'application/pdf' });
         const launchC = startBrowserExtensionLaunch()!;
         const ownerC = Symbol('owner-c');
         const claimC = takePendingBrowserExtensionLaunch(ownerC)!;

@@ -1,4 +1,4 @@
-import {getNuxtPort} from '@scripts/electron-run/electronRunPortConfig';
+import { getNuxtPort } from '@scripts/electron-run/electronRunPortConfig';
 
 export const ELECTRON_SERVER_PATH = '/electron';
 

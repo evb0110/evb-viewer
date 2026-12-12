@@ -1,5 +1,5 @@
-import type {IPdfNativeAnnotationIdentityBinding} from '@contracts/electronApiDocuments';
-import {isRecord} from '@contracts/runtimeGuards';
+import type { IPdfNativeAnnotationIdentityBinding } from '@contracts/electronApiDocuments';
+import { isRecord } from '@contracts/runtimeGuards';
 
 export const PDF_NATIVE_IDENTITY_BINDING_LIMITS = {
     annotationIdBytes: 2_048,

@@ -1,11 +1,11 @@
-import type {BrowserWindow} from 'electron';
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import type {IAgentTabSnapshot} from '@contracts/agent';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requirePaneId} from '@contracts/editorPanes';
-import {requireEpochMs} from '@contracts/timestamps';
-import {requireTabId} from '@contracts/windowTabs';
+import type { BrowserWindow } from 'electron';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { IAgentTabSnapshot } from '@contracts/agent';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { requirePaneId } from '@contracts/editorPanes';
+import { requireEpochMs } from '@contracts/timestamps';
+import { requireTabId } from '@contracts/windowTabs';
 
 const mocks = vi.hoisted(() => ({
     assertWorkingCopyRevisionCurrent: vi.fn(),
@@ -36,9 +36,9 @@ vi.mock('@electron/features/search/public', () => ({
     searchPdfPages: mocks.searchPdfPages,
 }));
 
-const {inspectAgentDocumentText, readAgentDocumentPages, searchAgentDocument} = await import('@electron/features/agent/documentText');
+const { inspectAgentDocumentText, readAgentDocumentPages, searchAgentDocument } = await import('@electron/features/agent/documentText');
 
-const fakeWindow = {webContents: {id: 17}} as unknown as BrowserWindow;
+const fakeWindow = { webContents: { id: 17 } } as unknown as BrowserWindow;
 
 function createPdfTab(overrides: Partial<IAgentTabSnapshot> = {}): IAgentTabSnapshot {
     return {
@@ -77,14 +77,14 @@ describe('agent documentText', () => {
         vi.clearAllMocks();
         mocks.resolveSearchablePdfPath.mockImplementation(async (requestedPath: string) => requestedPath);
         mocks.assertWorkingCopyRevisionCurrent.mockResolvedValue(undefined);
-        mocks.getWorkingCopyRevision.mockResolvedValue({token: requireDocumentRevisionToken('fallback-rev')});
+        mocks.getWorkingCopyRevision.mockResolvedValue({ token: requireDocumentRevisionToken('fallback-rev') });
     });
 
     it('resolves the tab working-copy ref and rejects a stale revision', async () => {
         const tab = createPdfTab();
         mocks.assertWorkingCopyRevisionCurrent.mockRejectedValueOnce(new Error('Document revision is stale.'));
 
-        await expect(readAgentDocumentPages(fakeWindow, {tab, options: {pages: [1]}})).rejects.toThrow('Document revision is stale.');
+        await expect(readAgentDocumentPages(fakeWindow, { tab, options: { pages: [1] } })).rejects.toThrow('Document revision is stale.');
         expect(mocks.resolveSearchablePdfPath).toHaveBeenCalledWith('/tmp/working/copy-a.pdf', 17, undefined);
         expect(mocks.assertWorkingCopyRevisionCurrent).toHaveBeenCalledWith('/tmp/working/copy-a.pdf', 'rev-copy-a', 17);
         expect(mocks.readPdfPageTexts).not.toHaveBeenCalled();
@@ -134,7 +134,7 @@ describe('agent documentText', () => {
         expect(mocks.searchExistingIndex).toHaveBeenCalledOnce();
         expect(mocks.searchIndexedDocument).not.toHaveBeenCalled();
         expect(mocks.ensureSearchIndex).not.toHaveBeenCalled();
-        expect(mocks.readPdfPageTexts).toHaveBeenCalledWith('/tmp/working/copy-a.pdf', [5, 6], undefined, {visiblePageOnly: true});
+        expect(mocks.readPdfPageTexts).toHaveBeenCalledWith('/tmp/working/copy-a.pdf', [5, 6], undefined, { visiblePageOnly: true });
         expect(mocks.searchPdfPages).toHaveBeenCalledOnce();
         expect(result.returnedResults).toBe(1);
         expect(result.textStatus).toMatchObject({
@@ -156,8 +156,8 @@ describe('agent documentText', () => {
             incompleteText: true,
             missingTextPageSample: [],
         });
-        const result = await inspectAgentDocumentText(fakeWindow, {tab, options: {}});
-        expect(result.textStatus).toMatchObject({status: 'partial', scanComplete: true, missingTextPageCount: 0});
+        const result = await inspectAgentDocumentText(fakeWindow, { tab, options: {} });
+        expect(result.textStatus).toMatchObject({ status: 'partial', scanComplete: true, missingTextPageCount: 0 });
     });
 
     it('scopes missingTextPageCount to scanned pages and omits ocr_all_pages when scan is incomplete', async () => {
@@ -170,7 +170,7 @@ describe('agent documentText', () => {
             missingTextPageSample: [2, 9, 11, 20, 31],
         });
 
-        const result = await inspectAgentDocumentText(fakeWindow, {tab, options: {}});
+        const result = await inspectAgentDocumentText(fakeWindow, { tab, options: {} });
 
         expect(result.textStatus).toMatchObject({
             status: 'partial',
@@ -185,22 +185,22 @@ describe('agent documentText', () => {
 
     it('distinguishes an unreadable page from a blank page while retaining available text', async () => {
         mocks.readPdfPageTexts.mockResolvedValueOnce([
-            {pageNumber: 1, text: 'Search me'},
-            {pageNumber: 2, text: '', textUnavailable: true},
-            {pageNumber: 3, text: ''},
+            { pageNumber: 1, text: 'Search me' },
+            { pageNumber: 2, text: '', textUnavailable: true },
+            { pageNumber: 3, text: '' },
         ]);
-        const result = await readAgentDocumentPages(fakeWindow, {tab: createPdfTab({totalPages: 3}), options: {pages: [1, 2, 3]}});
+        const result = await readAgentDocumentPages(fakeWindow, { tab: createPdfTab({ totalPages: 3 }), options: { pages: [1, 2, 3] } });
         expect(result.pages).toMatchObject([
-            {page: 1, hasText: true, text: 'Search me'},
-            {page: 2, hasText: false, textUnavailable: true},
-            {page: 3, hasText: false},
+            { page: 1, hasText: true, text: 'Search me' },
+            { page: 2, hasText: false, textUnavailable: true },
+            { page: 3, hasText: false },
         ]);
         expect(result.pages[2]).not.toHaveProperty('textUnavailable');
-        expect(result.textStatus).toMatchObject({status: 'partial', missingTextPages: [2, 3]});
+        expect(result.textStatus).toMatchObject({ status: 'partial', missingTextPages: [2, 3] });
     });
 
     it('truncates page text without splitting UTF-16 surrogate pairs', async () => {
-        const tab = createPdfTab({totalPages: 2});
+        const tab = createPdfTab({ totalPages: 2 });
         mocks.readPdfPageTexts.mockResolvedValueOnce([
             {
                 pageNumber: 1,
@@ -229,7 +229,7 @@ describe('agent documentText', () => {
     });
 
     it('rejects an explicit page selection that normalizes to empty instead of searching the whole document', async () => {
-        const tab = createPdfTab({totalPages: 120});
+        const tab = createPdfTab({ totalPages: 120 });
 
         await expect(
             searchAgentDocument(fakeWindow, {

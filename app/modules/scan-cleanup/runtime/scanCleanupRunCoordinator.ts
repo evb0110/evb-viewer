@@ -1,5 +1,5 @@
-import {getErrorMessage} from '@app/utils/error';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
+import { getErrorMessage } from '@app/utils/error';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import type {
     IScanCleanupStartRequest,
     IScanCleanupScratchShortfall,
@@ -8,17 +8,17 @@ import type {
     TScanCleanupJobState,
     TScanCleanupErrorCode,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {isScanCleanupJobClosure} from '@contracts/scan-cleanup/ipc';
-import type {TTranslateFn} from '@i18n-app';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {createJobId, parseJobId, type TJobId} from '@contracts/shared';
-import {getScanCleanupCapability} from '@app/utils/getScanCleanupCapability';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {createFailureToastPresenter, FAILURE_TOAST_DURATION_MS, type IFailureToastTarget} from '@app/composables/useFailureToast';
-import {formatScanCleanupErrorByCode} from '@app/modules/scan-cleanup/runtime/formatScanCleanupErrorMessage';
-import {formatScanCleanupProgress} from '@app/modules/scan-cleanup/runtime/formatScanCleanupProgress';
-import {toBridgeSafeScanCleanupPayload} from '@app/modules/scan-cleanup/runtime/toBridgeSafeScanCleanupPayload';
-import {toPlainScanCleanupOptions} from '@contracts/scan-cleanup/scanCleanupSettings';
+import { isScanCleanupJobClosure } from '@contracts/scan-cleanup/ipc';
+import type { TTranslateFn } from '@i18n-app';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { createJobId, parseJobId, type TJobId } from '@contracts/shared';
+import { getScanCleanupCapability } from '@app/utils/getScanCleanupCapability';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { createFailureToastPresenter, FAILURE_TOAST_DURATION_MS, type IFailureToastTarget } from '@app/composables/useFailureToast';
+import { formatScanCleanupErrorByCode } from '@app/modules/scan-cleanup/runtime/formatScanCleanupErrorMessage';
+import { formatScanCleanupProgress } from '@app/modules/scan-cleanup/runtime/formatScanCleanupProgress';
+import { toBridgeSafeScanCleanupPayload } from '@app/modules/scan-cleanup/runtime/toBridgeSafeScanCleanupPayload';
+import { toPlainScanCleanupOptions } from '@contracts/scan-cleanup/scanCleanupSettings';
 
 const ACTIVE_JOB_KEY = 'evb.scanCleanup.activeJobId';
 const ACTIVE_JOB_DOCUMENT_KEY = 'evb.scanCleanup.activeDocumentRef';
@@ -44,8 +44,8 @@ export type TScanCleanupRunReconciliationFailure = 'subscription' | 'recovery';
 type TScanCleanupStartFallback = 'already-running' | 'unavailable';
 
 export type TScanCleanupRendererStartResult =
-    | Extract<TBridgeScanCleanupStartResult, {started: true}>
-    | (Extract<TBridgeScanCleanupStartResult, {started: false}> & {fallback?: TScanCleanupStartFallback});
+    | Extract<TBridgeScanCleanupStartResult, { started: true }>
+    | (Extract<TBridgeScanCleanupStartResult, { started: false }> & { fallback?: TScanCleanupStartFallback });
 
 export class ScanCleanupRunReconciliationError extends Error {
     readonly errorCode: TScanCleanupErrorCode = 'internal';
@@ -187,8 +187,8 @@ export function setScanCleanupRunError(
               errorCode,
               ownerId,
               sourceDocumentRef,
-              ...(scratchShortfall === undefined ? {} : {scratchShortfall}),
-              ...(failure === undefined ? {} : {failure}),
+              ...(scratchShortfall === undefined ? {} : { scratchShortfall }),
+              ...(failure === undefined ? {} : { failure }),
           }
         : null;
 }
@@ -204,7 +204,7 @@ export function reportScanCleanupRunError(
 ) {
     const failure =
         existingFailure ??
-        BrowserLogger.error('scan-cleanup', 'Scan cleanup run failed', error, {code: 'RENDERER_SCAN_CLEANUP_OPERATION_FAILED'});
+        BrowserLogger.error('scan-cleanup', 'Scan cleanup run failed', error, { code: 'RENDERER_SCAN_CLEANUP_OPERATION_FAILED' });
     setScanCleanupRunError(ownerId, error, errorCode, sourceDocumentRef, sourceDocumentRevision, failure, scratchShortfall);
     if (!dependencies) {
         return;
@@ -301,7 +301,7 @@ let unsubscribe: (() => void) | null = null;
 let dependencies: IScanCleanupCoordinatorDependencies | null = null;
 let pendingStart: Pick<IScanCleanupStartRequest, 'documentRevision' | 'ownerId' | 'sourcePdfPath'> | null = null;
 let startRequestPromise: Promise<TScanCleanupRendererStartResult> | null = null;
-let activeStartResult: Extract<TBridgeScanCleanupStartResult, {started: true}> | null = null;
+let activeStartResult: Extract<TBridgeScanCleanupStartResult, { started: true }> | null = null;
 let runLivenessTimer: ReturnType<typeof setTimeout> | null = null;
 let runLivenessGeneration = 0;
 
@@ -327,7 +327,7 @@ const generatedPdfHandoffs: IGeneratedPdfHandoff[] = [];
 function settleGeneratedPdfHandoff(handoff: IGeneratedPdfHandoff, reason: TGeneratedPdfHandoffReason) {
     if (handoff.reason === null) {
         handoff.reason = reason;
-        BrowserLogger.debug('scan-cleanup', 'Generated PDF handoff ended', {outputPdfPath: handoff.outputPdfPath, reason});
+        BrowserLogger.debug('scan-cleanup', 'Generated PDF handoff ended', { outputPdfPath: handoff.outputPdfPath, reason });
     }
     return handoff.reason;
 }
@@ -370,9 +370,9 @@ async function openGeneratedPdfWithHandoff(
         await previous.released.promise;
     }
     if (handoff.reason !== null) {
-        return {handoff, outcome: handoff.reason};
+        return { handoff, outcome: handoff.reason };
     }
-    const {signal} = handoff.controller;
+    const { signal } = handoff.controller;
     const deadline = setTimeout(() => handoff.controller.abort('timed-out'), GENERATED_PDF_HANDOFF_TIMEOUT_MS);
     let opened = false;
     let error: unknown = undefined;
@@ -412,7 +412,7 @@ async function openGeneratedPdfWithHandoff(
                 };
                 queueMicrotask(flush);
             };
-            signal.addEventListener('abort', abandon, {once: true});
+            signal.addEventListener('abort', abandon, { once: true });
             open.then(
                 (answer) => {
                     settle(answer === true);
@@ -435,7 +435,7 @@ async function openGeneratedPdfWithHandoff(
     return {
         handoff,
         outcome: opened ? 'opened' : signal.aborted ? 'timed-out' : 'open-failed',
-        ...(error === undefined ? {} : {error}),
+        ...(error === undefined ? {} : { error }),
     };
 }
 
@@ -647,7 +647,7 @@ async function handleTerminalState(state: TScanCleanupJobState) {
         // lets source-document detection and preview restart mid-handoff and
         // race the working-copy claim of the output document.
         const subscription = unsubscribe;
-        const {handoff, outcome, error} = await openGeneratedPdfWithHandoff(
+        const { handoff, outcome, error } = await openGeneratedPdfWithHandoff(
             terminalDependencies.openGeneratedPdf,
             state.outputPdfPath,
             state.jobId,
@@ -670,9 +670,9 @@ async function handleTerminalState(state: TScanCleanupJobState) {
                     {
                         reason,
                         outputPdfPath: state.outputPdfPath,
-                        ...(error === undefined ? {} : {error: getErrorMessage(error)}),
+                        ...(error === undefined ? {} : { error: getErrorMessage(error) }),
                     },
-                    {code: 'RENDERER_SCAN_CLEANUP_OPERATION_FAILED'},
+                    { code: 'RENDERER_SCAN_CLEANUP_OPERATION_FAILED' },
                 );
                 createFailureToastPresenter(
                     terminalDependencies.toast,
@@ -697,7 +697,7 @@ async function handleTerminalState(state: TScanCleanupJobState) {
                 return;
             }
             const t = terminalDependencies.t;
-            const {summary} = state;
+            const { summary } = state;
             const notices = [
                 t('scanCleanup.summary', {
                     input: summary.inputPages,
@@ -712,7 +712,7 @@ async function handleTerminalState(state: TScanCleanupJobState) {
                     ] as const
                 )
                     .filter(([, count]) => count > 0)
-                    .map(([fact, count]) => t(`scanCleanup.summaryDetails.${fact}`, {count})),
+                    .map(([fact, count]) => t(`scanCleanup.summaryDetails.${fact}`, { count })),
             ];
             const omission = state.summary.sourceTextOmission;
             if (omission && omission.count > 0) {
@@ -744,7 +744,7 @@ async function handleTerminalState(state: TScanCleanupJobState) {
             );
             terminalDependencies.toast.add({
                 color: lostSourceContent ? 'warning' : 'success',
-                ...(lostSourceContent ? {duration: FAILURE_TOAST_DURATION_MS} : {}),
+                ...(lostSourceContent ? { duration: FAILURE_TOAST_DURATION_MS } : {}),
                 title: terminalDependencies.t(state.partial ? 'scanCleanup.completedPartialTitle' : 'scanCleanup.completedTitle'),
                 description: notices.join(' '),
                 actions: [
@@ -952,14 +952,14 @@ async function surfacePendingCompletedOutputs(capability: NonNullable<ReturnType
     try {
         paths = (await capability.getPendingCompletedOutputs?.()) ?? [];
     } catch (error) {
-        BrowserLogger.warn('scan-cleanup', 'Could not read completed output journal', {error: getErrorMessage(error)});
+        BrowserLogger.warn('scan-cleanup', 'Could not read completed output journal', { error: getErrorMessage(error) });
         return;
     }
     for (const path of paths) {
         if (unsubscribe !== subscription) {
             return;
         }
-        const {handoff, outcome} = await openGeneratedPdfWithHandoff(terminalDependencies.openGeneratedPdf, path, null);
+        const { handoff, outcome } = await openGeneratedPdfWithHandoff(terminalDependencies.openGeneratedPdf, path, null);
         try {
             const reason = settleGeneratedPdfHandoff(handoff, outcome);
             if (reason === 'disposed') {
@@ -969,7 +969,7 @@ async function surfacePendingCompletedOutputs(capability: NonNullable<ReturnType
             // entry stays for the next replay.
             if (reason === 'opened') {
                 await capability.acknowledgeCompletedOutputs?.([path]).catch((error) => {
-                    BrowserLogger.warn('scan-cleanup', 'Could not acknowledge completed output journal', {error: getErrorMessage(error)});
+                    BrowserLogger.warn('scan-cleanup', 'Could not acknowledge completed output journal', { error: getErrorMessage(error) });
                 });
             }
         } finally {

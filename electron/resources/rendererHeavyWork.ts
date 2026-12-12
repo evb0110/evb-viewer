@@ -1,5 +1,5 @@
-import {createAbortError} from '@contracts/isAbortError';
-import {PLATFORM_FEATURE_TRANSPORTS} from '@contracts/platformFeatureTransport';
+import { createAbortError } from '@contracts/isAbortError';
+import { PLATFORM_FEATURE_TRANSPORTS } from '@contracts/platformFeatureTransport';
 import type {
     IAcquireRendererHeavyWorkRequest,
     IAcquireRendererHeavyWorkResult,
@@ -7,7 +7,7 @@ import type {
     IRendererHeavyWorkReclaimEvent,
     TRendererHeavyWorkload,
 } from '@contracts/systemPlatformFeature';
-import {getCurrentMainOperationCancellationSignal} from '@electron/operation-lifecycle/mainOperationLifecycle';
+import { getCurrentMainOperationCancellationSignal } from '@electron/operation-lifecycle/mainOperationLifecycle';
 import {
     createStableJobBrokerOwnerId,
     JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
@@ -17,9 +17,9 @@ import {
     type IJobResourceVector,
     type JobBroker,
 } from '@electron/resources/jobBroker';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import {onSenderLifetimeEnd, type TSenderLifetimeTarget} from '@electron/utils/onSenderLifetimeEnd';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { onSenderLifetimeEnd, type TSenderLifetimeTarget } from '@electron/utils/onSenderLifetimeEnd';
 
 const logger = createLogger('renderer-heavy-work');
 
@@ -149,7 +149,7 @@ interface IWindowLeaseState {
     unsubscribeLifetime: (() => void) | null;
     navigationInProgress: boolean;
     active: IActiveClaim | null;
-    drivingClaim: {readonly cycleId: string; readonly settled: Promise<void>} | null;
+    drivingClaim: { readonly cycleId: string; readonly settled: Promise<void> } | null;
     settlingRetained: Promise<void> | null;
     readonly pendingByCycleId: Map<string, IPendingClaim>;
     parked: IParkedClaim | null;
@@ -190,7 +190,7 @@ function waitForPromiseWithAbort(promise: Promise<void>, signal: AbortSignal): P
             settled = true;
             reject(toAbortError(signal, 'Renderer heavy work acquisition was canceled'));
         };
-        signal.addEventListener('abort', onAbort, {once: true});
+        signal.addEventListener('abort', onAbort, { once: true });
         void promise.then(
             () => {
                 if (settled) {
@@ -234,7 +234,7 @@ export class RendererHeavyWorkController {
 
     public constructor(options: IRendererHeavyWorkControllerOptions = {}) {
         this.broker = options.broker ?? mainJobBroker;
-        this.resources = {...(options.resources ?? RENDERER_HEAVY_WORK_RESOURCES)};
+        this.resources = { ...(options.resources ?? RENDERER_HEAVY_WORK_RESOURCES) };
         this.parkedDjvuBytes = options.parkedDjvuBytes ?? RENDERER_HEAVY_WORK_PARKED_DJVU_BYTES;
         this.memoryAdmissionTimeoutMs = options.memoryAdmissionTimeoutMs ?? JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS;
         this.sendReclaimEvent = options.sendReclaimEvent ?? defaultSendReclaimEvent;
@@ -261,15 +261,15 @@ export class RendererHeavyWorkController {
     private isVerifiedReleaseSender(
         sender: IRendererHeavyWorkSender,
         senderFrame: IRendererHeavyWorkFrame | null | undefined,
-    ): {valid: true; frame: IRendererHeavyWorkFrame | null} | {valid: false} {
+    ): { valid: true; frame: IRendererHeavyWorkFrame | null } | { valid: false } {
         if (sender.isDestroyed() || senderFrame === null) {
-            return {valid: false};
+            return { valid: false };
         }
         const mainFrame = sender.mainFrame ?? null;
         if (senderFrame !== undefined && mainFrame !== null && !isSameFrame(senderFrame, mainFrame)) {
-            return {valid: false};
+            return { valid: false };
         }
-        return {valid: true, frame: senderFrame ?? mainFrame};
+        return { valid: true, frame: senderFrame ?? mainFrame };
     }
 
     private getOrCreateWindowState(sender: IRendererHeavyWorkSender, frame: IRendererHeavyWorkFrame | null): IWindowLeaseState {
@@ -321,7 +321,7 @@ export class RendererHeavyWorkController {
                 state.navigationInProgress = false;
                 this.fenceWindow(state, end, true);
             },
-            {navigation: true},
+            { navigation: true },
         );
         const onDidNavigate = () => {
             this.handleNavigationCommit(state);
@@ -615,7 +615,7 @@ export class RendererHeavyWorkController {
                 }
                 reject(abortError);
             };
-            signal?.addEventListener('abort', onAbort, {once: true});
+            signal?.addEventListener('abort', onAbort, { once: true });
             void pending.grantResolvers.promise.then(
                 (granted) => {
                     signal?.removeEventListener('abort', onAbort);
@@ -635,7 +635,7 @@ export class RendererHeavyWorkController {
                                     leaseId: granted.leaseId,
                                     retainDjvuDecoder: pending.resumedParkedOnStart,
                                 },
-                                {senderFrame: pending.frame},
+                                { senderFrame: pending.frame },
                             );
                         }
                         reject(abortError);
@@ -732,8 +732,8 @@ export class RendererHeavyWorkController {
     }
 
     private async drivePendingClaim(state: IWindowLeaseState, pending: IPendingClaim): Promise<void> {
-        const {sender} = state;
-        const {epoch: capturedEpoch, frame: capturedFrame} = pending;
+        const { sender } = state;
+        const { epoch: capturedEpoch, frame: capturedFrame } = pending;
         const brokerRunSettledResolvers = Promise.withResolvers<void>();
         let parkedToResume: IParkedClaim | null = null;
         let activeRef: IActiveClaim | null = null;
@@ -799,11 +799,11 @@ export class RendererHeavyWorkController {
                     kind: RENDERER_HEAVY_WORK_JOB_KIND,
                     priority: 'visible',
                     admissionClass: 'interactive',
-                    resources: {...this.resources},
+                    resources: { ...this.resources },
                     perOwnerLimit: 1,
                     memoryAdmissionTimeoutMs: this.memoryAdmissionTimeoutMs,
                     signal: pending.brokerAbortController.signal,
-                    ...(parkedToResume ? {resumeParked: parkedToResume.token} : {}),
+                    ...(parkedToResume ? { resumeParked: parkedToResume.token } : {}),
                 },
                 async (brokerRun) => {
                     const frameStillCurrent =
@@ -887,7 +887,7 @@ export class RendererHeavyWorkController {
                             }
                         },
                     };
-                    (active as {brokerRun: IJobBrokerRunContext}).brokerRun = wrappedBrokerRun;
+                    (active as { brokerRun: IJobBrokerRunContext }).brokerRun = wrappedBrokerRun;
                     activeRef = active;
                     state.active = active;
                     pending.settled = true;
@@ -994,7 +994,7 @@ export class RendererHeavyWorkController {
         if (!state) {
             return false;
         }
-        const {frame} = verified;
+        const { frame } = verified;
 
         if (request.workload !== undefined) {
             if (

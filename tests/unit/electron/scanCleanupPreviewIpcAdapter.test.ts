@@ -1,13 +1,13 @@
-import {describe, it, expect, vi, afterEach} from 'vitest';
-import type {IpcMainInvokeEvent} from 'electron';
-import {rm, writeFile} from 'fs/promises';
-import {join} from 'path';
-import {reactive} from 'vue';
-import type {TFeatureMainBindings} from '@contracts/platformFeature';
-import {PDF_RASTER_MAX_RANGE_READ_BYTES} from '@contracts/pdfRasterJob';
-import {markUnprovenNativeTermination} from '@contracts/nativeErrors';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {SCAN_CLEANUP_PLATFORM_FEATURE} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import type { IpcMainInvokeEvent } from 'electron';
+import { rm, writeFile } from 'fs/promises';
+import { join } from 'path';
+import { reactive } from 'vue';
+import type { TFeatureMainBindings } from '@contracts/platformFeature';
+import { PDF_RASTER_MAX_RANGE_READ_BYTES } from '@contracts/pdfRasterJob';
+import { markUnprovenNativeTermination } from '@contracts/nativeErrors';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { SCAN_CLEANUP_PLATFORM_FEATURE } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
 import {
     SCAN_CLEANUP_PREVIEW_MAX_DPI,
     SCAN_CLEANUP_PREVIEW_MAX_MRC_MEMORY_BYTES,
@@ -15,22 +15,22 @@ import {
     type TScanCleanupPreviewPageFactsResult,
     type TScanCleanupReadPreviewSourcePlaneResult,
 } from '@contracts/scan-cleanup/previewPageInput';
-import {requireRequestId} from '@contracts/shared';
-import {toPlainScanCleanupOptions} from '@contracts/scan-cleanup/scanCleanupSettings';
-import {createScanCleanupDetectionService} from '@electron/features/scan-cleanup/scanCleanupDetectionDependencies';
-import {createScanCleanupPageInputsService} from '@electron/features/scan-cleanup/scanCleanupPageInputs';
-import {resolvePageOpsWasmResources, type TRunDesktopPageOps} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {clearWorkingCopyQuarantinesForTests, isWorkingCopyQuarantined} from '@electron/file-access/workingCopyQuarantine';
+import { requireRequestId } from '@contracts/shared';
+import { toPlainScanCleanupOptions } from '@contracts/scan-cleanup/scanCleanupSettings';
+import { createScanCleanupDetectionService } from '@electron/features/scan-cleanup/scanCleanupDetectionDependencies';
+import { createScanCleanupPageInputsService } from '@electron/features/scan-cleanup/scanCleanupPageInputs';
+import { resolvePageOpsWasmResources, type TRunDesktopPageOps } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { clearWorkingCopyQuarantinesForTests, isWorkingCopyQuarantined } from '@electron/file-access/workingCopyQuarantine';
 import {
     cancelMainOperationsForClosingWorkingCopy,
     waitForMainOperationsSettled,
 } from '@electron/operation-lifecycle/mainOperationLifecycle';
-import type {IPdfDerivedView} from '@electron/pdf/pdfDerivedView';
-import {createPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
-import {readFileIdentity} from '@electron/utils/fileIdentity';
-import {extractPdfMrcLayers} from '@evb/scan-cleanup/adapters/extractPdfMrcLayers';
-import type {IPdfMrcLayers} from '@evb/scan-cleanup/core/types';
-import {registerPlatformFeatureHandlers} from '@electron/platform-ipc/validatedIpcRegistrar';
+import type { IPdfDerivedView } from '@electron/pdf/pdfDerivedView';
+import { createPdfPageSizeStore } from '@electron/pdf/pdfPageSizes';
+import { readFileIdentity } from '@electron/utils/fileIdentity';
+import { extractPdfMrcLayers } from '@evb/scan-cleanup/adapters/extractPdfMrcLayers';
+import type { IPdfMrcLayers } from '@evb/scan-cleanup/core/types';
+import { registerPlatformFeatureHandlers } from '@electron/platform-ipc/validatedIpcRegistrar';
 import {
     getActiveJobBrokerLease,
     JobBroker,
@@ -238,7 +238,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
         const validFacts = pageFactsRequest({
             options: {
                 ...detectionRequest.options,
-                marginsMm: {leftMm: 0, topMm: 6.5, rightMm: 12, bottomMm: 25},
+                marginsMm: { leftMm: 0, topMm: 6.5, rightMm: 12, bottomMm: 25 },
             },
         });
         expect(factsCodec.decodeArgs([validFacts])).toEqual([validFacts]);
@@ -248,7 +248,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
                 pageFactsRequest({
                     options: {
                         ...detectionRequest.options,
-                        marginsMm: {leftMm: -1, topMm: 2, rightMm: 3, bottomMm: 4},
+                        marginsMm: { leftMm: -1, topMm: 2, rightMm: 3, bottomMm: 4 },
                     },
                 }),
             ]),
@@ -329,7 +329,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
     });
 
     it('rejects page-input calls without an active rendererHeavyWork lease and serves bounded exactRaster, mrc, and mediaViewRange under the active lease', async () => {
-        const {dir, deps} = await createScanCleanupDetectionTestContext(dirs);
+        const { dir, deps } = await createScanCleanupDetectionTestContext(dirs);
         deps.getPageCount = vi.fn(async () => 1);
         deps.getPageSizes = vi.fn(async () => [
             {
@@ -370,9 +370,9 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
             getActiveLease: () => currentLease,
             assertRevisionCurrent: async () => undefined,
             runWithReadBacking: async (path, work) => work(path, async () => undefined),
-            tryRenderExactOp47P6: vi.fn(async ({outputPath}) => {
+            tryRenderExactOp47P6: vi.fn(async ({ outputPath }) => {
                 if (declineExact) {
-                    return {status: 'declined' as const, reason: 'not-exact'};
+                    return { status: 'declined' as const, reason: 'not-exact' };
                 }
                 await writeFile(outputPath, exactPpm);
                 return {
@@ -390,16 +390,16 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
                 sourceWitness: derivedWitness,
                 assertCurrent: vi.fn(async () => undefined),
                 trackConsumerTerminationProof: vi.fn(),
-                dispose: vi.fn(async () => ({removed: true, terminationProven: true})),
+                dispose: vi.fn(async () => ({ removed: true, terminationProven: true })),
             })),
         });
 
         const windowSender = lifecycleSender(7);
-        const context = {sender: windowSender, senderId: windowSender.id};
+        const context = { sender: windowSender, senderId: windowSender.id };
         try {
             // Without an active lease, page facts fail closed with unavailable.
-            const denied = await pageInputs.getPreviewPageFacts(context, pageFactsRequest({sourcePdfPath}));
-            expect(denied).toEqual({status: 'unavailable', reason: 'lease-expired'});
+            const denied = await pageInputs.getPreviewPageFacts(context, pageFactsRequest({ sourcePdfPath }));
+            expect(denied).toEqual({ status: 'unavailable', reason: 'lease-expired' });
 
             // Under an active lease, page facts succeed and issue a generation.
             currentLease = createActiveLease();
@@ -484,7 +484,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
                 physicalDpi: 150,
                 renderBox: 'mediabox',
             });
-            expect(stalePlane).toMatchObject({status: 'unavailable', reason: 'source-stale'});
+            expect(stalePlane).toMatchObject({ status: 'unavailable', reason: 'source-stale' });
 
             // MRC declines cleanly when the page has no eligible bilevel MRC layers.
             const declinedMrc = await pageInputs.readPreviewSourcePlane(context, {
@@ -546,7 +546,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
                 offset: 0,
                 length: 16,
             });
-            expect(afterNav).toMatchObject({status: 'unavailable', reason: 'view-retired'});
+            expect(afterNav).toMatchObject({ status: 'unavailable', reason: 'view-retired' });
         } finally {
             await pageInputs.dispose();
             await detectionService.dispose();
@@ -554,7 +554,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
     });
 
     it('preflights the 4 MP MRC pixel budget and returns bounded MRC planes when eligible', async () => {
-        const {dir, deps} = await createScanCleanupDetectionTestContext(dirs);
+        const { dir, deps } = await createScanCleanupDetectionTestContext(dirs);
         deps.getPageCount = vi.fn(async () => 1);
         deps.getPageSizes = vi.fn(async () => [
             {
@@ -626,13 +626,13 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
             runWithReadBacking: async (path, work) => work(path, async () => undefined),
         });
         const windowSender = lifecycleSender(8);
-        const context = {sender: windowSender, senderId: windowSender.id};
+        const context = { sender: windowSender, senderId: windowSender.id };
         try {
             const facts = await pageInputs.getPreviewPageFacts(
                 context,
                 pageFactsRequest({
                     sourcePdfPath,
-                    options: {...detectionRequest.options, matchPageSize: false},
+                    options: { ...detectionRequest.options, matchPageSize: false },
                 }),
             );
             expect(facts.status).toBe('ok');
@@ -670,7 +670,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
                 pageFactsRequest({
                     sourcePdfPath,
                     documentRevision: 'revision-oversize',
-                    options: {...detectionRequest.options, matchPageSize: false},
+                    options: { ...detectionRequest.options, matchPageSize: false },
                 }),
             );
             expect(oversizeFacts.status).toBe('ok');
@@ -702,7 +702,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
     });
 
     it('threads preview MRC pixel and memory limits through extractPdfMrcLayers so PageOps tuple admission fits within the 512 MiB window lease', async () => {
-        const {dir, deps} = await createScanCleanupDetectionTestContext(dirs);
+        const { dir, deps } = await createScanCleanupDetectionTestContext(dirs);
         const sourcePdfPath = join(dir, 'mrc-real-admission.pdf');
         await writeFile(sourcePdfPath, '%PDF-1.7\n');
 
@@ -720,14 +720,14 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
                 interactiveReserve: MAIN_JOB_BROKER_INTERACTIVE_RESERVE,
             },
         );
-        const heavyController = new RendererHeavyWorkController({broker});
+        const heavyController = new RendererHeavyWorkController({ broker });
         const windowSender = lifecycleSender(11);
-        let grant: {cycleId: string; leaseId: string; generation: number} | null = null;
+        let grant: { cycleId: string; leaseId: string; generation: number } | null = null;
         let detectionService: ReturnType<typeof createScanCleanupDetectionService> | null = null;
         let pageInputs: ReturnType<typeof createScanCleanupPageInputsService> | null = null;
         try {
-            grant = await heavyController.acquire(windowSender, {cycleId: 'cycle-mrc-512m', workload: 'scan-cleanup-preview'});
-            const realLease = heavyController.getActiveRunContext(windowSender, {leaseId: grant.leaseId, generation: grant.generation})!;
+            grant = await heavyController.acquire(windowSender, { cycleId: 'cycle-mrc-512m', workload: 'scan-cleanup-preview' });
+            const realLease = heavyController.getActiveRunContext(windowSender, { leaseId: grant.leaseId, generation: grant.generation })!;
 
             // Baseline proof: an unbounded extractMrcDecodedTuple requires 576 MiB (> 512 MiB window lease).
             const unboundedBytes = resolvePageOpsWasmResources({
@@ -864,27 +864,27 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
                             runPageOps: (wasmPath, req, opts) =>
                                 runPageOps(wasmPath, req, {
                                     ...opts,
-                                    ...(brokerRun === undefined ? {} : {brokerRun}),
+                                    ...(brokerRun === undefined ? {} : { brokerRun }),
                                 }),
                             log,
                             signal,
-                            ...(limits?.maxPixels === undefined ? {} : {maxPixels: limits.maxPixels}),
-                            ...(limits?.maxDimensionPx === undefined ? {} : {maxDimensionPx: limits.maxDimensionPx}),
-                            ...(limits?.maxMemoryBytes === undefined ? {} : {maxMemoryBytes: limits.maxMemoryBytes}),
+                            ...(limits?.maxPixels === undefined ? {} : { maxPixels: limits.maxPixels }),
+                            ...(limits?.maxDimensionPx === undefined ? {} : { maxDimensionPx: limits.maxDimensionPx }),
+                            ...(limits?.maxMemoryBytes === undefined ? {} : { maxMemoryBytes: limits.maxMemoryBytes }),
                         }),
                 },
                 getActiveLease: () => realLease,
                 assertRevisionCurrent: async () => undefined,
                 runWithReadBacking: async (path, work) => work(path, async () => undefined),
             });
-            const context = {sender: windowSender, senderId: windowSender.id};
+            const context = { sender: windowSender, senderId: windowSender.id };
             const facts = await pageInputs.getPreviewPageFacts(
                 context,
                 pageFactsRequest({
                     sourcePdfPath,
                     leaseId: realLease.leaseId,
                     leaseGeneration: realLease.generation,
-                    options: {...detectionRequest.options, outputMode: 'mixed', matchPageSize: false},
+                    options: { ...detectionRequest.options, outputMode: 'mixed', matchPageSize: false },
                 }),
             );
             expect(facts.status).toBe('ok');
@@ -903,7 +903,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
                 kind: 'mrc',
                 renderBox: 'cropbox',
             });
-            expect(extracted).toMatchObject({kind: 'mrc', status: 'extracted', foregroundWidth: 1275, foregroundHeight: 1650});
+            expect(extracted).toMatchObject({ kind: 'mrc', status: 'extracted', foregroundWidth: 1275, foregroundHeight: 1650 });
             expect(observedTupleRequests).toHaveLength(1);
             expect(observedTupleRequests[0]).toEqual({
                 maxPixels: SCAN_CLEANUP_PREVIEW_MAX_PIXELS,
@@ -916,20 +916,20 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
             await pageInputs?.dispose();
             await detectionService?.dispose();
             if (grant !== null) {
-                await heavyController.release(windowSender, {cycleId: grant.cycleId, leaseId: grant.leaseId, retainDjvuDecoder: false});
+                await heavyController.release(windowSender, { cycleId: grant.cycleId, leaseId: grant.leaseId, retainDjvuDecoder: false });
             }
             heavyController.dispose();
         }
     });
 
     it('keeps retiring page-input reads joinable for the next preview and registers source-plane reads for working-copy close settlement', async () => {
-        const {dir, deps} = await createScanCleanupDetectionTestContext(dirs);
+        const { dir, deps } = await createScanCleanupDetectionTestContext(dirs);
         const sourcePdfPath = join(dir, 'retire-and-close.pdf');
         await writeFile(sourcePdfPath, '%PDF-1.7\n');
 
-        let revisionListener: ((event: {documentRef: string; reason: string}) => void) | undefined;
+        let revisionListener: ((event: { documentRef: string; reason: string }) => void) | undefined;
         let lease1Abort = new AbortController();
-        let activeLease = createActiveLease({leaseId: 'lease-1', generation: 1, signal: lease1Abort.signal});
+        let activeLease = createActiveLease({ leaseId: 'lease-1', generation: 1, signal: lease1Abort.signal });
 
         const planeStarted = Promise.withResolvers<void>();
         const releasePlane = Promise.withResolvers<void>();
@@ -943,10 +943,10 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
             assertRevisionCurrent: async () => undefined,
             runWithReadBacking: async (path, work) => work(path, async () => undefined),
             subscribeDocumentRevisionChanged: (listener) => {
-                revisionListener = listener as (event: {documentRef: string; reason: string}) => void;
+                revisionListener = listener as (event: { documentRef: string; reason: string }) => void;
                 return () => undefined;
             },
-            tryRenderExactOp47P6: vi.fn(async ({signal}) => {
+            tryRenderExactOp47P6: vi.fn(async ({ signal }) => {
                 events.push('op47:start');
                 planeStarted.resolve();
                 await new Promise<void>((resolve) => {
@@ -959,19 +959,19 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
                                 resolve();
                             });
                         },
-                        {once: true},
+                        { once: true },
                     );
                 });
-                return {status: 'declined' as const, reason: 'aborted'};
+                return { status: 'declined' as const, reason: 'aborted' };
             }),
         });
         const windowSender = lifecycleSender(12);
-        const context = {sender: windowSender, senderId: windowSender.id};
+        const context = { sender: windowSender, senderId: windowSender.id };
 
         try {
             const facts1 = await pageInputs.getPreviewPageFacts(
                 context,
-                pageFactsRequest({sourcePdfPath, leaseId: 'lease-1', leaseGeneration: 1}),
+                pageFactsRequest({ sourcePdfPath, leaseId: 'lease-1', leaseGeneration: 1 }),
             );
             expect(facts1.status).toBe('ok');
             if (facts1.status !== 'ok') {
@@ -1002,18 +1002,18 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
             expect(canceledOps).not.toBeNull();
             expect(canceledOps!.length).toBeGreaterThan(0);
             let closeSettledEarly = false;
-            const settledPromise = waitForMainOperationsSettled(canceledOps!, {timeoutMs: 2_000}).then((res) => {
+            const settledPromise = waitForMainOperationsSettled(canceledOps!, { timeoutMs: 2_000 }).then((res) => {
                 closeSettledEarly = true;
                 return res;
             });
 
             // Trigger revision retirement and immediately start a second preview's getPreviewPageFacts on a fresh lease.
-            revisionListener?.({documentRef: sourcePdfPath, reason: 'replaced'});
+            revisionListener?.({ documentRef: sourcePdfPath, reason: 'replaced' });
             lease1Abort = new AbortController();
-            activeLease = createActiveLease({leaseId: 'lease-2', generation: 2, signal: lease1Abort.signal});
+            activeLease = createActiveLease({ leaseId: 'lease-2', generation: 2, signal: lease1Abort.signal });
             const nextFactsResolved = vi.fn();
             const nextFacts = pageInputs
-                .getPreviewPageFacts(context, pageFactsRequest({sourcePdfPath, leaseId: 'lease-2', leaseGeneration: 2}))
+                .getPreviewPageFacts(context, pageFactsRequest({ sourcePdfPath, leaseId: 'lease-2', leaseGeneration: 2 }))
                 .then((result) => {
                     events.push('facts2:done');
                     nextFactsResolved(result);
@@ -1042,7 +1042,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
     });
 
     it('runs cold pageCount and pageSizeStore measurements under the preview broker run context without a second broker admission', async () => {
-        const {dir, deps} = await createScanCleanupDetectionTestContext(dirs);
+        const { dir, deps } = await createScanCleanupDetectionTestContext(dirs);
         const sourcePdfPath = join(dir, 'cold-facts.pdf');
         await writeFile(sourcePdfPath, '%PDF-1.7\n');
 
@@ -1060,10 +1060,10 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
                 interactiveReserve: MAIN_JOB_BROKER_INTERACTIVE_RESERVE,
             },
         );
-        const heavyController = new RendererHeavyWorkController({broker});
+        const heavyController = new RendererHeavyWorkController({ broker });
         const windowSender = lifecycleSender(13);
-        const grant = await heavyController.acquire(windowSender, {cycleId: 'cycle-cold-facts', workload: 'scan-cleanup-preview'});
-        const realLease = heavyController.getActiveRunContext(windowSender, {leaseId: grant.leaseId, generation: grant.generation})!;
+        const grant = await heavyController.acquire(windowSender, { cycleId: 'cycle-cold-facts', workload: 'scan-cleanup-preview' });
+        const realLease = heavyController.getActiveRunContext(windowSender, { leaseId: grant.leaseId, generation: grant.generation })!;
 
         const observedPageCountBrokerRuns: Array<IJobBrokerRunContext | undefined> = [];
         const observedPageSizeBrokerRuns: Array<IJobBrokerRunContext | undefined> = [];
@@ -1094,11 +1094,11 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
                         const chunk = JSON.stringify({
                             chunkIndex: 0,
                             firstPageNumber: 1,
-                            pages: [{pageNumber: 1, xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792, rotation: 0}],
+                            pages: [{ pageNumber: 1, xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792, rotation: 0 }],
                         });
                         await writeFile(request.outputPath, `${header}\n${chunk}\n`);
                     }
-                    return {written: true};
+                    return { written: true };
                 }) as unknown as TRunDesktopPageOps,
             }),
         );
@@ -1116,7 +1116,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
             assertRevisionCurrent: async () => undefined,
             runWithReadBacking: async (path, work) => work(path, async () => undefined),
         });
-        const context = {sender: windowSender, senderId: windowSender.id};
+        const context = { sender: windowSender, senderId: windowSender.id };
         try {
             const facts = await pageInputs.getPreviewPageFacts(
                 context,
@@ -1124,7 +1124,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
                     sourcePdfPath,
                     leaseId: realLease.leaseId,
                     leaseGeneration: realLease.generation,
-                    options: {...detectionRequest.options, matchPageSize: false},
+                    options: { ...detectionRequest.options, matchPageSize: false },
                 }),
             );
             expect(facts.status).toBe('ok');
@@ -1135,13 +1135,13 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
         } finally {
             await pageInputs.dispose();
             await detectionService.dispose();
-            await heavyController.release(windowSender, {cycleId: grant.cycleId, leaseId: grant.leaseId, retainDjvuDecoder: false});
+            await heavyController.release(windowSender, { cycleId: grant.cycleId, leaseId: grant.leaseId, retainDjvuDecoder: false });
             heavyController.dispose();
         }
     });
 
     it('enforces aggregate and unique byte limits on derived mediaViewRange reads', async () => {
-        const {dir, deps} = await createScanCleanupDetectionTestContext(dirs);
+        const { dir, deps } = await createScanCleanupDetectionTestContext(dirs);
         const sourcePdfPath = join(dir, 'media-range-cap.pdf');
         await writeFile(sourcePdfPath, '%PDF-1.7\n');
         const derivedPath = join(dir, 'derived-capped.pdf');
@@ -1171,14 +1171,14 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
 
         const currentLease = createActiveLease();
         const detectionService = createScanCleanupDetectionService(deps);
-        const makeInputsWithLimits = (limits: {maxRangeReadBytes: number; maxAggregateReadBytes: number; maxUniqueRangeBytes: number}) =>
+        const makeInputsWithLimits = (limits: { maxRangeReadBytes: number; maxAggregateReadBytes: number; maxUniqueRangeBytes: number }) =>
             createScanCleanupPageInputsService({
                 detection: detectionService,
                 nativeDependencies: deps,
                 getActiveLease: () => currentLease,
                 assertRevisionCurrent: async () => undefined,
                 runWithReadBacking: async (path, work) => work(path, async () => undefined),
-                tryRenderExactOp47P6: vi.fn(async () => ({status: 'declined' as const, reason: 'not-exact'})),
+                tryRenderExactOp47P6: vi.fn(async () => ({ status: 'declined' as const, reason: 'not-exact' })),
                 createDerivedView: vi.fn(async (): Promise<IPdfDerivedView> => ({
                     kind: 'remove-crop',
                     stageDir: dir,
@@ -1187,22 +1187,22 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
                     sourceWitness: derivedWitness,
                     assertCurrent: vi.fn(async () => undefined),
                     trackConsumerTerminationProof: vi.fn(),
-                    dispose: vi.fn(async () => ({removed: true, terminationProven: true})),
+                    dispose: vi.fn(async () => ({ removed: true, terminationProven: true })),
                 })),
                 mediaViewRangeLimits: limits,
             });
 
         const windowSender = lifecycleSender(14);
-        const context = {sender: windowSender, senderId: windowSender.id};
+        const context = { sender: windowSender, senderId: windowSender.id };
         // Case A: Unique limit only (aggregate cap 128 >> unique cap 32).
-        const uniqueInputs = makeInputsWithLimits({maxRangeReadBytes: 32, maxAggregateReadBytes: 128, maxUniqueRangeBytes: 32});
+        const uniqueInputs = makeInputsWithLimits({ maxRangeReadBytes: 32, maxAggregateReadBytes: 128, maxUniqueRangeBytes: 32 });
         // Case B: Aggregate limit only (unique cap 128 >> aggregate cap 40, hit via overlapping reads).
-        const aggregateInputs = makeInputsWithLimits({maxRangeReadBytes: 32, maxAggregateReadBytes: 40, maxUniqueRangeBytes: 128});
+        const aggregateInputs = makeInputsWithLimits({ maxRangeReadBytes: 32, maxAggregateReadBytes: 40, maxUniqueRangeBytes: 128 });
         try {
             const openMediaView = async (svc: ReturnType<typeof createScanCleanupPageInputsService>, tag: string) => {
                 const facts = await svc.getPreviewPageFacts(
                     context,
-                    pageFactsRequest({sourcePdfPath, requestId: requireRequestId(`f-${tag}`)}),
+                    pageFactsRequest({ sourcePdfPath, requestId: requireRequestId(`f-${tag}`) }),
                 );
                 expect(facts.status).toBe('ok');
                 if (facts.status !== 'ok') {
@@ -1224,7 +1224,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
                 if (declined.kind !== 'exactRaster' || declined.status !== 'declined' || !declined.mediaView) {
                     throw new Error('mediaView missing');
                 }
-                return {inputGeneration: facts.inputGeneration, viewId: declined.mediaView.viewId};
+                return { inputGeneration: facts.inputGeneration, viewId: declined.mediaView.viewId };
             };
 
             // Unique limit isolated: 24 + 24 disjoint bytes = 48 > 32 unique (within 128 aggregate).
@@ -1244,7 +1244,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
                     offset: 0,
                     length: 24,
                 }),
-            ).resolves.toMatchObject({kind: 'mediaViewRange', status: 'ok'});
+            ).resolves.toMatchObject({ kind: 'mediaViewRange', status: 'ok' });
             await expect(
                 uniqueInputs.readPreviewSourcePlane(context, {
                     sourcePdfPath,
@@ -1260,7 +1260,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
                     offset: 24,
                     length: 24,
                 }),
-            ).rejects.toMatchObject({code: 'RANGE_LIMIT_EXCEEDED'});
+            ).rejects.toMatchObject({ code: 'RANGE_LIMIT_EXCEEDED' });
 
             // Aggregate limit isolated: re-reading same 24-byte slice keeps unique at 24 (<= 128) while aggregate hits 48 (> 40).
             const aggregateView = await openMediaView(aggregateInputs, 'aggregate');
@@ -1279,7 +1279,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
                     offset: 0,
                     length: 24,
                 }),
-            ).resolves.toMatchObject({kind: 'mediaViewRange', status: 'ok'});
+            ).resolves.toMatchObject({ kind: 'mediaViewRange', status: 'ok' });
             await expect(
                 aggregateInputs.readPreviewSourcePlane(context, {
                     sourcePdfPath,
@@ -1295,7 +1295,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
                     offset: 0,
                     length: 24,
                 }),
-            ).rejects.toMatchObject({code: 'RANGE_LIMIT_EXCEEDED'});
+            ).rejects.toMatchObject({ code: 'RANGE_LIMIT_EXCEEDED' });
         } finally {
             await uniqueInputs.dispose();
             await aggregateInputs.dispose();
@@ -1304,7 +1304,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
     });
 
     it('keeps working-copy close, sender retirement, and lease proof pending until an aborted cold page-count probe settles and quarantines on unproven termination', async () => {
-        const {dir, deps} = await createScanCleanupDetectionTestContext(dirs);
+        const { dir, deps } = await createScanCleanupDetectionTestContext(dirs);
         const sourcePdfPath1 = join(dir, 'cold-abort-clean.pdf');
         const sourcePdfPath2 = join(dir, 'cold-abort-unproven.pdf');
         await writeFile(sourcePdfPath1, '%PDF-1.7\n');
@@ -1364,7 +1364,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
             runWithReadBacking: async (path, work) => work(path, async () => undefined),
         });
         const windowSender = lifecycleSender(15);
-        const context = {sender: windowSender, senderId: windowSender.id};
+        const context = { sender: windowSender, senderId: windowSender.id };
 
         try {
             // Sub-case A: abort while cold getPageCount is still unwinding; IPC resolves promptly,
@@ -1386,10 +1386,10 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
             expect(canceledOps1!.length).toBeGreaterThan(0);
 
             const abortedResult = await abortedFactsPromise;
-            expect(abortedResult).toEqual({status: 'unavailable', reason: 'canceled'});
+            expect(abortedResult).toEqual({ status: 'unavailable', reason: 'canceled' });
 
             // Underlying native probe is still pending -> working-copy close and lease proof MUST NOT report settled yet.
-            const prematureClose = await waitForMainOperationsSettled(canceledOps1!, {timeoutMs: 25});
+            const prematureClose = await waitForMainOperationsSettled(canceledOps1!, { timeoutMs: 25 });
             expect(prematureClose.settled).toBe(false);
             expect(lease1Proofs).toHaveLength(1);
             let firstProofResolved = false;
@@ -1419,7 +1419,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
             expect(nextFactsDone).toBe(false);
 
             // Once the unwinding native probe settles cleanly, close wait, proof, and next facts all complete.
-            const closeWait1 = waitForMainOperationsSettled(canceledOps1!, {timeoutMs: 1_000});
+            const closeWait1 = waitForMainOperationsSettled(canceledOps1!, { timeoutMs: 1_000 });
             probe1Gate.reject(new DOMException('pdfinfo aborted', 'AbortError'));
             expect((await closeWait1).settled).toBe(true);
             expect(await lease1Proofs[0]!).toBe(true);
@@ -1448,11 +1448,11 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
             expect(canceledOps2).not.toBeNull();
             expect(canceledOps2!.length).toBeGreaterThan(0);
 
-            expect(await unprovenFactsPromise).toEqual({status: 'unavailable', reason: 'canceled'});
-            expect((await waitForMainOperationsSettled(canceledOps2!, {timeoutMs: 25})).settled).toBe(false);
+            expect(await unprovenFactsPromise).toEqual({ status: 'unavailable', reason: 'canceled' });
+            expect((await waitForMainOperationsSettled(canceledOps2!, { timeoutMs: 25 })).settled).toBe(false);
             expect(isWorkingCopyQuarantined(sourcePdfPath2)).toBe(false);
 
-            const closeWait2 = waitForMainOperationsSettled(canceledOps2!, {timeoutMs: 1_000});
+            const closeWait2 = waitForMainOperationsSettled(canceledOps2!, { timeoutMs: 1_000 });
             probe2Gate.reject(markUnprovenNativeTermination(new Error('pdfinfo refused SIGKILL'), 'pdfinfo child still running'));
             expect((await closeWait2).settled).toBe(true);
             expect(await Promise.all(lease2Proofs)).toEqual([false]);
@@ -1467,7 +1467,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
     });
 
     it('binds retained geometry reader backward chunk reopens to the second preview lease without triggering a second broker admission', async () => {
-        const {dir, deps} = await createScanCleanupDetectionTestContext(dirs);
+        const { dir, deps } = await createScanCleanupDetectionTestContext(dirs);
         const sourcePdfPath = join(dir, 'retained-backward-reopen.pdf');
         await writeFile(sourcePdfPath, '%PDF-1.7\n');
 
@@ -1485,11 +1485,11 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
                 interactiveReserve: MAIN_JOB_BROKER_INTERACTIVE_RESERVE,
             },
         );
-        const heavyController = new RendererHeavyWorkController({broker});
+        const heavyController = new RendererHeavyWorkController({ broker });
         const windowSender = lifecycleSender(16);
 
         let expectedActiveLease: IActiveRendererHeavyWorkLease | null = null;
-        const observedReopenBrokerRuns: Array<{phase: string; brokerRun: IJobBrokerRunContext | undefined}> = [];
+        const observedReopenBrokerRuns: Array<{ phase: string; brokerRun: IJobBrokerRunContext | undefined }> = [];
         let currentPhase = 'lease-1';
 
         deps.getPageCount = vi.fn(async () => 2);
@@ -1497,7 +1497,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
             createPdfPageSizeStore(pdfPath, {
                 ...options,
                 runPageOps: vi.fn(async (_wasmPath, request, runOptions) => {
-                    observedReopenBrokerRuns.push({phase: currentPhase, brokerRun: runOptions?.brokerRun});
+                    observedReopenBrokerRuns.push({ phase: currentPhase, brokerRun: runOptions?.brokerRun });
                     expect(expectedActiveLease).not.toBeNull();
                     expect(getActiveJobBrokerLease(runOptions?.brokerRun, broker)).toBe(expectedActiveLease!.brokerRun.lease);
                     expect(broker.getSnapshot().active).toBe(1);
@@ -1514,16 +1514,16 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
                         const chunk0 = JSON.stringify({
                             chunkIndex: 0,
                             firstPageNumber: 1,
-                            pages: [{pageNumber: 1, xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792, rotation: 0}],
+                            pages: [{ pageNumber: 1, xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792, rotation: 0 }],
                         });
                         const chunk1 = JSON.stringify({
                             chunkIndex: 1,
                             firstPageNumber: 2,
-                            pages: [{pageNumber: 2, xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792, rotation: 0}],
+                            pages: [{ pageNumber: 2, xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792, rotation: 0 }],
                         });
                         await writeFile(request.outputPath, `${header}\n${chunk0}\n${chunk1}\n`);
                     }
-                    return {written: true};
+                    return { written: true };
                 }) as unknown as TRunDesktopPageOps,
             }),
         );
@@ -1541,13 +1541,13 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
             assertRevisionCurrent: async () => undefined,
             runWithReadBacking: async (path, work) => work(path, async () => undefined),
         });
-        const context = {sender: windowSender, senderId: windowSender.id};
+        const context = { sender: windowSender, senderId: windowSender.id };
 
-        let grant2: {cycleId: string; leaseId: string; generation: number} | null = null;
+        let grant2: { cycleId: string; leaseId: string; generation: number } | null = null;
         try {
             // Lease #1 opens and retains the 2-chunk page-size store + rasterPageSource fork at page 2 (chunk 1).
-            const grant1 = await heavyController.acquire(windowSender, {cycleId: 'cycle-retain-1', workload: 'scan-cleanup-preview'});
-            const lease1 = heavyController.getActiveRunContext(windowSender, {leaseId: grant1.leaseId, generation: grant1.generation})!;
+            const grant1 = await heavyController.acquire(windowSender, { cycleId: 'cycle-retain-1', workload: 'scan-cleanup-preview' });
+            const lease1 = heavyController.getActiveRunContext(windowSender, { leaseId: grant1.leaseId, generation: grant1.generation })!;
             expectedActiveLease = lease1;
             currentPhase = 'lease-1';
 
@@ -1559,7 +1559,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
                     leaseId: lease1.leaseId,
                     leaseGeneration: lease1.generation,
                     pageNumber: requirePageNumber(2),
-                    options: {...detectionRequest.options, matchPageSize: false},
+                    options: { ...detectionRequest.options, matchPageSize: false },
                 }),
             );
             expect(facts1.status).toBe('ok');
@@ -1567,13 +1567,13 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
 
             // End Lease #1 completely so its brokerRun lease is expired.
             expectedActiveLease = null;
-            await heavyController.release(windowSender, {cycleId: grant1.cycleId, leaseId: grant1.leaseId, retainDjvuDecoder: false});
+            await heavyController.release(windowSender, { cycleId: grant1.cycleId, leaseId: grant1.leaseId, retainDjvuDecoder: false });
             expect(broker.getSnapshot().active).toBe(0);
             expect(getActiveJobBrokerLease(lease1.brokerRun, broker)).toBeUndefined();
 
             // Lease #2 reads page 1, forcing backward chunk-boundary reopens on both the retained store and rasterPageSource fork.
-            grant2 = await heavyController.acquire(windowSender, {cycleId: 'cycle-retain-2', workload: 'scan-cleanup-preview'});
-            const lease2 = heavyController.getActiveRunContext(windowSender, {leaseId: grant2.leaseId, generation: grant2.generation})!;
+            grant2 = await heavyController.acquire(windowSender, { cycleId: 'cycle-retain-2', workload: 'scan-cleanup-preview' });
+            const lease2 = heavyController.getActiveRunContext(windowSender, { leaseId: grant2.leaseId, generation: grant2.generation })!;
             expectedActiveLease = lease2;
             currentPhase = 'lease-2';
 
@@ -1585,7 +1585,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
                     leaseId: lease2.leaseId,
                     leaseGeneration: lease2.generation,
                     pageNumber: requirePageNumber(1),
-                    options: {...detectionRequest.options, matchPageSize: false},
+                    options: { ...detectionRequest.options, matchPageSize: false },
                 }),
             );
             expect(facts2.status).toBe('ok');
@@ -1598,14 +1598,14 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
             await pageInputs.dispose();
             await detectionService.dispose();
             if (grant2 !== null) {
-                await heavyController.release(windowSender, {cycleId: grant2.cycleId, leaseId: grant2.leaseId, retainDjvuDecoder: false});
+                await heavyController.release(windowSender, { cycleId: grant2.cycleId, leaseId: grant2.leaseId, retainDjvuDecoder: false });
             }
             heavyController.dispose();
         }
     });
 
     it('does not classify unproven native termination from a canceled preview-owned page-count probe as retryable for a live Detect All waiter', async () => {
-        const {dir, deps} = await createScanCleanupDetectionTestContext(dirs);
+        const { dir, deps } = await createScanCleanupDetectionTestContext(dirs);
         const sourcePdfPath = join(dir, 'shared-probe-unproven.pdf');
         await writeFile(sourcePdfPath, '%PDF-1.7\n');
 
@@ -1623,7 +1623,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
                 interactiveReserve: MAIN_JOB_BROKER_INTERACTIVE_RESERVE,
             },
         );
-        const heavyController = new RendererHeavyWorkController({broker});
+        const heavyController = new RendererHeavyWorkController({ broker });
         const windowSender = lifecycleSender(17);
         const probeStarted = Promise.withResolvers<void>();
         const probeGate = Promise.withResolvers<number>();
@@ -1635,17 +1635,17 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
             return probeGate.promise;
         });
 
-        let grant: {cycleId: string; leaseId: string; generation: number} | null = null;
+        let grant: { cycleId: string; leaseId: string; generation: number } | null = null;
         const detectionService = createScanCleanupDetectionService(deps);
         try {
-            grant = await heavyController.acquire(windowSender, {cycleId: 'cycle-shared-unproven', workload: 'scan-cleanup-preview'});
+            grant = await heavyController.acquire(windowSender, { cycleId: 'cycle-shared-unproven', workload: 'scan-cleanup-preview' });
             const previewLease = heavyController.getActiveRunContext(windowSender, {
                 leaseId: grant.leaseId,
                 generation: grant.generation,
             })!;
-            const doc = await detectionService.rasterRetention.openDocument({sourcePdfPath, documentRevision: 'rev-1'}, 'claim-preview');
+            const doc = await detectionService.rasterRetention.openDocument({ sourcePdfPath, documentRevision: 'rev-1' }, 'claim-preview');
             const docDetect = await detectionService.rasterRetention.openDocument(
-                {sourcePdfPath, documentRevision: 'rev-1'},
+                { sourcePdfPath, documentRevision: 'rev-1' },
                 'claim-detect',
             );
             expect(docDetect).toBe(doc);
@@ -1658,7 +1658,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
 
             // Preview cancels, then the shared getPageCount probe fails with unproven native termination.
             previewAbort.abort(new DOMException('Preview canceled', 'AbortError'));
-            await expect(previewCountPromise).rejects.toMatchObject({name: 'AbortError'});
+            await expect(previewCountPromise).rejects.toMatchObject({ name: 'AbortError' });
 
             const unprovenErr = markUnprovenNativeTermination(new Error('pdfinfo hung'), 'pdfinfo child refused SIGKILL');
             probeGate.reject(unprovenErr);
@@ -1673,7 +1673,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
             probeGate.resolve(1);
             await detectionService.dispose();
             if (grant !== null) {
-                await heavyController.release(windowSender, {cycleId: grant.cycleId, leaseId: grant.leaseId, retainDjvuDecoder: false});
+                await heavyController.release(windowSender, { cycleId: grant.cycleId, leaseId: grant.leaseId, retainDjvuDecoder: false });
             }
             heavyController.dispose();
         }

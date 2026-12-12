@@ -1,7 +1,7 @@
-import {open, writeFile} from 'node:fs/promises';
-import {PDFDocument, StandardFonts, rgb} from 'pdf-lib';
-import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
+import { open, writeFile } from 'node:fs/promises';
+import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import type { TQpdfCommand } from '@pdf-core/qpdfCommands';
+import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
 
 export const TIMEOUT_MS = 120_000;
 

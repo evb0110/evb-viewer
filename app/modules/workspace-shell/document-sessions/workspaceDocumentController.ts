@@ -1,19 +1,19 @@
-import type {IPdfOpeningGeometry} from '@contracts/electronApiDocuments';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {createDocumentInstanceId} from '@contracts/documentInstanceId';
-import type {ComputedRef, Ref, ShallowRef} from 'vue';
-import {getDocumentRefBaseName} from '@app/utils/documentRef';
-import {isEqual} from 'es-toolkit/predicate';
-import type {ITabMetadataCore} from '@contracts/windowTabs';
-import type {IWorkspaceExpose, IWorkspaceOpenFailure} from '@app/types/workspaceExpose';
+import type { IPdfOpeningGeometry } from '@contracts/electronApiDocuments';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { createDocumentInstanceId } from '@contracts/documentInstanceId';
+import type { ComputedRef, Ref, ShallowRef } from 'vue';
+import { getDocumentRefBaseName } from '@app/utils/documentRef';
+import { isEqual } from 'es-toolkit/predicate';
+import type { ITabMetadataCore } from '@contracts/windowTabs';
+import type { IWorkspaceExpose, IWorkspaceOpenFailure } from '@app/types/workspaceExpose';
 import {
     didPresent,
     type IWorkspaceOpenAdmission,
     type IWorkspaceOpenOperation,
     type TWorkspaceOpenFinish,
 } from '@app/types/documentOpenOutcome';
-import type {IDocumentOperationOwnership, TDocumentOperationKind, TRunWithDocumentOperationLease} from '@app/types/documentOperationKind';
-import type {TDirtyCloseDecision} from '@app/modules/workspace-shell/composables/useDirtyTabCloseDialog';
+import type { IDocumentOperationOwnership, TDocumentOperationKind, TRunWithDocumentOperationLease } from '@app/types/documentOperationKind';
+import type { TDirtyCloseDecision } from '@app/modules/workspace-shell/composables/useDirtyTabCloseDialog';
 import {
     createWorkspaceDocumentView,
     type IWorkspaceDocumentView,
@@ -21,14 +21,14 @@ import {
     type IWorkspaceDocumentViewSeed,
     type TDocumentEditState,
 } from '@app/modules/workspace-shell/document-sessions/createWorkspaceDocumentView';
-import type {TWorkspaceCommandTarget} from '@app/modules/workspace-shell/document-sessions/workspaceCommandTarget';
-import {createSessionId, requireSessionId} from '@contracts/shared';
-import {requireTabId} from '@contracts/windowTabs';
-import {resolveDocumentRefBackend} from '@app/utils/documentRef';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {rememberReadingView} from '@app/modules/workspace-shell/document-sessions/recentReadingView';
-import {NO_DOCUMENT_JOB_RELEASE, type TEndDocumentJobRelease} from '@app/modules/workspace-shell/document-sessions/documentJobRelease';
-import type {IPdfPageShapeRead} from '@app/modules/workspace-shell/composables/document-session/resolvePdfOpeningGeometry';
+import type { TWorkspaceCommandTarget } from '@app/modules/workspace-shell/document-sessions/workspaceCommandTarget';
+import { createSessionId, requireSessionId } from '@contracts/shared';
+import { requireTabId } from '@contracts/windowTabs';
+import { resolveDocumentRefBackend } from '@app/utils/documentRef';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { rememberReadingView } from '@app/modules/workspace-shell/document-sessions/recentReadingView';
+import { NO_DOCUMENT_JOB_RELEASE, type TEndDocumentJobRelease } from '@app/modules/workspace-shell/document-sessions/documentJobRelease';
+import type { IPdfPageShapeRead } from '@app/modules/workspace-shell/composables/document-session/resolvePdfOpeningGeometry';
 import type {
     IWorkspaceDocumentFile,
     IWorkspaceDocumentIdentity,
@@ -167,7 +167,7 @@ export interface IWorkspaceDocumentController {
     dispose(): void;
     createCommandTarget(tabId: string, mode?: 'current' | 'active-transaction'): TWorkspaceCommandTarget;
     validateCommandTarget(target: TWorkspaceCommandTarget):
-        | {ok: true}
+        | { ok: true }
         | {
               ok: false;
               reason: string;
@@ -207,7 +207,7 @@ export function describeTabDocument(snapshot: TReadonlyWorkspaceDocumentSnapshot
     return {
         fileName: snapshot.openingLabel ?? target?.fileName ?? snapshot.identity.fileName,
         originalPath,
-        ...(originalBackend === undefined ? {} : {originalBackend}),
+        ...(originalBackend === undefined ? {} : { originalBackend }),
         documentInstanceId: snapshot.identity.documentInstanceId,
         isDirty: snapshot.dirty,
         isDjvu: target?.isDjvu ?? snapshot.identity.isDjvu,
@@ -435,7 +435,7 @@ export function createWorkspaceDocumentController(options: {
     function supersedeActiveTransaction() {
         const transaction = snapshot.value.activeTransaction;
         if (transaction) {
-            settle(transaction, {status: 'superseded'});
+            settle(transaction, { status: 'superseded' });
         }
     }
 
@@ -475,7 +475,7 @@ export function createWorkspaceDocumentController(options: {
         if (!snapshot.value.deferredRestore) {
             return;
         }
-        update({deferredRestore: false});
+        update({ deferredRestore: false });
     }
 
     function claimOpen(request: IWorkspaceOpenRequest, onPresented?: () => void) {
@@ -517,7 +517,7 @@ export function createWorkspaceDocumentController(options: {
         const transaction = snapshot.value.activeTransaction;
         const waiter = openWaiters.get(transactionId);
         if (!transaction || transaction.id !== transactionId || !waiter) {
-            return {accepted: Promise.resolve(false), finished: Promise.resolve({status: 'superseded'})};
+            return { accepted: Promise.resolve(false), finished: Promise.resolve({ status: 'superseded' }) };
         }
         update({
             activeTransaction: {
@@ -534,7 +534,7 @@ export function createWorkspaceDocumentController(options: {
             if (!isActive()) {
                 return null;
             }
-            update({phase: 'opening'});
+            update({ phase: 'opening' });
             return run(shape, transaction.id);
         };
         // The open ends with its document's presentation in the views, or
@@ -548,12 +548,12 @@ export function createWorkspaceDocumentController(options: {
                     return markFailed(null);
                 }
                 waiter.accepted.resolve(true);
-                const finish = await admission.presentation?.catch((): TWorkspaceOpenFinish => ({status: 'failed', failure: null}));
+                const finish = await admission.presentation?.catch((): TWorkspaceOpenFinish => ({ status: 'failed', failure: null }));
                 if (!isActive()) {
                     return;
                 }
                 if (!finish || didPresent(finish)) {
-                    present(finish ?? {status: 'accepted-without-visual'});
+                    present(finish ?? { status: 'accepted-without-visual' });
                 } else {
                     markFailed(finish.status === 'failed' ? finish.failure : null, finish);
                 }
@@ -566,11 +566,11 @@ export function createWorkspaceDocumentController(options: {
                     markFailed(null);
                 }
             });
-        return {accepted: waiter.accepted.promise, finished: waiter.finished.promise};
+        return { accepted: waiter.accepted.promise, finished: waiter.finished.promise };
     }
 
     function setOpeningLabel(label: string | null) {
-        update({openingLabel: label});
+        update({ openingLabel: label });
     }
 
     // The file session writes the record here; the identity the shell reads
@@ -640,7 +640,7 @@ export function createWorkspaceDocumentController(options: {
         if (isEqual(identity, current)) {
             return;
         }
-        update({identity}, true);
+        update({ identity }, true);
     }
 
     function present(finish: TWorkspaceOpenFinish) {
@@ -697,7 +697,7 @@ export function createWorkspaceDocumentController(options: {
             true,
         );
         if (transaction) {
-            settle(transaction, recorded ? {status: 'failed', failure: recorded} : (finish ?? {status: 'cancelled'}));
+            settle(transaction, recorded ? { status: 'failed', failure: recorded } : (finish ?? { status: 'cancelled' }));
         }
         if (recorded) {
             settleMountWaiters(null);
@@ -732,7 +732,7 @@ export function createWorkspaceDocumentController(options: {
                     tabId: viewTabId,
                     sessionId: snapshot.value.sessionId,
                 },
-                {code: 'RENDERER_WORKSPACE_OPERATION_FAILED'},
+                { code: 'RENDERER_WORKSPACE_OPERATION_FAILED' },
             );
             return;
         }
@@ -740,7 +740,7 @@ export function createWorkspaceDocumentController(options: {
     }
 
     function detachWorkspace(viewTabId: string, workspace: IWorkspaceExpose) {
-        if (!views.value.get(viewTabId)?.unmount(workspace) || getDocumentWorkspace({views})) {
+        if (!views.value.get(viewTabId)?.unmount(workspace) || getDocumentWorkspace({ views })) {
             return;
         }
         // An open cannot outlive the views that run it; the next mount
@@ -794,7 +794,7 @@ export function createWorkspaceDocumentController(options: {
             return true;
         }
         const retiresOnClose = !request.ownership;
-        const closed = await (getDocumentWorkspace({views})?.handleCloseFileFromUi({
+        const closed = await (getDocumentWorkspace({ views })?.handleCloseFileFromUi({
             persist,
             ownership,
             onCloseCommit: () => onCloseCommit(retiresOnClose),
@@ -847,9 +847,9 @@ export function createWorkspaceDocumentController(options: {
             tabId: requireTabId(viewTabId),
             sessionId: requireSessionId(current.sessionId),
             documentRef: current.identity.documentRef,
-            ...(documentBackend === undefined ? {} : {documentBackend}),
+            ...(documentBackend === undefined ? {} : { documentBackend }),
             documentInstanceId: current.identity.documentInstanceId,
-            ...(documentRevisionToken === undefined ? {} : {documentRevisionToken}),
+            ...(documentRevisionToken === undefined ? {} : { documentRevisionToken }),
         };
         return mode === 'active-transaction' && current.activeTransaction
             ? {
@@ -865,7 +865,7 @@ export function createWorkspaceDocumentController(options: {
     }
 
     function validateCommandTarget(target: TWorkspaceCommandTarget):
-        | {ok: true}
+        | { ok: true }
         | {
               ok: false;
               reason: string;
@@ -884,8 +884,8 @@ export function createWorkspaceDocumentController(options: {
             sessionId: 'session-id-mismatch',
             documentInstanceId: 'document-instance-id-mismatch',
             documentRef: 'document-ref-mismatch',
-            ...(target.documentBackend === undefined ? {} : {documentBackend: 'document-backend-mismatch'}),
-            ...(target.documentRevisionToken === undefined ? {} : {documentRevisionToken: 'document-revision-token-mismatch'}),
+            ...(target.documentBackend === undefined ? {} : { documentBackend: 'document-backend-mismatch' }),
+            ...(target.documentRevisionToken === undefined ? {} : { documentRevisionToken: 'document-revision-token-mismatch' }),
         };
         for (const [field, reason] of Object.entries(fields)) {
             const actual: unknown = Reflect.get(target, field);
@@ -901,7 +901,7 @@ export function createWorkspaceDocumentController(options: {
                 ? current.activeTransaction?.id === target.transactionId
                 : current.sessionRevision === target.sessionRevision;
         return matches
-            ? {ok: true}
+            ? { ok: true }
             : {
                   ok: false,
                   reason: target.kind === 'transaction' ? 'transaction-id-mismatch' : 'session-revision-mismatch',

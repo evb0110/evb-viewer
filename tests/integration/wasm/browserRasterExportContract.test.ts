@@ -1,12 +1,12 @@
-import {readFile} from 'node:fs/promises';
-import {pathToFileURL} from 'node:url';
-import {createCanvas, ImageData} from '@napi-rs/canvas';
-import {decode as decodePng} from 'fast-png';
-import {PDFDocument, rgb} from 'pdf-lib';
-import UTIF, {type IUtifFrame} from 'utif';
-import {afterEach, expect, it, onTestFinished, vi} from 'vitest';
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
-import {discardPdfPageOpsWasm} from '@app/platform/browser/pdfPageEngine';
+import { readFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+import { createCanvas, ImageData } from '@napi-rs/canvas';
+import { decode as decodePng } from 'fast-png';
+import { PDFDocument, rgb } from 'pdf-lib';
+import UTIF, { type IUtifFrame } from 'utif';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
+import { discardPdfPageOpsWasm } from '@app/platform/browser/pdfPageEngine';
 import * as djvuWorker from '@app/platform/browser-api/createDjvuWorkerFromPath';
 import * as filePicker from '@app/platform/browser-api/browserFilePickerAdapter';
 import * as pdfLoader from '@app/platform/browser-api/loadBrowserPdfDocument';
@@ -17,27 +17,27 @@ import {
     registerReadyBrowserRasterIoWasmModule,
     resetBrowserRasterIoWasmForTests,
 } from '@app/platform/browser-api/browserRasterIoWasm';
-import {createBrowserImageExportCapability} from '@app/platform/browser-api/createBrowserImageExportCapability';
-import {encodeBrowserDjvuPagePng} from '@app/platform/browser-api/encodeBrowserDjvuPagePng';
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {createDjvuLibreEngine, type TDjvuLibreModuleFactory} from '@djvu-core/djvuLibreEngine';
+import { createBrowserImageExportCapability } from '@app/platform/browser-api/createBrowserImageExportCapability';
+import { encodeBrowserDjvuPagePng } from '@app/platform/browser-api/encodeBrowserDjvuPagePng';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { createDjvuLibreEngine, type TDjvuLibreModuleFactory } from '@djvu-core/djvuLibreEngine';
 import * as tiffEncoding from '@pdf-core/tiffEncoding';
-import {loadStagedWasmFixture, resolvePinnedWasmGlue} from '../stagedWasmFixture';
-import {installBrowserWasmHostShim, SyncBlob} from './browserWasmHostShim';
+import { loadStagedWasmFixture, resolvePinnedWasmGlue } from '../stagedWasmFixture';
+import { installBrowserWasmHostShim, SyncBlob } from './browserWasmHostShim';
 
 // Run the browser worker's WASM adapter in this thread. The exporter still
 // opens the real document, probes its source DPI and paints the selected pages.
 vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', async () => {
-    const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+    const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
     return {
         runBrowserPageOpsWorkerRequest: (...[type, payload]: Parameters<typeof tryRunBrowserPageOpsWithWasm>) =>
             tryRunBrowserPageOpsWithWasm(type, payload),
     };
 });
 
-const PAGE_DPI = {x: 300, y: 300};
+const PAGE_DPI = { x: 300, y: 300 };
 const SOURCE = requireDocumentRef('browser://documents/raster-export-source.pdf');
 
 function firstTag(frame: IUtifFrame, tag: string) {
@@ -47,18 +47,18 @@ function firstTag(frame: IUtifFrame, tag: string) {
 }
 
 function readTiffDpi(frame: IUtifFrame) {
-    return firstTag(frame, 't296') === 2 ? {x: firstTag(frame, 't282'), y: firstTag(frame, 't283')} : null;
+    return firstTag(frame, 't296') === 2 ? { x: firstTag(frame, 't282'), y: firstTag(frame, 't283') } : null;
 }
 
 async function openDjvu(fixture: string) {
-    const {module} = loadStagedWasmFixture('public/wasm/evb-djvulibre.wasm');
-    const {default: factory} = (await import(pathToFileURL(resolvePinnedWasmGlue('public/wasm/evb-djvulibre.mjs')).href)) as {
+    const { module } = loadStagedWasmFixture('public/wasm/evb-djvulibre.wasm');
+    const { default: factory } = (await import(pathToFileURL(resolvePinnedWasmGlue('public/wasm/evb-djvulibre.mjs')).href)) as {
         default: TDjvuLibreModuleFactory;
     };
-    const engine = createDjvuLibreEngine({loadEngine: async () => ({module, factory})});
-    const source = await engine.openDocument({initBytes: await readFile(`tests/fixtures/djvu/sources/${fixture}`)});
-    const {pageCount} = await source.getDocInfo();
-    const sizes = await Promise.all(Array.from({length: pageCount}, (_, index) => source.getPageInfo(index + 1)));
+    const engine = createDjvuLibreEngine({ loadEngine: async () => ({ module, factory }) });
+    const source = await engine.openDocument({ initBytes: await readFile(`tests/fixtures/djvu/sources/${fixture}`) });
+    const { pageCount } = await source.getDocInfo();
+    const sizes = await Promise.all(Array.from({ length: pageCount }, (_, index) => source.getPageInfo(index + 1)));
     // Skip worker transport. Decode the same source pixels and PNG with the shipping WASM engines.
     vi.spyOn(djvuWorker, 'createDjvuWorkerFromPath').mockResolvedValue({
         renderPage: source.renderPage,
@@ -95,7 +95,7 @@ async function stagePatternedPdf(pageCount: number) {
 
 function captureExports() {
     const output: Buffer[] = [];
-    vi.stubGlobal('document', {createElement: () => createCanvas(1, 1)});
+    vi.stubGlobal('document', { createElement: () => createCanvas(1, 1) });
     vi.stubGlobal('ImageData', ImageData);
     vi.stubGlobal('MessageChannel', undefined);
     vi.spyOn(browserDocumentStore, 'createStoredDocument').mockImplementation(async (name) =>
@@ -123,11 +123,15 @@ function captureExports() {
 }
 
 function chooseFile(fileName: string) {
-    vi.spyOn(filePicker, 'pickSaveTarget').mockResolvedValue({canceled: false, fileName, handle: {name: fileName} as FileSystemFileHandle});
+    vi.spyOn(filePicker, 'pickSaveTarget').mockResolvedValue({
+        canceled: false,
+        fileName,
+        handle: { name: fileName } as FileSystemFileHandle,
+    });
 }
 
 function selectedPages(count: number) {
-    return Array.from({length: count}, (_, index) => requirePageNumber(index + 1));
+    return Array.from({ length: count }, (_, index) => requirePageNumber(index + 1));
 }
 
 afterEach(() => {
@@ -137,7 +141,7 @@ afterEach(() => {
 });
 
 it('writes exactly one DjVu PNG density chunk before image data at 300 DPI', async () => {
-    const {module} = loadStagedWasmFixture('public/wasm/evb-raster-io.wasm');
+    const { module } = loadStagedWasmFixture('public/wasm/evb-raster-io.wasm');
     expect(registerReadyBrowserRasterIoWasmModule(BROWSER_RASTER_IO_WASM_PATH, module)).toBe(true);
     const dispose = await openDjvu('bitonal-faint-pencil.djvu');
     try {
@@ -152,9 +156,9 @@ it('writes exactly one DjVu PNG density chunk before image data at 300 DPI', asy
         }
         expect(types.filter((type) => type === 'pHYs')).toHaveLength(1);
         expect(types.indexOf('pHYs')).toBeLessThan(types.indexOf('IDAT'));
-        const {resolution} = decodePng(png!);
+        const { resolution } = decodePng(png!);
         expect(resolution?.unit).toBe(1);
-        expect({x: Math.round(resolution!.x * 0.0254), y: Math.round(resolution!.y * 0.0254)}).toEqual(PAGE_DPI);
+        expect({ x: Math.round(resolution!.x * 0.0254), y: Math.round(resolution!.y * 0.0254) }).toEqual(PAGE_DPI);
     } finally {
         dispose();
     }
@@ -224,7 +228,7 @@ it('encodes the 1 by 2 inch PDF page into a 300 by 600 pixel TIFF at 300 DPI', a
     chooseFile('density.tif');
     await createBrowserImageExportCapability().exportPdfToImages(SOURCE, selectedPages(1), undefined, 'pdf');
     const [frame] = UTIF.decode(output[0]!);
-    expect({width: firstTag(frame!, 't256'), height: firstTag(frame!, 't257'), dpi: readTiffDpi(frame!)}).toEqual({
+    expect({ width: firstTag(frame!, 't256'), height: firstTag(frame!, 't257'), dpi: readTiffDpi(frame!) }).toEqual({
         width: 300,
         height: 600,
         dpi: PAGE_DPI,

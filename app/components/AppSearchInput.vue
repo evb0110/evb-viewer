@@ -3,8 +3,8 @@
         ref="inputRef"
         v-model="model"
         class="app-search-input"
-        :style="{'--app-search-input-button-count': String(actionCount + 1)}"
-        :ui="{trailing: 'app-search-input-trailing'}"
+        :style="{ '--app-search-input-button-count': String(actionCount + 1) }"
+        :ui="{ trailing: 'app-search-input-trailing' }"
     >
         <template
             v-if="model.length > 0"
@@ -31,15 +31,15 @@ interface IAppSearchInputExpose {
     focus: () => void;
 }
 
-const {actionCount = 0} = defineProps<{
+const { actionCount = 0 } = defineProps<{
     /** Buttons the `actions` slot renders before Clear; the input reserves room for all of them. */
     actionCount?: number;
 }>();
-const model = defineModel<string>({required: true});
-const emit = defineEmits<{cleared: []}>();
+const model = defineModel<string>({ required: true });
+const emit = defineEmits<{ cleared: [] }>();
 
-const {t} = useTypedI18n();
-const inputRef = useTemplateRef<{inputRef: HTMLInputElement | null}>('inputRef');
+const { t } = useTypedI18n();
+const inputRef = useTemplateRef<{ inputRef: HTMLInputElement | null }>('inputRef');
 
 function focus() {
     inputRef.value?.inputRef?.focus();
@@ -51,7 +51,7 @@ function clear() {
     focus();
 }
 
-defineExpose<IAppSearchInputExpose>({focus});
+defineExpose<IAppSearchInputExpose>({ focus });
 </script>
 
 <style scoped>

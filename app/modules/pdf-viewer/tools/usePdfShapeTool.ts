@@ -1,7 +1,7 @@
-import type {Ref, ShallowRef} from 'vue';
-import type {IShapeAnnotation} from '@app/types/annotations';
-import type {AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
-import {toCanonicalShapeEntity} from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import type { Ref, ShallowRef } from 'vue';
+import type { IShapeAnnotation } from '@app/types/annotations';
+import type { AnnotationApplication } from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import { toCanonicalShapeEntity } from '@app/modules/pdf-viewer/annotations/annotationApplication';
 import {
     asAnnotationId,
     toLegacyShapeAnnotation,
@@ -37,7 +37,7 @@ export const usePdfShapeTool = (options: IUsePdfShapeToolOptions) => {
     // Deleted shapes the saved document still holds.
     function persistedTombstones() {
         return store()
-            .list({includeDeleted: true})
+            .list({ includeDeleted: true })
             .filter(isShapeEntity)
             .filter((entity) => entity.deleted && (entity.identity.pdfRef !== undefined || entity.materialized === true));
     }

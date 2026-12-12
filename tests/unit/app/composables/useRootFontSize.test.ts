@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, onMounted} from 'vue';
-import type {Ref} from 'vue';
-import {BASE_ROOT_FONT_SIZE_PX, readRootFontSizePx} from '@app/utils/rootFontSize';
-import {useRootFontSize} from '@app/composables/useRootFontSize';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, onMounted } from 'vue';
+import type { Ref } from 'vue';
+import { BASE_ROOT_FONT_SIZE_PX, readRootFontSizePx } from '@app/utils/rootFontSize';
+import { useRootFontSize } from '@app/composables/useRootFontSize';
 
 /**
  * Everything that lines rem-sized layout up with pixel arithmetic reads its rem
@@ -18,7 +18,7 @@ const mounted = new Set<() => void>();
 function mountWithRootFontSize() {
     const host = document.createElement('div');
     document.body.append(host);
-    const captured: {rootFontSizePx: Ref<number> | null} = {rootFontSizePx: null};
+    const captured: { rootFontSizePx: Ref<number> | null } = { rootFontSizePx: null };
     const app = createApp(
         defineComponent({
             setup() {
@@ -64,7 +64,7 @@ describe('readRootFontSizePx', () => {
 
         expect(readRootFontSizePx()).toBe(BASE_ROOT_FONT_SIZE_PX);
 
-        vi.stubGlobal('getComputedStyle', () => ({fontSize: '0px'}));
+        vi.stubGlobal('getComputedStyle', () => ({ fontSize: '0px' }));
 
         expect(readRootFontSizePx()).toBe(BASE_ROOT_FONT_SIZE_PX);
     });
@@ -73,12 +73,12 @@ describe('readRootFontSizePx', () => {
 describe('useRootFontSize', () => {
     it('follows a zoom-driven change of the rem base', async () => {
         setRootFontSize('16px');
-        const {rootFontSizePx} = mountWithRootFontSize();
+        const { rootFontSizePx } = mountWithRootFontSize();
 
         // Browser and OS zoom move the *resolved* root font size while the
         // document element's own style attribute stays exactly as it was, so no
         // mutation is observable and the resize event is the only signal.
-        vi.stubGlobal('getComputedStyle', () => ({fontSize: '14px'}));
+        vi.stubGlobal('getComputedStyle', () => ({ fontSize: '14px' }));
         expect(rootFontSizePx.value).toBe(16);
 
         globalThis.dispatchEvent(new Event('resize'));
@@ -103,7 +103,7 @@ describe('useRootFontSize', () => {
             },
         );
 
-        const captured: {rootFontSizePx: Ref<number> | null} = {rootFontSizePx: null};
+        const captured: { rootFontSizePx: Ref<number> | null } = { rootFontSizePx: null };
         const consumer = defineComponent({
             setup() {
                 captured.rootFontSizePx = useRootFontSize().rootFontSizePx;
@@ -122,7 +122,7 @@ describe('useRootFontSize', () => {
         });
         const host = document.createElement('div');
         document.body.append(host);
-        const app = createApp(defineComponent({setup: () => () => [h(scaleApplier), h(consumer)]}));
+        const app = createApp(defineComponent({ setup: () => () => [h(scaleApplier), h(consumer)] }));
         app.mount(host);
         const unmount = () => {
             app.unmount();

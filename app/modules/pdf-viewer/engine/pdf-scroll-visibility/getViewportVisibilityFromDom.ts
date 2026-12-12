@@ -1,7 +1,7 @@
-import {clamp} from 'es-toolkit/math';
-import {parsePageNumber, requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
-import type {TPageNumber} from '@contracts/pageNumbers';
-import {measureDevPerf} from '@app/modules/pdf-viewer/engine/devPerf';
+import { clamp } from 'es-toolkit/math';
+import { parsePageNumber, requirePageIndex, requirePageNumber } from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
+import { measureDevPerf } from '@app/modules/pdf-viewer/engine/devPerf';
 import type {
     IViewportVisibilityResult,
     IVisiblePageRange,
@@ -256,7 +256,7 @@ export function getViewportVisibilityFromDom(container: HTMLElement, totalPages:
         },
         {
             thresholdMs: 8,
-            details: {totalPages},
+            details: { totalPages },
         },
     );
 }

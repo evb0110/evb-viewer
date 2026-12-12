@@ -1,23 +1,23 @@
-import {wasmJobTelemetryRing} from '@wasm-runtime/wasmJobTelemetry';
-import {once} from 'node:events';
-import {copyFile, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir, totalmem} from 'node:os';
-import {join} from 'node:path';
-import {Worker} from 'node:worker_threads';
-import {afterAll, beforeAll, expect, it} from 'vitest';
-import {createMultiPagePdf} from '../pdfPageOpsWasmFixture';
-import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
-import {setDesktopWasmOpenLaneForTests} from '@electron/native-tools/desktopWasmWorkerPool';
-import {probeDesktopPageOpsRasterCapabilities, runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {verifyPdfPageOpsRasterCapabilities} from '@electron/pdf/sourceDpiDetection';
-import {readPdfPageOpsWasmIdentity} from '@node-runtime/pdfPageOpsHost';
-import {createBuiltWorkerPageOpsQpdfTestLane} from '../../helpers/pageOpsQpdfTestLane';
+import { wasmJobTelemetryRing } from '@wasm-runtime/wasmJobTelemetry';
+import { once } from 'node:events';
+import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir, totalmem } from 'node:os';
+import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
+import { afterAll, beforeAll, expect, it } from 'vitest';
+import { createMultiPagePdf } from '../pdfPageOpsWasmFixture';
+import { WORKER_BUNDLES_BY_ID } from '@electron-worker-bundles/electronWorkerBundles.js';
+import { setDesktopWasmOpenLaneForTests } from '@electron/native-tools/desktopWasmWorkerPool';
+import { probeDesktopPageOpsRasterCapabilities, runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { verifyPdfPageOpsRasterCapabilities } from '@electron/pdf/sourceDpiDetection';
+import { readPdfPageOpsWasmIdentity } from '@node-runtime/pdfPageOpsHost';
+import { createBuiltWorkerPageOpsQpdfTestLane } from '../../helpers/pageOpsQpdfTestLane';
 
 const root = join(import.meta.dirname, '..', '..', '..');
 const builtWorkerPath = join(root, 'dist-electron', WORKER_BUNDLES_BY_ID['pdf-page-ops'].fileName);
 
 beforeAll(() => {
-    setDesktopWasmOpenLaneForTests(createBuiltWorkerPageOpsQpdfTestLane({workerPath: builtWorkerPath}));
+    setDesktopWasmOpenLaneForTests(createBuiltWorkerPageOpsQpdfTestLane({ workerPath: builtWorkerPath }));
 });
 
 afterAll(async () => {
@@ -44,7 +44,7 @@ it('qualifies a real PageOps override in the worker emitted by build:electron', 
             message: expect.stringContaining('file identity changed'),
         });
     } finally {
-        await rm(dir, {recursive: true, force: true});
+        await rm(dir, { recursive: true, force: true });
     }
 });
 
@@ -58,11 +58,11 @@ it('reports live session capacity and retirement in real PageOps worker replies'
         async function restart() {
             await worker?.terminate();
             worker = new Worker(join(root, 'dist-electron', WORKER_BUNDLES_BY_ID['pdf-page-ops'].fileName), {
-                workerData: {wasmModule},
+                workerData: { wasmModule },
             });
         }
 
-        const close = (sessionId: number) => ({kind: 'closeScanCleanupSession', sessionId});
+        const close = (sessionId: number) => ({ kind: 'closeScanCleanupSession', sessionId });
         const highRamHost = totalmem() > 4096 * mib;
         const base = (highRamHost ? 256 : 128) * mib;
         const sample = (peakLinearBytes: number, retainedLinearBytes: number, retirementLimitBytes: number, retireWorker = false) => ({
@@ -79,41 +79,41 @@ it('reports live session capacity and retirement in real PageOps worker replies'
                 throw new Error('The PageOps worker has not started');
             }
             const response = once(worker, 'message');
-            worker.postMessage({id: ++id, request, host: {}});
+            worker.postMessage({ id: ++id, request, host: {} });
             const [message] = await response;
-            expect(message).toMatchObject({id, ...expected});
+            expect(message).toMatchObject({ id, ...expected });
         }
 
         await restart();
-        await expectReply(close(1), {ok: true, ...sample(small, small, base)});
-        await expectReply(close(1), {ok: true, ...sample(small, small, base)});
-        await expectReply(close(3), {ok: true, ...sample(large, large, base, true)});
+        await expectReply(close(1), { ok: true, ...sample(small, small, base) });
+        await expectReply(close(1), { ok: true, ...sample(small, small, base) });
+        await expectReply(close(3), { ok: true, ...sample(large, large, base, true) });
 
         await restart();
         await expectReply(close(4), {
             ok: false, nativeErrorCode: 'panic', ...sample(large, 0, base, true),
             telemetry: {
                 trapped: true,
-                trap: {functionIndex: expect.any(Number), moduleOffset: expect.any(Number)},
-                phases: {executeMs: expect.any(Number)},
+                trap: { functionIndex: expect.any(Number), moduleOffset: expect.any(Number) },
+                phases: { executeMs: expect.any(Number) },
             },
         });
 
         await restart();
         const sessionId = highRamHost ? 3 : 2;
         const retained = highRamHost ? large : 192 * mib;
-        await expectReply({kind: 'inspectScanCleanupPdf', inputPath: source, sessionId, selector: {kind: 'pages', pages: [1]}}, {
+        await expectReply({ kind: 'inspectScanCleanupPdf', inputPath: source, sessionId, selector: { kind: 'pages', pages: [1] } }, {
             ok: true,
             ...sample(retained, retained, 2 * base),
         });
-        await expectReply(close(1), {ok: true, ...sample(retained, retained, 2 * base)});
-        await expectReply(close(sessionId), {ok: true, ...sample(retained, retained, base, true)});
+        await expectReply(close(1), { ok: true, ...sample(retained, retained, 2 * base) });
+        await expectReply(close(sessionId), { ok: true, ...sample(retained, retained, base, true) });
 
         await restart();
-        await expectReply(close(1), {ok: true, ...sample(small, small, base)});
+        await expectReply(close(1), { ok: true, ...sample(small, small, base) });
     } finally {
         await worker?.terminate();
-        await rm(dir, {recursive: true, force: true});
+        await rm(dir, { recursive: true, force: true });
     }
 });
 
@@ -126,8 +126,8 @@ it('records PageOps worker timing and read/write counts at the local owner', asy
         const output = join(dir, 'subset.pdf');
         await createMultiPagePdf(input, 2);
         for (let run = 0; run < 2; run += 1) {
-            const result = await runDesktopPageOpsWasm(stagedPath, {kind: 'deletePages', inputPath: input, outputPath: output, pages: [2]});
-            expect(result).toEqual({written: true});
+            const result = await runDesktopPageOpsWasm(stagedPath, { kind: 'deletePages', inputPath: input, outputPath: output, pages: [2] });
+            expect(result).toEqual({ written: true });
         }
         const [cold, warm] = wasmJobTelemetryRing.snapshot();
         expect(cold).toMatchObject({
@@ -140,10 +140,10 @@ it('records PageOps worker timing and read/write counts at the local owner', asy
         expect(cold?.io?.hostReadCalls).toBeGreaterThan(0);
         expect(cold?.io?.hostWriteCalls).toBeGreaterThan(0);
         expect(cold?.io?.physicalWriteBytes).toBe((await readFile(output)).byteLength);
-        expect(warm?.phases).toMatchObject({compileReadyMs: 0, instantiateMs: null});
+        expect(warm?.phases).toMatchObject({ compileReadyMs: 0, instantiateMs: null });
         expect(JSON.stringify(wasmJobTelemetryRing.snapshot())).not.toContain('PW02b-private');
     } finally {
         await shutdownPdfPageOpsWorkers();
-        await rm(dir, {recursive: true, force: true});
+        await rm(dir, { recursive: true, force: true });
     }
 });

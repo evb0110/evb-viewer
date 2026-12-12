@@ -4,11 +4,11 @@
 // enforces across windows too. Handle modes are not used; Firefox and WebKit ignore them. A PDF edit that
 // appends a revision runs here too, on the handle the document already holds, and so does content hashing:
 // a witness reads its bytes here, so the window neither receives nor hashes them.
-import {contentWitness, createContentHasher} from '@document-store/contentWitness';
-import type {IStoreFile, IStorePort} from '@document-store/storePort';
-import {handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
-import {isStorageQuotaError} from '@app/utils/storageQuotaError';
-import type {IOcrTextLayerAppendRequest, IPdfAppendRequest} from '@app/platform/browser/pdfPageEngine';
+import { contentWitness, createContentHasher } from '@document-store/contentWitness';
+import type { IStoreFile, IStorePort } from '@document-store/storePort';
+import { handlePrecompiledWasmModuleMessage } from '@app/platform/browser/loadWasmWithDeadline';
+import { isStorageQuotaError } from '@app/utils/storageQuotaError';
+import type { IOcrTextLayerAppendRequest, IPdfAppendRequest } from '@app/platform/browser/pdfPageEngine';
 
 type TSyncOrAsync<T> = T | Promise<T>;
 type TOpfsFileOperations = {
@@ -23,7 +23,7 @@ type TOpfsOperationsContract = Omit<IStorePort, 'open' | 'move' | 'copy'> &
         appendPdfMutations(id: number, base: number, request: IPdfAppendRequest | IOcrTextLayerAppendRequest): Promise<unknown>;
     };
 
-export type TOpfsSerializedError = {name: string; message: string};
+export type TOpfsSerializedError = { name: string; message: string };
 export interface IOpfsResponse {
     id?: number;
     result?: unknown;
@@ -46,13 +46,13 @@ function split(path: string) {
     if (segments.some((segment) => segment === '' || segment === '.' || segment === '..')) {
         throw new Error(`Invalid store path: ${path}`);
     }
-    return {dirs: segments.slice(0, -1), name: segments.at(-1)!};
+    return { dirs: segments.slice(0, -1), name: segments.at(-1)! };
 }
 
 async function directory(dirs: string[], create: boolean) {
     let dir = await root;
     for (const name of dirs) {
-        dir = await dir.getDirectoryHandle(name, {create});
+        dir = await dir.getDirectoryHandle(name, { create });
     }
     return dir;
 }
@@ -63,7 +63,7 @@ function isMissing(error: unknown) {
 
 /** A write that stores fewer bytes than asked means the store is full (Firefox reports quota that way). */
 function writeAll(handle: FileSystemSyncAccessHandle, bytes: Uint8Array, at: number) {
-    const written = handle.write(bytes, {at});
+    const written = handle.write(bytes, { at });
     if (written !== bytes.byteLength) {
         throw new DOMException(`Stored ${written} of ${bytes.byteLength} bytes: the browser's storage is full`, 'QuotaExceededError');
     }
@@ -85,8 +85,8 @@ function file(id: number) {
 }
 
 async function openHandle(path: string, create = true) {
-    const {dirs, name} = split(path);
-    const fileHandle = await (await directory(dirs, create)).getFileHandle(name, {create});
+    const { dirs, name } = split(path);
+    const fileHandle = await (await directory(dirs, create)).getFileHandle(name, { create });
     return fileHandle.createSyncAccessHandle();
 }
 
@@ -128,7 +128,7 @@ async function* storeChunks(from: string, length?: number) {
         }
         for (let offset = 0; offset < size; offset += COPY_BYTES) {
             const chunk = new Uint8Array(Math.min(COPY_BYTES, size - offset));
-            const read = source.read(chunk, {at: offset});
+            const read = source.read(chunk, { at: offset });
             if (read !== chunk.byteLength) {
                 throw new DOMException(`Read ${read} of ${chunk.byteLength} bytes at ${offset}`, 'NotReadableError');
             }
@@ -144,7 +144,7 @@ async function* storeChunks(from: string, length?: number) {
 async function* blobChunks(blob: Blob) {
     const reader = blob.stream().getReader();
     for (;;) {
-        const {done, value} = await reader.read();
+        const { done, value } = await reader.read();
         if (done) {
             return;
         }
@@ -154,10 +154,10 @@ async function* blobChunks(blob: Blob) {
 
 // Temporary file, flush, close, then the two-argument move, the one form that is atomic in every engine.
 async function writeAtomic(path: string, bytes: Uint8Array) {
-    const {dirs, name} = split(path);
+    const { dirs, name } = split(path);
     const dir = await directory(dirs, true);
     const tempName = `${name}.${crypto.randomUUID()}.tmp`;
-    const temp = await dir.getFileHandle(tempName, {create: true});
+    const temp = await dir.getFileHandle(tempName, { create: true });
     try {
         const handle = await temp.createSyncAccessHandle();
         try {
@@ -167,7 +167,7 @@ async function writeAtomic(path: string, bytes: Uint8Array) {
         } finally {
             handle.close();
         }
-        await (temp as FileSystemFileHandle & {move(dir: FileSystemDirectoryHandle, name: string): Promise<void>}).move(dir, name);
+        await (temp as FileSystemFileHandle & { move(dir: FileSystemDirectoryHandle, name: string): Promise<void> }).move(dir, name);
     } catch (error) {
         await dir.removeEntry(tempName).catch(() => undefined);
         throw error;
@@ -202,12 +202,12 @@ async function retryRemoval(removeEntry: () => Promise<void>) {
 }
 
 function remove(path: string) {
-    const {dirs, name} = split(path);
-    return retryRemoval(async () => (await directory(dirs, false)).removeEntry(name, {recursive: true}));
+    const { dirs, name } = split(path);
+    return retryRemoval(async () => (await directory(dirs, false)).removeEntry(name, { recursive: true }));
 }
 
 async function finishCombineScratch(path: string, output?: string, waitForRelease = false) {
-    const {dirs, name} = split(path);
+    const { dirs, name } = split(path);
     const finish = async () => {
         const dir = await directory(dirs, false);
         const file = await dir.getFileHandle(name);
@@ -218,7 +218,7 @@ async function finishCombineScratch(path: string, output?: string, waitForReleas
             await dir.removeEntry(name);
         } else {
             const target = split(output);
-            await (file as FileSystemFileHandle & {move(dir: FileSystemDirectoryHandle, name: string): Promise<void>}).move(
+            await (file as FileSystemFileHandle & { move(dir: FileSystemDirectoryHandle, name: string): Promise<void> }).move(
                 await directory(target.dirs, false),
                 target.name,
             );
@@ -233,10 +233,10 @@ async function finishCombineScratch(path: string, output?: string, waitForReleas
 
 async function appendToFile(id: number, base: number, request: IPdfAppendRequest | IOcrTextLayerAppendRequest) {
     const handle = file(id);
-    const {appendPdfMutations} = await import('@app/platform/browser/pdfPageEngine');
+    const { appendPdfMutations } = await import('@app/platform/browser/pdfPageEngine');
     return appendPdfMutations(
         {
-            read: (into, at) => handle.read(into, {at}),
+            read: (into, at) => handle.read(into, { at }),
             write: (bytes, at) => writeAll(handle, bytes, at),
         },
         base,
@@ -271,7 +271,7 @@ const operations = {
         }
     },
     async read(path: string) {
-        const {dirs, name} = split(path);
+        const { dirs, name } = split(path);
         const blob = await (await (await directory(dirs, false)).getFileHandle(name)).getFile();
         return new Uint8Array(await blob.arrayBuffer());
     },
@@ -294,7 +294,7 @@ const operations = {
         await quiescent(id);
         const handle = file(id);
         const bytes = new Uint8Array(Math.max(0, Math.min(length, handle.getSize() - offset)));
-        const read = handle.read(bytes, {at: offset});
+        const read = handle.read(bytes, { at: offset });
         return bytes.subarray(0, read);
     },
     /** The content witness of the first `length` bytes, read synchronously into one reused buffer. */
@@ -307,7 +307,7 @@ const operations = {
                 buffer = new Uint8Array(size);
             }
             const view = buffer.subarray(0, size);
-            return Promise.resolve(view.subarray(0, handle.read(view, {at: offset})));
+            return Promise.resolve(view.subarray(0, handle.read(view, { at: offset })));
         });
     },
     /** The content witness of a Blob, such as the file a Save just wrote, read by range in this worker. */
@@ -450,20 +450,20 @@ self.addEventListener('message', (event: MessageEvent<TOpfsRequest>) => {
         return;
     }
     const request = event.data;
-    const {id} = request;
+    const { id } = request;
     void (async () => {
         let result: unknown;
         let failed: TOpfsSerializedError | null = null;
         try {
             result = await invokeOperation(request);
         } catch (error) {
-            const {name, message} = error instanceof Error ? error : new Error(String(error));
+            const { name, message } = error instanceof Error ? error : new Error(String(error));
             // Engines name a full store differently; the window tests the standard name.
-            failed = {name: isStorageQuotaError(error) ? 'QuotaExceededError' : name, message};
+            failed = { name: isStorageQuotaError(error) ? 'QuotaExceededError' : name, message };
         }
         try {
             if (failed) {
-                self.postMessage({id, error: failed} satisfies IOpfsResponse);
+                self.postMessage({ id, error: failed } satisfies IOpfsResponse);
             } else {
                 const transfer =
                     result instanceof Uint8Array &&
@@ -472,7 +472,7 @@ self.addEventListener('message', (event: MessageEvent<TOpfsRequest>) => {
                     result.buffer instanceof ArrayBuffer
                         ? [result.buffer]
                         : [];
-                self.postMessage({id, result} satisfies IOpfsResponse, {transfer});
+                self.postMessage({ id, result } satisfies IOpfsResponse, { transfer });
             }
         } catch (replyError) {
             const message = replyError instanceof Error ? replyError.message : String(replyError);

@@ -1,5 +1,5 @@
-import {readBrowserExtensionDocumentUrl} from '@contracts/browserExtensionLaunch';
-import type {TDocumentRef} from '@contracts/documentRef';
+import { readBrowserExtensionDocumentUrl } from '@contracts/browserExtensionLaunch';
+import type { TDocumentRef } from '@contracts/documentRef';
 import {
     abortPrefetchedExtensionResponse,
     openBrowserExtensionUrlNatively,
@@ -7,12 +7,12 @@ import {
     type IBrowserExtensionLaunchSession,
     type IBrowserExtensionPrefetchedLaunch,
 } from '@app/platform/browserExtensionLaunch';
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
-import {getBrowserWindowId} from '@app/platform/browserWindowTabs';
-import {hasBrowserWorkspaceCheckpoint} from '@app/platform/browser/browserWorkspaceRecovery';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {isBrowserExtensionPage} from '@app/utils/isBrowserExtensionPage';
-import {detectDocumentFormat, DOCUMENT_HEADER_BYTES} from '@pdf-core/documentOpenFileTypes';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
+import { getBrowserWindowId } from '@app/platform/browserWindowTabs';
+import { hasBrowserWorkspaceCheckpoint } from '@app/platform/browser/browserWorkspaceRecovery';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { isBrowserExtensionPage } from '@app/utils/isBrowserExtensionPage';
+import { detectDocumentFormat, DOCUMENT_HEADER_BYTES } from '@pdf-core/documentOpenFileTypes';
 
 // The Chrome extension's viewer page opens the document the extension
 // redirected here (packages/chrome-extension). Anything it cannot open as a
@@ -72,7 +72,7 @@ async function peekDocumentHeader(
         onAbort();
         throw createAbortError();
     }
-    signal.addEventListener('abort', onAbort, {once: true});
+    signal.addEventListener('abort', onAbort, { once: true });
 
     const chunks: Uint8Array[] = [];
     let length = 0;
@@ -159,7 +159,7 @@ async function peekDocumentHeader(
         },
     });
     // A body that ended within its header has that size; any other is longer than a DjVu header can claim.
-    return {header, size: ended ? length : Number.MAX_SAFE_INTEGER, stream};
+    return { header, size: ended ? length : Number.MAX_SAFE_INTEGER, stream };
 }
 
 function detectDocumentKind(header: Uint8Array, size: number): TLaunchDocumentKind | null {
@@ -224,7 +224,7 @@ function readLocalFile(
             reject(createAbortError());
         };
         const cleanup = () => signal.removeEventListener('abort', onAbort);
-        signal.addEventListener('abort', onAbort, {once: true});
+        signal.addEventListener('abort', onAbort, { once: true });
         request.open('GET', url);
         request.responseType = 'blob';
         request.onprogress = (event) => {
@@ -280,7 +280,7 @@ async function readLaunchDocument(
     if (!usePrefetched) {
         abortPrefetchedExtensionResponse(prefetched);
     }
-    const response = usePrefetched ? await prefetched.response : await fetch(url, {credentials: 'include', signal: session.abortSignal});
+    const response = usePrefetched ? await prefetched.response : await fetch(url, { credentials: 'include', signal: session.abortSignal });
     if (session.abortSignal.aborted) {
         await response.body?.cancel().catch(() => undefined);
         throw createAbortError();
@@ -323,7 +323,7 @@ async function fetchLaunchDocument(
         : (receivedBytes: number, done: boolean) => {
               session.reportProgress(receivedBytes, response.totalBytes, done);
           };
-    const {header, size, stream} = await peekDocumentHeader(response.body, session.abortSignal, reportReceived);
+    const { header, size, stream } = await peekDocumentHeader(response.body, session.abortSignal, reportReceived);
     const kind = detectDocumentKind(header, size);
     if (!kind) {
         await stream.cancel().catch(() => undefined);
@@ -380,7 +380,7 @@ async function readLaunchedDocument() {
  * workspace opens it successfully.
  */
 export async function openBrowserExtensionDocument(session: IBrowserExtensionLaunchSession): Promise<TDocumentRef | null> {
-    const {prefetched} = session;
+    const { prefetched } = session;
     if (!isBrowserExtensionPage()) {
         abortPrefetchedExtensionResponse(prefetched);
         session.resolveDocument(null);
@@ -419,7 +419,7 @@ export async function openBrowserExtensionDocument(session: IBrowserExtensionLau
     try {
         const ref = await fetchLaunchDocument(documentUrl, session, prefetched);
         session.setDownloading(false);
-        session.resolveDocument(ref, {createdByLaunch: true});
+        session.resolveDocument(ref, { createdByLaunch: true });
         return ref;
     } catch (error) {
         // Explicit Open in Chrome owns settling the session once Chrome replies.

@@ -1,16 +1,16 @@
-import type {IpcMainInvokeEvent} from 'electron';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {isAbortError} from '@contracts/isAbortError';
-import {isTimeoutError} from '@contracts/isTimeoutError';
-import type {IIpcMainRegistrar} from '@contracts/ipcMain';
-import {requireRequestId} from '@contracts/shared';
+import type { IpcMainInvokeEvent } from 'electron';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { isAbortError } from '@contracts/isAbortError';
+import { isTimeoutError } from '@contracts/isTimeoutError';
+import type { IIpcMainRegistrar } from '@contracts/ipcMain';
+import { requireRequestId } from '@contracts/shared';
 import {
     IPC_INVOKE_CANCEL_REASON_FIELD,
     IPC_INVOKE_REQUEST_ID_FIELD,
     decodeIpcInvokeCancelPayload,
 } from '@electron/platform-ipc/coreContract';
-import {cancelIpcInvoke} from '@electron/platform-ipc/ipcInvokeCancellation';
-import {registerMainOperation, resetMainOperationLifecycleForTests} from '@electron/operation-lifecycle/mainOperationLifecycle';
+import { cancelIpcInvoke } from '@electron/platform-ipc/ipcInvokeCancellation';
+import { registerMainOperation, resetMainOperationLifecycleForTests } from '@electron/operation-lifecycle/mainOperationLifecycle';
 
 const mocks = vi.hoisted(() => ({
     isTrustedIpcInvokeSender: vi.fn(() => true),
@@ -24,7 +24,7 @@ const logger = vi.hoisted(() => ({
 }));
 
 vi.mock('@electron/platform-ipc/trustedIpcSender', () => mocks);
-vi.mock('@electron/utils/createLogger', () => ({createLogger: () => logger}));
+vi.mock('@electron/utils/createLogger', () => ({ createLogger: () => logger }));
 
 type TRegisteredHandler = (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown;
 
@@ -52,9 +52,9 @@ describe('validated IPC registrar argument policy', () => {
     });
 
     it('rejects invoke handlers without a decoder or explicit allowlist entry', async () => {
-        const {createValidatedIpcMainRegistrar} = await import('@electron/platform-ipc/validatedIpcRegistrar');
+        const { createValidatedIpcMainRegistrar } = await import('@electron/platform-ipc/validatedIpcRegistrar');
         const native = createNativeRegistrar();
-        const registrar = createValidatedIpcMainRegistrar(native.registrar, {allowedChannels: new Set(['test:requires-decoder'])});
+        const registrar = createValidatedIpcMainRegistrar(native.registrar, { allowedChannels: new Set(['test:requires-decoder']) });
 
         expect(() => {
             registrar.handle('test:requires-decoder', (_event, value: string) => value);
@@ -63,7 +63,7 @@ describe('validated IPC registrar argument policy', () => {
     });
 
     it('allows decoded invoke handlers and wraps decoder failures with channel context', async () => {
-        const {createValidatedIpcMainRegistrar} = await import('@electron/platform-ipc/validatedIpcRegistrar');
+        const { createValidatedIpcMainRegistrar } = await import('@electron/platform-ipc/validatedIpcRegistrar');
         const native = createNativeRegistrar();
         const registrar = createValidatedIpcMainRegistrar(native.registrar, {
             allowedChannels: new Set(['test:decoded']),
@@ -90,12 +90,12 @@ describe('validated IPC registrar argument policy', () => {
     });
 
     it('cancels operations registered by a timed invoke when its request is canceled', async () => {
-        const {createValidatedIpcMainRegistrar} = await import('@electron/platform-ipc/validatedIpcRegistrar');
+        const { createValidatedIpcMainRegistrar } = await import('@electron/platform-ipc/validatedIpcRegistrar');
         const native = createNativeRegistrar();
         const sender = {} as IpcMainInvokeEvent['sender'];
         const registrar = createValidatedIpcMainRegistrar(native.registrar, {
             allowedChannels: new Set(['test:timed']),
-            codecs: {'test:timed': {decodeArgs: () => []}},
+            codecs: { 'test:timed': { decodeArgs: () => [] } },
         });
         const cancel = vi.fn();
         let releaseHandler: (() => void) | undefined;
@@ -114,7 +114,7 @@ describe('validated IPC registrar argument policy', () => {
         });
 
         const handler = native.handlers.get('test:timed');
-        const pending = handler?.({sender} as IpcMainInvokeEvent, {[IPC_INVOKE_REQUEST_ID_FIELD]: 'timed-request'});
+        const pending = handler?.({ sender } as IpcMainInvokeEvent, { [IPC_INVOKE_REQUEST_ID_FIELD]: 'timed-request' });
         expect(pending).toBeInstanceOf(Promise);
 
         cancelIpcInvoke(sender, requireRequestId('timed-request'));
@@ -124,11 +124,11 @@ describe('validated IPC registrar argument policy', () => {
     });
 
     it('allows explicitly no-argument invoke handlers and rejects runtime arguments', async () => {
-        const {createValidatedIpcMainRegistrar} = await import('@electron/platform-ipc/validatedIpcRegistrar');
+        const { createValidatedIpcMainRegistrar } = await import('@electron/platform-ipc/validatedIpcRegistrar');
         const native = createNativeRegistrar();
         const registrar = createValidatedIpcMainRegistrar(native.registrar, {
             allowedChannels: new Set(['test:no-args']),
-            argumentValidation: {noArgumentChannels: new Set(['test:no-args'])},
+            argumentValidation: { noArgumentChannels: new Set(['test:no-args']) },
         });
         const handler = vi.fn(() => 'ok');
 
@@ -145,18 +145,18 @@ describe('validated IPC registrar argument policy', () => {
             'IPC handler rejected',
             expect.objectContaining({
                 channel: 'test:no-args',
-                error: expect.objectContaining({name: 'IpcArgumentValidationError'}),
+                error: expect.objectContaining({ name: 'IpcArgumentValidationError' }),
             }),
         );
     });
 
     it('preserves timeout identity in main when a timed IPC invoke expires', async () => {
-        const {createValidatedIpcMainRegistrar} = await import('@electron/platform-ipc/validatedIpcRegistrar');
+        const { createValidatedIpcMainRegistrar } = await import('@electron/platform-ipc/validatedIpcRegistrar');
         const native = createNativeRegistrar();
         const sender = {} as IpcMainInvokeEvent['sender'];
         const registrar = createValidatedIpcMainRegistrar(native.registrar, {
             allowedChannels: new Set(['test:timed-out-invoke']),
-            codecs: {'test:timed-out-invoke': {decodeArgs: () => []}},
+            codecs: { 'test:timed-out-invoke': { decodeArgs: () => [] } },
         });
         let operationSignal: AbortSignal | undefined;
         registrar.handle('test:timed-out-invoke', () => {
@@ -172,7 +172,7 @@ describe('validated IPC registrar argument policy', () => {
                         operation.complete();
                         reject(operation.signal.reason);
                     },
-                    {once: true},
+                    { once: true },
                 );
             });
         });
@@ -188,8 +188,8 @@ describe('validated IPC registrar argument policy', () => {
         });
 
         const handler = native.handlers.get('test:timed-out-invoke');
-        const pending = handler?.({sender} as IpcMainInvokeEvent, {[IPC_INVOKE_REQUEST_ID_FIELD]: 'timed-out-request'});
-        cancelIpcInvoke(sender, decoded!.requestId, undefined, {timedOut: decoded!.kind === 'timeout'});
+        const pending = handler?.({ sender } as IpcMainInvokeEvent, { [IPC_INVOKE_REQUEST_ID_FIELD]: 'timed-out-request' });
+        cancelIpcInvoke(sender, decoded!.requestId, undefined, { timedOut: decoded!.kind === 'timeout' });
 
         await expect(pending).rejects.toThrow('IPC invoke timed out');
         expect(operationSignal?.aborted).toBe(true);

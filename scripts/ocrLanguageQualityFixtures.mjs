@@ -1,10 +1,10 @@
-import {createHash} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {PDFDocument} from 'pdf-lib';
-import {encode as encodePng} from 'fast-png';
-import {createCanvas, GlobalFonts, loadImage} from '@napi-rs/canvas';
-import {numericOcrTokens} from './ocrWordTokens.mjs';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { PDFDocument } from 'pdf-lib';
+import { encode as encodePng } from 'fast-png';
+import { createCanvas, GlobalFonts, loadImage } from '@napi-rs/canvas';
+import { numericOcrTokens } from './ocrWordTokens.mjs';
 
 /** @typedef {Record<string, string[]>} TPassageSeeds */
 /** @typedef {{file: string, family: string, source: string}} IFontDefinition */
@@ -939,7 +939,7 @@ function makePassage(code, index) {
         throw new Error(`Missing reference passage seed for ${code}-${index + 1}`);
     }
     const recordWords = seed.split(/\s+/u).slice(0, 4).join(' ');
-    const records = Array.from({length: 14}, () => {
+    const records = Array.from({ length: 14 }, () => {
         return recordWords;
     });
     let text = `${seed} ${seed} ${seed} ${seed} ${seed} ${records.join(' ')}`;
@@ -1059,7 +1059,7 @@ function readSfntTables(buffer) {
 
 /** @param {Buffer} buffer @returns {(codePoint: number) => boolean} */
 function makeFontCoverage(buffer) {
-    const {view, tables} = readSfntTables(buffer);
+    const { view, tables } = readSfntTables(buffer);
     const cmap = tables.get('cmap');
     if (!cmap) {
         throw new Error('font has no cmap table');
@@ -1318,8 +1318,8 @@ const IDENTITY_AFFINE = [
 
 /** @param {any[][]} left @param {any[][]} right */
 function multiplyAffine(left, right) {
-    return Array.from({length: 3}, (_, row) =>
-        Array.from({length: 3}, (_, column) => {
+    return Array.from({ length: 3 }, (_, row) =>
+        Array.from({ length: 3 }, (_, column) => {
             const leftRow = left[row] ?? [];
             const rightColumn = [0, 1, 2].map((index) => right[index]?.[column] ?? 0);
             return (leftRow[0] ?? 0) * rightColumn[0] + (leftRow[1] ?? 0) * rightColumn[1] + (leftRow[2] ?? 0) * rightColumn[2];
@@ -1395,15 +1395,15 @@ function drawImageToCanvas(image, width, height, filter) {
 /** @param {any} canvas */
 export function encodeOcrQualityPng(canvas) {
     // Desktop's page raster port supplies RGB; canvas PNGs always add alpha.
-    const {width, height} = canvas;
-    const {data} = canvas.getContext('2d').getImageData(0, 0, width, height);
+    const { width, height } = canvas;
+    const { data } = canvas.getContext('2d').getImageData(0, 0, width, height);
     const rgb = new Uint8Array(width * height * 3);
     for (let source = 0, target = 0; source < data.length; source += 4, target += 3) {
         rgb[target] = data[source];
         rgb[target + 1] = data[source + 1];
         rgb[target + 2] = data[source + 2];
     }
-    return Buffer.from(encodePng({width, height, data: rgb, channels: 3, depth: 8}));
+    return Buffer.from(encodePng({ width, height, data: rgb, channels: 3, depth: 8 }));
 }
 
 /** @param {any} canvas @param {number} start @param {number} end @param {'x' | 'y'} axis */
@@ -1436,7 +1436,7 @@ function applyFadedInk(canvas, inkRetention, axis) {
 }
 
 /** @param {{cleanRaster: Buffer, profile: any, sourceDpi?: number}} options */
-export async function realizeOcrQualityProfile({cleanRaster, profile, sourceDpi = PAGE_DPI}) {
+export async function realizeOcrQualityProfile({ cleanRaster, profile, sourceDpi = PAGE_DPI }) {
     /** @type {any} */
     let image = await loadImage(cleanRaster);
     let width = image.width;
@@ -1586,7 +1586,7 @@ export async function realizeOcrQualityProfile({cleanRaster, profile, sourceDpi 
 /**
  * @param {{repositoryRoot: string, outputDirectory: string}} options
  */
-export async function generateOcrLanguageQualityFixture({repositoryRoot, outputDirectory}) {
+export async function generateOcrLanguageQualityFixture({ repositoryRoot, outputDirectory }) {
     const registrySource = await readFile(join(repositoryRoot, 'packages', 'contracts', 'ocrLanguages.ts'), 'utf8');
     // Each page is set in the fonts of the script the registry gives its language.
     const registryLanguages = [...registrySource.matchAll(/\bcode:\s*'([^']+)',\s*script:\s*'([^']+)'/gu)].map((match) => [
@@ -1598,7 +1598,7 @@ export async function generateOcrLanguageQualityFixture({repositoryRoot, outputD
         throw new Error(`OCR fixture language list is out of sync with packages/contracts/ocrLanguages.ts: ${registryCodes.join(',')}`);
     }
     const fontDirectory = join(repositoryRoot, 'scripts', 'fixtures', FONT_DIRECTORY);
-    const {loaded, fontHashes} = await loadFonts(fontDirectory);
+    const { loaded, fontHashes } = await loadFonts(fontDirectory);
     const manifest = makeManifest(fontHashes, Object.fromEntries(registryLanguages));
     const pageImages = [];
     let pageNumber = 0;
@@ -1705,9 +1705,9 @@ export async function generateOcrLanguageQualityFixture({repositoryRoot, outputD
     });
     const pdfPath = join(outputDirectory, 'ocr-language-quality-clean-raster.pdf');
     const imageDirectory = join(outputDirectory, 'pages');
-    const {mkdir} = await import('node:fs/promises');
-    await mkdir(imageDirectory, {recursive: true});
-    const {writeFile} = await import('node:fs/promises');
+    const { mkdir } = await import('node:fs/promises');
+    await mkdir(imageDirectory, { recursive: true });
+    const { writeFile } = await import('node:fs/promises');
     for (const entry of pageImages) {
         await writeFile(join(imageDirectory, `${String(entry.page.pageNumber).padStart(3, '0')}.jpg`), entry.raster);
     }
@@ -1745,7 +1745,7 @@ const LANGUAGE_PAGE_ID_PATTERN = /^([a-z]{3})-p([12])-v([12])$/u;
  *
  * @param {{repositoryRoot: string, pageIds: readonly string[]}} options
  */
-export async function generateSelectedOcrLanguageQualityPages({repositoryRoot, pageIds}) {
+export async function generateSelectedOcrLanguageQualityPages({ repositoryRoot, pageIds }) {
     if (pageIds.length === 0) {
         return {
             pages: [],
@@ -1774,7 +1774,7 @@ export async function generateSelectedOcrLanguageQualityPages({repositoryRoot, p
             for (const block of mixedDoc.blocks) {
                 neededFontIds.add(block.fontId);
             }
-            specs.push({kind: 'mixed', doc: mixedDoc});
+            specs.push({ kind: 'mixed', doc: mixedDoc });
             continue;
         }
         const match = LANGUAGE_PAGE_ID_PATTERN.exec(pageId);
@@ -1788,7 +1788,7 @@ export async function generateSelectedOcrLanguageQualityPages({repositoryRoot, p
                 const fontId = fontVariants[variantIndex];
                 if (fontId !== undefined) {
                     neededFontIds.add(fontId);
-                    specs.push({kind: 'language', id: pageId, code, script, passageIndex, variantIndex, fontId});
+                    specs.push({ kind: 'language', id: pageId, code, script, passageIndex, variantIndex, fontId });
                     continue;
                 }
             }
@@ -1797,7 +1797,7 @@ export async function generateSelectedOcrLanguageQualityPages({repositoryRoot, p
     }
 
     const fontDirectory = join(repositoryRoot, 'scripts', 'fixtures', FONT_DIRECTORY);
-    const {loaded, fontHashes} = await loadFonts(fontDirectory, [...neededFontIds]);
+    const { loaded, fontHashes } = await loadFonts(fontDirectory, [...neededFontIds]);
     const pages = [];
     let pageNumber = 0;
 
@@ -1837,7 +1837,7 @@ export async function generateSelectedOcrLanguageQualityPages({repositoryRoot, p
                 throw new Error(`Selected OCR page ${page.id} has missing glyphs: ${missing.join(', ')}`);
             }
             const pngRaster = renderPage(page, loaded, 'png');
-            pages.push({page, pngRaster, imageSha256: page.imageSha256});
+            pages.push({ page, pngRaster, imageSha256: page.imageSha256 });
         } else {
             const mixedDocument = spec.doc;
             /** @type {any} */
@@ -1875,7 +1875,7 @@ export async function generateSelectedOcrLanguageQualityPages({repositoryRoot, p
                 throw new Error(`Selected OCR page ${page.id} has missing glyphs: ${missing.join(', ')}`);
             }
             const pngRaster = renderPage(page, loaded, 'png');
-            pages.push({page, pngRaster, imageSha256: page.imageSha256});
+            pages.push({ page, pngRaster, imageSha256: page.imageSha256 });
         }
     }
 
@@ -1891,7 +1891,7 @@ export async function generateSelectedOcrLanguageQualityPages({repositoryRoot, p
         ]),
     );
 
-    return {pages, fonts};
+    return { pages, fonts };
 }
 
-export {DEGRADATION_PROFILES, LANGUAGE_CODES, MIXED_DOCUMENT_DEFINITIONS, PAGE_DPI};
+export { DEGRADATION_PROFILES, LANGUAGE_CODES, MIXED_DOCUMENT_DEFINITIONS, PAGE_DPI };

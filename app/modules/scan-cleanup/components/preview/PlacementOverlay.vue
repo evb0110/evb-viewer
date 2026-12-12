@@ -10,14 +10,14 @@
                 v-for="anchor in anchors"
                 :key="anchor.alignment"
                 class="placement-snap-anchor"
-                :class="{'is-nearest': anchor.alignment === output.alignment}"
+                :class="{ 'is-nearest': anchor.alignment === output.alignment }"
                 :style="anchor.style"
                 aria-hidden="true"
             />
         </template>
         <div
             class="placement-control"
-            :class="{'is-active': output.active}"
+            :class="{ 'is-active': output.active }"
             :style="output.imageStyle"
             :tabindex="enabled ? 0 : -1"
             :role="enabled ? 'button' : undefined"
@@ -47,9 +47,9 @@
 </template>
 
 <script setup lang="ts">
-import type {CSSProperties} from 'vue';
-import type {TScanCleanupOutputHalf, TScanCleanupPageAlignment} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {IScanCleanupPlacementOverlayOutput} from '@app/modules/scan-cleanup/runtime/scanCleanupPreviewPresentation';
+import type { CSSProperties } from 'vue';
+import type { TScanCleanupOutputHalf, TScanCleanupPageAlignment } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type { IScanCleanupPlacementOverlayOutput } from '@app/modules/scan-cleanup/runtime/scanCleanupPreviewPresentation';
 
 defineProps<{
     anchors: Array<{

@@ -1,8 +1,8 @@
-import type {BrowserWindow} from 'electron';
-import {resolveHostTimeoutScale} from '@contracts/hostResourceProfile';
-import type {TRendererStartupPhase} from '@contracts/windowTabsPlatformFeature';
-import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
-import {onWindowClosed} from '@electron/window/onWindowClosed';
+import type { BrowserWindow } from 'electron';
+import { resolveHostTimeoutScale } from '@contracts/hostResourceProfile';
+import type { TRendererStartupPhase } from '@contracts/windowTabsPlatformFeature';
+import { getHostResourceProfileSnapshot } from '@electron/resources/hostResourceProfile';
+import { onWindowClosed } from '@electron/window/onWindowClosed';
 
 /** Timeout (ms) for waiting for the first renderer to fully signal readiness on standard hosts. */
 export const WINDOW_RENDERER_READY_TIMEOUT_MS = 30_000;

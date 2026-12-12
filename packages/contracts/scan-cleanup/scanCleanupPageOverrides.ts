@@ -1,8 +1,8 @@
-import type {TPageNumber} from '@contracts/pageNumbers';
-import {isEqual} from 'es-toolkit/predicate';
+import type { TPageNumber } from '@contracts/pageNumbers';
+import { isEqual } from 'es-toolkit/predicate';
 
-import type {IScanCleanupPageOverride, TScanCleanupPageOverrides} from '@contracts/scan-cleanup/domain';
-import type {IScanCleanupMarginsMm} from '@contracts/scan-cleanup/geometry';
+import type { IScanCleanupPageOverride, TScanCleanupPageOverrides } from '@contracts/scan-cleanup/domain';
+import type { IScanCleanupMarginsMm } from '@contracts/scan-cleanup/geometry';
 
 export const DEFAULT_SCAN_CLEANUP_PAGE_OVERRIDE: Readonly<IScanCleanupPageOverride> = Object.freeze({
     rotationDegrees: 0,
@@ -11,7 +11,7 @@ export const DEFAULT_SCAN_CLEANUP_PAGE_OVERRIDE: Readonly<IScanCleanupPageOverri
     manualSplit: null,
 });
 
-export {SCAN_CLEANUP_OUTPUT_HALVES} from '@contracts/scan-cleanup/domain';
+export { SCAN_CLEANUP_OUTPUT_HALVES } from '@contracts/scan-cleanup/domain';
 
 // Page overrides are plain data at structured-clone and persistence
 // boundaries. Keep the document-wide default associated with the in-memory
@@ -22,34 +22,35 @@ export function createScanCleanupPageOverride(
     value: Partial<IScanCleanupPageOverride> = {},
     documentMargins?: IScanCleanupMarginsMm,
 ): IScanCleanupPageOverride {
-    const {manualContentBoxes, manualZones, manualSkewDegrees, marginsMm, outputModeOverride, placementOverrides, ...scalarValues} = value;
+    const { manualContentBoxes, manualZones, manualSkewDegrees, marginsMm, outputModeOverride, placementOverrides, ...scalarValues } =
+        value;
     return {
         ...DEFAULT_SCAN_CLEANUP_PAGE_OVERRIDE,
         ...scalarValues,
-        ...(manualSkewDegrees === undefined ? {} : {manualSkewDegrees}),
-        ...(Object.keys(manualContentBoxes ?? {}).length > 0 ? {manualContentBoxes: {...manualContentBoxes}} : {}),
+        ...(manualSkewDegrees === undefined ? {} : { manualSkewDegrees }),
+        ...(Object.keys(manualContentBoxes ?? {}).length > 0 ? { manualContentBoxes: { ...manualContentBoxes } } : {}),
         ...(manualZones && manualZones.picture.length + manualZones.fill.length > 0
             ? {
                   manualZones: {
                       picture: manualZones.picture.map((zone) => ({
                           layer: zone.layer,
                           polygon: {
-                              points: zone.polygon.points.map((point) => ({...point})),
+                              points: zone.polygon.points.map((point) => ({ ...point })),
                               rotationDegrees: zone.polygon.rotationDegrees,
                           },
                       })),
                       fill: manualZones.fill.map((polygon) => ({
-                          points: polygon.points.map((point) => ({...point})),
+                          points: polygon.points.map((point) => ({ ...point })),
                           rotationDegrees: polygon.rotationDegrees,
                       })),
                   },
               }
             : {}),
-        ...(outputModeOverride ? {outputModeOverride} : {}),
+        ...(outputModeOverride ? { outputModeOverride } : {}),
         ...(marginsMm && (!documentMargins || !areScanCleanupMarginsMmEqual(marginsMm, documentMargins))
-            ? {marginsMm: {...marginsMm}}
+            ? { marginsMm: { ...marginsMm } }
             : {}),
-        ...(Object.keys(placementOverrides ?? {}).length > 0 ? {placementOverrides: {...placementOverrides}} : {}),
+        ...(Object.keys(placementOverrides ?? {}).length > 0 ? { placementOverrides: { ...placementOverrides } } : {}),
     };
 }
 

@@ -1,9 +1,9 @@
-import {createApp, defineComponent, h, nextTick, reactive} from 'vue';
-import type {IAnnotationCommentSummary} from '@app/types/annotations';
+import { createApp, defineComponent, h, nextTick, reactive } from 'vue';
+import type { IAnnotationCommentSummary } from '@app/types/annotations';
 import PdfAnnotationCommentsList from '@app/modules/pdf-viewer/components/PdfAnnotationCommentsList.vue';
-import {annotationIdForSummary} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationSummaryIdentity';
-import {BASE_ROOT_FONT_SIZE_PX} from '@app/utils/rootFontSize';
-import {requireEpochMs} from '@contracts/timestamps';
+import { annotationIdForSummary } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationSummaryIdentity';
+import { BASE_ROOT_FONT_SIZE_PX } from '@app/utils/rootFontSize';
+import { requireEpochMs } from '@contracts/timestamps';
 
 export const ANNOTATION_COMMENT_FIXTURE_COUNT = 24;
 /** A sidebar the size the panel usually gets: about four rows tall. */
@@ -28,7 +28,7 @@ function createComment(index: number): IAnnotationCommentSummary {
     };
 }
 
-const ANNOTATION_COMMENT_FIXTURES = Array.from({length: ANNOTATION_COMMENT_FIXTURE_COUNT}, (_unused, index) => createComment(index));
+const ANNOTATION_COMMENT_FIXTURES = Array.from({ length: ANNOTATION_COMMENT_FIXTURE_COUNT }, (_unused, index) => createComment(index));
 
 /**
  * `applyUiScaleToDocument` (from `useUiScale.ts`) writes `--app-ui-scale` inline on `<html>`
@@ -100,8 +100,8 @@ export function mountAnnotationCommentsList({
                 }),
         }),
     );
-    app.component('UButton', defineComponent({setup: () => () => h('button')}));
-    app.component('UIcon', defineComponent({setup: () => () => h('span')}));
+    app.component('UButton', defineComponent({ setup: () => () => h('button') }));
+    app.component('UIcon', defineComponent({ setup: () => () => h('span') }));
     app.component(
         'UInput',
         defineComponent({
@@ -113,7 +113,7 @@ export function mountAnnotationCommentsList({
             },
             emits: ['update:modelValue'],
             setup:
-                (props, {emit}) =>
+                (props, { emit }) =>
                 () =>
                     h('input', {
                         value: props.modelValue,

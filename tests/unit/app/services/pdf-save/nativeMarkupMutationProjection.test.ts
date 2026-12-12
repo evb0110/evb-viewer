@@ -1,8 +1,11 @@
-import {describe, expect, it} from 'vitest';
-import {buildNativeMarkupMutationForSave, toNativeMarkupHint} from '@app/modules/pdf-viewer/annotations/persistence/nativeMarkupProjection';
-import {PDF_NATIVE_MUTATION_LIMITS} from '@contracts/nativePdfMutations';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {createComment} from '@tests/unit/app/services/pdf-save/createComment';
+import { describe, expect, it } from 'vitest';
+import {
+    buildNativeMarkupMutationForSave,
+    toNativeMarkupHint,
+} from '@app/modules/pdf-viewer/annotations/persistence/nativeMarkupProjection';
+import { PDF_NATIVE_MUTATION_LIMITS } from '@contracts/nativePdfMutations';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { createComment } from '@tests/unit/app/services/pdf-save/createComment';
 
 describe('native markup builders', () => {
     it('converts eligible markup hints and edited comment hints', () => {
@@ -139,7 +142,7 @@ describe('native markup builders', () => {
     it('saves every rectangle up to the native bound and refuses a longer list', () => {
         // One distinct line per rectangle, so a dropped one cannot hide.
         const lines = (count: number) =>
-            Array.from({length: count}, (_, index) => ({
+            Array.from({ length: count }, (_, index) => ({
                 left: 0.1,
                 top: index / 1_024,
                 width: 0.3,

@@ -1,25 +1,25 @@
-import {execFile} from 'node:child_process';
-import {readFile, unlink, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {promisify} from 'node:util';
-import {decode} from 'fast-png';
-import type {Page} from 'playwright';
-import {expect} from 'vitest';
-import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
+import { execFile } from 'node:child_process';
+import { readFile, unlink, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+import { decode } from 'fast-png';
+import type { Page } from 'playwright';
+import { expect } from 'vitest';
+import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
 
 const run = promisify(execFile);
 const sourceDpi = 300;
 export const printPages = [
-    {width: 3_000, height: 4_000, rgb: [218, 35, 40], points: [720, 960]},
-    {width: 400, height: 400, rgb: [230, 185, 20], points: [96, 96]},
-    {width: 4_000, height: 3_000, rgb: [32, 205, 51], points: [960, 720]},
-    {width: 400, height: 400, rgb: [225, 35, 177], points: [96, 96]},
-    {width: 3_200, height: 4_000, rgb: [36, 56, 219], points: [768, 960]},
+    { width: 3_000, height: 4_000, rgb: [218, 35, 40], points: [720, 960] },
+    { width: 400, height: 400, rgb: [230, 185, 20], points: [96, 96] },
+    { width: 4_000, height: 3_000, rgb: [32, 205, 51], points: [960, 720] },
+    { width: 400, height: 400, rgb: [225, 35, 177], points: [96, 96] },
+    { width: 3_200, height: 4_000, rgb: [36, 56, 219], points: [768, 960] },
 ] as const;
 
 export async function createLargePrintDjvu(dir: string) {
     const djvuPages = await Promise.all(
-        printPages.map(async ({width, height, rgb}, index) => {
+        printPages.map(async ({ width, height, rgb }, index) => {
             const input = join(dir, `page-${index + 1}.ppm`);
             const output = join(dir, `sheet-${index + 1}.djvu`);
             const header = Buffer.from(`P6\n${width} ${height}\n255\n`);
@@ -69,13 +69,13 @@ export function expectSwatch(actual: readonly number[], expected: readonly numbe
 export async function verifyTransientDjvuPrintPdf(pdf: string, dir: string) {
     await run('qpdf', ['--check', pdf]);
     const selected = [printPages[0], printPages[2], printPages[4]];
-    const {stdout} = await run(resolveExternalPdfOracle('pdfinfo'), ['-f', '1', '-l', '3', '-box', pdf]);
+    const { stdout } = await run(resolveExternalPdfOracle('pdfinfo'), ['-f', '1', '-l', '3', '-box', pdf]);
     expect(stdout).toMatch(/^Pages:\s+3$/mu);
     const boxes = [...stdout.matchAll(/^Page\s+\d+\s+MediaBox:\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)/gmu)];
-    expect(boxes.map(([, ...box]) => box.map(Number))).toEqual(selected.map(({points}) => [0, 0, ...points]));
+    expect(boxes.map(([, ...box]) => box.map(Number))).toEqual(selected.map(({ points }) => [0, 0, ...points]));
     const prefix = join(dir, 'poppler');
     await run(resolveExternalPdfOracle('pdftoppm'), ['-r', '16', '-png', pdf, prefix]);
-    for (const [index, {rgb}] of selected.entries()) {
+    for (const [index, { rgb }] of selected.entries()) {
         const image = decode(await readFile(`${prefix}-${index + 1}.png`));
         const center = (Math.floor(image.height / 2) * image.width + Math.floor(image.width / 2)) * image.channels;
         expectSwatch(Array.from(image.data.slice(center, center + 3)), rgb);
@@ -137,7 +137,7 @@ export async function installDjvuPrintProbe(page: Page) {
                 };
             })();
         `;
-        await route.fulfill({response, body: instrument + (await response.text())});
+        await route.fulfill({ response, body: instrument + (await response.text()) });
     });
     await page.addInitScript(() => {
         const key = '__djvuPrintProbe';
@@ -226,7 +226,7 @@ export async function installDjvuPrintProbe(page: Page) {
             const path = paths.get(this);
             if (armed && path?.startsWith('documents/') && path.endsWith('.pdf') && file.size > 0) {
                 if (!trace.snapshot) {
-                    trace.snapshot = {path, size: file.size, writeClosed: writtenAndClosed.has(path)};
+                    trace.snapshot = { path, size: file.size, writeClosed: writtenAndClosed.has(path) };
                     snapshot = file;
                 }
                 if (trace.snapshot.path === path) {
@@ -273,7 +273,7 @@ export async function installDjvuPrintProbe(page: Page) {
                 if (String(url).includes('browserPageOps.worker')) {
                     const pending = new Set<number>();
                     const post = this.postMessage.bind(this) as (message: unknown, transfer?: Transferable[]) => void;
-                    this.postMessage = ((message: {id: number; payload?: {source?: Blob}}, transfer?: Transferable[]) => {
+                    this.postMessage = ((message: { id: number; payload?: { source?: Blob } }, transfer?: Transferable[]) => {
                         const file = message.payload?.source;
                         if (!file || !backing.has(file)) {
                             post(message, transfer);
@@ -289,7 +289,7 @@ export async function installDjvuPrintProbe(page: Page) {
                             hold = false;
                             Atomics.store(gate, 0, 1);
                         }
-                        post({...message, __printGate: gate}, transfer);
+                        post({ ...message, __printGate: gate }, transfer);
                     }) as Worker['postMessage'];
                     this.addEventListener('message', (event) => {
                         if (typeof event.data.__printRange === 'number') {
@@ -319,44 +319,47 @@ export async function installDjvuPrintProbe(page: Page) {
                 if (!String(url).includes('opfsStore.worker')) {
                     return;
                 }
-                const requests = new Map<number, {op: string; args: [string | number, ...unknown[]]}>();
+                const requests = new Map<number, { op: string; args: [string | number, ...unknown[]] }>();
                 const files = new Map<number, string>();
                 const writes = new Set<number>();
                 const post = this.postMessage.bind(this) as (message: unknown, transfer?: Transferable[]) => void;
                 this.postMessage = ((
-                    message: {id?: number; op?: string; args?: [string | number, ...unknown[]]},
+                    message: { id?: number; op?: string; args?: [string | number, ...unknown[]] },
                     transfer?: Transferable[],
                 ) => {
                     if (message.id !== undefined && message.op && message.args) {
-                        requests.set(message.id, {op: message.op, args: message.args});
+                        requests.set(message.id, { op: message.op, args: message.args });
                         if (armed && message.op === 'read' && message.args[0] === trace.snapshot?.path) {
                             trace.fullReads += 1;
                         }
                     }
                     post(message, transfer);
                 }) as Worker['postMessage'];
-                this.addEventListener('message', ({data}: MessageEvent<{id: number; ok?: boolean; result?: number; error?: unknown}>) => {
-                    const request = requests.get(data.id);
-                    requests.delete(data.id);
-                    if (!request || data.error) {
-                        return;
-                    }
-                    const [arg] = request.args;
-                    if (request.op === 'open' && typeof arg === 'string' && typeof data.result === 'number') {
-                        files.set(data.result, arg);
-                    }
-                    if (typeof arg === 'number') {
-                        if (request.op === 'writeAt') {
-                            writes.add(arg);
-                        } else if (request.op === 'close') {
-                            const path = files.get(arg);
-                            if (path && writes.delete(arg)) {
-                                writtenAndClosed.add(path);
-                            }
-                            files.delete(arg);
+                this.addEventListener(
+                    'message',
+                    ({ data }: MessageEvent<{ id: number; ok?: boolean; result?: number; error?: unknown }>) => {
+                        const request = requests.get(data.id);
+                        requests.delete(data.id);
+                        if (!request || data.error) {
+                            return;
                         }
-                    }
-                });
+                        const [arg] = request.args;
+                        if (request.op === 'open' && typeof arg === 'string' && typeof data.result === 'number') {
+                            files.set(data.result, arg);
+                        }
+                        if (typeof arg === 'number') {
+                            if (request.op === 'writeAt') {
+                                writes.add(arg);
+                            } else if (request.op === 'close') {
+                                const path = files.get(arg);
+                                if (path && writes.delete(arg)) {
+                                    writtenAndClosed.add(path);
+                                }
+                                files.delete(arg);
+                            }
+                        }
+                    },
+                );
             }
         };
         async function documentDirectories() {
@@ -405,7 +408,7 @@ export async function installDjvuPrintProbe(page: Page) {
                     const manifest = JSON.parse(
                         await (await nativeGetFile.call(await nativeGetHandle.call(dir, 'manifest.json'))).text(),
                     ) as {
-                        current: {file: string; length: number};
+                        current: { file: string; length: number };
                     };
                     if (manifest.current.file !== revision || manifest.current.length !== snapshot.size) {
                         return false;

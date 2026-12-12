@@ -1,7 +1,7 @@
 <template>
     <article
         class="assistant-message"
-        :class="{'is-user': item.kind === 'user'}"
+        :class="{ 'is-user': item.kind === 'user' }"
     >
         <span class="sr-only">{{ t(item.kind === 'user' ? 'assistant.roleUser' : 'assistant.roleAssistant') }}</span>
         <div
@@ -12,7 +12,7 @@
                 v-for="image in item.attachments"
                 :key="image.id"
                 type="button"
-                :aria-label="t('assistant.previewImage', {name: image.name})"
+                :aria-label="t('assistant.previewImage', { name: image.name })"
                 @click="emit('preview', item.attachments, image.id)"
             >
                 <img
@@ -50,10 +50,10 @@
 </template>
 
 <script setup lang="ts">
-import type {IAssistantItem} from '@contracts/assistant';
-import {useTypedI18n} from '@app/composables/useTypedI18n';
+import type { IAssistantItem } from '@contracts/assistant';
+import { useTypedI18n } from '@app/composables/useTypedI18n';
 import AssistantMarkdown from '@app/modules/agent-panel/components/AssistantMarkdown.vue';
-import {getAssistantImagePreviewUrl, type TAssistantComposerImage} from '@app/modules/agent-panel/utils/assistantImageAttachments';
+import { getAssistantImagePreviewUrl, type TAssistantComposerImage } from '@app/modules/agent-panel/utils/assistantImageAttachments';
 
 defineProps<{
     item: IAssistantItem;
@@ -66,7 +66,7 @@ const emit = defineEmits<{
     preview: [images: TAssistantComposerImage[] | undefined, id: string];
     layout: [];
 }>();
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 </script>
 
 <style scoped>

@@ -1,8 +1,8 @@
-import {spawn} from 'child_process';
-import {randomUUID} from 'node:crypto';
-import {createServer, type Socket} from 'node:net';
-import type {Readable, Writable} from 'node:stream';
-import {resolveNativeProcessSupervisorPath} from '@electron/native-tools/resolveNativeToolsBase';
+import { spawn } from 'child_process';
+import { randomUUID } from 'node:crypto';
+import { createServer, type Socket } from 'node:net';
+import type { Readable, Writable } from 'node:stream';
+import { resolveNativeProcessSupervisorPath } from '@electron/native-tools/resolveNativeToolsBase';
 import type {
     ChildProcess,
     ChildProcessByStdio,
@@ -12,7 +12,7 @@ import type {
     StdioNull,
     StdioPipe,
 } from 'child_process';
-import {terminateProcessTree} from '@electron/utils/processTree';
+import { terminateProcessTree } from '@electron/utils/processTree';
 
 export interface ISpawnNativeChildProcessOptions extends SpawnOptionsWithStdioTuple<'pipe' | 'ignore', 'pipe', 'pipe'> {
     memoryLimitBytes?: number | undefined;
@@ -144,7 +144,7 @@ export function spawnNativeChildProcess(
     args: string[],
     options: ISpawnNativeChildProcessOptions,
 ): ChildProcessByStdio<Writable | null, Readable, Readable> {
-    const {memoryLimitBytes, onMemoryLimitExceeded, ...spawnOptions} = options;
+    const { memoryLimitBytes, onMemoryLimitExceeded, ...spawnOptions } = options;
     const isPackaged = import.meta.dirname.includes('app.asar');
     const launcher = resolveNativeProcessSupervisorPath(import.meta.dirname);
     const memoryLimitArgs = formatMemoryLimitArgs(memoryLimitBytes);
@@ -160,7 +160,7 @@ export function spawnNativeChildProcess(
                 Readable
             >;
         }
-        const {promise: proof, resolve: resolveProof} = Promise.withResolvers<boolean>();
+        const { promise: proof, resolve: resolveProof } = Promise.withResolvers<boolean>();
         let proofSettled = false;
         const settleProof = (proven: boolean) => {
             if (proofSettled) {
@@ -169,7 +169,7 @@ export function spawnNativeChildProcess(
             proofSettled = true;
             resolveProof(proven);
         };
-        const {promise: pid, resolve: resolvePid} = Promise.withResolvers<number | null>();
+        const { promise: pid, resolve: resolvePid } = Promise.withResolvers<number | null>();
         let memoryLimitExceededBytes: number | null = null;
         void proof.then(() => resolvePid(null));
 
@@ -243,7 +243,7 @@ export function spawnNativeChildProcess(
         throw new Error('Windows Job Object launcher is missing; rebuild native tools');
     }
     const pipe = `\\\\.\\pipe\\evb-native-job-${randomUUID()}`;
-    const {promise: proof, resolve: resolveProof} = Promise.withResolvers<boolean>();
+    const { promise: proof, resolve: resolveProof } = Promise.withResolvers<boolean>();
     let proofSettled = false;
     const settleProof = (proven: boolean) => {
         if (proofSettled) {
@@ -252,8 +252,8 @@ export function spawnNativeChildProcess(
         proofSettled = true;
         resolveProof(proven);
     };
-    const {promise: connection, resolve: resolveConnection} = Promise.withResolvers<Socket | null>();
-    const {promise: pid, resolve: resolvePid} = Promise.withResolvers<number | null>();
+    const { promise: connection, resolve: resolveConnection } = Promise.withResolvers<Socket | null>();
+    const { promise: pid, resolve: resolvePid } = Promise.withResolvers<number | null>();
     let memoryLimitExceededBytes: number | null = null;
     void proof.then(() => resolvePid(null));
     const server = createServer((socket) => {

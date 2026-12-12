@@ -1,11 +1,11 @@
-import type {AnnotationId, IAnnotationIdentity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type { AnnotationId, IAnnotationIdentity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 
 type TBindingKey = Exclude<keyof IAnnotationIdentity, 'id'>;
 
 export class ExternalIdentityConflictError extends Error {}
 
 export class ExternalIdentityIndex {
-    readonly #indexes: Record<TBindingKey, Map<string, AnnotationId>> = {pdfRef: new Map()};
+    readonly #indexes: Record<TBindingKey, Map<string, AnnotationId>> = { pdfRef: new Map() };
 
     bind(identity: IAnnotationIdentity) {
         this.replace([
@@ -22,10 +22,10 @@ export class ExternalIdentityIndex {
             readonly after: IAnnotationIdentity | null;
         }>,
     ) {
-        const staged: Record<TBindingKey, Map<string, AnnotationId | null>> = {pdfRef: new Map()};
+        const staged: Record<TBindingKey, Map<string, AnnotationId | null>> = { pdfRef: new Map() };
         const ownerOf = (key: TBindingKey, value: string) =>
             staged[key].has(value) ? (staged[key].get(value) ?? null) : (this.#indexes[key].get(value) ?? null);
-        changes.forEach(({before}) => {
+        changes.forEach(({ before }) => {
             if (!before) {
                 return;
             }
@@ -36,7 +36,7 @@ export class ExternalIdentityIndex {
                 }
             }
         });
-        changes.forEach(({after}) => {
+        changes.forEach(({ after }) => {
             if (!after) {
                 return;
             }

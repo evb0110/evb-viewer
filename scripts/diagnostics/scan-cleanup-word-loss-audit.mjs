@@ -1,20 +1,20 @@
 #!/usr/bin/env node
 
-import {getCliErrorMessage} from '../lib/cli-error.mjs';
-import {decode as decodePngImage} from 'fast-png';
-import {mkdtemp, mkdir, readdir, readFile, rm, writeFile} from 'node:fs/promises';
-import {dirname, basename, join, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {tsImport} from 'tsx/esm/api';
-import {isExternalPdfOracleTool, resolveExternalPdfOracle} from '../externalPdfOracle.mjs';
-import {runDiagnosticCommand} from './scan-cleanup-command.mjs';
+import { getCliErrorMessage } from '../lib/cli-error.mjs';
+import { decode as decodePngImage } from 'fast-png';
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { dirname, basename, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { tsImport } from 'tsx/esm/api';
+import { isExternalPdfOracleTool, resolveExternalPdfOracle } from '../externalPdfOracle.mjs';
+import { runDiagnosticCommand } from './scan-cleanup-command.mjs';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const {sha256ScanCleanupFile, verifyScanCleanupProvenanceStampHex} = await tsImport(
+const { sha256ScanCleanupFile, verifyScanCleanupProvenanceStampHex } = await tsImport(
     '../../packages/scan-cleanup/core/index.ts',
     import.meta.url,
 );
-const {resolveCliNativeToolPath} = await tsImport('../scanCleanupCliAdapters.ts', import.meta.url);
+const { resolveCliNativeToolPath } = await tsImport('../scanCleanupCliAdapters.ts', import.meta.url);
 const auditToolPaths = new Map();
 function resolveAuditTool(command) {
     if (!isExternalPdfOracleTool(command) && command !== 'qpdf') {
@@ -202,7 +202,7 @@ async function run(command, args) {
     const result = await runDiagnosticCommand(command, args, {
         cwd: projectRoot,
         env: process.env,
-        onFailure: ({args: failedArgs, code, command: failedCommand, stderr}) => {
+        onFailure: ({ args: failedArgs, code, command: failedCommand, stderr }) => {
             const commandLine = [failedCommand, ...failedArgs].join(' ');
             return new Error(`${commandLine} exited with ${String(code)}${stderr.trim() ? `: ${stderr.trim()}` : ''}`);
         },
@@ -298,7 +298,7 @@ function pngFileNumber(fileName) {
     return match ? Number(match[1]) : Number.POSITIVE_INFINITY;
 }
 
-async function extractPngMask({includeGray = false, pageNumber, pdfPath, row, rows, role, workDirectory}) {
+async function extractPngMask({ includeGray = false, pageNumber, pdfPath, row, rows, role, workDirectory }) {
     const rowIndex = rows.indexOf(row);
     if (rowIndex < 0) {
         throw new Error(`Could not map ${role} image row on PDF page ${pageNumber}`);
@@ -316,12 +316,12 @@ async function extractPngMask({includeGray = false, pageNumber, pdfPath, row, ro
         }
         return decodePng(await readFile(join(workDirectory, extractedName)), includeGray);
     } finally {
-        await Promise.all(extractedNames.map((name) => rm(join(workDirectory, name), {force: true})));
+        await Promise.all(extractedNames.map((name) => rm(join(workDirectory, name), { force: true })));
     }
 }
 
 function decodePng(buffer, includeGray = false) {
-    const {channels, data, depth: bitDepth, height, palette, width} = decodePngImage(buffer);
+    const { channels, data, depth: bitDepth, height, palette, width } = decodePngImage(buffer);
     const rgb = channels === 3 && bitDepth === 8;
     if (palette || (!rgb && (channels !== 1 || (bitDepth !== 1 && bitDepth !== 8)))) {
         throw new Error(
@@ -407,7 +407,7 @@ function resizeGrayBitmap(bitmap, width, height, scaleX, scaleY = scaleX) {
     return resizeBitmapValues(bitmap, width, height, scaleX, scaleY, bitmap.values);
 }
 
-async function renderPdfPageGray({dpi, pageNumber, pdfPath, role, workDirectory}) {
+async function renderPdfPageGray({ dpi, pageNumber, pdfPath, role, workDirectory }) {
     const prefix = join(workDirectory, `${role}-gray-page-${String(pageNumber)}`);
     const outputPath = `${prefix}.png`;
     await run('pdftoppm', [
@@ -434,7 +434,7 @@ async function renderPdfPageGray({dpi, pageNumber, pdfPath, role, workDirectory}
             width: decoded.width,
         };
     } finally {
-        await rm(outputPath, {force: true});
+        await rm(outputPath, { force: true });
     }
 }
 
@@ -711,7 +711,7 @@ function resizeBitmap(bitmap, width, height, scaleX, scaleY = scaleX) {
 
 function collectBlackRows(bitmap, maxSamples) {
     const stride = Math.max(1, Math.ceil(bitmap.blackCount / maxSamples));
-    const rows = Array.from({length: bitmap.height}, () => []);
+    const rows = Array.from({ length: bitmap.height }, () => []);
     let ordinal = 0;
     let sampleCount = 0;
     for (let y = 0; y < bitmap.height; y += 1) {
@@ -767,7 +767,7 @@ function preferCandidate(candidate, best, preferredDx, preferredDy) {
     return candidateDistance < bestDistance;
 }
 
-function searchReverseRows({maxDx, maxDy, minDx, minDy, preferredDx, preferredDy, sourceRows, sourceWidth, step, target, targetWidth}) {
+function searchReverseRows({ maxDx, maxDy, minDx, minDy, preferredDx, preferredDy, sourceRows, sourceWidth, step, target, targetWidth }) {
     let best = {
         dx: preferredDx,
         dy: preferredDy,
@@ -865,7 +865,7 @@ function scoreInverseMappedPoints(points, source, dx, dy, scaleX, scaleY) {
     return overlap;
 }
 
-function searchInverseMappedPoints({maxDx, maxDy, minDx, minDy, points, preferredDx, preferredDy, scaleX, scaleY, source}) {
+function searchInverseMappedPoints({ maxDx, maxDy, minDx, minDy, points, preferredDx, preferredDy, scaleX, scaleY, source }) {
     let best = {
         dx: preferredDx,
         dy: preferredDy,
@@ -1291,7 +1291,7 @@ function dewarpGridCellDeterminant(points, columns, row, column) {
     return (topRight.x - topLeft.x) * (bottomLeft.y - topLeft.y) - (topRight.y - topLeft.y) * (bottomLeft.x - topLeft.x);
 }
 
-function validateDewarpGridSemantics({columns, mapping, rows, sourceRegionHeight, sourceRegionWidth, sourceRegionX, sourceRegionY}) {
+function validateDewarpGridSemantics({ columns, mapping, rows, sourceRegionHeight, sourceRegionWidth, sourceRegionX, sourceRegionY }) {
     const outputAllowance = Math.max(4, Math.max(mapping.outputWidth, mapping.outputHeight) * 0.25);
     const sourceAllowance = Math.max(4, Math.max(sourceRegionWidth, sourceRegionHeight) * 0.25);
     const outputPointsInBounds = mapping.sourceToOutput.every(
@@ -1366,7 +1366,7 @@ function validateDewarpGridSemantics({columns, mapping, rows, sourceRegionHeight
 
 function resolveDewarpGeometryAlignment(geometry, source, cleaned, sourceCoordinateTransform = null) {
     if (geometry?.dewarped !== true) {
-        return {kind: 'not-dewarped'};
+        return { kind: 'not-dewarped' };
     }
     const mapping = geometry.dewarpMapping;
     if (mapping === undefined || mapping === null) {
@@ -1816,7 +1816,7 @@ function searchLocalComponentSupport(component, sourceSupport, initialCount, rad
     return best;
 }
 
-function evaluateGrayPreservation({alignment, cleanedGray, component, localDx, localDy, mapped, source, sourceGray, xMap, yMap}) {
+function evaluateGrayPreservation({ alignment, cleanedGray, component, localDx, localDy, mapped, source, sourceGray, xMap, yMap }) {
     if (!cleanedGray || !sourceGray || !mapped || mapped.pixels.length === 0) {
         return null;
     }
@@ -1925,11 +1925,11 @@ function analyzeComponents(
     let localImprovedCount = 0;
     let maxLocalCoverageGain = 0;
     let maxLocalShiftDistance = 0;
-    const {localRadiusX, localRadiusY} = resolveOutputGridTolerances(alignment);
+    const { localRadiusX, localRadiusY } = resolveOutputGridTolerances(alignment);
     const xMap = makeScaleMap(source.width, alignment.scaleX ?? alignment.scale);
     const yMap = makeScaleMap(source.height, alignment.scaleY ?? alignment.scale);
     for (const component of sourceComponents) {
-        const {area, height: componentHeight, width: componentWidth, x: minX, y: minY} = component;
+        const { area, height: componentHeight, width: componentWidth, x: minX, y: minY } = component;
         if (area < minArea || componentHeight < 8 || componentHeight > 220) {
             continue;
         }
@@ -1947,7 +1947,7 @@ function analyzeComponents(
         textInkPixels += area;
     }
     for (const component of eligibleComponents) {
-        const {area, height: componentHeight, width: componentWidth, x: minX, y: minY} = component;
+        const { area, height: componentHeight, width: componentWidth, x: minX, y: minY } = component;
         const globalCoveredPixels = countComponentCoverage(component, componentLabels, sourceWidth, xMap, yMap, alignment, cleanedDilated);
         let localDx = 0;
         let localDy = 0;
@@ -2036,7 +2036,7 @@ function analyzeComponents(
                       },
                   }
                 : {}),
-            ...(gray ? {gray} : {}),
+            ...(gray ? { gray } : {}),
         });
     }
     return {
@@ -2108,7 +2108,7 @@ function collectBinaryComponents(bitmap, includePixels = false) {
             area,
             fillRatio: area / ((maxX - minX + 1) * (maxY - minY + 1)),
             height: maxY - minY + 1,
-            ...(pixels ? {pixels} : {}),
+            ...(pixels ? { pixels } : {}),
             width: maxX - minX + 1,
             x: minX,
             y: minY,
@@ -2294,7 +2294,7 @@ function markSourceSupportForComponent({
 }
 
 function analyzeInventedInk(cleaned, sourceGray, alignment, minArea) {
-    const {areaScale, localRadiusX, localRadiusY} = resolveOutputGridTolerances(alignment);
+    const { areaScale, localRadiusX, localRadiusY } = resolveOutputGridTolerances(alignment);
     const minimumComponentArea = Math.ceil(minArea * areaScale);
     const dustArea = Math.ceil(Math.max(minArea, 200) * areaScale);
     const inventedUnsupportedArea = dustArea * INVENTED_UNSUPPORTED_AREA_FACTOR;
@@ -2384,7 +2384,7 @@ function analyzeInventedInk(cleaned, sourceGray, alignment, minArea) {
     let inventedCount = 0;
     let inventedInkPixels = 0;
     const analyzedComponents = componentMetrics.map((metrics, componentIndex) => {
-        const {component, local} = metrics;
+        const { component, local } = metrics;
         const isDust = component.area < dustArea;
         const inventedPixels = inventedUnsupportedPixels[componentIndex];
         const materiallyUnsupported = inventedPixels / component.area >= INVENTED_MIN_UNSUPPORTED_FRACTION;
@@ -2416,7 +2416,7 @@ function analyzeInventedInk(cleaned, sourceGray, alignment, minArea) {
                   }
                 : {}),
             unsupportedFraction: metrics.unsupportedFraction,
-            ...(classification === 'invented' ? {unsupportedComponentArea: inventedPixels} : {}),
+            ...(classification === 'invented' ? { unsupportedComponentArea: inventedPixels } : {}),
         };
     });
     return {
@@ -2484,7 +2484,7 @@ function detectSilhouettes(cleaned, cleanedRow, sourceGray, alignment, candidate
     const xPpi = cleanedRow.xPpi || 360;
     const yPpi = cleanedRow.yPpi || xPpi;
     const minimumDimensionPx = ((SILHOUETTE_MIN_SIZE_MM * Math.min(xPpi, yPpi)) / 25.4) * SILHOUETTE_MIN_DIMENSION_FACTOR;
-    return candidateComponents.flatMap(({component, factor}) => {
+    return candidateComponents.flatMap(({ component, factor }) => {
         const x = component.x * factor;
         const y = component.y * factor;
         const bbox = {
@@ -2815,7 +2815,7 @@ async function analyzePage({
             lostInkFraction: roundNumber(componentMetrics.lostInkFraction),
             localRealignment: componentMetrics.localRealignment,
             auditDilationRadius,
-            ...(comparisonSuppressed ? {comparisonSuppressed: 'alignment overlap below reliable threshold'} : {}),
+            ...(comparisonSuppressed ? { comparisonSuppressed: 'alignment overlap below reliable threshold' } : {}),
             outputPage: outputPageNumber,
             page: pageNumber,
             silhouetteFlagged,
@@ -2913,7 +2913,7 @@ function summarizeMappedPage(pageNumber, outputPageNumbers, pageAudits) {
         inventedInkFraction: weightedPageFraction(analyzed, 'inventedInkFraction', 'cleanedInkPixels'),
         inventedInkPixels: sumPageValues(analyzed, 'inventedInkPixels'),
         ...(analyzed.some((page) => page.comparisonSuppressed !== undefined)
-            ? {comparisonSuppressed: 'one or more output comparisons had unreliable alignment'}
+            ? { comparisonSuppressed: 'one or more output comparisons had unreliable alignment' }
             : {}),
         lossFlagged: analyzed.some((page) => page.lossFlagged),
         localRealignment: {
@@ -2991,7 +2991,7 @@ async function mapPages(pages, workers, task) {
     let cursor = 0;
     const workerCount = Math.min(workers, pages.length || 1);
     await Promise.all(
-        Array.from({length: workerCount}, async (_, workerIndex) => {
+        Array.from({ length: workerCount }, async (_, workerIndex) => {
             while (true) {
                 const index = cursor;
                 cursor += 1;
@@ -3093,7 +3093,7 @@ function stampMappingMismatch(payload, pageMapping, from, to) {
 async function verifyCleanedStamp(options, pageMapping, from, to) {
     const stampHex = await readProvenanceStampHex(options.cleaned);
     const sourceSha256 = await sha256ScanCleanupFile(options.source);
-    const verification = verifyScanCleanupProvenanceStampHex(stampHex, {expectedSourceSha256: sourceSha256});
+    const verification = verifyScanCleanupProvenanceStampHex(stampHex, { expectedSourceSha256: sourceSha256 });
     if (verification.status !== 'valid') {
         return verification;
     }
@@ -3368,8 +3368,8 @@ async function main() {
     if (options.help) {
         return;
     }
-    await mkdir(artifactDirectory, {recursive: true});
-    await mkdir(dirname(options.out), {recursive: true});
+    await mkdir(artifactDirectory, { recursive: true });
+    await mkdir(dirname(options.out), { recursive: true });
     const [sourceListingResult, cleanedListingResult] = await Promise.all([
         run('pdfimages', ['-list', options.source]),
         run('pdfimages', ['-list', options.cleaned]),
@@ -3397,7 +3397,7 @@ async function main() {
     // A mapping that omits a source page means that page was not part of
     // the conversion (partial runs): it is skipped, never defaulted to an
     // identity mapping that points past a shorter cleaned document.
-    const pages = Array.from({length: to - from + 1}, (_, index) => from + index).filter(
+    const pages = Array.from({ length: to - from + 1 }, (_, index) => from + index).filter(
         (pageNumber) => pageMapping === null || pageMapping.pages.has(pageNumber),
     );
     if (pages.length === 0) {
@@ -3421,8 +3421,8 @@ async function main() {
     const temporaryRoot = await mkdtemp(join(artifactDirectory, '.word-loss-audit-'));
     try {
         await Promise.all(
-            Array.from({length: Math.min(options.workers, pages.length || 1)}, (_, index) =>
-                mkdir(join(temporaryRoot, `worker-${String(index)}`), {recursive: true}),
+            Array.from({ length: Math.min(options.workers, pages.length || 1) }, (_, index) =>
+                mkdir(join(temporaryRoot, `worker-${String(index)}`), { recursive: true }),
             ),
         );
         const startedAt = Date.now();

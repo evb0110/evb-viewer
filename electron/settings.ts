@@ -1,7 +1,7 @@
-import {readFile, rm, writeFile} from 'fs/promises';
-import {join} from 'path';
-import {app} from 'electron';
-import {userInfo} from 'node:os';
+import { readFile, rm, writeFile } from 'fs/promises';
+import { join } from 'path';
+import { app } from 'electron';
+import { userInfo } from 'node:os';
 import {
     DEFAULT_SETTINGS,
     migrateSettings,
@@ -10,18 +10,18 @@ import {
     UnsupportedSettingsSchemaError,
     type ISettingsRecoveryNotice,
 } from '@contracts/settings';
-import type {ISettingsData} from '@contracts/shared';
-import {isErrnoException, isRecord} from '@contracts/runtimeGuards';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import {atomicReplace, makeSiblingTempPath, recoverWindowsAtomicReplace} from '@electron/utils/atomicReplace';
-import {quarantineCorruptFile} from '@electron/utils/quarantineCorruptFile';
-import {sendPlatformEvent} from '@electron/utils/sendPlatformEvent';
-import {getAllRegisteredAppWindows} from '@electron/window/registry';
-import {SETTINGS_PLATFORM_FEATURE, type ISettingsEventMap} from '@contracts/settingsPlatformFeature';
-import {setMainDiagnosticsPreference} from '@electron/features/diagnostics/public';
-import {parseClientDiagnosticsPreference, type TClientDiagnosticsPreference} from '@contracts/diagnostics/diagnosticsPreference';
-import {runtimeConfig} from '@electron/runtimeConfig';
+import type { ISettingsData } from '@contracts/shared';
+import { isErrnoException, isRecord } from '@contracts/runtimeGuards';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { atomicReplace, makeSiblingTempPath, recoverWindowsAtomicReplace } from '@electron/utils/atomicReplace';
+import { quarantineCorruptFile } from '@electron/utils/quarantineCorruptFile';
+import { sendPlatformEvent } from '@electron/utils/sendPlatformEvent';
+import { getAllRegisteredAppWindows } from '@electron/window/registry';
+import { SETTINGS_PLATFORM_FEATURE, type ISettingsEventMap } from '@contracts/settingsPlatformFeature';
+import { setMainDiagnosticsPreference } from '@electron/features/diagnostics/public';
+import { parseClientDiagnosticsPreference, type TClientDiagnosticsPreference } from '@contracts/diagnostics/diagnosticsPreference';
+import { runtimeConfig } from '@electron/runtimeConfig';
 import * as v from 'valibot';
 
 const logger = createLogger('settings');
@@ -84,7 +84,7 @@ function getStoragePath() {
 }
 
 function cloneSettings(settings: ISettingsData): ISettingsData {
-    return {...settings};
+    return { ...settings };
 }
 
 function applyElectronDefaults(settings: ISettingsData): ISettingsData {
@@ -120,7 +120,7 @@ async function writeSettingsAtomically(storagePath: string, settings: ISettingsD
     try {
         await atomicReplace(tempPath, storagePath);
     } catch (error) {
-        await rm(tempPath, {force: true}).catch(() => {});
+        await rm(tempPath, { force: true }).catch(() => {});
         throw error;
     }
 }
@@ -134,7 +134,7 @@ async function recoverSettingsFromStorage(storagePath: string, reason: 'corrupt'
     try {
         quarantinePath = await quarantineCorruptFile(storagePath);
         await writeSettingsAtomically(storagePath, getDefaultSettings());
-        logger.warn('Quarantined settings', {reason, path: quarantinePath ?? storagePath});
+        logger.warn('Quarantined settings', { reason, path: quarantinePath ?? storagePath });
     } catch (recoveryError) {
         logger.error(
             'Failed to recover settings',
@@ -142,12 +142,12 @@ async function recoverSettingsFromStorage(storagePath: string, reason: 'corrupt'
                 code: 'MAIN_SETTINGS_OPERATION_FAILED',
                 cause: recoveryError,
             },
-            {reason, error: getErrorMessage(recoveryError)},
+            { reason, error: getErrorMessage(recoveryError) },
         );
     }
     settingsRecoveryNotice ??= {
         reason,
-        ...(quarantinePath === null ? {} : {quarantinePath}),
+        ...(quarantinePath === null ? {} : { quarantinePath }),
     };
     return getDefaultSettings();
 }
@@ -183,9 +183,9 @@ async function readSettingsFromStorage(storagePath: string): Promise<ISettingsDa
                         code: 'MAIN_SETTINGS_OPERATION_FAILED',
                         cause: recoveryErr,
                     },
-                    {error: getErrorMessage(recoveryErr)},
+                    { error: getErrorMessage(recoveryErr) },
                 );
-                settingsRecoveryNotice ??= {reason: 'unreadable'};
+                settingsRecoveryNotice ??= { reason: 'unreadable' };
                 return null;
             }
         } else {
@@ -195,18 +195,18 @@ async function readSettingsFromStorage(storagePath: string): Promise<ISettingsDa
                     code: 'MAIN_SETTINGS_OPERATION_FAILED',
                     cause: err,
                 },
-                {error: getErrorMessage(err)},
+                { error: getErrorMessage(err) },
             );
             // An EIO or a permission blip can be transient, and quarantining renames
             // the file away: one bad boot would become permanently lost settings.
             // Boot on defaults, leave the file alone, and let the next launch retry.
-            settingsRecoveryNotice ??= {reason: 'unreadable'};
+            settingsRecoveryNotice ??= { reason: 'unreadable' };
             return null;
         }
     }
 
     try {
-        return applyElectronDefaults(v.parse(settingsFileSchema, JSON.parse(content) as unknown, {abortEarly: true}));
+        return applyElectronDefaults(v.parse(settingsFileSchema, JSON.parse(content) as unknown, { abortEarly: true }));
     } catch (err) {
         if (err instanceof UnsupportedSettingsSchemaError) {
             logger.error(
@@ -215,7 +215,7 @@ async function readSettingsFromStorage(storagePath: string): Promise<ISettingsDa
                     code: 'MAIN_SETTINGS_OPERATION_FAILED',
                     cause: err,
                 },
-                {error: getErrorMessage(err)},
+                { error: getErrorMessage(err) },
             );
             return recoverSettingsFromStorage(storagePath, 'unsupported');
         }
@@ -225,7 +225,7 @@ async function readSettingsFromStorage(storagePath: string): Promise<ISettingsDa
                 code: 'MAIN_SETTINGS_OPERATION_FAILED',
                 cause: err,
             },
-            {error: getErrorMessage(err)},
+            { error: getErrorMessage(err) },
         );
         return recoverSettingsFromStorage(storagePath, 'corrupt');
     }
@@ -235,7 +235,7 @@ export async function loadSettings(): Promise<ISettingsData> {
     const startedAt = Date.now();
     if (settingsCache) {
         if (STARTUP_TRACE_ENABLED) {
-            logger.info('[startup] loadSettings cache hit', {elapsedMs: Date.now() - startedAt});
+            logger.info('[startup] loadSettings cache hit', { elapsedMs: Date.now() - startedAt });
         }
         return cloneSettings(settingsCache);
     }
@@ -263,7 +263,7 @@ export async function loadSettings(): Promise<ISettingsData> {
         }
     }
     if (STARTUP_TRACE_ENABLED) {
-        logger.info('[startup] loadSettings file read complete', {elapsedMs: Date.now() - startedAt});
+        logger.info('[startup] loadSettings file read complete', { elapsedMs: Date.now() - startedAt });
     }
     return cloneSettings(withLatestConsent(parsed));
 }
@@ -302,14 +302,14 @@ function broadcastCommittedSettings(settings: ISettingsData) {
             window,
             SETTINGS_PLATFORM_FEATURE.eventChannels.onChanged,
             settings,
-            (error) => logger.debug('Failed to send settings change', {error: getErrorMessage(error)}),
+            (error) => logger.debug('Failed to send settings change', { error: getErrorMessage(error) }),
         );
     }
 }
 
 export async function updateSettings(
     mutate: TSettingsUpdater,
-    options: {diagnosticsConsentRevision?: number} = {},
+    options: { diagnosticsConsentRevision?: number } = {},
 ): Promise<ISettingsData> {
     return queueSettingsMutation(async () => {
         const generation = settingsCacheGeneration;

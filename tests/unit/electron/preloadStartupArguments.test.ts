@@ -1,9 +1,9 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import type {IHostResourceProfileSnapshot} from '@contracts/hostResourceProfile';
-import {encodeHostResourceProfileArgument} from '@electron/resources/hostResourceProfile';
-import {encodeDiagnosticsPolicyArgument} from '@electron/platform-ipc/coreContract';
-import {readHostEnvironmentArgument, readHostResourceProfileArgument} from '@electron/preload/startupArguments';
-import {HOST_ENVIRONMENT_ARGUMENT_PREFIX} from '@contracts/hostPlatformFeature';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { IHostResourceProfileSnapshot } from '@contracts/hostResourceProfile';
+import { encodeHostResourceProfileArgument } from '@electron/resources/hostResourceProfile';
+import { encodeDiagnosticsPolicyArgument } from '@electron/platform-ipc/coreContract';
+import { readHostEnvironmentArgument, readHostResourceProfileArgument } from '@electron/preload/startupArguments';
+import { HOST_ENVIRONMENT_ARGUMENT_PREFIX } from '@contracts/hostPlatformFeature';
 
 function encodeHostEnvironment(value: unknown) {
     return `${HOST_ENVIRONMENT_ARGUMENT_PREFIX}${Buffer.from(JSON.stringify(value), 'utf8').toString('base64url')}`;
@@ -20,7 +20,7 @@ describe('readHostResourceProfileArgument', () => {
             logicalCpus: 8,
             totalRamBytes: 24 * 1024 ** 3,
             safeMode: false,
-            gpuStatus: {webgl: 'enabled'},
+            gpuStatus: { webgl: 'enabled' },
             detectedTier: 'high',
             performanceMode: 'low',
             tier: 'low',
@@ -34,7 +34,7 @@ describe('readHostResourceProfileArgument', () => {
         const fresh = await import('@electron/preload/startupArguments');
 
         expect(fresh.readHostResourceProfileArgument(['electron', argument])).toEqual(profile);
-        expect(fresh.readDiagnosticsPolicyArgument([diagnosticsArgument])).toEqual({mode: 'granted'});
+        expect(fresh.readDiagnosticsPolicyArgument([diagnosticsArgument])).toEqual({ mode: 'granted' });
     });
 
     it('rejects malformed or duplicate profile arguments', () => {

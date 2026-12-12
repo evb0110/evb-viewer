@@ -1,5 +1,5 @@
-import type {IDocumentNavigationRequest, TDocumentNavigationTarget} from '@app/modules/document-viewer/public';
-import type {IScrollToPageOptions} from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/scrollToPageOptions';
+import type { IDocumentNavigationRequest, TDocumentNavigationTarget } from '@app/modules/document-viewer/public';
+import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/engine/pdf-outline-navigation/scrollToPageOptions';
 
 function clampRatio(value: number) {
     return Math.min(1, Math.max(0, value));
@@ -53,7 +53,9 @@ export function createPdfPageNavigationRequest(page: number, options: IScrollToP
     }
 
     return {
-        ...(source === 'search' && typeof options.searchNavigationId === 'number' ? {searchNavigationId: options.searchNavigationId} : {}),
+        ...(source === 'search' && typeof options.searchNavigationId === 'number'
+            ? { searchNavigationId: options.searchNavigationId }
+            : {}),
         target,
         alignment,
         readiness,

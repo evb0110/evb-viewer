@@ -1,32 +1,32 @@
-import {isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {createManagedScratchTempDir, removeManagedScratchTempDir} from '@electron/utils/managedScratchTemp';
-import {open, readFile, rm} from 'fs/promises';
-import {randomUUID} from 'crypto';
-import {dirname, extname, join} from 'path';
-import {fileURLToPath} from 'url';
+import { isWasmIntegrityError } from '@node-runtime/verifiedWasmLoader';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { createManagedScratchTempDir, removeManagedScratchTempDir } from '@electron/utils/managedScratchTemp';
+import { open, readFile, rm } from 'fs/promises';
+import { randomUUID } from 'crypto';
+import { dirname, extname, join } from 'path';
+import { fileURLToPath } from 'url';
 import {
     resolvePdfImageCombineLeaseResources,
     resolvePdfImageCombineThreads,
     runWithAdmittedExecutionTimeout,
 } from '@electron/native-tools/pdfImageCombineBudget';
-import {mainJobBroker, type IJobBrokerRunContext, type TTerminationProofSink} from '@electron/resources/jobBroker';
-import {createNativeFallbackTestError} from '@electron/native-tools/createNativeFallbackTestError';
-import {getErrorMessage} from '@electron/utils/error';
-import {createLogger} from '@electron/utils/createLogger';
-import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {exifOrientationRotationDegrees, readRasterImageMetadataByRangeAsync} from '@pdf-core/rasterImageMetadata';
-import {includesAsciiToken} from '@electron/utils/includesAsciiToken';
+import { mainJobBroker, type IJobBrokerRunContext, type TTerminationProofSink } from '@electron/resources/jobBroker';
+import { createNativeFallbackTestError } from '@electron/native-tools/createNativeFallbackTestError';
+import { getErrorMessage } from '@electron/utils/error';
+import { createLogger } from '@electron/utils/createLogger';
+import { abortErrorFromSignal, isAbortError } from '@electron/utils/abort';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+import { exifOrientationRotationDegrees, readRasterImageMetadataByRangeAsync } from '@pdf-core/rasterImageMetadata';
+import { includesAsciiToken } from '@electron/utils/includesAsciiToken';
 import {
     createPdfCombineOutputTooLargeError,
     isPdfCombineOutputTooLargeError,
     normalizePdfCombineOutputLimit,
     PDF_COMBINE_MAX_OUTPUT_BYTES,
 } from '@contracts/pdfCombineOutputPolicy';
-import type {TPdfImageCombineProgress} from '@contracts/pdfImageCombineProgress';
-import {runtimeConfig} from '@electron/runtimeConfig';
-import {runPdfImageCombineHostInWorker} from '@electron/native-tools/pdfImageCombineHostClient';
+import type { TPdfImageCombineProgress } from '@contracts/pdfImageCombineProgress';
+import { runtimeConfig } from '@electron/runtimeConfig';
+import { runPdfImageCombineHostInWorker } from '@electron/native-tools/pdfImageCombineHostClient';
 import {
     DEFAULT_HOST_COMBINE_MAX_INPUT_BYTES,
     PdfImageCombineHostNativeError,
@@ -141,7 +141,7 @@ async function readNativePdfOutputAfterSizeCheck(outputPath: string) {
 }
 
 async function handleInvalidNativePdfOutput<T>(outputPath: string, fallbackDetail: string, fallbackCause: unknown, fallbackValue: T) {
-    await rm(outputPath, {force: true}).catch(() => undefined);
+    await rm(outputPath, { force: true }).catch(() => undefined);
     const testFailure = createNativeFallbackTestError(
         runtimeConfig.test.nativePdfImageCombineEnabled,
         'Native image PDF combine',
@@ -175,14 +175,14 @@ async function validateNativePdfOutput<T>(
         if (output) {
             return output;
         }
-        logger.warn('Native image PDF combine produced invalid PDF output', {outputPath});
+        logger.warn('Native image PDF combine produced invalid PDF output', { outputPath });
         fallbackDetail = `native output at "${outputPath}" is not a structurally valid PDF`;
     } catch (error) {
         if (isPdfCombineOutputTooLargeError(error)) {
-            await rm(outputPath, {force: true}).catch(() => undefined);
+            await rm(outputPath, { force: true }).catch(() => undefined);
             throw error;
         }
-        logger.warn('Native image PDF combine output is unavailable', {outputPath, errorMessage: getErrorMessage(error)});
+        logger.warn('Native image PDF combine output is unavailable', { outputPath, errorMessage: getErrorMessage(error) });
         fallbackDetail = `native output at "${outputPath}" could not be read`;
         fallbackCause = error;
     }
@@ -256,7 +256,7 @@ async function readJpegRotationDegrees(inputPath: string, signal?: AbortSignal) 
                 throw abortErrorFromSignal(signal);
             }
             const bytes = Buffer.alloc(length);
-            const {bytesRead} = await handle.read(bytes, 0, length, offset);
+            const { bytesRead } = await handle.read(bytes, 0, length, offset);
             return bytes.subarray(0, bytesRead);
         });
         return exifOrientationRotationDegrees(metadata?.orientation ?? 1);
@@ -322,11 +322,11 @@ export async function tryBuildOptimizedPdfWithNativeImageCombiner(
             inputPaths: imagePaths,
             defaultDpi: Math.round(dpi),
             outputMode: 'memory',
-            ...(onPageProcessed ? {onProgress: (progress) => onPageProcessed(progress.processed, progress.total)} : {}),
-            ...(options.brokerRun === undefined ? {} : {brokerRun: options.brokerRun}),
-            ...(options.combineThreads === undefined ? {} : {combineThreads: options.combineThreads}),
+            ...(onPageProcessed ? { onProgress: (progress) => onPageProcessed(progress.processed, progress.total) } : {}),
+            ...(options.brokerRun === undefined ? {} : { brokerRun: options.brokerRun }),
+            ...(options.combineThreads === undefined ? {} : { combineThreads: options.combineThreads }),
             onTerminationProof: wrappedOnTerminationProof,
-            ...(options.signal === undefined ? {} : {signal: options.signal}),
+            ...(options.signal === undefined ? {} : { signal: options.signal }),
         });
         if (!ok) {
             return null;
@@ -371,7 +371,7 @@ async function writePdfWithHostWasmCombiner(inputPaths: string[], outputPath: st
             inputPaths,
         });
         if (!ok) {
-            await rm(outputPath, {force: true}).catch(() => undefined);
+            await rm(outputPath, { force: true }).catch(() => undefined);
             return false;
         }
         return await validateNativePdfOutputFile(outputPath, normalizeOutputLimit(options?.maxOutputBytes, options?.outputMode));
@@ -381,7 +381,7 @@ async function writePdfWithHostWasmCombiner(inputPaths: string[], outputPath: st
             getUnprovenNativeTerminationDetail(error) === undefined &&
             error.message.startsWith('Native image PDF combine fallback is not allowed in tests:')
         ) {
-            await rm(outputPath, {force: true}).catch(() => undefined);
+            await rm(outputPath, { force: true }).catch(() => undefined);
         }
         throw error;
     }
@@ -416,7 +416,7 @@ export async function writePdfWithNativeImageCombineManifest(
             timeoutMs: options?.timeoutMs ?? NATIVE_PDF_IMAGE_COMBINE_TIMEOUT_MS,
         });
         if (!ok) {
-            await rm(outputPath, {force: true}).catch(() => undefined);
+            await rm(outputPath, { force: true }).catch(() => undefined);
             return false;
         }
         return await validateNativePdfOutputFile(outputPath, normalizeOutputLimit(options?.maxOutputBytes, options?.outputMode));
@@ -426,7 +426,7 @@ export async function writePdfWithNativeImageCombineManifest(
             getUnprovenNativeTerminationDetail(error) === undefined &&
             error.message.startsWith('Native image PDF combine fallback is not allowed in tests:')
         ) {
-            await rm(outputPath, {force: true}).catch(() => undefined);
+            await rm(outputPath, { force: true }).catch(() => undefined);
         }
         throw error;
     }
@@ -458,7 +458,7 @@ async function runHostWasmPdfCombine(
     const executeCombine = async (effectiveBrokerRun: IJobBrokerRunContext) => {
         const onTerminationProof = forwardTerminationProof({
             brokerRun: effectiveBrokerRun,
-            ...(options.onTerminationProof === undefined ? {} : {onTerminationProof: options.onTerminationProof}),
+            ...(options.onTerminationProof === undefined ? {} : { onTerminationProof: options.onTerminationProof }),
         });
         // Derive maxWorkers explicitly from the admitted broker lease so a
         // 1-CPU-token leaf lease never oversubscribes CPU tokens across parallel workers.
@@ -472,20 +472,20 @@ async function runHostWasmPdfCombine(
             await runPdfImageCombineHostInWorker({
                 wasmPath,
                 outputPath,
-                ...(options.inputPaths === undefined ? {} : {inputPaths: options.inputPaths}),
-                ...(options.compactManifestPath === undefined ? {} : {compactManifestPath: options.compactManifestPath}),
-                ...(options.provenanceStampHex === undefined ? {} : {provenanceStampHex: options.provenanceStampHex}),
-                ...(options.imagePageWidthPoints === undefined ? {} : {imagePageWidthPoints: options.imagePageWidthPoints}),
-                ...(options.rotationDegrees === undefined ? {} : {rotationDegrees: options.rotationDegrees}),
-                ...(options.defaultDpi === undefined ? {} : {defaultDpi: options.defaultDpi}),
-                ...(maxPages === undefined ? {} : {maxPages}),
+                ...(options.inputPaths === undefined ? {} : { inputPaths: options.inputPaths }),
+                ...(options.compactManifestPath === undefined ? {} : { compactManifestPath: options.compactManifestPath }),
+                ...(options.provenanceStampHex === undefined ? {} : { provenanceStampHex: options.provenanceStampHex }),
+                ...(options.imagePageWidthPoints === undefined ? {} : { imagePageWidthPoints: options.imagePageWidthPoints }),
+                ...(options.rotationDegrees === undefined ? {} : { rotationDegrees: options.rotationDegrees }),
+                ...(options.defaultDpi === undefined ? {} : { defaultDpi: options.defaultDpi }),
+                ...(maxPages === undefined ? {} : { maxPages }),
                 maxInputBytes,
                 maxOutputBytes,
                 allowLargeOutput,
                 maxWorkers,
-                ...(options.onProgress === undefined ? {} : {onProgress: options.onProgress}),
-                ...(executionSignal === undefined ? {} : {signal: executionSignal}),
-                ...(onTerminationProof === undefined ? {} : {onTerminationProof}),
+                ...(options.onProgress === undefined ? {} : { onProgress: options.onProgress }),
+                ...(executionSignal === undefined ? {} : { signal: executionSignal }),
+                ...(onTerminationProof === undefined ? {} : { onTerminationProof }),
             });
         };
         if (timeoutMs !== undefined) {
@@ -513,7 +513,7 @@ async function runHostWasmPdfCombine(
                 typeof options.combineThreads === 'number' && Number.isFinite(options.combineThreads) && options.combineThreads >= 1
                     ? Math.min(capacity.cpuTokens, Math.trunc(options.combineThreads))
                     : 1;
-            const {resources} = resolvePdfImageCombineLeaseResources({
+            const { resources } = resolvePdfImageCombineLeaseResources({
                 capacity: {
                     ...capacity,
                     cpuTokens: requestedCpuBudget,
@@ -527,7 +527,7 @@ async function runHostWasmPdfCombine(
                     priority: 'user',
                     memoryAdmissionTimeoutMs: null,
                     resources,
-                    ...(options.signal ? {signal: options.signal} : {}),
+                    ...(options.signal ? { signal: options.signal } : {}),
                 },
                 (leafBrokerRun) => executeCombine(leafBrokerRun),
             );
@@ -561,7 +561,7 @@ async function runHostWasmPdfCombine(
         if (failure) {
             throw failure;
         }
-        logger.warn('Host WASM PDF image combine failed', {detail});
+        logger.warn('Host WASM PDF image combine failed', { detail });
         return false;
     }
 }

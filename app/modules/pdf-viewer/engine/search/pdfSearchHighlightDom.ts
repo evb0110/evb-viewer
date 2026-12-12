@@ -3,9 +3,9 @@ import {
     getRelevantHighlightMatches,
     type IPdfSearchHighlightMatchRange,
 } from '@app/modules/pdf-viewer/engine/search/pdfSearchHighlightMatchRange';
-import {assembleSearchablePageText, findPdfSearchMatches, mapAssembledSearchablePageTextRange} from '@pdf-core';
-import {restorePdfRtlItemTexts} from '@pdf-core/pdfTextItems';
-import type {IAssembledSearchablePageText, IPdfSearchUtf16Range, ISearchMatchOptions} from '@contracts/search';
+import { assembleSearchablePageText, findPdfSearchMatches, mapAssembledSearchablePageTextRange } from '@pdf-core';
+import { restorePdfRtlItemTexts } from '@pdf-core/pdfTextItems';
+import type { IAssembledSearchablePageText, IPdfSearchUtf16Range, ISearchMatchOptions } from '@contracts/search';
 
 export type TTextLayerRun =
     | {
@@ -93,12 +93,12 @@ function assembleLogicalTextLayerText(index: ITextLayerIndexCacheEntry): IAssemb
                       },
             );
         }
-        return text ? [{text}] : [];
+        return text ? [{ text }] : [];
     });
     const assembled = assembleSearchablePageText(items);
     return {
         ...assembled,
-        sourceOffsets: assembled.sourceOffsets.map(({startOffset, endOffset}) => {
+        sourceOffsets: assembled.sourceOffsets.map(({ startOffset, endOffset }) => {
             const layerOffset = layerRanges[startOffset]?.startOffset ?? index.text.length;
             return endOffset > startOffset
                 ? layerRanges[startOffset]!
@@ -428,7 +428,7 @@ export function resetTextLayerMappedText(textLayerDiv: HTMLElement) {
 }
 
 export function buildRunMatchOverlaps(runs: TTextLayerRun[], matches: IHighlightMatchRange[]): IHighlightMatchRange[][] {
-    const overlaps = Array.from({length: runs.length}, () => [] as IHighlightMatchRange[]);
+    const overlaps = Array.from({ length: runs.length }, () => [] as IHighlightMatchRange[]);
 
     if (runs.length === 0 || matches.length === 0) {
         return overlaps;
@@ -476,7 +476,7 @@ export function buildRunMatchOverlaps(runs: TTextLayerRun[], matches: IHighlight
     return overlaps;
 }
 
-function getPdfHighlightSegmentClass(run: Extract<TTextLayerRun, {kind: 'span'}>, match: IHighlightMatchRange) {
+function getPdfHighlightSegmentClass(run: Extract<TTextLayerRun, { kind: 'span' }>, match: IHighlightMatchRange) {
     const startsInRun = match.start >= run.startOffset && match.start < run.endOffset;
     const endsInRun = match.end > run.startOffset && match.end <= run.endOffset;
 
@@ -493,7 +493,7 @@ function getPdfHighlightSegmentClass(run: Extract<TTextLayerRun, {kind: 'span'}>
 }
 
 export function highlightTextRun(
-    run: Extract<TTextLayerRun, {kind: 'span'}>,
+    run: Extract<TTextLayerRun, { kind: 'span' }>,
     matches: IHighlightMatchRange[],
     highlightClass: string,
     highlightCurrentClass: string,
@@ -526,7 +526,7 @@ export function highlightTextRun(
     const boundaries = [
         ...new Set(
             relevantMatches.flatMap((match) => {
-                const {start, end} = getHighlightMatchBoundsInSpan(text.length, run.startOffset, match);
+                const { start, end } = getHighlightMatchBoundsInSpan(text.length, run.startOffset, match);
                 return [start, end];
             }),
         ),

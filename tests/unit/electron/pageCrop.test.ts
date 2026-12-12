@@ -1,11 +1,11 @@
-import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
+import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
 import type * as TViMockJobBroker from '@electron/resources/jobBroker';
-import {mkdtemp, readFile, rm, writeFile} from 'fs/promises';
-import {tmpdir} from 'os';
-import {join} from 'path';
-import {PDFDocument, PDFName} from 'pdf-lib';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
+import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { PDFDocument, PDFName } from 'pdf-lib';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
 
 const mocks = vi.hoisted(() => ({
     broker: null as InstanceType<typeof TViMockJobBroker.JobBroker> | null,
@@ -54,14 +54,14 @@ vi.mock('fs/promises', async () => {
 vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
     runDesktopPageOpsWasm: (...args: unknown[]) => mocks.runDesktopPageOpsWasm(...args),
 }));
-vi.mock('@electron/features/page-ops/main/resolveNativePageOpsPath', () => ({resolveNativePageOpsPath: () => mocks.nativePageOpsPath}));
+vi.mock('@electron/features/page-ops/main/resolveNativePageOpsPath', () => ({ resolveNativePageOpsPath: () => mocks.nativePageOpsPath }));
 
-const {JobBroker} = await import('@electron/resources/jobBroker');
-const {cropPages, removeCropFromPages} = await import('@electron/features/page-ops/main/crop');
+const { JobBroker } = await import('@electron/resources/jobBroker');
+const { cropPages, removeCropFromPages } = await import('@electron/features/page-ops/main/crop');
 
-const originalEnv = {...process.env};
+const originalEnv = { ...process.env };
 
-async function createPdf(path: string, options?: {inheritedCropBox?: [number, number, number, number]}) {
+async function createPdf(path: string, options?: { inheritedCropBox?: [number, number, number, number] }) {
     const pdfDoc = await PDFDocument.create();
     const page = pdfDoc.addPage([200, 100]);
 
@@ -86,13 +86,13 @@ describe('page crop operations', () => {
         });
         mocks.readFileCount = 0;
         mocks.nativePageOpsPath = null;
-        process.env = {...originalEnv};
+        process.env = { ...originalEnv };
         tempDir = await mkdtemp(join(tmpdir(), 'page-crop-test-'));
         pdfPath = join(tempDir, 'sample.pdf');
     });
 
     afterEach(async () => {
-        process.env = {...originalEnv};
+        process.env = { ...originalEnv };
         if (tempDir) {
             await rm(tempDir, {
                 recursive: true,
@@ -111,7 +111,7 @@ describe('page crop operations', () => {
             }
             capturedRequest = args;
             await writeFile(args.outputPath, '%PDF-1.7\nnative crop');
-            return {report: {}};
+            return { report: {} };
         });
         const loadSpy = vi.spyOn(PDFDocument, 'load');
         let javaScriptParseCount = 0;
@@ -129,7 +129,7 @@ describe('page crop operations', () => {
         }
 
         expect(javaScriptParseCount).toBe(0);
-        expect(capturedRequest).toMatchObject({kind: 'saveMutations', inputPath: pdfPath, outputPath: pdfPath, mode: 'in-place'});
+        expect(capturedRequest).toMatchObject({ kind: 'saveMutations', inputPath: pdfPath, outputPath: pdfPath, mode: 'in-place' });
         expect(capturedRequest?.mutations).toEqual({
             pageCrops: [
                 {
@@ -169,7 +169,7 @@ describe('page crop operations', () => {
             async (
                 _binaryPath: string,
                 _args: TDesktopPageOpsRequest,
-                options: {brokerRun?: {onTerminationProof?: (proof: Promise<boolean>) => void}},
+                options: { brokerRun?: { onTerminationProof?: (proof: Promise<boolean>) => void } },
             ) => {
                 options.brokerRun?.onTerminationProof?.(Promise.resolve(false));
                 throw unproven;
@@ -183,7 +183,7 @@ describe('page crop operations', () => {
         });
         expect(mocks.broker!.getSnapshot()).toMatchObject({
             active: 1,
-            used: {nativeProcesses: 1},
+            used: { nativeProcesses: 1 },
         });
     });
 });

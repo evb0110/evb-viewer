@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, reactive, ref} from 'vue';
-import type {IAnnotationNotePosition} from '@app/types/annotationNoteWindow';
-import type {IAnnotationNoteWindowEntry} from '@app/modules/workspace-shell/annotations/annotationNoteWindowEntry';
-import {createAnnotationOverlayRuntime} from '@app/modules/workspace-shell/annotations/createAnnotationOverlayRuntime';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, reactive, ref } from 'vue';
+import type { IAnnotationNotePosition } from '@app/types/annotationNoteWindow';
+import type { IAnnotationNoteWindowEntry } from '@app/modules/workspace-shell/annotations/annotationNoteWindowEntry';
+import { createAnnotationOverlayRuntime } from '@app/modules/workspace-shell/annotations/createAnnotationOverlayRuntime';
 
 const disposals: Array<() => void> = [];
 
@@ -264,10 +264,10 @@ describe('createAnnotationOverlayRuntime', () => {
         const harness = setupViewportHarness(1);
         harness.setViewportRect(new DOMRect(280, 94, 900, 696));
         Object.defineProperties(harness.viewportRoot, {
-            clientLeft: {configurable: true, value: 15},
-            clientTop: {configurable: true, value: 2},
-            clientWidth: {configurable: true, value: 870},
-            clientHeight: {configurable: true, value: 692},
+            clientLeft: { configurable: true, value: 15 },
+            clientTop: { configurable: true, value: 2 },
+            clientWidth: { configurable: true, value: 870 },
+            clientHeight: { configurable: true, value: 692 },
         });
         harness.notes.push(
             createNoteEntry({

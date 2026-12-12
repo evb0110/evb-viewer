@@ -1,10 +1,10 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {ref} from 'vue';
-import {LOCALE_MESSAGES, type TLocale} from '@i18n-app';
-import {formatTranslationLeaf, getNestedTranslationLeaf} from '@i18n-core';
-import type {IAppUpdateStatus} from '@contracts/updatesPlatformFeature';
-import type {IPlatformApi} from '@contracts/platformApi';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ref } from 'vue';
+import { LOCALE_MESSAGES, type TLocale } from '@i18n-app';
+import { formatTranslationLeaf, getNestedTranslationLeaf } from '@i18n-core';
+import type { IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
+import type { IPlatformApi } from '@contracts/platformApi';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 
 const locale = ref<TLocale>('en');
 vi.mock('@app/composables/useTypedI18n', () => ({
@@ -18,7 +18,7 @@ const browserLoggerErrorMock = vi.hoisted(() => vi.fn());
 
 let platformApi: IPlatformApi = createElectronPlatformApiFixture();
 
-vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => platformApi}));
+vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
 
 vi.mock('@app/utils/browserLogger', () => ({
     BrowserLogger: {
@@ -62,7 +62,7 @@ describe('useAppUpdates', () => {
                         origin: 'manual',
                         requestedHere: true,
                     });
-                    return {started: false};
+                    return { started: false };
                 }),
                 onStatus: vi.fn((callback: (status: IAppUpdateStatus) => void) => {
                     statusListener = callback;
@@ -70,9 +70,9 @@ describe('useAppUpdates', () => {
                 }),
             },
         }).updates;
-        platformApi = createElectronPlatformApiFixture({updates: updatesCapability});
+        platformApi = createElectronPlatformApiFixture({ updates: updatesCapability });
 
-        const {useAppUpdates} = await import('@app/composables/useAppUpdates');
+        const { useAppUpdates } = await import('@app/composables/useAppUpdates');
         const updates = useAppUpdates();
 
         await updates.checkForUpdates();
@@ -120,9 +120,9 @@ describe('useAppUpdates', () => {
                 }),
             },
         }).updates;
-        platformApi = createElectronPlatformApiFixture({updates: updatesCapability});
+        platformApi = createElectronPlatformApiFixture({ updates: updatesCapability });
 
-        const {useAppUpdates} = await import('@app/composables/useAppUpdates');
+        const { useAppUpdates } = await import('@app/composables/useAppUpdates');
         const updates = useAppUpdates();
         const initializedPromise = updates.ensureInitialized();
 
@@ -154,9 +154,9 @@ describe('useAppUpdates', () => {
                 }),
             },
         }).updates;
-        platformApi = createElectronPlatformApiFixture({updates: updatesCapability});
+        platformApi = createElectronPlatformApiFixture({ updates: updatesCapability });
 
-        const {useAppUpdates} = await import('@app/composables/useAppUpdates');
+        const { useAppUpdates } = await import('@app/composables/useAppUpdates');
         const updates = useAppUpdates();
         await updates.ensureInitialized();
         const pushToAskingWindow = (status: Pick<IAppUpdateStatus, 'phase'> & Partial<IAppUpdateStatus>) => {
@@ -170,14 +170,14 @@ describe('useAppUpdates', () => {
             });
         };
 
-        pushToAskingWindow({phase: 'available'});
+        pushToAskingWindow({ phase: 'available' });
         expect(updates.dialog.value.open).toBe(true);
 
-        pushToAskingWindow({phase: 'checking'});
+        pushToAskingWindow({ phase: 'checking' });
         expect(updates.isCheckInProgress.value).toBe(true);
         expect(updates.dialog.value.open).toBe(false);
 
-        pushToAskingWindow({phase: 'available'});
+        pushToAskingWindow({ phase: 'available' });
         expect(updates.isCheckInProgress.value).toBe(false);
         expect(updates.dialog.value.open).toBe(true);
 
@@ -227,7 +227,7 @@ describe('useAppUpdates', () => {
 
     it('opens an automatic offer only on request and starts the download only on request', async () => {
         let statusListener: ((status: IAppUpdateStatus) => void) | null = null;
-        const download = vi.fn(async () => ({started: true}));
+        const download = vi.fn(async () => ({ started: true }));
         const updatesCapability = createElectronPlatformApiFixture({
             updates: {
                 download,
@@ -237,9 +237,9 @@ describe('useAppUpdates', () => {
                 }),
             },
         }).updates;
-        platformApi = createElectronPlatformApiFixture({updates: updatesCapability});
+        platformApi = createElectronPlatformApiFixture({ updates: updatesCapability });
 
-        const {useAppUpdates} = await import('@app/composables/useAppUpdates');
+        const { useAppUpdates } = await import('@app/composables/useAppUpdates');
         const updates = useAppUpdates();
         await updates.ensureInitialized();
 
@@ -276,9 +276,9 @@ describe('useAppUpdates', () => {
                 }),
             },
         }).updates;
-        platformApi = createElectronPlatformApiFixture({updates: updatesCapability});
+        platformApi = createElectronPlatformApiFixture({ updates: updatesCapability });
 
-        const {useAppUpdates} = await import('@app/composables/useAppUpdates');
+        const { useAppUpdates } = await import('@app/composables/useAppUpdates');
         const updates = useAppUpdates();
         await updates.ensureInitialized();
         const offer: IAppUpdateStatus = {
@@ -316,9 +316,9 @@ describe('useAppUpdates', () => {
                 }),
             },
         }).updates;
-        platformApi = createElectronPlatformApiFixture({updates: updatesCapability});
+        platformApi = createElectronPlatformApiFixture({ updates: updatesCapability });
 
-        const {useAppUpdates} = await import('@app/composables/useAppUpdates');
+        const { useAppUpdates } = await import('@app/composables/useAppUpdates');
         const updates = useAppUpdates();
         await updates.ensureInitialized();
         const failedStatus: IAppUpdateStatus = {
@@ -366,10 +366,10 @@ describe('useAppUpdates', () => {
             message: null,
         };
         const getState = vi.fn().mockRejectedValueOnce(new Error('first failure')).mockResolvedValueOnce(unsupportedStatus);
-        const updatesCapability = createElectronPlatformApiFixture({updates: {getState}}).updates;
-        platformApi = createElectronPlatformApiFixture({updates: updatesCapability});
+        const updatesCapability = createElectronPlatformApiFixture({ updates: { getState } }).updates;
+        platformApi = createElectronPlatformApiFixture({ updates: updatesCapability });
 
-        const {useAppUpdates} = await import('@app/composables/useAppUpdates');
+        const { useAppUpdates } = await import('@app/composables/useAppUpdates');
         const updates = useAppUpdates();
 
         await expect(updates.ensureInitialized()).resolves.toBe(false);
@@ -393,7 +393,7 @@ describe('useAppUpdates', () => {
                 },
             },
         });
-        const {useAppUpdates} = await import('@app/composables/useAppUpdates');
+        const { useAppUpdates } = await import('@app/composables/useAppUpdates');
         const ui = useAppUpdates();
         const initialized = ui.ensureInitialized();
         requireStatusListener(listener)({
@@ -423,8 +423,8 @@ describe('useAppUpdates', () => {
     });
 
     it('isolates shell-provided updater owners and disposes the platform subscription cleanly', async () => {
-        const {createSSRApp, defineComponent, h} = await import('vue');
-        const {renderToString} = await import('vue/server-renderer');
+        const { createSSRApp, defineComponent, h } = await import('vue');
+        const { renderToString } = await import('vue/server-renderer');
         const unsubscribers = [vi.fn(), vi.fn()];
         const listeners: Array<(status: IAppUpdateStatus) => void> = [];
         const pendingGetState = Promise.withResolvers<IAppUpdateStatus>();
@@ -455,7 +455,7 @@ describe('useAppUpdates', () => {
             },
         });
 
-        const {provideAppUpdates, useAppUpdates} = await import('@app/composables/useAppUpdates');
+        const { provideAppUpdates, useAppUpdates } = await import('@app/composables/useAppUpdates');
 
         let ownerA!: ReturnType<typeof provideAppUpdates>;
         let childA!: ReturnType<typeof useAppUpdates>;
@@ -535,7 +535,7 @@ describe('useAppUpdates', () => {
             },
         });
 
-        const {createAppUpdatesOwner, useAppUpdates} = await import('@app/composables/useAppUpdates');
+        const { createAppUpdatesOwner, useAppUpdates } = await import('@app/composables/useAppUpdates');
 
         const owner = createAppUpdatesOwner();
         await owner.ensureInitialized();
@@ -563,7 +563,7 @@ describe('useAppUpdates', () => {
         });
         const onUnmountCleanups: Array<() => void> = [];
         vi.stubGlobal('tryUseNuxtApp', () => ({
-            vueApp: {onUnmount: (cleanup: () => void) => onUnmountCleanups.push(cleanup)},
+            vueApp: { onUnmount: (cleanup: () => void) => onUnmountCleanups.push(cleanup) },
         }));
         try {
             const standaloneUpdates = useAppUpdates();

@@ -1,20 +1,20 @@
-import {useFailureToast} from '@app/composables/useFailureToast';
-import {captureFailureForPresentation} from '@app/utils/failureReporter';
-import type {Ref} from 'vue';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {TDocumentRef} from '@contracts/documentRef';
+import { useFailureToast } from '@app/composables/useFailureToast';
+import { captureFailureForPresentation } from '@app/utils/failureReporter';
+import type { Ref } from 'vue';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { TDocumentRef } from '@contracts/documentRef';
 import * as VueUse from '@vueuse/core';
-import {BrowserLogger} from '@app/utils/browserLogger';
+import { BrowserLogger } from '@app/utils/browserLogger';
 import type * as WorkspaceOrchestration from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
-import type {TPageAnnotationActionsPdfViewer} from '@app/modules/workspace-shell/composables/pageAnnotationActionsPdfViewer';
-import type {IAnnotationCommentSummary, IAnnotationModifiedPayload, TAnnotationTool} from '@app/types/annotations';
-import {annotationIdForSummary} from '@app/modules/pdf-viewer/public';
-import {getAnnotationPageNumber} from '@app/modules/workspace-shell/annotations/getAnnotationPageNumber';
-import {withOpenedAnnotationNoteCreationTimestamp} from '@app/modules/workspace-shell/annotations/withOpenedAnnotationNoteCreationTimestamp';
-import {pickPageAnnotationImageFile} from '@app/modules/workspace-shell/annotations/pickPageAnnotationImageFile';
-import {readPageAnnotationImageFileFromClipboard} from '@app/modules/workspace-shell/annotations/readPageAnnotationImageFileFromClipboard';
-import {createPageAnnotationDeleteActions} from '@app/modules/workspace-shell/composables/createPageAnnotationDeleteActions';
-import {deleteAnnotationById} from '@app/modules/workspace-shell/annotations/deleteAnnotationById';
+import type { TPageAnnotationActionsPdfViewer } from '@app/modules/workspace-shell/composables/pageAnnotationActionsPdfViewer';
+import type { IAnnotationCommentSummary, IAnnotationModifiedPayload, TAnnotationTool } from '@app/types/annotations';
+import { annotationIdForSummary } from '@app/modules/pdf-viewer/public';
+import { getAnnotationPageNumber } from '@app/modules/workspace-shell/annotations/getAnnotationPageNumber';
+import { withOpenedAnnotationNoteCreationTimestamp } from '@app/modules/workspace-shell/annotations/withOpenedAnnotationNoteCreationTimestamp';
+import { pickPageAnnotationImageFile } from '@app/modules/workspace-shell/annotations/pickPageAnnotationImageFile';
+import { readPageAnnotationImageFileFromClipboard } from '@app/modules/workspace-shell/annotations/readPageAnnotationImageFileFromClipboard';
+import { createPageAnnotationDeleteActions } from '@app/modules/workspace-shell/composables/createPageAnnotationDeleteActions';
+import { deleteAnnotationById } from '@app/modules/workspace-shell/annotations/deleteAnnotationById';
 
 interface IPageAnnotationActionsDeps {
     pdfViewerRef: Ref<TPageAnnotationActionsPdfViewer | null>;
@@ -47,7 +47,7 @@ interface IPageAnnotationActionsDeps {
     }) => void;
     handleAnnotationToolChange: (
         tool: TAnnotationTool,
-        interaction?: {sidebarTab?: WorkspaceOrchestration.TPdfSidebarTab},
+        interaction?: { sidebarTab?: WorkspaceOrchestration.TPdfSidebarTab },
     ) => boolean | Promise<boolean>;
     openAnnotationNoteWindow: (comment: IAnnotationCommentSummary) => void;
     setAnnotationNoteWindowError: (annotationId: string, error: string | null) => void;
@@ -59,10 +59,10 @@ interface IPageAnnotationActionsDeps {
 }
 
 export const usePageAnnotationActions = (deps: IPageAnnotationActionsDeps) => {
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
     const toast = useToast();
-    const {presentFailureToast} = useFailureToast();
-    const {copy: copyClipboardText} = VueUse.useClipboard();
+    const { presentFailureToast } = useFailureToast();
+    const { copy: copyClipboardText } = VueUse.useClipboard();
 
     const {
         pdfViewerRef,
@@ -88,7 +88,7 @@ export const usePageAnnotationActions = (deps: IPageAnnotationActionsDeps) => {
         () => {
             imageRequestGeneration += 1;
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
 
     async function handleCommentSelection() {
@@ -107,7 +107,7 @@ export const usePageAnnotationActions = (deps: IPageAnnotationActionsDeps) => {
         if (!pdfViewerRef.value) {
             return;
         }
-        if (!deps.isMutationLocked?.value && (await handleAnnotationToolChange('select', {sidebarTab: 'annotations'})) === false) {
+        if (!deps.isMutationLocked?.value && (await handleAnnotationToolChange('select', { sidebarTab: 'annotations' })) === false) {
             return;
         }
         annotationActiveCommentStableKey.value = annotationIdForSummary(comment);
@@ -201,7 +201,7 @@ export const usePageAnnotationActions = (deps: IPageAnnotationActionsDeps) => {
     function updateTextMarkupColorWithHistory(comment: IAnnotationCommentSummary, color: string) {
         const previousColor = resolveContextTextMarkupUndoColor(comment);
         const previousColorEdited = comment.colorEdited === true;
-        const didUpdate = applyContextTextMarkupColorUpdate(comment, color, {sourceColor: previousColor});
+        const didUpdate = applyContextTextMarkupColorUpdate(comment, color, { sourceColor: previousColor });
         if (previousColor && normalizeTextMarkupColorValue(previousColor) !== normalizeTextMarkupColorValue(color)) {
             pdfViewerRef.value?.registerAnnotationHistoryCommand?.({
                 cmd: () => {
@@ -212,7 +212,7 @@ export const usePageAnnotationActions = (deps: IPageAnnotationActionsDeps) => {
                             colorEdited: true,
                         },
                         color,
-                        {sourceColor: previousColor},
+                        { sourceColor: previousColor },
                     );
                 },
                 undo: () => {
@@ -242,7 +242,7 @@ export const usePageAnnotationActions = (deps: IPageAnnotationActionsDeps) => {
         if (comment.annotationKind === 'shape' && comment.appAnnotationId) {
             // Shapes reuse the selection property command, which owns its history entry.
             if (pdfViewerRef.value?.selectAnnotationById?.(comment.appAnnotationId)) {
-                void Promise.resolve(pdfViewerRef.value.updateSelectedAnnotationProperties?.({color})).catch((error) =>
+                void Promise.resolve(pdfViewerRef.value.updateSelectedAnnotationProperties?.({ color })).catch((error) =>
                     BrowserLogger.debug('annotations', 'Failed to update shape color', error),
                 );
             }
@@ -252,7 +252,7 @@ export const usePageAnnotationActions = (deps: IPageAnnotationActionsDeps) => {
         closeAnnotationContextMenu();
     }
 
-    async function handleShapeContextMenu(payload: {shapeId: string; clientX: number; clientY: number}) {
+    async function handleShapeContextMenu(payload: { shapeId: string; clientX: number; clientY: number }) {
         closeAnnotationContextMenu();
         if ((await handleAnnotationToolChange('select')) === false) {
             return;
@@ -300,7 +300,7 @@ export const usePageAnnotationActions = (deps: IPageAnnotationActionsDeps) => {
         pageNumber?: number | null,
         pageX?: number | null,
         pageY?: number | null,
-        existingImage?: {appAnnotationId: string} | null,
+        existingImage?: { appAnnotationId: string } | null,
     ): Promise<boolean> {
         const viewer = pdfViewerRef.value;
         if (!viewer) {
@@ -317,8 +317,8 @@ export const usePageAnnotationActions = (deps: IPageAnnotationActionsDeps) => {
         }
         return viewer.startImagePlacement(file, {
             pageNumber: requirePageNumber(targetPageNumber),
-            ...(pageX !== undefined ? {pageX} : {}),
-            ...(pageY !== undefined ? {pageY} : {}),
+            ...(pageX !== undefined ? { pageX } : {}),
+            ...(pageY !== undefined ? { pageY } : {}),
             ...(existingImage ?? {}),
         });
     }
@@ -327,7 +327,7 @@ export const usePageAnnotationActions = (deps: IPageAnnotationActionsDeps) => {
         pageNumber?: number | null,
         pageX?: number | null,
         pageY?: number | null,
-        existingImage?: {appAnnotationId: string} | null,
+        existingImage?: { appAnnotationId: string } | null,
     ) {
         try {
             await placeImageAt(pickPageAnnotationImageFile, pageNumber, pageX, pageY, existingImage);
@@ -340,7 +340,7 @@ export const usePageAnnotationActions = (deps: IPageAnnotationActionsDeps) => {
         pageNumber?: number | null,
         pageX?: number | null,
         pageY?: number | null,
-        existingImage?: {appAnnotationId: string} | null,
+        existingImage?: { appAnnotationId: string } | null,
     ): Promise<boolean> {
         try {
             return await placeImageAt(readPageAnnotationImageFileFromClipboard, pageNumber, pageX, pageY, existingImage);
@@ -389,7 +389,7 @@ export const usePageAnnotationActions = (deps: IPageAnnotationActionsDeps) => {
             presentFailureToast({
                 ...captureFailureForPresentation({
                     code: 'RENDERER_WORKSPACE_OPERATION_FAILED',
-                    local: {source: 'annotations', message: 'Failed to copy annotation text to clipboard', cause: error},
+                    local: { source: 'annotations', message: 'Failed to copy annotation text to clipboard', cause: error },
                 }),
                 title: t('assistant.copyFailed'),
             });
@@ -432,13 +432,13 @@ export const usePageAnnotationActions = (deps: IPageAnnotationActionsDeps) => {
         isCreatingContextMenuFreeNote = true;
         closeAnnotationContextMenu();
         try {
-            await pdfViewerRef.value.commentAtPoint(requirePageNumber(pageNumber), pageX, pageY, {preferTextAnchor: false});
+            await pdfViewerRef.value.commentAtPoint(requirePageNumber(pageNumber), pageX, pageY, { preferTextAnchor: false });
         } catch (error) {
             BrowserLogger.warn('note-placement', 'Failed to create note from annotation context menu', error);
             presentFailureToast({
                 ...captureFailureForPresentation({
                     code: 'RENDERER_WORKSPACE_OPERATION_FAILED',
-                    local: {source: 'note-placement', message: 'Failed to create note from annotation context menu', cause: error},
+                    local: { source: 'note-placement', message: 'Failed to create note from annotation context menu', cause: error },
                 }),
                 title: t('errors.annotation.create'),
             });
@@ -464,11 +464,11 @@ export const usePageAnnotationActions = (deps: IPageAnnotationActionsDeps) => {
             pageNumber: comment.pageNumber,
             pageX: markerRect ? markerRect.left + markerRect.width / 2 : annotationContextMenu.value.pageX,
             pageY: markerRect ? markerRect.top + markerRect.height / 2 : annotationContextMenu.value.pageY,
-            identity: {appAnnotationId: comment.appAnnotationId},
+            identity: { appAnnotationId: comment.appAnnotationId },
         };
     }
 
-    function resolveContextMenuImagePlacementArgs(): [number | null, number | null, number | null, {appAnnotationId: string} | null] {
+    function resolveContextMenuImagePlacementArgs(): [number | null, number | null, number | null, { appAnnotationId: string } | null] {
         const target = resolveContextMenuPlacedImageTarget();
         return [
             target?.pageNumber ?? annotationContextMenu.value.pageNumber,
@@ -499,7 +499,7 @@ export const usePageAnnotationActions = (deps: IPageAnnotationActionsDeps) => {
         return copyAnnotationText(comment.text?.trim() ?? '');
     }
 
-    const {handleDeleteAnnotationComment} = createPageAnnotationDeleteActions({
+    const { handleDeleteAnnotationComment } = createPageAnnotationDeleteActions({
         pdfViewerRef,
         closeAnnotationContextMenu,
         getDeleteErrorMessage: () => t('errors.annotation.delete'),

@@ -1,12 +1,12 @@
-import {AsyncLocalStorage} from 'node:async_hooks';
-import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
-import type {IPdfPageSize, IPdfPageSizeCallerContext, IPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
-import {resolveScanCleanupRasterPageSizeStore} from '@electron/features/scan-cleanup/resolveScanCleanupRasterPageSizeStore';
-import {claimScanCleanupDetectionResultStore} from '@electron/features/scan-cleanup/detectionResultStoreRegistry';
-import {getActiveJobBrokerLease, type IJobBrokerRunContext} from '@electron/resources/jobBroker';
-import {detectPageRasterFromPageSize} from '@evb/scan-cleanup/core/types';
-import {createScanCleanupDetectionSignature} from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
-import type {IScanCleanupPreviewRequest} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { getUnprovenNativeTerminationDetail } from '@contracts/nativeErrors';
+import type { IPdfPageSize, IPdfPageSizeCallerContext, IPdfPageSizeStore } from '@electron/pdf/pdfPageSizes';
+import { resolveScanCleanupRasterPageSizeStore } from '@electron/features/scan-cleanup/resolveScanCleanupRasterPageSizeStore';
+import { claimScanCleanupDetectionResultStore } from '@electron/features/scan-cleanup/detectionResultStoreRegistry';
+import { getActiveJobBrokerLease, type IJobBrokerRunContext } from '@electron/resources/jobBroker';
+import { detectPageRasterFromPageSize } from '@evb/scan-cleanup/core/types';
+import { createScanCleanupDetectionSignature } from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
+import type { IScanCleanupPreviewRequest } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import {
     accumulateScanCleanupCanvasLeaves,
     resolveScanCleanupPreviewCanvasLeafEvidence,
@@ -25,7 +25,7 @@ import type {
     IRetainedDocument,
     IScanCleanupRasterDependencies,
 } from '@electron/features/scan-cleanup/scanCleanupRasterRetentionContracts';
-import {PAGE_MEASUREMENT_CACHE_MAX_ENTRIES} from '@electron/features/scan-cleanup/scanCleanupRasterRetentionContracts';
+import { PAGE_MEASUREMENT_CACHE_MAX_ENTRIES } from '@electron/features/scan-cleanup/scanCleanupRasterRetentionContracts';
 export interface IScanCleanupMeasurementProbeObserver {
     trackProbe: (probePromise: Promise<unknown>) => void;
 }
@@ -69,7 +69,7 @@ export function resolveScanCleanupDocumentMeasurement<TValue>(
                     : new DOMException('Scan cleanup document measurement was abandoned', 'AbortError'),
             );
         };
-        signal.addEventListener('abort', onAbort, {once: true});
+        signal.addEventListener('abort', onAbort, { once: true });
         shared.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
     });
 }
@@ -130,7 +130,7 @@ export function unwrapScanCleanupOwnerAbandonedError(error: unknown) {
 
 export function createScanCleanupOwnerBoundProbeLifecycle(
     documentSignal: AbortSignal,
-    owner: {brokerRun?: IJobBrokerRunContext; signal: AbortSignal} | undefined,
+    owner: { brokerRun?: IJobBrokerRunContext; signal: AbortSignal } | undefined,
     onOwnerAbort: () => void,
 ) {
     const probeBrokerRun = owner !== undefined && getActiveJobBrokerLease(owner.brokerRun) !== undefined ? owner.brokerRun : undefined;
@@ -161,12 +161,12 @@ export function createScanCleanupOwnerBoundProbeLifecycle(
     if (documentSignal.aborted) {
         onDocumentAbort();
     } else {
-        documentSignal.addEventListener('abort', onDocumentAbort, {once: true});
+        documentSignal.addEventListener('abort', onDocumentAbort, { once: true });
     }
     if (owner.signal.aborted) {
         onOwnerSignalAbort();
     } else {
-        owner.signal.addEventListener('abort', onOwnerSignalAbort, {once: true});
+        owner.signal.addEventListener('abort', onOwnerSignalAbort, { once: true });
     }
     return {
         probeSignal: probeAbort.signal,
@@ -181,9 +181,9 @@ export function createScanCleanupOwnerBoundProbeLifecycle(
 
 const pageSizeStoreCallerContext = new AsyncLocalStorage<IPdfPageSizeCallerContext>();
 
-function linkCallerAbortSignal(documentSignal: AbortSignal, callerSignal: AbortSignal): {signal: AbortSignal; cleanup: () => void} {
+function linkCallerAbortSignal(documentSignal: AbortSignal, callerSignal: AbortSignal): { signal: AbortSignal; cleanup: () => void } {
     if (callerSignal === documentSignal) {
-        return {signal: documentSignal, cleanup: () => undefined};
+        return { signal: documentSignal, cleanup: () => undefined };
     }
     const controller = new AbortController();
     const onDocumentAbort = () => {
@@ -199,12 +199,12 @@ function linkCallerAbortSignal(documentSignal: AbortSignal, callerSignal: AbortS
     if (documentSignal.aborted) {
         onDocumentAbort();
     } else {
-        documentSignal.addEventListener('abort', onDocumentAbort, {once: true});
+        documentSignal.addEventListener('abort', onDocumentAbort, { once: true });
     }
     if (callerSignal.aborted) {
         onCallerAbort();
     } else {
-        callerSignal.addEventListener('abort', onCallerAbort, {once: true});
+        callerSignal.addEventListener('abort', onCallerAbort, { once: true });
     }
     return {
         signal: controller.signal,
@@ -228,7 +228,7 @@ export async function runWithScanCleanupPageSizeCallerContext<T>(
     try {
         return await pageSizeStoreCallerContext.run(
             {
-                ...(activeBrokerRun === undefined ? {} : {brokerRun: activeBrokerRun}),
+                ...(activeBrokerRun === undefined ? {} : { brokerRun: activeBrokerRun }),
                 signal: linked.signal,
             },
             work,
@@ -263,7 +263,7 @@ function scopePageSizeStoreForCaller(
             {
                 documentSignal,
                 callerSignal,
-                ...(brokerRun === undefined ? {} : {brokerRun}),
+                ...(brokerRun === undefined ? {} : { brokerRun }),
             },
             work,
         );
@@ -281,7 +281,7 @@ function scopePageSizeStoreForCaller(
         readRange: (firstPageNumber, lastPageNumberExclusive) => runScoped(() => store.readRange(firstPageNumber, lastPageNumberExclusive)),
         forEachChunk: (onChunk) => runScoped(() => store.forEachChunk(onChunk)),
         close: () => store.close(),
-        ...(fork === undefined ? {} : {fork}),
+        ...(fork === undefined ? {} : { fork }),
     };
 }
 
@@ -309,7 +309,7 @@ export function createScanCleanupRasterMeasurements(input: {
                         let startedPromise: Promise<number> | null = null;
                         const probeLifecycle = createScanCleanupOwnerBoundProbeLifecycle(
                             document.lifetime.signal,
-                            {...(brokerRun === undefined ? {} : {brokerRun}), signal},
+                            { ...(brokerRun === undefined ? {} : { brokerRun }), signal },
                             () => {
                                 if (startedPromise !== null && document.pageCount === startedPromise) {
                                     document.pageCount = null;
@@ -320,7 +320,7 @@ export function createScanCleanupRasterMeasurements(input: {
                             try {
                                 return await input.dependencies.getPageCount(document.sourcePdfPath, {
                                     signal: probeLifecycle.probeSignal,
-                                    ...(probeLifecycle.probeBrokerRun === undefined ? {} : {brokerRun: probeLifecycle.probeBrokerRun}),
+                                    ...(probeLifecycle.probeBrokerRun === undefined ? {} : { brokerRun: probeLifecycle.probeBrokerRun }),
                                 });
                             } catch (error) {
                                 if (probeLifecycle.abandonedByOwner()) {
@@ -378,7 +378,7 @@ export function createScanCleanupRasterMeasurements(input: {
                 });
             },
             close: () => store.close(),
-            ...(fork === undefined ? {} : {fork}),
+            ...(fork === undefined ? {} : { fork }),
         };
     };
     const resolveBasePageSizeStore = async (
@@ -400,7 +400,7 @@ export function createScanCleanupRasterMeasurements(input: {
                         let startedPromise: Promise<IPdfPageSizeStore> | null = null;
                         const probeLifecycle = createScanCleanupOwnerBoundProbeLifecycle(
                             document.lifetime.signal,
-                            {...(brokerRun === undefined ? {} : {brokerRun}), signal},
+                            { ...(brokerRun === undefined ? {} : { brokerRun }), signal },
                             () => {
                                 if (startedPromise !== null && document.pageSizeStore === startedPromise) {
                                     document.pageSizeStore = null;
@@ -414,7 +414,7 @@ export function createScanCleanupRasterMeasurements(input: {
                                     document,
                                     signal,
                                     probeSignal: probeLifecycle.probeSignal,
-                                    ...(probeLifecycle.probeBrokerRun === undefined ? {} : {brokerRun: probeLifecycle.probeBrokerRun}),
+                                    ...(probeLifecycle.probeBrokerRun === undefined ? {} : { brokerRun: probeLifecycle.probeBrokerRun }),
                                     resolveCallerContext: () => pageSizeStoreCallerContext.getStore(),
                                     disposed: input.disposed,
                                     generation: input.documentGenerations.get(document) ?? 0,

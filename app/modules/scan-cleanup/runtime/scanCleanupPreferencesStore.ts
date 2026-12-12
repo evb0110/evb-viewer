@@ -1,4 +1,4 @@
-import {createRequestId, type TRequestId} from '@contracts/shared';
+import { createRequestId, type TRequestId } from '@contracts/shared';
 import type {
     IScanCleanupMarginsMm,
     IScanCleanupPageOverride,
@@ -17,8 +17,8 @@ import {
     type IScanCleanupSettingsReadRequest,
     type IScanCleanupSettingsUpdateRequest,
 } from '@contracts/scan-cleanup/scanCleanupSettings';
-import type {EffectScope} from 'vue';
-import {isEqual} from 'es-toolkit/predicate';
+import type { EffectScope } from 'vue';
+import { isEqual } from 'es-toolkit/predicate';
 import {
     adoptScanCleanupDocumentKey,
     clearScanCleanupLegacyStorage,
@@ -33,9 +33,9 @@ import {
     saveScanCleanupPreferencesPatch,
     SCAN_CLEANUP_PREFERENCES_PERSISTENCE_DEBOUNCE_MS,
 } from '@app/utils/browserScanCleanupPreferences';
-import {isDesktopPlatformActive} from '@app/utils/platform';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getScanCleanupCapability} from '@app/utils/getScanCleanupCapability';
+import { isDesktopPlatformActive } from '@app/utils/platform';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getScanCleanupCapability } from '@app/utils/getScanCleanupCapability';
 
 interface IScanCleanupPreferencesStoreOptions {
     sourceSha256?: string | null;
@@ -83,7 +83,7 @@ interface IPendingDocumentUpdate {
 const pendingDocumentUpdates = new Map<string, IPendingDocumentUpdate>();
 // The store is the one owner of a document's settings in this renderer: every
 // mounted view of that document hears when an edit to it has been saved.
-type TDocumentSettingsCommitListener = (document: {sourceSha256: string | null; legacyDocumentKey: string | null}) => void;
+type TDocumentSettingsCommitListener = (document: { sourceSha256: string | null; legacyDocumentKey: string | null }) => void;
 const documentSettingsCommitListeners = new Set<TDocumentSettingsCommitListener>();
 function announceDocumentSettingsCommit(sourceSha256: string | null | undefined, legacyDocumentKey: string | null | undefined) {
     const document = {
@@ -276,8 +276,8 @@ function updateMigrationContext(options: IScanCleanupPreferencesStoreOptions | u
         return;
     }
     migrationContext = {
-        ...(options.sourceSha256 === undefined ? {} : {sourceSha256: options.sourceSha256}),
-        ...(options.legacyDocumentKey === undefined ? {} : {legacyDocumentKey: options.legacyDocumentKey}),
+        ...(options.sourceSha256 === undefined ? {} : { sourceSha256: options.sourceSha256 }),
+        ...(options.legacyDocumentKey === undefined ? {} : { legacyDocumentKey: options.legacyDocumentKey }),
     };
 }
 
@@ -295,9 +295,9 @@ function createSettingsReadRequest(
     includeLegacyStorage = false,
 ): IScanCleanupSettingsReadRequest {
     return {
-        ...(includeLegacyStorage ? {legacyStorage: exportScanCleanupLegacyStorage()} : {}),
-        ...(sourceSha256 === undefined ? {} : {sourceSha256}),
-        ...(legacyDocumentKey === undefined ? {} : {legacyDocumentKey}),
+        ...(includeLegacyStorage ? { legacyStorage: exportScanCleanupLegacyStorage() } : {}),
+        ...(sourceSha256 === undefined ? {} : { sourceSha256 }),
+        ...(legacyDocumentKey === undefined ? {} : { legacyDocumentKey }),
     };
 }
 
@@ -493,7 +493,7 @@ async function hydratePreferences() {
     }
     // Another surface can replace the migration context while this read is in
     // flight; what main adopted is decided by the context this request sent.
-    const requestContext = {...migrationContext};
+    const requestContext = { ...migrationContext };
     try {
         const result = await readRemoteSettings(
             createSettingsReadRequest(requestContext.sourceSha256, requestContext.legacyDocumentKey, true),
@@ -518,7 +518,9 @@ async function hydratePreferences() {
             void flushScanCleanupPreferencesStore().catch(() => undefined);
         }
     } catch (error) {
-        BrowserLogger.error('scan-cleanup', 'Failed to load file-backed settings', error, {code: 'RENDERER_SCAN_CLEANUP_OPERATION_FAILED'});
+        BrowserLogger.error('scan-cleanup', 'Failed to load file-backed settings', error, {
+            code: 'RENDERER_SCAN_CLEANUP_OPERATION_FAILED',
+        });
         throw error;
     }
 }
@@ -764,7 +766,7 @@ export function saveScanCleanupDocumentPreferencesInStore(
     const request: IScanCleanupSettingsUpdateRequest = {
         document: {
             sourceSha256: sourceSha256.toLowerCase(),
-            ...(legacyDocumentKey === undefined ? {} : {legacyDocumentKey}),
+            ...(legacyDocumentKey === undefined ? {} : { legacyDocumentKey }),
             patch: cloneScanCleanupPreferenceValue(patch),
         },
     };
@@ -822,7 +824,7 @@ export function scheduleScanCleanupDocumentPreferencesInStore(
     const request: IScanCleanupSettingsUpdateRequest = {
         document: {
             sourceSha256: sourceSha256.toLowerCase(),
-            ...(legacyDocumentKey === undefined ? {} : {legacyDocumentKey}),
+            ...(legacyDocumentKey === undefined ? {} : { legacyDocumentKey }),
             patch: cloneScanCleanupPreferenceValue(patch),
         },
     };

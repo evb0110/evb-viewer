@@ -1,6 +1,6 @@
-import {VIEWER_INVARIANT_IDS} from '@contracts/diagnostics/viewerBugReport';
-import {HORIZONTAL_SCROLL_CLAMP_EPSILON_PX} from '@app/modules/pdf-viewer/public/domContracts';
-import {readViewerSurface} from '@app/modules/viewer-invariants/readViewerSurface';
+import { VIEWER_INVARIANT_IDS } from '@contracts/diagnostics/viewerBugReport';
+import { HORIZONTAL_SCROLL_CLAMP_EPSILON_PX } from '@app/modules/pdf-viewer/public/domContracts';
+import { readViewerSurface } from '@app/modules/viewer-invariants/readViewerSurface';
 import {
     clearViewerDiagnosticNotices,
     ensureViewerDiagnosticLog,
@@ -494,7 +494,7 @@ function checkNoteWindowPlacement(surface: IViewerSurface, violations: IViewerIn
     for (const noteWindow of surface.noteWindows) {
         // Every connected note is checkable, including one retained while its
         // anchor page is virtualized away; only an empty set is inapplicable.
-        const {anchorVisible, marker, pageVisible} = resolveNoteAnchorVisibility(surface, noteWindow);
+        const { anchorVisible, marker, pageVisible } = resolveNoteAnchorVisibility(surface, noteWindow);
         if (!pageVisible) {
             if (!noteWindow.hidden) {
                 violations.push({
@@ -604,7 +604,7 @@ function checkNoteWindowFollowsAnchor(
         seen.add(noteWindow.annotationId);
         const anchorRect = noteWindow.anchorRect;
         const anchorPageNumber = noteWindow.anchorPageNumber;
-        const {anchorVisible: geometricallyVisible} = resolveNoteAnchorVisibility(surface, noteWindow);
+        const { anchorVisible: geometricallyVisible } = resolveNoteAnchorVisibility(surface, noteWindow);
         const anchorVisible = geometricallyVisible && !noteWindow.hidden;
         const clamped = isClampedToPane(noteWindow, surface.viewportRect);
         const previous = memory.noteWindows.get(noteWindow.annotationId);
@@ -772,7 +772,7 @@ export function evaluateViewerSurfaceInvariants(
 
     if (typeof options.settleFailure === 'string' && options.settleFailure.length > 0) {
         violations.push({
-            evidence: {reason: options.settleFailure},
+            evidence: { reason: options.settleFailure },
             id: 'S0-viewer-settled',
             message: `the viewer did not settle: ${options.settleFailure}`,
         });
@@ -857,7 +857,7 @@ export function evaluateViewerSurfaceInvariants(
  * against it. Cheap enough to run on every settled state.
  */
 export function checkViewerInvariants(options: IViewerInvariantOptions = {}): IViewerInvariantReport {
-    const {surface, unavailableReason} = readViewerSurface();
+    const { surface, unavailableReason } = readViewerSurface();
     return evaluateViewerSurfaceInvariants(surface, unavailableReason, options);
 }
 

@@ -1,19 +1,19 @@
-import {existsSync} from 'fs';
-import {te} from '@electron/te';
-import {copyFile, mkdtemp, mkdir, open, rename, rm, stat, unlink} from 'fs/promises';
-import {basename, dirname, join} from 'path';
-import {fileURLToPath} from 'url';
-import {sortBy, uniq} from 'es-toolkit/array';
-import {clamp} from 'es-toolkit/math';
-import {createAbortError} from '@contracts/isAbortError';
-import {PDF_RASTER_LIMIT_PRESETS, type IPdfRasterBox, type TPdfRasterQuarterRotation} from '@contracts/pdfRasterJob';
-import type {IDesktopPageOpsReplyMap} from '@contracts/desktopPdfPageOps';
-import {isErrnoException, isRecord} from '@contracts/runtimeGuards';
-import type {TImageExportProgressPhase} from '@contracts/imageExportPlatformFeature';
-import {computePnmByteLength} from '@ocr-core/ppmRaster';
-import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
-import {createPdfPageSizeStore, type IPdfPageSize, type IPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
-import {createPdfDerivedView, PdfDerivedViewError, type IPdfDerivedView} from '@electron/pdf/pdfDerivedView';
+import { existsSync } from 'fs';
+import { te } from '@electron/te';
+import { copyFile, mkdtemp, mkdir, open, rename, rm, stat, unlink } from 'fs/promises';
+import { basename, dirname, join } from 'path';
+import { fileURLToPath } from 'url';
+import { sortBy, uniq } from 'es-toolkit/array';
+import { clamp } from 'es-toolkit/math';
+import { createAbortError } from '@contracts/isAbortError';
+import { PDF_RASTER_LIMIT_PRESETS, type IPdfRasterBox, type TPdfRasterQuarterRotation } from '@contracts/pdfRasterJob';
+import type { IDesktopPageOpsReplyMap } from '@contracts/desktopPdfPageOps';
+import { isErrnoException, isRecord } from '@contracts/runtimeGuards';
+import type { TImageExportProgressPhase } from '@contracts/imageExportPlatformFeature';
+import { computePnmByteLength } from '@ocr-core/ppmRaster';
+import { getPdfPageCount } from '@electron/pdf/pdfPageCount';
+import { createPdfPageSizeStore, type IPdfPageSize, type IPdfPageSizeStore } from '@electron/pdf/pdfPageSizes';
+import { createPdfDerivedView, PdfDerivedViewError, type IPdfDerivedView } from '@electron/pdf/pdfDerivedView';
 import {
     PDF_RASTER_DEFAULT_MAX_SCRATCH_BYTES,
     PdfRasterHostError,
@@ -23,28 +23,28 @@ import {
     type IPdfRasterJob,
     type IPdfRasterPageComplexity,
 } from '@electron/pdf/pdfRasterHost';
-import {fsyncFile, fsyncDirectory} from '@electron/utils/fsyncPath';
-import {runQpdfCommand} from '@electron/features/page-ops/publicNative';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {createPdfJobDecryptScope, detectSourceDpiDetails, runWithOwnedDecryptScope} from '@electron/pdf/sourceDpiDetection';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {isReservedTempPath} from '@electron/utils/pathValidator';
-import {runDesktopPageOpsWasm, type TRunDesktopPageOps} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {tryGetHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
-import {chainJobBrokerRunContext, mainJobBroker, type IJobBrokerRunContext} from '@electron/resources/jobBroker';
-import {resolvePdfImageCombineResidentBytes, runWithAdmittedExecutionTimeout} from '@electron/native-tools/pdfImageCombineBudget';
-import {createLogger} from '@electron/utils/createLogger';
-import {measureElectronPerfAsync} from '@electron/utils/measureElectronPerfAsync';
-import {atomicReplace, makeSiblingTempPath, moveFileToMissingPath} from '@electron/utils/atomicReplace';
-import {copyFileAtomic} from '@electron/file-access/documentFileWriteAtomic';
+import { fsyncFile, fsyncDirectory } from '@electron/utils/fsyncPath';
+import { runQpdfCommand } from '@electron/features/page-ops/publicNative';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
+import { createPdfJobDecryptScope, detectSourceDpiDetails, runWithOwnedDecryptScope } from '@electron/pdf/sourceDpiDetection';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { isReservedTempPath } from '@electron/utils/pathValidator';
+import { runDesktopPageOpsWasm, type TRunDesktopPageOps } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { tryGetHostResourceProfileSnapshot } from '@electron/resources/hostResourceProfile';
+import { chainJobBrokerRunContext, mainJobBroker, type IJobBrokerRunContext } from '@electron/resources/jobBroker';
+import { resolvePdfImageCombineResidentBytes, runWithAdmittedExecutionTimeout } from '@electron/native-tools/pdfImageCombineBudget';
+import { createLogger } from '@electron/utils/createLogger';
+import { measureElectronPerfAsync } from '@electron/utils/measureElectronPerfAsync';
+import { atomicReplace, makeSiblingTempPath, moveFileToMissingPath } from '@electron/utils/atomicReplace';
+import { copyFileAtomic } from '@electron/file-access/documentFileWriteAtomic';
 import {
     runPdfImageCombineHostConvertImageInWorker,
     runPdfImageCombineHostTiffInWorker,
 } from '@electron/native-tools/pdfImageCombineHostClient';
-import {tryResolvePdfImageCombineHostWasmPath, type THostConvertImageFormat} from '@node-runtime/pdfImageCombineHostWasmRunner';
-import {getErrorMessage} from '@electron/utils/error';
-import {isAbortError} from '@electron/utils/abort';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
+import { tryResolvePdfImageCombineHostWasmPath, type THostConvertImageFormat } from '@node-runtime/pdfImageCombineHostWasmRunner';
+import { getErrorMessage } from '@electron/utils/error';
+import { isAbortError } from '@electron/utils/abort';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
 import {
     captureManagedScratchTerminationProofSink,
     recordManagedScratchBackup,
@@ -55,7 +55,7 @@ import {
     type TManagedScratchPrefix,
     usingManagedScratchScope,
 } from '@electron/utils/managedScratchTemp';
-import {readFileIdentity, type IFileIdentity} from '@electron/utils/fileIdentity';
+import { readFileIdentity, type IFileIdentity } from '@electron/utils/fileIdentity';
 import {
     IMAGE_EXPORT_MAX_PAGE_FILE_BYTES,
     IMAGE_EXPORT_MAX_STAGED_BYTES,
@@ -68,8 +68,8 @@ import {
     splitPlannedPagesForRenderWindow,
     validateRenderedImagePageFiles,
 } from '@electron/features/image-export/main/imageExportResourceLimits';
-import {resolveOutputPathConflict, type IStagedImageFile} from '@electron/features/image-export/main/imageExportPathPlanning';
-import {assertExportRenderDimensionsWithinLimit, resolveExportRenderDpi, selectDpiProbePages} from '@pdf-core/imageExportResolution';
+import { resolveOutputPathConflict, type IStagedImageFile } from '@electron/features/image-export/main/imageExportPathPlanning';
+import { assertExportRenderDimensionsWithinLimit, resolveExportRenderDpi, selectDpiProbePages } from '@pdf-core/imageExportResolution';
 import {
     isFinitePositivePdfBox,
     resolvePdfPhysicalPageSize,
@@ -77,15 +77,15 @@ import {
     resolvePdfRasterRequest,
     scalePdfSourceDpiForUserUnit,
 } from '@pdf-core/popplerPageGeometry';
-import {splitTiffPageDescriptorsForClassicLimit} from '@pdf-core/tiffEncoding';
+import { splitTiffPageDescriptorsForClassicLimit } from '@pdf-core/tiffEncoding';
 import {
     IMAGE_EXPORT_FORMATS,
     buildMultiPageTiffOutputSuffixes,
     resolveImageExportFormat,
     type TImageExportFormat,
 } from '@pdf-core/imageExportFileName';
-export {getPdfPageCount} from '@electron/pdf/pdfPageCount';
-export type {TImageExportFormat} from '@pdf-core/imageExportFileName';
+export { getPdfPageCount } from '@electron/pdf/pdfPageCount';
+export type { TImageExportFormat } from '@pdf-core/imageExportFileName';
 interface IRenderedPageFile {
     page: number;
     path: string;
@@ -99,7 +99,7 @@ interface IExportPdfOptions {
     signal?: AbortSignal;
     beforePublish?: () => Promise<void> | void;
     onProgress?: (progress: IImageExportProgressUpdate) => void;
-    scratch?: {using<T>(prefix: TManagedScratchPrefix, run: (scratchPath: string) => Promise<T>): Promise<T>};
+    scratch?: { using<T>(prefix: TManagedScratchPrefix, run: (scratchPath: string) => Promise<T>): Promise<T> };
 }
 interface IImageExportProgressUpdate {
     phase: TImageExportProgressPhase;
@@ -114,7 +114,7 @@ interface IExportPageRange {
 const logger = createLogger('image-export');
 function logImageExportMessage(level: 'debug' | 'error' | 'info' | 'warn', message: string) {
     if (level === 'error') {
-        logger.error(message, {code: 'MAIN_IMAGE_EXPORT_FAILED'});
+        logger.error(message, { code: 'MAIN_IMAGE_EXPORT_FAILED' });
         return;
     }
     logger[level](message);
@@ -152,7 +152,7 @@ export function validateImageExportPath(filePath: string, format = resolveImageE
     }
     const extensions = IMAGE_EXPORT_FORMATS[format].extensions;
     if (!extensions.some((extension) => filePath.toLowerCase().endsWith(extension))) {
-        throw new Error(te('errors.browser.imageExtensionMismatch', {extensions: extensions.join(', ')}));
+        throw new Error(te('errors.browser.imageExtensionMismatch', { extensions: extensions.join(', ') }));
     }
     return filePath;
 }
@@ -298,7 +298,7 @@ async function runAdmittedHostWasmTask<T>(
             proofs.push(proof);
         });
         try {
-            return await runWithAdmittedExecutionTimeout({timeoutMs: task.timeoutMs, label: task.label, signal}, (executionSignal) =>
+            return await runWithAdmittedExecutionTimeout({ timeoutMs: task.timeoutMs, label: task.label, signal }, (executionSignal) =>
                 work(executionSignal, trackedRun.onTerminationProof),
             );
         } catch (error) {
@@ -326,7 +326,7 @@ async function runAdmittedHostWasmTask<T>(
                 nativeProcesses: task.nativeProcesses,
                 ioWeight: task.ioWeight,
             },
-            ...(signal ? {signal} : {}),
+            ...(signal ? { signal } : {}),
         },
         runTracked,
     );
@@ -361,7 +361,7 @@ async function runHostWasmConvertImage(
                 inputPath: sourcePath,
                 outputPath,
                 dpi: Math.max(1, Math.round(dpi)),
-                ...(jpegQuality === undefined ? {} : {jpegQuality}),
+                ...(jpegQuality === undefined ? {} : { jpegQuality }),
                 signal: executionSignal,
                 onTerminationProof,
             });
@@ -409,7 +409,7 @@ export async function convertRenderedPpmToImage(
         return outputPath;
     } catch (error) {
         if (getUnprovenNativeTerminationDetail(error) === undefined) {
-            await rm(outputPath, {force: true}).catch(() => undefined);
+            await rm(outputPath, { force: true }).catch(() => undefined);
         }
         throw error;
     }
@@ -497,7 +497,7 @@ export async function rollbackStagedFilePublications(ledger: IStagedFilePublicat
     const unresolvedReversed: IStagedFilePublication[] = [];
     for (let index = ledger.promotedFiles.length - 1; index >= 0; index -= 1) {
         const promotedFile = ledger.promotedFiles[index]!;
-        const {targetPath, backupPath} = promotedFile;
+        const { targetPath, backupPath } = promotedFile;
         try {
             const keptPath = await settlePublishedTarget(targetPath, backupPath, promotedFile.original, promotedFile.published);
             if (keptPath) {
@@ -514,7 +514,7 @@ export async function rollbackStagedFilePublications(ledger: IStagedFilePublicat
             rollbackFailures.push(
                 new Error(
                     backupPath ? `Failed to restore ${targetPath} from ${backupPath}` : `Failed to remove partially promoted ${targetPath}`,
-                    {cause: error},
+                    { cause: error },
                 ),
             );
             outcomes.add(te('errors.export.restoredOnNextStart'));
@@ -528,7 +528,7 @@ export async function rollbackStagedFilePublications(ledger: IStagedFilePublicat
         ledger.reservedTargetPaths.add(unresolved.reservedKey);
     }
     if (rollbackFailures.length > 0) {
-        throw Object.assign(new AggregateError(rollbackFailures, [...outcomes].join(' ')), {name: IMAGE_EXPORT_ROLLBACK_ERROR_NAME});
+        throw Object.assign(new AggregateError(rollbackFailures, [...outcomes].join(' ')), { name: IMAGE_EXPORT_ROLLBACK_ERROR_NAME });
     }
 }
 
@@ -538,7 +538,7 @@ export async function commitStagedFilePublications(ledger: IStagedFilePublicatio
     await Promise.all(
         ledger.promotedFiles
             .flatMap((file) => file.backupPath ?? [])
-            .map((backupPath) => rm(backupPath, {force: true}).catch(() => undefined)),
+            .map((backupPath) => rm(backupPath, { force: true }).catch(() => undefined)),
     );
     ledger.promotedFiles.length = 0;
     ledger.reservedTargetPaths.clear();
@@ -553,14 +553,14 @@ export async function promoteStagedFiles(
 ) {
     const sharedLedger = typeof publication === 'string' ? null : publication;
     const batchLedger = createStagedFilePublicationLedger(typeof publication === 'string' ? publication : publication?.scratchPath);
-    const {scratchPath} = batchLedger;
+    const { scratchPath } = batchLedger;
     const targetPaths = sharedLedger ? sharedLedger.reservedTargetPaths : batchLedger.reservedTargetPaths;
     const batchAddedReservedKeys: string[] = [];
     const staleReservedKeys: string[] = [];
     try {
         const backupTemporaryPaths: string[] = [];
         for (const file of stagedFiles) {
-            const {targetPath, reservedKey} = resolveAndTrackOutputPathConflict(file, targetPaths);
+            const { targetPath, reservedKey } = resolveAndTrackOutputPathConflict(file, targetPaths);
             if (sharedLedger) {
                 batchAddedReservedKeys.push(reservedKey);
             }
@@ -645,9 +645,9 @@ export async function promoteStagedFiles(
                 sharedLedger.reservedTargetPaths.delete(reservedKey);
             }
         }
-        await Promise.all(stagedFiles.map((stagedFile) => rm(stagedFile.stagedPath, {force: true}).catch(() => undefined)));
+        await Promise.all(stagedFiles.map((stagedFile) => rm(stagedFile.stagedPath, { force: true }).catch(() => undefined)));
         await rollbackStagedFilePublications(batchLedger).catch((rollbackError: unknown) => {
-            throw new AggregateError([error, rollbackError], getErrorMessage(error), {cause: error});
+            throw new AggregateError([error, rollbackError], getErrorMessage(error), { cause: error });
         });
         throw error;
     }
@@ -668,8 +668,8 @@ function createExportPageSizeStore(pdfPath: string, tempDir: string, signal?: Ab
         pdfPageOpsBinary,
         tempDir,
         nativeMetadataOnly: true,
-        ...(signal ? {signal} : {}),
-        ...(cancelGroup ? {cancelGroup} : {}),
+        ...(signal ? { signal } : {}),
+        ...(cancelGroup ? { cancelGroup } : {}),
         log: logImageExportMessage,
         runPageOps: runDesktopPageOpsWasm,
     });
@@ -689,7 +689,7 @@ async function readExportPhysicalPageGeometrySummary(
         for (const page of chunk.pages) {
             const box = isFinitePositivePdfBox(page.xPoints, page.yPoints, page.widthPoints, page.heightPoints)
                 ? resolveExportRasterRequest(page).box
-                : {widthPoints: page.widthPoints, heightPoints: page.heightPoints};
+                : { widthPoints: page.widthPoints, heightPoints: page.heightPoints };
             const physical = resolvePdfPhysicalPageSize({
                 widthPoints: box.widthPoints,
                 heightPoints: box.heightPoints,
@@ -814,7 +814,7 @@ async function detectExportRenderDpi(
             ) {
                 throw error;
             }
-            logger.debug('Export probe failed', {error: getErrorMessage(error)});
+            logger.debug('Export probe failed', { error: getErrorMessage(error) });
             return value;
         };
     const probePages = selectDpiProbePages(pageCount);
@@ -828,7 +828,7 @@ async function detectExportRenderDpi(
     };
     const decryptScope = createPdfJobDecryptScope({
         sourcePath: pdfPath,
-        ...(sourceWitness === null ? {} : {sourceWitness}),
+        ...(sourceWitness === null ? {} : { sourceWitness }),
         scratchRoot: stageDir,
         ownerId: cancelGroup ?? 'pdf-image-export-dpi',
         log: logImageExportMessage,
@@ -865,7 +865,8 @@ async function detectExportRenderDpi(
                 throw rejectedReasons[0];
             }
             return [
-                (geometryResult as PromiseFulfilledResult<{pageSizes: IExportPageSize[]; probeUserUnitByPage: Map<number, number>}>).value,
+                (geometryResult as PromiseFulfilledResult<{ pageSizes: IExportPageSize[]; probeUserUnitByPage: Map<number, number> }>)
+                    .value,
                 (dpiResult as PromiseFulfilledResult<Awaited<ReturnType<typeof detectSourceDpiDetails>> | null>).value,
             ] as const;
         },
@@ -921,8 +922,8 @@ function rethrowIfAbortedOrUnproven(error: unknown, signal?: AbortSignal) {
 
 function nativeCancelOptions(signal?: AbortSignal, cancelGroup?: string) {
     return {
-        ...(signal ? {signal} : {}),
-        ...(cancelGroup ? {cancelGroup} : {}),
+        ...(signal ? { signal } : {}),
+        ...(cancelGroup ? { cancelGroup } : {}),
     };
 }
 
@@ -940,7 +941,7 @@ interface IPlannedExportRasterPage {
 
 /** The raster host request for a page; a MediaBox render without a MediaBox exports the page box. */
 function resolveExportRasterRequest(pageSize: IPdfPageSize) {
-    return resolvePdfRasterRequest(pageSize) ?? resolvePdfRasterRequest({...pageSize, renderBox: 'cropbox'})!;
+    return resolvePdfRasterRequest(pageSize) ?? resolvePdfRasterRequest({ ...pageSize, renderBox: 'cropbox' })!;
 }
 
 function planExportRasterPage(
@@ -951,9 +952,9 @@ function planExportRasterPage(
     if (!isFinitePositivePdfBox(pageSize.xPoints, pageSize.yPoints, pageSize.widthPoints, pageSize.heightPoints)) {
         throw new Error(`PDF image export is missing valid page dimensions for page ${pageSize.pageNumber}`);
     }
-    const {box, requiresRemoveCrop: needsRemoveCrop} = resolveExportRasterRequest(pageSize);
-    const dimensions = resolvePdfRasterDimensions({...box, rotation: pageSize.rotation, userUnit: pageSize.userUnit}, renderDpi);
-    const {rotation, userUnit} = dimensions;
+    const { box, requiresRemoveCrop: needsRemoveCrop } = resolveExportRasterRequest(pageSize);
+    const dimensions = resolvePdfRasterDimensions({ ...box, rotation: pageSize.rotation, userUnit: pageSize.userUnit }, renderDpi);
+    const { rotation, userUnit } = dimensions;
     const preset = PDF_RASTER_LIMIT_PRESETS.imageExport;
     assertExportRenderDimensionsWithinLimit(
         dimensions.widthPx,
@@ -983,7 +984,7 @@ function planExportRasterPage(
         heightPx: dimensions.heightPx,
         pnmBytes,
         needsRemoveCrop,
-        ...(complexity === undefined ? {} : {complexity}),
+        ...(complexity === undefined ? {} : { complexity }),
     };
 }
 
@@ -1000,7 +1001,7 @@ async function readAndPlanExportWindowPages(
         windowPageSizes = await pageSizeStore.readRange(pageRange.firstPage, pageRange.lastPage + 1);
     } catch (error) {
         rethrowIfAbortedOrUnproven(error, signal);
-        throw new Error('PDF image export is missing page dimensions', {cause: error});
+        throw new Error('PDF image export is missing page dimensions', { cause: error });
     }
     if (windowPageSizes.length !== expectedCount) {
         throw new Error('PDF image export is missing page dimensions');
@@ -1092,7 +1093,7 @@ async function renderPdfToTempPages(
                 nativeProcesses: 1,
                 ioWeight: Math.min(2, Math.max(1, brokerCapacity.ioWeight)),
             },
-            ...(signal ? {signal} : {}),
+            ...(signal ? { signal } : {}),
         },
         async (brokerRun) => {
             const rasterProofs: Promise<boolean>[] = [];
@@ -1107,10 +1108,10 @@ async function renderPdfToTempPages(
                     derivedView = await createPdfDerivedView({
                         kind: 'remove-crop',
                         sourcePath: pdfPath,
-                        ...(sourceWitness === null ? {} : {sourceWitness}),
+                        ...(sourceWitness === null ? {} : { sourceWitness }),
                         pages: offCropPages,
                         scratchRoot: tempDir,
-                        ...(signal ? {signal} : {}),
+                        ...(signal ? { signal } : {}),
                         brokerRun: trackedBrokerRun,
                     });
                 }
@@ -1118,14 +1119,14 @@ async function renderPdfToTempPages(
                 const effectiveSourcePath = derivedView?.path ?? pdfPath;
                 hostJob = await openPdfRasterJob({
                     sourcePath: effectiveSourcePath,
-                    ...(derivedView ? {derivedView} : sourceWitness === null ? {} : {expectedSourceWitness: sourceWitness}),
+                    ...(derivedView ? { derivedView } : sourceWitness === null ? {} : { expectedSourceWitness: sourceWitness }),
                     limitPreset: 'imageExport',
                     scratchRoot: tempDir,
                     brokerRun: trackedBrokerRun,
                     ownerId: cancelGroup ?? `pdf-image-export:${format}`,
                     priority: 'user',
-                    ...(maxPageComplexity === undefined ? {} : {complexity: maxPageComplexity}),
-                    ...(signal ? {signal} : {}),
+                    ...(maxPageComplexity === undefined ? {} : { complexity: maxPageComplexity }),
+                    ...(signal ? { signal } : {}),
                 });
 
                 let retainedCallerPagesBytes = 0;
@@ -1141,10 +1142,10 @@ async function renderPdfToTempPages(
                         layerPolicy: 'pdf-default',
                         annotations: 'enable',
                         channels: 3,
-                        ...(entry.complexity === undefined ? {} : {complexity: entry.complexity}),
+                        ...(entry.complexity === undefined ? {} : { complexity: entry.complexity }),
                         timeoutMs: IMAGE_EXPORT_RENDER_TIMEOUT_MS,
                         retainedCallerPagesBytes,
-                        ...(signal ? {signal} : {}),
+                        ...(signal ? { signal } : {}),
                     });
                     retainedCallerPagesBytes += rendered.bytes;
                     renderedP6Pages.push({
@@ -1222,7 +1223,7 @@ async function renderPdfToTempPages(
     if (signal?.aborted) {
         forwardAbort();
     } else {
-        signal?.addEventListener('abort', forwardAbort, {once: true});
+        signal?.addEventListener('abort', forwardAbort, { once: true });
     }
     let nextIndex = 0;
     let hasFailure = false;
@@ -1248,7 +1249,7 @@ async function renderPdfToTempPages(
                     undefined,
                     {
                         outputPath: pageFile.outputPath,
-                        ...(format === 'jpeg' ? {jpegQuality: PDF_EXPORT_JPEG_QUALITY} : {}),
+                        ...(format === 'jpeg' ? { jpegQuality: PDF_EXPORT_JPEG_QUALITY } : {}),
                         pageNumber: pageFile.page,
                     },
                 );
@@ -1268,7 +1269,7 @@ async function renderPdfToTempPages(
     try {
         // Always drain all active sibling conversions before leaving the scratch scope so
         // tempDir is never removed while a sibling converter or worker is still live.
-        await Promise.allSettled(Array.from({length: concurrency}, () => runWorker()));
+        await Promise.allSettled(Array.from({ length: concurrency }, () => runWorker()));
         if (workerErrors.length > 0) {
             const unprovenError = workerErrors.find((error) => getUnprovenNativeTerminationDetail(error) !== undefined);
             if (unprovenError !== undefined) {
@@ -1285,7 +1286,7 @@ async function renderPdfToTempPages(
         }
     }
 
-    return pageFiles.map(({page, path, width, height}) => ({page, path, width, height}));
+    return pageFiles.map(({ page, path, width, height }) => ({ page, path, width, height }));
 }
 
 function normalizePageNumbers(pageNumbers: number[] | undefined): number[] | null {
@@ -1350,12 +1351,12 @@ async function usingPreparedSourcePdf<T>(pdfPath: string, options: IExportPdfOpt
         const subsetPdfPath = join(tempDir, 'subset.pdf');
         throwIfAborted(options.signal);
         await runQpdfCommand(
-            {command: 'page-subset', inputPath: pdfPath, range: formatPageList(normalizedPages), outputPath: subsetPdfPath},
+            { command: 'page-subset', inputPath: pdfPath, range: formatPageList(normalizedPages), outputPath: subsetPdfPath },
             {
                 timeoutMs: QPDF_TIMEOUT_MS,
                 commandLabel: 'qpdf(export-subset)',
-                ...(options.signal ? {signal: options.signal} : {}),
-                ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
+                ...(options.signal ? { signal: options.signal } : {}),
+                ...(options.cancelGroup ? { cancelGroup: options.cancelGroup } : {}),
             },
         );
         return run(subsetPdfPath);
@@ -1420,7 +1421,7 @@ export async function exportPdfPagesAsImages(
 
     const outputDirectory = dirname(normalizedPath);
 
-    await mkdir(outputDirectory, {recursive: true});
+    await mkdir(outputDirectory, { recursive: true });
 
     return usingPreparedSourcePdf(pdfPath, options, async (preparedSourcePdf) =>
         usingExportScratch(options, 'pdfExport-', async (stageDir) => {
@@ -1428,7 +1429,7 @@ export async function exportPdfPagesAsImages(
             const stagedFiles: IStagedImageFile[] = [];
             try {
                 const sourceWitness = await readFileIdentity(preparedSourcePdf);
-                const {pageCount, renderDpi, pageSizes, probedComplexityByPage} = await planExportRender(
+                const { pageCount, renderDpi, pageSizes, probedComplexityByPage } = await planExportRender(
                     preparedSourcePdf,
                     pageSizeStore,
                     stageDir,
@@ -1450,7 +1451,7 @@ export async function exportPdfPagesAsImages(
                         maxRasterScratchBytes: PDF_RASTER_DEFAULT_MAX_SCRATCH_BYTES,
                     }),
                 );
-                const stagedPaths = Array.from({length: pageCount}, () => makeSiblingTempPath(normalizedPath));
+                const stagedPaths = Array.from({ length: pageCount }, () => makeSiblingTempPath(normalizedPath));
                 await recordManagedScratchPaths(stageDir, stagedPaths);
                 let processedPages = 0;
                 emitExportProgress(options, {
@@ -1523,7 +1524,7 @@ export async function exportPdfPagesAsImages(
                 await options.beforePublish?.();
                 return await promoteStagedFiles(stagedFiles, options.signal, stageDir);
             } catch (error) {
-                await Promise.all(stagedFiles.map((stagedFile) => rm(stagedFile.stagedPath, {force: true}).catch(() => undefined)));
+                await Promise.all(stagedFiles.map((stagedFile) => rm(stagedFile.stagedPath, { force: true }).catch(() => undefined)));
                 throw error;
             } finally {
                 await pageSizeStore.close().catch(() => undefined);
@@ -1582,7 +1583,7 @@ async function combinePagesIntoMultiPageTiff(
                 },
             ),
     );
-    await Promise.all(pagePaths.map((pagePath) => rm(pagePath, {force: true}).catch(() => undefined)));
+    await Promise.all(pagePaths.map((pagePath) => rm(pagePath, { force: true }).catch(() => undefined)));
     throwIfAborted(signal);
 }
 
@@ -1590,7 +1591,7 @@ export async function exportPdfAsMultiPageTiff(pdfPath: string, outputPath: stri
     const targetPath = validateImageExportPath(outputPath, 'tiff');
 
     const outputDirectory = dirname(targetPath);
-    await mkdir(outputDirectory, {recursive: true});
+    await mkdir(outputDirectory, { recursive: true });
 
     return usingPreparedSourcePdf(pdfPath, options, async (preparedSourcePdf) =>
         usingExportScratch(options, 'pdfExport-', async (tempDir) => {
@@ -1598,7 +1599,7 @@ export async function exportPdfAsMultiPageTiff(pdfPath: string, outputPath: stri
             const stagedGroupPaths: string[] = [];
             try {
                 const sourceWitness = await readFileIdentity(preparedSourcePdf);
-                const {pageCount, renderDpi, pageSizes, probedComplexityByPage} = await planExportRender(
+                const { pageCount, renderDpi, pageSizes, probedComplexityByPage } = await planExportRender(
                     preparedSourcePdf,
                     pageSizeStore,
                     tempDir,
@@ -1691,7 +1692,7 @@ export async function exportPdfAsMultiPageTiff(pdfPath: string, outputPath: stri
                         // geometry before the Deflate combine runs, so part counts
                         // are fixed up front. Browser export instead splits on
                         // actual compressed bytes and may emit fewer parts.
-                        const tiffPages = renderedPageFiles.map(({path, width, height}) => ({
+                        const tiffPages = renderedPageFiles.map(({ path, width, height }) => ({
                             path,
                             width,
                             height,
@@ -1746,7 +1747,7 @@ export async function exportPdfAsMultiPageTiff(pdfPath: string, outputPath: stri
 
                 return outputPaths;
             } catch (error) {
-                await Promise.all(stagedGroupPaths.map((stagedPath) => rm(stagedPath, {force: true}).catch(() => undefined)));
+                await Promise.all(stagedGroupPaths.map((stagedPath) => rm(stagedPath, { force: true }).catch(() => undefined)));
                 throw error;
             } finally {
                 await pageSizeStore.close().catch(() => undefined);

@@ -1,6 +1,6 @@
-import type {IScanCleanupOptions} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {cloneScanCleanupPreferenceValue, DEFAULT_SCAN_CLEANUP_PREFERENCES} from '@contracts/scan-cleanup/scanCleanupSettings';
-import {DEFAULT_SCAN_CLEANUP_PAGE_OVERRIDE, isDefaultScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import type { IScanCleanupOptions } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { cloneScanCleanupPreferenceValue, DEFAULT_SCAN_CLEANUP_PREFERENCES } from '@contracts/scan-cleanup/scanCleanupSettings';
+import { DEFAULT_SCAN_CLEANUP_PAGE_OVERRIDE, isDefaultScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 
 export type TScanCleanupNonDefaultSettingKey =
     | 'preserveOriginalQuality'

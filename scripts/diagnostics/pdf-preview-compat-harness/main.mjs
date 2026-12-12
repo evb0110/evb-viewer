@@ -1,7 +1,7 @@
-import {app, BrowserWindow} from 'electron';
-import {createServer} from 'node:http';
-import {mkdir, readFile, writeFile} from 'node:fs/promises';
-import {basename, extname, resolve} from 'node:path';
+import { app, BrowserWindow } from 'electron';
+import { createServer } from 'node:http';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { basename, extname, resolve } from 'node:path';
 
 const args = Object.fromEntries(
     process.argv.slice(2).map((argument) => {
@@ -101,12 +101,12 @@ const server = createServer(async (request, response) => {
     try {
         const url = new URL(request.url ?? '/', 'http://127.0.0.1');
         if (url.pathname === '/' || url.pathname === '/index.html') {
-            response.writeHead(200, {'Content-Type': 'text/html'});
+            response.writeHead(200, { 'Content-Type': 'text/html' });
             response.end(html);
             return;
         }
         if (url.pathname === '/input.pdf') {
-            response.writeHead(200, {'Content-Type': 'application/pdf'});
+            response.writeHead(200, { 'Content-Type': 'application/pdf' });
             response.end(await readFile(pdfPath));
             return;
         }
@@ -116,7 +116,7 @@ const server = createServer(async (request, response) => {
             if (!requestedPath.startsWith(`${pdfjsRoot}/`)) {
                 throw new Error('Invalid asset path');
             }
-            response.writeHead(200, {'Content-Type': contentType(requestedPath)});
+            response.writeHead(200, { 'Content-Type': contentType(requestedPath) });
             response.end(await readFile(requestedPath));
             return;
         }
@@ -129,7 +129,7 @@ const server = createServer(async (request, response) => {
 });
 
 await app.whenReady();
-await mkdir(outputDirectory, {recursive: true});
+await mkdir(outputDirectory, { recursive: true });
 await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
 const address = server.address();
 if (typeof address !== 'object' || address === null) {
@@ -180,7 +180,7 @@ const pageCount = await window.webContents.executeJavaScript('window.pdfHarness.
 const pages =
     requestedPages.length > 0
         ? requestedPages.filter((page) => page <= pageCount)
-        : Array.from({length: pageCount}, (_, index) => index + 1);
+        : Array.from({ length: pageCount }, (_, index) => index + 1);
 const results = [];
 for (const pageNumber of pages) {
     const result = await window.webContents.executeJavaScript(`window.pdfHarness.render(${String(pageNumber)}, ${JSON.stringify(scale)})`);

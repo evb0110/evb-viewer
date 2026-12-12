@@ -8,7 +8,7 @@ import {
     normalizeSelectedPageNumbers,
     pageSelectionCount,
 } from '@app/utils/pdfPageSelection';
-import type {TPageSelection} from '@app/utils/pdfPageSelection';
+import type { TPageSelection } from '@app/utils/pdfPageSelection';
 
 export type TPdfPageScope = 'all' | 'current' | 'selected' | 'range' | 'even' | 'odd';
 
@@ -124,7 +124,7 @@ export const usePdfPageScopeSelection = (options: IPdfPageScopeSelectionOptions)
 
     function resolveScopedPageBatches(batchSize = 1_024): Generator<number[]> | null {
         const selection = resolveScopedPageSelection();
-        return selection ? iteratePageSelectionBatches(selection, {batchSize}) : null;
+        return selection ? iteratePageSelectionBatches(selection, { batchSize }) : null;
     }
 
     watch(normalizedSelectedPageSelection, (selection) => {

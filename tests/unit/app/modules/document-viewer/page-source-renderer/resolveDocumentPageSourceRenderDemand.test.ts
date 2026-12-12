@@ -1,9 +1,9 @@
-import {describe, expect, it} from 'vitest';
-import {resolveDocumentPageSourceRenderDemand} from '@app/modules/document-viewer/page-source-renderer/resolveDocumentPageSourceRenderDemand';
+import { describe, expect, it } from 'vitest';
+import { resolveDocumentPageSourceRenderDemand } from '@app/modules/document-viewer/page-source-renderer/resolveDocumentPageSourceRenderDemand';
 
 describe('resolveDocumentPageSourceRenderDemand', () => {
     const pageTops = [20, 1040, 2060, 3080, 4100, 5120];
-    const pageHeights = Array.from({length: pageTops.length}, () => 1000);
+    const pageHeights = Array.from({ length: pageTops.length }, () => 1000);
 
     it('keeps the broad geometry window out of raster residency', () => {
         expect(

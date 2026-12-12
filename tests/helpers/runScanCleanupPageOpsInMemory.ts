@@ -1,8 +1,8 @@
-import type {TObserveWasmIdentity} from '@app/platform/browser/wasmEngineIdentity';
-import {OPERATION_CODES} from '@contracts/browserPageOpsWasm.generated';
-import {BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES} from '@contracts/browserPageOpsLimits';
-import {createBoundedMemorySink, runScanCleanupPageOpsFile} from '@app/platform/browser/pdfPageEngine';
-import {SyncReadableBlob} from './browserStoreFakes';
+import type { TObserveWasmIdentity } from '@app/platform/browser/wasmEngineIdentity';
+import { OPERATION_CODES } from '@contracts/browserPageOpsWasm.generated';
+import { BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES } from '@contracts/browserPageOpsLimits';
+import { createBoundedMemorySink, runScanCleanupPageOpsFile } from '@app/platform/browser/pdfPageEngine';
+import { SyncReadableBlob } from './browserStoreFakes';
 
 /** Runs the file-backed writers on real WASM when a suite replaces the worker transport with direct calls. */
 export async function runScanCleanupPageOpsInMemory(
@@ -29,7 +29,7 @@ export async function runScanCleanupPageOpsInMemory(
             return result;
         }
         const data = sink.finish(result.length - result.appendedTo);
-        return {status: 'written', ...result, data};
+        return { status: 'written', ...result, data };
     } finally {
         sink.close();
     }

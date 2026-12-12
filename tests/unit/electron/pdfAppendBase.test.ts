@@ -1,11 +1,11 @@
-import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
-import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {existsSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
+import type { TQpdfCommand } from '@pdf-core/qpdfCommands';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
-const {runDesktopPageOpsWasmMock, runQpdfMock} = vi.hoisted(() => ({runDesktopPageOpsWasmMock: vi.fn(), runQpdfMock: vi.fn()}));
+const { runDesktopPageOpsWasmMock, runQpdfMock } = vi.hoisted(() => ({ runDesktopPageOpsWasmMock: vi.fn(), runQpdfMock: vi.fn() }));
 
 vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
     runDesktopPageOpsWasm: (...args: unknown[]) => runDesktopPageOpsWasmMock(...args),
@@ -13,9 +13,9 @@ vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
 vi.mock('@electron/native-tools/qpdfWasmWorkerClient', () => ({
     runDesktopQpdfWasm: (command: TQpdfCommand, options?: unknown) => runQpdfMock(command, options),
 }));
-vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({resolveNativePageOpsPath: () => '/native/evb-pdf-page-ops'}));
+vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({ resolveNativePageOpsPath: () => '/native/evb-pdf-page-ops' }));
 
-const {normalizePdfAppendBase} = await import('@electron/pdf/pdfAppendBase');
+const { normalizePdfAppendBase } = await import('@electron/pdf/pdfAppendBase');
 
 const REPAIRABLE_XREF = {
     verdict: 'repairable',
@@ -60,7 +60,7 @@ describe('normalizePdfAppendBase rewrite failures', () => {
             throw new Error('qpdf: unable to recover');
         });
 
-        await expect(normalizePdfAppendBase(sourcePath, workingPath)).rejects.toMatchObject({code: 'invalid-pdf'});
+        await expect(normalizePdfAppendBase(sourcePath, workingPath)).rejects.toMatchObject({ code: 'invalid-pdf' });
         expect(existsSync(rewrittenPath)).toBe(false);
         expect(existsSync(pageTreePath)).toBe(false);
         expect(existsSync(workingPath)).toBe(false);
@@ -72,11 +72,11 @@ describe('normalizePdfAppendBase rewrite failures', () => {
                 if (args.kind === 'appendAdmission') {
                     return REPAIRABLE_PAGE_TREE;
                 }
-                throw Object.assign(new Error('This PDF has no pages'), {code: 'no-pages'});
+                throw Object.assign(new Error('This PDF has no pages'), { code: 'no-pages' });
             },
         );
 
-        await expect(normalizePdfAppendBase(sourcePath, workingPath)).rejects.toMatchObject({code: 'no-pages'});
+        await expect(normalizePdfAppendBase(sourcePath, workingPath)).rejects.toMatchObject({ code: 'no-pages' });
         expect(existsSync(workingPath)).toBe(false);
     });
 
@@ -86,19 +86,19 @@ describe('normalizePdfAppendBase rewrite failures', () => {
             async (_binary: string, args: TDesktopPageOpsRequest<'appendAdmission' | 'repairPageTree'>) => {
                 if (args.kind === 'appendAdmission') {
                     probePaths.push(args.inputPath);
-                    return {verdict: 'appendable', reason: null};
+                    return { verdict: 'appendable', reason: null };
                 }
                 throw new Error('unexpected repairPageTree');
             },
         );
         runQpdfMock.mockImplementation(async () => {
             writeFileSync(rewrittenPath, '%PDF-1.7\nrepaired\n%%EOF\n');
-            return {exitCode: 0, stdout: '', stderr: ''};
+            return { exitCode: 0, stdout: '', stderr: '' };
         });
 
         await expect(
             normalizePdfAppendBase(sourcePath, workingPath, {
-                initialAdmission: REPAIRABLE_XREF as {verdict: 'repairable'; repairKind: 'xref'; reason: string},
+                initialAdmission: REPAIRABLE_XREF as { verdict: 'repairable'; repairKind: 'xref'; reason: string },
             }),
         ).resolves.toBe(true);
 

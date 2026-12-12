@@ -1,18 +1,18 @@
-import type {IDocumentMutationRevisionOptions} from '@contracts/electronApiDocuments';
-import {requireDocumentRef} from '@contracts/documentRef';
-import type {ITypedStagedArtifact} from '@contracts/stagedArtifacts';
-import {isAllowedOriginalSavePath} from '@electron/file-access/isAllowedOriginalSavePath';
+import type { IDocumentMutationRevisionOptions } from '@contracts/electronApiDocuments';
+import { requireDocumentRef } from '@contracts/documentRef';
+import type { ITypedStagedArtifact } from '@contracts/stagedArtifacts';
+import { isAllowedOriginalSavePath } from '@electron/file-access/isAllowedOriginalSavePath';
 import {
     assertQueuedWorkingCopyMutationPreconditions,
     commitDocumentMutation,
     normalizeExpectedDocumentRevisionToken,
     requireOpenDocument,
 } from '@electron/file-access/documentStore';
-import {enqueueWorkingCopyMutation} from '@electron/file-access/workingCopyMutationQueue';
-import type {IDocumentsSenderIdContext} from '@electron/features/documents/documentsContexts';
-import {createDocumentForOriginal} from '@electron/features/documents/main/documentWorkingCopyHandlers';
-import {releaseManagedTempFileHandle, resolveTypedStagedArtifact} from '@electron/features/documents/main/managedTempFileHandles';
-import type {TOpenPath} from '@electron/file-access/openPathCapabilities';
+import { enqueueWorkingCopyMutation } from '@electron/file-access/workingCopyMutationQueue';
+import type { IDocumentsSenderIdContext } from '@electron/features/documents/documentsContexts';
+import { createDocumentForOriginal } from '@electron/features/documents/main/documentWorkingCopyHandlers';
+import { releaseManagedTempFileHandle, resolveTypedStagedArtifact } from '@electron/features/documents/main/managedTempFileHandles';
+import type { TOpenPath } from '@electron/file-access/openPathCapabilities';
 
 function requireSenderId(context: IDocumentsSenderIdContext) {
     if (typeof context.senderId !== 'number') {
@@ -109,7 +109,7 @@ export async function handleReplaceWorkingCopyFromStagedPdfNativeMutation(
             async () => {
                 await assertQueuedWorkingCopyMutationPreconditions(entry.ref, expectedDocumentRevisionToken);
                 await resolveTypedStagedArtifact(context, stagedOutput);
-                await commitDocumentMutation(entry, expectedDocumentRevisionToken, {kind: 'extend'}, 'native-mutation');
+                await commitDocumentMutation(entry, expectedDocumentRevisionToken, { kind: 'extend' }, 'native-mutation');
                 return true;
             },
             {

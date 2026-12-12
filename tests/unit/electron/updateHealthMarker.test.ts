@@ -1,10 +1,10 @@
-import {mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({userDataPath: ''}));
-vi.mock('electron', () => ({app: {getPath: () => mocks.userDataPath}}));
+const mocks = vi.hoisted(() => ({ userDataPath: '' }));
+vi.mock('electron', () => ({ app: { getPath: () => mocks.userDataPath } }));
 
 describe('updateHealthMarker', () => {
     beforeEach(() => {
@@ -24,10 +24,10 @@ describe('updateHealthMarker', () => {
         const markerPath = join(mocks.userDataPath, 'update-health.json');
 
         await marker.markUpdateInstallPending('2.0.0');
-        await expect(marker.recordPendingUpdateStartup('2.0.0')).resolves.toMatchObject({startupAttempts: 1});
-        await expect(marker.recordPendingUpdateStartup('2.0.0')).resolves.toMatchObject({startupAttempts: 2});
-        await expect(marker.recordPendingUpdateStartup('2.0.0')).resolves.toMatchObject({startupAttempts: 3});
-        expect(JSON.parse(readFileSync(markerPath, 'utf-8'))).toMatchObject({pendingVersion: '2.0.0'});
+        await expect(marker.recordPendingUpdateStartup('2.0.0')).resolves.toMatchObject({ startupAttempts: 1 });
+        await expect(marker.recordPendingUpdateStartup('2.0.0')).resolves.toMatchObject({ startupAttempts: 2 });
+        await expect(marker.recordPendingUpdateStartup('2.0.0')).resolves.toMatchObject({ startupAttempts: 3 });
+        expect(JSON.parse(readFileSync(markerPath, 'utf-8'))).toMatchObject({ pendingVersion: '2.0.0' });
         await expect(marker.getSuppressedUpdateVersion('1.0.0')).resolves.toBe('2.0.0');
         await expect(marker.getSuppressedUpdateVersion('2.0.0')).resolves.toBeNull();
 
@@ -138,7 +138,7 @@ describe('updateHealthMarker', () => {
 
     it('settles a pending Windows atomicReplace journal on ENOENT instead of silently dropping the update marker', async () => {
         const originalPlatform = process.platform;
-        Object.defineProperty(process, 'platform', {configurable: true, value: 'win32'});
+        Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' });
         try {
             const markerPath = join(mocks.userDataPath, 'update-health.json');
             const stagedPath = join(mocks.userDataPath, '.staged.tmp');
@@ -162,7 +162,7 @@ describe('updateHealthMarker', () => {
                     startupAttempts: 3,
                 }),
             );
-            const {capturePathSaveWitness} = await import('@electron/file-access/originalPathSaveWitness');
+            const { capturePathSaveWitness } = await import('@electron/file-access/originalPathSaveWitness');
             const destinationSnapshot = (await capturePathSaveWitness(markerPath))!.getSnapshotForJournal();
             const sourceSnapshot = (await capturePathSaveWitness(stagedPath))!.getSnapshotForJournal();
             writeFileSync(
@@ -186,13 +186,13 @@ describe('updateHealthMarker', () => {
             });
             expect(readdirSync(mocks.userDataPath)).not.toContain('update-health.json.evb-atomic-replace.json');
         } finally {
-            Object.defineProperty(process, 'platform', {configurable: true, value: originalPlatform});
+            Object.defineProperty(process, 'platform', { configurable: true, value: originalPlatform });
         }
     });
 
     it('settles a leftover Windows journal before deleting a healthy marker so it cannot resurrect', async () => {
         const originalPlatform = process.platform;
-        Object.defineProperty(process, 'platform', {configurable: true, value: 'win32'});
+        Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' });
         try {
             const markerPath = join(mocks.userDataPath, 'update-health.json');
             const stagedPath = join(mocks.userDataPath, '.staged.tmp');
@@ -216,7 +216,7 @@ describe('updateHealthMarker', () => {
                     startupAttempts: 2,
                 }),
             );
-            const {capturePathSaveWitness} = await import('@electron/file-access/originalPathSaveWitness');
+            const { capturePathSaveWitness } = await import('@electron/file-access/originalPathSaveWitness');
             const destinationSnapshot = (await capturePathSaveWitness(markerPath))!.getSnapshotForJournal();
             const sourceSnapshot = (await capturePathSaveWitness(stagedPath))!.getSnapshotForJournal();
             renameSync(markerPath, backupPath);
@@ -238,7 +238,7 @@ describe('updateHealthMarker', () => {
             await expect(marker.recordPendingUpdateStartup('1.0.0')).resolves.toBeNull();
             expect(readdirSync(mocks.userDataPath)).not.toContain('update-health.json.evb-atomic-replace.json');
         } finally {
-            Object.defineProperty(process, 'platform', {configurable: true, value: originalPlatform});
+            Object.defineProperty(process, 'platform', { configurable: true, value: originalPlatform });
         }
     });
 });

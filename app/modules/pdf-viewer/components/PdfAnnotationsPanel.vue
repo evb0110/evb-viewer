@@ -61,11 +61,11 @@ import type {
     TAnnotationCommentsStatus,
     TAnnotationTool,
 } from '@app/types/annotations';
-import type {AnnotationEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type { AnnotationEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import PdfAnnotationCommentsList from '@app/modules/pdf-viewer/components/PdfAnnotationCommentsList.vue';
 import PdfAnnotationStyleEditor from '@app/modules/pdf-viewer/components/PdfAnnotationStyleEditor.vue';
 import PdfAnnotationToolbar from '@app/modules/pdf-viewer/components/PdfAnnotationToolbar.vue';
-import {annotationIdForSummary} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationSummaryIdentity';
+import { annotationIdForSummary } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationSummaryIdentity';
 
 interface IProps {
     tool: TAnnotationTool;
@@ -79,8 +79,8 @@ interface IProps {
     canRotateAnnotations?: ((delta: -90 | 90) => boolean) | undefined;
 }
 
-const {settings: appSettings} = useSettings();
-const {t} = useTypedI18n();
+const { settings: appSettings } = useSettings();
+const { t } = useTypedI18n();
 
 const {
     keepActive,

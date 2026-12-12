@@ -1,5 +1,5 @@
-import {createHash} from 'node:crypto';
-import {createReadStream} from 'node:fs';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 
 /** @param {string} filePath @returns {Promise<string>} */
 export async function hashFile(filePath) {

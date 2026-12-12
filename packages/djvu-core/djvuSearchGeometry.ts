@@ -1,6 +1,6 @@
-import type {TOcrIndexRotation} from '@contracts/ocrIndex';
-import type {IOcrWord} from '@contracts/shared';
-import type {IDjvuPageInfo, IDjvuTextRawZone, TDjvuRotationDegrees} from '@djvu-core/djvuLibreTypes';
+import type { TOcrIndexRotation } from '@contracts/ocrIndex';
+import type { IOcrWord } from '@contracts/shared';
+import type { IDjvuPageInfo, IDjvuTextRawZone, TDjvuRotationDegrees } from '@djvu-core/djvuLibreTypes';
 
 export interface IDjvuSearchPageGeometry {
     pageWidth: number;

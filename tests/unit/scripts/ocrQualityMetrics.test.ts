@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     buildOcrQualityCaseCatalog,
     editDistance,
@@ -12,7 +12,7 @@ import {
     tokenizeFaithfulOcrWords,
     tokenizeOcrWords,
 } from '@scripts/ocrQualityMetrics.mjs';
-import {numericOcrTokens} from '@scripts/ocrWordTokens.mjs';
+import { numericOcrTokens } from '@scripts/ocrWordTokens.mjs';
 
 describe('OCR quality metrics', () => {
     it('normalizes multilingual whitespace and dash variants without dropping identifiers', () => {
@@ -108,15 +108,15 @@ describe('OCR quality metrics', () => {
 describe('OCR quality corpus CLI case selection', () => {
     const sampleCatalog = buildOcrQualityCaseCatalog({
         legacyCases: [
-            {id: 'faded-english-receipt', language: 'eng'},
-            {id: 'speckled-russian-notice', language: 'rus'},
-            {id: 'mixed-language-archive-label', language: 'eng+rus'},
+            { id: 'faded-english-receipt', language: 'eng' },
+            { id: 'speckled-russian-notice', language: 'rus' },
+            { id: 'mixed-language-archive-label', language: 'eng+rus' },
         ],
         languageCodes: ['eng', 'fra', 'deu', 'rus', 'ara', 'heb', 'syr'],
         mixedDocuments: [
-            {id: 'mixed-rtl-scripts', selectedLanguages: ['ara', 'heb', 'syr']},
-            {id: 'blank-control', selectedLanguages: [], control: 'blank'},
-            {id: 'image-only-control', selectedLanguages: [], control: 'image-only'},
+            { id: 'mixed-rtl-scripts', selectedLanguages: ['ara', 'heb', 'syr'] },
+            { id: 'blank-control', selectedLanguages: [], control: 'blank' },
+            { id: 'image-only-control', selectedLanguages: [], control: 'image-only' },
         ],
     });
 

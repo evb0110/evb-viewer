@@ -65,9 +65,9 @@
 </template>
 
 <script setup lang="ts">
-import {PRIVACY_MESSAGES} from '@i18n-core';
+import { PRIVACY_MESSAGES } from '@i18n-core';
 
-const {locale} = useTypedI18n();
+const { locale } = useTypedI18n();
 const privacy = computed(() => PRIVACY_MESSAGES[locale.value]);
 
 useLandingPageSeo({

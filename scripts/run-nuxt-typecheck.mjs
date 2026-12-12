@@ -1,12 +1,12 @@
-import {spawn} from 'node:child_process';
-import {existsSync, mkdirSync, rmSync} from 'node:fs';
-import {createRequire} from 'node:module';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {withTypecheckNodeHeap} from './typecheckNodeEnv.mjs';
+import { fileURLToPath } from 'node:url';
+import { withTypecheckNodeHeap } from './typecheckNodeEnv.mjs';
 
 /** @param {{argv?: string[], cwd?: string, env?: NodeJS.ProcessEnv}} options @returns {{cacheDir: string, cold: boolean, env: NodeJS.ProcessEnv, skipPrepare: boolean, workspaceDir: string}} */
-export function resolveNuxtTypecheckRun({argv = process.argv.slice(2), cwd = process.cwd(), env = process.env} = {}) {
+export function resolveNuxtTypecheckRun({ argv = process.argv.slice(2), cwd = process.cwd(), env = process.env } = {}) {
     const cold = argv.includes('--cold') || env.EVB_TYPECHECK_COLD === '1' || env.EVB_GATE_NO_CACHE === '1';
     const workspaceArg = argv.find((argument) => !argument.startsWith('-'));
     const workspaceDir = workspaceArg ? path.resolve(cwd, workspaceArg) : cwd;
@@ -46,21 +46,21 @@ function runNode(args, cwd, env, output) {
             stdio: output ? ['inherit', 'pipe', 'pipe'] : 'inherit',
         });
         if (output) {
-            child.stdout?.on('data', (chunk) => output.push({stream: process.stdout, chunk}));
-            child.stderr?.on('data', (chunk) => output.push({stream: process.stderr, chunk}));
+            child.stdout?.on('data', (chunk) => output.push({ stream: process.stdout, chunk }));
+            child.stderr?.on('data', (chunk) => output.push({ stream: process.stderr, chunk }));
         }
         child.once('error', reject);
-        child.once('close', (code, signal) => resolve({code, signal}));
+        child.once('close', (code, signal) => resolve({ code, signal }));
     });
 }
 
 async function runTypecheck() {
     const require = createRequire(import.meta.url);
     const vueTscBin = require.resolve('vue-tsc/bin/vue-tsc.js');
-    const {cacheDir, cold, env, skipPrepare, workspaceDir} = resolveNuxtTypecheckRun();
-    mkdirSync(cacheDir, {recursive: true});
+    const { cacheDir, cold, env, skipPrepare, workspaceDir } = resolveNuxtTypecheckRun();
+    mkdirSync(cacheDir, { recursive: true });
     if (cold) {
-        rmSync(path.resolve(cacheDir, 'nuxt.tsbuildinfo'), {force: true});
+        rmSync(path.resolve(cacheDir, 'nuxt.tsbuildinfo'), { force: true });
     }
 
     const nuxtBin = path.resolve(path.dirname(require.resolve('nuxt/package.json')), 'bin/nuxt.mjs');
@@ -77,7 +77,7 @@ async function runTypecheck() {
     }
 
     // Both compilers read Nuxt declarations, so start them after generation.
-    const vueTypecheck = runNode([vueTscBin, '--noEmit'], workspaceDir, {...env, NODE_ENV: env.NODE_ENV || 'production'});
+    const vueTypecheck = runNode([vueTscBin, '--noEmit'], workspaceDir, { ...env, NODE_ENV: env.NODE_ENV || 'production' });
     // Preserve the serial command's diagnostics and exit status when Vue fails.
     /** @type {ICompilerOutput[]} */
     const workspaceOutput = [];
@@ -90,7 +90,7 @@ async function runTypecheck() {
         return vueResult;
     }
 
-    for (const {stream, chunk} of workspaceOutput) {
+    for (const { stream, chunk } of workspaceOutput) {
         stream.write(chunk);
     }
     return workspaceResult;
@@ -99,7 +99,7 @@ async function runTypecheck() {
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 
 if (isMain) {
-    const {code, signal} = await runTypecheck();
+    const { code, signal } = await runTypecheck();
     if (signal) {
         process.kill(process.pid, signal);
     } else {

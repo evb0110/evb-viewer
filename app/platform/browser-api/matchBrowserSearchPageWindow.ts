@@ -1,6 +1,6 @@
-import {SearchRegexLimitError, type IResolvedSearchMatchOptions} from '@pdf-core/pdfSearchCore';
-import {SEARCH_REGEX_MAX_EXECUTION_MS, type TSearchResultOffset} from '@contracts/search';
-import type {IPdfSearchMatchPageResponse} from '@contracts/searchIndexWire';
+import { SearchRegexLimitError, type IResolvedSearchMatchOptions } from '@pdf-core/pdfSearchCore';
+import { SEARCH_REGEX_MAX_EXECUTION_MS, type TSearchResultOffset } from '@contracts/search';
+import type { IPdfSearchMatchPageResponse } from '@contracts/searchIndexWire';
 import {
     BROWSER_SEARCH_REGEX_WORKER_TIMEOUT_MS,
     BrowserSearchWorkerTimeoutError,
@@ -24,7 +24,7 @@ export async function matchBrowserSearchPageWindow(
     options: IResolvedSearchMatchOptions,
     maxMatches: number,
     resultOffset: TSearchResultOffset,
-    regexBudget: {remainingMs: number},
+    regexBudget: { remainingMs: number },
     signal: AbortSignal,
 ): Promise<IPdfSearchMatchPageResponse> {
     return matchBrowserSearchPageWindowInWorker(text, query, options, maxMatches, resultOffset, regexBudget, signal);
@@ -40,7 +40,7 @@ export async function matchBrowserSearchPageWindowInWorker(
     options: IResolvedSearchMatchOptions,
     maxMatches: number,
     resultOffset: TSearchResultOffset,
-    regexBudget: {remainingMs: number},
+    regexBudget: { remainingMs: number },
     signal: AbortSignal,
 ): Promise<IPdfSearchMatchPageResponse> {
     if (options.useRegex && regexBudget.remainingMs <= 0) {
@@ -59,14 +59,14 @@ export async function matchBrowserSearchPageWindowInWorker(
             options,
             maxMatches,
             resultOffset,
-            ...(options.useRegex ? {budgetMs: regexBudget.remainingMs} : {}),
+            ...(options.useRegex ? { budgetMs: regexBudget.remainingMs } : {}),
         },
-        options.useRegex ? {matchTimeoutMs: BROWSER_SEARCH_REGEX_WORKER_TIMEOUT_MS} : {},
+        options.useRegex ? { matchTimeoutMs: BROWSER_SEARCH_REGEX_WORKER_TIMEOUT_MS } : {},
     );
     const cancelWorkerRequest = () => cancelBrowserSearchWorkerRequest(workerRequest.requestId);
-    signal.addEventListener('abort', cancelWorkerRequest, {once: true});
+    signal.addEventListener('abort', cancelWorkerRequest, { once: true });
     try {
-        const {matchingMs, ...result} = await workerRequest.promise;
+        const { matchingMs, ...result } = await workerRequest.promise;
         if (options.useRegex) {
             regexBudget.remainingMs -= matchingMs;
         }

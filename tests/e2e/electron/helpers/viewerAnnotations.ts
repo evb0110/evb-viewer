@@ -1,8 +1,8 @@
-import type {Page} from 'puppeteer-core';
-import {delay} from 'es-toolkit/promise';
-import {readPdfAnnotationSummary} from '@tests/e2e/electron/helpers/fixtures';
-import {DEFAULT_TIMEOUT_MS, findVisiblePointInActiveHost} from '@tests/e2e/electron/helpers/viewerDom';
-import {openAnnotationsTab, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
+import type { Page } from 'puppeteer-core';
+import { delay } from 'es-toolkit/promise';
+import { readPdfAnnotationSummary } from '@tests/e2e/electron/helpers/fixtures';
+import { DEFAULT_TIMEOUT_MS, findVisiblePointInActiveHost } from '@tests/e2e/electron/helpers/viewerDom';
+import { openAnnotationsTab, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
 import {
     callWorkspaceCommand,
     collectWorkspaceExposeDebugState,
@@ -10,7 +10,7 @@ import {
     readWorkspaceStateValues,
     type IWorkspaceExposeProbeWindow,
 } from '@tests/e2e/electron/helpers/workspaceExpose';
-import {clickAsUser, revealForPointer} from '@tests/e2e/electron/helpers/userInput';
+import { clickAsUser, revealForPointer } from '@tests/e2e/electron/helpers/userInput';
 
 const TOOL_LABEL_TO_ID: Record<string, string> = {
     Draw: 'draw',
@@ -41,7 +41,7 @@ async function waitForActiveAnnotationTool(page: Page, toolId: string, timeoutMs
             const activeBtn = host.querySelector('.notes-panel .tool-button.is-active');
             return activeBtn?.getAttribute('data-tool') === expectedToolId;
         },
-        {timeout: timeoutMs},
+        { timeout: timeoutMs },
         toolId,
     );
 }
@@ -124,14 +124,14 @@ export async function setAnnotationKeepActiveWithPointer(page: Page, enabled: bo
         await clickVisibleAnnotationControl(page, selector);
     }
     await page.waitForFunction(
-        (input: {selector: string; enabled: boolean}) => {
+        (input: { selector: string; enabled: boolean }) => {
             const checkbox = document.querySelector(input.selector);
             return (
                 (checkbox instanceof HTMLInputElement ? checkbox.checked : checkbox?.getAttribute('aria-checked') === 'true') ===
                 input.enabled
             );
         },
-        {timeout: 10_000},
+        { timeout: 10_000 },
         {
             selector,
             enabled,
@@ -146,7 +146,7 @@ export async function selectAllFocusedAnnotationText(page: Page) {
             const active = document.activeElement;
             return active instanceof HTMLTextAreaElement || (active instanceof HTMLElement && active.isContentEditable);
         },
-        {timeout: 10_000},
+        { timeout: 10_000 },
     );
     if (process.platform === 'darwin') {
         const client = await page.createCDPSession();
@@ -188,7 +188,7 @@ export async function createTextMarkupWithPointer(
 ) {
     await clickAnnotationTool(page, tool);
     const geometry = await page.evaluate(
-        (input: {spanIndex: number; pageNumber: number}) => {
+        (input: { spanIndex: number; pageNumber: number }) => {
             const host = document.querySelector('.editor-pane.is-active .workspace-host[data-workspace-active="true"]');
             const targetPage = host?.querySelector(`.page_container[data-page="${input.pageNumber}"]`);
             const spans = Array.from(targetPage?.querySelectorAll<HTMLElement>('.text-layer span') ?? []).filter(
@@ -235,17 +235,17 @@ export async function createTextMarkupWithPointer(
     );
     await page.mouse.move(geometry.points[0]!.x, geometry.points[0]!.y);
     await page.mouse.down();
-    await page.mouse.move(geometry.points[1]!.x, geometry.points[1]!.y, {steps: 16});
+    await page.mouse.move(geometry.points[1]!.x, geometry.points[1]!.y, { steps: 16 });
     await page.mouse.up();
     await page.waitForFunction(
-        (input: {before: number; pageNumber: number}) =>
+        (input: { before: number; pageNumber: number }) =>
             (document
                 .querySelector(
                     `.editor-pane.is-active .workspace-host[data-workspace-active="true"] .page_container[data-page="${input.pageNumber}"]`,
                 )
                 ?.querySelectorAll('[data-annotation-kind="text-markup"]').length ?? 0) ===
             input.before + 1,
-        {timeout: 20_000},
+        { timeout: 20_000 },
         {
             before: geometry.before,
             pageNumber,
@@ -289,7 +289,7 @@ export async function waitForEvbTextMarkupVisualCount(page: Page, expectedCount:
             const host = globalThis.__evbE2E.getActiveWorkspaceHost();
             return (host?.querySelectorAll('.pdf-annotation-editor-layer g[data-annotation-kind="text-markup"]').length ?? 0) === count;
         },
-        {timeout: timeoutMs},
+        { timeout: timeoutMs },
         expectedCount,
     );
 }
@@ -365,7 +365,7 @@ export async function createCanonicalTextMarkup(
     await page.waitForFunction(
         (minimumCount: number) =>
             document.querySelectorAll('.pdf-annotation-editor-layer g[data-annotation-kind="text-markup"]').length > minimumCount,
-        {timeout: 20_000},
+        { timeout: 20_000 },
         previous.length,
     );
     return selectedText;
@@ -421,7 +421,7 @@ export async function createCanonicalTextBoxWithPointer(
                 layerStyle?.pointerEvents === 'auto',
             );
         },
-        {timeout: 30_000},
+        { timeout: 30_000 },
         pageNumber,
     );
 
@@ -442,10 +442,10 @@ export async function createCanonicalTextBoxWithPointer(
     // here would hide a broken click-to-type interaction from persistence tests.
     await page.waitForFunction(
         (selector: string) => document.activeElement === document.querySelector(selector),
-        {timeout: 30_000},
+        { timeout: 30_000 },
         editorSelector,
     );
-    await page.keyboard.type(text, {delay: 10});
+    await page.keyboard.type(text, { delay: 10 });
     const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
     await page.keyboard.down(modifier);
     try {
@@ -464,7 +464,7 @@ export async function createCanonicalTextBoxWithPointer(
                     '.editor-pane.is-active .workspace-host[data-workspace-active="true"] .pdf-annotation-editor-layer [data-annotation-kind="text-box"]',
                 ),
             ).some((entity) => entity.textContent?.replace(/[\u200B\uFEFF]/gu, '').trim() === expectedText),
-        {timeout: 30_000},
+        { timeout: 30_000 },
         text,
     );
 
@@ -524,7 +524,7 @@ export async function waitForNoOpenNoteWindows(page: Page) {
                     ).length === 0
                 );
             },
-            {timeout: 8_000},
+            { timeout: 8_000 },
         );
     } catch {
         throw new Error(`Timed out waiting for note windows to close: ${JSON.stringify(await collectStickyNoteDebugState(page))}`);
@@ -573,13 +573,13 @@ export async function clickLatestVisibleNoteWindowClose(page: Page) {
 }
 
 async function collectStickyNoteDebugState(page: Page) {
-    const workspaceDebug = await collectWorkspaceExposeDebugState(page, {requiredProperties: ['annotationComments']});
+    const workspaceDebug = await collectWorkspaceExposeDebugState(page, { requiredProperties: ['annotationComments'] });
     const domDebug = await page.evaluate(() => {
         const unwrap = (value: unknown) =>
-            value && typeof value === 'object' && 'value' in value ? (value as {value?: unknown}).value : value;
+            value && typeof value === 'object' && 'value' in value ? (value as { value?: unknown }).value : value;
         const setupState = ((window as IWorkspaceExposeProbeWindow).__evbFindWorkspaceExpose?.({
             requiredProperties: ['annotationComments'],
-        }) ?? (window as IWorkspaceExposeProbeWindow).__evbFindWorkspaceExpose?.({requiredProperties: ['pdfViewerRef']})) as Record<
+        }) ?? (window as IWorkspaceExposeProbeWindow).__evbFindWorkspaceExpose?.({ requiredProperties: ['pdfViewerRef'] })) as Record<
             string,
             unknown
         > | null;
@@ -699,7 +699,7 @@ interface IAnnotationOwnershipDebugState {
 }
 
 interface IAnnotationOwnershipWorkspaceState extends Record<string, unknown> {
-    dirtyState?: {annotationDirtyEntityCount?: number};
+    dirtyState?: { annotationDirtyEntityCount?: number };
 }
 
 export async function collectAnnotationOwnershipDebugState(page: Page): Promise<IAnnotationOwnershipDebugState> {
@@ -760,7 +760,7 @@ async function resolveAnnotationLayerPoint(
     await waitForViewerInteractive(page);
 
     return page.evaluate(
-        async ({xRatio, yRatio, targetPageNumber}) => {
+        async ({ xRatio, yRatio, targetPageNumber }) => {
             const pageSelector = targetPageNumber ? `.page_container[data-page="${targetPageNumber}"]` : '.page_container';
             const host = globalThis.__evbE2E.getActiveWorkspaceHost(pageSelector);
             if (!host) {
@@ -806,7 +806,7 @@ async function resolveAnnotationLayerPoint(
                 hostRect = viewport.getBoundingClientRect();
                 bounds = getVisibleBounds();
             }
-            const {bottom, left, right, top} = bounds;
+            const { bottom, left, right, top } = bounds;
             if (right <= left || bottom <= top) {
                 return null;
             }
@@ -882,7 +882,7 @@ export async function createStickyNoteWithPointer(
         y: number;
     },
     pageNumber?: number,
-    options: {allowClearPointSearch?: boolean} = {},
+    options: { allowClearPointSearch?: boolean } = {},
 ) {
     if (options.allowClearPointSearch && pageNumber === undefined) {
         throw new Error('Clear-point search requires an explicit target page number');
@@ -891,7 +891,7 @@ export async function createStickyNoteWithPointer(
     await waitForViewerInteractive(page, 30_000);
 
     const point = await page.evaluate(
-        async ({targetPageNumber, xRatio, yRatio}) => {
+        async ({ targetPageNumber, xRatio, yRatio }) => {
             const visibleHosts = Array.from(document.querySelectorAll<HTMLElement>('.workspace-host')).filter((host) => {
                 const rect = host.getBoundingClientRect();
                 const style = window.getComputedStyle(host);
@@ -956,16 +956,16 @@ export async function createStickyNoteWithPointer(
                 const rect = layer.getBoundingClientRect();
                 return rect.width > 0 && rect.height > 0;
             }),
-        {timeout: 10_000},
+        { timeout: 10_000 },
     );
     await page.waitForFunction(
         () => {
             const workspace = (window as IWorkspaceExposeProbeWindow).__evbFindWorkspaceExpose?.({
                 requiredMethods: ['getToolbarSnapshot'],
-            }) as {getToolbarSnapshot?: () => {isPlacingPageNote?: boolean}} | null;
+            }) as { getToolbarSnapshot?: () => { isPlacingPageNote?: boolean } } | null;
             return workspace?.getToolbarSnapshot?.().isPlacingPageNote === true;
         },
-        {timeout: 10_000},
+        { timeout: 10_000 },
     );
     // Existing imported markup can cover the requested point after placement
     // mode starts. The default contract remains strict: a covered point fails
@@ -1024,7 +1024,7 @@ export async function createStickyNoteWithPointer(
             }
             return false;
         },
-        {timeout: 10_000},
+        { timeout: 10_000 },
         {
             allowClearPointSearch: options.allowClearPointSearch === true,
             pageNumber: point.pageNumber,
@@ -1046,13 +1046,13 @@ export async function createStickyNoteWithPointer(
         throw new Error('Sticky-note placement did not open the note editor');
     }
     await clickAsUser(page, textarea);
-    await page.keyboard.type(text, {delay: 10});
+    await page.keyboard.type(text, { delay: 10 });
     await page.waitForFunction(
         (expectedText: string) =>
             Array.from(document.querySelectorAll<HTMLTextAreaElement>('textarea.note-window__textarea')).some(
                 (candidate) => candidate.value === expectedText,
             ),
-        {timeout: 10_000},
+        { timeout: 10_000 },
         text,
     );
     await page.keyboard.press('Tab');

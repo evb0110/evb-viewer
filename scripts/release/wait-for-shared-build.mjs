@@ -5,12 +5,12 @@
 // Usage: node scripts/release/wait-for-shared-build.mjs
 //        Reads GITHUB_REPOSITORY, GITHUB_RUN_ID, optional GITHUB_RUN_ATTEMPT,
 //        and optional GITHUB_OUTPUT from the environment.
-import {appendFileSync} from 'node:fs';
+import { appendFileSync } from 'node:fs';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {briefErrorMessage, isTransientGitHubCliError} from './github-workflow-run.mjs';
-import {errorMessage, sleep} from './shared.mjs';
-import {defaultCommandRunner} from './wait-for-exact-sha-ci.mjs';
+import { fileURLToPath } from 'node:url';
+import { briefErrorMessage, isTransientGitHubCliError } from './github-workflow-run.mjs';
+import { errorMessage, sleep } from './shared.mjs';
+import { defaultCommandRunner } from './wait-for-exact-sha-ci.mjs';
 
 export const SHARED_BUILD_JOB_NAME = 'Build shared WASM, renderer, and Electron JS';
 export const SHARED_BUILD_ARTIFACT_NAME = 'release-shared-build.tar';
@@ -193,7 +193,7 @@ function compareProducerJobs(left, right) {
  * @param {{currentAttempt?: number | undefined, runId: string}} options
  * @returns {{candidates: IWorkflowJob[], latest: IWorkflowJob | null}}
  */
-export function selectLatestProducerJob(jobs, {currentAttempt, runId}) {
+export function selectLatestProducerJob(jobs, { currentAttempt, runId }) {
     const candidates = jobs.filter((job) => {
         if (!job || typeof job !== 'object') {
             return false;
@@ -216,7 +216,7 @@ export function selectLatestProducerJob(jobs, {currentAttempt, runId}) {
     const matchingCurrentAttempt =
         currentAttempt !== undefined ? candidates.filter((job) => job.run_attempt === currentAttempt) : candidates;
     const latest = [...matchingCurrentAttempt].sort(compareProducerJobs).at(-1) ?? null;
-    return {candidates, latest};
+    return { candidates, latest };
 }
 
 /**
@@ -259,7 +259,7 @@ export function resolvePhysicalProducerAttempt(candidates, selectedJob) {
         .map((row) => /** @type {number} */ (row.run_attempt));
 
     const physicalAttempt = matchingAttempts.length > 0 ? Math.min(...matchingAttempts) : selectedAttempt;
-    return {physicalAttempt, startedAtMs};
+    return { physicalAttempt, startedAtMs };
 }
 
 /**
@@ -283,7 +283,7 @@ export function selectSharedBuildArtifact(artifacts, producerStartedAtMs) {
             artifact,
             createdAtMs: parseTimestampMs(artifact.created_at),
         }))
-        .filter(({artifact, createdAtMs}) => {
+        .filter(({ artifact, createdAtMs }) => {
             if (artifact.expired !== false) {
                 return false;
             }
@@ -338,7 +338,7 @@ export async function waitForSharedBuild({
     runCommand = defaultCommandRunner,
     runId,
     sleepFn = sleep,
-    stderr = {write: (chunk) => process.stderr.write(chunk)},
+    stderr = { write: (chunk) => process.stderr.write(chunk) },
     timeoutMs = SHARED_BUILD_TIMEOUT_MS,
 }) {
     const normalizedRepo = requireRepository(repository);
@@ -376,7 +376,7 @@ export async function waitForSharedBuild({
             continue;
         }
 
-        const {candidates, latest} = selectLatestProducerJob(jobs, {
+        const { candidates, latest } = selectLatestProducerJob(jobs, {
             currentAttempt: normalizedCurrentAttempt,
             runId: normalizedRunId,
         });
@@ -402,7 +402,7 @@ export async function waitForSharedBuild({
 
                 if (artifacts !== null) {
                     try {
-                        const {artifactId, sha256} = selectSharedBuildArtifact(artifacts, startedAtMs);
+                        const { artifactId, sha256 } = selectSharedBuildArtifact(artifacts, startedAtMs);
                         return {
                             artifactId,
                             attempt: String(latest.run_attempt),
@@ -425,7 +425,7 @@ export async function waitForSharedBuild({
                 );
             }
 
-            const {physicalAttempt, startedAtMs} = resolvePhysicalProducerAttempt(candidates, latest);
+            const { physicalAttempt, startedAtMs } = resolvePhysicalProducerAttempt(candidates, latest);
 
             /** @type {IWorkflowArtifact[]} */
             let artifacts;
@@ -450,7 +450,7 @@ export async function waitForSharedBuild({
                 continue;
             }
 
-            const {artifactId, sha256} = selectSharedBuildArtifact(artifacts, startedAtMs);
+            const { artifactId, sha256 } = selectSharedBuildArtifact(artifacts, startedAtMs);
             return {
                 artifactId,
                 attempt: String(physicalAttempt),

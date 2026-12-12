@@ -1,4 +1,4 @@
-import type {TRequestId} from '@contracts/shared';
+import type { TRequestId } from '@contracts/shared';
 
 export class JobCanceledError extends Error {
     constructor() {

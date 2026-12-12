@@ -1,5 +1,5 @@
-import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
-import type {IDjvuPageSize} from '@contracts/electronApiDjvu';
+import type { IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
+import type { IDjvuPageSize } from '@contracts/electronApiDjvu';
 import type {
     IDjvuDocInfo,
     IDjvuOutlineRawItem,
@@ -8,7 +8,7 @@ import type {
     IDjvuPageTextRaw,
     TDjvuRenderMode,
 } from '@djvu-core/djvuLibreTypes';
-import type {IFileIdentity} from '@electron/utils/fileIdentity';
+import type { IFileIdentity } from '@electron/utils/fileIdentity';
 
 /** Plain wire startup descriptor sent from main to the DjVu utility host. */
 export interface IDjvuEngineLaneWorkerData {

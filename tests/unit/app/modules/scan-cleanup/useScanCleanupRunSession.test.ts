@@ -1,20 +1,20 @@
 // @vitest-environment happy-dom
 
-import {computed, createApp, nextTick, ref} from 'vue';
-import {beforeEach, expect, it, onTestFinished, vi} from 'vitest';
-import {useScanCleanupRunSession} from '@app/modules/scan-cleanup/composables/useScanCleanupRunSession';
-import {installScanCleanupRunCoordinator, scanCleanupRun} from '@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator';
-import {resolveScanCleanupOwnerTabId} from '@app/modules/workspace-shell/composables/scanCleanupOutputTab';
-import {recoverScanCleanupWorkspaceForDocument} from '@app/modules/workspace-shell/composables/useScanCleanupRunCoordinator';
-import type {IWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {cast} from '@tests/helpers/cast';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireJobId} from '@contracts/shared';
-import {FULL_SCAN_CLEANUP_SUPPORT} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
-import {DEFAULT_SCAN_CLEANUP_PREFERENCES} from '@contracts/scan-cleanup/scanCleanupSettings';
-import type {TTranslateFn} from '@i18n-app';
+import { computed, createApp, nextTick, ref } from 'vue';
+import { beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import { useScanCleanupRunSession } from '@app/modules/scan-cleanup/composables/useScanCleanupRunSession';
+import { installScanCleanupRunCoordinator, scanCleanupRun } from '@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator';
+import { resolveScanCleanupOwnerTabId } from '@app/modules/workspace-shell/composables/scanCleanupOutputTab';
+import { recoverScanCleanupWorkspaceForDocument } from '@app/modules/workspace-shell/composables/useScanCleanupRunCoordinator';
+import type { IWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { cast } from '@tests/helpers/cast';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireJobId } from '@contracts/shared';
+import { FULL_SCAN_CLEANUP_SUPPORT } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
+import { DEFAULT_SCAN_CLEANUP_PREFERENCES } from '@contracts/scan-cleanup/scanCleanupSettings';
+import type { TTranslateFn } from '@i18n-app';
 
-const {cancel, start} = vi.hoisted(() => ({cancel: vi.fn(), start: vi.fn()}));
+const { cancel, start } = vi.hoisted(() => ({ cancel: vi.fn(), start: vi.fn() }));
 
 beforeEach(() => {
     cancel.mockReset();
@@ -64,7 +64,7 @@ function runSessionOptions(ownerId: string): Parameters<typeof useScanCleanupRun
 
 it("offers Show and Cancel for another document's run instead of a dead end", async () => {
     const t: TTranslateFn = (key, ...args) => (args.length === 0 ? key : `${key}:${JSON.stringify(args[0])}`);
-    vi.stubGlobal('useTypedI18n', () => ({t}));
+    vi.stubGlobal('useTypedI18n', () => ({ t }));
     const openScanCleanupForDocument = vi.fn(() => true);
     const disposeCoordinator = installScanCleanupRunCoordinator({
         openGeneratedPdf: async () => false,
@@ -73,7 +73,7 @@ it("offers Show and Cancel for another document's run instead of a dead end", as
         describeDocument: (documentRef) => (documentRef === '/tmp/ledger-working-copy.pdf' ? 'Ledger 1898.pdf' : null),
         t,
         locale: () => 'en',
-        toast: {add: vi.fn()},
+        toast: { add: vi.fn() },
     });
     const jobId = requireJobId('other-document-job');
     Object.assign(scanCleanupRun, {
@@ -120,27 +120,27 @@ it("offers Show and Cancel for another document's run instead of a dead end", as
 
     cancel.mockResolvedValueOnce(true);
     await runSession.cancelOtherDocumentRun();
-    expect(cancel).toHaveBeenCalledWith(jobId, {ownerId: 'ledger-owner', documentRevision: 'ledger-revision'});
+    expect(cancel).toHaveBeenCalledWith(jobId, { ownerId: 'ledger-owner', documentRevision: 'ledger-revision' });
     expect(runSession.otherDocumentRun.value?.canceling).toBe(true);
     // A second press while canceling asks nothing more.
     await runSession.cancelOtherDocumentRun();
     expect(cancel).toHaveBeenCalledOnce();
 
-    Object.assign(scanCleanupRun, {activeJobId: null, inFlight: false});
+    Object.assign(scanCleanupRun, { activeJobId: null, inFlight: false });
     await nextTick();
     expect(runSession.otherDocumentRun.value).toBeNull();
 });
 
 it('activates the owning linked view on Show and hides Show when the owning view closes while keeping Cancel available', async () => {
     const t: TTranslateFn = (key, ...args) => (args.length === 0 ? key : `${key}:${JSON.stringify(args[0])}`);
-    vi.stubGlobal('useTypedI18n', () => ({t}));
+    vi.stubGlobal('useTypedI18n', () => ({ t }));
     const workingCopyPath = '/tmp/split-book-working-copy.pdf';
-    const firstViewState = ref<{surfaceMode: 'reader' | 'scan-cleanup'; scanCleanup?: {ownerId: string}}>({
+    const firstViewState = ref<{ surfaceMode: 'reader' | 'scan-cleanup'; scanCleanup?: { ownerId: string } }>({
         surfaceMode: 'reader',
     });
-    const secondViewState = ref<{surfaceMode: 'reader' | 'scan-cleanup'; scanCleanup?: {ownerId: string}}>({
+    const secondViewState = ref<{ surfaceMode: 'reader' | 'scan-cleanup'; scanCleanup?: { ownerId: string } }>({
         surfaceMode: 'scan-cleanup',
-        scanCleanup: {ownerId: 'second-view-owner'},
+        scanCleanup: { ownerId: 'second-view-owner' },
     });
     const sharedSession = cast<IWorkspaceDocumentController>({
         snapshot: ref({
@@ -179,7 +179,7 @@ it('activates the owning linked view on Show and hides Show when the owning view
         describeDocument: () => 'split-book.pdf',
         t,
         locale: () => 'en',
-        toast: {add: vi.fn()},
+        toast: { add: vi.fn() },
     });
     const jobId = requireJobId('linked-view-job');
     Object.assign(scanCleanupRun, {
@@ -223,7 +223,7 @@ it('activates the owning linked view on Show and hides Show when the owning view
 
     // Closing the owning view removes Show even while the first linked view remains open,
     // while Cancel stays available for the still-running job.
-    documentSessionsByTabId.value = {'tab-1': sharedSession};
+    documentSessionsByTabId.value = { 'tab-1': sharedSession };
     await nextTick();
     expect(runSession.otherDocumentRun.value).toMatchObject({
         documentName: 'split-book.pdf',
@@ -236,19 +236,19 @@ it('activates the owning linked view on Show and hides Show when the owning view
 
     cancel.mockResolvedValueOnce(true);
     await runSession.cancelOtherDocumentRun();
-    expect(cancel).toHaveBeenCalledWith(jobId, {ownerId: 'second-view-owner', documentRevision: 'split-revision'});
+    expect(cancel).toHaveBeenCalledWith(jobId, { ownerId: 'second-view-owner', documentRevision: 'split-revision' });
 });
 
 it("treats another document's completed run during open handoff as finishing and non-cancelable", async () => {
     const t: TTranslateFn = (key, ...args) => (args.length === 0 ? key : `${key}:${JSON.stringify(args[0])}`);
-    vi.stubGlobal('useTypedI18n', () => ({t}));
+    vi.stubGlobal('useTypedI18n', () => ({ t }));
     const disposeCoordinator = installScanCleanupRunCoordinator({
         openGeneratedPdf: async () => false,
         createCompletedOutputSaveAs: () => async () => undefined,
         describeDocument: () => 'Ledger 1898.pdf',
         t,
         locale: () => 'en',
-        toast: {add: vi.fn()},
+        toast: { add: vi.fn() },
     });
     const jobId = requireJobId('completed-handoff-job');
     Object.assign(scanCleanupRun, {
@@ -307,14 +307,14 @@ it("treats another document's completed run during open handoff as finishing and
 
 it('retires queued cleanup without a failure toast when its workspace unmounts during analysis', async () => {
     const t: TTranslateFn = (key, ...args) => (args.length === 0 ? key : `${key}:${JSON.stringify(args[0])}`);
-    vi.stubGlobal('useTypedI18n', () => ({t}));
+    vi.stubGlobal('useTypedI18n', () => ({ t }));
     const toastAdd = vi.fn();
     const disposeCoordinator = installScanCleanupRunCoordinator({
         openGeneratedPdf: async () => false,
         createCompletedOutputSaveAs: () => async () => undefined,
         t,
         locale: () => 'en',
-        toast: {add: toastAdd},
+        toast: { add: toastAdd },
     });
     onTestFinished(() => {
         disposeCoordinator();

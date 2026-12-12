@@ -1,38 +1,38 @@
-import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
-import {existsSync} from 'node:fs';
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {markUnprovenNativeTermination} from '@contracts/nativeErrors';
-import type {TTerminationProofSink} from '@electron/resources/jobBroker';
+import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { markUnprovenNativeTermination } from '@contracts/nativeErrors';
+import type { TTerminationProofSink } from '@electron/resources/jobBroker';
 
 const native = vi.hoisted(() => ({
-    run: undefined as unknown as (options: {signal?: AbortSignal; onTerminationProof?: TTerminationProofSink}) => Promise<unknown>,
+    run: undefined as unknown as (options: { signal?: AbortSignal; onTerminationProof?: TTerminationProofSink }) => Promise<unknown>,
 }));
 
 vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
     runDesktopPageOpsWasm: (
         _command: string,
         _args: TDesktopPageOpsRequest<'ocrTextLayer'>,
-        options: {signal?: AbortSignal; onTerminationProof?: TTerminationProofSink},
+        options: { signal?: AbortSignal; onTerminationProof?: TTerminationProofSink },
     ) => {
         expect(_args).toEqual({
             kind: 'ocrTextLayer',
             inputPath: expect.stringMatching(/source\.pdf$/u),
             outputPath: expect.stringMatching(/session-merged\.pdf$/u),
-            instructions: {pages: [{pageNumber: 1, source: expect.stringMatching(/page-1\.layer\.json$/u)}]},
+            instructions: { pages: [{ pageNumber: 1, source: expect.stringMatching(/page-1\.layer\.json$/u) }] },
         });
         return native.run(options);
     },
 }));
 
-const {writeSearchablePdf} = await import('@electron/features/ocr/pipeline/writeSearchablePdf');
+const { writeSearchablePdf } = await import('@electron/features/ocr/pipeline/writeSearchablePdf');
 
 async function* checkpoints(dir: string) {
     const layerPath = join(dir, 'page-1.layer.json');
     await writeFile(layerPath, '{"rasterWidthPx":100,"rasterHeightPx":100,"blocks":[]}');
-    yield {pageNumber: 1, layerPath};
+    yield { pageNumber: 1, layerPath };
 }
 
 describe('writeSearchablePdf scratch cleanup', () => {
@@ -43,7 +43,7 @@ describe('writeSearchablePdf scratch cleanup', () => {
     });
 
     afterEach(async () => {
-        await rm(tempDir, {recursive: true, force: true});
+        await rm(tempDir, { recursive: true, force: true });
     });
 
     function write(signal = new AbortController().signal, onInputsRetained?: (exitProof: Promise<boolean>) => void) {
@@ -54,7 +54,7 @@ describe('writeSearchablePdf scratch cleanup', () => {
             tempDir,
             sessionId: 'session',
             signal,
-            ...(onInputsRetained ? {onInputsRetained} : {}),
+            ...(onInputsRetained ? { onInputsRetained } : {}),
         });
     }
 
@@ -95,7 +95,7 @@ describe('writeSearchablePdf scratch cleanup', () => {
 
         native.run = async () => {
             await writeFile(outputPath(), '%PDF-1.7 merged');
-            return {written: true};
+            return { written: true };
         };
         await expect(write()).resolves.toBe(outputPath());
         expect(existsSync(instructionsPath())).toBe(false);

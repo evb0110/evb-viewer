@@ -2,19 +2,23 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, expect, it, vi} from 'vitest';
-import {effectScope, nextTick, ref} from 'vue';
-import {AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
-import {asAnnotationId, type AnnotationEntity, type INoteEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {useAnnotationNoteWindows} from '@app/modules/workspace-shell/composables/useAnnotationNoteWindows';
-import {unmountAnnotationCommentsLists} from '@tests/helpers/pdfAnnotationCommentsListHarness';
-import {requirePageIndex} from '@contracts/pageNumbers';
+import { afterEach, expect, it, vi } from 'vitest';
+import { effectScope, nextTick, ref } from 'vue';
+import { AnnotationApplication } from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import {
+    asAnnotationId,
+    type AnnotationEntity,
+    type INoteEntity,
+} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { useAnnotationNoteWindows } from '@app/modules/workspace-shell/composables/useAnnotationNoteWindows';
+import { unmountAnnotationCommentsLists } from '@tests/helpers/pdfAnnotationCommentsListHarness';
+import { requirePageIndex } from '@contracts/pageNumbers';
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     useTypedI18n: () => ({
         t: (key: string) => key,
-        locale: {value: 'en'},
+        locale: { value: 'en' },
     }),
 }));
 
@@ -29,7 +33,7 @@ const rect = {
 
 function note(id = 'note-1'): INoteEntity {
     return {
-        identity: {id: asAnnotationId(id)},
+        identity: { id: asAnnotationId(id) },
         pageIndex: requirePageIndex(0),
         revision: 0,
         persistedRevision: 0,
@@ -69,12 +73,12 @@ function storeProjection(application: AnnotationApplication) {
 
 function noteWindows(application = applicationWith(note())) {
     const projection = storeProjection(application);
-    const {comments, unsubscribe} = projection;
+    const { comments, unsubscribe } = projection;
     const scope = effectScope();
     const windows = scope.run(() =>
         useAnnotationNoteWindows({
             documentAnnotations: projection,
-            updateAnnotationCommentInViewer: (id, contents) => Boolean(application.store.updateNote(id, {contents})),
+            updateAnnotationCommentInViewer: (id, contents) => Boolean(application.store.updateNote(id, { contents })),
         }),
     )!;
     return {
@@ -205,7 +209,7 @@ it('preserves a dirty window through an empty loading projection without a canon
 it('does not reopen a deleted window when its pending save settles', async () => {
     const application = applicationWith(note());
     const projection = storeProjection(application);
-    const {comments, unsubscribe} = projection;
+    const { comments, unsubscribe } = projection;
     const scope = effectScope();
     let settle!: (value: boolean) => void;
     const windows = scope.run(() =>

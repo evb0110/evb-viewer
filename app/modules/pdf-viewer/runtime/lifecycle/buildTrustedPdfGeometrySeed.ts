@@ -1,7 +1,7 @@
-import type {TPageNumber} from '@contracts/pageNumbers';
-import type {IDocumentOpenSurfaceSnapshot} from '@app/modules/document-viewer/public';
+import type { TPageNumber } from '@contracts/pageNumbers';
+import type { IDocumentOpenSurfaceSnapshot } from '@app/modules/document-viewer/public';
 
-import type {IPdfPageMetric} from '@app/types/pdfUi';
+import type { IPdfPageMetric } from '@app/types/pdfUi';
 
 export function buildTrustedPdfGeometrySeed(input: {
     pageNumber: TPageNumber;

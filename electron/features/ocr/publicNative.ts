@@ -1,1 +1,1 @@
-export type {TWorkerLog} from '@electron/features/ocr/pipeline/types';
+export type { TWorkerLog } from '@electron/features/ocr/pipeline/types';

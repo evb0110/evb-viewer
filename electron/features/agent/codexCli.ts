@@ -1,11 +1,11 @@
-import {getAssistantShellEnvironment} from '@electron/features/agent/assistantShellEnvironment';
-import {stat} from 'node:fs/promises';
-import {getErrorMessage} from '@electron/utils/error';
-import {resolveCodexProcessLaunch} from '@electron/features/agent/codexProcessLaunch';
-import {resolveInstalledAssistantExecutable} from '@electron/features/agent/assistantLocalSetups';
-import {runNativeCommand} from '@electron/native-tools/runNativeCommand';
-import {NativeProcessError} from '@electron/native-tools/processResult';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
+import { getAssistantShellEnvironment } from '@electron/features/agent/assistantShellEnvironment';
+import { stat } from 'node:fs/promises';
+import { getErrorMessage } from '@electron/utils/error';
+import { resolveCodexProcessLaunch } from '@electron/features/agent/codexProcessLaunch';
+import { resolveInstalledAssistantExecutable } from '@electron/features/agent/assistantLocalSetups';
+import { runNativeCommand } from '@electron/native-tools/runNativeCommand';
+import { NativeProcessError } from '@electron/native-tools/processResult';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
 
 export const CODEX_APP_INSTALL_URL = 'https://developers.openai.com/codex/app';
 const MIN_CODEX_APP_SERVER_VERSION = '0.157.1';
@@ -32,7 +32,7 @@ export async function resolveCodexCliPath(env?: NodeJS.ProcessEnv) {
 export async function runCodexCli(
     codexPath: string,
     args: string[],
-    options: {env?: NodeJS.ProcessEnv} = {},
+    options: { env?: NodeJS.ProcessEnv } = {},
 ): Promise<ICodexCliCommandResult> {
     const env = {
         NO_COLOR: '1',
@@ -59,7 +59,7 @@ export async function runCodexCli(
         // what it printed before the deadline followed by the runner's message;
         // a launch failure returns the message.
         const failed = error instanceof NativeProcessError ? error : null;
-        const captured = error as {stdout?: string; stderr?: string} | null | undefined;
+        const captured = error as { stdout?: string; stderr?: string } | null | undefined;
         const message = getErrorMessage(error);
         const diagnostic = failed ? failed.stderr : captured?.stderr ? `${captured.stderr.trimEnd()}\n${message}` : message;
         const unproven = getUnprovenNativeTerminationDetail(error);
@@ -105,7 +105,7 @@ async function getCodexVersion(codexPath: string) {
     // mtime still invalidate successful metadata. Discovery remains fresh.
     const identity = await (async () => {
         const launch = resolveCodexProcessLaunch(codexPath, ['--version']);
-        const stats = await stat(launch.sourcePath, {bigint: true});
+        const stats = await stat(launch.sourcePath, { bigint: true });
         return [
             codexPath,
             launch.command,

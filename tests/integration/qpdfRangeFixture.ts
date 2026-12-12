@@ -1,4 +1,4 @@
-import {open} from 'node:fs/promises';
+import { open } from 'node:fs/promises';
 
 /** The large variants are sparse on disk: an inert gap crosses 2 GiB, or a single stream declares that extent. */
 export async function writeQpdfRangeFixture(path: string, label: string, width: number, extent: 'dense' | 'sparse' | 'stream') {
@@ -7,7 +7,7 @@ export async function writeQpdfRangeFixture(path: string, label: string, width: 
         let offset = 0;
         const put = async (text: string) => {
             const bytes = Buffer.from(text, 'ascii');
-            const {bytesWritten} = await file.write(bytes, 0, bytes.length, offset);
+            const { bytesWritten } = await file.write(bytes, 0, bytes.length, offset);
             if (bytesWritten !== bytes.length) {
                 throw new Error('Short fixture write');
             }

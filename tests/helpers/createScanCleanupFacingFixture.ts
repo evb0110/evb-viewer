@@ -1,5 +1,5 @@
-import {decode, encode} from 'fast-png';
-import {PDFDocument, StandardFonts, type PDFImage} from 'pdf-lib';
+import { decode, encode } from 'fast-png';
+import { PDFDocument, StandardFonts, type PDFImage } from 'pdf-lib';
 
 export const FACING_FIXTURE_DPI = 150;
 export const FACING_FIXTURE_INDEX = 1;
@@ -20,7 +20,7 @@ export async function createScanCleanupFacingFixture(pageScale = 1) {
         const page = pdf.addPage([width * points, height * points]);
         const trainingSpread = source !== FACING_FIXTURE_INDEX && source !== FACING_FIXTURE_PLATE && source !== FACING_FIXTURE_PAGES;
         if (trainingSpread && trainingImage) {
-            page.drawImage(trainingImage, {x: 0, y: 0, width: width * points, height: height * points});
+            page.drawImage(trainingImage, { x: 0, y: 0, width: width * points, height: height * points });
             continue;
         }
         const raster = new Uint8Array(rasterWidth * rasterHeight).fill(255);
@@ -75,11 +75,11 @@ export async function createScanCleanupFacingFixture(pageScale = 1) {
                 rect(leaf - 14 + Math.floor(row / 70), row, 5, 1);
             }
         }
-        const image = await pdf.embedPng(encode({width: rasterWidth, height: rasterHeight, channels: 1, data: raster}));
+        const image = await pdf.embedPng(encode({ width: rasterWidth, height: rasterHeight, channels: 1, data: raster }));
         if (trainingSpread) {
             trainingImage = image;
         }
-        page.drawImage(image, {x: 0, y: 0, width: width * points, height: height * points});
+        page.drawImage(image, { x: 0, y: 0, width: width * points, height: height * points });
         if (source === FACING_FIXTURE_PLATE) {
             page.drawText('Vat. plate IX', {
                 x: (leaf + 16) * points,
@@ -144,7 +144,7 @@ export function readScanCleanupFacingPreview() {
 
 export function facingInk(png: Uint8Array, dpi: number) {
     const raster = decode(png);
-    const rows: Array<{y: number; left: number; right: number}> = [];
+    const rows: Array<{ y: number; left: number; right: number }> = [];
     const columns = new Uint16Array(raster.width);
     for (let y = 0; y < raster.height; y += 1) {
         let left = raster.width;
@@ -159,7 +159,7 @@ export function facingInk(png: Uint8Array, dpi: number) {
             }
         }
         if (count >= 8) {
-            rows.push({y, left, right});
+            rows.push({ y, left, right });
         }
     }
     const first = rows[0];

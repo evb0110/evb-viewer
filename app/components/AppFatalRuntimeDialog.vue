@@ -85,8 +85,8 @@
 </template>
 
 <script setup lang="ts">
-import {formatFailurePresentationCopy, getFailureErrorId} from '@app/composables/useFailureToast';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
+import { formatFailurePresentationCopy, getFailureErrorId } from '@app/composables/useFailureToast';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
 
 const {
     copied,
@@ -137,7 +137,7 @@ function handleCopy() {
         ? formatFailurePresentationCopy({
               failure,
               title,
-              ...(localDetails ? {description: localDetails} : {}),
+              ...(localDetails ? { description: localDetails } : {}),
           })
         : (detail ?? undefined);
     emit('copy', text);
@@ -217,7 +217,7 @@ watch(
             headingElement.value?.focus();
         });
     },
-    {immediate: true},
+    { immediate: true },
 );
 
 onBeforeUnmount(() => {

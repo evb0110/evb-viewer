@@ -19,7 +19,11 @@ import {
     type THostPhysicalMemoryClass,
     type THostResourceTier,
 } from '@contracts/hostResourceProfile';
-import {normalizeMemoryPressureLevel, type IRuntimeMemoryPressureSignal, type TMemoryPressureLevel} from '@app/utils/viewerResidencyPolicy';
+import {
+    normalizeMemoryPressureLevel,
+    type IRuntimeMemoryPressureSignal,
+    type TMemoryPressureLevel,
+} from '@app/utils/viewerResidencyPolicy';
 
 const MIB = 1024 ** 2;
 

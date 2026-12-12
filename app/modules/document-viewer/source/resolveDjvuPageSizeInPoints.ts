@@ -1,5 +1,5 @@
-import {DEFAULT_DJVU_SOURCE_DPI} from '@contracts/djvuConversionPolicy';
-import {PDF_POINTS_PER_INCH} from '@pdf-core/imageExportResolution';
+import { DEFAULT_DJVU_SOURCE_DPI } from '@contracts/djvuConversionPolicy';
+import { PDF_POINTS_PER_INCH } from '@pdf-core/imageExportResolution';
 
 interface IDjvuPageSize {
     width: number;

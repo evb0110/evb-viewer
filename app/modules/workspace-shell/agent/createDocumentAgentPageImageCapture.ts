@@ -1,5 +1,5 @@
-import type {Ref} from 'vue';
-import type {IScrollToPageOptions} from '@app/modules/pdf-viewer/public';
+import type { Ref } from 'vue';
+import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public';
 import {
     getRectHeight,
     getRectWidth,
@@ -7,16 +7,16 @@ import {
     type IClientRect,
     type IDocumentNavigationTicket,
 } from '@app/modules/document-viewer/public';
-import type {IWorkspacePdfViewerAgentPageImageCapturePort} from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
+import type { IWorkspacePdfViewerAgentPageImageCapturePort } from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
 import {
     awaitAgentCommandWithAbort,
     getAgentNumberInput,
     getAgentStringInput,
     hasAgentInputKey,
 } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
-import {getAgentOptionalPageNumberInput} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentPages';
-import {isOneOf} from '@contracts/runtimeGuards';
-import {requirePageNumber, type TPageNumber} from '@contracts/pageNumbers';
+import { getAgentOptionalPageNumberInput } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentPages';
+import { isOneOf } from '@contracts/runtimeGuards';
+import { requirePageNumber, type TPageNumber } from '@contracts/pageNumbers';
 
 const AGENT_PAGE_IMAGE_REGIONS = ['full', 'top', 'bottom', 'left', 'right', 'center'] as const;
 const CROP_CLIPPED_EPSILON = 0.01;
@@ -176,8 +176,8 @@ function createAgentCaptureRectMetadata(rect: IClientRect, pageRect: IClientRect
 }
 
 function cropsDiffer(
-    actual: {x: number; y: number; width: number; height: number},
-    requested: {x: number; y: number; width: number; height: number},
+    actual: { x: number; y: number; width: number; height: number },
+    requested: { x: number; y: number; width: number; height: number },
 ) {
     return (
         Math.abs(actual.x - requested.x) > CROP_CLIPPED_EPSILON ||
@@ -188,7 +188,7 @@ function cropsDiffer(
 }
 
 export function createDocumentAgentPageImageCapture(options: ICreateDocumentAgentPageImageCaptureOptions) {
-    const {currentPage, handleGoToPage, pdfViewerRef, totalPages} = options;
+    const { currentPage, handleGoToPage, pdfViewerRef, totalPages } = options;
 
     async function captureAgentPageImage(
         input: Record<string, unknown>,
@@ -263,7 +263,7 @@ export function createDocumentAgentPageImageCapture(options: ICreateDocumentAgen
         return {
             pageNumber,
             crop,
-            ...(cropsDiffer(crop, requestedCrop) ? {requestedCrop} : {}),
+            ...(cropsDiffer(crop, requestedCrop) ? { requestedCrop } : {}),
             image: {
                 mimeType: 'image/png',
                 sizeBytes: capture.blob.size,
@@ -272,5 +272,5 @@ export function createDocumentAgentPageImageCapture(options: ICreateDocumentAgen
         };
     }
 
-    return {captureAgentPageImage};
+    return { captureAgentPageImage };
 }

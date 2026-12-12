@@ -2,17 +2,17 @@ import {
     combineBrowserImageFilesIntoStoreFile,
     runBrowserPdfCombineWorkerRequest,
 } from '@app/platform/browser-api/browserPdfCombineWorkerClient';
-import {createCombinedPdfFromPaths} from '@app/platform/browser-api/createCombinedPdfFromPaths';
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
-import {PDF_IMAGE_COMBINE_HOST_WASM_PATH} from '@app/platform/browser-api/browserPdfImageCombineHost';
-import {compileWasmModuleOnce} from '@app/platform/browser/loadWasmWithDeadline';
-import type {IBrowserPdfCombineFileInput} from '@contracts/browserPdfCombineWorker';
+import { createCombinedPdfFromPaths } from '@app/platform/browser-api/createCombinedPdfFromPaths';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
+import { PDF_IMAGE_COMBINE_HOST_WASM_PATH } from '@app/platform/browser-api/browserPdfImageCombineHost';
+import { compileWasmModuleOnce } from '@app/platform/browser/loadWasmWithDeadline';
+import type { IBrowserPdfCombineFileInput } from '@contracts/browserPdfCombineWorker';
 
 const SCRATCH = 'scratch';
 const COMMENT_SEGMENT_BYTES = 65537;
 
 async function scratchDirectory() {
-    return (await navigator.storage.getDirectory()).getDirectoryHandle(SCRATCH, {create: true});
+    return (await navigator.storage.getDirectory()).getDirectoryHandle(SCRATCH, { create: true });
 }
 
 async function fixture(name: string) {
@@ -39,7 +39,7 @@ async function storeFile(name: string) {
 async function isUnlocked(name: string) {
     const handle = await (await scratchDirectory()).getFileHandle(name);
     try {
-        const writable = await handle.createWritable({keepExistingData: true});
+        const writable = await handle.createWritable({ keepExistingData: true });
         await writable.abort();
         return true;
     } catch (error) {
@@ -55,7 +55,7 @@ async function storeFileState(name: string) {
         .getFileHandle(name)
         .then(() => true)
         .catch(() => false);
-    return exists ? {size: (await storeFile(name)).size, unlocked: await isUnlocked(name)} : null;
+    return exists ? { size: (await storeFile(name)).size, unlocked: await isUnlocked(name) } : null;
 }
 
 /**
@@ -72,7 +72,7 @@ async function storedPaddedJpegs(count: number, segments: number) {
     const inputs: IBrowserPdfCombineFileInput[] = [];
     for (let index = 0; index < count; index += 1) {
         const name = `scan-${index + 1}.jpg`;
-        const handle = await (await scratchDirectory()).getFileHandle(name, {create: true});
+        const handle = await (await scratchDirectory()).getFileHandle(name, { create: true });
         const writable = await handle.createWritable();
         await writable.write(jpeg.subarray(0, 2));
         for (let written = 0; written < segments; written += perWrite) {
@@ -80,7 +80,7 @@ async function storedPaddedJpegs(count: number, segments: number) {
         }
         await writable.write(jpeg.subarray(2));
         await writable.close();
-        inputs.push({fileName: name, blob: await handle.getFile()});
+        inputs.push({ fileName: name, blob: await handle.getFile() });
     }
     return inputs;
 }
@@ -119,7 +119,7 @@ async function verifyCrossReference(file: File, imageBytes: number) {
         .filter(([, , kind]) => kind === 'n')
         .map(([offset]) => Number(offset));
     let objectsAtOffsets = 0;
-    const images: Array<{length: number; startsWithSoi: boolean; endsWithEoi: boolean}> = [];
+    const images: Array<{ length: number; startsWithSoi: boolean; endsWithEoi: boolean }> = [];
     for (const [index, offset] of offsets.entries()) {
         const head = await readText(file, offset, 512);
         if (head.startsWith(`${index + 1} 0 obj`)) {
@@ -180,7 +180,7 @@ async function productionScratch(fault: string) {
             super(url, options);
             if (store) {
                 storeWorker = this;
-                this.addEventListener('message', ({data}) => {
+                this.addEventListener('message', ({ data }) => {
                     if (typeof data?.scratchPhase === 'string') {
                         name ??= data.name;
                         if (name === data.name) {
@@ -198,7 +198,7 @@ async function productionScratch(fault: string) {
                     terminate();
                     terminated = true;
                 };
-                this.addEventListener('message', ({data}) => {
+                this.addEventListener('message', ({ data }) => {
                     if (typeof data?.scratchHeld === 'string') {
                         name = data.scratchHeld;
                         if (fault === 'timeout') {
@@ -214,19 +214,19 @@ async function productionScratch(fault: string) {
     try {
         const filename = fault === 'quota' ? 'padded.jpg' : 'tiny.jpg';
         const bytes = await fixture(filename);
-        const source = await browserDocumentStore.createStoredDocument(filename, bytes, {mimeType: 'image/jpeg'});
+        const source = await browserDocumentStore.createStoredDocument(filename, bytes, { mimeType: 'image/jpeg' });
         let error: string | null = null;
         let header: string | null = null;
         try {
             const ref = await createCombinedPdfFromPaths(
                 fault === 'quota' ? [source, source] : [source],
-                fault === 'abort' || fault === 'quarantine' ? {signal: controller.signal} : undefined,
+                fault === 'abort' || fault === 'quarantine' ? { signal: controller.signal } : undefined,
             );
             header = await (await browserDocumentStore.readableBlob(ref)).slice(0, 5).text();
         } catch (cause) {
             error = cause instanceof Error ? `${cause.name}: ${cause.message} ${String(cause.cause ?? '')}` : String(cause);
         }
-        const {durable} = await browserDocumentStore.stores();
+        const { durable } = await browserDocumentStore.stores();
         const beforeRelease = await durable!.port.list('combine-scratch');
         const documents = (await durable!.port.list('documents')).length;
         if (fault === 'quarantine') {
@@ -261,7 +261,7 @@ Reflect.set(globalThis, '__evbImageCombineHostAcceptance', {
     productionScratch,
     warmHost: async () => (await compileWasmModuleOnce(PDF_IMAGE_COMBINE_HOST_WASM_PATH)).digest,
     async reset() {
-        await (await navigator.storage.getDirectory()).removeEntry(SCRATCH, {recursive: true}).catch(() => undefined);
+        await (await navigator.storage.getDirectory()).removeEntry(SCRATCH, { recursive: true }).catch(() => undefined);
         await scratchDirectory();
     },
 
@@ -269,11 +269,11 @@ Reflect.set(globalThis, '__evbImageCombineHostAcceptance', {
     async combineFixtures(names: string[], output: string) {
         const inputs: IBrowserPdfCombineFileInput[] = [];
         for (const name of names) {
-            inputs.push({fileName: name, blob: new Blob([await fixture(name)])});
+            inputs.push({ fileName: name, blob: new Blob([await fixture(name)]) });
         }
         const progress: Array<[number, number]> = [];
         let engineSha256: string | null = null;
-        const result = await runBrowserPdfCombineWorkerRequest('combineImageFiles', {inputs, output: `${SCRATCH}/${output}`}, undefined, {
+        const result = await runBrowserPdfCombineWorkerRequest('combineImageFiles', { inputs, output: `${SCRATCH}/${output}` }, undefined, {
             onProgress: (processed, total) => progress.push([processed, total]),
             onEngineIdentity: (sha256) => {
                 engineSha256 = sha256;
@@ -293,15 +293,15 @@ Reflect.set(globalThis, '__evbImageCombineHostAcceptance', {
     async combineFixturesInMemory(names: string[]) {
         const inputs = [];
         for (const name of names) {
-            inputs.push({fileName: name, data: await fixture(name)});
+            inputs.push({ fileName: name, data: await fixture(name) });
         }
         let engineSha256: string | null = null;
-        const result = await runBrowserPdfCombineWorkerRequest('combinePdfs', {inputs}, undefined, {
+        const result = await runBrowserPdfCombineWorkerRequest('combinePdfs', { inputs }, undefined, {
             onEngineIdentity: (sha256) => {
                 engineSha256 = sha256;
             },
         });
-        return {engineSha256, base64: toBase64(result.data)};
+        return { engineSha256, base64: toBase64(result.data) };
     },
 
     /** Combines `count` padded JPEGs into one store file and checks it where its cross-reference points. */
@@ -329,11 +329,11 @@ Reflect.set(globalThis, '__evbImageCombineHostAcceptance', {
             unlocked: await isUnlocked('aggregate.pdf'),
             storeInputsMs: Math.round(builtAt - startedAt),
             combineMs: Math.round(combinedAt - builtAt),
-            phases: {started: toEpoch(startedAt), inputsStored: toEpoch(builtAt), combined: toEpoch(combinedAt)},
+            phases: { started: toEpoch(startedAt), inputsStored: toEpoch(builtAt), combined: toEpoch(combinedAt) },
             progressAt,
             ...verified,
         };
-        await (await navigator.storage.getDirectory()).removeEntry(SCRATCH, {recursive: true});
+        await (await navigator.storage.getDirectory()).removeEntry(SCRATCH, { recursive: true });
         return result;
     },
 
@@ -352,8 +352,8 @@ Reflect.set(globalThis, '__evbImageCombineHostAcceptance', {
             },
         });
         const outcome = await run.then(
-            (receipt) => ({settled: 'resolved', receipt}),
-            (error: Error) => ({settled: 'rejected', name: error.name}),
+            (receipt) => ({ settled: 'resolved', receipt }),
+            (error: Error) => ({ settled: 'rejected', name: error.name }),
         );
         const canceledAt = performance.now();
         // The browser releases the handle once the ended worker is gone.
@@ -374,7 +374,7 @@ Reflect.set(globalThis, '__evbImageCombineHostAcceptance', {
         const root = await navigator.storage.getDirectory();
         for (let attempt = 0; attempt < 50; attempt += 1) {
             try {
-                await root.removeEntry(SCRATCH, {recursive: true});
+                await root.removeEntry(SCRATCH, { recursive: true });
                 break;
             } catch (error) {
                 if (!(error instanceof DOMException && error.name === 'NoModificationAllowedError') || attempt === 49) {
@@ -389,11 +389,11 @@ Reflect.set(globalThis, '__evbImageCombineHostAcceptance', {
     /** Wall times of one cold and `warm` warm combines of the fixtures, on the host engine and in memory. */
     async timeCombines(names: string[], warm: number) {
         const files: IBrowserPdfCombineFileInput[] = [];
-        const bytes: Array<{fileName: string; data: Uint8Array<ArrayBuffer>}> = [];
+        const bytes: Array<{ fileName: string; data: Uint8Array<ArrayBuffer> }> = [];
         for (const name of names) {
             const data = await fixture(name);
-            files.push({fileName: name, blob: new Blob([data])});
-            bytes.push({fileName: name, data});
+            files.push({ fileName: name, blob: new Blob([data]) });
+            bytes.push({ fileName: name, data });
         }
         const time = async (run: () => Promise<unknown>) => {
             const startedAt = performance.now();
@@ -416,12 +416,12 @@ Reflect.set(globalThis, '__evbImageCombineHostAcceptance', {
             inMemory.push(
                 await time(() =>
                     runBrowserPdfCombineWorkerRequest('combinePdfs', {
-                        inputs: bytes.map((input) => ({...input, data: input.data.slice()})),
+                        inputs: bytes.map((input) => ({ ...input, data: input.data.slice() })),
                     }),
                 ),
             );
         }
-        return {host, inMemory};
+        return { host, inMemory };
     },
 
     async isUnlocked(name: string) {

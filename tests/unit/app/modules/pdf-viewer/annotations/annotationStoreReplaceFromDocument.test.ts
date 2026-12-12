@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {AnnotationStore, type IPdfIndirectForeignAnnotationRecord} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+import { describe, expect, it } from 'vitest';
+import { AnnotationStore, type IPdfIndirectForeignAnnotationRecord } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
 import {
     asAnnotationId,
     type AnnotationEntity,
@@ -9,10 +9,10 @@ import {
     type IShapeEntity,
     type IPlacedImageEntity,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
-import {collectNativeTextBoxMutationsForSave} from '@app/modules/pdf-viewer/runtime/save/nativeTextBoxMutations';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {requireEpochMs} from '@contracts/timestamps';
+import { AnnotationApplication } from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import { collectNativeTextBoxMutationsForSave } from '@app/modules/pdf-viewer/runtime/save/nativeTextBoxMutations';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { requireEpochMs } from '@contracts/timestamps';
 
 const rect = {
     left: 0.1,
@@ -23,7 +23,7 @@ const rect = {
 
 function note(id: string, overrides: Partial<INoteEntity> = {}): INoteEntity {
     return {
-        identity: {id: asAnnotationId(id)},
+        identity: { id: asAnnotationId(id) },
         pageIndex: requirePageIndex(0),
         revision: 0,
         persistedRevision: -1,
@@ -42,7 +42,7 @@ function note(id: string, overrides: Partial<INoteEntity> = {}): INoteEntity {
 
 function textBox(id: string, overrides: Partial<ITextBoxEntity> = {}): ITextBoxEntity {
     return {
-        identity: {id: asAnnotationId(id)},
+        identity: { id: asAnnotationId(id) },
         pageIndex: requirePageIndex(0),
         revision: 0,
         persistedRevision: -1,
@@ -62,7 +62,7 @@ function textBox(id: string, overrides: Partial<ITextBoxEntity> = {}): ITextBoxE
 
 function textMarkup(id: string, overrides: Partial<ITextMarkupEntity> = {}): ITextMarkupEntity {
     return {
-        identity: {id: asAnnotationId(id)},
+        identity: { id: asAnnotationId(id) },
         pageIndex: requirePageIndex(0),
         revision: 0,
         persistedRevision: -1,
@@ -123,7 +123,7 @@ describe('AnnotationStore.replaceFromDocument', () => {
                 },
             }),
         );
-        store.updateNote(local.identity.id, {contents: 'local edit'});
+        store.updateNote(local.identity.id, { contents: 'local edit' });
 
         store.replaceFromDocument(
             [
@@ -144,13 +144,13 @@ describe('AnnotationStore.replaceFromDocument', () => {
             contents: 'local edit',
             revision: 1,
             persistedRevision: -1,
-            identity: {pdfRef: '9R'},
+            identity: { pdfRef: '9R' },
         });
 
         // The parsed entity is the saved baseline. Once local content catches
         // up, the store must report semantic equality even though its local
         // revision remains newer than the parsed revision.
-        store.updateNote(local.identity.id, {contents: 'saved document contents'});
+        store.updateNote(local.identity.id, { contents: 'saved document contents' });
         expect(store.hasChangesSinceSavedBaseline()).toBe(false);
     });
 
@@ -202,8 +202,8 @@ describe('AnnotationStore.replaceFromDocument', () => {
         const reread = (store: AnnotationStore, preserveSavedBaseline: boolean) =>
             store.replaceFromDocument(
                 [
-                    importedNote({position: rotated}),
-                    importedHighlight({quadPoints: [rotated]}),
+                    importedNote({ position: rotated }),
+                    importedHighlight({ quadPoints: [rotated] }),
                     importedLabel({
                         rect: rotated,
                         rotation: 90,
@@ -224,16 +224,16 @@ describe('AnnotationStore.replaceFromDocument', () => {
                 left: 0.5,
                 top: 0.6,
             };
-            store.updateNote(asAnnotationId('other-page-note'), {position: moved});
+            store.updateNote(asAnnotationId('other-page-note'), { position: moved });
 
             expect(reread(store, preserveSavedBaseline)).toBe(true);
 
             expect(store.get(asAnnotationId('other-page-note'))).toMatchObject({
-                identity: {pdfRef: '14 0 R'},
+                identity: { pdfRef: '14 0 R' },
                 position: moved,
             });
             expect(store.dirtyEntities().map((entity) => entity.identity.id)).toEqual(['other-page-note']);
-            expect(store.get(asAnnotationId('imported-note'))).toMatchObject({position: rotated});
+            expect(store.get(asAnnotationId('imported-note'))).toMatchObject({ position: rotated });
         });
     });
 
@@ -251,7 +251,7 @@ describe('AnnotationStore.replaceFromDocument', () => {
                     persistedRevision: 0,
                 }),
             );
-            application.store.updateTextBox(id, {text: 'Accepted edit'});
+            application.store.updateTextBox(id, { text: 'Accepted edit' });
             const rotatedLabel = {
                 pageIndex: requirePageIndex(0),
                 subtype: 'FreeText',
@@ -264,16 +264,16 @@ describe('AnnotationStore.replaceFromDocument', () => {
             expect(application.store.replaceFromDocument([], [rotatedLabel], undefined, [], [], preserveSavedBaseline)).toBe(true);
 
             expect(application.store.get(id)).toMatchObject({
-                identity: {pdfRef: '7 0 R'},
+                identity: { pdfRef: '7 0 R' },
                 text: 'Accepted edit',
             });
             expect(application.store.dirtyEntities().map((entity) => entity.identity.id)).toEqual([id]);
             // The writer targets object 7, which it refuses as read-only, instead of appending a second box.
             const mutations = await collectNativeTextBoxMutationsForSave(
-                {getPage: async () => ({rotate: 90, view: [0, 0, 612, 792]})},
+                { getPage: async () => ({ rotate: 90, view: [0, 0, 612, 792] }) },
                 application.beginSave().plan,
             );
-            expect(mutations).toEqual([expect.objectContaining({annotationId: '7R', text: 'Accepted edit'})]);
+            expect(mutations).toEqual([expect.objectContaining({ annotationId: '7R', text: 'Accepted edit' })]);
         },
     );
 
@@ -322,13 +322,13 @@ describe('AnnotationStore.replaceFromDocument', () => {
             text: 'reloaded',
             revision: 0,
             persistedRevision: 0,
-            identity: {pdfRef: '8R'},
+            identity: { pdfRef: '8R' },
         });
         expect(store.get(asAnnotationId('parsed'))).toMatchObject({
             contents: 'from PDF',
             revision: 0,
             persistedRevision: 0,
-            identity: {pdfRef: '7R'},
+            identity: { pdfRef: '7R' },
         });
         expect(store.get(omitted.identity.id)).toBeNull();
         expect(store.hasChangesSinceSavedBaseline()).toBe(false);
@@ -338,7 +338,7 @@ describe('AnnotationStore.replaceFromDocument', () => {
         const store = new AnnotationStore();
         const ids = ['markup-a', 'markup-b', 'markup-c', 'markup-d'].map((id) => asAnnotationId(id));
         ids.forEach((id) => {
-            store.createTextMarkup(textMarkup(id, {pageIndex: requirePageIndex(25)}));
+            store.createTextMarkup(textMarkup(id, { pageIndex: requirePageIndex(25) }));
         });
         store.markPersisted(
             store.beginSave(),
@@ -366,8 +366,8 @@ describe('AnnotationStore.replaceFromDocument', () => {
 
     it('keeps fingerprint collisions ambiguous until earlier parsed ids consume candidates', () => {
         const store = new AnnotationStore();
-        const first = textMarkup('first', {persistedRevision: 0});
-        const second = textMarkup('second', {persistedRevision: 0});
+        const first = textMarkup('first', { persistedRevision: 0 });
+        const second = textMarkup('second', { persistedRevision: 0 });
         store.replaceFromDocument([first, second], []);
 
         store.replaceFromDocument([textMarkup('ambiguous'), first, textMarkup('unique-after-first')], []);
@@ -412,7 +412,7 @@ describe('AnnotationStore.replaceFromDocument', () => {
             parsedRef: '\t',
             matched: false,
         },
-    ])('$label', ({currentRef, parsedRef, matched}) => {
+    ])('$label', ({ currentRef, parsedRef, matched }) => {
         const store = new AnnotationStore();
         const original = textMarkup('original', {
             identity: {
@@ -421,13 +421,13 @@ describe('AnnotationStore.replaceFromDocument', () => {
             },
         });
         store.replaceFromDocument([original], []);
-        store.updateTextMarkup(original.identity.id, {contents: 'dirty local text'});
+        store.updateTextMarkup(original.identity.id, { contents: 'dirty local text' });
         store.replaceFromDocument(
             [
                 textMarkup('parsed', {
                     identity: {
                         id: asAnnotationId('parsed'),
-                        ...(parsedRef === undefined ? {} : {pdfRef: parsedRef}),
+                        ...(parsedRef === undefined ? {} : { pdfRef: parsedRef }),
                     },
                 }),
             ],
@@ -436,12 +436,12 @@ describe('AnnotationStore.replaceFromDocument', () => {
 
         expect(store.list()).toHaveLength(matched ? 1 : 2);
         expect(store.get(original.identity.id)).toMatchObject({
-            identity: {pdfRef: currentRef},
+            identity: { pdfRef: currentRef },
             contents: 'dirty local text',
         });
         expect(store.get(asAnnotationId('parsed')) === null).toBe(matched);
         expect(store.undo()).toBe(true);
-        expect(store.get(original.identity.id)).toMatchObject({contents: ''});
+        expect(store.get(original.identity.id)).toMatchObject({ contents: '' });
         expect(store.hasChangesSinceSavedBaseline()).toBe(false);
     });
 
@@ -454,7 +454,7 @@ describe('AnnotationStore.replaceFromDocument', () => {
             },
         });
         store.replaceFromDocument([original], [foreign()]);
-        const before = store.list({includeDeleted: true});
+        const before = store.list({ includeDeleted: true });
         const epoch = store.mutationEpoch;
         const canUndo = store.canUndo;
         const canRedo = store.canRedo;
@@ -474,10 +474,10 @@ describe('AnnotationStore.replaceFromDocument', () => {
             ),
         ).toThrow('Duplicate parsed AnnotationId original');
 
-        expect(store.list({includeDeleted: true})).toEqual(before);
+        expect(store.list({ includeDeleted: true })).toEqual(before);
         expect(store.foreign).toEqual([foreign()]);
         expect(store.mutationEpoch).toBe(epoch);
-        expect(store.resolveExternal({pdfRef: '1R'})).toBe(original.identity.id);
+        expect(store.resolveExternal({ pdfRef: '1R' })).toBe(original.identity.id);
         expect(store.hasChangesSinceSavedBaseline()).toBe(false);
         expect(store.canUndo).toBe(canUndo);
         expect(store.canRedo).toBe(canRedo);
@@ -485,7 +485,7 @@ describe('AnnotationStore.replaceFromDocument', () => {
 
     it('does not match fingerprints across pages or adopt unsaved non-shape candidates', () => {
         const store = new AnnotationStore();
-        const onOtherPage = textMarkup('other-page', {pageIndex: requirePageIndex(1)});
+        const onOtherPage = textMarkup('other-page', { pageIndex: requirePageIndex(1) });
         store.replaceFromDocument([onOtherPage], []);
         const unsaved = store.createTextMarkup(textMarkup('unsaved'));
         store.replaceFromDocument([textMarkup('parsed')], []);
@@ -507,7 +507,7 @@ describe('AnnotationStore.replaceFromDocument', () => {
         ]);
         store.delete(deleted.identity.id);
         const dirty = store.createNote(note('dirty'));
-        store.updateNote(dirty.identity.id, {contents: 'unsaved'});
+        store.updateNote(dirty.identity.id, { contents: 'unsaved' });
         const parsed = store.createTextBox(textBox('parsed'));
         const notifications: Array<readonly AnnotationEntity[]> = [];
         store.subscribe((snapshotIncludingDeleted) => notifications.push(snapshotIncludingDeleted));
@@ -525,30 +525,30 @@ describe('AnnotationStore.replaceFromDocument', () => {
             [foreign()],
         );
 
-        expect(store.get(dirty.identity.id)).toMatchObject({contents: 'unsaved'});
+        expect(store.get(dirty.identity.id)).toMatchObject({ contents: 'unsaved' });
         expect(store.get(deleted.identity.id)).toMatchObject({
             deleted: true,
             identity: {},
         });
-        expect(store.get(parsed.identity.id)).toMatchObject({identity: {pdfRef: '5R'}});
+        expect(store.get(parsed.identity.id)).toMatchObject({ identity: { pdfRef: '5R' } });
         expect(store.foreign).toEqual([foreign()]);
         expect(store.getForeignAnnotations()).toEqual([foreign()]);
         expect(notifications).toHaveLength(beforeReplacementNotificationCount + 1);
 
         const foreignCopy = store.getForeignAnnotations()[0];
         expect(foreignCopy).toBeDefined();
-        Object.assign(foreignCopy!, {reason: 'mutated clone'});
+        Object.assign(foreignCopy!, { reason: 'mutated clone' });
         expect(store.foreign[0]!.reason).toBe('not app-owned');
     });
 
     it('rejects duplicate parsed ids without changing entities or the foreign report', () => {
         const store = new AnnotationStore();
         const existing = store.createNote(note('existing'));
-        const before = store.list({includeDeleted: true});
+        const before = store.list({ includeDeleted: true });
         expect(() => store.replaceFromDocument([note('duplicate'), note('duplicate')], [foreign()])).toThrow(
             'Duplicate parsed AnnotationId',
         );
-        expect(store.list({includeDeleted: true})).toEqual(before);
+        expect(store.list({ includeDeleted: true })).toEqual(before);
         expect(store.foreign).toEqual([]);
         expect(store.get(existing.identity.id)).toEqual(existing);
     });
@@ -582,7 +582,7 @@ describe('AnnotationStore.replaceFromDocument of some pages', () => {
         const store = new AnnotationStore();
         store.replaceFromDocument(
             [
-                parsedNote('first', '1 0 R', {contents: 'page one'}),
+                parsedNote('first', '1 0 R', { contents: 'page one' }),
                 parsedNote('gone', '4 0 R'),
                 parsedNote('second', '2 0 R', {
                     pageIndex: requirePageIndex(1),
@@ -607,14 +607,14 @@ describe('AnnotationStore.replaceFromDocument of some pages', () => {
 
         expect(
             store.replaceFromDocument(
-                [parsedNote('first', '1 0 R', {contents: 'saved text'}), parsedNote('added', '5 0 R', {contents: 'added note'})],
+                [parsedNote('first', '1 0 R', { contents: 'saved text' }), parsedNote('added', '5 0 R', { contents: 'added note' })],
                 [foreignOn(0, 43)],
                 [0],
             ),
         ).toBe(true);
 
-        expect(store.get(asAnnotationId('first'))).toMatchObject({contents: 'saved text'});
-        expect(store.get(asAnnotationId('added'))).toMatchObject({identity: {pdfRef: '5 0 R'}});
+        expect(store.get(asAnnotationId('first'))).toMatchObject({ contents: 'saved text' });
+        expect(store.get(asAnnotationId('added'))).toMatchObject({ identity: { pdfRef: '5 0 R' } });
         expect(store.get(asAnnotationId('gone'))).toBeNull();
         expect([store.get(asAnnotationId('second')), store.get(asAnnotationId('third'))]).toEqual(untouched);
         expect(store.foreign.map((record) => record.objectNumber)).toEqual([43, 41, 42]);
@@ -627,25 +627,25 @@ describe('AnnotationStore.replaceFromDocument of some pages', () => {
         const store = new AnnotationStore();
 
         expect(store.replaceFromDocument([parsedNote('first', '1 0 R')], [], [0])).toBe(true);
-        expect(store.get(asAnnotationId('first'))).toMatchObject({contents: 'document contents'});
+        expect(store.get(asAnnotationId('first'))).toMatchObject({ contents: 'document contents' });
         expect(store.readWholeDocument).toBe(false);
 
         expect(
             store.replaceFromDocument(
-                [parsedNote('first', '1 0 R', {contents: 'saved'}), parsedNote('second', '2 0 R', {pageIndex: requirePageIndex(1)})],
+                [parsedNote('first', '1 0 R', { contents: 'saved' }), parsedNote('second', '2 0 R', { pageIndex: requirePageIndex(1) })],
                 [],
             ),
         ).toBe(true);
         expect(store.readWholeDocument).toBe(true);
         expect(store.list().map((entity) => entity.identity.id)).toEqual(['first', 'second']);
-        expect(store.get(asAnnotationId('first'))).toMatchObject({contents: 'saved'});
+        expect(store.get(asAnnotationId('first'))).toMatchObject({ contents: 'saved' });
         expect(store.replaceFromDocument([parsedNote('first', '1 0 R')], [], [0])).toBe(true);
         expect(store.readWholeDocument).toBe(true);
     });
 
     it('changes nothing for a thread without a reply that may sit on a page it did not read', () => {
         const store = documentStore();
-        const before = store.list({includeDeleted: true});
+        const before = store.list({ includeDeleted: true });
         const second = (replies: Array<ReturnType<typeof reply>>) =>
             parsedNote('second', '2 0 R', {
                 pageIndex: requirePageIndex(1),
@@ -654,10 +654,10 @@ describe('AnnotationStore.replaceFromDocument of some pages', () => {
             });
 
         expect(store.replaceFromDocument([second([])], [], [1])).toBe(false);
-        expect(store.list({includeDeleted: true})).toEqual(before);
+        expect(store.list({ includeDeleted: true })).toEqual(before);
 
         expect(store.replaceFromDocument([second([reply(9)])], [], [1])).toBe(true);
-        expect(store.get(asAnnotationId('second'))).toMatchObject({contents: 'saved text'});
+        expect(store.get(asAnnotationId('second'))).toMatchObject({ contents: 'saved text' });
     });
 
     it('accepts only native-confirmed reply losses and keeps other missing replies guarded', () => {
@@ -666,9 +666,9 @@ describe('AnnotationStore.replaceFromDocument of some pages', () => {
             pageIndex: requirePageIndex(1),
             replies: [],
         });
-        const before = store.list({includeDeleted: true});
+        const before = store.list({ includeDeleted: true });
         expect(store.replaceFromDocument([parsed], [], [1], [], ['10 0 R'])).toBe(false);
-        expect(store.list({includeDeleted: true})).toEqual(before);
+        expect(store.list({ includeDeleted: true })).toEqual(before);
         expect(store.replaceFromDocument([parsed], [], [1], [], ['9 1 R'])).toBe(false);
         expect(store.replaceFromDocument([parsed], [], [1], [], ['9 0 R'])).toBe(true);
         expect(store.get(asAnnotationId('second'))?.replies).toEqual([]);
@@ -708,7 +708,7 @@ describe('scoped committed additive upserts', () => {
     const factories = [textMarkup, textBox, simpleShape, placedImage];
     it.each(factories)('merges a recognized upsert and retains outside baselines', (factory) => {
         const store = new AnnotationStore();
-        const outside = note('outside', {pageIndex: requirePageIndex(1)});
+        const outside = note('outside', { pageIndex: requirePageIndex(1) });
         store.replaceFromDocument([outside], []);
         const added = factory('added');
         if (added.kind === 'shape') {
@@ -727,7 +727,7 @@ describe('scoped committed additive upserts', () => {
                 pdfRef: '50 0 R',
             },
         ]);
-        store.updateNote(outside.identity.id, {contents: 'newer outside edit'});
+        store.updateNote(outside.identity.id, { contents: 'newer outside edit' });
         const parsed = {
             ...added,
             identity: {
@@ -737,10 +737,10 @@ describe('scoped committed additive upserts', () => {
         };
         expect(store.replaceFromDocument([parsed], [], [0], [parsed])).toBe(true);
         expect(store.get(added.identity.id)).toMatchObject({
-            identity: {pdfRef: '50 0 R'},
+            identity: { pdfRef: '50 0 R' },
             persistedRevision: 0,
         });
-        expect(store.get(outside.identity.id)).toMatchObject({contents: 'newer outside edit'});
+        expect(store.get(outside.identity.id)).toMatchObject({ contents: 'newer outside edit' });
         expect(store.dirtyEntities().map((entity) => entity.identity.id)).toEqual([outside.identity.id]);
     });
 
@@ -770,7 +770,7 @@ describe('scoped committed additive upserts', () => {
                           },
                       ]
                     : failure === 'wrong-kind'
-                      ? [note('added', {identity: expected.identity})]
+                      ? [note('added', { identity: expected.identity })]
                       : [];
             const foreignRecords =
                 failure === 'foreign'

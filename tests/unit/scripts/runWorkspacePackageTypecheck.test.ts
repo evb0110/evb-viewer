@@ -1,11 +1,11 @@
-import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {describe, expect, it} from 'vitest';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { describe, expect, it } from 'vitest';
 
 interface IWorkspaceTypecheckModule {
-    getWorkspacePackageTypecheckPlan: (options?: {projectRoot?: string}) => {
+    getWorkspacePackageTypecheckPlan: (options?: { projectRoot?: string }) => {
         command: {
             args: string[];
             command: string;
@@ -17,7 +17,7 @@ interface IWorkspaceTypecheckModule {
     };
 }
 
-const {getWorkspacePackageTypecheckPlan} = (await import(
+const { getWorkspacePackageTypecheckPlan } = (await import(
     pathToFileURL(resolve(process.cwd(), 'scripts/run-workspace-package-typecheck.mjs')).href
 )) as IWorkspaceTypecheckModule;
 
@@ -27,7 +27,7 @@ async function createTempProject() {
 
 async function writeProjectFile(projectRoot: string, filePath: string, text = '') {
     const absolutePath = join(projectRoot, filePath);
-    await mkdir(join(absolutePath, '..'), {recursive: true});
+    await mkdir(join(absolutePath, '..'), { recursive: true });
     await writeFile(absolutePath, text, 'utf8');
 }
 
@@ -39,7 +39,7 @@ describe('workspace package typecheck helper', () => {
             await writeProjectFile(projectRoot, 'packages/new-package/package.json', '{"name":"new-package"}\n');
 
             expect(() => {
-                getWorkspacePackageTypecheckPlan({projectRoot});
+                getWorkspacePackageTypecheckPlan({ projectRoot });
             }).toThrow('packages/new-package is missing tsconfig.json');
         } finally {
             await rm(projectRoot, {

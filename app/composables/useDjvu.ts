@@ -1,11 +1,11 @@
-import {isAbortError} from '@contracts/isAbortError';
-import {getErrorMessage} from '@app/utils/error';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {parseDocumentRef} from '@contracts/documentRef';
-import {createRequestId, type TRequestId} from '@contracts/shared';
-import {SerializableError} from '@contracts/serializableError';
-import {getFailureReceipt, isExpectedOutcome, type ExpectedOutcome, type FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {getPerformanceProfile} from '@app/utils/performanceProfile';
+import { isAbortError } from '@contracts/isAbortError';
+import { getErrorMessage } from '@app/utils/error';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { parseDocumentRef } from '@contracts/documentRef';
+import { createRequestId, type TRequestId } from '@contracts/shared';
+import { SerializableError } from '@contracts/serializableError';
+import { getFailureReceipt, isExpectedOutcome, type ExpectedOutcome, type FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { getPerformanceProfile } from '@app/utils/performanceProfile';
 import type {
     IDjvuConvertResult,
     IDjvuJobStartHandle,
@@ -14,9 +14,9 @@ import type {
     IDjvuPageSize,
     TDjvuPdfExportStrategy,
 } from '@contracts/electronApiDjvu';
-import {normalizeDjvuPdfSubsample, resolveDjvuPdfExportStrategy} from '@contracts/djvuConversionPolicy';
-import {didOpenDocument, type TDocumentOpenOutcome} from '@app/types/documentOpenOutcome';
-import type {IPdfRasterDisplayProfileOpenOptions, TPdfRasterDisplayProfile} from '@app/types/pdfRasterDisplayProfile';
+import { normalizeDjvuPdfSubsample, resolveDjvuPdfExportStrategy } from '@contracts/djvuConversionPolicy';
+import { didOpenDocument, type TDocumentOpenOutcome } from '@app/types/documentOpenOutcome';
+import type { IPdfRasterDisplayProfileOpenOptions, TPdfRasterDisplayProfile } from '@app/types/pdfRasterDisplayProfile';
 import {
     createDocumentProjectionSession,
     ensurePdfProjection,
@@ -33,14 +33,14 @@ import {
     registerPdfRasterDisplayProfile,
     unregisterPdfRasterDisplayProfiles,
 } from '@app/types/pdfRasterDisplayProfile';
-import {type IDocumentSourceActivation, useDocumentSourceSession} from '@app/modules/workspace-shell/public/useDocumentSourceSession';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {waitForVisualFrames} from '@app/utils/asyncHelpers';
-import {useFailureToast} from '@app/composables/useFailureToast';
-import {getDocumentRefBaseName, isBrowserDocumentRef} from '@app/utils/documentRef';
-import {getDjvuCapability} from '@app/utils/getDjvuCapability';
-import {JobCanceledError, runJob, type IJobRun} from '@app/utils/jobs/runJob';
-import {getDocumentFilesCapability, getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
+import { type IDocumentSourceActivation, useDocumentSourceSession } from '@app/modules/workspace-shell/public/useDocumentSourceSession';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { waitForVisualFrames } from '@app/utils/asyncHelpers';
+import { useFailureToast } from '@app/composables/useFailureToast';
+import { getDocumentRefBaseName, isBrowserDocumentRef } from '@app/utils/documentRef';
+import { getDjvuCapability } from '@app/utils/getDjvuCapability';
+import { JobCanceledError, runJob, type IJobRun } from '@app/utils/jobs/runJob';
+import { getDocumentFilesCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
 
 interface IDjvuConversionState {
     isConverting: boolean;
@@ -88,10 +88,10 @@ function createDjvuOpenFailure(result: IDjvuOpenResult, fallbackMessage: string)
         'djvu',
         'Open failed',
         message,
-        getFailureReceipt(result) ?? {code: 'RENDERER_DJVU_OPERATION_FAILED'},
+        getFailureReceipt(result) ?? { code: 'RENDERER_DJVU_OPERATION_FAILED' },
     );
     const error = result.errorEnvelope ? new SerializableError(result.errorEnvelope) : new Error(message);
-    return Object.assign(error, {failure});
+    return Object.assign(error, { failure });
 }
 
 function classifyDjvuConversionExpectedOutcome(error: unknown): ExpectedOutcome | undefined {
@@ -174,12 +174,12 @@ export const useDjvu = (
         getOpenSurface?: (() => IDocumentOpenSurfaceSession | null) | undefined;
         /** Names the document's file for its tabs, which open it when shown. */
         assignDocument?:
-            ((document: {fileName: string | null; originalPath: TDocumentRef; isDjvu: boolean; isDirty: boolean}) => void) | undefined;
+            ((document: { fileName: string | null; originalPath: TDocumentRef; isDjvu: boolean; isDirty: boolean }) => void) | undefined;
     } = {},
 ) => {
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
     const toast = useToast();
-    const {presentFailureToast} = useFailureToast();
+    const { presentFailureToast } = useFailureToast();
 
     const {
         isDjvuSource: isDjvuMode,
@@ -200,8 +200,8 @@ export const useDjvu = (
     const sourceSizeBytes = ref<number | null>(null);
 
     let openDjvuGeneration = 0;
-    let activeViewingRun: IJobRun<IDjvuOpenResult, {canceled: boolean}> | null = null;
-    let activeConversion: IJobRun<IDjvuConvertResult, {canceled: boolean}> | null = null;
+    let activeViewingRun: IJobRun<IDjvuOpenResult, { canceled: boolean }> | null = null;
+    let activeConversion: IJobRun<IDjvuConvertResult, { canceled: boolean }> | null = null;
     let activeProjectionSession: IDocumentProjectionSession | null = null;
 
     function logSuppressedError(action: string, error: unknown) {
@@ -273,7 +273,7 @@ export const useDjvu = (
             return;
         }
         const failure =
-            existingFailure ?? BrowserLogger.error('djvu', 'Conversion failed', message, {code: 'RENDERER_DJVU_OPERATION_FAILED'});
+            existingFailure ?? BrowserLogger.error('djvu', 'Conversion failed', message, { code: 'RENDERER_DJVU_OPERATION_FAILED' });
         showConversionError(message, failure);
     }
 
@@ -304,7 +304,7 @@ export const useDjvu = (
             });
     }
 
-    function startDjvuJob<TResult extends {requestId?: TRequestId}>(options: {
+    function startDjvuJob<TResult extends { requestId?: TRequestId }>(options: {
         requestPrefix: string;
         selectOnComplete: (djvu: ReturnType<typeof getDjvuCapability>) => (listener: (result: TResult) => void) => () => void;
         onProgress?: (progress: IDjvuProgress) => void;
@@ -314,16 +314,16 @@ export const useDjvu = (
         const djvu = getDjvuCapability();
         const requestId = createRequestId(options.requestPrefix);
         let admission: Promise<IDjvuJobStartHandle> | null = null;
-        return runJob<IDjvuProgress, TResult, {canceled: boolean}>(
+        return runJob<IDjvuProgress, TResult, { canceled: boolean }>(
             {
                 onProgress: djvu.onProgress,
                 onComplete: options.selectOnComplete(djvu),
-                cancel: async () => (admission ? djvu.cancel((await admission).jobId) : {canceled: false}),
+                cancel: async () => (admission ? djvu.cancel((await admission).jobId) : { canceled: false }),
             },
             {
                 requestId,
                 inactivityTimeoutMs: DJVU_JOB_INACTIVITY_TIMEOUT_MS,
-                ...(options.onProgress ? {onProgress: options.onProgress} : {}),
+                ...(options.onProgress ? { onProgress: options.onProgress } : {}),
                 releaseLateResult: options.releaseLateResult,
                 start: async () => {
                     admission = options.admit(djvu, requestId);
@@ -344,7 +344,7 @@ export const useDjvu = (
         ) {
             return;
         }
-        const {widthPoints, heightPoints} = resolveDjvuPageSizeInPoints(sourceInfo.pageSize);
+        const { widthPoints, heightPoints } = resolveDjvuPageSizeInPoints(sourceInfo.pageSize);
         openSurface.commitOpeningPageGeometry(surfaceSnapshot.generation, {
             documentId: String(djvuPath),
             pageNumber: sourceInfo.pageNumber,
@@ -414,7 +414,7 @@ export const useDjvu = (
             djvuPath,
             previousDjvuPath: djvuSourcePath.value,
         });
-        let run: IJobRun<IDjvuOpenResult, {canceled: boolean}> | null = null;
+        let run: IJobRun<IDjvuOpenResult, { canceled: boolean }> | null = null;
         let acquiredViewingGrant = false;
         try {
             run = startDjvuJob<IDjvuOpenResult>({
@@ -473,7 +473,7 @@ export const useDjvu = (
             }
 
             publishOpeningPageGeometry(djvuPath, result.pageSourceInfo);
-            BrowserLogger.info('djvu', 'Native DjVu viewing ready', {pageCount: result.pageCount ?? 0});
+            BrowserLogger.info('djvu', 'Native DjVu viewing ready', { pageCount: result.pageCount ?? 0 });
             if (!isCurrentDjvuOpen(generation, djvuPath)) {
                 return discardSupersededOpen(generation, djvuPath, acquiredViewingGrant, 'stale-before-source-activation');
             }
@@ -544,7 +544,7 @@ export const useDjvu = (
 
     async function handoffConvertedPdf(
         savePath: TDocumentRef,
-        result: IDjvuConvertResult & {pdfPath: TDocumentRef},
+        result: IDjvuConvertResult & { pdfPath: TDocumentRef },
         options: {
             pdfStrategy: TDjvuPdfExportStrategy;
             subsample: number;
@@ -554,7 +554,7 @@ export const useDjvu = (
         isCurrent: () => boolean,
     ): Promise<TDocumentRef | null> {
         if (result.notice) {
-            toast.add({description: t('djvu.sourceTextOmitted')});
+            toast.add({ description: t('djvu.sourceTextOmitted') });
         }
         const rasterDisplayProfile = createTrustedRasterDjvuPdfDisplayProfile(result.pageSizes ?? [], options);
         registerPdfRasterDisplayProfile(savePath, rasterDisplayProfile);
@@ -575,7 +575,7 @@ export const useDjvu = (
         let openResult: TDocumentOpenOutcome;
         try {
             openResult = rasterDisplayProfile
-                ? await openConvertedPdf(result.pdfPath, {rasterDisplayProfile})
+                ? await openConvertedPdf(result.pdfPath, { rasterDisplayProfile })
                 : await openConvertedPdf(result.pdfPath);
         } finally {
             unregisterPdfRasterDisplayProfiles(savePath, result.pdfPath);
@@ -633,13 +633,13 @@ export const useDjvu = (
         });
 
         clearSourceError();
-        let run: IJobRun<IDjvuConvertResult, {canceled: boolean}> | null = null;
+        let run: IJobRun<IDjvuConvertResult, { canceled: boolean }> | null = null;
         const isActiveConversion = () => activeConversion === run;
         const isCurrent = () => isActiveConversion() && djvuSourcePath.value === sourcePath;
         try {
             // Paint the progress overlay before the job can finish, as OCR does.
             await nextTick();
-            await waitForVisualFrames({frames: 2});
+            await waitForVisualFrames({ frames: 2 });
             if (!conversionState.value.isConverting || djvuSourcePath.value !== sourcePath) {
                 return null;
             }
@@ -696,7 +696,7 @@ export const useDjvu = (
                             path: sourcePath,
                             error,
                         },
-                        {code: 'RENDERER_DJVU_OPERATION_FAILED'},
+                        { code: 'RENDERER_DJVU_OPERATION_FAILED' },
                     );
                 showConversionError(message, ownedFailure);
             }

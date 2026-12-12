@@ -1,5 +1,5 @@
-import {execFileSync} from 'node:child_process';
-import {projectRoot} from '@scripts/electron-run/projectRoot';
+import { execFileSync } from 'node:child_process';
+import { projectRoot } from '@scripts/electron-run/projectRoot';
 
 const COMMAND_TIMEOUT_MS = 1_500;
 const MAX_COMMAND_BUFFER_BYTES = 256 * 1024;

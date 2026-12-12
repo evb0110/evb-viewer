@@ -1,14 +1,14 @@
 // @vitest-environment happy-dom
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, ref, type VNode} from 'vue';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, ref, type VNode } from 'vue';
 import DjvuBanner from '@app/modules/djvu-viewer/components/DjvuBanner.vue';
 import DjvuConversionOverlay from '@app/modules/djvu-viewer/components/DjvuConversionOverlay.vue';
 import DjvuConvertDialog from '@app/modules/djvu-viewer/components/DjvuConvertDialog.vue';
-import {setBrowserPlatformApi} from '@app/utils/platform';
-import {requireDocumentRef} from '@contracts/documentRef';
-import type {IDjvuInfo, IDjvuPageSize} from '@contracts/electronApiDjvu';
-import {createPlatformApiFixture} from '@tests/helpers/createPlatformApiFixture';
+import { setBrowserPlatformApi } from '@app/utils/platform';
+import { requireDocumentRef } from '@contracts/documentRef';
+import type { IDjvuInfo, IDjvuPageSize } from '@contracts/electronApiDjvu';
+import { createPlatformApiFixture } from '@tests/helpers/createPlatformApiFixture';
 
 const ButtonStub = defineComponent({
     props: {
@@ -17,17 +17,17 @@ const ButtonStub = defineComponent({
         loading: Boolean,
     },
     setup:
-        (props, {slots}) =>
+        (props, { slots }) =>
         () =>
-            h('button', {disabled: props.disabled || props.loading}, [slots.leading?.(), props.label]),
+            h('button', { disabled: props.disabled || props.loading }, [slots.leading?.(), props.label]),
 });
 
 const ModalStub = defineComponent({
-    props: {open: Boolean},
+    props: { open: Boolean },
     setup:
-        (props, {slots}) =>
+        (props, { slots }) =>
         () =>
-            props.open ? h('div', {role: 'dialog'}, [slots.body?.(), slots.footer?.({close: () => {}})]) : null,
+            props.open ? h('div', { role: 'dialog' }, [slots.body?.(), slots.footer?.({ close: () => {} })]) : null,
 });
 
 const CheckboxStub = defineComponent({
@@ -35,24 +35,24 @@ const CheckboxStub = defineComponent({
         label: String,
         disabled: Boolean,
     },
-    setup: (props) => () => h('label', [h('input', {type: 'checkbox', disabled: props.disabled}), props.label]),
+    setup: (props) => () => h('label', [h('input', { type: 'checkbox', disabled: props.disabled }), props.label]),
 });
 
-const EmptyStub = defineComponent({setup: () => () => null});
+const EmptyStub = defineComponent({ setup: () => () => null });
 const cleanups = new Set<() => void>();
 
 function mount(render: () => VNode) {
     const host = document.createElement('div');
     document.body.append(host);
-    const app = createApp(defineComponent({setup: () => render}));
+    const app = createApp(defineComponent({ setup: () => render }));
     app.component('UButton', ButtonStub);
     app.component('UModal', ModalStub);
     app.component('UCheckbox', CheckboxStub);
     app.component('UBadge', EmptyStub);
     app.component('UCollapsible', EmptyStub);
     app.component('URadioGroup', EmptyStub);
-    app.component('UIcon', defineComponent({setup: () => () => h('span')}));
-    app.component('UProgress', defineComponent({setup: () => () => h('div', {role: 'progressbar'})}));
+    app.component('UIcon', defineComponent({ setup: () => () => h('span') }));
+    app.component('UProgress', defineComponent({ setup: () => () => h('div', { role: 'progressbar' }) }));
     app.mount(host);
     cleanups.add(() => {
         app.unmount();
@@ -70,7 +70,7 @@ afterEach(async () => {
 });
 
 function press(element: HTMLElement, key: string, shiftKey = false) {
-    const event = new KeyboardEvent('keydown', {key, shiftKey, bubbles: true, cancelable: true});
+    const event = new KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true });
     element.dispatchEvent(event);
     return event;
 }
@@ -82,11 +82,11 @@ describe('DjvuConversionOverlay', () => {
         const cancel = vi.fn();
         const host = mount(() =>
             h('main', [
-                h('input', {id: 'toolbar-page'}),
-                h('button', {id: 'tab'}, 'Other tab'),
+                h('input', { id: 'toolbar-page' }),
+                h('button', { id: 'tab' }, 'Other tab'),
                 h('section', [
-                    h('div', {id: 'pane-content'}, [h('button', {id: 'start'}, 'Start conversion')]),
-                    h('div', {id: 'already-inert', inert: true}),
+                    h('div', { id: 'pane-content' }, [h('button', { id: 'start' }, 'Start conversion')]),
+                    h('div', { id: 'already-inert', inert: true }),
                     h(DjvuConversionOverlay, {
                         isConverting: converting.value,
                         modal: modal.value,
@@ -95,7 +95,7 @@ describe('DjvuConversionOverlay', () => {
                         onCancel: cancel,
                     }),
                 ]),
-                h('button', {id: 'other-pane'}, 'Other pane control'),
+                h('button', { id: 'other-pane' }, 'Other pane control'),
             ]),
         );
         const start = host.querySelector<HTMLButtonElement>('#start')!;
@@ -145,7 +145,7 @@ describe('DjvuConversionOverlay', () => {
 
     it('keeps Cancel outside the status body and reuses the clock slot across phases', async () => {
         const phase = ref<'converting' | 'assembling'>('converting');
-        const host = mount(() => h(DjvuConversionOverlay, {isConverting: true, modal: false, percent: 42, phase: phase.value}));
+        const host = mount(() => h(DjvuConversionOverlay, { isConverting: true, modal: false, percent: 42, phase: phase.value }));
         const status = host.querySelector('[role="status"]')!;
         const body = status.querySelector('.app-progress-overlay-body')!;
         const cancel = status.querySelector('button')!;
@@ -168,7 +168,7 @@ describe('DjvuBanner', () => {
     it('keeps the read-only explanation and both actions inside the banner query container', () => {
         const convert = vi.fn();
         const dismiss = vi.fn();
-        const host = mount(() => h(DjvuBanner, {onConvert: convert, onDismiss: dismiss}));
+        const host = mount(() => h(DjvuBanner, { onConvert: convert, onDismiss: dismiss }));
         const banner = host.querySelector('.djvu-banner')!;
         const text = banner.querySelector('.djvu-banner-text')!;
         const actions = banner.querySelector('.djvu-banner-actions')!;
@@ -188,12 +188,12 @@ describe('DjvuConvertDialog', () => {
         setBrowserPlatformApi(
             createPlatformApiFixture({
                 backend: 'browser',
-                overrides: {djvu: {getInfo: () => info.promise, getPageSizes: () => pageSizes.promise}},
+                overrides: { djvu: { getInfo: () => info.promise, getPageSizes: () => pageSizes.promise } },
             }),
         );
         const open = ref(false);
         const djvuPath = requireDocumentRef('/documents/book.djvu');
-        const host = mount(() => h(DjvuConvertDialog, {open: open.value, djvuPath}));
+        const host = mount(() => h(DjvuConvertDialog, { open: open.value, djvuPath }));
         open.value = true;
         await nextTick();
 
@@ -218,7 +218,7 @@ describe('DjvuConvertDialog', () => {
         expect(convert.disabled).toBe(true);
         expect(leading.firstElementChild).not.toBeNull();
 
-        info.resolve({pageCount: 18, sourceDpi: 300, hasBookmarks, hasText: false, metadata: {}});
+        info.resolve({ pageCount: 18, sourceDpi: 300, hasBookmarks, hasText: false, metadata: {} });
         await info.promise;
         await nextTick();
         expect(Array.from(metadata.querySelectorAll('dd'), (value) => value.textContent)).toEqual([
@@ -242,19 +242,19 @@ describe('DjvuConvertDialog', () => {
         const getInfo = vi
             .fn<() => Promise<IDjvuInfo>>()
             .mockRejectedValueOnce(new Error('DjVu job blocked on low memory for 20000ms'))
-            .mockResolvedValueOnce({pageCount: 12, sourceDpi: 300, hasBookmarks: true, hasText: false, metadata: {}});
+            .mockResolvedValueOnce({ pageCount: 12, sourceDpi: 300, hasBookmarks: true, hasText: false, metadata: {} });
         const getPageSizes = vi.fn<() => Promise<IDjvuPageSize[]>>().mockResolvedValue([]);
         setBrowserPlatformApi(
             createPlatformApiFixture({
                 backend: 'browser',
-                overrides: {djvu: {getInfo, getPageSizes}},
+                overrides: { djvu: { getInfo, getPageSizes } },
             }),
         );
 
         const open = ref(false);
         const onConvert = vi.fn();
         const djvuPath = requireDocumentRef('/documents/bookmarked.djvu');
-        const host = mount(() => h(DjvuConvertDialog, {open: open.value, djvuPath, onConvert}));
+        const host = mount(() => h(DjvuConvertDialog, { open: open.value, djvuPath, onConvert }));
         open.value = true;
         await nextTick();
 

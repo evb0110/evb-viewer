@@ -1,6 +1,6 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {computed, effectScope, nextTick, ref} from 'vue';
-import {useDocumentViewportLayoutLifecycle} from '@app/modules/document-viewer/lifecycle/useDocumentViewportLayoutLifecycle';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { computed, effectScope, nextTick, ref } from 'vue';
+import { useDocumentViewportLayoutLifecycle } from '@app/modules/document-viewer/lifecycle/useDocumentViewportLayoutLifecycle';
 
 function createViewport(scrollTop: number) {
     return {
@@ -124,8 +124,8 @@ describe('useDocumentViewportLayoutLifecycle', () => {
         const scope = effectScope();
         const viewport = createViewport(216_250);
         Object.defineProperties(viewport, {
-            clientHeight: {value: 550},
-            clientWidth: {value: 885},
+            clientHeight: { value: 550 },
+            clientWidth: { value: 885 },
         });
         const mode = ref<'fit-width' | 'fit-height'>('fit-width');
         const metricRevision = ref(0);
@@ -135,7 +135,7 @@ describe('useDocumentViewportLayoutLifecycle', () => {
             void metricRevision.value;
             const pageHeight = mode.value === 'fit-width' ? 845 : 510;
             const pageWidth = pageHeight;
-            return Array.from({length: 501}, (_, index) => ({
+            return Array.from({ length: 501 }, (_, index) => ({
                 top: 20 + index * (pageHeight + 20),
                 width: pageWidth,
                 height: pageHeight,
@@ -344,8 +344,8 @@ describe('useDocumentViewportLayoutLifecycle', () => {
             toJSON: () => ({}),
         });
         Object.defineProperties(viewport, {
-            clientHeight: {value: 400},
-            clientWidth: {value: 500},
+            clientHeight: { value: 400 },
+            clientWidth: { value: 500 },
         });
         const pageLayouts = ref([
             {
@@ -455,7 +455,7 @@ describe('useDocumentViewportLayoutLifecycle reading point', () => {
     });
 
     const pageLayoutsAt = (scale: number) =>
-        Array.from({length: 6}, (_, index) => ({
+        Array.from({ length: 6 }, (_, index) => ({
             left: 0,
             top: index * (100 * scale + 20),
             width: 100 * scale,
@@ -547,7 +547,7 @@ describe('useDocumentViewportLayoutLifecycle reading point', () => {
                 lifecycle.commitReadingPoint();
             },
             /** A tab switch resets the wheel session first; a tab move does not. */
-            hide({tabSwitch = true} = {}) {
+            hide({ tabSwitch = true } = {}) {
                 if (tabSwitch) {
                     lifecycle.cancelPendingRestore();
                 }

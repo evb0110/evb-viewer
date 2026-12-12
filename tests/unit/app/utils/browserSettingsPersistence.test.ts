@@ -1,5 +1,5 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {DEFAULT_SETTINGS} from '@contracts/settings';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_SETTINGS } from '@contracts/settings';
 import {
     BROWSER_SETTINGS_COOKIE_KEY,
     expireLegacyBrowserSettingsCookie,
@@ -10,7 +10,7 @@ import {
     readBrowserPerformanceModeSnapshot,
     serializeBrowserSettingsPayload,
 } from '@app/utils/browserSettingsPersistence';
-import {BROWSER_SETTINGS_STORAGE_KEY} from '@app/utils/browserRuntimePersistence';
+import { BROWSER_SETTINGS_STORAGE_KEY } from '@app/utils/browserRuntimePersistence';
 
 function expectedLegacySettingsCookieExpiry(secure = false) {
     return `${BROWSER_SETTINGS_COOKIE_KEY}=; Path=/; Max-Age=0; SameSite=Lax${secure ? '; Secure' : ''}`;
@@ -48,7 +48,7 @@ function stubBrowserPersistence(
             },
         },
     });
-    vi.stubGlobal('location', {protocol: options.protocol ?? 'http:'});
+    vi.stubGlobal('location', { protocol: options.protocol ?? 'http:' });
     vi.stubGlobal('document', {
         get cookie() {
             return [

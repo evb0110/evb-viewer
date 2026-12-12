@@ -1,6 +1,6 @@
-import type {TDocumentRef} from '@contracts/documentRef';
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
-import {readBrowserDocumentBlob} from '@app/platform/browser-api/browserFilePickerAdapter';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
+import { readBrowserDocumentBlob } from '@app/platform/browser-api/browserFilePickerAdapter';
 
 // A document the browser stores has no folder of its own. In the Chrome
 // extension, Show in folder saves the stored file to the Downloads folder
@@ -14,12 +14,12 @@ interface IChromeDownloadItem {
 
 interface IChromeDownloadDelta {
     id: number;
-    state?: {current?: string};
+    state?: { current?: string };
 }
 
 interface IChromeDownloadsApi {
-    download(options: {url: string; filename: string; conflictAction: 'uniquify'}): Promise<number>;
-    search(query: {id: number}): Promise<IChromeDownloadItem[]>;
+    download(options: { url: string; filename: string; conflictAction: 'uniquify' }): Promise<number>;
+    search(query: { id: number }): Promise<IChromeDownloadItem[]>;
     show(downloadId: number): void;
     onChanged: {
         addListener(listener: (delta: IChromeDownloadDelta) => void): void;
@@ -42,7 +42,7 @@ const downloadsByDocument = new Map<TDocumentRef, IDocumentDownload>();
 // clicks never leave a second copy in Downloads.
 const savesInProgress = new Map<TDocumentRef, Promise<boolean>>();
 
-declare const chrome: {downloads?: IChromeDownloadsApi} | undefined;
+declare const chrome: { downloads?: IChromeDownloadsApi } | undefined;
 
 // Extension pages have chrome.downloads; the website does not.
 function getChromeDownloads(): IChromeDownloadsApi | null {
@@ -70,7 +70,7 @@ function waitForDownload(downloads: IChromeDownloadsApi, id: number) {
         };
         downloads.onChanged.addListener(onChanged);
         // The download may have finished before the listener was added.
-        downloads.search({id}).then(
+        downloads.search({ id }).then(
             ([item]) => finish(item?.state),
             (error: unknown) => {
                 downloads.onChanged.removeListener(onChanged);
@@ -81,19 +81,19 @@ function waitForDownload(downloads: IChromeDownloadsApi, id: number) {
 }
 
 async function isDownloadOnDisk(downloads: IChromeDownloadsApi, id: number) {
-    const [item] = await downloads.search({id});
+    const [item] = await downloads.search({ id });
     return item?.exists === true && item.state === COMPLETE;
 }
 
 async function saveAndShowInDownloads(downloads: IChromeDownloadsApi, ref: TDocumentRef) {
-    const {token: revisionToken} = await browserDocumentStore.getDocumentRevision(ref);
+    const { token: revisionToken } = await browserDocumentStore.getDocumentRevision(ref);
     const previous = downloadsByDocument.get(ref);
     if (previous?.revisionToken === revisionToken && (await isDownloadOnDisk(downloads, previous.id))) {
         downloads.show(previous.id);
         return true;
     }
     const entry = await browserDocumentStore.requireEntry(ref);
-    const {saveName} = await browserDocumentStore.getSaveTarget(ref);
+    const { saveName } = await browserDocumentStore.getSaveTarget(ref);
     const href = URL.createObjectURL(await readBrowserDocumentBlob(ref, entry.mimeType));
     try {
         const id = await downloads.download({

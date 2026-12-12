@@ -1,19 +1,27 @@
-import {randomUUID} from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
-import {join} from 'node:path';
+import { join } from 'node:path';
 import * as v from 'valibot';
-import {NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
-import {PDF_COMBINE_MAX_OUTPUT_BYTES} from '@contracts/pdfCombineOutputPolicy';
-import {decodeHostBuildPdfResponse, decodeHostConvertImageResponse, decodeHostNetpbmProbeResponse} from '@contracts/pdfImageCombineHostAbi';
-import type {TPdfImageCombineProgress} from '@contracts/pdfImageCombineProgress';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {openDesktopEngineLane, type IDesktopEngineLane, type IOpenDesktopEngineLaneOptions} from '@electron/utils/desktopEngineHostClient';
+import { NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';
+import { PDF_COMBINE_MAX_OUTPUT_BYTES } from '@contracts/pdfCombineOutputPolicy';
+import {
+    decodeHostBuildPdfResponse,
+    decodeHostConvertImageResponse,
+    decodeHostNetpbmProbeResponse,
+} from '@contracts/pdfImageCombineHostAbi';
+import type { TPdfImageCombineProgress } from '@contracts/pdfImageCombineProgress';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import {
+    openDesktopEngineLane,
+    type IDesktopEngineLane,
+    type IOpenDesktopEngineLaneOptions,
+} from '@electron/utils/desktopEngineHostClient';
 import {
     DesktopEngineHostExitError,
     isDesktopEngineHostError,
     type IDesktopEngineLaneStartDescriptor,
 } from '@electron/utils/desktopEngineHostProtocol';
-import {attachUnprovenTerminationMarker} from '@electron/utils/nativeTerminationProof';
+import { attachUnprovenTerminationMarker } from '@electron/utils/nativeTerminationProof';
 import {
     deserializeWorkerFileIdentity,
     discardOwnedStagedOutput,
@@ -32,7 +40,7 @@ import {
     type IHostWasmWorkerRunOptions,
     type IWorkerFileIdentity,
 } from '@node-runtime/pdfImageCombineHostWasmRunner';
-import {isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
+import { isWasmIntegrityError } from '@node-runtime/verifiedWasmLoader';
 
 export type TPdfImageCombineEngineFamily = 'pdf-combine' | 'image-encode';
 
@@ -57,7 +65,7 @@ function openCombineOrEncodeLane(family: TPdfImageCombineEngineFamily, wasmPath:
             filePath: wasmPath,
         },
     };
-    const options: IOpenDesktopEngineLaneOptions | undefined = signal ? {signal} : undefined;
+    const options: IOpenDesktopEngineLaneOptions | undefined = signal ? { signal } : undefined;
     if (openLaneOverrideForTests) {
         return openLaneOverrideForTests(family, start, options);
     }
@@ -114,7 +122,7 @@ interface IStagedTempFile {
 }
 
 function readFsConstants(): typeof fs.constants {
-    const constants = (fs as {constants?: typeof fs.constants}).constants;
+    const constants = (fs as { constants?: typeof fs.constants }).constants;
     if (!constants) {
         throw new Error('node:fs constants are unavailable');
     }
@@ -133,7 +141,7 @@ function writePrivateManifestFile(lines: readonly string[]): IStagedTempFile {
     try {
         fd = fs.openSync(filePath, flags, 0o600);
         created = true;
-        const st = fs.fstatSync(fd, {bigint: true});
+        const st = fs.fstatSync(fd, { bigint: true });
         let offset = 0;
         while (offset < content.byteLength) {
             const written = fs.writeSync(fd, content, offset, content.byteLength - offset);
@@ -145,7 +153,7 @@ function writePrivateManifestFile(lines: readonly string[]): IStagedTempFile {
         writtenOk = true;
         return {
             filePath,
-            identity: {dev: st.dev, ino: st.ino, canon: filePath},
+            identity: { dev: st.dev, ino: st.ino, canon: filePath },
         };
     } catch (error) {
         if (error instanceof PdfImageCombineHostNativeError) {
@@ -202,7 +210,7 @@ async function runHostedLane<T>(params: {
     signal?: AbortSignal | undefined;
     onProgress?: ((progress: TPdfImageCombineProgress) => void) | undefined;
     onTerminationProof?: ((proof: Promise<boolean>) => void) | undefined;
-    preparedStage?: {stagedOutputPath: string; stagedIdentity: IWorkerFileIdentity} | undefined;
+    preparedStage?: { stagedOutputPath: string; stagedIdentity: IWorkerFileIdentity } | undefined;
     stagedManifest?: IStagedTempFile | undefined;
     handleReply: (reply: unknown) => Promise<T> | T;
 }): Promise<T> {
@@ -264,11 +272,11 @@ async function runHostedLane<T>(params: {
     const onAbort = () => {
         abortRequested = true;
         try {
-            lane.cancel({requestId: 1, reason: 'aborted'});
+            lane.cancel({ requestId: 1, reason: 'aborted' });
         } catch {
             // Lane may already be exiting.
         }
-        settleOutcome({error: createAbortError(params.cancelMessage)});
+        settleOutcome({ error: createAbortError(params.cancelMessage) });
         void ensureLaneTerminated();
     };
 
@@ -283,9 +291,9 @@ async function runHostedLane<T>(params: {
                     try {
                         params.onProgress(parsedProgress.output);
                     } catch (error) {
-                        settleOutcome({error});
+                        settleOutcome({ error });
                         try {
-                            lane.cancel({requestId: 1, reason: 'progress-callback-error'});
+                            lane.cancel({ requestId: 1, reason: 'progress-callback-error' });
                         } catch {
                             // Ignore cancel failure while shutting down.
                         }
@@ -298,12 +306,12 @@ async function runHostedLane<T>(params: {
         if (message.type === 'error') {
             const parsedErr = v.safeParse(nativeErrorReplySchema, message);
             if (parsedErr.success) {
-                const {envelope, cancelled, errnoCode} = parsedErr.output;
+                const { envelope, cancelled, errnoCode } = parsedErr.output;
                 const nativeError = new PdfImageCombineHostNativeError(envelope.code, envelope.message, cancelled, errnoCode);
                 if (cancelled) {
                     nativeError.name = 'AbortError';
                 }
-                settleOutcome({error: nativeError});
+                settleOutcome({ error: nativeError });
             } else {
                 settleOutcome({
                     error: new PdfImageCombineHostNativeError('native-failure', 'Invalid native error reply from utility host'),
@@ -311,12 +319,12 @@ async function runHostedLane<T>(params: {
             }
             return;
         }
-        settleOutcome({reply: message});
+        settleOutcome({ reply: message });
     };
 
     const onError = (error: Error) => {
         laneError ??= error;
-        settleOutcome({error});
+        settleOutcome({ error });
     };
 
     const onExit = (code: number) => {
@@ -340,13 +348,13 @@ async function runHostedLane<T>(params: {
     lane.on('message', onMessage);
     lane.on('error', onError);
     lane.on('exit', onExit);
-    params.signal?.addEventListener('abort', onAbort, {once: true});
+    params.signal?.addEventListener('abort', onAbort, { once: true });
 
     try {
         try {
             await lane.ready;
         } catch (readyError) {
-            settleOutcome({error: readyError});
+            settleOutcome({ error: readyError });
         }
 
         if (!outcomeSettled) {
@@ -354,9 +362,9 @@ async function runHostedLane<T>(params: {
                 onAbort();
             } else {
                 try {
-                    lane.postMessage(params.wireRequest, {requestId: 1});
+                    lane.postMessage(params.wireRequest, { requestId: 1 });
                 } catch (postError) {
-                    settleOutcome({error: postError});
+                    settleOutcome({ error: postError });
                 }
             }
         }
@@ -426,7 +434,7 @@ async function runHostedLane<T>(params: {
     }
 }
 
-function assertValidStagedReceipt(rawReceipt: unknown, expectedStage: {stagedOutputPath: string; stagedIdentity: IWorkerFileIdentity}) {
+function assertValidStagedReceipt(rawReceipt: unknown, expectedStage: { stagedOutputPath: string; stagedIdentity: IWorkerFileIdentity }) {
     const parsed = v.safeParse(stagedReceiptEnvelopeSchema, rawReceipt);
     if (!parsed.success) {
         throw new PdfImageCombineHostNativeError('native-failure', 'Invalid staged receipt received from utility host');
@@ -469,7 +477,7 @@ export async function runPdfImageCombineHostInWorker(options: IHostWasmWorkerRun
         }
     }
 
-    const wasmPath = resolvePdfImageCombineHostWasmPath({overridePath: options.wasmPath});
+    const wasmPath = resolvePdfImageCombineHostWasmPath({ overridePath: options.wasmPath });
     const preparedStage = prepareExclusiveStagedOutput(options.outputPath, options.stagedOutputPath);
     let stagedManifest: IStagedTempFile | undefined;
     let compactManifestPath = options.compactManifestPath;
@@ -494,25 +502,25 @@ export async function runPdfImageCombineHostInWorker(options: IHostWasmWorkerRun
         outputPath: options.outputPath,
         stagedOutputPath: preparedStage.stagedOutputPath,
         stagedIdentity: serializeWorkerFileIdentity(preparedStage.stagedIdentity),
-        ...(compactManifestPath !== undefined ? {compactManifestPath} : {inputPaths: [...(options.inputPaths ?? [])]}),
-        ...(options.rotationDegrees !== undefined ? {rotationDegrees: [...options.rotationDegrees]} : {}),
-        ...(options.defaultDpi !== undefined ? {defaultDpi: options.defaultDpi} : {}),
-        ...(options.maxPages !== undefined ? {maxPages: options.maxPages} : {}),
-        ...(options.maxPixels !== undefined ? {maxPixels: options.maxPixels} : {}),
-        ...(options.maxBilevelPixels !== undefined ? {maxBilevelPixels: options.maxBilevelPixels} : {}),
-        ...(options.maxOutputBytes !== undefined ? {maxOutputBytes: options.maxOutputBytes} : {}),
-        ...(options.allowLargeOutput !== undefined ? {allowLargeOutput: options.allowLargeOutput} : {}),
-        ...(options.maxInputBytes !== undefined ? {maxInputBytes: options.maxInputBytes} : {}),
-        ...(options.preflightMaxInputBytes !== undefined ? {preflightMaxInputBytes: options.preflightMaxInputBytes} : {}),
-        ...(options.maxTiffFrames !== undefined ? {maxTiffFrames: options.maxTiffFrames} : {}),
-        ...(options.maxOpenInputFds !== undefined ? {maxOpenInputFds: options.maxOpenInputFds} : {}),
-        ...(options.maxInFlightBytes !== undefined ? {maxInFlightBytes: options.maxInFlightBytes} : {}),
-        ...(options.maxExclusivePageBytes !== undefined ? {maxExclusivePageBytes: options.maxExclusivePageBytes} : {}),
-        ...(options.provenanceStampHex !== undefined ? {provenanceStampHex: options.provenanceStampHex} : {}),
-        ...(options.imagePageWidthPoints !== undefined ? {imagePageWidthPoints: options.imagePageWidthPoints} : {}),
-        ...(options.sparseFiller !== undefined ? {sparseFiller: options.sparseFiller} : {}),
-        ...(options.maxWorkers !== undefined ? {maxWorkers: options.maxWorkers} : {}),
-        ...(options.debugDelayPerPageMs !== undefined ? {debugDelayPerPageMs: options.debugDelayPerPageMs} : {}),
+        ...(compactManifestPath !== undefined ? { compactManifestPath } : { inputPaths: [...(options.inputPaths ?? [])] }),
+        ...(options.rotationDegrees !== undefined ? { rotationDegrees: [...options.rotationDegrees] } : {}),
+        ...(options.defaultDpi !== undefined ? { defaultDpi: options.defaultDpi } : {}),
+        ...(options.maxPages !== undefined ? { maxPages: options.maxPages } : {}),
+        ...(options.maxPixels !== undefined ? { maxPixels: options.maxPixels } : {}),
+        ...(options.maxBilevelPixels !== undefined ? { maxBilevelPixels: options.maxBilevelPixels } : {}),
+        ...(options.maxOutputBytes !== undefined ? { maxOutputBytes: options.maxOutputBytes } : {}),
+        ...(options.allowLargeOutput !== undefined ? { allowLargeOutput: options.allowLargeOutput } : {}),
+        ...(options.maxInputBytes !== undefined ? { maxInputBytes: options.maxInputBytes } : {}),
+        ...(options.preflightMaxInputBytes !== undefined ? { preflightMaxInputBytes: options.preflightMaxInputBytes } : {}),
+        ...(options.maxTiffFrames !== undefined ? { maxTiffFrames: options.maxTiffFrames } : {}),
+        ...(options.maxOpenInputFds !== undefined ? { maxOpenInputFds: options.maxOpenInputFds } : {}),
+        ...(options.maxInFlightBytes !== undefined ? { maxInFlightBytes: options.maxInFlightBytes } : {}),
+        ...(options.maxExclusivePageBytes !== undefined ? { maxExclusivePageBytes: options.maxExclusivePageBytes } : {}),
+        ...(options.provenanceStampHex !== undefined ? { provenanceStampHex: options.provenanceStampHex } : {}),
+        ...(options.imagePageWidthPoints !== undefined ? { imagePageWidthPoints: options.imagePageWidthPoints } : {}),
+        ...(options.sparseFiller !== undefined ? { sparseFiller: options.sparseFiller } : {}),
+        ...(options.maxWorkers !== undefined ? { maxWorkers: options.maxWorkers } : {}),
+        ...(options.debugDelayPerPageMs !== undefined ? { debugDelayPerPageMs: options.debugDelayPerPageMs } : {}),
     };
 
     return runHostedLane({
@@ -563,7 +571,7 @@ export async function runPdfImageCombineHostTiffInWorker(options: IHostWasmTiffW
         throw new PdfImageCombineHostNativeError('invalid-request', 'No pages available for TIFF export');
     }
 
-    const wasmPath = resolvePdfImageCombineHostWasmPath({overridePath: options.wasmPath});
+    const wasmPath = resolvePdfImageCombineHostWasmPath({ overridePath: options.wasmPath });
     const preparedStage = prepareExclusiveStagedOutput(options.outputPath, options.stagedOutputPath);
 
     const wireRequest: Record<string, unknown> = {
@@ -572,14 +580,14 @@ export async function runPdfImageCombineHostTiffInWorker(options: IHostWasmTiffW
         outputPath: options.outputPath,
         stagedOutputPath: preparedStage.stagedOutputPath,
         stagedIdentity: serializeWorkerFileIdentity(preparedStage.stagedIdentity),
-        ...(options.dpi !== undefined ? {dpi: options.dpi} : {}),
-        ...(options.maxPages !== undefined ? {maxPages: options.maxPages} : {}),
-        ...(options.maxPixels !== undefined ? {maxPixels: options.maxPixels} : {}),
-        ...(options.maxInputBytes !== undefined ? {maxInputBytes: options.maxInputBytes} : {}),
-        ...(options.preflightMaxInputBytes !== undefined ? {preflightMaxInputBytes: options.preflightMaxInputBytes} : {}),
-        ...(options.maxOpenInputFds !== undefined ? {maxOpenInputFds: options.maxOpenInputFds} : {}),
-        ...(options.maxInFlightBytes !== undefined ? {maxInFlightBytes: options.maxInFlightBytes} : {}),
-        ...(options.maxExclusivePageBytes !== undefined ? {maxExclusivePageBytes: options.maxExclusivePageBytes} : {}),
+        ...(options.dpi !== undefined ? { dpi: options.dpi } : {}),
+        ...(options.maxPages !== undefined ? { maxPages: options.maxPages } : {}),
+        ...(options.maxPixels !== undefined ? { maxPixels: options.maxPixels } : {}),
+        ...(options.maxInputBytes !== undefined ? { maxInputBytes: options.maxInputBytes } : {}),
+        ...(options.preflightMaxInputBytes !== undefined ? { preflightMaxInputBytes: options.preflightMaxInputBytes } : {}),
+        ...(options.maxOpenInputFds !== undefined ? { maxOpenInputFds: options.maxOpenInputFds } : {}),
+        ...(options.maxInFlightBytes !== undefined ? { maxInFlightBytes: options.maxInFlightBytes } : {}),
+        ...(options.maxExclusivePageBytes !== undefined ? { maxExclusivePageBytes: options.maxExclusivePageBytes } : {}),
     };
 
     return runHostedLane({
@@ -631,7 +639,7 @@ export async function runPdfImageCombineHostConvertImageInWorker(
         throw new PdfImageCombineHostNativeError('invalid-request', 'An input image path is required');
     }
 
-    const wasmPath = resolvePdfImageCombineHostWasmPath({overridePath: options.wasmPath});
+    const wasmPath = resolvePdfImageCombineHostWasmPath({ overridePath: options.wasmPath });
     const preparedStage = prepareExclusiveStagedOutput(options.outputPath, options.stagedOutputPath);
 
     const wireRequest: Record<string, unknown> = {
@@ -641,14 +649,14 @@ export async function runPdfImageCombineHostConvertImageInWorker(
         outputPath: options.outputPath,
         stagedOutputPath: preparedStage.stagedOutputPath,
         stagedIdentity: serializeWorkerFileIdentity(preparedStage.stagedIdentity),
-        ...(options.dpi !== undefined ? {dpi: options.dpi} : {}),
-        ...(options.jpegQuality !== undefined ? {jpegQuality: options.jpegQuality} : {}),
-        ...(options.maxPixels !== undefined ? {maxPixels: options.maxPixels} : {}),
-        ...(options.maxInputBytes !== undefined ? {maxInputBytes: options.maxInputBytes} : {}),
-        ...(options.preflightMaxInputBytes !== undefined ? {preflightMaxInputBytes: options.preflightMaxInputBytes} : {}),
-        ...(options.maxOpenInputFds !== undefined ? {maxOpenInputFds: options.maxOpenInputFds} : {}),
-        ...(options.maxInFlightBytes !== undefined ? {maxInFlightBytes: options.maxInFlightBytes} : {}),
-        ...(options.maxExclusivePageBytes !== undefined ? {maxExclusivePageBytes: options.maxExclusivePageBytes} : {}),
+        ...(options.dpi !== undefined ? { dpi: options.dpi } : {}),
+        ...(options.jpegQuality !== undefined ? { jpegQuality: options.jpegQuality } : {}),
+        ...(options.maxPixels !== undefined ? { maxPixels: options.maxPixels } : {}),
+        ...(options.maxInputBytes !== undefined ? { maxInputBytes: options.maxInputBytes } : {}),
+        ...(options.preflightMaxInputBytes !== undefined ? { preflightMaxInputBytes: options.preflightMaxInputBytes } : {}),
+        ...(options.maxOpenInputFds !== undefined ? { maxOpenInputFds: options.maxOpenInputFds } : {}),
+        ...(options.maxInFlightBytes !== undefined ? { maxInFlightBytes: options.maxInFlightBytes } : {}),
+        ...(options.maxExclusivePageBytes !== undefined ? { maxExclusivePageBytes: options.maxExclusivePageBytes } : {}),
     };
 
     return runHostedLane({
@@ -694,12 +702,12 @@ export async function runPdfImageCombineHostProbeNetpbmInWorker(
         throw createAbortError('Netpbm probe worker aborted before start');
     }
 
-    const wasmPath = resolvePdfImageCombineHostWasmPath({overridePath: options.wasmPath});
+    const wasmPath = resolvePdfImageCombineHostWasmPath({ overridePath: options.wasmPath });
     const wireRequest: Record<string, unknown> = {
         op: 'probe-netpbm',
         inputPath: options.inputPath,
-        ...(options.maxPixels !== undefined ? {maxPixels: options.maxPixels} : {}),
-        ...(options.maxInputBytes !== undefined ? {maxInputBytes: options.maxInputBytes} : {}),
+        ...(options.maxPixels !== undefined ? { maxPixels: options.maxPixels } : {}),
+        ...(options.maxInputBytes !== undefined ? { maxInputBytes: options.maxInputBytes } : {}),
     };
 
     return runHostedLane({

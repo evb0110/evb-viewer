@@ -1,7 +1,7 @@
-import {existsSync, realpathSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, beforeEach, vi} from 'vitest';
+import { existsSync, realpathSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, vi } from 'vitest';
 
 // Tests that spawn git build fixture repositories under the temp directory and
 // must never reach the checkout that runs them. A git hook exports GIT_DIR and

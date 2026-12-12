@@ -1,9 +1,9 @@
-import type {IOcrDiagnostic, TOcrPreprocessingMode} from '@contracts/electronApiOcr';
-import type {TPageNumber} from '@contracts/pageNumbers';
-import type {IScanCleanupPreviewAffine} from '@contracts/scan-cleanup/geometry';
-import type {INativeScanCleanupOptionsV3} from '@contracts/scan-cleanup/nativeProtocolV3';
-import type {TNativeScanCleanupOutputArtifactMetadataV3} from '@contracts/scan-cleanup/nativeArtifactCodecs';
-import {SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits';
+import type { IOcrDiagnostic, TOcrPreprocessingMode } from '@contracts/electronApiOcr';
+import type { TPageNumber } from '@contracts/pageNumbers';
+import type { IScanCleanupPreviewAffine } from '@contracts/scan-cleanup/geometry';
+import type { INativeScanCleanupOptionsV3 } from '@contracts/scan-cleanup/nativeProtocolV3';
+import type { TNativeScanCleanupOutputArtifactMetadataV3 } from '@contracts/scan-cleanup/nativeArtifactCodecs';
+import { SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX } from '@contracts/scan-cleanup/inputLimits';
 
 /**
  * How the cleanup engine prepares an OCR page: full cleanup, or only the
@@ -59,7 +59,7 @@ const OCR_PREPROCESS_PINNED_OPTIONS: Omit<INativeScanCleanupOptionsV3, 'dpi' | '
         rightMm: 5,
         bottomMm: 5,
     },
-    experimental: {autoDewarp: false},
+    experimental: { autoDewarp: false },
     rotationDegrees: 0,
     excluded: false,
     skipBlankPages: false,
@@ -144,7 +144,7 @@ export function readOcrScanCleanupGeometry(metadata: TNativeScanCleanupOutputArt
     if (!isInvertibleAffine(inverseTransform)) {
         throw new Error('native preprocessing inverse transform is not a finite, invertible affine matrix');
     }
-    return inverseTransform === undefined ? {} : {inverseTransform};
+    return inverseTransform === undefined ? {} : { inverseTransform };
 }
 
 interface IOcrRasterSize {

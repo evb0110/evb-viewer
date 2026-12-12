@@ -11,20 +11,20 @@ import {
     type TBrowserOcrDetectOrientationRequest,
     type TBrowserOcrPreprocessRequest,
 } from '@contracts/browserOcrEngine';
-import {getBrowserPageOpsWorkerRequestId} from '@contracts/browserPageOpsWorker';
-import type {IScanCleanupWasmPlane} from '@contracts/scan-cleanup/browserScanCleanupWasm';
-import {assembleBrowserPdfRasterPpm} from '@app/platform/browser-api/assembleBrowserPdfRasterPpm';
+import { getBrowserPageOpsWorkerRequestId } from '@contracts/browserPageOpsWorker';
+import type { IScanCleanupWasmPlane } from '@contracts/scan-cleanup/browserScanCleanupWasm';
+import { assembleBrowserPdfRasterPpm } from '@app/platform/browser-api/assembleBrowserPdfRasterPpm';
 import {
     analyzeBrowserOcrPageLayout,
     analyzeBrowserOcrTableGrid,
     detectBrowserOcrOrientation,
     preprocessBrowserOcrPage,
 } from '@app/platform/browser-api/browserScanCleanupWasm';
-import {NativeWasmThreadStartError} from '@app/platform/browser/nativeWasmThreadedTool';
-import {handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
-import {SCAN_CLEANUP_THREADED_ENGINE_UNAVAILABLE} from '@app/platform/browser-api/scanCleanupEngineWorkerName';
-import {getErrorMessage} from '@app/utils/error';
-import {encodePnm, readPnmSize} from '@ocr-core/ppmRaster';
+import { NativeWasmThreadStartError } from '@app/platform/browser/nativeWasmThreadedTool';
+import { handlePrecompiledWasmModuleMessage } from '@app/platform/browser/loadWasmWithDeadline';
+import { SCAN_CLEANUP_THREADED_ENGINE_UNAVAILABLE } from '@app/platform/browser-api/scanCleanupEngineWorkerName';
+import { getErrorMessage } from '@app/utils/error';
+import { encodePnm, readPnmSize } from '@ocr-core/ppmRaster';
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -38,9 +38,9 @@ type TPreprocessWorkerPayload =
 class ThreadedEngineUnavailable extends Error {
     public constructor(
         cause: Error,
-        public readonly payload: TPreprocessWorkerPayload & {image: Uint8Array},
+        public readonly payload: TPreprocessWorkerPayload & { image: Uint8Array },
     ) {
-        super(cause.message, {cause});
+        super(cause.message, { cause });
     }
 }
 
@@ -96,7 +96,7 @@ async function preprocess(payload: TBrowserOcrPreprocessRequest['payload']): Pro
             failure: outcome.error.message,
         };
     }
-    const {plane} = outcome.result;
+    const { plane } = outcome.result;
     if (plane.width !== size.width || plane.height !== size.height) {
         return {
             image: raster,
@@ -112,8 +112,8 @@ async function preprocess(payload: TBrowserOcrPreprocessRequest['payload']): Pro
         image: encodePlane(plane),
         width: size.width,
         height: size.height,
-        ...(outcome.result.inverseTransform ? {inverseMatrix: outcome.result.inverseTransform.matrix} : {}),
-        ...(outcome.result.orientation === undefined ? {} : {orientation: outcome.result.orientation}),
+        ...(outcome.result.inverseTransform ? { inverseMatrix: outcome.result.inverseTransform.matrix } : {}),
+        ...(outcome.result.orientation === undefined ? {} : { orientation: outcome.result.orientation }),
     };
 }
 
@@ -208,7 +208,7 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
                     errorEnvelope: {
                         code: SCAN_CLEANUP_THREADED_ENGINE_UNAVAILABLE,
                         message: error.message,
-                        details: {payload: error.payload},
+                        details: { payload: error.payload },
                     },
                 },
                 [error.payload.image.buffer],

@@ -1,4 +1,4 @@
-import {errorMessage, run, sleep} from './shared.mjs';
+import { errorMessage, run, sleep } from './shared.mjs';
 
 const DEFAULT_START_TIMEOUT_MS = 5 * 60 * 1000;
 const POLL_INTERVAL_MS = 5 * 1000;
@@ -53,7 +53,7 @@ export function briefErrorMessage(error) {
 }
 
 /** @param {string} workflow @param {{limit?: number, runCommand?: TCommandRunner}} [options] @returns {IWorkflowRun[]} */
-export function listWorkflowRuns(workflow, {limit = 20, runCommand = run} = {}) {
+export function listWorkflowRuns(workflow, { limit = 20, runCommand = run } = {}) {
     const payload = runCommand('gh', [
         'run',
         'list',
@@ -99,9 +99,9 @@ function matchesDisplayTitle(runInfo, displayTitles) {
 }
 
 /** @param {IFindWorkflowRunOptions} options @returns {IWorkflowRun | null} */
-export function findWorkflowRun({createdAfter = '', displayTitles = [], runCommand = run, targetSha = '', workflow}) {
+export function findWorkflowRun({ createdAfter = '', displayTitles = [], runCommand = run, targetSha = '', workflow }) {
     return (
-        listWorkflowRuns(workflow, {runCommand}).find((runInfo) => {
+        listWorkflowRuns(workflow, { runCommand }).find((runInfo) => {
             if (!runInfo || typeof runInfo !== 'object') {
                 return false;
             }
@@ -114,7 +114,7 @@ export function findWorkflowRun({createdAfter = '', displayTitles = [], runComma
 }
 
 /** @param {{error: unknown, label: string, stderr: IWritable, transientPollFailures: number}} options */
-function writeTransientPollingFailure({error, label, stderr, transientPollFailures}) {
+function writeTransientPollingFailure({ error, label, stderr, transientPollFailures }) {
     stderr.write(
         `Transient GitHub polling failure while locating ${label} ` +
             `(attempt ${transientPollFailures}); retrying: ${briefErrorMessage(error)}\n`,

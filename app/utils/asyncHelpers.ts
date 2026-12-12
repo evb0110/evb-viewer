@@ -5,7 +5,7 @@ interface IWaitForVisualFramesOptions {
 }
 
 export async function waitForVisualFrames(options: IWaitForVisualFramesOptions = {}) {
-    const {frames = 1, timeoutMs = 64, hiddenFallbackMs = 16} = options;
+    const { frames = 1, timeoutMs = 64, hiddenFallbackMs = 16 } = options;
 
     const normalizedFrames = Math.max(1, Math.floor(frames));
     const normalizedTimeoutMs = Math.max(1, timeoutMs);
@@ -68,7 +68,7 @@ export function awaitWithAbort<T>(promise: Promise<T>, signal: AbortSignal | und
     }
     return new Promise<T>((resolve, reject) => {
         const onAbort = () => reject(abortReason(signal));
-        signal.addEventListener('abort', onAbort, {once: true});
+        signal.addEventListener('abort', onAbort, { once: true });
         promise.then(
             (value) => {
                 signal.removeEventListener('abort', onAbort);

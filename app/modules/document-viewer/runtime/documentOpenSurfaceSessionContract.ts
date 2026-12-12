@@ -3,9 +3,9 @@ import type {
     IDocumentNavigationTicket,
     TDocumentNavigationReport,
 } from '@app/modules/document-viewer/navigation/documentNavigationRequest';
-import type {Ref} from 'vue';
-import type {IDocumentOpenSurfaceDiagnosticEntry} from '@app/modules/document-viewer/runtime/createDocumentOpenSurfaceDiagnostics';
-import type {IDocumentViewportSessionState} from '@app/modules/document-viewer/runtime/documentOpenSurfaceReducer';
+import type { Ref } from 'vue';
+import type { IDocumentOpenSurfaceDiagnosticEntry } from '@app/modules/document-viewer/runtime/createDocumentOpenSurfaceDiagnostics';
+import type { IDocumentViewportSessionState } from '@app/modules/document-viewer/runtime/documentOpenSurfaceReducer';
 import type {
     IDocumentOpenSurfaceGeometry,
     IDocumentOpenSurfacePageFrame,
@@ -97,5 +97,5 @@ export interface IDocumentOpenSurfaceSession {
     metadataReady(pageCount: number): boolean;
     invalidateResidentVisual(pageNumber: number): boolean;
     requestNavigation(pageNumber: number): number;
-    observeViewportPage(pageNumber: number, options?: {supersedeNavigation?: boolean}): number;
+    observeViewportPage(pageNumber: number, options?: { supersedeNavigation?: boolean }): number;
 }

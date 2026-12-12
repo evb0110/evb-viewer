@@ -1,13 +1,13 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createShutdownCoordinator} from '@electron/bootstrap/shutdown';
-import {createShutdownPhaseRunners} from '@electron/bootstrap/createShutdownPhaseRunners';
-import type {IShutdownContext} from '@electron/bootstrap/shutdown';
-import type {IRunInitSequenceOptions} from '@electron/bootstrap/runInitSequence';
-import {DEFAULT_SETTINGS} from '@contracts/settings';
-import {EventEmitter} from 'node:events';
-import {existsSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
-import {join} from 'node:path';
-import {tmpdir} from 'node:os';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createShutdownCoordinator } from '@electron/bootstrap/shutdown';
+import { createShutdownPhaseRunners } from '@electron/bootstrap/createShutdownPhaseRunners';
+import type { IShutdownContext } from '@electron/bootstrap/shutdown';
+import type { IRunInitSequenceOptions } from '@electron/bootstrap/runInitSequence';
+import { DEFAULT_SETTINGS } from '@contracts/settings';
+import { EventEmitter } from 'node:events';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import {
     beginMainOperationShutdown,
     drainCriticalMainOperations,
@@ -302,7 +302,7 @@ describe('shutdown coordinator', () => {
         expect(fixture.app.quit).not.toHaveBeenCalled();
         expect(cleanup).not.toHaveBeenCalled();
         // The windows stay open, so their next save must still be admitted.
-        expect(() => registerMainOperation({kind: 'critical-write'}).complete()).not.toThrow();
+        expect(() => registerMainOperation({ kind: 'critical-write' }).complete()).not.toThrow();
     });
 
     it('records pending critical paths before ordinary cleanup may delete working copies', async () => {
@@ -321,7 +321,7 @@ describe('shutdown coordinator', () => {
                     label: 'main-critical-writes',
                     timeoutMs: 30_500,
                     run: async () => {
-                        const result = await drainCriticalMainOperations({timeoutMs: 30_000});
+                        const result = await drainCriticalMainOperations({ timeoutMs: 30_000 });
                         for (const pending of result.pending) {
                             if (pending.workingCopyPath) {
                                 skipPaths.add(pending.workingCopyPath);
@@ -358,7 +358,7 @@ describe('shutdown coordinator', () => {
 
     it('upgrades an in-progress graceful shutdown to preserve recovery state after a fatal error', async () => {
         const preservation = createDeferred();
-        let observedContext: {preserveRecoveryState: boolean} | undefined;
+        let observedContext: { preserveRecoveryState: boolean } | undefined;
         const fixture = createCoordinator({
             runPreservationSteps: async (context) => {
                 observedContext = context;
@@ -461,7 +461,7 @@ describe('main process termination signals', () => {
             BrowserWindow: {},
             ipcMain: new EventEmitter(),
             powerMonitor: new EventEmitter(),
-            protocol: {registerSchemesAsPrivileged: vi.fn()},
+            protocol: { registerSchemesAsPrivileged: vi.fn() },
         }));
         vi.doMock('@electron/bootstrap/shutdown', async () => ({
             ...(await vi.importActual<Record<string, unknown>>('@electron/bootstrap/shutdown')),
@@ -479,13 +479,13 @@ describe('main process termination signals', () => {
             getAppTempDir: vi.fn(),
             initializeAppTempNamespace: vi.fn(),
         }));
-        vi.doMock('@electron/utils/cleanupStaleAppTempNamespaces', () => ({cleanupStaleAppTempNamespaces: vi.fn()}));
+        vi.doMock('@electron/utils/cleanupStaleAppTempNamespaces', () => ({ cleanupStaleAppTempNamespaces: vi.fn() }));
         vi.doMock('@electron/updates', () => ({
             configureUpdateInstallShutdown: vi.fn(),
             initializeUpdates: vi.fn(),
             shutdownUpdates: vi.fn(),
         }));
-        vi.doMock('@electron/platform-ipc/registerIpcHandlers', () => ({registerIpcHandlers: vi.fn()}));
+        vi.doMock('@electron/platform-ipc/registerIpcHandlers', () => ({ registerIpcHandlers: vi.fn() }));
         vi.doMock('@electron/bootstrap/requestShutdownSaveFlush', () => ({
             requestShutdownSaveFlush: stubs.flushRendererSave,
             shutdownSaveFlushRequiresRecoveryPreservation: () => false,
@@ -501,7 +501,7 @@ describe('main process termination signals', () => {
             recoverOcrJobManager: vi.fn(),
             shutdownOcrJobManager: vi.fn(),
         }));
-        vi.doMock('@electron/features/search/public', () => ({searchService: {}}));
+        vi.doMock('@electron/features/search/public', () => ({ searchService: {} }));
         vi.doMock('@electron/features/djvu/public', () => ({
             performDjvuViewingShutdownCleanup: vi.fn(),
             shutdownDjvuConversions: vi.fn(),
@@ -549,7 +549,7 @@ describe('main process termination signals', () => {
         const sdk = Promise.withResolvers<Record<string, never>>();
         const sdkImportStarted = Promise.withResolvers<void>();
         const createWindow = vi.fn();
-        writeFileSync(join(userDataPath, 'settings.json'), JSON.stringify({...DEFAULT_SETTINGS, clientDiagnosticsPreference: 'granted'}));
+        writeFileSync(join(userDataPath, 'settings.json'), JSON.stringify({ ...DEFAULT_SETTINGS, clientDiagnosticsPreference: 'granted' }));
         vi.stubGlobal('__EVB_SENTRY_DSN__', 'https://public@sentry.invalid/1');
         vi.doMock('@sentry/electron/main', () => {
             sdkImportStarted.resolve();
@@ -557,8 +557,8 @@ describe('main process termination signals', () => {
         });
         const restore = await importMainProcessWithStubs({
             createCoordinator: createShutdownCoordinator,
-            fixtureApp: {exit: vi.fn(), quit: vi.fn()},
-            flushRendererSave: async () => ({dirtyWorkingCopyPaths: [], flushedWorkingCopyPaths: []}),
+            fixtureApp: { exit: vi.fn(), quit: vi.fn() },
+            flushRendererSave: async () => ({ dirtyWorkingCopyPaths: [], flushedWorkingCopyPaths: [] }),
             preserveAssistant: async () => {},
             userDataPath,
             runStartup: async (options) => {
@@ -579,7 +579,7 @@ describe('main process termination signals', () => {
             restore();
             vi.doUnmock('@sentry/electron/main');
             vi.unstubAllGlobals();
-            rmSync(userDataPath, {recursive: true, force: true});
+            rmSync(userDataPath, { recursive: true, force: true });
         }
     });
 

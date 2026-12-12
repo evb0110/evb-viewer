@@ -1,4 +1,4 @@
-import {WASM_REQUEST_ALLOCATION_ABI_VERSION} from '@contracts/getCheckedWasmMemoryView';
+import { WASM_REQUEST_ALLOCATION_ABI_VERSION } from '@contracts/getCheckedWasmMemoryView';
 
 /** The bounded request and result ABI shared by first-party native WASM tools. */
 export interface INativeWasmStandardExports {
@@ -16,13 +16,13 @@ export interface INativeWasmToolAbi {
     prefix: string;
     runExport: string;
     /** Identifies the host import ABI the module was built for. */
-    abiVersion?: {export: string; version: number};
+    abiVersion?: { export: string; version: number };
 }
 
 type TWasmFunction = (...args: number[]) => number;
 
 type TAdmission<TExtra> =
-    {ok: true; tool: INativeWasmStandardExports; extra: {[Name in keyof TExtra]: TWasmFunction}} | {ok: false; reason: string};
+    { ok: true; tool: INativeWasmStandardExports; extra: { [Name in keyof TExtra]: TWasmFunction } } | { ok: false; reason: string };
 
 function readFunction(exports: WebAssembly.Exports, name: string, arity: number): TWasmFunction | string {
     const value = exports[name];
@@ -62,22 +62,22 @@ export function admitNativeWasmTool<TExtra extends Record<string, number> = Reco
         extraFunctions?: TExtra;
     },
 ): TAdmission<TExtra> {
-    const {memory} = exports;
+    const { memory } = exports;
     if (!(memory instanceof WebAssembly.Memory)) {
-        return {ok: false, reason: 'WASM export memory must be a WebAssembly.Memory'};
+        return { ok: false, reason: 'WASM export memory must be a WebAssembly.Memory' };
     }
     if (expectedMemory !== undefined && memory !== expectedMemory) {
-        return {ok: false, reason: 'WASM export memory does not match the imported memory'};
+        return { ok: false, reason: 'WASM export memory does not match the imported memory' };
     }
 
     const allocationError = checkAbiVersion(exports, 'evb_wasm_request_allocation_abi_version', WASM_REQUEST_ALLOCATION_ABI_VERSION);
     if (allocationError !== null) {
-        return {ok: false, reason: allocationError};
+        return { ok: false, reason: allocationError };
     }
     if (abiVersion !== undefined) {
         const hostError = checkAbiVersion(exports, abiVersion.export, abiVersion.version);
         if (hostError !== null) {
-            return {ok: false, reason: hostError};
+            return { ok: false, reason: hostError };
         }
     }
 
@@ -90,11 +90,11 @@ export function admitNativeWasmTool<TExtra extends Record<string, number> = Reco
         errorPtr: [`${prefix}_error_ptr`, 0],
         errorLen: [`${prefix}_error_len`, 0],
     } as const satisfies Record<keyof Omit<INativeWasmStandardExports, 'memory'>, readonly [string, number]>;
-    const tool = {memory} as INativeWasmStandardExports;
+    const tool = { memory } as INativeWasmStandardExports;
     for (const [key, [name, arity]] of Object.entries(standard)) {
         const fn = readFunction(exports, name, arity);
         if (typeof fn === 'string') {
-            return {ok: false, reason: fn};
+            return { ok: false, reason: fn };
         }
         tool[key as keyof typeof standard] = fn;
     }
@@ -103,9 +103,9 @@ export function admitNativeWasmTool<TExtra extends Record<string, number> = Reco
     for (const [name, arity] of Object.entries(extraFunctions ?? {})) {
         const fn = readFunction(exports, name, arity);
         if (typeof fn === 'string') {
-            return {ok: false, reason: fn};
+            return { ok: false, reason: fn };
         }
         extra.push([name, fn]);
     }
-    return {ok: true, tool, extra: Object.fromEntries(extra) as {[Name in keyof TExtra]: TWasmFunction}};
+    return { ok: true, tool, extra: Object.fromEntries(extra) as { [Name in keyof TExtra]: TWasmFunction } };
 }

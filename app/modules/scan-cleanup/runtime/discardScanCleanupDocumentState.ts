@@ -1,5 +1,5 @@
-import {discardScanCleanupDetectionStateForAliases} from '@app/modules/scan-cleanup/runtime/scanCleanupDetectionSessionCache';
-import {resetScanCleanupDocumentOverrides, saveScanCleanupDocumentPreferences} from '@app/utils/browserScanCleanupPreferences';
+import { discardScanCleanupDetectionStateForAliases } from '@app/modules/scan-cleanup/runtime/scanCleanupDetectionSessionCache';
+import { resetScanCleanupDocumentOverrides, saveScanCleanupDocumentPreferences } from '@app/utils/browserScanCleanupPreferences';
 import {
     extractPendingScanCleanupDocumentDefaultsPatch,
     invalidateScanCleanupDocumentPersistence,

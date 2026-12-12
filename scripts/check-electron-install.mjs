@@ -1,7 +1,7 @@
-import {statSync} from 'node:fs';
-import {createRequire} from 'node:module';
-import {pathToFileURL} from 'node:url';
-import {getCliErrorMessage} from './lib/cli-error.mjs';
+import { statSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import { getCliErrorMessage } from './lib/cli-error.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -13,7 +13,7 @@ function isFile(filePath) {
     }
 }
 
-export function verifyElectronInstall({loadElectron = () => require('electron'), pathIsFile = isFile} = {}) {
+export function verifyElectronInstall({ loadElectron = () => require('electron'), pathIsFile = isFile } = {}) {
     let electronBinaryPath;
 
     try {

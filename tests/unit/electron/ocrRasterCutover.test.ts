@@ -1,14 +1,14 @@
-import {existsSync} from 'node:fs';
-import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {parseDocumentRevisionToken} from '@contracts/documentRevision';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {computePnmByteLength, encodePnm} from '@ocr-core/ppmRaster';
-import {OcrFatalJobError} from '@ocr-core/recognizeOcrPages';
-import type {IPdfPageSize} from '@electron/pdf/pdfPageSizes';
-import type {ICreatePdfDerivedViewOptions, IPdfDerivedView} from '@electron/pdf/pdfDerivedView';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parseDocumentRevisionToken } from '@contracts/documentRevision';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { computePnmByteLength, encodePnm } from '@ocr-core/ppmRaster';
+import { OcrFatalJobError } from '@ocr-core/recognizeOcrPages';
+import type { IPdfPageSize } from '@electron/pdf/pdfPageSizes';
+import type { ICreatePdfDerivedViewOptions, IPdfDerivedView } from '@electron/pdf/pdfDerivedView';
 import type {
     IOpenPdfRasterJobOptions,
     IPdfRasterJob,
@@ -17,10 +17,10 @@ import type {
     IPdfRasterPageRequest,
     IPdfRasterPageResult,
 } from '@electron/pdf/pdfRasterHost';
-import type {IOcrPageSizeInches} from '@electron/features/ocr/pipeline/pdfPageSizeProbe';
-import type {IOcrJob} from '@electron/features/ocr/pipeline/runOcrJob';
-import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
-import {tesseractHocr} from '@tests/helpers/tesseractHocr';
+import type { IOcrPageSizeInches } from '@electron/features/ocr/pipeline/pdfPageSizeProbe';
+import type { IOcrJob } from '@electron/features/ocr/pipeline/runOcrJob';
+import { getUnprovenNativeTerminationDetail, markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
+import { tesseractHocr } from '@tests/helpers/tesseractHocr';
 
 const state = vi.hoisted(() => ({
     appReady: true,
@@ -31,13 +31,13 @@ const state = vi.hoisted(() => ({
     stagedPaths: [] as string[],
     probeCalls: [] as IPdfRasterPageProbeRequest[],
     renderCalls: [] as IPdfRasterPageRequest[],
-    closeCalls: [] as Array<{keepStagedOutputs?: boolean; reason?: string}>,
+    closeCalls: [] as Array<{ keepStagedOutputs?: boolean; reason?: string }>,
     derivedViewCalls: [] as ICreatePdfDerivedViewOptions[],
     derivedViewDisposeCalls: 0,
     cleanupCalls: 0,
     writeSearchablePdfCalls: 0,
     mergedPages: [] as number[],
-    pdftoppmCalls: [] as Array<{command: string; args: string[]}>,
+    pdftoppmCalls: [] as Array<{ command: string; args: string[] }>,
     callOrder: [] as string[],
     rasterBudgetBytes: undefined as number | undefined,
     openImpl: null as ((options: IOpenPdfRasterJobOptions) => Promise<IPdfRasterJob>) | null,
@@ -46,7 +46,7 @@ const state = vi.hoisted(() => ({
     closeImpl: null as ((options: Parameters<IPdfRasterJob['close']>[0], stagedDir: string) => ReturnType<IPdfRasterJob['close']>) | null,
     derivedViewDisposeImpl: null as (() => Promise<void>) | null,
     engineImpl: null as
-        ((request: unknown, signal: AbortSignal) => Promise<{passes: Array<{stderr: string; outputs: Uint8Array[]}>}>) | null,
+        ((request: unknown, signal: AbortSignal) => Promise<{ passes: Array<{ stderr: string; outputs: Uint8Array[] }> }>) | null,
 }));
 
 vi.mock('electron', () => ({
@@ -59,7 +59,7 @@ vi.mock('electron', () => ({
 }));
 
 vi.mock('@electron/features/ocr/pipeline/selectOcrPagesForSupersession', () => ({
-    selectOcrPagesForSupersession: async ({pages}: {pages: unknown[]}) => ({
+    selectOcrPagesForSupersession: async ({ pages }: { pages: unknown[] }) => ({
         pages,
         warnings: [],
         diagnostics: [],
@@ -87,14 +87,14 @@ vi.mock('@electron/native-tools/runNativeToolCommand', async (importOriginal) =>
     return {
         ...actual,
         runNativeToolCommand: async (command: string, args: string[]) => {
-            state.pdftoppmCalls.push({command, args});
+            state.pdftoppmCalls.push({ command, args });
             throw new Error(`Unexpected native tool invocation (${command}) after P2-13 pdftoppm fallback removal`);
         },
     };
 });
 
 vi.mock('@electron/features/ocr/pipeline/writeSearchablePdf', () => ({
-    writeSearchablePdf: async ({sessionId, pages}: {sessionId: string; pages: AsyncIterable<{pageNumber: number}>}) => {
+    writeSearchablePdf: async ({ sessionId, pages }: { sessionId: string; pages: AsyncIterable<{ pageNumber: number }> }) => {
         state.writeSearchablePdfCalls += 1;
         const merged: number[] = [];
         for await (const page of pages) {
@@ -131,8 +131,8 @@ vi.mock('@electron/pdf/pdfDerivedView', async (importOriginal) => {
                 kind: options.kind,
                 path: viewPath,
                 stageDir: options.scratchRoot ?? state.tempDir,
-                sourceWitness: options.sourceWitness ?? {dev: '1', ino: '1', size: '1024', mtimeNs: '1'},
-                witness: {dev: '1', ino: String(100 + viewSeq), size: '1024', mtimeNs: '2'},
+                sourceWitness: options.sourceWitness ?? { dev: '1', ino: '1', size: '1024', mtimeNs: '1' },
+                witness: { dev: '1', ino: String(100 + viewSeq), size: '1024', mtimeNs: '2' },
                 assertCurrent: async () => undefined,
                 trackConsumerTerminationProof: () => undefined,
                 dispose: async () => {
@@ -140,10 +140,10 @@ vi.mock('@electron/pdf/pdfDerivedView', async (importOriginal) => {
                     state.callOrder.push('disposeDerivedView');
                     if (state.derivedViewDisposeImpl) {
                         await state.derivedViewDisposeImpl();
-                        return {removed: true, terminationProven: true};
+                        return { removed: true, terminationProven: true };
                     }
-                    await rm(viewPath, {force: true});
-                    return {removed: true, terminationProven: true};
+                    await rm(viewPath, { force: true });
+                    return { removed: true, terminationProven: true };
                 },
             };
         },
@@ -166,7 +166,7 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
             state.hostPages.push(hostPages);
             const jobDir = join(options.scratchRoot ?? state.tempDir, `mock-pdf-raster-host-${id}`);
             const stagedDir = join(jobDir, 'staged');
-            await mkdir(stagedDir, {recursive: true});
+            await mkdir(stagedDir, { recursive: true });
             let seq = 0;
             let jobClosed = false;
             return {
@@ -177,7 +177,7 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
                 rendererStartTime: '1000.0',
                 engineIdentity: 'pdfjs-6.3.319',
                 stagedDir,
-                sourceWitness: options.expectedSourceWitness ?? {dev: '1', ino: '1', size: '1024', mtimeNs: '1'},
+                sourceWitness: options.expectedSourceWitness ?? { dev: '1', ino: '1', size: '1024', mtimeNs: '1' },
                 get isClosed() {
                     return jobClosed;
                 },
@@ -240,7 +240,7 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
                         return result;
                     }
                     if (!closeOptions?.keepStagedOutputs) {
-                        await rm(jobDir, {recursive: true, force: true});
+                        await rm(jobDir, { recursive: true, force: true });
                     }
                     state.callOrder.push(`proven:${id}`);
                     return {
@@ -253,27 +253,27 @@ vi.mock('@electron/pdf/pdfRasterHost', async (importOriginal) => {
                 cleanupStagedOutputs: async () => {
                     state.cleanupCalls += 1;
                     state.callOrder.push(`cleanupStagedOutputs:${id}`);
-                    await rm(jobDir, {recursive: true, force: true});
+                    await rm(jobDir, { recursive: true, force: true });
                 },
             };
         },
     };
 });
 
-const {estimatePdfRasterScratchBytes, PDF_RASTER_DEFAULT_MAX_SCRATCH_BYTES, PdfRasterHostError} =
+const { estimatePdfRasterScratchBytes, PDF_RASTER_DEFAULT_MAX_SCRATCH_BYTES, PdfRasterHostError } =
     await import('@electron/pdf/pdfRasterHost');
-const {OCR_RASTER_LOOKAHEAD_MAX_BYTES, planOcrPageRaster, resolveOcrPdfRasterHostPagePlan, splitOcrHostRasterBatches} =
+const { OCR_RASTER_LOOKAHEAD_MAX_BYTES, planOcrPageRaster, resolveOcrPdfRasterHostPagePlan, splitOcrHostRasterBatches } =
     await import('@electron/features/ocr/pipeline/popplerStage');
-const {runOcrJob} = await import('@electron/features/ocr/pipeline/runOcrJob');
-const {getHostResourceProfileSnapshot, initializeHostResourceProfile} = await import('@electron/resources/hostResourceProfile');
-const {configureMainJobBroker} = await import('@electron/resources/jobBroker');
+const { runOcrJob } = await import('@electron/features/ocr/pipeline/runOcrJob');
+const { getHostResourceProfileSnapshot, initializeHostResourceProfile } = await import('@electron/resources/hostResourceProfile');
+const { configureMainJobBroker } = await import('@electron/resources/jobBroker');
 
 try {
     getHostResourceProfileSnapshot();
 } catch {
     configureMainJobBroker(
         initializeHostResourceProfile({
-            app: {getGPUFeatureStatus: () => ({})} as never,
+            app: { getGPUFeatureStatus: () => ({}) } as never,
             performanceMode: 'auto',
         }),
     );
@@ -281,7 +281,7 @@ try {
 
 const REVISION_TOKEN = parseDocumentRevisionToken('rev-p213-ocr-1')!;
 const FAKE_HOCR = new TextEncoder().encode(
-    tesseractHocr(20, 20, [{lines: [{box: [2, 2, 18, 12], words: [{text: 'word', box: [2, 2, 18, 12]}]}]}]),
+    tesseractHocr(20, 20, [{ lines: [{ box: [2, 2, 18, 12], words: [{ text: 'word', box: [2, 2, 18, 12] }] }] }]),
 );
 
 async function stageMockPage(request: IPdfRasterPageRequest, stagedDir: string, seq = request.page): Promise<IPdfRasterPageResult> {
@@ -330,7 +330,7 @@ function makePageSize(pageNumber: number, overrides: Partial<IPdfPageSize> = {})
     return {
         width: ((swaps ? geometry.heightPoints : geometry.widthPoints) * userUnit) / 72,
         height: ((swaps ? geometry.widthPoints : geometry.heightPoints) * userUnit) / 72,
-        ...(userUnit === 1 ? {} : {userUnit}),
+        ...(userUnit === 1 ? {} : { userUnit }),
         geometry,
     };
 }
@@ -349,8 +349,8 @@ function createJob(overrides: Partial<IOcrJob> = {}): IOcrJob {
             contentRevision: 1,
             mintedAt: 1,
         } as IOcrJob['documentRevision'],
-        pages: [{pageNumber: requirePageNumber(1), languages: ['eng']}],
-        options: {renderDpi: 300, supersessionPolicy: 'missing-only'},
+        pages: [{ pageNumber: requirePageNumber(1), languages: ['eng'] }],
+        options: { renderDpi: 300, supersessionPolicy: 'missing-only' },
         paths: {
             tessdataPath: state.tempDir,
             pdfPageOpsBinary: '/bin/evb-pdf-page-ops',
@@ -365,7 +365,7 @@ function createJob(overrides: Partial<IOcrJob> = {}): IOcrJob {
             if (state.engineImpl) {
                 return state.engineImpl(request, signal);
             }
-            return {passes: [{stderr: '', outputs: [FAKE_HOCR.slice()]}]};
+            return { passes: [{ stderr: '', outputs: [FAKE_HOCR.slice()] }] };
         }),
         prepareLanguageModels: vi.fn(async () => undefined),
         prepareEarlyPrintModels: vi.fn(async () => undefined),
@@ -405,7 +405,7 @@ beforeEach(async () => {
 afterEach(async () => {
     vi.unstubAllEnvs();
     if (state.tempDir) {
-        await rm(state.tempDir, {recursive: true, force: true});
+        await rm(state.tempDir, { recursive: true, force: true });
     }
 });
 
@@ -422,7 +422,7 @@ describe('P2-13 Desktop OCR D26: geometry planning & scratch splitting', () => {
         const plan = planOcrPageRaster(userUnitPage, 300);
         expect(plan.hostPlan).toEqual({
             dpi: 300,
-            box: {xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 100},
+            box: { xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 100 },
             rotation: 90,
             userUnit: 2,
             widthPx: 834,
@@ -474,7 +474,7 @@ describe('P2-13 Desktop OCR D26: geometry planning & scratch splitting', () => {
         expect(disjointPlan.kind).toBe('render');
         if (disjointPlan.kind === 'render') {
             expect(disjointPlan.hostPlan.requiresRemoveCrop).toBe(false);
-            expect(disjointPlan.hostPlan.box).toEqual({xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 200});
+            expect(disjointPlan.hostPlan.box).toEqual({ xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 200 });
         }
 
         // Explicit mediabox with inset crop routes through a D20 `remove-crop` derived view (no pdftoppm fallback).
@@ -491,7 +491,7 @@ describe('P2-13 Desktop OCR D26: geometry planning & scratch splitting', () => {
         expect(offCropDecision.kind).toBe('render');
         if (offCropDecision.kind === 'render') {
             expect(offCropDecision.hostPlan.requiresRemoveCrop).toBe(true);
-            expect(offCropDecision.hostPlan.box).toEqual({xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792});
+            expect(offCropDecision.hostPlan.box).toEqual({ xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792 });
         }
     });
 
@@ -500,7 +500,7 @@ describe('P2-13 Desktop OCR D26: geometry planning & scratch splitting', () => {
             kind: 'probe',
             probeReason: 'missing-geometry',
         });
-        expect(resolveOcrPdfRasterHostPagePlan({width: 8.5, height: 11}, 300)).toEqual({
+        expect(resolveOcrPdfRasterHostPagePlan({ width: 8.5, height: 11 }, 300)).toEqual({
             kind: 'probe',
             probeReason: 'missing-geometry',
         });
@@ -510,17 +510,17 @@ describe('P2-13 Desktop OCR D26: geometry planning & scratch splitting', () => {
             kind: 'probe',
             probeReason: 'unprovable-user-unit',
         });
-        expect(resolveOcrPdfRasterHostPagePlan(makePageSize(1, {userUnit: 0}), 300)).toEqual({
+        expect(resolveOcrPdfRasterHostPagePlan(makePageSize(1, { userUnit: 0 }), 300)).toEqual({
             kind: 'probe',
             probeReason: 'unprovable-user-unit',
         });
-        expect(resolveOcrPdfRasterHostPagePlan(makePageSize(1, {widthPoints: 0}), 300)).toEqual({
+        expect(resolveOcrPdfRasterHostPagePlan(makePageSize(1, { widthPoints: 0 }), 300)).toEqual({
             kind: 'probe',
             probeReason: 'unprovable-box',
         });
         expect(
             resolveOcrPdfRasterHostPagePlan(
-                makePageSize(1, {widthPoints: 2400, heightPoints: 2400, mediaWidthPoints: 2400, mediaHeightPoints: 2400}),
+                makePageSize(1, { widthPoints: 2400, heightPoints: 2400, mediaWidthPoints: 2400, mediaHeightPoints: 2400 }),
                 300,
             ),
         ).toMatchObject({
@@ -549,7 +549,7 @@ describe('P2-13 Desktop OCR D26: geometry planning & scratch splitting', () => {
     });
 
     it('dynamically splits host batches under PDF_RASTER_DEFAULT_MAX_SCRATCH_BYTES (1 GiB) while keeping at least 1 page per batch', () => {
-        const largePages = Array.from({length: 11}, (_, index) => {
+        const largePages = Array.from({ length: 11 }, (_, index) => {
             const pageNumber = index + 1;
             const pageSize = makePageSize(pageNumber, {
                 widthPoints: 24 * 72,
@@ -559,7 +559,7 @@ describe('P2-13 Desktop OCR D26: geometry planning & scratch splitting', () => {
             });
             const plan = planOcrPageRaster(pageSize, 200);
             expect(plan.hostPlan).toBeDefined();
-            return {pageNumber, hostPlan: plan.hostPlan!};
+            return { pageNumber, hostPlan: plan.hostPlan! };
         });
 
         const chunks = splitOcrHostRasterBatches(largePages, PDF_RASTER_DEFAULT_MAX_SCRATCH_BYTES);
@@ -582,9 +582,9 @@ describe('P2-13 Desktop OCR D26: geometry planning & scratch splitting', () => {
 describe('P2-13 Desktop OCR D26: runOcrJob orchestration, derived views, probing, and K1', () => {
     it('records a page diagnostic on RENDER_FAILED without retrying or falling back to pdftoppm while sibling pages finish', async () => {
         const pages = [
-            {pageNumber: requirePageNumber(1), languages: ['eng']},
-            {pageNumber: requirePageNumber(2), languages: ['eng']},
-            {pageNumber: requirePageNumber(3), languages: ['eng']},
+            { pageNumber: requirePageNumber(1), languages: ['eng'] },
+            { pageNumber: requirePageNumber(2), languages: ['eng'] },
+            { pageNumber: requirePageNumber(3), languages: ['eng'] },
         ];
         state.pageSizes.set(1, makePageSize(1));
         state.pageSizes.set(2, makePageSize(2));
@@ -614,7 +614,7 @@ describe('P2-13 Desktop OCR D26: runOcrJob orchestration, derived views, probing
             };
         };
 
-        const result = await runOcrJob(createJob({pages}));
+        const result = await runOcrJob(createJob({ pages }));
         expect(result.success).toBe(true);
         expect(state.mergedPages).toEqual([1, 3]);
         expect(result.errors).toEqual(['Page 2: unsupported operator on page 2']);
@@ -640,15 +640,15 @@ describe('P2-13 Desktop OCR D26: runOcrJob orchestration, derived views, probing
             runOcrJob(
                 createJob({
                     pages: [
-                        {pageNumber: requirePageNumber(1), languages: ['eng']},
-                        {pageNumber: requirePageNumber(2), languages: ['eng']},
+                        { pageNumber: requirePageNumber(1), languages: ['eng'] },
+                        { pageNumber: requirePageNumber(2), languages: ['eng'] },
                     ],
                     signal: controller.signal,
                 }),
             ),
-        ).rejects.toMatchObject({name: 'AbortError'});
+        ).rejects.toMatchObject({ name: 'AbortError' });
         expect(state.pdftoppmCalls).toHaveLength(0);
-        expect(state.closeCalls).toEqual([{keepStagedOutputs: false, reason: 'User canceled OCR'}]);
+        expect(state.closeCalls).toEqual([{ keepStagedOutputs: false, reason: 'User canceled OCR' }]);
     });
 
     it('propagates K1 TERMINATION_UNPROVEN immediately without calling pdftoppm or deleting staged scratch', async () => {
@@ -685,7 +685,7 @@ describe('P2-13 Desktop OCR D26: runOcrJob orchestration, derived views, probing
 
         let caught: unknown;
         try {
-            await runOcrJob(createJob({pages: [{pageNumber: requirePageNumber(1), languages: ['eng']}]}));
+            await runOcrJob(createJob({ pages: [{ pageNumber: requirePageNumber(1), languages: ['eng'] }] }));
         } catch (error) {
             caught = error;
         }
@@ -700,8 +700,8 @@ describe('P2-13 Desktop OCR D26: runOcrJob orchestration, derived views, probing
         vi.stubEnv('OCR_CONCURRENCY', '1');
         try {
             const pages = [
-                {pageNumber: requirePageNumber(1), languages: ['eng']},
-                {pageNumber: requirePageNumber(3), languages: ['eng']},
+                { pageNumber: requirePageNumber(1), languages: ['eng'] },
+                { pageNumber: requirePageNumber(3), languages: ['eng'] },
             ];
             state.pageSizes.set(1, makePageSize(1));
             state.pageSizes.set(3, makePageSize(3));
@@ -712,7 +712,7 @@ describe('P2-13 Desktop OCR D26: runOcrJob orchestration, derived views, probing
                     throw new PdfRasterHostError('open', 'SOURCE_REPLACED', 'PDF source witness does not match pinned revision');
                 }
                 const stagedDir = join(options.scratchRoot ?? state.tempDir, 'mock-s1-staged');
-                await mkdir(stagedDir, {recursive: true});
+                await mkdir(stagedDir, { recursive: true });
                 return {
                     jobId: 'mock-s1-job',
                     revisionId: 'mock-s1-rev',
@@ -721,8 +721,8 @@ describe('P2-13 Desktop OCR D26: runOcrJob orchestration, derived views, probing
                     rendererStartTime: '1000.0',
                     engineIdentity: 'pdfjs-6.3.319',
                     stagedDir,
-                    sourceWitness: options.expectedSourceWitness ?? {dev: '1', ino: '1', size: '1024', mtimeNs: '1'},
-                    probePage: async (request) => ({seq: 1, page: request.page, view: [0, 0, 612, 792], rotate: 0, userUnit: 1}),
+                    sourceWitness: options.expectedSourceWitness ?? { dev: '1', ino: '1', size: '1024', mtimeNs: '1' },
+                    probePage: async (request) => ({ seq: 1, page: request.page, view: [0, 0, 612, 792], rotate: 0, userUnit: 1 }),
                     renderPage: async (request) => {
                         state.renderCalls.push(request);
                         const bytes = encodePnm(20, 20, 3, new Uint8Array(20 * 20 * 3).fill(220));
@@ -768,20 +768,20 @@ describe('P2-13 Desktop OCR D26: runOcrJob orchestration, derived views, probing
                     }),
                     cleanupStagedOutputs: async () => {
                         state.cleanupCalls += 1;
-                        await rm(stagedDir, {recursive: true, force: true});
+                        await rm(stagedDir, { recursive: true, force: true });
                     },
                 };
             };
 
             let caught: unknown;
             try {
-                await runOcrJob(createJob({pages}));
+                await runOcrJob(createJob({ pages }));
             } catch (error) {
                 caught = error;
             }
             expect(caught).toBeInstanceOf(OcrFatalJobError);
             expect((caught as OcrFatalJobError).cause).toBeInstanceOf(PdfRasterHostError);
-            expect((caught as OcrFatalJobError).cause).toMatchObject({code: 'SOURCE_REPLACED'});
+            expect((caught as OcrFatalJobError).cause).toMatchObject({ code: 'SOURCE_REPLACED' });
             expect(state.writeSearchablePdfCalls).toBe(0);
             expect(state.pdftoppmCalls).toHaveLength(0);
 
@@ -792,12 +792,14 @@ describe('P2-13 Desktop OCR D26: runOcrJob orchestration, derived views, probing
             };
             let deadlineCaught: unknown;
             try {
-                await runOcrJob(createJob({jobId: 'ocr-deadline-job', pages: [{pageNumber: requirePageNumber(1), languages: ['eng']}]}));
+                await runOcrJob(
+                    createJob({ jobId: 'ocr-deadline-job', pages: [{ pageNumber: requirePageNumber(1), languages: ['eng'] }] }),
+                );
             } catch (error) {
                 deadlineCaught = error;
             }
             expect(deadlineCaught).toBeInstanceOf(OcrFatalJobError);
-            expect((deadlineCaught as OcrFatalJobError).cause).toMatchObject({code: 'DEADLINE_EXCEEDED'});
+            expect((deadlineCaught as OcrFatalJobError).cause).toMatchObject({ code: 'DEADLINE_EXCEEDED' });
             expect(state.pdftoppmCalls).toHaveLength(0);
         } finally {
             vi.unstubAllEnvs();
@@ -806,11 +808,11 @@ describe('P2-13 Desktop OCR D26: runOcrJob orchestration, derived views, probing
 });
 
 describe('PW-14f desktop raster dispatch', () => {
-    const pageNumbers = (first: number, last: number) => Array.from({length: last - first + 1}, (_, index) => first + index);
+    const pageNumbers = (first: number, last: number) => Array.from({ length: last - first + 1 }, (_, index) => first + index);
     const knownPages = (numbers: number[]) =>
         numbers.map((pageNumber) => {
             state.pageSizes.set(pageNumber, makePageSize(pageNumber));
-            return {pageNumber: requirePageNumber(pageNumber), languages: ['eng']};
+            return { pageNumber: requirePageNumber(pageNumber), languages: ['eng'] };
         });
 
     beforeEach(() => {
@@ -819,8 +821,8 @@ describe('PW-14f desktop raster dispatch', () => {
 
     it('dispatches twelve known pages in two windows and hands off the first raster before opening the follow-up', async () => {
         const all = pageNumbers(1, 12);
-        const result = await runOcrJob(createJob({pages: knownPages(all)}));
-        expect(result).toMatchObject({success: true, errors: []});
+        const result = await runOcrJob(createJob({ pages: knownPages(all) }));
+        expect(result).toMatchObject({ success: true, errors: [] });
         expect(state.mergedPages).toEqual(all);
         expect(state.hostPages).toEqual([[1, 2], pageNumbers(3, 12)]);
         const firstProof = state.callOrder.findIndex((event) => event.startsWith('proven:'));
@@ -833,7 +835,7 @@ describe('PW-14f desktop raster dispatch', () => {
 
     it('uses its two-page first dispatch after restoring two pages from the same selection', async () => {
         const all = pageNumbers(1, 12);
-        const job = createJob({pages: knownPages(all)});
+        const job = createJob({ pages: knownPages(all) });
         state.renderImpl = async (request, stagedDir) => {
             if (request.page >= 3) {
                 throw new PdfRasterHostError('render', 'RENDER_FAILED', 'fixture interrupted recognition');
@@ -848,7 +850,7 @@ describe('PW-14f desktop raster dispatch', () => {
 
         state.hostPages = [];
         state.renderImpl = null;
-        expect(await runOcrJob(job)).toMatchObject({success: true, errors: []});
+        expect(await runOcrJob(job)).toMatchObject({ success: true, errors: [] });
         expect(state.mergedPages).toEqual(all);
         expect(state.hostPages).toEqual([[3, 4], pageNumbers(5, 12)]);
     });
@@ -870,10 +872,10 @@ describe('PW-14f desktop raster dispatch', () => {
             }),
         );
 
-        expect(await runOcrJob(createJob({pages}))).toMatchObject({success: true, errors: []});
+        expect(await runOcrJob(createJob({ pages }))).toMatchObject({ success: true, errors: [] });
         expect(state.mergedPages).toEqual(selected);
         expect(state.hostPages).toEqual([[1], pageNumbers(3, 12), [13, 14]]);
-        expect(state.renderCalls.find(({page}) => page === 4)).toMatchObject({rotation: 90, userUnit: 2, dpi: 300});
+        expect(state.renderCalls.find(({ page }) => page === 4)).toMatchObject({ rotation: 90, userUnit: 2, dpi: 300 });
     });
 
     it('preserves the two-page first dispatch when the first selected page is refused before opening a host', async () => {
@@ -889,7 +891,7 @@ describe('PW-14f desktop raster dispatch', () => {
             }),
         );
 
-        expect(await runOcrJob(createJob({pages}))).toMatchObject({
+        expect(await runOcrJob(createJob({ pages }))).toMatchObject({
             success: true,
             errors: [expect.stringMatching(/Page 1:.*exceeds limits/u)],
         });
@@ -898,15 +900,15 @@ describe('PW-14f desktop raster dispatch', () => {
     });
 
     it.each([
-        {extraByte: 0, expected: [[1, 2], pageNumbers(3, 12)]},
-        {extraByte: 1, expected: [[1, 2], pageNumbers(3, 11), [12]]},
-    ])('admits ten follow-up pages at the exact single-write scratch boundary (short by $extraByte B)', async ({extraByte, expected}) => {
+        { extraByte: 0, expected: [[1, 2], pageNumbers(3, 12)] },
+        { extraByte: 1, expected: [[1, 2], pageNumbers(3, 11), [12]] },
+    ])('admits ten follow-up pages at the exact single-write scratch boundary (short by $extraByte B)', async ({ extraByte, expected }) => {
         const all = pageNumbers(1, 12);
         // At 300 DPI, a 612 × 792 point page is RGB 2550 × 3300 plus its 17-byte P6 header.
         // Single-write staging reserves 1x page bytes + 16 MiB session overhead + retained batch pages.
         const pageBytes = 25_245_017;
         state.rasterBudgetBytes = 16 * 1024 * 1024 + 10 * pageBytes - extraByte;
-        expect(await runOcrJob(createJob({pages: knownPages(all)}))).toMatchObject({success: true, errors: []});
+        expect(await runOcrJob(createJob({ pages: knownPages(all) }))).toMatchObject({ success: true, errors: [] });
         expect(state.mergedPages).toEqual(all);
         expect(state.hostPages).toEqual(expected);
     });
@@ -932,7 +934,7 @@ describe('PW-14f desktop raster dispatch', () => {
             return stageMockPage(request, stagedDir);
         };
 
-        expect(await runOcrJob(job)).toMatchObject({success: true, errors: []});
+        expect(await runOcrJob(job)).toMatchObject({ success: true, errors: [] });
         expect(state.mergedPages).toEqual(all);
         expect(state.hostPages[0]).toEqual([1, 2]);
         expect(state.hostPages[1]).toEqual(pageNumbers(3, 9));
@@ -953,12 +955,12 @@ describe('PW-14f desktop raster dispatch', () => {
                     mediaHeightPoints: 36 * 72,
                 }),
             );
-            return {pageNumber: requirePageNumber(pageNumber), languages: ['eng']};
+            return { pageNumber: requirePageNumber(pageNumber), languages: ['eng'] };
         });
         // Simulate huge free disk (10 GiB budget): lookahead must remain capped at OCR_RASTER_LOOKAHEAD_MAX_BYTES (512 MiB).
         state.rasterBudgetBytes = 10 * 1024 * 1024 * 1024;
-        const result = await runOcrJob(createJob({pages, options: {renderDpi: 200}}));
-        expect(result).toMatchObject({success: true, errors: []});
+        const result = await runOcrJob(createJob({ pages, options: { renderDpi: 200 } }));
+        expect(result).toMatchObject({ success: true, errors: [] });
         expect(state.mergedPages).toEqual(all);
         // First dispatch: [1, 2]. Remaining 8 pages (~98.9 MiB each) must split at 5 pages (~494 MiB + 16 MiB <= 512 MiB),
         // never silently expanding into a single 8-page (~791 MiB) batch just because single-write scratch dropped 2x -> 1x.
@@ -982,7 +984,7 @@ describe('PW-14f desktop raster dispatch', () => {
         const followUpQueued = Promise.withResolvers<void>();
         state.probeImpl = async (request) => {
             await followUpQueued.promise;
-            return {seq: request.page, page: request.page, view: [0, 0, 612, 792], rotate: 0, userUnit: 1};
+            return { seq: request.page, page: request.page, view: [0, 0, 612, 792], rotate: 0, userUnit: 1 };
         };
         const job = createJob({
             pages,
@@ -993,9 +995,9 @@ describe('PW-14f desktop raster dispatch', () => {
             },
         });
 
-        expect(await runOcrJob(job)).toMatchObject({success: true, errors: []});
+        expect(await runOcrJob(job)).toMatchObject({ success: true, errors: [] });
         expect(state.mergedPages).toEqual(all);
-        expect(state.probeCalls.map(({page}) => page)).toEqual([1, 2]);
+        expect(state.probeCalls.map(({ page }) => page)).toEqual([1, 2]);
         expect(state.hostPages).toEqual([[1, 2], pageNumbers(3, 8), pageNumbers(9, 12)]);
     });
 
@@ -1010,12 +1012,12 @@ describe('PW-14f desktop raster dispatch', () => {
             return stageMockPage(request, stagedDir);
         };
 
-        expect(await runOcrJob(createJob({pages: knownPages(all)}))).toMatchObject({success: true, errors: []});
+        expect(await runOcrJob(createJob({ pages: knownPages(all) }))).toMatchObject({ success: true, errors: [] });
         expect(state.mergedPages).toEqual(all);
         expect(state.hostPages).toEqual([[1, 2], [3, 4, 5], pageNumbers(5, 10), [11, 12]]);
         expect(state.stagedPaths.filter(existsSync)).toEqual([]);
-        expect(state.openCalls.map(({expectedSourceWitness}) => expectedSourceWitness)).toEqual(
-            Array.from({length: 4}, () => state.openCalls[0]!.expectedSourceWitness),
+        expect(state.openCalls.map(({ expectedSourceWitness }) => expectedSourceWitness)).toEqual(
+            Array.from({ length: 4 }, () => state.openCalls[0]!.expectedSourceWitness),
         );
     });
 
@@ -1029,7 +1031,7 @@ describe('PW-14f desktop raster dispatch', () => {
             return stageMockPage(request, stagedDir);
         };
 
-        expect(await runOcrJob(createJob({pages: knownPages(all)}))).toMatchObject({
+        expect(await runOcrJob(createJob({ pages: knownPages(all) }))).toMatchObject({
             success: true,
             errors: pageNumbers(5, 12).map((page) => `Page ${page}: ${reason}`),
         });
@@ -1074,11 +1076,11 @@ describe('PW-14f desktop raster dispatch', () => {
                     expect(state.stagedPaths).toHaveLength(2);
                     expect(state.stagedPaths.every(existsSync)).toBe(true);
                     abort();
-                    return {terminationProven: true, closeDurationMs: 1, scratchRemoved: false, stagedDir};
+                    return { terminationProven: true, closeDurationMs: 1, scratchRemoved: false, stagedDir };
                 };
             }
 
-            await expect(runOcrJob(job)).rejects.toMatchObject({name: 'AbortError'});
+            await expect(runOcrJob(job)).rejects.toMatchObject({ name: 'AbortError' });
             expect(state.hostPages).toHaveLength(phase === 'mid-follow-up' ? 2 : 1);
             expect(state.closeCalls).toHaveLength(state.hostPages.length);
             expect(state.stagedPaths.filter(existsSync)).toEqual([]);
@@ -1098,7 +1100,7 @@ describe('PW-14f desktop raster dispatch', () => {
         state.closeImpl = async () => {
             throw error;
         };
-        const job = createJob({pages: knownPages(pageNumbers(1, 12))});
+        const job = createJob({ pages: knownPages(pageNumbers(1, 12)) });
 
         await expect(runOcrJob(job)).rejects.toBe(error);
         expect(state.hostPages).toEqual([[1, 2]]);
@@ -1125,7 +1127,7 @@ describe('PW-14f desktop raster dispatch', () => {
             }
             return stageMockPage(request, stagedDir);
         };
-        const result = await runOcrJob(createJob({pages}));
+        const result = await runOcrJob(createJob({ pages }));
         expect(result.success).toBe(true);
         // Batch 1 renders [1, 2]. Batch 2 starts [3, 4, 5]: page 3 verifies, page 4 fails with
         // sink ENOSPC and revokes the host, so page 3 is preserved (never deleted by a CANCELED
@@ -1144,7 +1146,7 @@ describe('PW-14f desktop raster dispatch', () => {
             }
         }
         // Recipe order: [1, 2] (eng), [5..18] (eng), [3, 4] (rus), [19, 20] (rus).
-        const enqueuedBatches: Array<{firstPage: number; lastPage: number; eager: boolean}> = [];
+        const enqueuedBatches: Array<{ firstPage: number; lastPage: number; eager: boolean }> = [];
         const page2EnteredEngine = Promise.withResolvers<void>();
         const window2Finished = Promise.withResolvers<void>();
         const releasePage2Engine = Promise.withResolvers<void>();
@@ -1185,7 +1187,7 @@ describe('PW-14f desktop raster dispatch', () => {
                 expect(state.hostPages).toEqual([[1, 2], pageNumbers(5, 14)]);
                 await releasePage2Engine.promise;
             }
-            return {passes: [{stderr: '', outputs: [FAKE_HOCR.slice()]}]};
+            return { passes: [{ stderr: '', outputs: [FAKE_HOCR.slice()] }] };
         };
 
         const jobPromise = runOcrJob(
@@ -1206,15 +1208,15 @@ describe('PW-14f desktop raster dispatch', () => {
         releasePage2Engine.resolve();
 
         const result = await jobPromise;
-        expect(result).toMatchObject({success: true, errors: []});
+        expect(result).toMatchObject({ success: true, errors: [] });
         expect(window2StartedDuringPage2).toBe(true);
         expect(state.hostPages).toEqual([[1, 2], pageNumbers(5, 14), pageNumbers(15, 18), [3, 4], [19, 20]]);
         expect(enqueuedBatches).toEqual([
-            {firstPage: 1, lastPage: 2, eager: false},
-            {firstPage: 5, lastPage: 14, eager: true},
-            {firstPage: 15, lastPage: 18, eager: true},
-            {firstPage: 3, lastPage: 4, eager: true},
-            {firstPage: 19, lastPage: 20, eager: true},
+            { firstPage: 1, lastPage: 2, eager: false },
+            { firstPage: 5, lastPage: 14, eager: true },
+            { firstPage: 15, lastPage: 18, eager: true },
+            { firstPage: 3, lastPage: 4, eager: true },
+            { firstPage: 19, lastPage: 20, eager: true },
         ]);
         expect(state.mergedPages).toEqual(all);
         expect(state.stagedPaths.filter(existsSync)).toEqual([]);
@@ -1240,7 +1242,7 @@ describe('PW-14f desktop raster dispatch', () => {
                     throw new PdfRasterHostError('open', 'SOURCE_REPLACED', 'Source PDF replaced during eager prefetch');
                 }
                 const stagedDir = join(options.scratchRoot ?? state.tempDir, `eager-fatal-${openCount}`);
-                await mkdir(stagedDir, {recursive: true});
+                await mkdir(stagedDir, { recursive: true });
                 return {
                     jobId: `mock-eager-fatal-${openCount}`,
                     revisionId: `mock-rev-${openCount}`,
@@ -1249,8 +1251,8 @@ describe('PW-14f desktop raster dispatch', () => {
                     rendererStartTime: '1000.0',
                     engineIdentity: 'pdfjs-6.3.319',
                     stagedDir,
-                    sourceWitness: options.expectedSourceWitness ?? {dev: '1', ino: '1', size: '1024', mtimeNs: '1'},
-                    probePage: async (request) => ({seq: 1, page: request.page, view: [0, 0, 612, 792], rotate: 0, userUnit: 1}),
+                    sourceWitness: options.expectedSourceWitness ?? { dev: '1', ino: '1', size: '1024', mtimeNs: '1' },
+                    probePage: async (request) => ({ seq: 1, page: request.page, view: [0, 0, 612, 792], rotate: 0, userUnit: 1 }),
                     renderPage: async (request) => stageMockPage(request, stagedDir),
                     getMetrics: () => ({
                         jobId: `mock-eager-fatal-${openCount}`,
@@ -1267,10 +1269,10 @@ describe('PW-14f desktop raster dispatch', () => {
                         closeDurationMs: 1,
                         terminationProven: true,
                     }),
-                    close: async () => ({terminationProven: true, closeDurationMs: 1, scratchRemoved: false, stagedDir}),
+                    close: async () => ({ terminationProven: true, closeDurationMs: 1, scratchRemoved: false, stagedDir }),
                     cleanupStagedOutputs: async () => {
                         state.cleanupCalls += 1;
-                        await rm(stagedDir, {recursive: true, force: true});
+                        await rm(stagedDir, { recursive: true, force: true });
                     },
                 };
             };
@@ -1288,15 +1290,15 @@ describe('PW-14f desktop raster dispatch', () => {
                             onAbort();
                             return;
                         }
-                        signal.addEventListener('abort', onAbort, {once: true});
+                        signal.addEventListener('abort', onAbort, { once: true });
                     });
                 }
-                return {passes: [{stderr: '', outputs: [FAKE_HOCR.slice()]}]};
+                return { passes: [{ stderr: '', outputs: [FAKE_HOCR.slice()] }] };
             };
 
             let caughtFatal: unknown;
             try {
-                await runOcrJob(createJob({jobId: 'eager-unjoined-fatal', pages}));
+                await runOcrJob(createJob({ jobId: 'eager-unjoined-fatal', pages }));
             } catch (error) {
                 caughtFatal = error;
             }
@@ -1305,13 +1307,13 @@ describe('PW-14f desktop raster dispatch', () => {
             }
             expect(page2SignalAborted).toBe(true);
             expect(caughtFatal).toBeInstanceOf(OcrFatalJobError);
-            expect((caughtFatal as OcrFatalJobError).cause).toMatchObject({code: 'SOURCE_REPLACED'});
+            expect((caughtFatal as OcrFatalJobError).cause).toMatchObject({ code: 'SOURCE_REPLACED' });
             expect(state.writeSearchablePdfCalls).toBe(0);
             expect(state.stagedPaths.filter(existsSync)).toEqual([]);
             expect(unhandledRejections).toEqual([]);
 
             // (b) Transient scratch refusal unique to an unclaimed eager attempt defers pages to normal demand with zero page errors.
-            await rm(join(state.tempDir, 'ocr-checkpoints'), {recursive: true, force: true});
+            await rm(join(state.tempDir, 'ocr-checkpoints'), { recursive: true, force: true });
             state.openCalls = [];
             state.hostPages = [];
             state.stagedPaths = [];
@@ -1320,7 +1322,7 @@ describe('PW-14f desktop raster dispatch', () => {
             openCount = 0;
             engineCallCount = 0;
             const eagerDeferred = Promise.withResolvers<void>();
-            const enqueued: Array<{firstPage: number; lastPage: number; eager: boolean}> = [];
+            const enqueued: Array<{ firstPage: number; lastPage: number; eager: boolean }> = [];
             state.openImpl = async (options) => {
                 openCount += 1;
                 if (openCount === 2) {
@@ -1329,7 +1331,7 @@ describe('PW-14f desktop raster dispatch', () => {
                 const hostPages: number[] = [];
                 state.hostPages.push(hostPages);
                 const stagedDir = join(options.scratchRoot ?? state.tempDir, `eager-scratch-${openCount}`);
-                await mkdir(stagedDir, {recursive: true});
+                await mkdir(stagedDir, { recursive: true });
                 return {
                     jobId: `mock-eager-scratch-${openCount}`,
                     revisionId: `mock-rev-${openCount}`,
@@ -1338,8 +1340,8 @@ describe('PW-14f desktop raster dispatch', () => {
                     rendererStartTime: '1000.0',
                     engineIdentity: 'pdfjs-6.3.319',
                     stagedDir,
-                    sourceWitness: options.expectedSourceWitness ?? {dev: '1', ino: '1', size: '1024', mtimeNs: '1'},
-                    probePage: async (request) => ({seq: 1, page: request.page, view: [0, 0, 612, 792], rotate: 0, userUnit: 1}),
+                    sourceWitness: options.expectedSourceWitness ?? { dev: '1', ino: '1', size: '1024', mtimeNs: '1' },
+                    probePage: async (request) => ({ seq: 1, page: request.page, view: [0, 0, 612, 792], rotate: 0, userUnit: 1 }),
                     renderPage: async (request) => {
                         hostPages.push(request.page);
                         return stageMockPage(request, stagedDir);
@@ -1359,10 +1361,10 @@ describe('PW-14f desktop raster dispatch', () => {
                         closeDurationMs: 1,
                         terminationProven: true,
                     }),
-                    close: async () => ({terminationProven: true, closeDurationMs: 1, scratchRemoved: false, stagedDir}),
+                    close: async () => ({ terminationProven: true, closeDurationMs: 1, scratchRemoved: false, stagedDir }),
                     cleanupStagedOutputs: async () => {
                         state.cleanupCalls += 1;
-                        await rm(stagedDir, {recursive: true, force: true});
+                        await rm(stagedDir, { recursive: true, force: true });
                     },
                 };
             };
@@ -1372,7 +1374,7 @@ describe('PW-14f desktop raster dispatch', () => {
                     // Wait until the unclaimed eager attempt has failed and deferred before page 2 finishes.
                     await eagerDeferred.promise;
                 }
-                return {passes: [{stderr: '', outputs: [FAKE_HOCR.slice()]}]};
+                return { passes: [{ stderr: '', outputs: [FAKE_HOCR.slice()] }] };
             };
 
             const result = await runOcrJob(
@@ -1396,16 +1398,16 @@ describe('PW-14f desktop raster dispatch', () => {
             for (let turn = 0; turn < 4; turn += 1) {
                 await new Promise<void>((resolve) => queueMicrotask(resolve));
             }
-            expect(result).toMatchObject({success: true, errors: []});
+            expect(result).toMatchObject({ success: true, errors: [] });
             expect(state.mergedPages).toEqual(pageNumbers(1, 6));
             expect(state.hostPages).toEqual([
                 [1, 2],
                 [3, 4, 5, 6],
             ]);
             expect(enqueued).toEqual([
-                {firstPage: 1, lastPage: 2, eager: false},
-                {firstPage: 3, lastPage: 6, eager: true},
-                {firstPage: 3, lastPage: 6, eager: false},
+                { firstPage: 1, lastPage: 2, eager: false },
+                { firstPage: 3, lastPage: 6, eager: true },
+                { firstPage: 3, lastPage: 6, eager: false },
             ]);
             expect(state.stagedPaths.filter(existsSync)).toEqual([]);
             expect(unhandledRejections).toEqual([]);
@@ -1427,13 +1429,13 @@ describe('PW-14f desktop raster dispatch', () => {
                     mediaHeightPoints: 22 * 72,
                 }),
             );
-            return {pageNumber: requirePageNumber(pageNumber), languages: ['eng']};
+            return { pageNumber: requirePageNumber(pageNumber), languages: ['eng'] };
         });
         // 70 MiB fits eager [3..6] at 72 DPI (38.2 MiB) plus 1-lane 72-DPI reserve (21.55 MiB),
         // but a 200-DPI upsample of page 2 (58.8 MiB) must reclaim staged [3..6] (22.2 MiB) to fit.
         state.rasterBudgetBytes = 70 * 1024 * 1024;
         const eagerWindowStaged = Promise.withResolvers<void>();
-        const enqueued: Array<{firstPage: number; lastPage: number; eager: boolean}> = [];
+        const enqueued: Array<{ firstPage: number; lastPage: number; eager: boolean }> = [];
         let closeCount = 0;
         let page2UpsampleTriggered = false;
         const smallTextHocr = new TextEncoder().encode(
@@ -1442,7 +1444,7 @@ describe('PW-14f desktop raster dispatch', () => {
                     lines: [
                         {
                             box: [0, 0, 20, 10],
-                            words: Array.from({length: 12}, (_, index) => ({
+                            words: Array.from({ length: 12 }, (_, index) => ({
                                 text: `wd${index}`,
                                 box: [index, 0, index + 2, 10] as [number, number, number, number],
                             })),
@@ -1479,15 +1481,15 @@ describe('PW-14f desktop raster dispatch', () => {
                 // Wait until eager [3..6] is staged before requesting a 200-DPI upsample on page 2.
                 await eagerWindowStaged.promise;
                 page2UpsampleTriggered = true;
-                return {passes: [{stderr: '', outputs: [smallTextHocr.slice()]}]};
+                return { passes: [{ stderr: '', outputs: [smallTextHocr.slice()] }] };
             }
-            return {passes: [{stderr: '', outputs: [FAKE_HOCR.slice()]}]};
+            return { passes: [{ stderr: '', outputs: [FAKE_HOCR.slice()] }] };
         };
 
         const result = await runOcrJob(
             createJob({
                 pages,
-                options: {renderDpi: 72, supersessionPolicy: 'missing-only'},
+                options: { renderDpi: 72, supersessionPolicy: 'missing-only' },
                 log: (_level, event, detail) => {
                     if (event === 'OCR raster batch enqueued' && detail) {
                         enqueued.push({
@@ -1500,15 +1502,15 @@ describe('PW-14f desktop raster dispatch', () => {
             }),
         );
 
-        expect(result).toMatchObject({success: true, errors: []});
+        expect(result).toMatchObject({ success: true, errors: [] });
         expect(state.mergedPages).toEqual(all);
         // [1, 2] first dispatch, [3, 4, 5, 6] eager prefetch (reclaimed), [2] upsample at 200 DPI,
         // then reclaimed pages [3], [4], [5], [6] each render individually on demand without re-prefetching.
         expect(state.hostPages).toEqual([[1, 2], [3, 4, 5, 6], [2], [3], [4], [5], [6]]);
         expect(state.renderCalls.filter((call) => call.page === 2).map((call) => call.dpi)).toEqual([72, 200]);
         expect(enqueued).toEqual([
-            {firstPage: 1, lastPage: 2, eager: false},
-            {firstPage: 3, lastPage: 6, eager: true},
+            { firstPage: 1, lastPage: 2, eager: false },
+            { firstPage: 3, lastPage: 6, eager: true },
         ]);
         expect(state.stagedPaths.filter(existsSync)).toEqual([]);
     });
@@ -1533,7 +1535,7 @@ describe('PW-14f desktop raster dispatch', () => {
                 // Ensure eager window [3..12] is in flight before page 2 completes and triggers teardown.
                 await eagerEntered.promise;
             }
-            return {passes: [{stderr: '', outputs: [FAKE_HOCR.slice()]}]};
+            return { passes: [{ stderr: '', outputs: [FAKE_HOCR.slice()] }] };
         };
 
         const jobPromise = runOcrJob(
@@ -1576,7 +1578,7 @@ describe('PW-14f desktop raster dispatch', () => {
         // 10 pages + 1-lane single-page reserve -> eager skips without mutating/fragmenting [3..12],
         // so normal demand renders the full intact 10-page [3..12] window.
         state.rasterBudgetBytes = fullTenPageScratchBytes + singleLaneReserveBytes - 1;
-        const enqueuedTight: Array<{firstPage: number; lastPage: number; eager: boolean}> = [];
+        const enqueuedTight: Array<{ firstPage: number; lastPage: number; eager: boolean }> = [];
         const tightResult = await runOcrJob(
             createJob({
                 jobId: 'eager-untrimmed-tight',
@@ -1592,21 +1594,21 @@ describe('PW-14f desktop raster dispatch', () => {
                 },
             }),
         );
-        expect(tightResult).toMatchObject({success: true, errors: []});
+        expect(tightResult).toMatchObject({ success: true, errors: [] });
         expect(state.mergedPages).toEqual(all);
         expect(state.hostPages).toEqual([[1, 2], pageNumbers(3, 12)]);
         expect(enqueuedTight).toEqual([
-            {firstPage: 1, lastPage: 2, eager: false},
-            {firstPage: 3, lastPage: 12, eager: false},
+            { firstPage: 1, lastPage: 2, eager: false },
+            { firstPage: 3, lastPage: 12, eager: false },
         ]);
 
         // Case 2: Budget fits full 10-page chunk + 1-lane reserve + held page 2 raster -> eager dispatches
         // the full untrimmed [3..12] window cleanly.
-        await rm(join(state.tempDir, 'ocr-checkpoints'), {recursive: true, force: true});
+        await rm(join(state.tempDir, 'ocr-checkpoints'), { recursive: true, force: true });
         state.hostPages = [];
         state.mergedPages = [];
         state.rasterBudgetBytes = fullTenPageScratchBytes + singleLaneReserveBytes + 4096;
-        const enqueuedRoomy: Array<{firstPage: number; lastPage: number; eager: boolean}> = [];
+        const enqueuedRoomy: Array<{ firstPage: number; lastPage: number; eager: boolean }> = [];
         const roomyResult = await runOcrJob(
             createJob({
                 jobId: 'eager-untrimmed-roomy',
@@ -1622,12 +1624,12 @@ describe('PW-14f desktop raster dispatch', () => {
                 },
             }),
         );
-        expect(roomyResult).toMatchObject({success: true, errors: []});
+        expect(roomyResult).toMatchObject({ success: true, errors: [] });
         expect(state.mergedPages).toEqual(all);
         expect(state.hostPages).toEqual([[1, 2], pageNumbers(3, 12)]);
         expect(enqueuedRoomy).toEqual([
-            {firstPage: 1, lastPage: 2, eager: false},
-            {firstPage: 3, lastPage: 12, eager: true},
+            { firstPage: 1, lastPage: 2, eager: false },
+            { firstPage: 3, lastPage: 12, eager: true },
         ]);
     });
 
@@ -1645,7 +1647,7 @@ describe('PW-14f desktop raster dispatch', () => {
             const hostPages: number[] = [];
             state.hostPages.push(hostPages);
             const stagedDir = join(options.scratchRoot ?? state.tempDir, `eager-partial-scratch-${openCount}`);
-            await mkdir(stagedDir, {recursive: true});
+            await mkdir(stagedDir, { recursive: true });
             const currentOpen = openCount;
             return {
                 jobId: `mock-partial-${currentOpen}`,
@@ -1655,8 +1657,8 @@ describe('PW-14f desktop raster dispatch', () => {
                 rendererStartTime: '1000.0',
                 engineIdentity: 'pdfjs-6.3.319',
                 stagedDir,
-                sourceWitness: options.expectedSourceWitness ?? {dev: '1', ino: '1', size: '1024', mtimeNs: '1'},
-                probePage: async (request) => ({seq: 1, page: request.page, view: [0, 0, 612, 792], rotate: 0, userUnit: 1}),
+                sourceWitness: options.expectedSourceWitness ?? { dev: '1', ino: '1', size: '1024', mtimeNs: '1' },
+                probePage: async (request) => ({ seq: 1, page: request.page, view: [0, 0, 612, 792], rotate: 0, userUnit: 1 }),
                 renderPage: async (request) => {
                     hostPages.push(request.page);
                     if (currentOpen === 2 && request.page >= 4) {
@@ -1683,11 +1685,11 @@ describe('PW-14f desktop raster dispatch', () => {
                     if (currentOpen === 2) {
                         eagerPrefixReady.resolve();
                     }
-                    return {terminationProven: true, closeDurationMs: 1, scratchRemoved: false, stagedDir};
+                    return { terminationProven: true, closeDurationMs: 1, scratchRemoved: false, stagedDir };
                 },
                 cleanupStagedOutputs: async () => {
                     state.cleanupCalls += 1;
-                    await rm(stagedDir, {recursive: true, force: true});
+                    await rm(stagedDir, { recursive: true, force: true });
                 },
             };
         };
@@ -1696,11 +1698,11 @@ describe('PW-14f desktop raster dispatch', () => {
             if (engineCallCount === 2) {
                 await eagerPrefixReady.promise;
             }
-            return {passes: [{stderr: '', outputs: [FAKE_HOCR.slice()]}]};
+            return { passes: [{ stderr: '', outputs: [FAKE_HOCR.slice()] }] };
         };
 
-        const partialResult = await runOcrJob(createJob({jobId: 'eager-partial-scratch', pages}));
-        expect(partialResult).toMatchObject({success: true, errors: []});
+        const partialResult = await runOcrJob(createJob({ jobId: 'eager-partial-scratch', pages }));
+        expect(partialResult).toMatchObject({ success: true, errors: [] });
         expect(state.mergedPages).toEqual(all);
         // Host 1: [1, 2]; Host 2 (eager): [3] rendered + [4, 5, 6] scratch-refused; Host 3 (demand): [4, 5, 6] intact.
         expect(state.hostPages).toEqual([
@@ -1712,7 +1714,7 @@ describe('PW-14f desktop raster dispatch', () => {
 
         // Case B: Demand joins an in-flight eager run [3..6] before that eager run hits STAGING_DISK_BUDGET;
         // joined demand follows the replacement [3..6] chunk intact instead of fragmenting into single page 3.
-        await rm(join(state.tempDir, 'ocr-checkpoints'), {recursive: true, force: true});
+        await rm(join(state.tempDir, 'ocr-checkpoints'), { recursive: true, force: true });
         state.openCalls = [];
         state.hostPages = [];
         state.stagedPaths = [];
@@ -1732,7 +1734,7 @@ describe('PW-14f desktop raster dispatch', () => {
             const hostPages: number[] = [];
             state.hostPages.push(hostPages);
             const stagedDir = join(options.scratchRoot ?? state.tempDir, `eager-joined-scratch-${openCount}`);
-            await mkdir(stagedDir, {recursive: true});
+            await mkdir(stagedDir, { recursive: true });
             return {
                 jobId: `mock-joined-${openCount}`,
                 revisionId: `mock-rev-${openCount}`,
@@ -1741,8 +1743,8 @@ describe('PW-14f desktop raster dispatch', () => {
                 rendererStartTime: '1000.0',
                 engineIdentity: 'pdfjs-6.3.319',
                 stagedDir,
-                sourceWitness: options.expectedSourceWitness ?? {dev: '1', ino: '1', size: '1024', mtimeNs: '1'},
-                probePage: async (request) => ({seq: 1, page: request.page, view: [0, 0, 612, 792], rotate: 0, userUnit: 1}),
+                sourceWitness: options.expectedSourceWitness ?? { dev: '1', ino: '1', size: '1024', mtimeNs: '1' },
+                probePage: async (request) => ({ seq: 1, page: request.page, view: [0, 0, 612, 792], rotate: 0, userUnit: 1 }),
                 renderPage: async (request) => {
                     hostPages.push(request.page);
                     return stageMockPage(request, stagedDir);
@@ -1762,10 +1764,10 @@ describe('PW-14f desktop raster dispatch', () => {
                     closeDurationMs: 1,
                     terminationProven: true,
                 }),
-                close: async () => ({terminationProven: true, closeDurationMs: 1, scratchRemoved: false, stagedDir}),
+                close: async () => ({ terminationProven: true, closeDurationMs: 1, scratchRemoved: false, stagedDir }),
                 cleanupStagedOutputs: async () => {
                     state.cleanupCalls += 1;
-                    await rm(stagedDir, {recursive: true, force: true});
+                    await rm(stagedDir, { recursive: true, force: true });
                 },
             };
         };
@@ -1781,11 +1783,11 @@ describe('PW-14f desktop raster dispatch', () => {
                     .then(() => new Promise<void>((resolve) => queueMicrotask(resolve)))
                     .then(() => releaseEagerScratchRefusal.resolve());
             }
-            return {passes: [{stderr: '', outputs: [FAKE_HOCR.slice()]}]};
+            return { passes: [{ stderr: '', outputs: [FAKE_HOCR.slice()] }] };
         };
 
-        const joinedResult = await runOcrJob(createJob({jobId: 'eager-joined-scratch', pages: knownPages(all)}));
-        expect(joinedResult).toMatchObject({success: true, errors: []});
+        const joinedResult = await runOcrJob(createJob({ jobId: 'eager-joined-scratch', pages: knownPages(all) }));
+        expect(joinedResult).toMatchObject({ success: true, errors: [] });
         expect(state.mergedPages).toEqual(all);
         // Demand followed the replacement [3, 4, 5, 6] batch cleanly instead of rendering [3] alone!
         expect(state.hostPages).toEqual([

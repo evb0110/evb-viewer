@@ -1,4 +1,4 @@
-import {describeProcessExitCode} from '@electron/utils/describeProcessExitCode';
+import { describeProcessExitCode } from '@electron/utils/describeProcessExitCode';
 
 export interface IProcessResult {
     stdout: string;

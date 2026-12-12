@@ -64,7 +64,7 @@ export function analyzeDynamicCodeConstruction(content) {
     for (const match of content.matchAll(DYNAMIC_CODE_CALL_SITE_PATTERN)) {
         const callSite = content.slice(match.index, match.index + EXCERPT_LENGTH);
         const kind = classifyCallSite(match[0]);
-        const allowed = kind === 'Function(' && ALLOWED_VENDOR_IDIOMS.find(({pattern}) => pattern.test(callSite));
+        const allowed = kind === 'Function(' && ALLOWED_VENDOR_IDIOMS.find(({ pattern }) => pattern.test(callSite));
 
         if (allowed) {
             allowedIdioms.add(allowed.justification);

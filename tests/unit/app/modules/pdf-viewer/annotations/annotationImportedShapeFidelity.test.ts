@@ -1,14 +1,14 @@
-import {describe, expect, it} from 'vitest';
-import {mapPdfAnnotationParseEntity} from '@app/modules/pdf-viewer/runtime/sessions/mapPdfAnnotationParseEntity';
-import {toCanonicalShapeEntity, AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import { describe, expect, it } from 'vitest';
+import { mapPdfAnnotationParseEntity } from '@app/modules/pdf-viewer/runtime/sessions/mapPdfAnnotationParseEntity';
+import { toCanonicalShapeEntity, AnnotationApplication } from '@app/modules/pdf-viewer/annotations/annotationApplication';
 import {
     toLegacyShapeAnnotation,
     semanticEntityFingerprint,
     type IShapeEntity,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {isNativeShapeEligible, toNativeShapeAnnotation} from '@app/modules/pdf-viewer/runtime/save/nativeShapeMutations';
-import type {IPdfAnnotationShapeEntry} from '@contracts/pdfAnnotationParseTypes';
-import {requirePageIndex} from '@contracts/pageNumbers';
+import { isNativeShapeEligible, toNativeShapeAnnotation } from '@app/modules/pdf-viewer/runtime/save/nativeShapeMutations';
+import type { IPdfAnnotationShapeEntry } from '@contracts/pdfAnnotationParseTypes';
+import { requirePageIndex } from '@contracts/pageNumbers';
 
 function parsedShape(overrides: Partial<IPdfAnnotationShapeEntry> = {}): IPdfAnnotationShapeEntry {
     return {
@@ -77,7 +77,7 @@ describe('imported shape canonical fidelity', () => {
         expect(imported.rect.top).toBe(Math.min(y, y2));
         const app = new AnnotationApplication('shape-fidelity');
         app.store.replaceFromDocument([imported], []);
-        app.store.updateShape(imported.identity.id, {strokeColor: '#ff0000'});
+        app.store.updateShape(imported.identity.id, { strokeColor: '#ff0000' });
         const changed = app.beginSave().plan.expected[0] as IShapeEntity;
         const projected = toLegacyShapeAnnotation(changed);
         expect(isNativeShapeEligible(projected, 1)).toBe(true);

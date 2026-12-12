@@ -1,13 +1,24 @@
-import {getErrorMessage} from '@app/utils/error';
-import type {IPdfSearchProgress, IPdfSearchResponse, IPdfSearchResult, ISearchIndexCoverage, TSearchResultOffset} from '@contracts/search';
-import {SEARCH_EXCERPT_CONTEXT_CHARS, SEARCH_REGEX_MAX_EXECUTION_MS, SEARCH_RESULT_LIMIT} from '@contracts/search';
-import {concatUint8Arrays, encodePdfSearchPageRecord, isStaleSearchIndexAnswer, SEARCH_INDEX_TEXT_BUDGET} from '@contracts/searchIndexWire';
-import {isRecord} from '@contracts/runtimeGuards';
-import {buildPdfSearchExcerpt, normalizeSearchText, validateSearchQuery} from '@pdf-core/pdfSearchCore';
-import {collectSearchMatchWordsFromIndex, createSearchPageWordIndex, type ISearchPageWordIndex} from '@pdf-core/collectSearchMatchWords';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {SEARCH_PLATFORM_FEATURE, ISearchCapability} from '@contracts/searchPlatformFeature';
-import type {TFeatureBrowserBindings} from '@contracts/platformFeature';
+import { getErrorMessage } from '@app/utils/error';
+import type {
+    IPdfSearchProgress,
+    IPdfSearchResponse,
+    IPdfSearchResult,
+    ISearchIndexCoverage,
+    TSearchResultOffset,
+} from '@contracts/search';
+import { SEARCH_EXCERPT_CONTEXT_CHARS, SEARCH_REGEX_MAX_EXECUTION_MS, SEARCH_RESULT_LIMIT } from '@contracts/search';
+import {
+    concatUint8Arrays,
+    encodePdfSearchPageRecord,
+    isStaleSearchIndexAnswer,
+    SEARCH_INDEX_TEXT_BUDGET,
+} from '@contracts/searchIndexWire';
+import { isRecord } from '@contracts/runtimeGuards';
+import { buildPdfSearchExcerpt, normalizeSearchText, validateSearchQuery } from '@pdf-core/pdfSearchCore';
+import { collectSearchMatchWordsFromIndex, createSearchPageWordIndex, type ISearchPageWordIndex } from '@pdf-core/collectSearchMatchWords';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { SEARCH_PLATFORM_FEATURE, ISearchCapability } from '@contracts/searchPlatformFeature';
+import type { TFeatureBrowserBindings } from '@contracts/platformFeature';
 import {
     BROWSER_SEARCH_REGEX_WORKER_TIMEOUT_MS,
     BrowserSearchWorkerTimeoutError,
@@ -17,15 +28,15 @@ import {
     createBrowserSearchWorkerRequest,
     evictBrowserSearchWorkerCache,
 } from '@app/platform/browser-api/browserSearchWorkerClient';
-import {isCacheMissSearchIndexAnswer} from '@app/platform/browser-api/browserSearchWorker.types';
-import {matchBrowserSearchPageWindowInWorker} from '@app/platform/browser-api/matchBrowserSearchPageWindow';
-import type {IBrowserSearchDocumentPageRecord, IExtractedBrowserSearchPage} from '@app/platform/browser-api/browserSearchCore';
-import {yieldToBrowser} from '@app/utils/yieldToBrowser';
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
-import {createRequestId, type IOcrWord, type TRequestId} from '@contracts/shared';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {resolveBrowserCapabilityTier} from '@app/platform/browser/browserCapabilityTier';
-import {SearchRegexLimitError} from '@pdf-core';
+import { isCacheMissSearchIndexAnswer } from '@app/platform/browser-api/browserSearchWorker.types';
+import { matchBrowserSearchPageWindowInWorker } from '@app/platform/browser-api/matchBrowserSearchPageWindow';
+import type { IBrowserSearchDocumentPageRecord, IExtractedBrowserSearchPage } from '@app/platform/browser-api/browserSearchCore';
+import { yieldToBrowser } from '@app/utils/yieldToBrowser';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
+import { createRequestId, type IOcrWord, type TRequestId } from '@contracts/shared';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { resolveBrowserCapabilityTier } from '@app/platform/browser/browserCapabilityTier';
+import { SearchRegexLimitError } from '@pdf-core';
 
 interface ISearchPageGeometry {
     text: string;
@@ -144,7 +155,7 @@ function createSearchIndexInput() {
 }
 
 function searchCoverageNotice(coverage: ISearchIndexCoverage) {
-    return coverage.truncated || coverage.incompleteText ? {coverage} : {};
+    return coverage.truncated || coverage.incompleteText ? { coverage } : {};
 }
 
 function isBrowserSearchCanceledError(error: unknown) {
@@ -164,7 +175,7 @@ function idbRequest<T>(request: IDBRequest<T>, errorMessage: string): Promise<T>
 }
 
 function openSearchCacheDb(): Promise<IDBDatabase | null> {
-    const {indexedDbFactory} = resolveBrowserCapabilityTier();
+    const { indexedDbFactory } = resolveBrowserCapabilityTier();
     if (!indexedDbFactory) {
         return Promise.resolve(null);
     }
@@ -175,11 +186,11 @@ function openSearchCacheDb(): Promise<IDBDatabase | null> {
             const hadDataStore = db.objectStoreNames.contains(SEARCH_CACHE_STORE);
             const dataStore = hadDataStore
                 ? request.transaction?.objectStore(SEARCH_CACHE_STORE)
-                : db.createObjectStore(SEARCH_CACHE_STORE, {keyPath: 'pdfPath'});
+                : db.createObjectStore(SEARCH_CACHE_STORE, { keyPath: 'pdfPath' });
             const hadMetaStore = db.objectStoreNames.contains(SEARCH_CACHE_META_STORE);
             const metaStore = hadMetaStore
                 ? request.transaction?.objectStore(SEARCH_CACHE_META_STORE)
-                : db.createObjectStore(SEARCH_CACHE_META_STORE, {keyPath: 'pdfPath'});
+                : db.createObjectStore(SEARCH_CACHE_META_STORE, { keyPath: 'pdfPath' });
             if (hadDataStore && !hadMetaStore) {
                 // Clear rebuildable v2 payloads on upgrade to v3 so no unindexed rows sit outside the pruning budget.
                 dataStore?.clear();
@@ -290,7 +301,7 @@ function parsePersistedMetaRecord(value: unknown): IPersistedWasmSearchMetaRecor
 
 function bestEffortCache<T>(operation: Promise<T>) {
     return operation.catch((error: unknown) => {
-        BrowserLogger.warn('search', 'Search cache is unavailable; searching without it', {error});
+        BrowserLogger.warn('search', 'Search cache is unavailable; searching without it', { error });
         return null;
     });
 }
@@ -612,7 +623,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
         };
     }
 
-    function isCacheEpochCurrent(pdfPath: string, epoch: {resetGeneration: number; pathGeneration: number}) {
+    function isCacheEpochCurrent(pdfPath: string, epoch: { resetGeneration: number; pathGeneration: number }) {
         return cacheResetGeneration === epoch.resetGeneration && (pathInvalidationGenerations.get(pdfPath) ?? 0) === epoch.pathGeneration;
     }
 
@@ -622,7 +633,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
         contentSignature: string,
         documentRevision: string,
         expectedPageCount: number | undefined,
-        cacheEpoch: {resetGeneration: number; pathGeneration: number},
+        cacheEpoch: { resetGeneration: number; pathGeneration: number },
     ): Promise<ICachedWasmSearchIndex | null> {
         const cacheKey = getCacheKey(pdfPath, documentRevision);
         const cached = memoryIndexCache.get(cacheKey);
@@ -710,7 +721,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
         pagesBuffer: Uint8Array,
         pageGeometries: Map<number, ISearchPageGeometry>,
         boxlessPages: Set<number>,
-        cacheEpoch: {resetGeneration: number; pathGeneration: number},
+        cacheEpoch: { resetGeneration: number; pathGeneration: number },
         signal: AbortSignal | undefined,
         allowTruncatedCoverage = false,
     ) {
@@ -733,7 +744,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
             },
         );
         const cancel = () => cancelBrowserSearchWorkerRequest(workerReq.requestId);
-        signal?.addEventListener('abort', cancel, {once: true});
+        signal?.addEventListener('abort', cancel, { once: true });
         let built;
         try {
             built = await workerReq.promise;
@@ -765,7 +776,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
         contentSignature: string,
         documentRevision: string,
         entry: ICachedWasmSearchIndex,
-        cacheEpoch: {resetGeneration: number; pathGeneration: number},
+        cacheEpoch: { resetGeneration: number; pathGeneration: number },
     ): Promise<void> {
         const isStillValid = () => isCacheEpochCurrent(pdfPath, cacheEpoch);
         const previous = activePersistChains.get(pdfPath) ?? Promise.resolve();
@@ -835,7 +846,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
         results: IPdfSearchResult[],
         requestId: TRequestId | undefined,
         requestGeneration: number | undefined,
-        cacheEpoch: {resetGeneration: number; pathGeneration: number},
+        cacheEpoch: { resetGeneration: number; pathGeneration: number },
         signal: AbortSignal | undefined,
     ) {
         if (results.length === 0) {
@@ -855,8 +866,8 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
             }
         }
         if (missingPages.size > 0) {
-            const {loadBrowserSearchDocument} = await import('@app/platform/browser-api/browserSearchCore');
-            const doc = await loadBrowserSearchDocument(pdfPath, signal === undefined ? {} : {signal});
+            const { loadBrowserSearchDocument } = await import('@app/platform/browser-api/browserSearchCore');
+            const doc = await loadBrowserSearchDocument(pdfPath, signal === undefined ? {} : { signal });
             try {
                 for (const pageNumber of missingPages) {
                     if (isCanceled(requestId, requestGeneration) || signal?.aborted) {
@@ -864,7 +875,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                     }
                     const page = await doc.extractPage(pageNumber, {
                         shouldContinue: () => !isCanceled(requestId, requestGeneration),
-                        ...(signal === undefined ? {} : {signal}),
+                        ...(signal === undefined ? {} : { signal }),
                         includeWordBoxes: true,
                     });
                     if (isCanceled(requestId, requestGeneration) || signal?.aborted) {
@@ -923,7 +934,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
         resultOffset: TSearchResultOffset,
         requestId: TRequestId,
         requestGeneration: number | undefined,
-        cacheEpoch: {resetGeneration: number; pathGeneration: number},
+        cacheEpoch: { resetGeneration: number; pathGeneration: number },
         signal: AbortSignal | undefined,
     ): Promise<IPdfSearchResponse | null> {
         const executeWorkerSearch = async (includeIndexBytes: boolean) => {
@@ -932,8 +943,8 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
             const workerReq = createBrowserSearchWorkerRequest(
                 'search',
                 {
-                    ...(canHydrateWorker ? {documentKey: pdfPath} : {}),
-                    ...(sendBytes ? {indexBytes: cached.indexBytes} : {}),
+                    ...(canHydrateWorker ? { documentKey: pdfPath } : {}),
+                    ...(sendBytes ? { indexBytes: cached.indexBytes } : {}),
                     documentRevision,
                     query,
                     options: matchOptions,
@@ -944,11 +955,11 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                 {
                     affinityKey: pdfPath,
                     isCacheable: () => isCacheEpochCurrent(pdfPath, cacheEpoch),
-                    ...(matchOptions.useRegex ? {matchTimeoutMs: BROWSER_SEARCH_REGEX_WORKER_TIMEOUT_MS} : {}),
+                    ...(matchOptions.useRegex ? { matchTimeoutMs: BROWSER_SEARCH_REGEX_WORKER_TIMEOUT_MS } : {}),
                 },
             );
             const cancel = () => cancelBrowserSearchWorkerRequest(workerReq.requestId);
-            signal?.addEventListener('abort', cancel, {once: true});
+            signal?.addEventListener('abort', cancel, { once: true });
             try {
                 return await workerReq.promise;
             } finally {
@@ -1069,7 +1080,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
             const signal = getRequestSignal(requestId, requestGeneration);
             const cacheEpoch = captureCacheEpoch(pdfPath);
             try {
-                const {size, contentSignature} = await browserDocumentStore.getContentSnapshot(pdfPath);
+                const { size, contentSignature } = await browserDocumentStore.getContentSnapshot(pdfPath);
                 const documentRevision = await resolveSearchDocumentRevision(pdfPath, options.documentRevision);
                 const cached = await loadCachedIndex(pdfPath, size, contentSignature, documentRevision, options.pageCount, cacheEpoch);
                 if (cached) {
@@ -1094,7 +1105,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                 // batches (bytes, elapsed work, and page count) for live progress and early
                 // truncation, requesting operator-list word boxes only for pages with hits,
                 // then build the EVBSIDX4 index and persist to IDB asynchronously.
-                const {loadBrowserSearchDocument} = await import('@app/platform/browser-api/browserSearchCore');
+                const { loadBrowserSearchDocument } = await import('@app/platform/browser-api/browserSearchCore');
                 const results: IPdfSearchResult[] = [];
                 const input = createSearchIndexInput();
                 const pageGeometries = new Map<number, ISearchPageGeometry>();
@@ -1107,7 +1118,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                 const applyPageMatchResult = (
                     page: IBrowserSearchDocumentPageRecord,
                     matchResult: {
-                        matches: ReadonlyArray<{pageMatchIndex: number; startOffset: number; endOffset: number}>;
+                        matches: ReadonlyArray<{ pageMatchIndex: number; startOffset: number; endOffset: number }>;
                         matchCount: number;
                     },
                 ) => {
@@ -1139,9 +1150,9 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                             startOffset: match.startOffset,
                             endOffset: match.endOffset,
                             excerpt: buildPdfSearchExcerpt(page.text, match.startOffset, match.endOffset, SEARCH_EXCERPT_CONTEXT_CHARS),
-                            ...(words !== undefined ? {words} : {}),
-                            ...(words !== undefined && page.pageWidth !== undefined ? {pageWidth: page.pageWidth} : {}),
-                            ...(words !== undefined && page.pageHeight !== undefined ? {pageHeight: page.pageHeight} : {}),
+                            ...(words !== undefined ? { words } : {}),
+                            ...(words !== undefined && page.pageWidth !== undefined ? { pageWidth: page.pageWidth } : {}),
+                            ...(words !== undefined && page.pageHeight !== undefined ? { pageHeight: page.pageHeight } : {}),
                         };
                         if (resultOffset === 'last') {
                             results[matchIndex % SEARCH_RESULT_LIMIT] = hit;
@@ -1153,7 +1164,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                 };
 
                 try {
-                    const searchDocument = await loadBrowserSearchDocument(pdfPath, signal === undefined ? {} : {signal});
+                    const searchDocument = await loadBrowserSearchDocument(pdfPath, signal === undefined ? {} : { signal });
                     try {
                         const attachColdPageWordBoxes = async (
                             page: IBrowserSearchDocumentPageRecord,
@@ -1168,15 +1179,15 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                             }
                             const withGeometry = await searchDocument.extractPage(page.pageNumber, {
                                 shouldContinue: () => !isCanceled(requestId, requestGeneration),
-                                ...(signal === undefined ? {} : {signal}),
+                                ...(signal === undefined ? {} : { signal }),
                                 includeWordBoxes: true,
                             });
                             rememberPageGeometry(pageGeometries, boxlessPages, withGeometry);
                             return {
                                 ...page,
-                                ...(withGeometry.words === undefined ? {} : {words: withGeometry.words}),
-                                ...(withGeometry.pageWidth === undefined ? {} : {pageWidth: withGeometry.pageWidth}),
-                                ...(withGeometry.pageHeight === undefined ? {} : {pageHeight: withGeometry.pageHeight}),
+                                ...(withGeometry.words === undefined ? {} : { words: withGeometry.words }),
+                                ...(withGeometry.pageWidth === undefined ? {} : { pageWidth: withGeometry.pageWidth }),
+                                ...(withGeometry.pageHeight === undefined ? {} : { pageHeight: withGeometry.pageHeight }),
                             };
                         };
 
@@ -1195,7 +1206,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                                     matchOptions,
                                     maxMatches,
                                     batchOffset,
-                                    {remainingMs: SEARCH_REGEX_MAX_EXECUTION_MS},
+                                    { remainingMs: SEARCH_REGEX_MAX_EXECUTION_MS },
                                     effectiveSignal,
                                 );
                                 if (isCanceled(requestId, requestGeneration)) {
@@ -1230,7 +1241,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                                     },
                                 );
                                 const cancel = () => cancelBrowserSearchWorkerRequest(workerReq.requestId);
-                                effectiveSignal.addEventListener('abort', cancel, {once: true});
+                                effectiveSignal.addEventListener('abort', cancel, { once: true });
                                 let batchResponse;
                                 try {
                                     batchResponse = await workerReq.promise;
@@ -1305,13 +1316,13 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                             }
                             const extractedPage = await searchDocument.extractPage(pageNumber, {
                                 shouldContinue: () => !isCanceled(requestId, requestGeneration),
-                                ...(signal === undefined ? {} : {signal}),
+                                ...(signal === undefined ? {} : { signal }),
                             });
                             if (isCanceled(requestId, requestGeneration)) {
                                 completedAllPages = false;
                                 break;
                             }
-                            const page = {...extractedPage, pageCount: searchDocument.pageCount};
+                            const page = { ...extractedPage, pageCount: searchDocument.pageCount };
                             if (page.overBudget) {
                                 await flushPendingBatch();
                                 if (isCanceled(requestId, requestGeneration)) {
@@ -1444,7 +1455,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
             const signal = getRequestSignal(requestId, requestGeneration);
             const cacheEpoch = captureCacheEpoch(pdfPath);
             try {
-                const {size, contentSignature} = await browserDocumentStore.getContentSnapshot(pdfPath);
+                const { size, contentSignature } = await browserDocumentStore.getContentSnapshot(pdfPath);
                 const documentRevision = await resolveSearchDocumentRevision(pdfPath, options.documentRevision);
                 const existing = await loadCachedIndex(pdfPath, size, contentSignature, documentRevision, options.pageCount, cacheEpoch);
                 if (existing) {
@@ -1458,7 +1469,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                     return !isCanceled(requestId, requestGeneration);
                 }
 
-                const {streamBrowserSearchDocumentPages} = await import('@app/platform/browser-api/browserSearchCore');
+                const { streamBrowserSearchDocumentPages } = await import('@app/platform/browser-api/browserSearchCore');
                 const input = createSearchIndexInput();
                 const pageGeometries = new Map<number, ISearchPageGeometry>();
                 const boxlessPages = new Set<number>();
@@ -1466,7 +1477,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                 try {
                     for await (const page of streamBrowserSearchDocumentPages(pdfPath, {
                         shouldContinue: () => !isCanceled(requestId, requestGeneration),
-                        ...(signal === undefined ? {} : {signal}),
+                        ...(signal === undefined ? {} : { signal }),
                     })) {
                         if (isCanceled(requestId, requestGeneration) || signal?.aborted) {
                             return false;
@@ -1533,7 +1544,7 @@ export function createBrowserSearchCapability(): ICreateBrowserSearchCapabilityR
                     active.abort.abort();
                 }
             }
-            return Promise.resolve({canceled: true});
+            return Promise.resolve({ canceled: true });
         },
 
         onProgress(callback) {

@@ -43,16 +43,16 @@
 </template>
 
 <script setup lang="ts">
-import type {ComponentPublicInstance} from 'vue';
+import type { ComponentPublicInstance } from 'vue';
 import DocumentPageSkeleton from '@app/components/document-viewer/DocumentPageSkeleton.vue';
-import {useEventListener} from '@vueuse/core';
+import { useEventListener } from '@vueuse/core';
 import {
     resolveDocumentPinchZoomDeltaPx,
     resolveDocumentWheelInteraction,
     type IDocumentWheelInteraction,
 } from '@app/modules/document-viewer/input/documentWheelInteraction';
-import type {IDocumentOpeningPageShell} from '@app/modules/document-viewer/runtime/documentOpeningPageFrame';
-import type {TDocumentOpeningPageVisual} from '@app/modules/document-viewer/runtime/documentViewerRuntime';
+import type { IDocumentOpeningPageShell } from '@app/modules/document-viewer/runtime/documentOpeningPageFrame';
+import type { TDocumentOpeningPageVisual } from '@app/modules/document-viewer/runtime/documentViewerRuntime';
 
 const {
     openingPageShell,
@@ -79,7 +79,7 @@ const emit = defineEmits<{
     dblclick: [event: MouseEvent];
     contextmenu: [event: MouseEvent];
     selectstart: [event: Event];
-    'touch-double-tap': [point: {clientX: number; clientY: number; timeStamp: number}];
+    'touch-double-tap': [point: { clientX: number; clientY: number; timeStamp: number }];
 }>();
 
 const viewportElement = shallowRef<HTMLElement | null>(null);
@@ -159,7 +159,7 @@ function moveTouchPinch(event: TouchEvent) {
     if (next.span === pinch.span && next.x === pinch.x && next.y === pinch.y) {
         return;
     }
-    const panBy = event.cancelable ? {x: pinch.x - next.x, y: pinch.y - next.y} : undefined;
+    const panBy = event.cancelable ? { x: pinch.x - next.x, y: pinch.y - next.y } : undefined;
     if (event.cancelable) {
         event.preventDefault();
     }
@@ -168,7 +168,7 @@ function moveTouchPinch(event: TouchEvent) {
     emit('wheel', {
         deltaPx,
         intent: 'zoom',
-        ...(panBy ? {panBy} : {}),
+        ...(panBy ? { panBy } : {}),
         event: {
             cancelable: event.cancelable,
             clientX: next.x,
@@ -197,7 +197,7 @@ function startTouchPinch(event: TouchEvent) {
     pinch = start;
     const targets = new Set(Array.from(event.touches, (touch) => touch.target));
     const stops = [...targets].flatMap((target) => [
-        useEventListener(target, 'touchmove', moveTouchPinch, {passive: false}),
+        useEventListener(target, 'touchmove', moveTouchPinch, { passive: false }),
         useEventListener(target, ['touchend', 'touchcancel'], (touchEvent: TouchEvent) => {
             if (touchEvent.touches.length < 2) {
                 endTouchPinch();
@@ -211,7 +211,7 @@ const DOUBLE_TAP_MAX_DELAY_MS = 300;
 const DOUBLE_TAP_MAX_DISTANCE_PX = 28;
 const DOUBLE_TAP_MAX_DRIFT_PX = 12;
 
-let lastCompletedTap: {clientX: number; clientY: number; timeStamp: number} | null = null;
+let lastCompletedTap: { clientX: number; clientY: number; timeStamp: number } | null = null;
 let stopFollowingTap: (() => void) | null = null;
 
 function endSingleTouch() {
@@ -252,7 +252,7 @@ function handleTouchStart(event: TouchEvent) {
                         lastCompletedTap = null;
                     }
                 },
-                {passive: true},
+                { passive: true },
             ),
             useEventListener(
                 viewport,
@@ -289,9 +289,9 @@ function handleTouchStart(event: TouchEvent) {
                         });
                         return;
                     }
-                    lastCompletedTap = {clientX: ended.clientX, clientY: ended.clientY, timeStamp: now};
+                    lastCompletedTap = { clientX: ended.clientX, clientY: ended.clientY, timeStamp: now };
                 },
-                {passive: false},
+                { passive: false },
             ),
             useEventListener(viewport, 'touchcancel', () => {
                 endSingleTouch();
@@ -305,7 +305,7 @@ function handleTouchStart(event: TouchEvent) {
     startTouchPinch(event);
 }
 
-useEventListener(viewportElement, 'touchstart', handleTouchStart, {passive: false});
+useEventListener(viewportElement, 'touchstart', handleTouchStart, { passive: false });
 onBeforeUnmount(() => {
     endSingleTouch();
     endTouchPinch();

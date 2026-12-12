@@ -248,7 +248,7 @@ function recordWheel(event: WheelEvent, now: number) {
         packets: 1,
         startPoint: pointInViewport(event.target, event.clientX ?? 0, event.clientY ?? 0),
         startedAt: now,
-        summedDelta: {...delta},
+        summedDelta: { ...delta },
         target: describeTarget(event.target),
         type: 'wheel-gesture',
         viewerState: readViewerState(event.target),
@@ -350,7 +350,7 @@ export function installViewerActionLog() {
     }
     disposeListeners = () => {
         for (const type of OBSERVED_EVENT_TYPES) {
-            window.removeEventListener(type, recordAction, {capture: true});
+            window.removeEventListener(type, recordAction, { capture: true });
         }
     };
 }

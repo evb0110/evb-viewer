@@ -1,5 +1,5 @@
-import {mkdir, open, type FileHandle} from 'node:fs/promises';
-import {dirname, join} from 'node:path';
+import { mkdir, open, type FileHandle } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import {
     type TSearchResultOffset,
     type IPdfSearchResult,
@@ -17,14 +17,14 @@ import {
     type ISearchIndexCoverage,
     type ISearchIndexResponse,
 } from '@contracts/searchIndexWire';
-import {registerMainOperation, runWithMainOperationCancellationSignal} from '@electron/operation-lifecycle/mainOperationLifecycle';
-import type {IPageText} from '@electron/features/search/pageText';
-import {evictPdfSearchWorkerIndexCache, runPdfSearchWorkerCommand} from '@electron/features/search/pdfSearchWorkerClient';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import {createManagedScratchTempDir, removeManagedScratchTempDir, type TManagedScratchPrefix} from '@electron/utils/managedScratchTemp';
-import {getWorkingCopyDerivedPath, isWorkingCopyDocumentPath} from '@electron/file-access/documentStore';
+import { registerMainOperation, runWithMainOperationCancellationSignal } from '@electron/operation-lifecycle/mainOperationLifecycle';
+import type { IPageText } from '@electron/features/search/pageText';
+import { evictPdfSearchWorkerIndexCache, runPdfSearchWorkerCommand } from '@electron/features/search/pdfSearchWorkerClient';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { createManagedScratchTempDir, removeManagedScratchTempDir, type TManagedScratchPrefix } from '@electron/utils/managedScratchTemp';
+import { getWorkingCopyDerivedPath, isWorkingCopyDocumentPath } from '@electron/file-access/documentStore';
 import * as v from 'valibot';
 
 // Reuse a managed scratch prefix swept by `cleanupStaleAppTempNamespaces` so
@@ -86,7 +86,7 @@ function unwrapIndexAnswer(value: unknown) {
 async function writeRecordToHandle(handle: FileHandle, bytes: Uint8Array, position: number): Promise<void> {
     let offset = 0;
     while (offset < bytes.byteLength) {
-        const {bytesWritten} = await handle.write(bytes, offset, bytes.byteLength - offset, position + offset);
+        const { bytesWritten } = await handle.write(bytes, offset, bytes.byteLength - offset, position + offset);
         if (bytesWritten <= 0) {
             throw new Error('Failed to write search pages spool record');
         }
@@ -170,7 +170,7 @@ async function runIndexBuild(
     releaseSpoolIfUnused: () => void,
     signal: AbortSignal,
 ) {
-    await mkdir(dirname(document.indexPath), {recursive: true});
+    await mkdir(dirname(document.indexPath), { recursive: true });
     const pageCount = await document.readPageCount?.(signal);
     const reportProgress = (pageNumber: number) => {
         input.pagesScanned = Math.max(input.pagesScanned, pageNumber);
@@ -209,7 +209,7 @@ async function runIndexBuild(
                     op: 'index',
                     indexPath: document.indexPath,
                     documentRevision: indexRevision(document),
-                    ...(pageCount !== undefined && pageCount > 0 ? {pageCount} : {}),
+                    ...(pageCount !== undefined && pageCount > 0 ? { pageCount } : {}),
                     maxPageTextBytes: SEARCH_INDEX_TEXT_BUDGET.maxPageTextBytes,
                     maxTotalTextBytes: SEARCH_INDEX_TEXT_BUDGET.maxTotalTextBytes,
                     pagesSpool: {
@@ -219,7 +219,7 @@ async function runIndexBuild(
                     },
                 },
                 signal,
-                {onTerminationProof: addReaderExitProof},
+                { onTerminationProof: addReaderExitProof },
             );
         } finally {
             input.indexingActive = false;
@@ -237,7 +237,7 @@ async function runIndexBuild(
             evictPdfSearchWorkerIndexCache(document.indexPath);
         }
     }
-    const parsed = v.safeParse(SEARCH_INDEX_COVERAGE_SCHEMA, unwrapIndexAnswer(rawCoverage), {abortEarly: true});
+    const parsed = v.safeParse(SEARCH_INDEX_COVERAGE_SCHEMA, unwrapIndexAnswer(rawCoverage), { abortEarly: true });
     if (!parsed.success) {
         throw new Error('evb-pdf-search index returned an invalid coverage report');
     }
@@ -253,7 +253,7 @@ function startIndexBuild(document: ISearchIndexedDocument, key: string) {
             evictPdfSearchWorkerIndexCache(document.indexPath);
         },
     });
-    const {signal} = operation;
+    const { signal } = operation;
     const followers = new Set<IIndexBuildFollower>();
     const provisionalReaders = new Set<() => void>();
     const readerExitProofs = new Set<Promise<void>>();
@@ -308,7 +308,7 @@ function startIndexBuild(document: ISearchIndexedDocument, key: string) {
             builds.delete(key);
         }
     };
-    signal.addEventListener('abort', release, {once: true});
+    signal.addEventListener('abort', release, { once: true });
     const build: IIndexBuild = {
         promise: runIndexBuild(document, followers, input, addReaderExitProof, releaseSpoolIfUnused, signal).finally(() => {
             signal.removeEventListener('abort', release);
@@ -342,7 +342,7 @@ async function awaitIndexBuild(
     onProgress: ((pagesScanned: number) => void) | undefined,
     signal: AbortSignal | undefined,
 ) {
-    const follower = {...(onProgress === undefined ? {} : {onProgress})};
+    const follower = { ...(onProgress === undefined ? {} : { onProgress }) };
     build.followers.add(follower);
     try {
         return await awaitWithSignal(build.promise, signal);
@@ -408,16 +408,16 @@ function searchQueryFields(query: string, options: ISearchQueryOptions): IPdfSea
         query,
         limit: options.limit ?? SEARCH_RESULT_LIMIT,
         contextChars: SEARCH_EXCERPT_CONTEXT_CHARS,
-        ...(options.resultOffset === undefined ? {} : {resultOffset: options.resultOffset}),
+        ...(options.resultOffset === undefined ? {} : { resultOffset: options.resultOffset }),
         matchCase: options.matchCase,
         wholeWord: options.wholeWord,
         useRegex: options.useRegex,
-        ...(options.pages && options.pages.length > 0 ? {pages: options.pages} : {}),
+        ...(options.pages && options.pages.length > 0 ? { pages: options.pages } : {}),
     };
 }
 
 function parseSearchResponse(response: unknown) {
-    const parsed = v.safeParse(SEARCH_INDEX_RESPONSE_SCHEMA, response, {abortEarly: true});
+    const parsed = v.safeParse(SEARCH_INDEX_RESPONSE_SCHEMA, response, { abortEarly: true });
     if (!parsed.success) {
         throw new Error('evb-pdf-search returned an invalid search response');
     }
@@ -463,7 +463,7 @@ function followProvisionalMatches(
                 resultOffset: 0,
             },
             controller.signal,
-            {onTerminationProof: build.addReaderExitProof},
+            { onTerminationProof: build.addReaderExitProof },
         );
         const response = parseSearchResponse(raw);
         if (controller.signal.aborted) {
@@ -515,7 +515,7 @@ function followProvisionalMatches(
         }
     };
     const schedule = () => {
-        const {spoolPath, committedBytes} = build.input;
+        const { spoolPath, committedBytes } = build.input;
         if (finished || controller.signal.aborted) {
             releaseIfDrained();
             return;
@@ -534,7 +534,7 @@ function followProvisionalMatches(
             .catch((error: unknown) => {
                 finished = true;
                 if (!controller.signal.aborted) {
-                    log.debug('Provisional search matches stopped', {error: getErrorMessage(error)});
+                    log.debug('Provisional search matches stopped', { error: getErrorMessage(error) });
                 }
             })
             .finally(() => {
@@ -542,7 +542,7 @@ function followProvisionalMatches(
                 schedule();
             });
     };
-    const follower = {onProgress: schedule};
+    const follower = { onProgress: schedule };
     build.provisionalReaders.add(releaseIfDrained);
     build.followers.add(follower);
     schedule();
@@ -563,7 +563,7 @@ function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal | undefined
     signal.throwIfAborted();
     return new Promise<T>((resolve, reject) => {
         const abort = () => reject(signal.reason);
-        signal.addEventListener('abort', abort, {once: true});
+        signal.addEventListener('abort', abort, { once: true });
         promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
     });
 }
@@ -573,7 +573,7 @@ export async function searchExistingIndex(
     document: ISearchIndexedDocument,
     query: string,
     options: ISearchQueryOptions,
-    context: {signal?: AbortSignal} = {},
+    context: { signal?: AbortSignal } = {},
 ): Promise<ISearchIndexResponse | null> {
     const queryFields = searchQueryFields(query, options);
     const response = unwrapIndexAnswer(
@@ -596,7 +596,7 @@ export async function searchPdfPages(
     pages: readonly IPageText[],
     query: string,
     options: ISearchQueryOptions,
-    context: {signal?: AbortSignal} = {},
+    context: { signal?: AbortSignal } = {},
 ): Promise<ISearchIndexResponse> {
     const queryFields = searchQueryFields(query, options);
     const scratchRoot = getAppTempDir();
@@ -627,7 +627,7 @@ export async function searchPdfPages(
                 ...queryFields,
             },
             context.signal,
-            {onTerminationProof: (proof) => exitProofs.push(proof)},
+            { onTerminationProof: (proof) => exitProofs.push(proof) },
         );
         return parseSearchResponse(raw);
     } finally {
@@ -658,7 +658,7 @@ export async function searchIndexedDocument(
         onProvisionalMatches?: (matches: IProvisionalSearchMatches) => void;
     } = {},
 ): Promise<ISearchIndexResponse> {
-    const existing = await searchExistingIndex(document, query, options, context.signal === undefined ? {} : {signal: context.signal});
+    const existing = await searchExistingIndex(document, query, options, context.signal === undefined ? {} : { signal: context.signal });
     if (existing !== null) {
         return existing;
     }
@@ -680,7 +680,7 @@ export async function searchIndexedDocument(
     } finally {
         await stopProvisionalMatches?.();
     }
-    const rebuilt = await searchExistingIndex(document, query, options, context.signal === undefined ? {} : {signal: context.signal});
+    const rebuilt = await searchExistingIndex(document, query, options, context.signal === undefined ? {} : { signal: context.signal });
     if (rebuilt === null) {
         throw new Error('The search index was not available after rebuilding.');
     }
@@ -705,12 +705,12 @@ export async function ensureSearchIndex(
             context.signal,
         ),
     );
-    const parsed = v.safeParse(SEARCH_INDEX_COVERAGE_SCHEMA, coverage, {abortEarly: true});
+    const parsed = v.safeParse(SEARCH_INDEX_COVERAGE_SCHEMA, coverage, { abortEarly: true });
     if (parsed.success) {
         return parsed.output;
     }
     return buildSearchIndex(document, {
-        ...(context.signal === undefined ? {} : {signal: context.signal}),
-        ...(context.onIndexProgress === undefined ? {} : {onProgress: context.onIndexProgress}),
+        ...(context.signal === undefined ? {} : { signal: context.signal }),
+        ...(context.onIndexProgress === undefined ? {} : { onProgress: context.onIndexProgress }),
     });
 }

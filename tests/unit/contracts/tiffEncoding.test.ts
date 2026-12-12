@@ -1,13 +1,17 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import UTIF from 'utif';
-import {encodeMultiPageTiffHeader, estimateMultiPageTiffByteLength, splitTiffPageDescriptorsForClassicLimit} from '@pdf-core/tiffEncoding';
-import {encode as encodePng, decode as decodePng} from 'fast-png';
-import {addPngPhysicalResolution} from '@pdf-core/addPngPhysicalResolution';
-import {addJpegJfifDensity} from '@pdf-core/addJpegJfifDensity';
+import {
+    encodeMultiPageTiffHeader,
+    estimateMultiPageTiffByteLength,
+    splitTiffPageDescriptorsForClassicLimit,
+} from '@pdf-core/tiffEncoding';
+import { encode as encodePng, decode as decodePng } from 'fast-png';
+import { addPngPhysicalResolution } from '@pdf-core/addPngPhysicalResolution';
+import { addJpegJfifDensity } from '@pdf-core/addJpegJfifDensity';
 
 describe('tiff encoding helpers', () => {
     it('partitions a 600-page book at the real Classic TIFF limit without allocating rasters', () => {
-        const pages = Array.from({length: 600}, (_, index) => ({
+        const pages = Array.from({ length: 600 }, (_, index) => ({
             index,
             width: 1224,
             height: 1584,
@@ -33,7 +37,7 @@ describe('tiff encoding helpers', () => {
     });
 
     it('packs an exact two-page boundary and decodes all ordered pixels, densities and strip offsets', () => {
-        const pages = Array.from({length: 5}, (_, index) => ({
+        const pages = Array.from({ length: 5 }, (_, index) => ({
             width: 1,
             height: 1,
             dataLength: 4,
@@ -48,7 +52,7 @@ describe('tiff encoding helpers', () => {
         expect(splitTiffPageDescriptorsForClassicLimit([pages[0]!])).toEqual([[pages[0]]]);
         const decodedMarkers: number[] = [];
         for (const group of groups) {
-            const {header, firstDataOffset, totalByteLength} = encodeMultiPageTiffHeader(group);
+            const { header, firstDataOffset, totalByteLength } = encodeMultiPageTiffHeader(group);
             expect(firstDataOffset % 8).toBe(0);
             expect(totalByteLength).toBeLessThanOrEqual(limit);
             const bytes = new Uint8Array(totalByteLength);
@@ -84,7 +88,9 @@ describe('tiff encoding helpers', () => {
         // A saturated straight-alpha ramp: a reader that took these samples as
         // premultiplied would brighten the partially transparent pixels.
         const rgba = Uint8Array.of(255, 0, 128, 0, 255, 0, 128, 85, 255, 0, 128, 170, 255, 0, 128, 255);
-        const {header, firstDataOffset, totalByteLength} = encodeMultiPageTiffHeader([{width: 4, height: 1, dataLength: rgba.byteLength}]);
+        const { header, firstDataOffset, totalByteLength } = encodeMultiPageTiffHeader([
+            { width: 4, height: 1, dataLength: rgba.byteLength },
+        ]);
         const bytes = new Uint8Array(totalByteLength);
         bytes.set(header);
         bytes.set(rgba, firstDataOffset);
@@ -163,7 +169,7 @@ describe('JFIF density helper', () => {
 });
 
 describe('PNG density', () => {
-    const pixel = {width: 1, height: 1, channels: 3, data: Uint8Array.of(17, 33, 55)};
+    const pixel = { width: 1, height: 1, channels: 3, data: Uint8Array.of(17, 33, 55) };
 
     function readPngChunks(bytes: Uint8Array) {
         const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -182,11 +188,11 @@ describe('PNG density', () => {
     it('writes a valid 300 DPI chunk between IHDR and IDAT', () => {
         const bytes = addPngPhysicalResolution(encodePng(pixel), 300);
         const chunks = readPngChunks(bytes);
-        expect(chunks.map(({type}) => type)).toEqual(['IHDR', 'pHYs', 'IDAT', 'IEND']);
+        expect(chunks.map(({ type }) => type)).toEqual(['IHDR', 'pHYs', 'IDAT', 'IEND']);
 
         const density = chunks[1]!.bytes;
         expect(new DataView(density.buffer, density.byteOffset, density.byteLength).getUint32(17)).toBe(0x78a53f76);
-        const decoded = decodePng(bytes, {checkCrc: true});
+        const decoded = decodePng(bytes, { checkCrc: true });
         expect(decoded.resolution).toEqual({
             x: 11811,
             y: 11811,
@@ -196,7 +202,7 @@ describe('PNG density', () => {
     });
 
     it('replaces both old density chunks and preserves all other chunks byte for byte', () => {
-        const encoded = encodePng({...pixel, text: {Title: 'One pixel', Author: 'Test'}});
+        const encoded = encodePng({ ...pixel, text: { Title: 'One pixel', Author: 'Test' } });
         const [ihdr, idat, title, author, iend] = readPngChunks(encoded);
         // A 96 DPI pHYs chunk, duplicated on either side of IDAT.
         const oldDensity = Buffer.from('000000097048597300000ec400000ec401952b0e1b', 'hex');
@@ -213,8 +219,8 @@ describe('PNG density', () => {
 
         const bytes = addPngPhysicalResolution(png, 300);
         const chunks = readPngChunks(bytes);
-        expect(chunks.map(({type}) => type)).toEqual(['IHDR', 'tEXt', 'pHYs', 'IDAT', 'tEXt', 'IEND']);
-        expect(chunks.filter(({type}) => type !== 'pHYs')).toEqual([ihdr, title, idat, author, iend]);
-        expect(decodePng(bytes, {checkCrc: true}).resolution).toEqual({x: 11811, y: 11811, unit: 1});
+        expect(chunks.map(({ type }) => type)).toEqual(['IHDR', 'tEXt', 'pHYs', 'IDAT', 'tEXt', 'IEND']);
+        expect(chunks.filter(({ type }) => type !== 'pHYs')).toEqual([ihdr, title, idat, author, iend]);
+        expect(decodePng(bytes, { checkCrc: true }).resolution).toEqual({ x: 11811, y: 11811, unit: 1 });
     });
 });

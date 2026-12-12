@@ -1,16 +1,16 @@
-import {EventEmitter} from 'node:events';
-import {mkdtemp, readdir, rename, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import { EventEmitter } from 'node:events';
+import { mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type * as TJobBrokerModule from '@electron/resources/jobBroker';
-import {createPdfTextBatchWriter} from '@electron/features/search/pdfTextWorkerProtocol';
-import type {IDesktopEngineLane, IDesktopEngineLaneReadyInfo} from '@electron/utils/desktopEngineHostClient';
+import { createPdfTextBatchWriter } from '@electron/features/search/pdfTextWorkerProtocol';
+import type { IDesktopEngineLane, IDesktopEngineLaneReadyInfo } from '@electron/utils/desktopEngineHostClient';
 import {
     DesktopEngineHostExitError,
     isBoundedDesktopEnginePlainData,
     type IDesktopEngineLaneStartDescriptor,
 } from '@electron/utils/desktopEngineHostProtocol';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({
     broker: null as TJobBrokerModule.JobBroker | null,
@@ -35,7 +35,7 @@ const state = vi.hoisted(() => ({
     onWorkerAfterPages: null as ((callIndex: number) => Promise<void> | void) | null,
     workerBatchLimitAfterPage: null as number | null,
     customLaneRun: null as ((lane: FakePdfTextLane, start: IDesktopEngineLaneStartDescriptor) => Promise<void> | void) | null,
-    visibilitySessionOptions: [] as Array<{reuseSession?: boolean | undefined}>,
+    visibilitySessionOptions: [] as Array<{ reuseSession?: boolean | undefined }>,
     visibilityInspectCalls: [] as Array<readonly number[]>,
     visibilityInspectSignals: [] as Array<AbortSignal | undefined>,
     onVisibilityInspect: null as ((pageNumbers: readonly number[], callIndex: number, signal?: AbortSignal) => Promise<void> | void) | null,
@@ -46,7 +46,7 @@ const state = vi.hoisted(() => ({
             evbOcrLayer: true;
             paintedText: false;
             hiddenText: false;
-            evbOcrLines: Array<{text: string; words: []}>;
+            evbOcrLines: Array<{ text: string; words: [] }>;
         }
     > | null,
 }));
@@ -105,7 +105,7 @@ vi.mock('@electron/resources/jobBroker', async (importOriginal) => {
 });
 
 vi.mock('@electron/pdf/pdfPageCount', () => ({
-    async getPdfPageCount(_pdfPath: string, options?: {signal?: AbortSignal}) {
+    async getPdfPageCount(_pdfPath: string, options?: { signal?: AbortSignal }) {
         options?.signal?.throwIfAborted();
         const count = state.pageCount;
         await state.onGetPageCount?.();
@@ -118,8 +118,8 @@ vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({
 }));
 
 vi.mock('@electron/pdf/inspectPdfPageTextVisibility', () => ({
-    openPdfPageTextVisibilitySession: (options: {reuseSession?: boolean | undefined}) => {
-        state.visibilitySessionOptions.push({reuseSession: options.reuseSession});
+    openPdfPageTextVisibilitySession: (options: { reuseSession?: boolean | undefined }) => {
+        state.visibilitySessionOptions.push({ reuseSession: options.reuseSession });
         return {
             inspectPages: async (pageNumbers: readonly number[], signal?: AbortSignal) => {
                 const callIndex = state.visibilityInspectCalls.length;
@@ -153,9 +153,9 @@ vi.mock('@electron/pdf/inspectPdfPageTextVisibility', () => ({
     },
 }));
 
-const {probePdfOcrPageBatches, setPdfTextLaneFactoryForTests, streamPdfWorkerPageTexts, streamPdfPageTexts} =
+const { probePdfOcrPageBatches, setPdfTextLaneFactoryForTests, streamPdfWorkerPageTexts, streamPdfPageTexts } =
     await import('@electron/features/search/pdfPageTexts');
-const {getAppTempDir} = await import('@electron/utils/appTempDir');
+const { getAppTempDir } = await import('@electron/utils/appTempDir');
 
 function installDefaultPdfTextLaneFactory() {
     setPdfTextLaneFactoryForTests((start, options) => {
@@ -175,16 +175,16 @@ function installDefaultPdfTextLaneFactory() {
         const callIndex = state.workerCalls.length;
         state.workerCalls.push({
             kind: start.kind,
-            ...(wd.op === undefined ? {} : {op: wd.op}),
-            ...(wd.firstPage === undefined ? {} : {firstPage: wd.firstPage}),
-            ...(wd.lastPage === undefined ? {} : {lastPage: wd.lastPage}),
-            ...(wd.pageNumbers === undefined ? {} : {pageNumbers: [...wd.pageNumbers]}),
-            ...(wd.maxPageBytes === undefined ? {} : {maxPageBytes: wd.maxPageBytes}),
-            ...(wd.maxBatchBytes === undefined ? {} : {maxBatchBytes: wd.maxBatchBytes}),
-            ...(wd.purpose === undefined ? {} : {purpose: wd.purpose}),
-            ...(wd.outputPath === undefined ? {} : {outputPath: wd.outputPath}),
-            ...(wd.maxResultBytes === undefined ? {} : {maxResultBytes: wd.maxResultBytes}),
-            ...(start.resourceLimits === undefined ? {} : {resourceLimits: start.resourceLimits}),
+            ...(wd.op === undefined ? {} : { op: wd.op }),
+            ...(wd.firstPage === undefined ? {} : { firstPage: wd.firstPage }),
+            ...(wd.lastPage === undefined ? {} : { lastPage: wd.lastPage }),
+            ...(wd.pageNumbers === undefined ? {} : { pageNumbers: [...wd.pageNumbers] }),
+            ...(wd.maxPageBytes === undefined ? {} : { maxPageBytes: wd.maxPageBytes }),
+            ...(wd.maxBatchBytes === undefined ? {} : { maxBatchBytes: wd.maxBatchBytes }),
+            ...(wd.purpose === undefined ? {} : { purpose: wd.purpose }),
+            ...(wd.outputPath === undefined ? {} : { outputPath: wd.outputPath }),
+            ...(wd.maxResultBytes === undefined ? {} : { maxResultBytes: wd.maxResultBytes }),
+            ...(start.resourceLimits === undefined ? {} : { resourceLimits: start.resourceLimits }),
         });
         const lane = new FakePdfTextLane();
         if (state.customLaneRun) {
@@ -204,7 +204,7 @@ function installDefaultPdfTextLaneFactory() {
                 const pages =
                     wd.pageNumbers && wd.pageNumbers.length > 0
                         ? wd.pageNumbers
-                        : Array.from({length: lastPage - firstPage + 1}, (_, index) => firstPage + index);
+                        : Array.from({ length: lastPage - firstPage + 1 }, (_, index) => firstPage + index);
                 const writer = createPdfTextBatchWriter(wd.outputPath!, wd.maxResultBytes ?? 64 * 1024 * 1024);
                 try {
                     let batchLimitReached = false;
@@ -249,7 +249,7 @@ function installDefaultPdfTextLaneFactory() {
                             resultIdentity: witness.resultIdentity,
                             recordCount: witness.recordCount,
                             batchLimitReached,
-                            ...(nextPage === undefined ? {} : {nextPage}),
+                            ...(nextPage === undefined ? {} : { nextPage }),
                         },
                     });
                 } catch (error) {
@@ -263,7 +263,7 @@ function installDefaultPdfTextLaneFactory() {
 }
 
 beforeEach(async () => {
-    const {JobBroker} = await vi.importActual<typeof TJobBrokerModule>('@electron/resources/jobBroker');
+    const { JobBroker } = await vi.importActual<typeof TJobBrokerModule>('@electron/resources/jobBroker');
     state.broker = new JobBroker({
         cpuTokens: 1,
         nativeProcesses: 2,
@@ -322,7 +322,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             // Witness failed before launching any text extraction lane.
             expect(state.workerCalls).toHaveLength(0);
         } finally {
-            await rm(dir, {recursive: true, force: true});
+            await rm(dir, { recursive: true, force: true });
         }
     });
 
@@ -346,7 +346,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
                 expect(page.text.length).toBe(`p${page.pageNumber}:`.length + payload.length);
                 collected.push(page.pageNumber);
             }
-            expect(collected).toEqual(Array.from({length: 36}, (_, idx) => idx + 1));
+            expect(collected).toEqual(Array.from({ length: 36 }, (_, idx) => idx + 1));
             expect(state.workerCalls).toHaveLength(1);
             const leakedAfterSuccess = (await listStageDirs()).filter((entry) => !beforeDirs.has(entry));
             expect(leakedAfterSuccess).toEqual([]);
@@ -369,11 +369,11 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
                     signal?.throwIfAborted();
                 }
             };
-            const yieldedOnChange: Array<{pageNumber: number; text: string}> = [];
+            const yieldedOnChange: Array<{ pageNumber: number; text: string }> = [];
             await expect(
                 (async () => {
                     for await (const page of streamPdfPageTexts(pdfPath)) {
-                        yieldedOnChange.push({pageNumber: page.pageNumber, text: page.text});
+                        yieldedOnChange.push({ pageNumber: page.pageNumber, text: page.text });
                     }
                 })(),
             ).rejects.toThrow('PDF source changed during text extraction');
@@ -388,7 +388,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             const leakedAfterFailure = (await listStageDirs()).filter((entry) => !beforeDirs.has(entry));
             expect(leakedAfterFailure).toEqual([]);
         } finally {
-            await rm(dir, {recursive: true, force: true});
+            await rm(dir, { recursive: true, force: true });
         }
     });
 
@@ -400,7 +400,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             state.pageCount = 260;
 
             const collected: number[] = [];
-            for await (const page of streamPdfPageTexts(pdfPath, {purpose: 'visible-search', visiblePageOnly: true})) {
+            for await (const page of streamPdfPageTexts(pdfPath, { purpose: 'visible-search', visiblePageOnly: true })) {
                 collected.push(page.pageNumber);
             }
 
@@ -420,11 +420,11 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
                 },
             });
             // <= 2 windows (<= 512 pages) inspects all pages in one group with session reuse enabled.
-            expect(state.visibilitySessionOptions).toEqual([{reuseSession: true}]);
+            expect(state.visibilitySessionOptions).toEqual([{ reuseSession: true }]);
             expect(state.visibilityInspectCalls).toHaveLength(1);
             expect(state.visibilityInspectCalls[0]).toHaveLength(260);
         } finally {
-            await rm(dir, {recursive: true, force: true});
+            await rm(dir, { recursive: true, force: true });
         }
     });
 
@@ -451,7 +451,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             };
 
             const progressPages: number[] = [];
-            const stream = streamPdfPageTexts(pdfPath, {purpose: 'visible-search', visiblePageOnly: true}, (pageNumber) =>
+            const stream = streamPdfPageTexts(pdfPath, { purpose: 'visible-search', visiblePageOnly: true }, (pageNumber) =>
                 progressPages.push(pageNumber),
             );
 
@@ -479,11 +479,11 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             expect(progressPages).toEqual([1, 2]);
 
             const done = await stream.next();
-            expect(done).toEqual({done: true, value: undefined});
+            expect(done).toEqual({ done: true, value: undefined });
             expect(workerFinished).toBe(true);
             expect(progressPages).toEqual([1, 2]);
         } finally {
-            await rm(dir, {recursive: true, force: true});
+            await rm(dir, { recursive: true, force: true });
         }
     });
 
@@ -496,7 +496,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             await writeFile(replacementPath, '%PDF-1.4\n%replaced-decoded-longer\n%%EOF\n');
             state.pageCount = 300;
             state.visibilityPages = new Map(
-                Array.from({length: 300}, (_, index) => {
+                Array.from({ length: 300 }, (_, index) => {
                     const pageNumber = index + 1;
                     return [
                         pageNumber,
@@ -504,7 +504,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
                             evbOcrLayer: true as const,
                             paintedText: false as const,
                             hiddenText: false as const,
-                            evbOcrLines: [{text: `ocr page ${pageNumber}`, words: [] as []}],
+                            evbOcrLines: [{ text: `ocr page ${pageNumber}`, words: [] as [] }],
                         },
                     ];
                 }),
@@ -513,7 +513,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             const yielded: number[] = [];
             let caught: unknown;
             try {
-                for await (const page of streamPdfPageTexts(pdfPath, {purpose: 'catalog'})) {
+                for await (const page of streamPdfPageTexts(pdfPath, { purpose: 'catalog' })) {
                     yielded.push(page.pageNumber);
                     if (page.pageNumber === 256) {
                         await rename(replacementPath, pdfPath);
@@ -529,7 +529,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             expect(yielded.at(-1)).toBe(256);
             expect(state.workerCalls).toHaveLength(0);
         } finally {
-            await rm(dir, {recursive: true, force: true});
+            await rm(dir, { recursive: true, force: true });
         }
     });
 
@@ -550,9 +550,9 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
                 workerDone.resolve();
             };
 
-            const stream = streamPdfPageTexts(pdfPath, {purpose: 'visible-search', visiblePageOnly: true});
+            const stream = streamPdfPageTexts(pdfPath, { purpose: 'visible-search', visiblePageOnly: true });
             const first = await stream.next();
-            expect(first).toEqual({done: false, value: {pageNumber: 1, text: 'v1 page 1'}});
+            expect(first).toEqual({ done: false, value: { pageNumber: 1, text: 'v1 page 1' } });
 
             // Wait for the lane to finish writing and pumping pages 2 and 3 into the buffer.
             await workerDone.promise;
@@ -561,7 +561,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
 
             await expect(stream.next()).rejects.toThrow('PDF source changed during text extraction');
         } finally {
-            await rm(dir, {recursive: true, force: true});
+            await rm(dir, { recursive: true, force: true });
         }
     });
 
@@ -575,7 +575,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             }
             state.workerBatchLimitAfterPage = 4;
 
-            const stream = streamPdfWorkerPageTexts(pdfPath, {firstPage: 1, lastPage: 8}, undefined, {
+            const stream = streamPdfWorkerPageTexts(pdfPath, { firstPage: 1, lastPage: 8 }, undefined, {
                 purpose: 'visible-search',
                 maxBatchBytes: 32,
                 maxBufferedBytes: 32,
@@ -589,7 +589,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
 
             // Pull page 1; pages 2..4 (24 bytes) remain buffered in the queue while consumer pauses.
             const p1 = await stream.next();
-            expect(p1).toEqual({done: false, value: {pageNumber: 1, text: '11111111'}});
+            expect(p1).toEqual({ done: false, value: { pageNumber: 1, text: '11111111' } });
             await flushMicrotasks();
             // Continuation lane must NOT launch while 24 bytes remain buffered for a 32-byte batch cap.
             expect(state.workerCalls).toHaveLength(1);
@@ -614,7 +614,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             }
             expect(rest).toEqual([6, 7, 8]);
         } finally {
-            await rm(dir, {recursive: true, force: true});
+            await rm(dir, { recursive: true, force: true });
         }
     });
 
@@ -626,16 +626,16 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             state.pageCount = 1;
             state.pageTexts.set(1, 'priority text');
 
-            for await (const _page of streamPdfPageTexts(pdfPath, {purpose: 'catalog'})) {
+            for await (const _page of streamPdfPageTexts(pdfPath, { purpose: 'catalog' })) {
                 // Drain default background priority.
             }
-            for await (const _page of streamPdfPageTexts(pdfPath, {purpose: 'visible-search', visiblePageOnly: true, priority: 'user'})) {
+            for await (const _page of streamPdfPageTexts(pdfPath, { purpose: 'visible-search', visiblePageOnly: true, priority: 'user' })) {
                 // Drain user priority.
             }
 
             expect(state.brokerRequests.map((request) => request.priority)).toEqual(['background', 'user']);
         } finally {
-            await rm(dir, {recursive: true, force: true});
+            await rm(dir, { recursive: true, force: true });
         }
     });
 
@@ -663,14 +663,14 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
                 }
             };
 
-            const stream = streamPdfPageTexts(pdfPath, {purpose: 'visible-search', visiblePageOnly: true});
+            const stream = streamPdfPageTexts(pdfPath, { purpose: 'visible-search', visiblePageOnly: true });
             const first = await stream.next();
             expect(first.value?.pageNumber).toBe(1);
             await firstLaneStarted.promise;
 
             // While window 0 (pages 1..256) is still extracting, group 1 (pages 257..600) is ALREADY being prefetched!
             await secondInspectStarted.promise;
-            expect(state.visibilitySessionOptions).toEqual([{reuseSession: true}]);
+            expect(state.visibilitySessionOptions).toEqual([{ reuseSession: true }]);
             expect(state.visibilityInspectCalls).toHaveLength(2);
             expect(state.visibilityInspectCalls[0]).toHaveLength(256);
             expect(state.visibilityInspectCalls[0]?.[0]).toBe(1);
@@ -679,7 +679,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             expect(state.visibilityInspectCalls[1]?.[0]).toBe(257);
             expect(state.visibilityInspectCalls[1]?.at(-1)).toBe(600);
             expect(state.workerCalls).toHaveLength(1);
-            expect(state.workerCalls[0]).toMatchObject({firstPage: 1, lastPage: 256});
+            expect(state.workerCalls[0]).toMatchObject({ firstPage: 1, lastPage: 256 });
 
             releaseFirstLane.resolve();
             let count = 1;
@@ -693,32 +693,34 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             // Total 2 lanes (window 0 = 1..256, group 1 = 257..600) and 2 inspections.
             expect(state.visibilityInspectCalls).toHaveLength(2);
             expect(state.workerCalls).toHaveLength(2);
-            expect(state.workerCalls[1]).toMatchObject({firstPage: 257, lastPage: 600});
+            expect(state.workerCalls[1]).toMatchObject({ firstPage: 257, lastPage: 600 });
         } finally {
-            await rm(dir, {recursive: true, force: true});
+            await rm(dir, { recursive: true, force: true });
         }
     });
 
     it('routes extraction and OCR probe to hosted pdf-text lanes, consumes authorized result paths, and rejects forged path/length or host loss', async () => {
         // 1) Extraction consumes authorized path with 96/8 MiB limits.
         state.pageTexts.set(1, 'hosted extract ok');
-        const extracted: Array<{pageNumber: number; text: string}> = [];
-        for await (const page of streamPdfWorkerPageTexts('/fake/doc.pdf', {firstPage: 1, lastPage: 1}, undefined, {purpose: 'catalog'})) {
+        const extracted: Array<{ pageNumber: number; text: string }> = [];
+        for await (const page of streamPdfWorkerPageTexts('/fake/doc.pdf', { firstPage: 1, lastPage: 1 }, undefined, {
+            purpose: 'catalog',
+        })) {
             extracted.push(page);
         }
-        expect(extracted).toEqual([{pageNumber: 1, text: 'hosted extract ok'}]);
+        expect(extracted).toEqual([{ pageNumber: 1, text: 'hosted extract ok' }]);
         expect(state.workerCalls[0]).toMatchObject({
             kind: 'pdf-text',
             op: 'extract-pages',
-            resourceLimits: {maxOldGenerationSizeMb: 96, maxYoungGenerationSizeMb: 8},
+            resourceLimits: { maxOldGenerationSizeMb: 96, maxYoungGenerationSizeMb: 8 },
         });
 
         // 2) Extraction rejects a forged resultPath and an out-of-bounds resultBytes.
         for (const mode of ['forged-path', 'out-of-bounds-length'] as const) {
             state.customLaneRun = (lane, start) => {
-                const wd = start.workerData as {outputPath: string; maxResultBytes: number};
+                const wd = start.workerData as { outputPath: string; maxResultBytes: number };
                 const writer = createPdfTextBatchWriter(wd.outputPath, wd.maxResultBytes);
-                writer.writeRecord({pageNumber: 1, text: 'tampered'});
+                writer.writeRecord({ pageNumber: 1, text: 'tampered' });
                 const witness = writer.closeAndWitness();
                 lane.emit('message', {
                     type: 'result',
@@ -734,20 +736,20 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             };
             await expect(
                 (async () => {
-                    for await (const _page of streamPdfWorkerPageTexts('/fake/doc.pdf', {firstPage: 1, lastPage: 1}, undefined, {
+                    for await (const _page of streamPdfWorkerPageTexts('/fake/doc.pdf', { firstPage: 1, lastPage: 1 }, undefined, {
                         purpose: 'catalog',
                     })) {
                         // Drain.
                     }
                 })(),
-            ).rejects.toMatchObject({code: 'DESKTOP_ENGINE_HOST_PROTOCOL'});
+            ).rejects.toMatchObject({ code: 'DESKTOP_ENGINE_HOST_PROTOCOL' });
         }
 
         // 3) OCR probe selects hosted pdf-text lane, consumes authorized path, rejects forged path/length, and propagates host loss.
         state.customLaneRun = (lane, start) => {
-            const wd = start.workerData as {outputPath: string; maxResultBytes: number};
+            const wd = start.workerData as { outputPath: string; maxResultBytes: number };
             const writer = createPdfTextBatchWriter(wd.outputPath, wd.maxResultBytes);
-            writer.writeRecord({kind: 'entry', pageNumber: 1, result: {status: 'available', text: 'probe hosted ok'}});
+            writer.writeRecord({ kind: 'entry', pageNumber: 1, result: { status: 'available', text: 'probe hosted ok' } });
             const witness = writer.closeAndWitness();
             lane.emit('message', {
                 type: 'result',
@@ -764,21 +766,21 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
         const warnings: string[] = [];
         const probeOk = await probePdfOcrPageBatches({
             pdfPath: '/fake/doc.pdf',
-            batches: [{firstPage: 1, lastPage: 1}],
+            batches: [{ firstPage: 1, lastPage: 1 }],
             timeoutMs: 5_000,
             maxOutputBytes: 1024,
             signal: new AbortController().signal,
             onWarning: (msg) => warnings.push(msg),
         });
         expect(warnings).toEqual([]);
-        expect(probeOk.get(1)).toEqual({status: 'available', text: 'probe hosted ok'});
-        expect(state.workerCalls.at(-1)).toMatchObject({kind: 'pdf-text', op: 'probe-ocr-batch'});
+        expect(probeOk.get(1)).toEqual({ status: 'available', text: 'probe hosted ok' });
+        expect(state.workerCalls.at(-1)).toMatchObject({ kind: 'pdf-text', op: 'probe-ocr-batch' });
 
         for (const mode of ['forged-path', 'out-of-bounds-length'] as const) {
             state.customLaneRun = (lane, start) => {
-                const wd = start.workerData as {outputPath: string; maxResultBytes: number};
+                const wd = start.workerData as { outputPath: string; maxResultBytes: number };
                 const writer = createPdfTextBatchWriter(wd.outputPath, wd.maxResultBytes);
-                writer.writeRecord({kind: 'entry', pageNumber: 1, result: {status: 'available', text: 'probe'}});
+                writer.writeRecord({ kind: 'entry', pageNumber: 1, result: { status: 'available', text: 'probe' } });
                 const witness = writer.closeAndWitness();
                 lane.emit('message', {
                     type: 'result',
@@ -795,13 +797,13 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             await expect(
                 probePdfOcrPageBatches({
                     pdfPath: '/fake/doc.pdf',
-                    batches: [{firstPage: 1, lastPage: 1}],
+                    batches: [{ firstPage: 1, lastPage: 1 }],
                     timeoutMs: 5_000,
                     maxOutputBytes: 1024,
                     signal: new AbortController().signal,
                     onWarning: () => undefined,
                 }),
-            ).rejects.toMatchObject({code: 'DESKTOP_ENGINE_HOST_PROTOCOL'});
+            ).rejects.toMatchObject({ code: 'DESKTOP_ENGINE_HOST_PROTOCOL' });
         }
 
         // Typed host exit propagates as a failure rather than turning into empty or unavailable text.
@@ -820,13 +822,13 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
         await expect(
             probePdfOcrPageBatches({
                 pdfPath: '/fake/doc.pdf',
-                batches: [{firstPage: 1, lastPage: 1}],
+                batches: [{ firstPage: 1, lastPage: 1 }],
                 timeoutMs: 5_000,
                 maxOutputBytes: 1024,
                 signal: new AbortController().signal,
                 onWarning: () => undefined,
             }),
-        ).rejects.toMatchObject({code: 'DESKTOP_ENGINE_HOST_EXITED'});
+        ).rejects.toMatchObject({ code: 'DESKTOP_ENGINE_HOST_EXITED' });
     });
 
     it('holds overBudget markers until batch witness verification completes and rejects unverified or budget-violating lanes', async () => {
@@ -835,12 +837,12 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
         const page2ProgressSent = Promise.withResolvers<void>();
         const releaseHostExit = Promise.withResolvers<void>();
         state.customLaneRun = async (lane, start) => {
-            const wd = start.workerData as {outputPath: string; maxResultBytes: number};
+            const wd = start.workerData as { outputPath: string; maxResultBytes: number };
             const writer = createPdfTextBatchWriter(wd.outputPath, wd.maxResultBytes);
-            writer.writeRecord({pageNumber: 1, text: 'page 1 ok'});
-            lane.emit('message', {type: 'progress', pageNumber: 1, bytesWritten: writer.getBytesWritten()});
-            writer.writeRecord({pageNumber: 2, text: '', overBudget: true});
-            lane.emit('message', {type: 'progress', pageNumber: 2, bytesWritten: writer.getBytesWritten()});
+            writer.writeRecord({ pageNumber: 1, text: 'page 1 ok' });
+            lane.emit('message', { type: 'progress', pageNumber: 1, bytesWritten: writer.getBytesWritten() });
+            writer.writeRecord({ pageNumber: 2, text: '', overBudget: true });
+            lane.emit('message', { type: 'progress', pageNumber: 2, bytesWritten: writer.getBytesWritten() });
             page2ProgressSent.resolve();
             await releaseHostExit.promise;
             writer.abortAndCleanup();
@@ -856,25 +858,25 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             lane.emitExit(137);
         };
 
-        const stream = streamPdfWorkerPageTexts('/fake/doc.pdf', {firstPage: 1, lastPage: 2}, undefined, {
+        const stream = streamPdfWorkerPageTexts('/fake/doc.pdf', { firstPage: 1, lastPage: 2 }, undefined, {
             purpose: 'visible-search',
             maxPageBytes: 64,
             maxTotalTextBytes: 128,
         });
         const first = await stream.next();
-        expect(first).toEqual({done: false, value: {pageNumber: 1, text: 'page 1 ok'}});
+        expect(first).toEqual({ done: false, value: { pageNumber: 1, text: 'page 1 ok' } });
         await page2ProgressSent.promise;
         releaseHostExit.resolve();
-        await expect(stream.next()).rejects.toMatchObject({code: 'DESKTOP_ENGINE_HOST_EXITED'});
+        await expect(stream.next()).rejects.toMatchObject({ code: 'DESKTOP_ENGINE_HOST_EXITED' });
 
         // 2) When the lane DOES return a valid witness, the deferred `overBudget: true` marker is emitted after finish().
         state.customLaneRun = (lane, start) => {
-            const wd = start.workerData as {outputPath: string; maxResultBytes: number};
+            const wd = start.workerData as { outputPath: string; maxResultBytes: number };
             const writer = createPdfTextBatchWriter(wd.outputPath, wd.maxResultBytes);
-            writer.writeRecord({pageNumber: 1, text: 'page 1 ok'});
-            lane.emit('message', {type: 'progress', pageNumber: 1, bytesWritten: writer.getBytesWritten()});
-            writer.writeRecord({pageNumber: 2, text: '', overBudget: true});
-            lane.emit('message', {type: 'progress', pageNumber: 2, bytesWritten: writer.getBytesWritten()});
+            writer.writeRecord({ pageNumber: 1, text: 'page 1 ok' });
+            lane.emit('message', { type: 'progress', pageNumber: 1, bytesWritten: writer.getBytesWritten() });
+            writer.writeRecord({ pageNumber: 2, text: '', overBudget: true });
+            lane.emit('message', { type: 'progress', pageNumber: 2, bytesWritten: writer.getBytesWritten() });
             const witness = writer.closeAndWitness();
             lane.emit('message', {
                 type: 'result',
@@ -888,8 +890,8 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
                 },
             });
         };
-        const verified: Array<{pageNumber: number; text: string; overBudget?: true}> = [];
-        for await (const page of streamPdfWorkerPageTexts('/fake/doc.pdf', {firstPage: 1, lastPage: 2}, undefined, {
+        const verified: Array<{ pageNumber: number; text: string; overBudget?: true }> = [];
+        for await (const page of streamPdfWorkerPageTexts('/fake/doc.pdf', { firstPage: 1, lastPage: 2 }, undefined, {
             purpose: 'visible-search',
             maxPageBytes: 64,
             maxTotalTextBytes: 128,
@@ -897,18 +899,18 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             verified.push(page);
         }
         expect(verified).toEqual([
-            {pageNumber: 1, text: 'page 1 ok'},
-            {pageNumber: 2, text: '', overBudget: true},
+            { pageNumber: 1, text: 'page 1 ok' },
+            { pageNumber: 2, text: '', overBudget: true },
         ]);
 
         // 3) A misbehaving lane that emits normal text exceeding maxTotalTextBytes is rejected with a protocol error.
         state.customLaneRun = (lane, start) => {
-            const wd = start.workerData as {outputPath: string; maxResultBytes: number};
+            const wd = start.workerData as { outputPath: string; maxResultBytes: number };
             const writer = createPdfTextBatchWriter(wd.outputPath, wd.maxResultBytes);
-            writer.writeRecord({pageNumber: 1, text: 'a'.repeat(10)});
-            lane.emit('message', {type: 'progress', pageNumber: 1, bytesWritten: writer.getBytesWritten()});
-            writer.writeRecord({pageNumber: 2, text: 'b'.repeat(10)});
-            lane.emit('message', {type: 'progress', pageNumber: 2, bytesWritten: writer.getBytesWritten()});
+            writer.writeRecord({ pageNumber: 1, text: 'a'.repeat(10) });
+            lane.emit('message', { type: 'progress', pageNumber: 1, bytesWritten: writer.getBytesWritten() });
+            writer.writeRecord({ pageNumber: 2, text: 'b'.repeat(10) });
+            lane.emit('message', { type: 'progress', pageNumber: 2, bytesWritten: writer.getBytesWritten() });
             const witness = writer.closeAndWitness();
             lane.emit('message', {
                 type: 'result',
@@ -924,7 +926,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
         };
         await expect(
             (async () => {
-                for await (const _page of streamPdfWorkerPageTexts('/fake/doc.pdf', {firstPage: 1, lastPage: 2}, undefined, {
+                for await (const _page of streamPdfWorkerPageTexts('/fake/doc.pdf', { firstPage: 1, lastPage: 2 }, undefined, {
                     purpose: 'visible-search',
                     maxPageBytes: 64,
                     maxTotalTextBytes: 15,
@@ -932,7 +934,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
                     // Drain.
                 }
             })(),
-        ).rejects.toMatchObject({code: 'DESKTOP_ENGINE_HOST_PROTOCOL'});
+        ).rejects.toMatchObject({ code: 'DESKTOP_ENGINE_HOST_PROTOCOL' });
     });
 
     it('unblocks a pump waiting on a paused consumer when host loss occurs so broker lease and reader settle immediately', async () => {
@@ -942,22 +944,22 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
         let assertSourceCalls = 0;
 
         state.customLaneRun = async (lane, start) => {
-            const wd = start.workerData as {outputPath: string; maxResultBytes: number};
+            const wd = start.workerData as { outputPath: string; maxResultBytes: number };
             const writer = createPdfTextBatchWriter(wd.outputPath, wd.maxResultBytes);
             // Page 1 is pulled immediately by the consumer.
-            writer.writeRecord({pageNumber: 1, text: '1'.repeat(16)});
-            lane.emit('message', {type: 'progress', pageNumber: 1, bytesWritten: writer.getBytesWritten()});
+            writer.writeRecord({ pageNumber: 1, text: '1'.repeat(16) });
+            lane.emit('message', { type: 'progress', pageNumber: 1, bytesWritten: writer.getBytesWritten() });
             await page1Pulled.promise;
 
             // Consumer is now paused. Page 2 fills 16 of 32 buffered bytes.
-            writer.writeRecord({pageNumber: 2, text: '2'.repeat(16)});
-            lane.emit('message', {type: 'progress', pageNumber: 2, bytesWritten: writer.getBytesWritten()});
+            writer.writeRecord({ pageNumber: 2, text: '2'.repeat(16) });
+            lane.emit('message', { type: 'progress', pageNumber: 2, bytesWritten: writer.getBytesWritten() });
             await pumpStartedPage2.promise;
 
             // Page 3 is 48 bytes (individually permitted, exceeds remaining 16 bytes),
             // so once readUpTo finishes reading page 3 the pump blocks in waitForDrain(48, batchSignal).
-            writer.writeRecord({pageNumber: 3, text: '3'.repeat(48)});
-            lane.emit('message', {type: 'progress', pageNumber: 3, bytesWritten: writer.getBytesWritten()});
+            writer.writeRecord({ pageNumber: 3, text: '3'.repeat(48) });
+            lane.emit('message', { type: 'progress', pageNumber: 3, bytesWritten: writer.getBytesWritten() });
             await pumpStartedPage3.promise;
             // Let the libuv file read for page 3 complete so the pump is parked inside waitForDrain.
             await readdir(tmpdir());
@@ -976,7 +978,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             lane.emitExit(137);
         };
 
-        const pausedStream = streamPdfWorkerPageTexts('/fake/doc.pdf', {firstPage: 1, lastPage: 3}, undefined, {
+        const pausedStream = streamPdfWorkerPageTexts('/fake/doc.pdf', { firstPage: 1, lastPage: 3 }, undefined, {
             purpose: 'visible-search',
             maxPageBytes: 128,
             maxBatchBytes: 32,
@@ -992,7 +994,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             },
         });
         const p1 = await pausedStream.next();
-        expect(p1).toEqual({done: false, value: {pageNumber: 1, text: '1'.repeat(16)}});
+        expect(p1).toEqual({ done: false, value: { pageNumber: 1, text: '1'.repeat(16) } });
         page1Pulled.resolve();
 
         // A second broker job needing the single cpuToken must acquire immediately once host loss occurs,
@@ -1003,7 +1005,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
                 kind: 'pdf-text',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 1, estimatedResidentBytes: 1024, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 1, estimatedResidentBytes: 1024, nativeProcesses: 0, ioWeight: 1 },
             },
             async () => 'acquired',
         );
@@ -1011,8 +1013,8 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
 
         // Draining the remaining queued page then surfaces the original host error.
         const p2 = await pausedStream.next();
-        expect(p2).toEqual({done: false, value: {pageNumber: 2, text: '2'.repeat(16)}});
-        await expect(pausedStream.next()).rejects.toMatchObject({code: 'DESKTOP_ENGINE_HOST_EXITED'});
+        expect(p2).toEqual({ done: false, value: { pageNumber: 2, text: '2'.repeat(16) } });
+        await expect(pausedStream.next()).rejects.toMatchObject({ code: 'DESKTOP_ENGINE_HOST_EXITED' });
     });
 
     it('aborts in-flight visibility prefetch before closing the session when extraction fails', async () => {
@@ -1034,7 +1036,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
                             resolve();
                             return;
                         }
-                        signal?.addEventListener('abort', () => resolve(), {once: true});
+                        signal?.addEventListener('abort', () => resolve(), { once: true });
                         void neverFinishPrefetch.promise.then(resolve);
                     });
                 }
@@ -1058,37 +1060,37 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
 
             await expect(
                 (async () => {
-                    for await (const _page of streamPdfPageTexts(pdfPath, {purpose: 'visible-search', visiblePageOnly: true})) {
+                    for await (const _page of streamPdfPageTexts(pdfPath, { purpose: 'visible-search', visiblePageOnly: true })) {
                         // Drain.
                     }
                 })(),
-            ).rejects.toMatchObject({code: 'DESKTOP_ENGINE_HOST_EXITED'});
+            ).rejects.toMatchObject({ code: 'DESKTOP_ENGINE_HOST_EXITED' });
 
             expect(state.visibilityInspectSignals[1]?.aborted).toBe(true);
             expect(prefetchAbortedBeforeClose).toBe(true);
         } finally {
-            await rm(dir, {recursive: true, force: true});
+            await rm(dir, { recursive: true, force: true });
         }
     });
 
     it('rejects decreasing, out-of-bounds, and contradictory progress bytesWritten claims even when the final file witness is valid', async () => {
         for (const mode of ['decreasing', 'out-of-bounds', 'exceeds-terminal-length'] as const) {
             state.customLaneRun = (lane, start) => {
-                const wd = start.workerData as {outputPath: string; maxResultBytes: number};
+                const wd = start.workerData as { outputPath: string; maxResultBytes: number };
                 const writer = createPdfTextBatchWriter(wd.outputPath, wd.maxResultBytes);
-                writer.writeRecord({pageNumber: 1, text: 'page 1'});
+                writer.writeRecord({ pageNumber: 1, text: 'page 1' });
                 const bytes1 = writer.getBytesWritten();
-                writer.writeRecord({pageNumber: 2, text: 'page 2'});
+                writer.writeRecord({ pageNumber: 2, text: 'page 2' });
                 const bytes2 = writer.getBytesWritten();
                 const witness = writer.closeAndWitness();
 
                 if (mode === 'decreasing') {
-                    lane.emit('message', {type: 'progress', pageNumber: 1, bytesWritten: bytes2});
-                    lane.emit('message', {type: 'progress', pageNumber: 2, bytesWritten: bytes1});
+                    lane.emit('message', { type: 'progress', pageNumber: 1, bytesWritten: bytes2 });
+                    lane.emit('message', { type: 'progress', pageNumber: 2, bytesWritten: bytes1 });
                 } else if (mode === 'out-of-bounds') {
-                    lane.emit('message', {type: 'progress', pageNumber: 1, bytesWritten: wd.maxResultBytes + 1});
+                    lane.emit('message', { type: 'progress', pageNumber: 1, bytesWritten: wd.maxResultBytes + 1 });
                 } else {
-                    lane.emit('message', {type: 'progress', pageNumber: 1, bytesWritten: bytes2 + 64});
+                    lane.emit('message', { type: 'progress', pageNumber: 1, bytesWritten: bytes2 + 64 });
                 }
 
                 lane.emit('message', {
@@ -1106,13 +1108,13 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
 
             await expect(
                 (async () => {
-                    for await (const _page of streamPdfWorkerPageTexts('/fake/doc.pdf', {firstPage: 1, lastPage: 2}, undefined, {
+                    for await (const _page of streamPdfWorkerPageTexts('/fake/doc.pdf', { firstPage: 1, lastPage: 2 }, undefined, {
                         purpose: 'catalog',
                     })) {
                         // Drain.
                     }
                 })(),
-            ).rejects.toMatchObject({code: 'DESKTOP_ENGINE_HOST_PROTOCOL'});
+            ).rejects.toMatchObject({ code: 'DESKTOP_ENGINE_HOST_PROTOCOL' });
         }
     });
 
@@ -1133,7 +1135,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
                         evbOcrLayer: true as const,
                         paintedText: false as const,
                         hiddenText: false as const,
-                        evbOcrLines: [{text: 'decoded12345', words: [] as []}],
+                        evbOcrLines: [{ text: 'decoded12345', words: [] as [] }],
                     },
                 ],
             ]);
@@ -1143,18 +1145,18 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             state.pageTexts.set(5, 'page 5');
             state.workerBatchLimitAfterPage = 3;
 
-            const collected: Array<{pageNumber: number; text: string; overBudget?: true}> = [];
-            for await (const page of streamPdfPageTexts(pdfPath, {purpose: 'catalog', maxTotalTextBytes: 15})) {
+            const collected: Array<{ pageNumber: number; text: string; overBudget?: true }> = [];
+            for await (const page of streamPdfPageTexts(pdfPath, { purpose: 'catalog', maxTotalTextBytes: 15 })) {
                 collected.push(page);
             }
 
             expect(collected).toEqual([
-                {pageNumber: 1, text: 'page 1'},
-                {pageNumber: 2, text: '', overBudget: true},
+                { pageNumber: 1, text: 'page 1' },
+                { pageNumber: 2, text: '', overBudget: true },
             ]);
             expect(state.workerCalls).toHaveLength(1);
         } finally {
-            await rm(dir, {recursive: true, force: true});
+            await rm(dir, { recursive: true, force: true });
         }
     });
 
@@ -1166,27 +1168,27 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             let assertSourceCalls = 0;
 
             state.customLaneRun = async (lane, start) => {
-                const wd = start.workerData as {outputPath: string; maxResultBytes: number};
+                const wd = start.workerData as { outputPath: string; maxResultBytes: number };
                 const writer = createPdfTextBatchWriter(wd.outputPath, wd.maxResultBytes);
-                writer.writeRecord({pageNumber: 1, text: '1'.repeat(16)});
-                lane.emit('message', {type: 'progress', pageNumber: 1, bytesWritten: writer.getBytesWritten()});
+                writer.writeRecord({ pageNumber: 1, text: '1'.repeat(16) });
+                lane.emit('message', { type: 'progress', pageNumber: 1, bytesWritten: writer.getBytesWritten() });
                 await page1Pulled.promise;
 
-                writer.writeRecord({pageNumber: 2, text: '2'.repeat(16)});
+                writer.writeRecord({ pageNumber: 2, text: '2'.repeat(16) });
                 const bytes2 = writer.getBytesWritten();
-                lane.emit('message', {type: 'progress', pageNumber: 2, bytesWritten: bytes2});
+                lane.emit('message', { type: 'progress', pageNumber: 2, bytesWritten: bytes2 });
                 await pumpStartedPage2.promise;
 
-                writer.writeRecord({pageNumber: 3, text: '3'.repeat(48)});
+                writer.writeRecord({ pageNumber: 3, text: '3'.repeat(48) });
                 const bytes3 = writer.getBytesWritten();
-                lane.emit('message', {type: 'progress', pageNumber: 3, bytesWritten: bytes3});
+                lane.emit('message', { type: 'progress', pageNumber: 3, bytesWritten: bytes3 });
                 await pumpStartedPage3.promise;
                 await readdir(tmpdir());
                 await readdir(tmpdir());
 
                 const witness = writer.closeAndWitness();
                 if (mode === 'malformed-result') {
-                    lane.emit('message', {type: 'result', ok: true, data: {invalid: true}});
+                    lane.emit('message', { type: 'result', ok: true, data: { invalid: true } });
                 } else {
                     lane.emit('message', {
                         type: 'result',
@@ -1202,7 +1204,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
                 }
             };
 
-            const stream = streamPdfWorkerPageTexts('/fake/doc.pdf', {firstPage: 1, lastPage: 3}, undefined, {
+            const stream = streamPdfWorkerPageTexts('/fake/doc.pdf', { firstPage: 1, lastPage: 3 }, undefined, {
                 purpose: 'visible-search',
                 maxPageBytes: 128,
                 maxBatchBytes: 32,
@@ -1218,7 +1220,7 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
             });
 
             const p1 = await stream.next();
-            expect(p1).toEqual({done: false, value: {pageNumber: 1, text: '1'.repeat(16)}});
+            expect(p1).toEqual({ done: false, value: { pageNumber: 1, text: '1'.repeat(16) } });
             page1Pulled.resolve();
 
             const brokerAcquired = await state.broker!.run(
@@ -1227,18 +1229,18 @@ describe('pdfPageTexts witness, queue budget, and visibility-window staging regr
                     kind: 'pdf-text',
                     priority: 'user',
                     memoryAdmissionTimeoutMs: null,
-                    resources: {cpuTokens: 1, estimatedResidentBytes: 1024, nativeProcesses: 0, ioWeight: 1},
+                    resources: { cpuTokens: 1, estimatedResidentBytes: 1024, nativeProcesses: 0, ioWeight: 1 },
                 },
                 async () => 'acquired',
             );
             expect(brokerAcquired).toBe('acquired');
 
             const p2 = await stream.next();
-            expect(p2).toEqual({done: false, value: {pageNumber: 2, text: '2'.repeat(16)}});
+            expect(p2).toEqual({ done: false, value: { pageNumber: 2, text: '2'.repeat(16) } });
             if (mode === 'malformed-result') {
                 await expect(stream.next()).rejects.toThrow('PDF text worker returned an invalid payload');
             } else {
-                await expect(stream.next()).rejects.toMatchObject({code: 'DESKTOP_ENGINE_HOST_PROTOCOL'});
+                await expect(stream.next()).rejects.toMatchObject({ code: 'DESKTOP_ENGINE_HOST_PROTOCOL' });
             }
         }
     });

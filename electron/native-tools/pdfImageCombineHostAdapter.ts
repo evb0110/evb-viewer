@@ -13,7 +13,7 @@ import {
     runPdfImageCombineHostStagedOnlyInUtility,
     runPdfImageCombineHostTiffStagedOnlyInUtility,
 } from '@node-runtime/pdfImageCombineHostWasmRunner';
-import {loadVerifiedWasmModule} from '@node-runtime/verifiedWasmLoader';
+import { loadVerifiedWasmModule } from '@node-runtime/verifiedWasmLoader';
 
 const MAX_PATH_LENGTH = 4_096;
 const MAX_INPUT_PATHS = 10_000;
@@ -119,7 +119,7 @@ function serializeNativeErrorReply(error: PdfImageCombineHostNativeError) {
             message: error.message,
         },
         cancelled: error.cancelled,
-        ...(error.errnoCode !== undefined ? {errnoCode: error.errnoCode} : {}),
+        ...(error.errnoCode !== undefined ? { errnoCode: error.errnoCode } : {}),
     };
 }
 
@@ -141,7 +141,7 @@ export const pdfImageCombineHostAdapter: IDesktopEngineGroupAdapter = {
             throw new DesktopEngineHostProtocolError(
                 context.family,
                 `Lane kind "${laneKind}" is not permitted for family "${context.family}"`,
-                {lane: context.lane},
+                { lane: context.lane },
             );
         }
 
@@ -150,7 +150,7 @@ export const pdfImageCombineHostAdapter: IDesktopEngineGroupAdapter = {
             throw new DesktopEngineHostProtocolError(
                 context.family,
                 `Lane kind "${laneKind}" requires verified WASM role "pdf-image-combine-host"`,
-                {lane: context.lane},
+                { lane: context.lane },
             );
         }
 
@@ -187,7 +187,7 @@ export const pdfImageCombineHostAdapter: IDesktopEngineGroupAdapter = {
             memberExitProofs.push(proof);
         };
 
-        context.callbacks.emitReady({sha256: compiled.sha256});
+        context.callbacks.emitReady({ sha256: compiled.sha256 });
 
         return {
             run(message, options) {
@@ -197,7 +197,7 @@ export const pdfImageCombineHostAdapter: IDesktopEngineGroupAdapter = {
                         new DesktopEngineHostProtocolError(context.family, 'Cannot run a request on a terminated lane', {
                             lane: context.lane,
                         }),
-                        {requestId},
+                        { requestId },
                     );
                     return;
                 }
@@ -206,7 +206,7 @@ export const pdfImageCombineHostAdapter: IDesktopEngineGroupAdapter = {
                         new DesktopEngineHostProtocolError(context.family, 'Group lane accepts only one request per lane', {
                             lane: context.lane,
                         }),
-                        {requestId},
+                        { requestId },
                     );
                     return;
                 }
@@ -225,7 +225,7 @@ export const pdfImageCombineHostAdapter: IDesktopEngineGroupAdapter = {
                             throw new DesktopEngineHostProtocolError(
                                 context.family,
                                 `Invalid pdf-combine request: ${formatValibotIssues(parsed.issues)}`,
-                                {lane: context.lane},
+                                { lane: context.lane },
                             );
                         }
                         const req = parsed.output;
@@ -258,12 +258,12 @@ export const pdfImageCombineHostAdapter: IDesktopEngineGroupAdapter = {
                             debugDelayPerPageMs: req.debugDelayPerPageMs,
                             signal: abortController.signal,
                             onProgress: (progress) => {
-                                context.callbacks.emitReply({type: 'progress', progress}, {requestId, progress: true});
+                                context.callbacks.emitReply({ type: 'progress', progress }, { requestId, progress: true });
                             },
                             onTerminationProof: trackTerminationProof,
                         });
                         completedNormally = true;
-                        context.callbacks.emitReply({type: 'combine-staged', receipt}, {requestId});
+                        context.callbacks.emitReply({ type: 'combine-staged', receipt }, { requestId });
                         return;
                     }
 
@@ -272,7 +272,7 @@ export const pdfImageCombineHostAdapter: IDesktopEngineGroupAdapter = {
                         throw new DesktopEngineHostProtocolError(
                             context.family,
                             `Invalid image-encode request: ${formatValibotIssues(parsed.issues)}`,
-                            {lane: context.lane},
+                            { lane: context.lane },
                         );
                     }
                     const req = parsed.output;
@@ -294,12 +294,12 @@ export const pdfImageCombineHostAdapter: IDesktopEngineGroupAdapter = {
                             maxExclusivePageBytes: req.maxExclusivePageBytes,
                             signal: abortController.signal,
                             onProgress: (progress) => {
-                                context.callbacks.emitReply({type: 'progress', progress}, {requestId, progress: true});
+                                context.callbacks.emitReply({ type: 'progress', progress }, { requestId, progress: true });
                             },
                             onTerminationProof: trackTerminationProof,
                         });
                         completedNormally = true;
-                        context.callbacks.emitReply({type: 'combine-staged', receipt}, {requestId});
+                        context.callbacks.emitReply({ type: 'combine-staged', receipt }, { requestId });
                         return;
                     }
 
@@ -324,7 +324,7 @@ export const pdfImageCombineHostAdapter: IDesktopEngineGroupAdapter = {
                             onTerminationProof: trackTerminationProof,
                         });
                         completedNormally = true;
-                        context.callbacks.emitReply({type: 'convert-staged', receipt}, {requestId});
+                        context.callbacks.emitReply({ type: 'convert-staged', receipt }, { requestId });
                         return;
                     }
 
@@ -338,7 +338,7 @@ export const pdfImageCombineHostAdapter: IDesktopEngineGroupAdapter = {
                         onTerminationProof: trackTerminationProof,
                     });
                     completedNormally = true;
-                    context.callbacks.emitReply({type: 'probe-result', result}, {requestId});
+                    context.callbacks.emitReply({ type: 'probe-result', result }, { requestId });
                 };
 
                 activeRunPromise = execute().catch((error) => {
@@ -346,10 +346,10 @@ export const pdfImageCombineHostAdapter: IDesktopEngineGroupAdapter = {
                         return;
                     }
                     if (error instanceof PdfImageCombineHostNativeError) {
-                        context.callbacks.emitReply(serializeNativeErrorReply(error), {requestId});
+                        context.callbacks.emitReply(serializeNativeErrorReply(error), { requestId });
                         return;
                     }
-                    context.callbacks.emitError(error, {requestId});
+                    context.callbacks.emitError(error, { requestId });
                 });
             },
 

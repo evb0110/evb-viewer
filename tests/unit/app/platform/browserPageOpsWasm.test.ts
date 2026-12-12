@@ -1,7 +1,7 @@
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
-import {createHash} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
-import {join} from 'node:path';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import {
     PDFArray,
     PDFDict,
@@ -19,20 +19,20 @@ import {
     StandardFonts,
 } from 'pdf-lib';
 
-import {beforeEach, describe, expect, it, vi} from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as v from 'valibot';
-import type {IPageGeometry} from '@contracts/shared';
-import type {TPdfViewerQuery} from '@contracts/pdfViewerData';
-import {PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA} from '@contracts/pdfBookmarkEntry';
-import {isBrowserPageOpsWasmFailure, type IPageMutationWorkerResult} from '@contracts/browserPageOpsWorker';
-import type {IBrowserPageOpsWasmFailure} from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
-import type {TPageStructureEdit} from '@app/platform/browser/pdfPageEngine';
-import {decodeBrowserPdfAnnotationsOutput} from '@app/platform/browser-api/decodeBrowserPdfAnnotationsOutput';
-import {PDF_ANNOTATION_PARSE_MAX_ENTRIES, PDF_ANNOTATION_PARSE_MAX_LINE_BYTES} from '@contracts/pdfAnnotationParseTypes';
-import {normalizePdfNativeMutationSet} from '@contracts/nativePdfMutations';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {readPdfCatalogWithPdfjs} from '@tests/e2e/electron/helpers/fixtures';
-import {decodePdfPageSizeRecord} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
+import type { IPageGeometry } from '@contracts/shared';
+import type { TPdfViewerQuery } from '@contracts/pdfViewerData';
+import { PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA } from '@contracts/pdfBookmarkEntry';
+import { isBrowserPageOpsWasmFailure, type IPageMutationWorkerResult } from '@contracts/browserPageOpsWorker';
+import type { IBrowserPageOpsWasmFailure } from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
+import type { TPageStructureEdit } from '@app/platform/browser/pdfPageEngine';
+import { decodeBrowserPdfAnnotationsOutput } from '@app/platform/browser-api/decodeBrowserPdfAnnotationsOutput';
+import { PDF_ANNOTATION_PARSE_MAX_ENTRIES, PDF_ANNOTATION_PARSE_MAX_LINE_BYTES } from '@contracts/pdfAnnotationParseTypes';
+import { normalizePdfNativeMutationSet } from '@contracts/nativePdfMutations';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { readPdfCatalogWithPdfjs } from '@tests/e2e/electron/helpers/fixtures';
+import { decodePdfPageSizeRecord } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 
 const NativeWebAssembly = WebAssembly;
 
@@ -56,7 +56,7 @@ function assertSuccessfulWasmMutation(
     }
 }
 
-async function createPdf(options: {pageWidths: number[]; cropSecondPage?: boolean; rotateSecondPage?: boolean}) {
+async function createPdf(options: { pageWidths: number[]; cropSecondPage?: boolean; rotateSecondPage?: boolean }) {
     const pdfDocument = await PDFDocument.create();
     for (const [index, width] of options.pageWidths.entries()) {
         const page = pdfDocument.addPage([width, 100 + index * 20]);
@@ -74,7 +74,7 @@ async function createPdf(options: {pageWidths: number[]; cropSecondPage?: boolea
 async function createMetadataPdf() {
     const pdfDocument = await PDFDocument.create();
     const pages = [pdfDocument.addPage([200, 100]), pdfDocument.addPage([300, 100]), pdfDocument.addPage([400, 100])];
-    const {context} = pdfDocument;
+    const { context } = pdfDocument;
     const decimalLabels = context.register(
         context.obj({
             S: PDFName.of('D'),
@@ -87,7 +87,7 @@ async function createMetadataPdf() {
             St: PDFNumber.of(1),
         }),
     );
-    const pageLabels = context.register(context.obj({Nums: [0, decimalLabels, 1, romanLabels]}));
+    const pageLabels = context.register(context.obj({ Nums: [0, decimalLabels, 1, romanLabels] }));
     const outlineItem = context.register(
         context.obj({
             Title: PDFString.of('Page three'),
@@ -132,8 +132,8 @@ async function createOutlinePdf(describeItems: (pdfDocument: PDFDocument, pages:
             pdfDocument.context.obj({
                 ...definition,
                 Parent: outlines,
-                ...(index > 0 ? {Prev: items[index - 1]} : {}),
-                ...(index + 1 < items.length ? {Next: items[index + 1]} : {}),
+                ...(index > 0 ? { Prev: items[index - 1] } : {}),
+                ...(index + 1 < items.length ? { Next: items[index + 1] } : {}),
             }),
         ),
     );
@@ -174,7 +174,7 @@ async function readOutlineTargets(data: Uint8Array) {
 /** Reads the outline as the browser does, renames its first item and saves it. */
 async function renameFirstBookmarkAndSave(data: Uint8Array) {
     const wasm = await loadWasmRunner();
-    const catalog = await wasm.run('readCatalog', {source: new Blob([data.slice()])});
+    const catalog = await wasm.run('readCatalog', { source: new Blob([data.slice()]) });
     if (catalog === null || 'status' in catalog || !catalog.bookmarks) {
         throw new Error('Expected the browser page-ops catalog to read the outline');
     }
@@ -217,7 +217,7 @@ async function summarizePdf(data: Uint8Array): Promise<IPdfPageSummary[]> {
 
 interface IRangeReadLog {
     /** Every `slice()` the engine's host took, as absolute byte ranges of the whole Blob. */
-    slices: Array<{start: number; end: number}>;
+    slices: Array<{ start: number; end: number }>;
     wholeReads: number;
 }
 
@@ -229,7 +229,7 @@ class RangeBlob extends Blob {
     public constructor(
         private readonly length: number,
         private readonly readAt: (start: number, end: number) => Uint8Array,
-        public readonly log: IRangeReadLog = {slices: [], wholeReads: 0},
+        public readonly log: IRangeReadLog = { slices: [], wholeReads: 0 },
         private readonly offset = 0,
     ) {
         super([]);
@@ -242,7 +242,7 @@ class RangeBlob extends Blob {
     public override slice(start = 0, end = this.length) {
         const from = Math.max(0, Math.min(this.length, start));
         const to = Math.max(from, Math.min(this.length, end));
-        this.log.slices.push({start: this.offset + from, end: this.offset + to});
+        this.log.slices.push({ start: this.offset + from, end: this.offset + to });
         return new RangeBlob(to - from, this.readAt, this.log, this.offset + from);
     }
 
@@ -296,7 +296,7 @@ function renderedReportOf(ppm: Uint8Array, compatibility: 'exact' | 'near' = 'ex
 }
 
 async function stubSuccessfulWasmFetch() {
-    vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
+    vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
     vi.stubGlobal('WebAssembly', NativeWebAssembly);
     const wasmBytes = await readFile(join(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'));
     const fetchMock = vi.fn(async (url: string) => {
@@ -308,7 +308,7 @@ async function stubSuccessfulWasmFetch() {
 }
 
 function createFailingPageOpsWasmExports(errorText: string) {
-    const memory = new NativeWebAssembly.Memory({initial: 1});
+    const memory = new NativeWebAssembly.Memory({ initial: 1 });
     const error = new TextEncoder().encode(errorText);
     const errorPointer = 2048;
     let liveAllocation: {
@@ -390,7 +390,7 @@ async function runPageStructureInMemory(
         })),
         sink,
         async copy(copies) {
-            for (const {source, from, length, at} of copies) {
+            for (const { source, from, length, at } of copies) {
                 sink.write(slice(documents[source]!, from, length), at);
             }
         },
@@ -440,7 +440,7 @@ async function runAppendedRevision(
 ) {
     await loadRangeWasmRunner();
     const engine = await import('@app/platform/browser/pdfPageEngine');
-    const {OPERATION_CODES} = await import('@contracts/browserPageOpsWasm.generated');
+    const { OPERATION_CODES } = await import('@contracts/browserPageOpsWasm.generated');
     const document = rangeBlob(source);
     const sink = engine.createMemorySink(0);
     const result = await engine.runAppendedRevisionFile(
@@ -456,7 +456,7 @@ async function runAppendedRevision(
     if (isBrowserPageOpsWasmFailure(result)) {
         return result;
     }
-    return {...result, data: sink.finish(result.length)!.slice(0, result.length)};
+    return { ...result, data: sink.finish(result.length)!.slice(0, result.length) };
 }
 
 function requireAppended<T>(result: T | IBrowserPageOpsWasmFailure) {
@@ -477,7 +477,7 @@ describe('browser page-ops WASM fast path', () => {
     it('renders each admitted single-page slice through the shipped tile WASM, preserving visibility, AP placement and the device matrix', async () => {
         const document = await PDFDocument.create();
         const page = document.addPage([200, 100]);
-        const {context} = document;
+        const { context } = document;
         const red = context.register(context.flateStream('1 0 0 rg 0 0 200 100 re f 0.5 0 0 0.5 0 0 cm'));
         page.node.set(PDFName.of('Contents'), red);
         const appearance = context.register(
@@ -495,7 +495,7 @@ describe('browser page-ops WASM fast path', () => {
                     Subtype: 'Square',
                     Rect: [left, 10, left + 40, 50],
                     F: flags,
-                    AP: {N: appearance},
+                    AP: { N: appearance },
                 }),
             );
         const visible = annot(20, 0);
@@ -512,8 +512,8 @@ describe('browser page-ops WASM fast path', () => {
                     matrix: [1, 0, 0, -1, -10, 95],
                     opaque: !annotationId,
                     intent,
-                    ...(hiddenAnnotationIds ? {hiddenAnnotationIds} : {}),
-                    ...(annotationId ? {annotationId} : {}),
+                    ...(hiddenAnnotationIds ? { hiddenAnnotationIds } : {}),
+                    ...(annotationId ? { annotationId } : {}),
                 },
             });
             if (!result || isBrowserPageOpsWasmFailure(result) || !result.pixels) {
@@ -567,7 +567,7 @@ describe('browser page-ops WASM fast path', () => {
 
     it('compiles full page streams by range and never presents a partial display list as a blank or complete page', async () => {
         const document = await PDFDocument.create();
-        const {context} = document;
+        const { context } = document;
         const addPage = (...streams: string[]) => {
             const page = document.addPage([200, 100]);
             if (streams.length > 0) {
@@ -581,7 +581,7 @@ describe('browser page-ops WASM fast path', () => {
         addPage(red, 'BT /F1 12 Tf (text) Tj ET');
         addPage(red).node.set(
             PDFName.of('Annots'),
-            context.obj([context.register(context.obj({Subtype: 'Square', Rect: [0, 0, 50, 50]}))]),
+            context.obj([context.register(context.obj({ Subtype: 'Square', Rect: [0, 0, 50, 50] }))]),
         );
         addPage(red, 'unknown');
         addPage(red, '@ 0 0 30 100 re f');
@@ -590,17 +590,17 @@ describe('browser page-ops WASM fast path', () => {
         addPage(red).node.set(PDFName.of('Annots'), context.register(context.obj([])));
         const source = rangeBlob(await document.save());
         const wasm = await loadRangeWasmRunner();
-        const read = (pageNumber: number) => wasm.run('readPageDisplayList', {source, pageNumber});
+        const read = (pageNumber: number) => wasm.run('readPageDisplayList', { source, pageNumber });
         const painted = (coords: number[]) => ({
             commands: [
-                {op: 'setFillColor', rgb: [255, 0, 0]},
-                {op: 'paint', path: {ops: [3], coords}, fill: 'nonzero'},
+                { op: 'setFillColor', rgb: [255, 0, 0] },
+                { op: 'paint', path: { ops: [3], coords }, fill: 'nonzero' },
             ],
         });
         await expect(read(1)).resolves.toEqual(painted([12, 20, 100, 30]));
-        await expect(read(2)).resolves.toEqual({commands: []});
+        await expect(read(2)).resolves.toEqual({ commands: [] });
         for (const pageNumber of [3, 4, 5, 6]) {
-            await expect(read(pageNumber)).resolves.toEqual({commands: null});
+            await expect(read(pageNumber)).resolves.toEqual({ commands: null });
         }
         await expect(read(7)).resolves.toEqual(painted([34, 45, 200, 60]));
         await expect(read(8)).resolves.toEqual(painted([12, 20, 100, 30]));
@@ -611,22 +611,27 @@ describe('browser page-ops WASM fast path', () => {
 
     it('reads page references, inherited geometry, labels and named destinations by range', async () => {
         const document = await PDFDocument.create();
-        const {context, catalog} = document;
+        const { context, catalog } = document;
         document.addPage();
         const second = document.addPage([200, 100]);
         second.setCropBox(10, 20, 130, 40);
         second.setRotation(degrees(90));
         second.node.set(PDFName.of('UserUnit'), PDFNumber.of(2));
-        catalog.set(PDFName.of('PageLabels'), context.obj({Nums: [0, {S: 'r', P: PDFString.of('front-')}, 1, {S: 'D', St: 7}]}));
+        catalog.set(PDFName.of('PageLabels'), context.obj({ Nums: [0, { S: 'r', P: PDFString.of('front-') }, 1, { S: 'D', St: 7 }] }));
         const key = PDFHexString.fromText('עמוד');
-        const leaf = context.register(context.obj({Names: [key, {D: [second.ref, 'XYZ', null, 45, 1.25]}]}));
-        catalog.set(PDFName.of('Names'), context.obj({Dests: {Kids: [leaf]}}));
+        const leaf = context.register(context.obj({ Names: [key, { D: [second.ref, 'XYZ', null, 45, 1.25] }] }));
+        catalog.set(PDFName.of('Names'), context.obj({ Dests: { Kids: [leaf] } }));
         const source = rangeBlob(await document.save());
         const wasm = await loadRangeWasmRunner();
-        const query = (query: TPdfViewerQuery) => wasm.run('readViewerData', {source, query});
-        const ref = {num: second.ref.objectNumber, gen: second.ref.generationNumber};
-        await expect(query({kind: 'document'})).resolves.toEqual({kind: 'document', pageCount: 2, hasLabels: true, hasDestinations: true});
-        await expect(query({kind: 'page', pageNumber: 2})).resolves.toEqual({
+        const query = (query: TPdfViewerQuery) => wasm.run('readViewerData', { source, query });
+        const ref = { num: second.ref.objectNumber, gen: second.ref.generationNumber };
+        await expect(query({ kind: 'document' })).resolves.toEqual({
+            kind: 'document',
+            pageCount: 2,
+            hasLabels: true,
+            hasDestinations: true,
+        });
+        await expect(query({ kind: 'page', pageNumber: 2 })).resolves.toEqual({
             kind: 'page',
             pageNumber: 2,
             ref,
@@ -636,61 +641,61 @@ describe('browser page-ops WASM fast path', () => {
             hasAnnotations: false,
             hasStructure: false,
         });
-        await expect(query({kind: 'labels'})).resolves.toEqual({kind: 'labels', labels: ['front-i', '7']});
-        await expect(query({kind: 'pageIndex', ref})).resolves.toEqual({kind: 'pageIndex', pageIndex: 1});
-        await expect(query({kind: 'pageIndex', ref: {...ref, gen: 5}})).resolves.toEqual({kind: 'pageIndex', pageIndex: null});
-        await expect(query({kind: 'destination', name: 'עמוד'})).resolves.toEqual({
+        await expect(query({ kind: 'labels' })).resolves.toEqual({ kind: 'labels', labels: ['front-i', '7'] });
+        await expect(query({ kind: 'pageIndex', ref })).resolves.toEqual({ kind: 'pageIndex', pageIndex: 1 });
+        await expect(query({ kind: 'pageIndex', ref: { ...ref, gen: 5 } })).resolves.toEqual({ kind: 'pageIndex', pageIndex: null });
+        await expect(query({ kind: 'destination', name: 'עמוד' })).resolves.toEqual({
             kind: 'destination',
-            destination: [ref, {name: 'XYZ'}, null, 45, 1.25],
+            destination: [ref, { name: 'XYZ' }, null, 45, 1.25],
         });
-        await expect(query({kind: 'destination', name: 'missing'})).resolves.toEqual({kind: 'destination', destination: null});
+        await expect(query({ kind: 'destination', name: 'missing' })).resolves.toEqual({ kind: 'destination', destination: null });
         expect(source.log.wholeReads).toBe(0);
     });
 
     it('keeps marked text and its position on a page that requires annotation compositing', async () => {
         const document = await PDFDocument.create();
-        const {context} = document;
+        const { context } = document;
         const page = document.addPage([200, 100]);
-        const font = context.register(context.obj({Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica'}));
+        const font = context.register(context.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica' }));
         document.catalog.set(PDFName.of('Lang'), context.register(PDFString.of('en')));
         page.node.set(
             PDFName.of('Resources'),
-            context.obj({Font: {F1: font}, Properties: {Text: context.register(context.obj({MCID: 7}))}}),
+            context.obj({ Font: { F1: font }, Properties: { Text: context.register(context.obj({ MCID: 7 })) } }),
         );
         page.node.set(
             PDFName.of('Contents'),
             context.register(context.flateStream('/P /Text BDC BT /F1 10 Tf 12 30 Td (Hello) Tj ET EMC')),
         );
-        page.node.set(PDFName.of('Annots'), context.obj([context.register(context.obj({Subtype: 'Square', Rect: [10, 20, 30, 40]}))]));
+        page.node.set(PDFName.of('Annots'), context.obj([context.register(context.obj({ Subtype: 'Square', Rect: [10, 20, 30, 40] }))]));
         const source = rangeBlob(await document.save());
         const wasm = await loadRangeWasmRunner();
-        const query = (query: TPdfViewerQuery) => wasm.run('readViewerData', {source, query});
-        await expect(query({kind: 'page', pageNumber: 1})).resolves.toMatchObject({hasAnnotations: true});
-        await expect(query({kind: 'text', pageNumber: 1, options: {includeMarkedContent: true}})).resolves.toMatchObject({
+        const query = (query: TPdfViewerQuery) => wasm.run('readViewerData', { source, query });
+        await expect(query({ kind: 'page', pageNumber: 1 })).resolves.toMatchObject({ hasAnnotations: true });
+        await expect(query({ kind: 'text', pageNumber: 1, options: { includeMarkedContent: true } })).resolves.toMatchObject({
             kind: 'text',
             content: {
                 lang: 'en',
                 items: [
-                    {type: 'beginMarkedContentProps', id: `p${page.ref.objectNumber}R_mc7`},
-                    {str: 'Hello', transform: [10, 0, 0, 10, 12, 30]},
-                    {type: 'endMarkedContent'},
+                    { type: 'beginMarkedContentProps', id: `p${page.ref.objectNumber}R_mc7` },
+                    { str: 'Hello', transform: [10, 0, 0, 10, 12, 30] },
+                    { type: 'endMarkedContent' },
                 ],
             },
         });
         // A Square without a normal appearance adds no text and must not
         // make the page unavailable to catalog or OCR probes.
-        await expect(query({kind: 'text', pageNumber: 1, options: {includeAnnotationText: true}})).resolves.toMatchObject({
+        await expect(query({ kind: 'text', pageNumber: 1, options: { includeAnnotationText: true } })).resolves.toMatchObject({
             kind: 'text',
-            content: {lang: 'en', items: [{str: 'Hello', transform: [10, 0, 0, 10, 12, 30]}]},
+            content: { lang: 'en', items: [{ str: 'Hello', transform: [10, 0, 0, 10, 12, 30] }] },
         });
         page.node.set(PDFName.of('Annots'), context.obj(42));
         const malformed = rangeBlob(await document.save());
         await expect(
             wasm.run('readViewerData', {
                 source: malformed,
-                query: {kind: 'text', pageNumber: 1, options: {includeAnnotationText: true}},
+                query: { kind: 'text', pageNumber: 1, options: { includeAnnotationText: true } },
             }),
-        ).resolves.toEqual({kind: 'unsupported'});
+        ).resolves.toEqual({ kind: 'unsupported' });
         expect(malformed.log.wholeReads).toBe(0);
         expect(source.log.wholeReads).toBe(0);
     });
@@ -698,16 +703,16 @@ describe('browser page-ops WASM fast path', () => {
     it('uses the same compact references for native page structure and extracted marked text', async () => {
         const source = rangeBlob(new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/pdf-text/tagged-prose-table.pdf'))));
         const wasm = await loadRangeWasmRunner();
-        const tree = await wasm.run('readViewerData', {source, query: {kind: 'structure', pageNumber: 1}});
+        const tree = await wasm.run('readViewerData', { source, query: { kind: 'structure', pageNumber: 1 } });
         const text = await wasm.run('readViewerData', {
             source,
-            query: {kind: 'text', pageNumber: 1, options: {includeMarkedContent: true}},
+            query: { kind: 'text', pageNumber: 1, options: { includeMarkedContent: true } },
         });
-        expect(tree).toMatchObject({kind: 'structure', tree: {role: 'Root', children: [{role: 'Table'}]}});
-        expect(text).toMatchObject({kind: 'text'});
+        expect(tree).toMatchObject({ kind: 'structure', tree: { role: 'Root', children: [{ role: 'Table' }] } });
+        expect(text).toMatchObject({ kind: 'text' });
         const owned = Array.from(JSON.stringify(tree).matchAll(/"id":"(p\d+R\d*_mc\d+)"/gu), (match) => match[1]);
         const marked = Array.from(JSON.stringify(text).matchAll(/"id":"(p\d+R\d*_mc\d+)"/gu), (match) => match[1]);
-        expect(owned).toEqual(Array.from({length: 24}, (_, index) => `p5R_mc${index}`));
+        expect(owned).toEqual(Array.from({ length: 24 }, (_, index) => `p5R_mc${index}`));
         expect(marked).toEqual(expect.arrayContaining(owned));
         expect(source.log.wholeReads).toBe(0);
     });
@@ -720,7 +725,7 @@ describe('browser page-ops WASM fast path', () => {
         );
         const wasm = await loadRangeWasmRunner();
         await expect(
-            wasm.run('readViewerData', {source, query: {kind: 'annotations', pageNumber: 1, intent: 'display'}}),
+            wasm.run('readViewerData', { source, query: { kind: 'annotations', pageNumber: 1, intent: 'display' } }),
         ).resolves.toMatchObject({
             kind: 'annotations',
             annotations: expect.arrayContaining([
@@ -743,32 +748,32 @@ describe('browser page-ops WASM fast path', () => {
                     doc.context.obj({
                         Subtype: 'Link',
                         Rect: [1, 1, 30, 30],
-                        A: {S: 'JavaScript', JS: PDFString.of('app.alert(1)')},
+                        A: { S: 'JavaScript', JS: PDFString.of('app.alert(1)') },
                     }),
                 ),
             ]),
         );
         const result = await wasm.run('readViewerData', {
             source: rangeBlob(await doc.save()),
-            query: {kind: 'annotations', pageNumber: 1, intent: 'any'},
+            query: { kind: 'annotations', pageNumber: 1, intent: 'any' },
         });
-        expect(result).toMatchObject({kind: 'annotations'});
+        expect(result).toMatchObject({ kind: 'annotations' });
         expect(JSON.stringify(result)).not.toMatch(/JavaScript|alert|action|url/u);
     });
 
     it('reuses glyph outlines and advances over invisible text and TJ adjustments', async () => {
         const document = await PDFDocument.create();
-        const {context} = document;
-        const font = context.register(context.obj({Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica'}));
+        const { context } = document;
+        const font = context.register(context.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica' }));
         const page = document.addPage([200, 100]);
-        page.node.set(PDFName.of('Resources'), context.obj({Font: {F1: font}}));
+        page.node.set(PDFName.of('Resources'), context.obj({ Font: { F1: font } }));
         page.node.set(
             PDFName.of('Contents'),
             context.register(context.flateStream('BT /F1 10 Tf 1 0 0 1 12 30 Tm [(AA) 120 (A)] TJ 3 Tr (A) Tj 0 Tr (A) Tj ET')),
         );
         const source = rangeBlob(await document.save());
         const wasm = await loadRangeWasmRunner();
-        const result = await wasm.run('readPageDisplayList', {source, pageNumber: 1});
+        const result = await wasm.run('readPageDisplayList', { source, pageNumber: 1 });
         if (!result || !('commands' in result) || !result.commands) {
             throw new Error('Expected a complete glyph display list');
         }
@@ -781,7 +786,7 @@ describe('browser page-ops WASM fast path', () => {
 
     it('binds an image to the correct Form resource dictionary and refuses unbalanced or recursive Forms', async () => {
         const document = await PDFDocument.create();
-        const {context} = document;
+        const { context } = document;
         const image = (values: number[]) =>
             context.register(
                 context.flateStream(new Uint8Array(values), {
@@ -805,31 +810,32 @@ describe('browser page-ops WASM fast path', () => {
                     Subtype: 'Form',
                     BBox: [0, 0, 1, 1],
                     Matrix: [3, 0, 0, 4, 10, 5],
-                    Resources: {XObject: {Im0: inner, ...(program === '/Fm Do' ? {Fm: form} : {})}},
+                    Resources: { XObject: { Im0: inner, ...(program === '/Fm Do' ? { Fm: form } : {}) } },
                 }),
             );
-            page.node.set(PDFName.of('Resources'), context.obj({XObject: {Im0: outer, Fm: form}}));
+            page.node.set(PDFName.of('Resources'), context.obj({ XObject: { Im0: outer, Fm: form } }));
             page.node.set(PDFName.of('Contents'), context.register(context.flateStream('/Im0 Do /Fm Do /Im0 Do')));
         }
         const source = rangeBlob(await document.save());
         const wasm = await loadRangeWasmRunner();
-        const read = (pageNumber: number) => wasm.run('readPageDisplayList', {source, pageNumber});
+        const read = (pageNumber: number) => wasm.run('readPageDisplayList', { source, pageNumber });
         const result = await read(1);
         if (!result || !('commands' in result) || !result.commands) {
             throw new Error('Expected a complete Form display list');
         }
         expect(result.commands.map((entry) => entry.op)).toEqual(['image', 'save', 'paint', 'image', 'restore', 'image']);
         expect(result.commands.filter((entry) => entry.op === 'image')).toMatchObject([
-            {resource: 'Im0', matrix: [1, 0, 0, 1, 0, 0]},
-            {resource: 'Fm/Im0', matrix: [3, 0, 0, 4, 10, 5]},
-            {resource: 'Im0', matrix: [1, 0, 0, 1, 0, 0]},
+            { resource: 'Im0', matrix: [1, 0, 0, 1, 0, 0] },
+            { resource: 'Fm/Im0', matrix: [3, 0, 0, 4, 10, 5] },
+            { resource: 'Im0', matrix: [1, 0, 0, 1, 0, 0] },
         ]);
-        const decode = (resource: string) => wasm.run('decodePageImage', {source, request: {resource, pageNumber: 1, width: 1, height: 1}});
-        await expect(decode('Im0')).resolves.toEqual({pixels: new Uint8Array([255, 0, 0, 255])});
-        await expect(decode('Fm/Im0')).resolves.toEqual({pixels: new Uint8Array([0, 255, 0, 255])});
-        await expect(decode('Fm/Fm/Im0')).resolves.toEqual({pixels: null});
-        await expect(read(2)).resolves.toEqual({commands: null});
-        await expect(read(3)).resolves.toEqual({commands: null});
+        const decode = (resource: string) =>
+            wasm.run('decodePageImage', { source, request: { resource, pageNumber: 1, width: 1, height: 1 } });
+        await expect(decode('Im0')).resolves.toEqual({ pixels: new Uint8Array([255, 0, 0, 255]) });
+        await expect(decode('Fm/Im0')).resolves.toEqual({ pixels: new Uint8Array([0, 255, 0, 255]) });
+        await expect(decode('Fm/Fm/Im0')).resolves.toEqual({ pixels: null });
+        await expect(read(2)).resolves.toEqual({ commands: null });
+        await expect(read(3)).resolves.toEqual({ commands: null });
         expect(source.log.wholeReads).toBe(0);
     });
 
@@ -865,7 +871,7 @@ describe('browser page-ops WASM fast path', () => {
                         modifiedAt: 'D:20261012000000Z',
                     })
                   : await wasm.append(data, {
-                        mutations: {pageCropRemovals: [requirePageIndex(0)]},
+                        mutations: { pageCropRemovals: [requirePageIndex(0)] },
                         modifiedAt: 'D:20261012000000Z',
                     });
         assertSuccessfulWasmMutation(result);
@@ -899,8 +905,8 @@ describe('browser page-ops WASM fast path', () => {
         const wasm = await loadWasmRunner();
         const result =
             operation === 'deletePages'
-                ? await wasm.structure({kind: 'delete', pages: [2]}, [data])
-                : await wasm.structure({kind: 'extract', pages: [1]}, [data]);
+                ? await wasm.structure({ kind: 'delete', pages: [2] }, [data])
+                : await wasm.structure({ kind: 'extract', pages: [1] }, [data]);
         assertSuccessfulWasmMutation(result);
         const output = await PDFDocument.load(result.data);
         expect(output.getPageCount()).toBe(1);
@@ -941,9 +947,9 @@ describe('browser page-ops WASM fast path', () => {
         for (const operation of ['extractPages', 'deletePages', 'reorderPages'] as const) {
             const result =
                 operation === 'reorderPages'
-                    ? await wasm.structure({kind: 'reorder', pages: [2, 1]}, [data])
+                    ? await wasm.structure({ kind: 'reorder', pages: [2, 1] }, [data])
                     : await wasm.structure(
-                          {kind: operation === 'extractPages' ? 'extract' : 'delete', pages: [operation === 'extractPages' ? 1 : 2]},
+                          { kind: operation === 'extractPages' ? 'extract' : 'delete', pages: [operation === 'extractPages' ? 1 : 2] },
                           [data],
                       );
             assertSuccessfulWasmMutation(result);
@@ -965,7 +971,7 @@ describe('browser page-ops WASM fast path', () => {
     });
 
     it('returns a reopenable source-free text appearance and its native fit', async () => {
-        const {run} = await loadWasmRunner();
+        const { run } = await loadWasmRunner();
         const result = await run('textBoxAppearance', {
             page: {
                 view: [0, 0, 200, 100],
@@ -996,7 +1002,7 @@ describe('browser page-ops WASM fast path', () => {
             throw new Error(`Expected source-free appearance: ${JSON.stringify(result)}`);
         }
         expect(result.textBoxes).toHaveLength(1);
-        expect(result.textBoxes[0]).toMatchObject({stableKey: 'browser-appearance'});
+        expect(result.textBoxes[0]).toMatchObject({ stableKey: 'browser-appearance' });
         expect(result.textBoxes[0]!.fittedFontSize).toBeGreaterThan(0);
         const pdf = await PDFDocument.load(result.data);
         const annotation = pdf.getPage(0).node.Annots()!.lookup(0, PDFDict);
@@ -1019,7 +1025,7 @@ describe('browser page-ops WASM fast path', () => {
                 Type: 'XObject',
                 Subtype: 'Form',
                 BBox: [0, 0, 120, 30],
-                Resources: {Font: {F1: font}},
+                Resources: { Font: { F1: font } },
             }),
         );
         const annotation = original.context.register(
@@ -1030,7 +1036,7 @@ describe('browser page-ops WASM fast path', () => {
                 NM: PDFString.of('original-box'),
                 Contents: PDFString.of('Original'),
                 DA: PDFString.of('/F1 12 Tf 0 0 0 rg'),
-                AP: {N: appearance},
+                AP: { N: appearance },
                 F: 4,
             }),
         );
@@ -1048,7 +1054,7 @@ describe('browser page-ops WASM fast path', () => {
         };
         const wasm = await loadWasmRunner();
         const edited = await wasm.append(source, {
-            mutations: normalizePdfNativeMutationSet({textBoxes: [mutation]}, 'Browser appearance edit'),
+            mutations: normalizePdfNativeMutationSet({ textBoxes: [mutation] }, 'Browser appearance edit'),
             modifiedAt: 'D:20261016000000Z',
         });
         if ('status' in edited) {
@@ -1061,7 +1067,7 @@ describe('browser page-ops WASM fast path', () => {
                     {
                         ...mutation,
                         text: 'Original',
-                        originalAppearance: {sourceAnnotationId: annotation.toString()},
+                        originalAppearance: { sourceAnnotationId: annotation.toString() },
                     },
                 ],
             },
@@ -1097,11 +1103,11 @@ describe('browser page-ops WASM fast path', () => {
     it.each([false, true])(
         'publishes a complete bounded note save, or no bytes when a continuation fails: %s',
         async (failContinuation) => {
-            const input = await createPdf({pageWidths: [200]});
+            const input = await createPdf({ pageWidths: [200] });
             const original = input.slice();
             const mutations = normalizePdfNativeMutationSet(
                 {
-                    freeTextNotes: Array.from({length: 257}, (_, index) => ({
+                    freeTextNotes: Array.from({ length: 257 }, (_, index) => ({
                         stableKey: `new-browser-note-${index}`,
                         pageIndex: failContinuation && index === 256 ? 1 : 0,
                         text: `Note ${index}`,
@@ -1122,7 +1128,7 @@ describe('browser page-ops WASM fast path', () => {
             });
             expect(input).toEqual(original);
             if (failContinuation) {
-                expect(result).toMatchObject({status: 'failed'});
+                expect(result).toMatchObject({ status: 'failed' });
                 expect(result).not.toHaveProperty('data');
                 return;
             }
@@ -1134,7 +1140,7 @@ describe('browser page-ops WASM fast path', () => {
             );
             const reopened = await PDFDocument.load(result.data);
             const annotations = reopened.getPage(0).node.lookup(PDFName.of('Annots'), PDFArray);
-            const texts = Array.from({length: annotations.size()}, (_, index) => annotations.lookup(index, PDFDict))
+            const texts = Array.from({ length: annotations.size() }, (_, index) => annotations.lookup(index, PDFDict))
                 .filter((annotation) => annotation.get(PDFName.of('Subtype')) === PDFName.of('Text'))
                 .map((annotation) => annotation.lookup(PDFName.of('Contents'), PDFString, PDFHexString).decodeText());
             expect(texts.sort()).toEqual(mutations.freeTextNotes!.map((note) => note.text).sort());
@@ -1142,7 +1148,7 @@ describe('browser page-ops WASM fast path', () => {
     );
 
     it('fails an append whose file reads its appended revision back short instead of hashing a zero-filled tail', async () => {
-        const input = await createPdf({pageWidths: [200]});
+        const input = await createPdf({ pageWidths: [200] });
         await loadWasmRunner();
         const engine = await import('@app/platform/browser/pdfPageEngine');
         let buffer = input.slice();
@@ -1172,7 +1178,7 @@ describe('browser page-ops WASM fast path', () => {
 
         await expect(
             engine.appendPdfMutations(file, base, {
-                mutations: {pageRotations: [{pageIndex: requirePageIndex(0), angle: 90}]},
+                mutations: { pageRotations: [{ pageIndex: requirePageIndex(0), angle: 90 }] },
                 modifiedAt: 'D:20261201000000Z',
             }),
         ).rejects.toThrow('The document ended before its cross-reference said');
@@ -1187,7 +1193,7 @@ describe('browser page-ops WASM fast path', () => {
             const streamRef = pdfDoc.context.register(pdfDoc.context.stream(pageComment));
             added.node.set(PDFName.of('Contents'), streamRef);
         }
-        const input = await pdfDoc.save({useObjectStreams: false});
+        const input = await pdfDoc.save({ useObjectStreams: false });
         await loadWasmRunner();
         const engine = await import('@app/platform/browser/pdfPageEngine');
         const base = input.byteLength;
@@ -1222,7 +1228,7 @@ describe('browser page-ops WASM fast path', () => {
         // Multi-block prefix append produces byte-identical output and exact digest under fixed trailer /ID entropy.
         const rotated = makeGrowableFile(input);
         const rotationRequest = {
-            mutations: {pageRotations: [{pageIndex: requirePageIndex(0), angle: 90 as const}]},
+            mutations: { pageRotations: [{ pageIndex: requirePageIndex(0), angle: 90 as const }] },
             modifiedAt: 'D:20261201000000Z',
         };
         const randomSpy = vi
@@ -1260,11 +1266,11 @@ describe('browser page-ops WASM fast path', () => {
         // Multi-chunk continuation reads newly appended bytes past `base` live across chunks.
         const notes = normalizePdfNativeMutationSet(
             {
-                freeTextNotes: Array.from({length: 257}, (_, index) => ({
+                freeTextNotes: Array.from({ length: 257 }, (_, index) => ({
                     stableKey: `multi-block-note-${index}`,
                     pageIndex: index % 128,
                     text: `Multi-block note ${index}`,
-                    markerRect: {left: 0.1, top: 0.1, width: 0.1, height: 0.1},
+                    markerRect: { left: 0.1, top: 0.1, width: 0.1, height: 0.1 },
                 })),
             },
             'Multi-block continuation notes',
@@ -1368,7 +1374,7 @@ describe('browser page-ops WASM fast path', () => {
             }),
         );
         unreadable.pushOperators(drawObject(unreadable.node.newXObject('F', form)));
-        const data = await pdfDocument.save({useObjectStreams: false});
+        const data = await pdfDocument.save({ useObjectStreams: false });
 
         const inspected = await wasm.run('inspectScanCleanupPdf', {
             data,
@@ -1452,7 +1458,7 @@ describe('browser page-ops WASM fast path', () => {
         const render = (renderBox: 'viewport' | 'cropBox') =>
             wasm.run('renderScanCleanupRaster', {
                 source,
-                request: {pageNumber: 1, dpi: 150, renderBox, includeAnnotations: true, maxPixels: 3_000_000},
+                request: { pageNumber: 1, dpi: 150, renderBox, includeAnnotations: true, maxPixels: 3_000_000 },
             });
 
         // PDF.js first computes 150 / 72. Multiplying 792 by that scale gives 1650.0000000000002.
@@ -1460,13 +1466,13 @@ describe('browser page-ops WASM fast path', () => {
         if (isBrowserPageOpsWasmFailure(viewport)) {
             throw new Error(viewport.error.message);
         }
-        expect(viewport.report).toMatchObject({status: 'rendered', width: 1275, height: 1651});
+        expect(viewport.report).toMatchObject({ status: 'rendered', width: 1275, height: 1651 });
         expect(viewport.data.length).toBe('P6\n1275 1651\n255\n'.length + 1275 * 1651 * 3);
         const scan = await render('cropBox');
         if (isBrowserPageOpsWasmFailure(scan)) {
             throw new Error(scan.error.message);
         }
-        expect(scan.report).toMatchObject({status: 'rendered', width: 1275, height: 1650});
+        expect(scan.report).toMatchObject({ status: 'rendered', width: 1275, height: 1650 });
         expect(source.log.wholeReads).toBe(0);
     });
 
@@ -1496,7 +1502,7 @@ describe('browser page-ops WASM fast path', () => {
             const source = rangeBlob(await pdf.save());
             const result = await wasm.run('renderScanCleanupRaster', {
                 source,
-                request: {pageNumber: 1, dpi, renderBox: 'viewport', includeAnnotations: true, nativeSamplesOnly: true, maxPixels: 32},
+                request: { pageNumber: 1, dpi, renderBox: 'viewport', includeAnnotations: true, nativeSamplesOnly: true, maxPixels: 32 },
             });
             expect(source.log.wholeReads).toBe(0);
             if (isBrowserPageOpsWasmFailure(result)) {
@@ -1505,10 +1511,10 @@ describe('browser page-ops WASM fast path', () => {
             return result;
         };
         const expected = Uint8Array.from([...new TextEncoder().encode('P6\n4 2\n255\n'), ...Array.from(samples).flatMap((v) => [v, v, v])]);
-        expect(await render(0)).toEqual({report: renderedReportOf(expected), data: expected});
+        expect(await render(0)).toEqual({ report: renderedReportOf(expected), data: expected });
         expect((await render(0, 144)).report.status).toBe('unsupported');
         expect((await render(1)).report.status).toBe('unsupported');
-        page.node.addAnnot(pdf.context.register(pdf.context.obj({Type: 'Annot', Subtype: 'Square', Rect: [0, 0, 2, 1]})));
+        page.node.addAnnot(pdf.context.register(pdf.context.obj({ Type: 'Annot', Subtype: 'Square', Rect: [0, 0, 2, 1] })));
         expect((await render(0)).report.status).toBe('unsupported');
     });
 
@@ -1523,7 +1529,7 @@ describe('browser page-ops WASM fast path', () => {
         const wasm = await loadRangeWasmRunner();
         const result = await wasm.run('renderScanCleanupRaster', {
             source: rangeBlob(await pdf.save()),
-            request: {pageNumber: 1, dpi: 96, renderBox: 'cropBox', maxPixels: 1_000_000},
+            request: { pageNumber: 1, dpi: 96, renderBox: 'cropBox', maxPixels: 1_000_000 },
         });
         if (isBrowserPageOpsWasmFailure(result)) {
             throw new Error(result.error.message);
@@ -1566,7 +1572,7 @@ describe('browser page-ops WASM fast path', () => {
         const pdfDocument = await PDFDocument.load(await readFile(join(fixture, 'input.pdf')));
         for (const [, object] of pdfDocument.context.enumerateIndirectObjects()) {
             if (object instanceof PDFRawStream && object.dict.get(PDFName.of('Subtype')) === PDFName.of('Image')) {
-                object.dict.set(PDFName.of('DecodeParms'), pdfDocument.context.obj({ColorTransform: 1}));
+                object.dict.set(PDFName.of('DecodeParms'), pdfDocument.context.obj({ ColorTransform: 1 }));
             }
         }
         const wasm = await loadRangeWasmRunner();
@@ -1584,7 +1590,7 @@ describe('browser page-ops WASM fast path', () => {
         if (isBrowserPageOpsWasmFailure(rendered)) {
             throw new Error(`raster failed: ${rendered.error.message}`);
         }
-        expect(rendered.report).toMatchObject({status: 'rendered', compatibility: 'near'});
+        expect(rendered.report).toMatchObject({ status: 'rendered', compatibility: 'near' });
     });
 
     it('fails a scan raster whose JPEG libjpeg rejects, and paints the next page with a fresh engine', async () => {
@@ -1616,12 +1622,12 @@ describe('browser page-ops WASM fast path', () => {
         // running out and loads a fresh one.
         expect(failed).toMatchObject({
             status: 'failed',
-            error: {code: 'too-large'},
+            error: { code: 'too-large' },
         });
         if (isBrowserPageOpsWasmFailure(rendered)) {
             throw new Error(`raster failed: ${rendered.error.message}`);
         }
-        expect(rendered.report).toMatchObject({status: 'rendered', compatibility: 'exact'});
+        expect(rendered.report).toMatchObject({ status: 'rendered', compatibility: 'exact' });
     });
 
     it('reports a page with vector content unsupported, for PDF.js to paint', async () => {
@@ -1646,7 +1652,7 @@ describe('browser page-ops WASM fast path', () => {
         if (isBrowserPageOpsWasmFailure(rendered)) {
             throw new Error(`raster failed: ${rendered.error.message}`);
         }
-        expect(rendered.report).toEqual({status: 'unsupported', unsupported: expect.any(String), reason: expect.any(String)});
+        expect(rendered.report).toEqual({ status: 'unsupported', unsupported: expect.any(String), reason: expect.any(String) });
         expect(rendered.data.byteLength).toBe(0);
     });
 
@@ -1714,14 +1720,14 @@ describe('browser page-ops WASM fast path', () => {
 
         expect(result).toMatchObject({
             status: 'failed',
-            error: {code: 'needs-password'},
+            error: { code: 'needs-password' },
         });
     });
 
     it('parses reachable FreeText and Popup entries through the writer WASM operation', async () => {
         const data = new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/electron/freetext-lifecycle-test.pdf')));
         const wasm = await loadWasmRunner();
-        const result = await wasm.run('parseAnnotations', {source: new Blob([data])});
+        const result = await wasm.run('parseAnnotations', { source: new Blob([data]) });
         expect(result).not.toBeNull();
         if (result === null || 'status' in result) {
             throw new Error('Expected annotation parse WASM output');
@@ -1741,12 +1747,12 @@ describe('browser page-ops WASM fast path', () => {
     it('decodes annotation parse output of any total size and keeps the desktop entry limit', async () => {
         const data = new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/electron/freetext-lifecycle-test.pdf')));
         const wasm = await loadWasmRunner();
-        const result = await wasm.run('parseAnnotations', {source: new Blob([data])});
+        const result = await wasm.run('parseAnnotations', { source: new Blob([data]) });
         if (result === null || 'status' in result) {
             throw new Error('Expected annotation parse WASM output');
         }
         const [header, firstChunk] = new TextDecoder().decode(result.data).split('\n');
-        const note = (JSON.parse(firstChunk!) as {entries: Array<Record<string, unknown>>}).entries[0]!;
+        const note = (JSON.parse(firstChunk!) as { entries: Array<Record<string, unknown>> }).entries[0]!;
         const output = (entryCount: number, entriesPerLine: number, entry: unknown = note) => {
             const lines = [header!];
             for (let offset = 0; offset < entryCount; offset += entriesPerLine) {
@@ -1794,13 +1800,13 @@ describe('browser page-ops WASM fast path', () => {
             cropSecondPage: true,
             rotateSecondPage: true,
         });
-        const insertionPdf = await createPdf({pageWidths: [500]});
+        const insertionPdf = await createPdf({ pageWidths: [500] });
 
         const wasm = await loadWasmRunner();
-        const wasmDelete = await wasm.structure({kind: 'delete', pages: [2]}, [basePdf]);
-        const wasmExtract = await wasm.structure({kind: 'extract', pages: [3, 1]}, [basePdf]);
-        const wasmReorder = await wasm.structure({kind: 'reorder', pages: [3, 1, 2]}, [basePdf]);
-        const wasmInsert = await wasm.structure({kind: 'insert', afterPage: 1}, [basePdf, insertionPdf]);
+        const wasmDelete = await wasm.structure({ kind: 'delete', pages: [2] }, [basePdf]);
+        const wasmExtract = await wasm.structure({ kind: 'extract', pages: [3, 1] }, [basePdf]);
+        const wasmReorder = await wasm.structure({ kind: 'reorder', pages: [3, 1, 2] }, [basePdf]);
+        const wasmInsert = await wasm.structure({ kind: 'insert', afterPage: 1 }, [basePdf, insertionPdf]);
         const wasmRotate = await wasm.append(basePdf, {
             mutations: {
                 pageRotations: [
@@ -1831,7 +1837,7 @@ describe('browser page-ops WASM fast path', () => {
             modifiedAt: 'D:20261012000000Z',
         });
         const wasmRemoveCrop = await wasm.append(basePdf, {
-            mutations: {pageCropRemovals: [requirePageIndex(1)]},
+            mutations: { pageCropRemovals: [requirePageIndex(1)] },
             modifiedAt: 'D:20261012000000Z',
         });
         const wasmGeometry = await wasm.run('getPageGeometry', {
@@ -1956,21 +1962,21 @@ describe('browser page-ops WASM fast path', () => {
 
     it('preserves outlines and remaps page labels across browser page operations', async () => {
         const basePdf = await createMetadataPdf();
-        const insertionPdf = await createPdf({pageWidths: [500]});
+        const insertionPdf = await createPdf({ pageWidths: [500] });
         const wasm = await loadWasmRunner();
         const operations = [
             {
-                result: await wasm.structure({kind: 'delete', pages: [2]}, [basePdf]),
+                result: await wasm.structure({ kind: 'delete', pages: [2] }, [basePdf]),
                 labels: ['1', 'II'],
                 destinationPage: 2,
             },
             {
-                result: await wasm.structure({kind: 'reorder', pages: [3, 1, 2]}, [basePdf]),
+                result: await wasm.structure({ kind: 'reorder', pages: [3, 1, 2] }, [basePdf]),
                 labels: ['II', '1', 'I'],
                 destinationPage: 1,
             },
             {
-                result: await wasm.structure({kind: 'insert', afterPage: 1}, [basePdf, insertionPdf]),
+                result: await wasm.structure({ kind: 'insert', afterPage: 1 }, [basePdf, insertionPdf]),
                 // The unlabelled inserted page continues the range it lands in.
                 labels: ['1', '2', 'I', 'II'],
                 destinationPage: 4,
@@ -1989,10 +1995,10 @@ describe('browser page-ops WASM fast path', () => {
     it('reads catalog and conformance and merges N documents through EPPO v3', async () => {
         const sourcePdf = await createMetadataPdf();
         const sourceSnapshot = sourcePdf.slice();
-        const secondPdf = await createPdf({pageWidths: [500]});
+        const secondPdf = await createPdf({ pageWidths: [500] });
         const wasm = await loadWasmRunner();
 
-        const catalogResult = await wasm.run('readCatalog', {source: new Blob([sourcePdf])});
+        const catalogResult = await wasm.run('readCatalog', { source: new Blob([sourcePdf]) });
         expect(catalogResult).toEqual({
             bookmarks: [
                 {
@@ -2025,7 +2031,7 @@ describe('browser page-ops WASM fast path', () => {
             ],
         });
 
-        const conformanceResult = await wasm.run('conformance', {source: new Blob([sourcePdf])});
+        const conformanceResult = await wasm.run('conformance', { source: new Blob([sourcePdf]) });
         expect(conformanceResult).toEqual({
             isSigned: false,
             isEncrypted: false,
@@ -2040,29 +2046,29 @@ describe('browser page-ops WASM fast path', () => {
 
         const xfaPdf = await PDFDocument.load(sourcePdf);
         xfaPdf.catalog.set(PDFName.of('NeedsRendering'), xfaPdf.context.register(xfaPdf.context.obj(true)));
-        xfaPdf.catalog.set(PDFName.of('AcroForm'), xfaPdf.context.obj({Fields: [], XFA: PDFString.of('<xdp/>')}));
-        expect(await wasm.run('conformance', {source: new Blob([new Uint8Array(await xfaPdf.save())])})).toMatchObject({
+        xfaPdf.catalog.set(PDFName.of('AcroForm'), xfaPdf.context.obj({ Fields: [], XFA: PDFString.of('<xdp/>') }));
+        expect(await wasm.run('conformance', { source: new Blob([new Uint8Array(await xfaPdf.save())]) })).toMatchObject({
             hasAcroForm: true,
             hasXfa: true,
             hasAcroFormFields: false,
             needsRendering: true,
         });
 
-        const field = xfaPdf.context.register(xfaPdf.context.obj({FT: 'Tx', T: PDFString.of('Customer')}));
+        const field = xfaPdf.context.register(xfaPdf.context.obj({ FT: 'Tx', T: PDFString.of('Customer') }));
         xfaPdf.catalog.delete(PDFName.of('NeedsRendering'));
-        xfaPdf.catalog.set(PDFName.of('AcroForm'), xfaPdf.context.obj({Fields: [field], XFA: PDFString.of('<xdp/>')}));
-        expect(await wasm.run('conformance', {source: new Blob([new Uint8Array(await xfaPdf.save())])})).toMatchObject({
+        xfaPdf.catalog.set(PDFName.of('AcroForm'), xfaPdf.context.obj({ Fields: [field], XFA: PDFString.of('<xdp/>') }));
+        expect(await wasm.run('conformance', { source: new Blob([new Uint8Array(await xfaPdf.save())]) })).toMatchObject({
             hasAcroForm: true,
             hasXfa: true,
             hasAcroFormFields: true,
             needsRendering: false,
         });
 
-        const mergedResult = await wasm.structure({kind: 'merge'}, [sourcePdf, secondPdf]);
+        const mergedResult = await wasm.structure({ kind: 'merge' }, [sourcePdf, secondPdf]);
         assertSuccessfulWasmMutation(mergedResult);
         expect(mergedResult.pageCount).toBe(4);
         const merged = await PDFDocument.load(mergedResult.data);
-        const mergedCatalog = await wasm.run('readCatalog', {source: new Blob([mergedResult.data])});
+        const mergedCatalog = await wasm.run('readCatalog', { source: new Blob([mergedResult.data]) });
         expect(mergedCatalog).toMatchObject({
             bookmarks: [
                 {
@@ -2084,7 +2090,7 @@ describe('browser page-ops WASM fast path', () => {
                     pageIndex: 1,
                     style: 'R',
                 },
-                {pageIndex: 3},
+                { pageIndex: 3 },
             ],
         });
         expect(readOutlineDestination(merged).objectNumber).toBe(merged.getPage(2).ref.objectNumber);
@@ -2107,7 +2113,7 @@ describe('browser page-ops WASM fast path', () => {
             },
         ]);
         const wasm = await loadWasmRunner();
-        const catalog = await wasm.run('readCatalog', {source: new Blob([data.slice()])});
+        const catalog = await wasm.run('readCatalog', { source: new Blob([data.slice()]) });
         if (catalog === null || 'status' in catalog) {
             throw new Error('Expected a successful browser page-ops catalog read');
         }
@@ -2124,7 +2130,7 @@ describe('browser page-ops WASM fast path', () => {
         const data = await createOutlinePdf((pdfDocument, pages) => {
             pdfDocument.catalog.set(
                 PDFName.of('Names'),
-                pdfDocument.context.obj({Dests: {Names: [PDFHexString.fromText('caf\u00e9'), [pages[2], PDFName.of('FitH'), null]]}}),
+                pdfDocument.context.obj({ Dests: { Names: [PDFHexString.fromText('caf\u00e9'), [pages[2], PDFName.of('FitH'), null]] } }),
             );
             return [
                 {
@@ -2153,7 +2159,7 @@ describe('browser page-ops WASM fast path', () => {
         const data = await createOutlinePdf((pdfDocument, pages) => {
             pdfDocument.catalog.set(
                 PDFName.of('Names'),
-                pdfDocument.context.obj({Dests: {Names: [key, [pages[2], PDFName.of('FitH'), null]]}}),
+                pdfDocument.context.obj({ Dests: { Names: [key, [pages[2], PDFName.of('FitH'), null]] } }),
             );
             return [
                 {
@@ -2178,7 +2184,7 @@ describe('browser page-ops WASM fast path', () => {
             .toString();
         expect(treeKey).toBe(key.toString());
         expect((await readOutlineTargets(saved))[1]!.dest).toBe(treeKey);
-        const reread = await (await loadWasmRunner()).run('readCatalog', {source: new Blob([saved])});
+        const reread = await (await loadWasmRunner()).run('readCatalog', { source: new Blob([saved]) });
         if (reread === null || 'status' in reread) {
             throw new Error('Expected a successful browser page-ops catalog read');
         }
@@ -2337,7 +2343,7 @@ describe('browser page-ops WASM fast path', () => {
             ],
         });
         expect(split.pageCount).toBe(3);
-        expect(split.report).toEqual({textOmittedSourcePages: []});
+        expect(split.report).toEqual({ textOmittedSourcePages: [] });
         expect((await summarizePdf(split.data)).map((page) => Math.round((page.cropBox ?? page.mediaBox).width))).toEqual([100, 100, 200]);
 
         // Cleaned output pages carry no text until the overlay copies it.
@@ -2362,7 +2368,7 @@ describe('browser page-ops WASM fast path', () => {
             ],
         });
         expect(overlaid.pageCount).toBe(3);
-        expect(overlaid.report).toEqual({textOmittedSourcePages: []});
+        expect(overlaid.report).toEqual({ textOmittedSourcePages: [] });
         const output = await PDFDocument.load(overlaid.data);
         const info = output.context.lookup(output.context.trailerInfo.Info, PDFDict);
         expect(info.lookup(PDFName.of('EVBScanCleanup'), PDFString).decodeText()).toBe('54455354');
@@ -2404,7 +2410,7 @@ describe('browser page-ops WASM fast path', () => {
                 data: Uint8Array;
                 report: {
                     pages: number[];
-                    images: Array<{outcome: string; objectNumber: number; sourceBytes: number; recompressedBytes: number}>;
+                    images: Array<{ outcome: string; objectNumber: number; sourceBytes: number; recompressedBytes: number }>;
                 };
             };
 
@@ -2461,15 +2467,15 @@ describe('browser page-ops WASM fast path', () => {
         page.node.set(
             PDFName.of('Resources'),
             source.context.obj({
-                XObject: {Scan: image.ref},
-                Properties: {Hidden: layer},
+                XObject: { Scan: image.ref },
+                Properties: { Hidden: layer },
             }),
         );
         source.catalog.set(
             PDFName.of('OCProperties'),
             source.context.obj({
                 OCGs: [layer],
-                D: {OFF: [layer]},
+                D: { OFF: [layer] },
             }),
         );
         const data = new Uint8Array(await source.save());
@@ -2491,7 +2497,7 @@ describe('browser page-ops WASM fast path', () => {
                 },
                 [new Uint8Array(await replacement.save())],
             ),
-        ) as {length: number; data: Uint8Array; report: {pages: Array<{outcome: string}>}};
+        ) as { length: number; data: Uint8Array; report: { pages: Array<{ outcome: string }> } };
         expect(result.report.pages[0]?.outcome).toBe(outcome);
         expect(result.length).toBe(0);
         expect(result.data.byteLength).toBe(0);
@@ -2531,7 +2537,7 @@ describe('browser page-ops WASM fast path', () => {
         const replaced = requireAppended(await runAppendedRevision('replacePageImagesFile', data, instructions, [replacementData])) as {
             length: number;
             data: Uint8Array;
-            report: {pages: Array<{outcome: string}>};
+            report: { pages: Array<{ outcome: string }> };
         };
         expect(replaced.report.pages.map((page) => page.outcome)).toEqual(['replaced']);
         expect(replaced.length).toBe(replaced.data.byteLength);
@@ -2543,7 +2549,7 @@ describe('browser page-ops WASM fast path', () => {
 
         await expect(runAppendedRevision('replacePageImagesFile', data, instructions)).resolves.toMatchObject({
             status: 'failed',
-            error: {message: expect.stringContaining('does not carry')},
+            error: { message: expect.stringContaining('does not carry') },
         });
         const core = await loadCoreWithWasm();
         await expect(
@@ -2560,19 +2566,19 @@ describe('browser page-ops WASM fast path', () => {
     });
 
     it('rejects delete-all through native page-ops WASM before saving a zero-page PDF', async () => {
-        const basePdf = await createPdf({pageWidths: [200]});
+        const basePdf = await createPdf({ pageWidths: [200] });
         const wasm = await loadWasmRunner();
 
-        expect(await wasm.structure({kind: 'delete', pages: [1]}, [basePdf])).toMatchObject({
+        expect(await wasm.structure({ kind: 'delete', pages: [1] }, [basePdf])).toMatchObject({
             status: 'failed',
-            error: {message: 'deletePages: cannot delete every page'},
+            error: { message: 'deletePages: cannot delete every page' },
         });
     });
     it.each(['success', 'native-error', 'throw', 'malformed-success'] as const)(
         'clears encoded password bytes before releasing WASM memory on %s',
         async (outcome) => {
             vi.resetModules();
-            vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
+            vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
             vi.stubGlobal(
                 'fetch',
                 vi.fn(async () => new Response(new ArrayBuffer(8))),
@@ -2636,9 +2642,9 @@ describe('browser page-ops WASM fast path', () => {
             });
             vi.stubGlobal('WebAssembly', {
                 Memory: NativeWebAssembly.Memory,
-                instantiate: vi.fn(async () => ({instance: {exports: wasm.exports}})),
+                instantiate: vi.fn(async () => ({ instance: { exports: wasm.exports } })),
             });
-            const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+            const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
             const result = await tryRunBrowserPageOpsWithWasm('decrypt', {
                 source: new Blob([new Uint8Array([1])]),
                 password,
@@ -2652,7 +2658,7 @@ describe('browser page-ops WASM fast path', () => {
                           wasEncrypted: false,
                           revision: null,
                       }
-                    : {status: 'failed'},
+                    : { status: 'failed' },
             );
             expect(encodedBefore).toEqual(passwordBytes);
             expect(encodedAtRelease).toEqual(new Uint8Array(passwordBytes.byteLength));
@@ -2664,7 +2670,7 @@ describe('browser page-ops WASM fast path', () => {
         // Two revisions whose files differ only in their pixels: the engine knows a session by its source's
         // length, so an ID must be closed before any other revision may use it (and the browser never reuses one).
         const buildRevision = async (shade: number) => {
-            const pdfDocument = await PDFDocument.create({updateMetadata: false});
+            const pdfDocument = await PDFDocument.create({ updateMetadata: false });
             const page = pdfDocument.addPage([72, 72]);
             const image = pdfDocument.context.register(
                 pdfDocument.context.stream(new Uint8Array(8 * 8).fill(shade), {
@@ -2678,7 +2684,7 @@ describe('browser page-ops WASM fast path', () => {
             );
             page.node.setXObject(PDFName.of('Im0'), image);
             page.node.set(PDFName.of('Contents'), pdfDocument.context.register(pdfDocument.context.stream('q 72 0 0 72 0 0 cm /Im0 Do Q')));
-            return new Uint8Array(await pdfDocument.save({useObjectStreams: false}));
+            return new Uint8Array(await pdfDocument.save({ useObjectStreams: false }));
         };
         const dark = await buildRevision(0x20);
         const light = await buildRevision(0xd0);
@@ -2686,11 +2692,11 @@ describe('browser page-ops WASM fast path', () => {
         expect(dark).not.toEqual(light);
         const wasm = await loadRangeWasmRunner();
         const engine = await import('@app/platform/browser/pdfPageEngine');
-        const request = {pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 1_000_000} as const;
+        const request = { pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 1_000_000 } as const;
         const render = async (bytes: Uint8Array, sessionId?: number) => {
             const rendered = await wasm.run('renderScanCleanupRaster', {
                 source: rangeBlob(bytes),
-                ...(sessionId === undefined ? {} : {sessionId}),
+                ...(sessionId === undefined ? {} : { sessionId }),
                 request,
             });
             if (isBrowserPageOpsWasmFailure(rendered) || rendered.report.status !== 'rendered') {
@@ -2703,7 +2709,7 @@ describe('browser page-ops WASM fast path', () => {
         expect(darkRaster).not.toEqual(lightRaster);
 
         expect(await render(dark, 21)).toEqual(darkRaster);
-        expect(isBrowserPageOpsWasmFailure(await engine.inspectScanCleanupPdfFile({closeSession: 21}))).toBe(false);
+        expect(isBrowserPageOpsWasmFailure(await engine.inspectScanCleanupPdfFile({ closeSession: 21 }))).toBe(false);
         expect(await render(light, 21)).toEqual(lightRaster);
         // A second revision under its own ID never meets the first's parse.
         expect(await render(dark, 22)).toEqual(darkRaster);
@@ -2719,10 +2725,10 @@ describe('browser page-ops WASM fast path', () => {
 
         const result = await wasm.run('renderScanCleanupRaster', {
             source,
-            request: {pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 4_000_000},
+            request: { pageNumber: 1, dpi: 72, renderBox: 'cropBox', maxPixels: 4_000_000 },
         });
 
-        expect(result).toMatchObject({status: 'failed', error: {code: 'invalid-request'}});
+        expect(result).toMatchObject({ status: 'failed', error: { code: 'invalid-request' } });
         expect(source.log.wholeReads).toBe(0);
         expect(source.log.slices).toHaveLength(0);
     });
@@ -2763,18 +2769,18 @@ describe('browser page-ops WASM fast path', () => {
             [3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Resources << >> >>'],
         ]);
         const countOverBlob = new Blob([countOverBytes]);
-        expect(await wasm.run('appendAdmission', {source: countOverBlob})).toEqual({
+        expect(await wasm.run('appendAdmission', { source: countOverBlob })).toEqual({
             verdict: 'repairable',
             repairKind: 'page-tree',
             reason: expect.stringContaining('root /Count'),
         });
-        const repaired = await wasm.run('repairPageTree', {source: countOverBlob});
+        const repaired = await wasm.run('repairPageTree', { source: countOverBlob });
         expect(isBrowserPageOpsWasmFailure(repaired)).toBe(false);
         if (!isBrowserPageOpsWasmFailure(repaired)) {
             expect(repaired.pageCount).toBe(1);
             expect(repaired.data.byteLength).toBeGreaterThan(0);
             const composed = new Blob([countOverBlob, repaired.data as Uint8Array<ArrayBuffer>]);
-            expect(await wasm.run('appendAdmission', {source: composed})).toEqual({
+            expect(await wasm.run('appendAdmission', { source: composed })).toEqual({
                 verdict: 'appendable',
                 reason: null,
             });
@@ -2789,14 +2795,14 @@ describe('browser page-ops WASM fast path', () => {
             [3],
         );
         const soleFreeBlob = new Blob([soleFreeBytes]);
-        expect(await wasm.run('appendAdmission', {source: soleFreeBlob})).toEqual({
+        expect(await wasm.run('appendAdmission', { source: soleFreeBlob })).toEqual({
             verdict: 'repairable',
             repairKind: 'page-tree',
             reason: expect.stringContaining('invalid or null'),
         });
-        expect(await wasm.run('repairPageTree', {source: soleFreeBlob})).toEqual({
+        expect(await wasm.run('repairPageTree', { source: soleFreeBlob })).toEqual({
             status: 'failed',
-            error: expect.objectContaining({code: 'no-pages'}),
+            error: expect.objectContaining({ code: 'no-pages' }),
         });
     });
 
@@ -2835,7 +2841,7 @@ describe('browser page-ops WASM fast path', () => {
 
         // Reorder preserves ID[0] and mints a fresh non-zero 16-byte ID[1].
         const wasm1 = await loadWasmRunner();
-        const reordered = await wasm1.structure({kind: 'reorder', pages: [2, 1]}, [sourceBytes]);
+        const reordered = await wasm1.structure({ kind: 'reorder', pages: [2, 1] }, [sourceBytes]);
         assertSuccessfulWasmMutation(reordered);
         const [reordId0, reordId1] = readLastTrailerIds(reordered.data);
         expect(reordId0).toBe(srcId0);
@@ -2844,10 +2850,10 @@ describe('browser page-ops WASM fast path', () => {
         expect(reordId1).not.toBe(srcId1);
 
         // Two extracts across fresh WASM module instances produce distinct non-zero 16-byte equal pairs.
-        const ext1 = await wasm1.structure({kind: 'extract', pages: [1]}, [sourceBytes]);
+        const ext1 = await wasm1.structure({ kind: 'extract', pages: [1] }, [sourceBytes]);
         assertSuccessfulWasmMutation(ext1);
         const wasm2 = await loadWasmRunner();
-        const ext2 = await wasm2.structure({kind: 'extract', pages: [1]}, [sourceBytes]);
+        const ext2 = await wasm2.structure({ kind: 'extract', pages: [1] }, [sourceBytes]);
         assertSuccessfulWasmMutation(ext2);
         const [ext1Id0, ext1Id1] = readLastTrailerIds(ext1.data);
         const [ext2Id0, ext2Id1] = readLastTrailerIds(ext2.data);
@@ -2864,7 +2870,7 @@ describe('browser page-ops WASM fast path', () => {
         // Indirect /ID array and indirect first element preserve ID[0] across browser targeted rotation.
         const indId0 = '00ff01aa';
         const indId1 = '987654';
-        const {appendPdfMutationsToBytes} = await import('@app/platform/browser/pdfPageEngine');
+        const { appendPdfMutationsToBytes } = await import('@app/platform/browser/pdfPageEngine');
         for (const indirectElement of [false, true]) {
             const indChunks = [
                 '%PDF-1.4\n%\xE2\xE3\xCF\xD3\n',
@@ -2890,7 +2896,7 @@ describe('browser page-ops WASM fast path', () => {
             indChunks.push(x);
             const indBytes = new Uint8Array(Buffer.from(indChunks.join(''), 'latin1'));
             const rotated = await appendPdfMutationsToBytes(indBytes, {
-                mutations: normalizePdfNativeMutationSet({pageRotations: [{pageIndex: requirePageIndex(0), angle: 90}]}, 'test'),
+                mutations: normalizePdfNativeMutationSet({ pageRotations: [{ pageIndex: requirePageIndex(0), angle: 90 }] }, 'test'),
                 modifiedAt: 'D:20261203000000Z',
             });
             expect(isBrowserPageOpsWasmFailure(rotated)).toBe(false);
@@ -2907,10 +2913,10 @@ describe('browser page-ops WASM fast path', () => {
             throw new Error('entropy unavailable');
         });
         try {
-            const failed = await wasm2.structure({kind: 'extract', pages: [1]}, [sourceBytes]);
+            const failed = await wasm2.structure({ kind: 'extract', pages: [1] }, [sourceBytes]);
             expect(failed).toEqual({
                 status: 'failed',
-                error: expect.objectContaining({code: 'native-failure'}),
+                error: expect.objectContaining({ code: 'native-failure' }),
             });
         } finally {
             randomSpy.mockRestore();
@@ -2923,9 +2929,9 @@ describe('browser page-ops WASM fast path', () => {
         for (const bytes of [
             new Uint8Array(0),
             new TextEncoder().encode('abc'),
-            Uint8Array.from({length: 2 * chunk + 17}, (_, index) => (index * 31) % 251),
+            Uint8Array.from({ length: 2 * chunk + 17 }, (_, index) => (index * 31) % 251),
         ]) {
-            expect(await wasm.run('sha256SourceFile', {source: new Blob([bytes])})).toEqual({
+            expect(await wasm.run('sha256SourceFile', { source: new Blob([bytes]) })).toEqual({
                 sha256: createHash('sha256').update(bytes).digest('hex'),
                 byteLength: bytes.byteLength,
             });

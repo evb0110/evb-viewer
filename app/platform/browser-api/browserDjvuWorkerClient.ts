@@ -1,4 +1,4 @@
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import type {
     IDjvuComponentDirectory,
     IDjvuDocInfo,
@@ -9,22 +9,22 @@ import type {
     IDjvuRenderedPage,
     IDjvuRenderPageOptions,
 } from '@djvu-core/djvuLibreTypes';
-import type {TBrowserDjvuWorkerRequest, TBrowserDjvuWorkerResponse} from '@app/platform/browser-api/browserDjvuEngine.worker';
-import type {IBrowserDjvuPagePng} from '@app/platform/browser-api/encodeBrowserDjvuPagePng';
-import {getErrorMessage} from '@app/utils/error';
-import {BROWSER_RASTER_IO_WASM_PATH} from '@app/platform/browser-api/browserRasterIoWasm';
-import {postPrecompiledWasmModules, registerPrecompiledWasmModule, resolveWasmUrl} from '@app/platform/browser/loadWasmWithDeadline';
-import {isPrecompiledWasmModuleMessage, parsePrecompiledWasmModuleMessage} from '@contracts/precompiledWasmModule';
-import {readWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
+import type { TBrowserDjvuWorkerRequest, TBrowserDjvuWorkerResponse } from '@app/platform/browser-api/browserDjvuEngine.worker';
+import type { IBrowserDjvuPagePng } from '@app/platform/browser-api/encodeBrowserDjvuPagePng';
+import { getErrorMessage } from '@app/utils/error';
+import { BROWSER_RASTER_IO_WASM_PATH } from '@app/platform/browser-api/browserRasterIoWasm';
+import { postPrecompiledWasmModules, registerPrecompiledWasmModule, resolveWasmUrl } from '@app/platform/browser/loadWasmWithDeadline';
+import { isPrecompiledWasmModuleMessage, parsePrecompiledWasmModuleMessage } from '@contracts/precompiledWasmModule';
+import { readWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
 import {
     BROWSER_PARKED_LANE_FLOOR_BYTES,
     BrowserWorkerLaneMemory,
     type BrowserHeavyWorkerAdmission,
     type TBrowserHeavyWorkerPriority,
 } from '@app/platform/browser-api/browserWorkerAdmission';
-import {rendererHeavyWorkClient, type RendererHeavyWorkClient} from '@app/platform/browser-api/rendererHeavyWork';
+import { rendererHeavyWorkClient, type RendererHeavyWorkClient } from '@app/platform/browser-api/rendererHeavyWork';
 
-export type {IDjvuPageSize} from '@contracts/electronApiDjvu';
+export type { IDjvuPageSize } from '@contracts/electronApiDjvu';
 export type {
     IDjvuComponentDirectory,
     IDjvuComponentRequest,
@@ -76,7 +76,7 @@ export interface IDjvuWorker {
     } | null>;
     getOutline(): Promise<IDjvuOutlineRawItem[]>;
     getPageNumberByUrl(url: string): Promise<number | null>;
-    getPageText(pageNumber: number, options?: {includeZones?: boolean}): Promise<IDjvuPageTextRaw>;
+    getPageText(pageNumber: number, options?: { includeZones?: boolean }): Promise<IDjvuPageTextRaw>;
     pageHasText(pageNumber: number): Promise<boolean>;
     getMetadata(): Promise<Record<string, string>>;
     clearCache(): Promise<void>;
@@ -149,8 +149,8 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
     const getTerminationError = () => shutdownError ?? terminatedError();
     const lane = new BrowserWorkerLaneMemory({
         category: 'djvu',
-        ...(options.admission ? {admission: options.admission} : {}),
-        ...(desktopLeased ? {reclaim: () => reclaimWorker()} : {}),
+        ...(options.admission ? { admission: options.admission } : {}),
+        ...(desktopLeased ? { reclaim: () => reclaimWorker() } : {}),
     });
     const lifetime = new AbortController();
     // The open command sets the estimate from the document's initial bytes.
@@ -247,7 +247,7 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
         if (worker !== null) {
             return worker;
         }
-        const created = new Worker(new URL('./browserDjvuEngine.worker.ts', import.meta.url), {type: 'module'});
+        const created = new Worker(new URL('./browserDjvuEngine.worker.ts', import.meta.url), { type: 'module' });
         created.addEventListener('message', handleWorkerMessage);
         created.addEventListener('error', (event: ErrorEvent) => {
             shutdown(new Error(event.message || 'DjVuLibre WASM worker crashed'));
@@ -357,7 +357,7 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
                         name: string;
                     }>,
                 ) => {
-                    const {id, name} = event.data;
+                    const { id, name } = event.data;
                     void Promise.resolve()
                         .then(() => readComponent(name))
                         .then(
@@ -399,8 +399,8 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
                 transfer,
             );
         },
-        getComponentDirectory: () => call<IDjvuComponentDirectory | null>({type: 'getComponentDirectory'}),
-        getDocInfo: () => call<IDjvuDocInfo>({type: 'getDocInfo'}),
+        getComponentDirectory: () => call<IDjvuComponentDirectory | null>({ type: 'getComponentDirectory' }),
+        getDocInfo: () => call<IDjvuDocInfo>({ type: 'getDocInfo' }),
         getPageInfo: (pageNumber: number) =>
             call<IDjvuPageInfo>({
                 type: 'getPageInfo',
@@ -410,13 +410,13 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
             call<IDjvuPageLayerSummary>({
                 type: 'getPageLayerSummary',
                 pageNumber,
-                ...(defaultForegroundSubsample === undefined ? {} : {defaultForegroundSubsample}),
+                ...(defaultForegroundSubsample === undefined ? {} : { defaultForegroundSubsample }),
             }),
         renderPage: (pageNumber: number, options?: IDjvuRenderPageOptions) =>
             call<IDjvuRenderedPage>({
                 type: 'renderPage',
                 pageNumber,
-                ...(options ? {options} : {}),
+                ...(options ? { options } : {}),
             }),
         renderPageJpeg: (pageNumber: number, targetWidth: number, targetHeight: number, quality: number) =>
             call({
@@ -457,27 +457,27 @@ export function createBrowserDjvuWorker(readComponent?: TDjvuComponentReader, op
             } | null>({
                 type: 'renderPagePpm',
                 pageNumber,
-                ...(options ? {options} : {}),
+                ...(options ? { options } : {}),
             }),
-        getOutline: () => call<IDjvuOutlineRawItem[]>({type: 'getOutline'}),
+        getOutline: () => call<IDjvuOutlineRawItem[]>({ type: 'getOutline' }),
         getPageNumberByUrl: (url: string) =>
             call<number | null>({
                 type: 'getPageNumberByUrl',
                 url,
             }),
-        getPageText: (pageNumber: number, options?: {includeZones?: boolean}) =>
+        getPageText: (pageNumber: number, options?: { includeZones?: boolean }) =>
             call<IDjvuPageTextRaw>({
                 type: 'getPageText',
                 pageNumber,
-                ...(options?.includeZones === undefined ? {} : {includeZones: options.includeZones}),
+                ...(options?.includeZones === undefined ? {} : { includeZones: options.includeZones }),
             }),
         pageHasText: (pageNumber: number) =>
             call<boolean>({
                 type: 'pageHasText',
                 pageNumber,
             }),
-        getMetadata: () => call<Record<string, string>>({type: 'getMetadata'}),
-        clearCache: () => call<void>({type: 'clearCache'}),
+        getMetadata: () => call<Record<string, string>>({ type: 'getMetadata' }),
+        clearCache: () => call<void>({ type: 'clearCache' }),
         terminate,
     };
 }

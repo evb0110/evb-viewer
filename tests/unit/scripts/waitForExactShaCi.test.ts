@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {listSuccessfulMainPushRuns, resolveTargetSha, waitForExactShaCiGates} from '@scripts/release/wait-for-exact-sha-ci.mjs';
+import { describe, expect, it } from 'vitest';
+import { listSuccessfulMainPushRuns, resolveTargetSha, waitForExactShaCiGates } from '@scripts/release/wait-for-exact-sha-ci.mjs';
 
 const TARGET_SHA = 'a'.repeat(40);
 const PARENT_SHA = 'b'.repeat(40);
@@ -36,7 +36,7 @@ function createHarness(timeline: (elapsedMs: number) => IScriptedMinute) {
         }
         if (spec.includes('/runs?head_sha=')) {
             if (frame.status === 'absent') {
-                return JSON.stringify({workflow_runs: []});
+                return JSON.stringify({ workflow_runs: [] });
             }
             return JSON.stringify({
                 workflow_runs: [
@@ -62,7 +62,7 @@ function createHarness(timeline: (elapsedMs: number) => IScriptedMinute) {
         nowFn,
         runCommand,
         sleepFn,
-        stderr: {write: () => true},
+        stderr: { write: () => true },
     };
 }
 
@@ -88,7 +88,7 @@ function createParentVerificationHarness({
         commands.push(`${command} ${spec}`);
         if (command === 'gh' && spec.includes('/runs?head_sha=')) {
             if (spec.includes(`head_sha=${TARGET_SHA}`)) {
-                return JSON.stringify({workflow_runs: []});
+                return JSON.stringify({ workflow_runs: [] });
             }
             if (spec.includes(`head_sha=${PARENT_SHA}`)) {
                 return JSON.stringify({
@@ -129,7 +129,7 @@ function createParentVerificationHarness({
         sleepFn: async (duration: number) => {
             now += duration;
         },
-        stderr: {write: () => true},
+        stderr: { write: () => true },
     };
 }
 
@@ -152,7 +152,7 @@ describe('waitForExactShaCiGates', () => {
     });
 
     it('rejects a target whose diff is not exactly one package.json version line', async () => {
-        const harness = createParentVerificationHarness({numstat: '2\t1\tpackage.json\n'});
+        const harness = createParentVerificationHarness({ numstat: '2\t1\tpackage.json\n' });
 
         await expect(
             waitForExactShaCiGates(TARGET_SHA, {
@@ -163,7 +163,7 @@ describe('waitForExactShaCiGates', () => {
     });
 
     it('rejects a red parent run', async () => {
-        const harness = createParentVerificationHarness({parentConclusion: 'failure'});
+        const harness = createParentVerificationHarness({ parentConclusion: 'failure' });
 
         await expect(
             waitForExactShaCiGates(TARGET_SHA, {
@@ -174,7 +174,7 @@ describe('waitForExactShaCiGates', () => {
     });
 
     it('rejects a parent without a successful gates_ok aggregate', async () => {
-        const harness = createParentVerificationHarness({parentGates: 'failure'});
+        const harness = createParentVerificationHarness({ parentGates: 'failure' });
 
         await expect(
             waitForExactShaCiGates(TARGET_SHA, {

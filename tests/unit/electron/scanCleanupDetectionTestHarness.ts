@@ -1,19 +1,19 @@
-import {copyFile, mkdir, mkdtemp, open, readdir, rename, rm, stat, writeFile} from 'fs/promises';
-import {EventEmitter} from 'node:events';
-import {tmpdir} from 'os';
-import {join} from 'path';
-import {vi} from 'vitest';
-import type {IScanCleanupDetectionRequest} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {atomicReplace} from '@electron/utils/atomicReplace';
-import {createArrayBackedPdfPageSizeStore, type IPdfPageSize} from '@evb/scan-cleanup/core/pdfPageSizes';
-import {materializeScanCleanupDetectionRequest} from '@electron/features/scan-cleanup/scanCleanupDetectionDependencies';
-import {resolveScanCleanupRasterAdmissionPolicy} from '@electron/features/scan-cleanup/scanCleanupRasterAdmission';
+import { copyFile, mkdir, mkdtemp, open, readdir, rename, rm, stat, writeFile } from 'fs/promises';
+import { EventEmitter } from 'node:events';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { vi } from 'vitest';
+import type { IScanCleanupDetectionRequest } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { atomicReplace } from '@electron/utils/atomicReplace';
+import { createArrayBackedPdfPageSizeStore, type IPdfPageSize } from '@evb/scan-cleanup/core/pdfPageSizes';
+import { materializeScanCleanupDetectionRequest } from '@electron/features/scan-cleanup/scanCleanupDetectionDependencies';
+import { resolveScanCleanupRasterAdmissionPolicy } from '@electron/features/scan-cleanup/scanCleanupRasterAdmission';
 import type {
     IScanCleanupDetectionSubscriber,
     IScanCleanupNativeDependencies,
 } from '@electron/features/scan-cleanup/scanCleanupRasterRetentionContracts';
-import {configureMainJobBroker, mainJobBroker} from '@electron/resources/jobBroker';
-import {readScanCleanupFixtureFile} from '@tests/unit/electron/readScanCleanupFixtureFile';
+import { configureMainJobBroker, mainJobBroker } from '@electron/resources/jobBroker';
+import { readScanCleanupFixtureFile } from '@tests/unit/electron/readScanCleanupFixtureFile';
 
 configureMainJobBroker({
     logicalCpus: 11,
@@ -169,9 +169,9 @@ export function createScanCleanupPageRasterSource(input: {
             dpi: input.sourceDpiByPage?.get(pageNumber) ?? input.documentDpi ?? 150,
             width: 1_000,
             height: 1_400,
-            ...(bilevelLayerPages.has(pageNumber) ? {hasBilevelLayer: true} : {}),
-            ...(dominantBilevelLayerPages.has(pageNumber) ? {hasDominantBilevelLayer: true} : {}),
-            ...(backgroundDpi === undefined ? {} : {backgroundDpi}),
+            ...(bilevelLayerPages.has(pageNumber) ? { hasBilevelLayer: true } : {}),
+            ...(dominantBilevelLayerPages.has(pageNumber) ? { hasDominantBilevelLayer: true } : {}),
+            ...(backgroundDpi === undefined ? {} : { backgroundDpi }),
         });
     }
     return {
@@ -262,7 +262,7 @@ export function createScanCleanupDetectionTestDependencies(
         })),
         materializeRequest: materializeScanCleanupDetectionRequest,
     };
-    const {fileSystem: fileSystemOverride, ...dependencyOverrides} = overrides;
+    const { fileSystem: fileSystemOverride, ...dependencyOverrides } = overrides;
     const dependencies: TScanCleanupDetectionFixtureDependencies = {
         ...base,
         ...dependencyOverrides,
@@ -287,7 +287,7 @@ export function createScanCleanupDetectionTestDependencies(
                               length:
                                   dependencies.getPageCount === defaultGetPageCount
                                       ? DOCUMENT_PAGE_SIZES.length
-                                      : await dependencies.getPageCount(pdfPath, {signal: options.signal}),
+                                      : await dependencies.getPageCount(pdfPath, { signal: options.signal }),
                           },
                           (_, index) => ({
                               ...DOCUMENT_PAGE_SIZES[Math.min(index, DOCUMENT_PAGE_SIZES.length - 1)]!,

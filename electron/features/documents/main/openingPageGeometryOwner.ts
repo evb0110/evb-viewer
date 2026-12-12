@@ -1,19 +1,19 @@
-import type {BigIntStats} from 'node:fs';
-import {stat} from 'node:fs/promises';
-import {isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
-import {createStaleRevisionError} from '@contracts/documentMutationErrors';
-import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
-import {requireDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {IPdfNativePageGeometry} from '@contracts/electronApiDocuments';
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {hasNativeErrorCode, NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {IPdfValidationResult} from '@contracts/pdfConformance';
-import {encodeSerializableErrorEnvelope, findSerializableErrorEnvelope} from '@contracts/serializableError';
-import type {IDocumentsSenderIdContext} from '@electron/features/documents/documentsContexts';
-import {resolveDocumentReadTransport, withContentReadLease} from '@electron/features/documents/main/documentFileReadHandlers';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
+import type { BigIntStats } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import { isWasmIntegrityError } from '@node-runtime/verifiedWasmLoader';
+import { createStaleRevisionError } from '@contracts/documentMutationErrors';
+import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
+import { requireDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { IPdfNativePageGeometry } from '@contracts/electronApiDocuments';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { hasNativeErrorCode, NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { IPdfValidationResult } from '@contracts/pdfConformance';
+import { encodeSerializableErrorEnvelope, findSerializableErrorEnvelope } from '@contracts/serializableError';
+import type { IDocumentsSenderIdContext } from '@electron/features/documents/documentsContexts';
+import { resolveDocumentReadTransport, withContentReadLease } from '@electron/features/documents/main/documentFileReadHandlers';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
 import {
     assertWorkingCopyRevisionCurrent,
     documentRevisionToken,
@@ -23,18 +23,23 @@ import {
     type IOpenDocument,
 } from '@electron/file-access/documentStore';
 import * as documentStoreLifecycle from '@electron/file-access/documentStore';
-import {sampleFilePath} from '@electron/file-access/originalPathSnapshot';
-import {normalizePathForLookup} from '@electron/file-access/normalizePathForLookup';
-import {openCommandCancellationScope} from '@electron/native-tools/commandCancellationScope';
-import {NativeToolBuildMismatchError} from '@electron/native-tools/runNativeToolCommand';
-import {registerMainOperation} from '@electron/operation-lifecycle/mainOperationLifecycle';
-import {readPdfNativePageGeometry} from '@electron/pdf/pdfPageSizes';
-import {mainJobBroker, type IJobBrokerRunContext, type IJobResourceVector, type TTerminationProofSink} from '@electron/resources/jobBroker';
-import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {createLogger} from '@electron/utils/createLogger';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
+import { sampleFilePath } from '@electron/file-access/originalPathSnapshot';
+import { normalizePathForLookup } from '@electron/file-access/normalizePathForLookup';
+import { openCommandCancellationScope } from '@electron/native-tools/commandCancellationScope';
+import { NativeToolBuildMismatchError } from '@electron/native-tools/runNativeToolCommand';
+import { registerMainOperation } from '@electron/operation-lifecycle/mainOperationLifecycle';
+import { readPdfNativePageGeometry } from '@electron/pdf/pdfPageSizes';
+import {
+    mainJobBroker,
+    type IJobBrokerRunContext,
+    type IJobResourceVector,
+    type TTerminationProofSink,
+} from '@electron/resources/jobBroker';
+import { abortErrorFromSignal, isAbortError } from '@electron/utils/abort';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { createLogger } from '@electron/utils/createLogger';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+import { onSenderLifetimeEnd } from '@electron/utils/onSenderLifetimeEnd';
 
 const logger = createLogger('opening-page-geometry');
 
@@ -172,7 +177,7 @@ export function registerNativePdfSenderCleanup(
         (end) => {
             abort(end === 'main-frame-navigation' ? navigationReason : 'Renderer lifecycle ended');
         },
-        {navigation: true},
+        { navigation: true },
     );
 }
 
@@ -192,8 +197,8 @@ export async function readExactPageGeometry(
         tempDir: getAppTempDir(),
         signal,
         cancelGroup,
-        ...(options.brokerRun === undefined ? {} : {brokerRun: options.brokerRun}),
-        ...(options.onTerminationProof === undefined ? {} : {onTerminationProof: options.onTerminationProof}),
+        ...(options.brokerRun === undefined ? {} : { brokerRun: options.brokerRun }),
+        ...(options.onTerminationProof === undefined ? {} : { onTerminationProof: options.onTerminationProof }),
         log: (level, message) => {
             if (level === 'debug') {
                 logger.debug(message);
@@ -331,7 +336,7 @@ export function runSharedPreflightOpeningGeometry(
         return existing.promise;
     }
     const promise = read();
-    const record: IInFlightPreflightGeometry = {identity, promise};
+    const record: IInFlightPreflightGeometry = { identity, promise };
     inFlightPreflightByKey.set(key, record);
     const cleanup = () => {
         if (inFlightPreflightByKey.get(key) === record) {
@@ -454,7 +459,7 @@ async function verifyOriginalBackingUnchanged(
         await runWithWorkingCopyReadBacking(
             entry.ref,
             () => Promise.resolve(),
-            senderId === undefined ? {} : {ownerWebContentsId: senderId},
+            senderId === undefined ? {} : { ownerWebContentsId: senderId },
         );
     }
     if (entry.admission && entry.originalPath && typeof entry.admission.ctimeNs === 'bigint') {
@@ -464,7 +469,7 @@ async function verifyOriginalBackingUnchanged(
             if (preflightSample !== undefined) {
                 currentSample = await sampleFilePath(entry.originalPath, entry.admission.size);
             }
-            currentStat = await stat(entry.originalPath, {bigint: true});
+            currentStat = await stat(entry.originalPath, { bigint: true });
         } catch (error) {
             throw new WorkingCopyMaterializationError('SOURCE_BACKING_UNAVAILABLE', 'The original document is no longer available', {
                 cause: error,
@@ -532,7 +537,7 @@ function createManagedOpeningGeometryJob(
     options: Omit<IOpeningPageGeometryRequest, 'consume'>,
 ): IManagedOpeningGeometryJob {
     const ownerWebContentsId = options.senderId ?? entry.ownerWebContentsId;
-    const cancellation = openCommandCancellationScope({prefix: 'pdf-opening-geometry'});
+    const cancellation = openCommandCancellationScope({ prefix: 'pdf-opening-geometry' });
     const mainOperation = registerMainOperation({
         kind: 'abortable-work',
         ownerWebContentsId,
@@ -576,7 +581,7 @@ function createManagedOpeningGeometryJob(
             const pages = await runOpeningGeometryUnderBroker(ownerWebContentsId, mainOperation.signal, async (brokerRun) => {
                 throwIfAborted(mainOperation.signal);
                 const readFromPhysical = (physicalPath: string) =>
-                    readExactPageGeometry(physicalPath, mainOperation.signal, cancellation.name, {brokerRun});
+                    readExactPageGeometry(physicalPath, mainOperation.signal, cancellation.name, { brokerRun });
                 if (options.originalBackedRead) {
                     return options.originalBackedRead.read(readFromPhysical);
                 }
@@ -584,7 +589,7 @@ function createManagedOpeningGeometryJob(
                     runWithWorkingCopyReadBacking(
                         entry.ref,
                         readFromPhysical,
-                        ownerWebContentsId === undefined ? {} : {ownerWebContentsId},
+                        ownerWebContentsId === undefined ? {} : { ownerWebContentsId },
                     ),
                 );
             });
@@ -650,7 +655,7 @@ function createManagedOpeningGeometryJob(
         () => undefined,
         () => undefined,
     );
-    Object.assign(job, {promise, settled});
+    Object.assign(job, { promise, settled });
     return job;
 }
 
@@ -687,7 +692,7 @@ export function startOpeningPageGeometry(
     // Background prefetch never causes unhandled rejections; active awaiters receive the exact outcome.
     void job.promise.catch((error: unknown) => {
         if (!job.invalidated && !isAbortError(error)) {
-            logger.warn('Opening geometry unavailable', {error: getErrorMessage(error)});
+            logger.warn('Opening geometry unavailable', { error: getErrorMessage(error) });
         }
     });
 }

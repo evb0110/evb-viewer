@@ -1,9 +1,9 @@
-import {describe, expect, it} from 'vitest';
-import {asAnnotationId, type INoteEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {AnnotationStore} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
-import {AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requirePageIndex} from '@contracts/pageNumbers';
+import { describe, expect, it } from 'vitest';
+import { asAnnotationId, type INoteEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { AnnotationStore } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+import { AnnotationApplication } from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { requirePageIndex } from '@contracts/pageNumbers';
 
 function importPersistedHighlight(store: AnnotationStore) {
     const annotationId = asAnnotationId('persisted-highlight');
@@ -44,7 +44,7 @@ function importPersistedHighlight(store: AnnotationStore) {
 function stickyNote(id: string, text: string, left: number): INoteEntity {
     return {
         kind: 'note',
-        identity: {id: asAnnotationId(id)},
+        identity: { id: asAnnotationId(id) },
         pageIndex: requirePageIndex(0),
         revision: 0,
         persistedRevision: -1,
@@ -81,11 +81,11 @@ describe('AnnotationStore save frontier rollback', () => {
         const frontier = store.beginSave();
 
         // Both edits are authored after capture and must remain canonical.
-        store.updateTextMarkup(annotationId, {color: '#ff0000'});
+        store.updateTextMarkup(annotationId, { color: '#ff0000' });
         const noteId = asAnnotationId('rollback-note');
         store.createNote({
             kind: 'note',
-            identity: {id: noteId},
+            identity: { id: noteId },
             pageIndex: requirePageIndex(0),
             revision: 0,
             persistedRevision: -1,
@@ -111,7 +111,7 @@ describe('AnnotationStore save frontier rollback', () => {
             color: '#ff0000',
             revision: 1,
         });
-        expect(store.get(noteId)).toMatchObject({contents: 'created after the frontier was captured'});
+        expect(store.get(noteId)).toMatchObject({ contents: 'created after the frontier was captured' });
         expect(store.get(annotationId)?.identity.pdfRef).toBe('12R0');
         expect(() => store.assertSaveFrontierCurrent(frontier)).toThrow('staleRevisionError');
     });
@@ -122,7 +122,7 @@ describe('AnnotationStore save frontier rollback', () => {
         const frontier = store.beginSave();
 
         // A captured semantic mutation lands mid-save: CAS must reject it.
-        store.updateTextMarkup(annotationId, {color: '#00ff00'});
+        store.updateTextMarkup(annotationId, { color: '#00ff00' });
         expect(() => store.assertSaveFrontierCurrent(frontier)).toThrow(
             'staleRevisionError: annotations changed after the save frontier was captured',
         );
@@ -157,7 +157,7 @@ describe('AnnotationStore save frontier rollback', () => {
         expect(() => store.assertSaveFrontierCurrent(frontier)).not.toThrow();
         expect(store.get(annotationId)?.identity.pdfRef).toBe('13R0');
 
-        store.updateTextMarkup(annotationId, {color: '#123456'});
+        store.updateTextMarkup(annotationId, { color: '#123456' });
         expect(() => store.assertSaveFrontierCurrent(frontier)).toThrow('staleRevisionError');
     });
 
@@ -172,7 +172,7 @@ describe('AnnotationStore save frontier rollback', () => {
         expect(rightFrontier.entityBaselineHash).toBe(leftFrontier.entityBaselineHash);
         expect([...rightFrontier.revisions]).toEqual([...leftFrontier.revisions]);
 
-        left.updateTextMarkup(leftId, {color: '#00ff00'});
+        left.updateTextMarkup(leftId, { color: '#00ff00' });
         const drifted = left.get(leftId);
 
         // A failed save unwinding in `finally` must neither throw nor let one
@@ -204,8 +204,8 @@ describe('AnnotationStore save frontier rollback', () => {
         expect(() => application.store.assertSaveFrontierCurrent(frontier)).toThrow('staleRevisionError');
 
         expect(application.store.list()).toEqual([
-            expect.objectContaining({contents: 'note to persist'}),
-            expect.objectContaining({contents: 'created after save started'}),
+            expect.objectContaining({ contents: 'note to persist' }),
+            expect.objectContaining({ contents: 'created after save started' }),
         ]);
         expect(() => application.store.assertSaveFrontierCurrent(frontier)).toThrow('staleRevisionError');
     });

@@ -1,7 +1,7 @@
-import type {ComputedRef, Ref} from 'vue';
-import type {TAnnotationTool} from '@app/types/annotations';
-import {isSelectionMarkupTool} from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
-import {runGuardedTask} from '@app/utils/asyncGuard';
+import type { ComputedRef, Ref } from 'vue';
+import type { TAnnotationTool } from '@app/types/annotations';
+import { isSelectionMarkupTool } from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
+import { runGuardedTask } from '@app/utils/asyncGuard';
 
 interface IAnnotationSelectionCachePort {
     cacheCurrentTextSelection: () => void;
@@ -99,7 +99,7 @@ export function createAnnotationSelectionInteractionController(options: ICreateA
                 },
             );
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
 
     const handleDocumentPointerCancel = (event: PointerEvent) => {
@@ -217,11 +217,11 @@ export function createAnnotationSelectionInteractionController(options: ICreateA
         document.removeEventListener('pointercancel', handleDocumentPointerCancel);
     };
     if (typeof document !== 'undefined') {
-        document.addEventListener('selectionchange', handleSelectionChange, {passive: true});
-        document.addEventListener('pointerdown', handleDocumentPointerDown, {passive: false});
-        document.addEventListener('pointermove', handleDocumentPointerMove, {passive: true});
-        document.addEventListener('pointerup', handleDocumentPointerUp, {passive: true});
-        document.addEventListener('pointercancel', handleDocumentPointerCancel, {passive: true});
+        document.addEventListener('selectionchange', handleSelectionChange, { passive: true });
+        document.addEventListener('pointerdown', handleDocumentPointerDown, { passive: false });
+        document.addEventListener('pointermove', handleDocumentPointerMove, { passive: true });
+        document.addEventListener('pointerup', handleDocumentPointerUp, { passive: true });
+        document.addEventListener('pointercancel', handleDocumentPointerCancel, { passive: true });
     }
     return dispose;
 }

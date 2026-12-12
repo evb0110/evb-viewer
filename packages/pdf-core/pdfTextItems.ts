@@ -1,4 +1,4 @@
-import type {IPdfPageViewBox} from '@pdf-core/pdfTextGeometry';
+import type { IPdfPageViewBox } from '@pdf-core/pdfTextGeometry';
 
 interface IPdfTextRunGeometry {
     str: string;
@@ -332,7 +332,7 @@ function isMirroredNonVerticalTextLayerItem(
     if (!isRawTextLayerItem(item)) {
         return false;
     }
-    const {transform} = item;
+    const { transform } = item;
     if (!Array.isArray(transform) || transform.length !== 6 || !transform.every(Number.isFinite)) {
         return false;
     }
@@ -350,7 +350,7 @@ function toPdfTextItem(item: IPdfTextLayerRawItem): IPositionedPdfTextItem {
         separatorAfter: item.hasEOL ? 'line' : 'none',
         transform: item.transform,
         width: item.width,
-        ...(item.fontName !== undefined ? {fontName: item.fontName} : {}),
+        ...(item.fontName !== undefined ? { fontName: item.fontName } : {}),
     };
 }
 
@@ -427,7 +427,7 @@ function coalesceMirroredRtlRawSlice<TItem extends IPdfTextLayerRawItem>(
     const canContinueRunAt = (
         run: IMirroredRtlCoalesceRun<TItem>,
         candidate: TItem,
-    ): {canJoin: boolean; alongDelta: number; acrossFromStart: number; ux: number; uy: number; fontHeight: number} | null => {
+    ): { canJoin: boolean; alongDelta: number; acrossFromStart: number; ux: number; uy: number; fontHeight: number } | null => {
         if (!isMirroredNonVerticalTextLayerItem(candidate, styles)) {
             return null;
         }
@@ -453,7 +453,7 @@ function coalesceMirroredRtlRawSlice<TItem extends IPdfTextLayerRawItem>(
             alongDelta <= MIRRORED_RTL_MAX_ALONG_GAP_RATIO * run.fontHeight &&
             Math.abs(acrossStep) <= MIRRORED_RTL_MAX_ACROSS_STEP_RATIO * run.fontHeight &&
             Math.abs(acrossFromStart) <= MIRRORED_RTL_MAX_ACROSS_DRIFT_RATIO * run.fontHeight;
-        return {canJoin, alongDelta, acrossFromStart, ux, uy, fontHeight};
+        return { canJoin, alongDelta, acrossFromStart, ux, uy, fontHeight };
     };
 
     for (let index = 0; index < slice.length; index += 1) {
@@ -525,7 +525,7 @@ function coalesceMirroredRtlRawSlice<TItem extends IPdfTextLayerRawItem>(
 
         const continuation = activeRun ? canContinueRunAt(activeRun, item) : null;
         if (activeRun && continuation?.canJoin) {
-            const {alongDelta, acrossFromStart} = continuation;
+            const { alongDelta, acrossFromStart } = continuation;
             const needsSpace =
                 !activeRun.text.endsWith(' ') &&
                 !restored.startsWith(' ') &&
@@ -668,7 +668,7 @@ export function createMirroredRtlTextContentTransformStream<TContent extends IPd
             }
 
             lastChunk = chunk;
-            mergedStyles = {...mergedStyles, ...chunk.styles};
+            mergedStyles = { ...mergedStyles, ...chunk.styles };
             mergedLang = chunk.lang ?? mergedLang;
             const combined = pendingItems.length > 0 ? [...pendingItems, ...chunk.items] : [...chunk.items];
 

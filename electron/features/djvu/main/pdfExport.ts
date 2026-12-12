@@ -1,11 +1,11 @@
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {BrowserWindow, type WebContents} from 'electron';
-import {randomUUID} from 'node:crypto';
-import {uniq} from 'es-toolkit/array';
-import {open, rm, stat, statfs} from 'fs/promises';
-import {basename, dirname, join, parse} from 'path';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import {syncFileHandleForDurability} from '@electron/utils/syncFileHandleForDurability';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+import { BrowserWindow, type WebContents } from 'electron';
+import { randomUUID } from 'node:crypto';
+import { uniq } from 'es-toolkit/array';
+import { open, rm, stat, statfs } from 'fs/promises';
+import { basename, dirname, join, parse } from 'path';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import { syncFileHandleForDurability } from '@electron/utils/syncFileHandleForDurability';
 import type {
     IDjvuConvertOptions,
     IDjvuConvertResult,
@@ -16,7 +16,7 @@ import type {
     TDocumentOutputJobState,
     TDocumentOutputOperation,
 } from '@contracts/electronApiDjvu';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import {
     getFailureReceipt,
     isExpectedOutcome,
@@ -24,14 +24,14 @@ import {
     type ExpectedOutcomeCode,
     type FailureReceipt,
 } from '@contracts/diagnostics/failureReceipt';
-import {DJVU_PLATFORM_FEATURE, type IDjvuEventMap} from '@contracts/djvuPlatformFeature';
-import {PLATFORM_FEATURE_TRANSPORTS} from '@contracts/platformFeatureTransport';
-import type {IPlatformMainSenderContext} from '@contracts/platformFeature';
-import {cancelConversion, convertDjvuToPdfFile, withDjvuNativeResourceLease} from '@electron/features/djvu/main/ddjvuConversion';
-import {buildCompactDjvuAwarePdfFromDjvu} from '@electron/features/djvu/main/buildCompactDjvuAwarePdfFromDjvu';
-import {getDjvuOutlineBookmarks, getDjvuPageCount, getDjvuResolution} from '@electron/features/djvu/main/metadata';
-import {shutdownDjvuEnginePool} from '@electron/features/djvu/main/djvuEnginePool';
-import {getCachedDjvuHasText} from '@electron/features/djvu/main/getCachedDjvuHasText';
+import { DJVU_PLATFORM_FEATURE, type IDjvuEventMap } from '@contracts/djvuPlatformFeature';
+import { PLATFORM_FEATURE_TRANSPORTS } from '@contracts/platformFeatureTransport';
+import type { IPlatformMainSenderContext } from '@contracts/platformFeature';
+import { cancelConversion, convertDjvuToPdfFile, withDjvuNativeResourceLease } from '@electron/features/djvu/main/ddjvuConversion';
+import { buildCompactDjvuAwarePdfFromDjvu } from '@electron/features/djvu/main/buildCompactDjvuAwarePdfFromDjvu';
+import { getDjvuOutlineBookmarks, getDjvuPageCount, getDjvuResolution } from '@electron/features/djvu/main/metadata';
+import { shutdownDjvuEnginePool } from '@electron/features/djvu/main/djvuEnginePool';
+import { getCachedDjvuHasText } from '@electron/features/djvu/main/getCachedDjvuHasText';
 import {
     estimateDjvuPdfConversionSource,
     evaluateDjvuPdfConversionPolicy,
@@ -42,38 +42,38 @@ import {
     type TDjvuPdfExportStrategy,
     type TDjvuPdfResolvedExportStrategy,
 } from '@contracts/djvuConversionPolicy';
-import {isPdfCombineOutputTooLargeError} from '@contracts/pdfCombineOutputPolicy';
-import {createLogger} from '@electron/utils/createLogger';
-import {measureElectronPerfAsync} from '@electron/utils/measureElectronPerfAsync';
-import {sendPlatformEvent} from '@electron/utils/sendPlatformEvent';
-import {embedBookmarksIntoPdfFile} from '@electron/features/djvu/main/embedBookmarksIntoPdfFile';
-import {consumeAllowedDjvuWritePath} from '@electron/features/djvu/main/exportPaths';
-import {allowOpenPath} from '@electron/file-access/openPathCapabilities';
-import type {TOpenPath} from '@electron/file-access/openPathCapabilities';
-import {atomicReplace, makeSiblingTempPath} from '@electron/utils/atomicReplace';
-import {getWorkerTaskFailureReceipt} from '@electron/utils/workerTask';
-import {PdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
-import {getErrorMessage} from '@electron/utils/error';
-import {abortErrorFromSignal, createAbortError} from '@electron/utils/abort';
-import {optimizeGeneratedPdfForInteraction} from '@electron/features/documents/public/pdfSaveAsOptimization';
-import {PRINT_DJVU_TEMP_PREFIX, printManagedTempPdfPath} from '@electron/utils/printHandoff';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {DJVU_PAGE_SIZE_ARRAY_MAX_PAGES, getDjvuPageSizesForViewing} from '@electron/features/djvu/main/pagePreview';
-import {normalizePrintPageNumbers} from '@pdf-core';
-import {buildPrintablePdfPath} from '@electron/features/documents/public/buildPrintablePdfPath';
-import {normalizeOptionalIpcRequestId} from '@electron/utils/ipcLimits';
-import {createMainJobRegistry, type IMainJobRunContext, type TMainJobSnapshot} from '@electron/operation-lifecycle/createMainJobRegistry';
-import type {ISerializableErrorEnvelope} from '@contracts/serializableError';
-import {mainJobBroker} from '@electron/resources/jobBroker';
-import {adoptDjvuViewingPath} from '@electron/features/djvu/main/viewing';
-import {parseRequestId, requireJobId, type TJobId, type TRequestId} from '@contracts/shared';
-import {requireEpochMs} from '@contracts/timestamps';
-import {writeFileHandleFully} from '@electron/file-access/writeFileHandleFully';
+import { isPdfCombineOutputTooLargeError } from '@contracts/pdfCombineOutputPolicy';
+import { createLogger } from '@electron/utils/createLogger';
+import { measureElectronPerfAsync } from '@electron/utils/measureElectronPerfAsync';
+import { sendPlatformEvent } from '@electron/utils/sendPlatformEvent';
+import { embedBookmarksIntoPdfFile } from '@electron/features/djvu/main/embedBookmarksIntoPdfFile';
+import { consumeAllowedDjvuWritePath } from '@electron/features/djvu/main/exportPaths';
+import { allowOpenPath } from '@electron/file-access/openPathCapabilities';
+import type { TOpenPath } from '@electron/file-access/openPathCapabilities';
+import { atomicReplace, makeSiblingTempPath } from '@electron/utils/atomicReplace';
+import { getWorkerTaskFailureReceipt } from '@electron/utils/workerTask';
+import { PdfCombineCapabilityError } from '@contracts/pdfCombineErrors';
+import { getErrorMessage } from '@electron/utils/error';
+import { abortErrorFromSignal, createAbortError } from '@electron/utils/abort';
+import { optimizeGeneratedPdfForInteraction } from '@electron/features/documents/public/pdfSaveAsOptimization';
+import { PRINT_DJVU_TEMP_PREFIX, printManagedTempPdfPath } from '@electron/utils/printHandoff';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { DJVU_PAGE_SIZE_ARRAY_MAX_PAGES, getDjvuPageSizesForViewing } from '@electron/features/djvu/main/pagePreview';
+import { normalizePrintPageNumbers } from '@pdf-core';
+import { buildPrintablePdfPath } from '@electron/features/documents/public/buildPrintablePdfPath';
+import { normalizeOptionalIpcRequestId } from '@electron/utils/ipcLimits';
+import { createMainJobRegistry, type IMainJobRunContext, type TMainJobSnapshot } from '@electron/operation-lifecycle/createMainJobRegistry';
+import type { ISerializableErrorEnvelope } from '@contracts/serializableError';
+import { mainJobBroker } from '@electron/resources/jobBroker';
+import { adoptDjvuViewingPath } from '@electron/features/djvu/main/viewing';
+import { parseRequestId, requireJobId, type TJobId, type TRequestId } from '@contracts/shared';
+import { requireEpochMs } from '@contracts/timestamps';
+import { writeFileHandleFully } from '@electron/file-access/writeFileHandleFully';
 
 const logger = createLogger('djvu-pdfExport');
 
 function logDjvuEventSendFailure(channel: string) {
-    return (error: unknown) => logger.debug('Failed to send IPC message', {channel, error: String(error)});
+    return (error: unknown) => logger.debug('Failed to send IPC message', { channel, error: String(error) });
 }
 
 interface IDjvuOperationContext extends IPlatformMainSenderContext<WebContents> {}
@@ -218,7 +218,7 @@ function convertDjvuPagesToPdf(options: IDjvuPdfDispatchOptions) {
             pageSizes: options.pageSizes,
             qualityPreset: resolveDjvuCompactFidelityPreset(options.subsample),
             signal: options.signal,
-            ...(options.pages ? {pages: options.pages} : {}),
+            ...(options.pages ? { pages: options.pages } : {}),
             onProgress: options.onProgress,
         });
     }
@@ -243,8 +243,8 @@ function convertDjvuPagesToPdf(options: IDjvuPdfDispatchOptions) {
     }
 
     return convertDjvuToPdfFile(options.djvuPath, options.outputPath, options.jobId, {
-        ...(subsample > 1 ? {subsample} : {}),
-        ...(options.pages ? {pages: formatDjvuPageSelection(options.pages)} : {}),
+        ...(subsample > 1 ? { subsample } : {}),
+        ...(options.pages ? { pages: formatDjvuPageSelection(options.pages) } : {}),
         pageCount: options.pageCount,
         signal: options.signal,
         onProgress: (percent: number) => options.onProgress(scaleDjvuConversionProgress(percent)),
@@ -315,7 +315,7 @@ async function getDjvuConversionPageSizes(
     onTerminationProof?: (proof: Promise<boolean>) => void,
 ) {
     if (pageCount > DJVU_PAGE_SIZE_ARRAY_MAX_PAGES) {
-        logger.debug('Skipping dense DjVu page-size metadata and using bounded fallback metrics', {jobId, pageCount});
+        logger.debug('Skipping dense DjVu page-size metadata and using bounded fallback metrics', { jobId, pageCount });
         return null;
     }
 
@@ -323,7 +323,7 @@ async function getDjvuConversionPageSizes(
         return await getDjvuPageSizesForViewing(djvuPath, pageCount, {
             signal,
             memoryAdmissionTimeoutMs: null,
-            ...(onTerminationProof ? {onTerminationProof} : {}),
+            ...(onTerminationProof ? { onTerminationProof } : {}),
         });
     } catch (error) {
         if (getUnprovenNativeTerminationDetail(error) !== undefined) {
@@ -332,7 +332,7 @@ async function getDjvuConversionPageSizes(
         if (signal.aborted) {
             throw signal.reason instanceof Error ? signal.reason : createAbortError('DjVu conversion canceled');
         }
-        logger.debug('Failed to read DjVu page sizes before conversion policy check', {jobId, error: getErrorMessage(error)});
+        logger.debug('Failed to read DjVu page sizes before conversion policy check', { jobId, error: getErrorMessage(error) });
         return null;
     }
 }
@@ -357,7 +357,7 @@ async function copyFileCancellable(sourcePath: string, targetPath: string, signa
             if (signal.aborted) {
                 throw abortErrorFromSignal(signal);
             }
-            const {bytesRead} = await source.read(buffer, 0, buffer.byteLength, position);
+            const { bytesRead } = await source.read(buffer, 0, buffer.byteLength, position);
             if (bytesRead === 0) {
                 break;
             }
@@ -382,7 +382,7 @@ async function replaceFileAtomically(sourcePath: string, targetPath: string, sig
         replaced = true;
     } finally {
         if (!replaced) {
-            await rm(stagedPath, {force: true}).catch(() => undefined);
+            await rm(stagedPath, { force: true }).catch(() => undefined);
         }
     }
 }
@@ -449,7 +449,7 @@ function getOptionalResultError(value: unknown) {
     if (typeof value !== 'object' || value === null || !('error' in value)) {
         return undefined;
     }
-    const errorValue = (value as {error?: unknown}).error;
+    const errorValue = (value as { error?: unknown }).error;
     return typeof errorValue === 'string' ? errorValue : undefined;
 }
 
@@ -457,8 +457,8 @@ function createDjvuProgressScope(requestId: unknown, documentRef: unknown): TDjv
     const normalizedRequestId = parseRequestId(normalizeOptionalIpcRequestId(requestId));
     const normalizedDocumentRef = parseDocumentRef(documentRef);
     return {
-        ...(normalizedRequestId ? {requestId: normalizedRequestId} : {}),
-        ...(normalizedDocumentRef ? {documentRef: normalizedDocumentRef} : {}),
+        ...(normalizedRequestId ? { requestId: normalizedRequestId } : {}),
+        ...(normalizedDocumentRef ? { documentRef: normalizedDocumentRef } : {}),
     };
 }
 
@@ -505,8 +505,8 @@ const djvuJobs = createMainJobRegistry<IDjvuProgress, TDjvuPublicJobResult, TDjv
         return {
             code: kind === 'canceled' ? 'canceled' : kind,
             message: cause instanceof Error ? getErrorMessage(cause) : (getOptionalResultError(cause) ?? 'DjVu operation failed'),
-            ...(failure === undefined ? {} : {failure}),
-            ...(expected === undefined ? {} : {expected}),
+            ...(failure === undefined ? {} : { failure }),
+            ...(expected === undefined ? {} : { expected }),
         };
     },
     terminalProgress: {
@@ -574,9 +574,9 @@ function projectDjvuJob(snapshot: TDjvuJobSnapshot): TDocumentOutputJobState {
         return {
             ...base,
             status: 'canceled',
-            ...(snapshot.progress.error ? {error: snapshot.progress.error} : {}),
-            ...(failure === undefined ? {} : {failure}),
-            ...(expected === undefined ? {} : {expected}),
+            ...(snapshot.progress.error ? { error: snapshot.progress.error } : {}),
+            ...(failure === undefined ? {} : { failure }),
+            ...(expected === undefined ? {} : { expected }),
         };
     }
     if (snapshot.progress.status === 'failed' || snapshot.status === 'failed') {
@@ -587,16 +587,16 @@ function projectDjvuJob(snapshot: TDjvuJobSnapshot): TDocumentOutputJobState {
         return {
             ...base,
             status: 'failed',
-            ...(snapshot.progress.error ? {error: snapshot.progress.error} : {}),
-            ...(failure === undefined ? {} : {failure}),
-            ...(expected === undefined ? {} : {expected}),
+            ...(snapshot.progress.error ? { error: snapshot.progress.error } : {}),
+            ...(failure === undefined ? {} : { failure }),
+            ...(expected === undefined ? {} : { expected }),
         };
     }
     if (snapshot.progress.status === 'success' || snapshot.status === 'completed') {
         return {
             ...base,
             status: 'completed',
-            ...(handoffPath ? {artifactPath: handoffPath} : {}),
+            ...(handoffPath ? { artifactPath: handoffPath } : {}),
         };
     }
     return {
@@ -618,7 +618,7 @@ function startDjvuJob(
 ) {
     const handle = djvuJobs.start({
         jobId: options.jobId,
-        owner: {sender: context.sender},
+        owner: { sender: context.sender },
         operation: {
             kind: 'abortable-work',
             workingCopyPath: options.workingCopyPath,
@@ -636,7 +636,7 @@ function startDjvuJob(
                   renderProcessGone: 'cancel',
                   mainFrameNavigation: 'cancel',
               },
-        ...(options.nativeCancellation ? {onCancel: () => requestDjvuNativeCancel(options.jobId)} : {}),
+        ...(options.nativeCancellation ? { onCancel: () => requestDjvuNativeCancel(options.jobId) } : {}),
         run: (job) =>
             options.run({
                 signal: job.signal,
@@ -669,7 +669,7 @@ function startDjvuJob(
 async function awaitDjvuJob(context: IDjvuOperationContext, jobId: TJobId, kind: 'convert' | 'open') {
     let terminal;
     try {
-        terminal = await djvuJobs.await(jobId, {sender: context.sender});
+        terminal = await djvuJobs.await(jobId, { sender: context.sender });
     } catch {
         throw new Error(`Unknown or expired DjVu ${kind === 'open' ? 'open' : 'conversion'} job: ${jobId}`);
     }
@@ -679,21 +679,21 @@ async function awaitDjvuJob(context: IDjvuOperationContext, jobId: TJobId, kind:
     const baseResult = {
         success: false,
         jobId,
-        ...(terminal.progress.requestId ? {requestId: terminal.progress.requestId} : {}),
-        ...(terminal.progress.documentRef ? {documentRef: terminal.progress.documentRef} : {}),
+        ...(terminal.progress.requestId ? { requestId: terminal.progress.requestId } : {}),
+        ...(terminal.progress.documentRef ? { documentRef: terminal.progress.documentRef } : {}),
         error: terminal.error.message,
-        ...(terminal.error.failure === undefined ? {} : {failure: terminal.error.failure}),
-        ...(terminal.error.expected === undefined ? {} : {expected: terminal.error.expected}),
+        ...(terminal.error.failure === undefined ? {} : { failure: terminal.error.failure }),
+        ...(terminal.error.expected === undefined ? {} : { expected: terminal.error.expected }),
     };
     return kind === 'convert' ? (baseResult satisfies IDjvuConvertResult) : (baseResult satisfies IDjvuOpenResult);
 }
 
 export function subscribeDjvuProgress(context: IDjvuOperationContext) {
-    djvuJobs.subscribeOwner({sender: context.sender});
+    djvuJobs.subscribeOwner({ sender: context.sender });
 }
 
 export function getDjvuOutputJobState(context: IDjvuOperationContext, jobId: TJobId) {
-    const snapshot = djvuJobs.get(jobId, {sender: context.sender});
+    const snapshot = djvuJobs.get(jobId, { sender: context.sender });
     return snapshot ? projectDjvuJob(snapshot) : null;
 }
 
@@ -763,7 +763,7 @@ async function runDjvuPrintPath(
     let finalPdfHandedToPrint = false as boolean;
     const requiresPrintLayout = options.viewMode !== 'single' || options.orientation !== 'auto';
 
-    logger.info('Preparing DjVu for print', {jobId, djvuPath});
+    logger.info('Preparing DjVu for print', { jobId, djvuPath });
     const sendProgress = (progress: IDjvuProgress) => {
         const scopedProgress = {
             ...progress,
@@ -855,7 +855,7 @@ async function runDjvuPrintPath(
                     phase: 'optimizing' as const,
                     percent: DJVU_OPTIMIZE_PROGRESS_PERCENT,
                 });
-                await optimizeGeneratedPdfForInteraction(convertedPdfPath, {signal: job.signal});
+                await optimizeGeneratedPdfForInteraction(convertedPdfPath, { signal: job.signal });
                 throwIfCanceled(job.signal);
                 const printablePdfPath = requiresPrintLayout ? composedPdfPath : convertedPdfPath;
                 if (requiresPrintLayout) {
@@ -876,7 +876,7 @@ async function runDjvuPrintPath(
                     percent: 100,
                 });
                 const printResult = await printManagedTempPdfPath(
-                    {window: BrowserWindow.fromWebContents(context.sender)},
+                    { window: BrowserWindow.fromWebContents(context.sender) },
                     printablePdfPath,
                     resolveDjvuPrintDocumentTitle(djvuPath, options.fileName, selectedPages),
                     {
@@ -888,7 +888,7 @@ async function runDjvuPrintPath(
                                       if (!context.sender.isDestroyed()) {
                                           context.sender.send(
                                               PLATFORM_FEATURE_TRANSPORTS.documentPdf.members.onNativePrintDialogOpened.event,
-                                              {requestId: progressScope.requestId},
+                                              { requestId: progressScope.requestId },
                                           );
                                       }
                                   },
@@ -904,7 +904,11 @@ async function runDjvuPrintPath(
                     };
                 }
                 finalPdfHandedToPrint = printResult.success;
-                logger.info('DjVu print handoff complete', {jobId, success: printResult.success, canceled: printResult.canceled === true});
+                logger.info('DjVu print handoff complete', {
+                    jobId,
+                    success: printResult.success,
+                    canceled: printResult.canceled === true,
+                });
                 if (printResult.success) {
                     job.handoff(requireDocumentRef(printablePdfPath), {
                         jobId,
@@ -938,22 +942,22 @@ async function runDjvuPrintPath(
             errorMessage.includes('DjVu conversion canceled') ||
             errorMessage.includes('Print handoff canceled');
         if (canceled) {
-            logger.info('DjVu print preparation canceled', {jobId});
+            logger.info('DjVu print preparation canceled', { jobId });
         } else {
-            logger.error('DjVu print preparation failed', {code: 'MAIN_DJVU_EXPORT_FAILED'}, {jobId, errorMessage});
+            logger.error('DjVu print preparation failed', { code: 'MAIN_DJVU_EXPORT_FAILED' }, { jobId, errorMessage });
         }
         result = {
             success: false,
-            ...(canceled ? {canceled: true} : {}),
+            ...(canceled ? { canceled: true } : {}),
             jobId,
             error: canceled ? 'DjVu print preparation canceled' : errorMessage,
         };
     }
     if (requiresPrintLayout || !finalPdfHandedToPrint) {
-        await rm(finalPdfPath, {force: true}).catch(() => undefined);
+        await rm(finalPdfPath, { force: true }).catch(() => undefined);
     }
     if (!finalPdfHandedToPrint) {
-        await rm(composedPdfPath, {force: true}).catch(() => undefined);
+        await rm(composedPdfPath, { force: true }).catch(() => undefined);
     }
     return result;
 }
@@ -999,7 +1003,7 @@ async function runDjvuConvertToPdf(
     progressScope: TDjvuProgressScope,
     job: IDjvuJobRunContext,
 ): Promise<IDjvuConvertResult> {
-    logger.info('Converting DjVu to PDF', {jobId, djvuPath, outputPath: normalizedOutputPath});
+    logger.info('Converting DjVu to PDF', { jobId, djvuPath, outputPath: normalizedOutputPath });
     const sendProgress = (progress: IDjvuProgress) => {
         const scopedProgress = {
             ...progress,
@@ -1067,8 +1071,8 @@ async function runDjvuConvertToPdf(
                     const conversionFailure = getDjvuFailureReceipt(convertResult);
                     const conversionExpected = getDjvuExpectedOutcome(convertResult);
                     throw Object.assign(new Error(convertResult.error ?? 'DjVu conversion failed'), {
-                        ...(conversionFailure !== undefined && conversionExpected === undefined ? {failure: conversionFailure} : {}),
-                        ...(conversionExpected === undefined ? {} : {expected: conversionExpected}),
+                        ...(conversionFailure !== undefined && conversionExpected === undefined ? { failure: conversionFailure } : {}),
+                        ...(conversionExpected === undefined ? {} : { expected: conversionExpected }),
                     });
                 }
                 throwIfCanceled(job.signal);
@@ -1079,13 +1083,13 @@ async function runDjvuConvertToPdf(
                 // output holds only page images either way, so a probe that
                 // cannot rule text out keeps the notice rather than dropping it.
                 const hasSourceText = await runDjvuMetadataWithSlot(jobId, job.signal, (onTerminationProof) =>
-                    getCachedDjvuHasText(djvuPath, job.signal, onTerminationProof, {memoryAdmissionTimeoutMs: null}),
+                    getCachedDjvuHasText(djvuPath, job.signal, onTerminationProof, { memoryAdmissionTimeoutMs: null }),
                 ).catch((error: unknown) => {
                     if (getUnprovenNativeTerminationDetail(error) !== undefined) {
                         throw error;
                     }
                     throwIfCanceled(job.signal);
-                    logger.warn('Source text notice probe failed', {jobId, error: getErrorMessage(error)});
+                    logger.warn('Source text notice probe failed', { jobId, error: getErrorMessage(error) });
                     return true;
                 });
                 throwIfCanceled(job.signal);
@@ -1116,7 +1120,7 @@ async function runDjvuConvertToPdf(
                     phase: 'optimizing' as const,
                     percent: DJVU_OPTIMIZE_PROGRESS_PERCENT,
                 });
-                await optimizeGeneratedPdfForInteraction(finalTempPdfPath, {signal: job.signal});
+                await optimizeGeneratedPdfForInteraction(finalTempPdfPath, { signal: job.signal });
                 throwIfCanceled(job.signal);
                 await replaceFileAtomically(finalTempPdfPath, normalizedOutputPath, job.signal);
 
@@ -1128,22 +1132,22 @@ async function runDjvuConvertToPdf(
                     status: 'running',
                 });
 
-                logger.info('Conversion to PDF complete', {jobId, outputPath: normalizedOutputPath});
+                logger.info('Conversion to PDF complete', { jobId, outputPath: normalizedOutputPath });
                 allowOpenPath(normalizedOutputPath, context.sender);
                 return {
                     success: true,
                     pdfPath: requireDocumentRef(normalizedOutputPath),
                     jobId,
                     ...progressScope,
-                    ...(pageSizes ? {pageSizes} : {}),
-                    ...(hasSourceText ? {notice: 'source-text-not-preserved' as const} : {}),
+                    ...(pageSizes ? { pageSizes } : {}),
+                    ...(hasSourceText ? { notice: 'source-text-not-preserved' as const } : {}),
                 };
             });
         });
     } catch (error) {
         const canceled = job.signal.aborted || isDjvuCancellationError(error);
         if (canceled) {
-            logger.info('Conversion canceled', {jobId});
+            logger.info('Conversion canceled', { jobId });
             return {
                 success: false,
                 jobId,
@@ -1155,7 +1159,7 @@ async function runDjvuConvertToPdf(
 
         const expected = getDjvuExpectedOutcome(error) ?? classifyDjvuConversionExpectedOutcome(error);
         if (expected !== undefined) {
-            logger.warn('DjVu conversion ended with an expected outcome', {jobId, error: getErrorMessage(error)});
+            logger.warn('DjVu conversion ended with an expected outcome', { jobId, error: getErrorMessage(error) });
             return {
                 success: false,
                 jobId,
@@ -1174,14 +1178,14 @@ async function runDjvuConvertToPdf(
                     code: 'MAIN_DJVU_EXPORT_FAILED',
                     cause: error,
                 },
-                {jobId, errorMessage},
+                { jobId, errorMessage },
             );
         return {
             success: false,
             jobId,
             ...progressScope,
             error: errorMessage,
-            ...(failure === undefined ? {} : {failure}),
+            ...(failure === undefined ? {} : { failure }),
         };
     }
 }
@@ -1248,15 +1252,15 @@ export async function handleDjvuConvertToPdf(
         : {
               success: false,
               jobId: requireJobId(handle.jobId),
-              ...(terminal.progress.requestId ? {requestId: terminal.progress.requestId} : {}),
-              ...(terminal.progress.documentRef ? {documentRef: terminal.progress.documentRef} : {}),
+              ...(terminal.progress.requestId ? { requestId: terminal.progress.requestId } : {}),
+              ...(terminal.progress.documentRef ? { documentRef: terminal.progress.documentRef } : {}),
               error: terminal.status === 'canceled' ? 'DjVu conversion canceled' : terminal.error.message,
-              ...(terminal.error.failure === undefined ? {} : {failure: terminal.error.failure}),
+              ...(terminal.error.failure === undefined ? {} : { failure: terminal.error.failure }),
               ...(terminal.error.expected === undefined
                   ? terminal.status === 'canceled'
-                      ? {expected: createDjvuExpectedOutcome('canceled')}
+                      ? { expected: createDjvuExpectedOutcome('canceled') }
                       : {}
-                  : {expected: terminal.error.expected}),
+                  : { expected: terminal.error.expected }),
           };
 }
 
@@ -1279,13 +1283,13 @@ export function startDurableDjvuConvertJob(
                 DJVU_PLATFORM_FEATURE.eventChannels.onConvertComplete,
                 {
                     ...value,
-                    ...(options.requestId === undefined ? {} : {requestId: options.requestId}),
+                    ...(options.requestId === undefined ? {} : { requestId: options.requestId }),
                 },
                 logDjvuEventSendFailure(DJVU_PLATFORM_FEATURE.eventChannels.onConvertComplete),
             );
         },
         (error: unknown) => {
-            logger.warn('DjVu conversion result was not delivered', {jobId: handle.jobId, error: getErrorMessage(error)});
+            logger.warn('DjVu conversion result was not delivered', { jobId: handle.jobId, error: getErrorMessage(error) });
         },
     );
     return handle;
@@ -1317,7 +1321,7 @@ export function startDurableDjvuOpenJob(
     void awaitDjvuJob(context, jobId, 'open').then(
         (result) => {
             const value = result as IDjvuOpenResult;
-            const snapshot = djvuJobs.get(jobId, {sender: context.sender});
+            const snapshot = djvuJobs.get(jobId, { sender: context.sender });
             if (value.success && snapshot?.progress.documentRef) {
                 adoptDjvuViewingPath(context, snapshot.progress.documentRef, value.source ?? null);
             }
@@ -1332,31 +1336,31 @@ export function startDurableDjvuOpenJob(
             );
         },
         (error: unknown) => {
-            logger.warn('DjVu open result was not delivered', {jobId, error: getErrorMessage(error)});
+            logger.warn('DjVu open result was not delivered', { jobId, error: getErrorMessage(error) });
         },
     );
     return handle;
 }
 
-export async function handleDjvuCancel(context: IDjvuOperationContext, jobId: TJobId): Promise<{canceled: boolean}> {
-    logger.info('Cancel requested', {jobId});
+export async function handleDjvuCancel(context: IDjvuOperationContext, jobId: TJobId): Promise<{ canceled: boolean }> {
+    logger.info('Cancel requested', { jobId });
     const canceled = djvuJobs.cancel(
         jobId,
-        {sender: context.sender},
+        { sender: context.sender },
         jobId.startsWith('djvu-open-') ? 'DjVu operation canceled' : 'DjVu conversion canceled',
     );
     if (canceled) {
         await activeDjvuJobSettled.get(jobId);
     }
-    logger.info('Cancel result', {jobId, canceled});
-    return {canceled};
+    logger.info('Cancel result', { jobId, canceled });
+    return { canceled };
 }
 
 export async function shutdownDjvuConversions() {
     const jobIds = uniq([...activeNativeJobCancels.keys()]);
 
     if (jobIds.length > 0) {
-        logger.info('Canceling active and queued DjVu conversion jobs during shutdown', {jobCount: jobIds.length});
+        logger.info('Canceling active and queued DjVu conversion jobs during shutdown', { jobCount: jobIds.length });
         for (const jobId of jobIds) {
             activeNativeJobCancels.get(jobId)?.('DjVu conversion canceled during shutdown');
             await requestDjvuNativeCancel(jobId);

@@ -1,22 +1,22 @@
-import {randomUUID} from 'node:crypto';
-import {basename} from 'node:path';
-import type {TScanCleanupProgress, TScanCleanupSummary} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {IScanCleanupRuntimePolicy} from '@contracts/resourcePolicies';
+import { randomUUID } from 'node:crypto';
+import { basename } from 'node:path';
+import type { TScanCleanupProgress, TScanCleanupSummary } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type { IScanCleanupRuntimePolicy } from '@contracts/resourcePolicies';
 import {
     runScanCleanupPipeline,
     type IRunScanCleanupPipelineRequest,
     type IScanCleanupConversionPhaseBroker,
     type IScanCleanupWorkerPaths,
 } from '@electron/features/scan-cleanup/worker/runScanCleanupPipeline';
-import {reclaimScanCleanupCheckpointOwner} from '@evb/scan-cleanup/core/conversionCheckpoint';
-import {SCAN_CLEANUP_HOST_RASTER_SENTINEL} from '@evb/scan-cleanup/core/types';
-import {quarantineWorkingCopy} from '@electron/file-access/workingCopyQuarantine';
-import {getWorkerTaskFailureReceipt, rememberWorkerTaskFailureReceipt} from '@electron/utils/workerTask';
-import {isAbortError} from '@electron/utils/abort';
-import {getErrorMessage} from '@electron/utils/error';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {createLogger} from '@electron/utils/createLogger';
-import type {IJobBrokerRunContext, TTerminationProofSink} from '@electron/resources/jobBroker';
+import { reclaimScanCleanupCheckpointOwner } from '@evb/scan-cleanup/core/conversionCheckpoint';
+import { SCAN_CLEANUP_HOST_RASTER_SENTINEL } from '@evb/scan-cleanup/core/types';
+import { quarantineWorkingCopy } from '@electron/file-access/workingCopyQuarantine';
+import { getWorkerTaskFailureReceipt, rememberWorkerTaskFailureReceipt } from '@electron/utils/workerTask';
+import { isAbortError } from '@electron/utils/abort';
+import { getErrorMessage } from '@electron/utils/error';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+import { createLogger } from '@electron/utils/createLogger';
+import type { IJobBrokerRunContext, TTerminationProofSink } from '@electron/resources/jobBroker';
 
 const logger = createLogger('scan-cleanup-runner');
 
@@ -26,7 +26,7 @@ function logScanCleanupMessage(jobId: string, level: 'debug' | 'error' | 'info' 
     if (level === 'error') {
         logger.error(
             'Scan cleanup reported an error',
-            {code: 'MAIN_SCAN_CLEANUP_FAILED'},
+            { code: 'MAIN_SCAN_CLEANUP_FAILED' },
             {
                 jobId,
                 message,
@@ -69,7 +69,7 @@ export async function runScanCleanupWorkerTask(
         ...paths,
         rasterBackend: 'host',
         pdftoppmBinary: SCAN_CLEANUP_HOST_RASTER_SENTINEL,
-        ...(paths.checkpointDir === undefined ? {} : {checkpointOwnerId}),
+        ...(paths.checkpointDir === undefined ? {} : { checkpointOwnerId }),
     };
     const startedAt = performance.now();
     let lastProgressStage: TScanCleanupProgress['stage'] | null = null;
@@ -106,10 +106,10 @@ export async function runScanCleanupWorkerTask(
             (level, message) => logScanCleanupMessage(jobId, level, message),
             undefined,
             {
-                ...(options?.onCheckpointReady === undefined ? {} : {onCheckpointReadyForCleanup: options.onCheckpointReady}),
-                ...(options?.brokerRun === undefined ? {} : {brokerRun: options.brokerRun}),
-                ...(options?.phaseBroker === undefined ? {} : {phaseBroker: options.phaseBroker}),
-                ...(options?.onTerminationProof === undefined ? {} : {onTerminationProof: options.onTerminationProof}),
+                ...(options?.onCheckpointReady === undefined ? {} : { onCheckpointReadyForCleanup: options.onCheckpointReady }),
+                ...(options?.brokerRun === undefined ? {} : { brokerRun: options.brokerRun }),
+                ...(options?.phaseBroker === undefined ? {} : { phaseBroker: options.phaseBroker }),
+                ...(options?.onTerminationProof === undefined ? {} : { onTerminationProof: options.onTerminationProof }),
             },
         );
         logger.info('Scan cleanup run completed', {

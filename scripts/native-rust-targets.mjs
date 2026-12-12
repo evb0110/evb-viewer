@@ -1,4 +1,4 @@
-import {readBuildEnvironment} from './lib/build-environment.mjs';
+import { readBuildEnvironment } from './lib/build-environment.mjs';
 
 /** @type {Record<string, string>} */
 const PLATFORM_ALIASES = {
@@ -51,7 +51,7 @@ export function normalizeNativeTargetArch(value) {
 }
 
 /** @param {{arch?: string, platform?: string}} options @returns {{arch: string, platform: string}} */
-export function getHostNativeTarget({arch = process.arch, platform = process.platform} = {}) {
+export function getHostNativeTarget({ arch = process.arch, platform = process.platform } = {}) {
     return {
         arch: normalizeNativeTargetArch(arch),
         platform: normalizeNativeTargetPlatform(platform),

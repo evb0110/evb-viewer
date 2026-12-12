@@ -1,15 +1,15 @@
-import {useBookmarkState, usePageLabelState, type createPdfReloadWaiter} from '@app/modules/pdf-viewer/public';
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import type {Ref} from 'vue';
-import {isEqual} from 'es-toolkit/predicate';
-import {useWorkspaceMetadataHistory} from '@app/modules/workspace-shell/composables/useWorkspaceMetadataHistory';
-import {useWorkspaceCommandLedger} from '@app/modules/workspace-shell/composables/useWorkspaceCommandLedger';
-import type {IWorkspaceCommandRegistration, IWorkspaceCommandSink} from '@app/types/workspaceCommand';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
-import type {IWorkspaceMetadataRecovery} from '@contracts/workspaceCheckpoint';
-import {getDocumentFilesCapability} from '@app/utils/platformDocuments';
+import { useBookmarkState, usePageLabelState, type createPdfReloadWaiter } from '@app/modules/pdf-viewer/public';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import type { Ref } from 'vue';
+import { isEqual } from 'es-toolkit/predicate';
+import { useWorkspaceMetadataHistory } from '@app/modules/workspace-shell/composables/useWorkspaceMetadataHistory';
+import { useWorkspaceCommandLedger } from '@app/modules/workspace-shell/composables/useWorkspaceCommandLedger';
+import type { IWorkspaceCommandRegistration, IWorkspaceCommandSink } from '@app/types/workspaceCommand';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
+import type { IWorkspaceMetadataRecovery } from '@contracts/workspaceCheckpoint';
+import { getDocumentFilesCapability } from '@app/utils/platformDocuments';
 
 interface IMetadataSessionOptions {
     pdfDocument: Readonly<Ref<IPdfDocument | null>>;
@@ -21,12 +21,12 @@ interface IMetadataSessionOptions {
 }
 
 export const useMetadataSession = (options: IMetadataSessionOptions) => {
-    const {pdfDocument, totalPages, workingCopyPath, documentRevisionToken, markDirty, setWorkspaceCommandSink} = options;
+    const { pdfDocument, totalPages, workingCopyPath, documentRevisionToken, markDirty, setWorkspaceCommandSink } = options;
 
     let metadataHistory: ReturnType<typeof useWorkspaceMetadataHistory> | null = null;
     const workspaceUndoTimeline = useWorkspaceCommandLedger();
     // What the working bytes hold of each field, as last read from them or written to them.
-    const workingMetadata: {bookmarkItems?: unknown; pageLabelRanges?: unknown} = {};
+    const workingMetadata: { bookmarkItems?: unknown; pageLabelRanges?: unknown } = {};
     // This reload scope holds the existing owner, never a second metadata copy.
     let preservedReload: {
         prepareReload: (() => ReturnType<typeof createPdfReloadWaiter>) | undefined;
@@ -132,14 +132,14 @@ export const useMetadataSession = (options: IMetadataSessionOptions) => {
         onBookmarksSaved: (written) =>
             metadataHistory?.markCurrentStateClean('bookmarkItems', acknowledgeWorkingMetadata('bookmarkItems', written)),
     });
-    const {bookmarkItems, bookmarksResolved, bookmarksDirty} = bookmarkState;
+    const { bookmarkItems, bookmarksResolved, bookmarksDirty } = bookmarkState;
 
     const pageLabelState = usePageLabelState({
         pdfDocument,
         totalPages,
         markDirty,
         workingCopyPath,
-        ...(documentRevisionToken !== undefined ? {documentRevisionToken} : {}),
+        ...(documentRevisionToken !== undefined ? { documentRevisionToken } : {}),
         readPageLabelRanges: async (): Promise<IPdfPageLabelRange[]> => {
             const path = workingCopyPath.value;
             if (!path) {
@@ -157,7 +157,7 @@ export const useMetadataSession = (options: IMetadataSessionOptions) => {
             bookmarksResolved.value = false;
         },
     });
-    const {pageLabelRanges, pageLabelsDirty} = pageLabelState;
+    const { pageLabelRanges, pageLabelsDirty } = pageLabelState;
 
     currentMetadata = (field) => (field === 'bookmarkItems' ? bookmarkItems.value : pageLabelRanges.value);
     metadataHistory = useWorkspaceMetadataHistory({
@@ -184,8 +184,8 @@ export const useMetadataSession = (options: IMetadataSessionOptions) => {
             const bookmarks = bookmarkState.captureRecovery(differsFromWorkingBytes('bookmarkItems', bookmarkItems.value));
             const labels = pageLabelState.captureRecovery(differsFromWorkingBytes('pageLabelRanges', pageLabelRanges.value));
             return {
-                ...(bookmarks ? {bookmarks} : {}),
-                ...(labels ? {pageLabels: labels} : {}),
+                ...(bookmarks ? { bookmarks } : {}),
+                ...(labels ? { pageLabels: labels } : {}),
             };
         },
         restoreRecovery: (recovery: IWorkspaceMetadataRecovery) => {

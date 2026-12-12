@@ -1,9 +1,9 @@
-import {rm} from 'node:fs/promises';
-import {join} from 'node:path';
-import type {IDesktopOcrTextLayerPage} from '@contracts/desktopPdfPageOps';
-import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
-import {getErrorMessage} from '@electron/utils/error';
+import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { IDesktopOcrTextLayerPage } from '@contracts/desktopPdfPageOps';
+import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { getUnprovenNativeTerminationDetail, markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
+import { getErrorMessage } from '@electron/utils/error';
 
 /**
  * Collects the recognized page checkpoints, each naming its page's serialized
@@ -36,7 +36,7 @@ export async function writeSearchablePdf(input: {
         const pages: IDesktopOcrTextLayerPage[] = [];
         for await (const checkpoint of input.pages) {
             input.signal.throwIfAborted();
-            pages.push({pageNumber: checkpoint.pageNumber, source: checkpoint.layerPath});
+            pages.push({ pageNumber: checkpoint.pageNumber, source: checkpoint.layerPath });
         }
         if (pages.length === 0) {
             throw new Error('No recognized OCR pages were available to write');
@@ -45,7 +45,7 @@ export async function writeSearchablePdf(input: {
         input.signal.throwIfAborted();
         await runDesktopPageOpsWasm(
             input.pdfPageOpsBinary,
-            {kind: 'ocrTextLayer', inputPath: input.sourcePdfPath, outputPath, instructions: {pages}},
+            { kind: 'ocrTextLayer', inputPath: input.sourcePdfPath, outputPath, instructions: { pages } },
             {
                 commandLabel: 'evb-pdf-page-ops(ocr-text-layer)',
                 signal: input.signal,
@@ -61,7 +61,7 @@ export async function writeSearchablePdf(input: {
         // proof settles, so a false proof is the only sign the engine lives on.
         if (getUnprovenNativeTerminationDetail(error) === undefined && terminationProof && !(await terminationProof.catch(() => false))) {
             failure = markUnprovenNativeTermination(
-                new Error(`evb-pdf-page-ops did not confirm its exit: ${getErrorMessage(error)}`, {cause: error}),
+                new Error(`evb-pdf-page-ops did not confirm its exit: ${getErrorMessage(error)}`, { cause: error }),
                 'evb-pdf-page-ops exit after cancellation was not proven; its inputs may still be open',
             );
         }
@@ -69,14 +69,14 @@ export async function writeSearchablePdf(input: {
         if (exitUnproven) {
             input.onInputsRetained?.(terminationProof?.catch(() => false) ?? Promise.resolve(false));
         } else {
-            await rm(outputPath, {force: true}).catch(() => undefined);
+            await rm(outputPath, { force: true }).catch(() => undefined);
         }
         throw failure;
     } finally {
         if (exitUnproven) {
             // The page engine may still read the page checkpoints and write
             // the output: it goes once the engine is proven gone, and stays if it never is.
-            void terminationProof?.then((proven) => (proven ? rm(outputPath, {force: true}) : undefined)).catch(() => undefined);
+            void terminationProof?.then((proven) => (proven ? rm(outputPath, { force: true }) : undefined)).catch(() => undefined);
         }
     }
 }

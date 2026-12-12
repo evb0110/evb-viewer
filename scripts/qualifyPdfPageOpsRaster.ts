@@ -1,7 +1,7 @@
-import {resolve} from 'node:path';
-import {assertPdfPageOpsRasterCapabilities} from '@node-runtime/pdfPageOpsRasterCapabilities';
-import {createPdfPageOpsWasmRunner} from '@node-runtime/pdfPageOpsWasmRunner';
-import {loadVerifiedWasmModule} from '@node-runtime/verifiedWasmLoader';
+import { resolve } from 'node:path';
+import { assertPdfPageOpsRasterCapabilities } from '@node-runtime/pdfPageOpsRasterCapabilities';
+import { createPdfPageOpsWasmRunner } from '@node-runtime/pdfPageOpsWasmRunner';
+import { loadVerifiedWasmModule } from '@node-runtime/verifiedWasmLoader';
 
 /**
  * Qualifies one staged `evb-pdf-page-ops.wasm` for Scan Cleanup raster
@@ -17,16 +17,16 @@ async function main() {
     }
     const wasmPath = resolve(args[0]);
     try {
-        const {module, sha256} = await loadVerifiedWasmModule({role: 'page-ops', filePath: wasmPath, expectedSha256: args[1]});
+        const { module, sha256 } = await loadVerifiedWasmModule({ role: 'page-ops', filePath: wasmPath, expectedSha256: args[1] });
         const runner = createPdfPageOpsWasmRunner(module);
         try {
             await assertPdfPageOpsRasterCapabilities(runner);
         } finally {
             runner.dispose();
         }
-        process.stdout.write(`${JSON.stringify({sha256})}\n`);
+        process.stdout.write(`${JSON.stringify({ sha256 })}\n`);
     } catch (error) {
-        throw new Error(`${wasmPath} failed PageOps raster qualification`, {cause: error});
+        throw new Error(`${wasmPath} failed PageOps raster qualification`, { cause: error });
     }
 }
 

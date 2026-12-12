@@ -1,9 +1,9 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {delay} from 'es-toolkit/promise';
-import {useExternalFileDrop} from '@app/modules/workspace-shell/composables/useExternalFileDrop';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
-import {readToastDescription, toastDescriptionContaining} from '@tests/helpers/toastDescription';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { delay } from 'es-toolkit/promise';
+import { useExternalFileDrop } from '@app/modules/workspace-shell/composables/useExternalFileDrop';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { readToastDescription, toastDescriptionContaining } from '@tests/helpers/toastDescription';
 
 type TCapturedListener = (event: DragEvent) => void;
 
@@ -20,7 +20,7 @@ const browserDocumentStoreMock = vi.hoisted(() => ({
 }));
 const cleanupFileMock = vi.hoisted(() => vi.fn(async (_path: string) => {}));
 
-vi.mock('@app/platform/browserDocumentStore', () => ({browserDocumentStore: browserDocumentStoreMock}));
+vi.mock('@app/platform/browserDocumentStore', () => ({ browserDocumentStore: browserDocumentStoreMock }));
 function createTestElectronApi(overrides: Parameters<typeof createElectronPlatformApiFixture>[0] = {}) {
     return createElectronPlatformApiFixture({
         ...overrides,
@@ -54,7 +54,7 @@ vi.mock('@vueuse/core', () => ({
     }),
 }));
 
-function createDragEvent(paths: string[], types: string[] = ['Files'], options: {defaultPrevented?: boolean} = {}) {
+function createDragEvent(paths: string[], types: string[] = ['Files'], options: { defaultPrevented?: boolean } = {}) {
     const files = paths.map((path, index) => {
         const file = new File([], `file-${index}`);
         Object.defineProperty(file, 'path', {
@@ -63,7 +63,7 @@ function createDragEvent(paths: string[], types: string[] = ['Files'], options: 
         });
         return file;
     });
-    const event = new Event('drop', {cancelable: true});
+    const event = new Event('drop', { cancelable: true });
     Object.defineProperties(event, {
         dataTransfer: {
             configurable: true,
@@ -103,8 +103,8 @@ describe('useExternalFileDrop', () => {
         toastAddMock.mockClear();
         browserDocumentStoreMock.registerFileWithOwnership.mockReset();
         cleanupFileMock.mockClear();
-        vi.stubGlobal('useTypedI18n', () => ({t: (key: string) => key}));
-        vi.stubGlobal('useToast', () => ({add: toastAddMock}));
+        vi.stubGlobal('useTypedI18n', () => ({ t: (key: string) => key }));
+        vi.stubGlobal('useToast', () => ({ add: toastAddMock }));
     });
 
     afterEach(() => {
@@ -113,16 +113,16 @@ describe('useExternalFileDrop', () => {
 
     it('opens supported dropped files', async () => {
         const openPathsInAppropriateTab = vi.fn(async (_paths: string[]) => {});
-        const pickerRegisterFilesForOpen = vi.fn(async (files: Array<{name: string}>) =>
+        const pickerRegisterFilesForOpen = vi.fn(async (files: Array<{ name: string }>) =>
             files.map((file) => (file.name === 'file-0' ? requireDocumentRef('/docs/a.pdf') : requireDocumentRef('/docs/b.djvu'))),
         );
 
         vi.stubGlobal('window', {
             ...globalThis,
-            electronAPI: createTestElectronApi({documentPicker: {registerFilesForOpen: pickerRegisterFilesForOpen}}),
+            electronAPI: createTestElectronApi({ documentPicker: { registerFilesForOpen: pickerRegisterFilesForOpen } }),
         });
 
-        useExternalFileDrop({openPathsInAppropriateTab});
+        useExternalFileDrop({ openPathsInAppropriateTab });
         capturedListeners.drop?.(createDragEvent(['/docs/a.pdf', '/docs/b.djvu']));
 
         await flushDropQueue();
@@ -136,9 +136,9 @@ describe('useExternalFileDrop', () => {
             error: new Error('ingestion failed'),
             reason: 'errors.file.openDescription',
         },
-    ])('reports $reason for failed registration and opens remaining valid files', async ({error, reason}) => {
+    ])('reports $reason for failed registration and opens remaining valid files', async ({ error, reason }) => {
         const openPathsInAppropriateTab = vi.fn(async (_paths: string[]) => {});
-        const registerFilesForOpen = vi.fn(async (files: Array<{name: string}>) => {
+        const registerFilesForOpen = vi.fn(async (files: Array<{ name: string }>) => {
             if (files[0]?.name === 'file-0') {
                 throw error;
             }
@@ -147,10 +147,10 @@ describe('useExternalFileDrop', () => {
 
         vi.stubGlobal('window', {
             ...globalThis,
-            electronAPI: createTestElectronApi({documentPicker: {registerFilesForOpen}}),
+            electronAPI: createTestElectronApi({ documentPicker: { registerFilesForOpen } }),
         });
 
-        useExternalFileDrop({openPathsInAppropriateTab});
+        useExternalFileDrop({ openPathsInAppropriateTab });
         capturedListeners.drop?.(createDragEvent(['/docs/a.pdf', '/docs/b.pdf']));
 
         await flushDropQueue();
@@ -167,7 +167,7 @@ describe('useExternalFileDrop', () => {
     });
 
     it('releases newly owned browser refs when registration finishes after cleanup', async () => {
-        let releaseRegistration!: (value: {ref: ReturnType<typeof requireDocumentRef>; created: boolean}) => void;
+        let releaseRegistration!: (value: { ref: ReturnType<typeof requireDocumentRef>; created: boolean }) => void;
         const registration = new Promise<{
             ref: ReturnType<typeof requireDocumentRef>;
             created: boolean;
@@ -178,7 +178,7 @@ describe('useExternalFileDrop', () => {
         const openPathsInAppropriateTab = vi.fn(async (_paths: string[]) => {});
 
         vi.stubGlobal('window', undefined);
-        const {cleanup} = useExternalFileDrop({openPathsInAppropriateTab});
+        const { cleanup } = useExternalFileDrop({ openPathsInAppropriateTab });
         capturedListeners.drop?.(createDragEvent(['/docs/a.pdf']));
         await vi.waitFor(() => expect(browserDocumentStoreMock.registerFileWithOwnership).toHaveBeenCalledTimes(1));
         cleanup();
@@ -208,7 +208,7 @@ describe('useExternalFileDrop', () => {
         });
 
         vi.stubGlobal('window', undefined);
-        useExternalFileDrop({openPathsInAppropriateTab});
+        useExternalFileDrop({ openPathsInAppropriateTab });
         capturedListeners.drop?.(createDragEvent(['/docs/a.pdf', '/docs/recent.pdf']));
         await flushDropQueue();
 

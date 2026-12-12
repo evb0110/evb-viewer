@@ -1,13 +1,18 @@
-import {readFileSync} from 'node:fs';
-import {readFile} from 'node:fs/promises';
-import {join, resolve} from 'node:path';
-import {describe, expect, it} from 'vitest';
-import {decodePdfOcrTextVisibilityReport, type IPdfOcrLayerLine, type IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
-import {readOcrLayerLayout, strongTextDirection} from '@ocr-core/readOcrLayerLayout';
-import {AVAILABLE_OCR_LANGUAGES, type TOcrLanguageScript} from '@contracts/ocrLanguages';
-import {classifyOcrPageText, hasOcrScriptLetter, shouldOcrClassifiedPage} from '@ocr-core/pageTextClassifier';
-import {selectOcrPagesByExistingText} from '@ocr-core/selectOcrPagesByExistingText';
-import {MIXED_COLUMN_PAGE, MIXED_COLUMN_PARAGRAPHS, RTL_TWO_COLUMN_PAGE, RTL_TWO_COLUMN_PARAGRAPHS} from '@tests/helpers/rtlOcrLayerLines';
+import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { decodePdfOcrTextVisibilityReport, type IPdfOcrLayerLine, type IPdfOcrPageTextVisibility } from '@contracts/pdfOcrTextVisibility';
+import { readOcrLayerLayout, strongTextDirection } from '@ocr-core/readOcrLayerLayout';
+import { AVAILABLE_OCR_LANGUAGES, type TOcrLanguageScript } from '@contracts/ocrLanguages';
+import { classifyOcrPageText, hasOcrScriptLetter, shouldOcrClassifiedPage } from '@ocr-core/pageTextClassifier';
+import { selectOcrPagesByExistingText } from '@ocr-core/selectOcrPagesByExistingText';
+import {
+    MIXED_COLUMN_PAGE,
+    MIXED_COLUMN_PARAGRAPHS,
+    RTL_TWO_COLUMN_PAGE,
+    RTL_TWO_COLUMN_PARAGRAPHS,
+} from '@tests/helpers/rtlOcrLayerLines';
 
 function visibility(overrides: Partial<IPdfOcrPageTextVisibility> = {}): IPdfOcrPageTextVisibility {
     return {
@@ -25,9 +30,9 @@ function visibility(overrides: Partial<IPdfOcrPageTextVisibility> = {}): IPdfOcr
     };
 }
 
-const visible = visibility({paintedText: true});
-const hidden = visibility({hiddenText: true});
-const evbLayer = visibility({evbOcrLayer: true});
+const visible = visibility({ paintedText: true });
+const hidden = visibility({ hiddenText: true });
+const evbLayer = visibility({ evbOcrLayer: true });
 
 describe('OCR page text classification and supersession', () => {
     it('decodes the native text-visibility report both languages read', async () => {
@@ -120,7 +125,7 @@ describe('OCR page text classification and supersession', () => {
             }),
         ).toBe('native-text');
         // Text the inspection could not attribute stays the document's own.
-        expect(classifyOcrPageText({extractedText: 'Unknown origin'})).toBe('native-text');
+        expect(classifyOcrPageText({ extractedText: 'Unknown origin' })).toBe('native-text');
     });
 
     it('classifies hybrid scanned pages with only a painted folio or sparse vector overlay for OCR', () => {
@@ -128,14 +133,14 @@ describe('OCR page text classification and supersession', () => {
         expect(
             classifyOcrPageText({
                 extractedText: '8',
-                visibility: visibility({paintedText: true, imageCoverage: 0.6372, bitonalImageCoverage: 0.6372}),
+                visibility: visibility({ paintedText: true, imageCoverage: 0.6372, bitonalImageCoverage: 0.6372 }),
                 languages: ['rus'],
             }),
         ).toBe('no-text');
         expect(
             classifyOcrPageText({
                 extractedText: '170',
-                visibility: visibility({paintedText: true, imageCoverage: 0.176, bitonalImageCoverage: 0.176}),
+                visibility: visibility({ paintedText: true, imageCoverage: 0.176, bitonalImageCoverage: 0.176 }),
                 languages: ['rus'],
             }),
         ).toBe('no-text');
@@ -143,7 +148,7 @@ describe('OCR page text classification and supersession', () => {
         expect(
             classifyOcrPageText({
                 extractedText: '22\n1) В зад. 131-133 предполагается, что суммы или произведения имеют смысл.',
-                visibility: visibility({paintedText: true, imageCoverage: 0.628, bitonalImageCoverage: 0.628}),
+                visibility: visibility({ paintedText: true, imageCoverage: 0.628, bitonalImageCoverage: 0.628 }),
                 languages: ['rus'],
             }),
         ).toBe('no-text');
@@ -152,7 +157,7 @@ describe('OCR page text classification and supersession', () => {
         expect(
             classifyOcrPageText({
                 extractedText: 'Figure 1',
-                visibility: visibility({paintedText: true, imageCoverage: 0.2, bitonalImageCoverage: 0}),
+                visibility: visibility({ paintedText: true, imageCoverage: 0.2, bitonalImageCoverage: 0 }),
             }),
         ).toBe('native-text');
         // Dominant raster (>=45% coverage) with only a short caption is an OCR candidate (preserving and deduplicating the painted caption);
@@ -160,44 +165,44 @@ describe('OCR page text classification and supersession', () => {
         expect(
             classifyOcrPageText({
                 extractedText: 'Figure 1',
-                visibility: visibility({paintedText: true, imageCoverage: 0.6, bitonalImageCoverage: 0}),
+                visibility: visibility({ paintedText: true, imageCoverage: 0.6, bitonalImageCoverage: 0 }),
             }),
         ).toBe('no-text');
         expect(
             classifyOcrPageText({
                 extractedText: `Figure 1\n${'A'.repeat(320)}`,
-                visibility: visibility({paintedText: true, imageCoverage: 0.6, bitonalImageCoverage: 0}),
+                visibility: visibility({ paintedText: true, imageCoverage: 0.6, bitonalImageCoverage: 0 }),
             }),
         ).toBe('native-text');
         expect(
             classifyOcrPageText({
                 extractedText: '8',
-                visibility: visibility({paintedText: true, imageCoverage: 0}),
+                visibility: visibility({ paintedText: true, imageCoverage: 0 }),
             }),
         ).toBe('native-text');
         expect(
             classifyOcrPageText({
                 extractedText: 'Title page with tiny logo',
-                visibility: visibility({paintedText: true, imageCoverage: 0.008}),
+                visibility: visibility({ paintedText: true, imageCoverage: 0.008 }),
             }),
         ).toBe('native-text');
         expect(
             classifyOcrPageText({
                 extractedText: 'A'.repeat(120),
-                visibility: visibility({paintedText: true, imageCoverage: 0.35, bitonalImageCoverage: 0.35}),
+                visibility: visibility({ paintedText: true, imageCoverage: 0.35, bitonalImageCoverage: 0.35 }),
             }),
         ).toBe('native-text');
         expect(
             classifyOcrPageText({
                 extractedText: 'A'.repeat(400),
-                visibility: visibility({paintedText: true, imageCoverage: 0.6, bitonalImageCoverage: 0.6}),
+                visibility: visibility({ paintedText: true, imageCoverage: 0.6, bitonalImageCoverage: 0.6 }),
             }),
         ).toBe('native-text');
         // Fail closed when hidden text mixes with painted text or inspection is uncertain.
         expect(
             classifyOcrPageText({
                 extractedText: '8',
-                visibility: visibility({paintedText: true, hiddenText: true, imageCoverage: 0.64, bitonalImageCoverage: 0.64}),
+                visibility: visibility({ paintedText: true, hiddenText: true, imageCoverage: 0.64, bitonalImageCoverage: 0.64 }),
             }),
         ).toBe('native-text');
         expect(
@@ -226,11 +231,11 @@ describe('OCR page text classification and supersession', () => {
         ['at the raster text ceiling', 0.6, 0, threeHundredCharacters, 'no-text'],
         ['above the raster text ceiling', 0.6, 0, `${threeHundredCharacters}A`, 'native-text'],
     ] as const)('classifies and selects painted pages %s', (_case, imageCoverage, bitonalImageCoverage, extractedText, expected) => {
-        const pageVisibility = visibility({paintedText: true, imageCoverage, bitonalImageCoverage});
-        const page = {pageNumber: 1, languages: ['eng']};
+        const pageVisibility = visibility({ paintedText: true, imageCoverage, bitonalImageCoverage });
+        const page = { pageNumber: 1, languages: ['eng'] };
         const paintedTextBoxes: [number, number, number, number][] = [[0.1, 0.05, 0.2, 0.1]];
 
-        expect(classifyOcrPageText({extractedText, visibility: pageVisibility, languages: page.languages})).toBe(expected);
+        expect(classifyOcrPageText({ extractedText, visibility: pageVisibility, languages: page.languages })).toBe(expected);
         const selection = selectOcrPagesByExistingText({
             pages: [page],
             supersessionPolicy: 'missing-only',
@@ -238,7 +243,7 @@ describe('OCR page text classification and supersession', () => {
             texts: new Map([[1, extractedText]]),
             textBoxes: new Map([[1, paintedTextBoxes]]),
         });
-        expect(selection.pages).toEqual(expected === 'no-text' ? [{...page, paintedTextBoxes}] : []);
+        expect(selection.pages).toEqual(expected === 'no-text' ? [{ ...page, paintedTextBoxes }] : []);
     });
 
     it('requires usable painted geometry before scheduling a hybrid page, including legacy EVB layers', () => {
@@ -247,12 +252,12 @@ describe('OCR page text classification and supersession', () => {
             languages: string[];
             paintedTextBoxes?: readonly [number, number, number, number][];
         }> = [
-            {pageNumber: 1, languages: ['eng']},
-            {pageNumber: 2, languages: ['eng']},
-            {pageNumber: 3, languages: ['eng']},
-            {pageNumber: 4, languages: ['eng']},
-            {pageNumber: 5, languages: ['eng']},
-            {pageNumber: 6, languages: ['eng']},
+            { pageNumber: 1, languages: ['eng'] },
+            { pageNumber: 2, languages: ['eng'] },
+            { pageNumber: 3, languages: ['eng'] },
+            { pageNumber: 4, languages: ['eng'] },
+            { pageNumber: 5, languages: ['eng'] },
+            { pageNumber: 6, languages: ['eng'] },
         ];
         const selection = selectOcrPagesByExistingText({
             pages,
@@ -281,13 +286,13 @@ describe('OCR page text classification and supersession', () => {
                     }),
                 ],
                 // Page 3: fresh hybrid page whose painted-text box probe returned undefined -> skipped with warning.
-                [3, visibility({pageNumber: 3, paintedText: true, imageCoverage: 0.64})],
+                [3, visibility({ pageNumber: 3, paintedText: true, imageCoverage: 0.64 })],
                 // Page 4: fresh hybrid page with usable painted boxes -> scheduled.
-                [4, visibility({pageNumber: 4, paintedText: true, imageCoverage: 0.64})],
+                [4, visibility({ pageNumber: 4, paintedText: true, imageCoverage: 0.64 })],
                 // Page 5: fresh hybrid page with non-empty visible text whose box probe returned [] -> skipped with warning.
-                [5, visibility({pageNumber: 5, paintedText: true, imageCoverage: 0.64})],
+                [5, visibility({ pageNumber: 5, paintedText: true, imageCoverage: 0.64 })],
                 // Page 6: painted whitespace/out-of-cropbox only (empty extracted text) with [] boxes -> scheduled without exclusions.
-                [6, visibility({pageNumber: 6, paintedText: true, imageCoverage: 0.64})],
+                [6, visibility({ pageNumber: 6, paintedText: true, imageCoverage: 0.64 })],
             ]),
             texts: new Map([
                 [1, '8\nLegacy body'],
@@ -311,9 +316,9 @@ describe('OCR page text classification and supersession', () => {
         expect(selection.pages[1]?.paintedTextBoxes).toEqual([[0.1, 0.05, 0.2, 0.1]]);
         expect(selection.pages[2]?.paintedTextBoxes).toBeUndefined();
         expect(selection.diagnostics).toEqual([
-            expect.objectContaining({pageNumber: 2, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning'}),
-            expect.objectContaining({pageNumber: 3, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning'}),
-            expect.objectContaining({pageNumber: 5, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning'}),
+            expect.objectContaining({ pageNumber: 2, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning' }),
+            expect.objectContaining({ pageNumber: 3, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning' }),
+            expect.objectContaining({ pageNumber: 5, code: 'OCR_EXISTING_TEXT_SKIPPED', severity: 'warning' }),
         ]);
     });
 
@@ -343,9 +348,9 @@ describe('OCR page text classification and supersession', () => {
         ['AB12', 'eng', 'foreign-hidden-ocr'],
         ['12A', 'eng', 'foreign-hidden-ocr'],
     ] as const)('classifies and selects an EVB layer containing %j', (extractedText, language, expected) => {
-        const page = {pageNumber: 1, languages: [language]};
+        const page = { pageNumber: 1, languages: [language] };
 
-        expect(classifyOcrPageText({extractedText, visibility: evbLayer, languages: page.languages})).toBe(expected);
+        expect(classifyOcrPageText({ extractedText, visibility: evbLayer, languages: page.languages })).toBe(expected);
         const selection = selectOcrPagesByExistingText({
             pages: [page],
             supersessionPolicy: 'missing-only',
@@ -382,7 +387,7 @@ describe('OCR page text classification and supersession', () => {
         for (const language of AVAILABLE_OCR_LANGUAGES) {
             for (const [script, text] of Object.entries(samples)) {
                 expect(
-                    classifyOcrPageText({extractedText: text, visibility: evbLayer, languages: [language.code]}),
+                    classifyOcrPageText({ extractedText: text, visibility: evbLayer, languages: [language.code] }),
                     `${language.code} over ${script}`,
                 ).toBe('evb-current-generation');
             }
@@ -390,11 +395,11 @@ describe('OCR page text classification and supersession', () => {
     });
 
     it('keeps an existing Hebrew layer when Arabic OCR runs missing-only, and still repairs fragments', () => {
-        const pages = [1, 2, 3].map((pageNumber) => ({pageNumber, languages: ['ara']}));
+        const pages = [1, 2, 3].map((pageNumber) => ({ pageNumber, languages: ['ara'] }));
         const selection = selectOcrPagesByExistingText({
             pages,
             supersessionPolicy: 'missing-only',
-            visibility: new Map(pages.map(({pageNumber}) => [pageNumber, visibility({pageNumber, evbOcrLayer: true})])),
+            visibility: new Map(pages.map(({ pageNumber }) => [pageNumber, visibility({ pageNumber, evbOcrLayer: true })])),
             texts: new Map([
                 [1, 'הארכיון השקט רושם את כל המסמכים'],
                 // Single pointed letters, each a fragment.
@@ -416,13 +421,13 @@ describe('OCR page text classification and supersession', () => {
             ['这是中文文本 ٢٠٢٦', ['ara']],
             ['这是中文文本 内容ـ', ['syr']],
         ] as const) {
-            expect(classifyOcrPageText({extractedText, visibility: evbLayer, languages: [...languages]}), extractedText).toBe(
+            expect(classifyOcrPageText({ extractedText, visibility: evbLayer, languages: [...languages] }), extractedText).toBe(
                 'foreign-hidden-ocr',
             );
         }
         // A numeric-only page is still kept.
         for (const extractedText of ['٢٠٢٦', '2026']) {
-            expect(classifyOcrPageText({extractedText, visibility: evbLayer, languages: ['syr']}), extractedText).toBe(
+            expect(classifyOcrPageText({ extractedText, visibility: evbLayer, languages: ['syr'] }), extractedText).toBe(
                 'evb-current-generation',
             );
         }
@@ -464,7 +469,7 @@ describe('OCR page text classification and supersession', () => {
             // The opening of the Peshitta's Genesis with vowel points.
             ['ܒ݁ܪܺܫܺܝܬ݂ ܒ݁ܪܳܐ ܐܰܠܳܗܳܐ ܝܳܬ݂ ܫܡܰܝܳܐ ܘܝܳܬ݂ ܐܰܪܥܳܐ', ['syr']],
         ] as const) {
-            const classification = classifyOcrPageText({extractedText, visibility: evbLayer, languages: [...languages]});
+            const classification = classifyOcrPageText({ extractedText, visibility: evbLayer, languages: [...languages] });
             expect(classification, extractedText).toBe('evb-current-generation');
             expect(shouldOcrClassifiedPage(classification, 'missing-only'), extractedText).toBe(false);
         }
@@ -479,7 +484,7 @@ describe('OCR page text classification and supersession', () => {
             ['َ ُ ِ ّ ْ', ['ara']],
             ['ܒ݁ ܪܺ ܫ ܝ', ['syr']],
         ] as const) {
-            const classification = classifyOcrPageText({extractedText, visibility: evbLayer, languages: [...languages]});
+            const classification = classifyOcrPageText({ extractedText, visibility: evbLayer, languages: [...languages] });
             expect(classification, extractedText).toBe('foreign-hidden-ocr');
             expect(shouldOcrClassifiedPage(classification, 'missing-only'), extractedText).toBe(true);
         }
@@ -494,7 +499,7 @@ const lines: IPdfOcrLayerLine[] = JSON.parse(
 
 describe('OCR layer layout', () => {
     it('sets a two-column page as its title over two columns of paragraphs', () => {
-        const {regions} = readOcrLayerLayout(lines);
+        const { regions } = readOcrLayerLayout(lines);
         expect(regions.map((region) => region.columns.length)).toEqual([1, 2, 1]);
         expect(regions[0]!.columns[0]).toEqual(['RUBRICZE GENERALES BREVIARIL']);
         const [left, right] = regions[1]!.columns as [string[], string[]];
@@ -518,18 +523,18 @@ describe('OCR layer layout', () => {
         // Right-to-left lines start right of where they end; their extent is not negative.
         expect(RTL_TWO_COLUMN_PAGE.filter((line) => line.left < line.right)).toEqual([]);
         expect(readOcrLayerLayout(RTL_TWO_COLUMN_PAGE).regions).toEqual([
-            {columns: [[RTL_TWO_COLUMN_PARAGRAPHS.title]], direction: 'rtl'},
-            {columns: [RTL_TWO_COLUMN_PARAGRAPHS.right, RTL_TWO_COLUMN_PARAGRAPHS.left], direction: 'rtl'},
+            { columns: [[RTL_TWO_COLUMN_PARAGRAPHS.title]], direction: 'rtl' },
+            { columns: [RTL_TWO_COLUMN_PARAGRAPHS.right, RTL_TWO_COLUMN_PARAGRAPHS.left], direction: 'rtl' },
         ]);
     });
 
     it('keeps a bilingual page in its majority direction and each column in its own', () => {
         expect(readOcrLayerLayout(MIXED_COLUMN_PAGE).regions).toEqual([
-            {columns: [MIXED_COLUMN_PARAGRAPHS.english, MIXED_COLUMN_PARAGRAPHS.hebrew], direction: 'ltr'},
+            { columns: [MIXED_COLUMN_PARAGRAPHS.english, MIXED_COLUMN_PARAGRAPHS.hebrew], direction: 'ltr' },
         ]);
         // With the Hebrew column the longer one, the page reads from the right.
         const hebrewMajority = MIXED_COLUMN_PAGE.map((line) =>
-            line.left > line.right ? {...line, text: `${line.text} ${line.text} ${line.text}`} : line,
+            line.left > line.right ? { ...line, text: `${line.text} ${line.text} ${line.text}` } : line,
         );
         const [region] = readOcrLayerLayout(hebrewMajority).regions;
         expect(region?.direction).toBe('rtl');
@@ -548,12 +553,12 @@ describe('OCR layer layout', () => {
                 size: 30,
             }));
         // One word: its first and last glyph origins coincide.
-        const heading = {block: 0, text: 'מבוא', left: 540, right: 540, baseline: 980, size: 40};
+        const heading = { block: 0, text: 'מבוא', left: 540, right: 540, baseline: 980, size: 40 };
         const page = [heading, ...body(1)];
         expect(readOcrLayerLayout(page).regions).toEqual([
-            {columns: [['מבוא', 'פסקה ראשונה של הגוף נמשכת לאורך כל רוחב העמוד ומסתיימת בשורה השלישית']], direction: 'rtl'},
+            { columns: [['מבוא', 'פסקה ראשונה של הגוף נמשכת לאורך כל רוחב העמוד ומסתיימת בשורה השלישית']], direction: 'rtl' },
         ]);
-        const note = {block: 2, text: 'הערה', left: 990, right: 990, baseline: 860, size: 20};
+        const note = { block: 2, text: 'הערה', left: 990, right: 990, baseline: 860, size: 20 };
         expect(readOcrLayerLayout([...page, note]).regions[0]?.columns[0]?.at(-1)).toBe('הערה');
     });
 
@@ -565,15 +570,15 @@ describe('OCR layer layout', () => {
 
     it('reads the direction of one-word lines from their letters', () => {
         const words = (texts: string[]) =>
-            texts.map((text, index) => ({block: 0, text, left: 500, right: 500, baseline: 900 - 40 * index, size: 30}));
+            texts.map((text, index) => ({ block: 0, text, left: 500, right: 500, baseline: 900 - 40 * index, size: 30 }));
         expect(readOcrLayerLayout(words(['שלום', 'עולם', 'ומלואו'])).regions.map((region) => region.direction)).toEqual(['rtl']);
         expect(readOcrLayerLayout(words(['Hello', 'world', 'again'])).regions.map((region) => region.direction)).toEqual(['ltr']);
     });
 
     it('preserves explicit semantic block roles, paragraph breaks, and table cell grids', () => {
         const structured: IPdfOcrLayerLine[] = [
-            {block: 0, text: 'CHAPTER I', left: 100, right: 400, baseline: 960, size: 42, role: 'heading', headingLevel: 1},
-            {block: 1, text: 'First paragraph line one', left: 100, right: 800, baseline: 880, size: 24, role: 'body'},
+            { block: 0, text: 'CHAPTER I', left: 100, right: 400, baseline: 960, size: 42, role: 'heading', headingLevel: 1 },
+            { block: 1, text: 'First paragraph line one', left: 100, right: 800, baseline: 880, size: 24, role: 'body' },
             {
                 block: 1,
                 text: 'Second paragraph via ocr_par',
@@ -592,7 +597,7 @@ describe('OCR layer layout', () => {
                 baseline: 760,
                 size: 22,
                 role: 'table',
-                tableCell: {tableId: 0, row: 0, col: 0},
+                tableCell: { tableId: 0, row: 0, col: 0 },
             },
             {
                 block: 3,
@@ -602,7 +607,7 @@ describe('OCR layer layout', () => {
                 baseline: 760,
                 size: 22,
                 role: 'table',
-                tableCell: {tableId: 0, row: 0, col: 1},
+                tableCell: { tableId: 0, row: 0, col: 1 },
             },
             {
                 block: 4,
@@ -614,10 +619,10 @@ describe('OCR layer layout', () => {
                 role: 'note',
             },
         ];
-        const {regions} = readOcrLayerLayout(structured);
+        const { regions } = readOcrLayerLayout(structured);
         expect(regions).toEqual([
-            {columns: [['CHAPTER I']], direction: 'ltr', kind: 'heading', headingLevel: 1},
-            {columns: [['First paragraph line one', 'Second paragraph via ocr_par']], direction: 'ltr'},
+            { columns: [['CHAPTER I']], direction: 'ltr', kind: 'heading', headingLevel: 1 },
+            { columns: [['First paragraph line one', 'Second paragraph via ocr_par']], direction: 'ltr' },
             {
                 columns: [['Singular\tPlural']],
                 direction: 'ltr',
@@ -626,12 +631,12 @@ describe('OCR layer layout', () => {
                     rows: 1,
                     cols: 2,
                     cells: [
-                        {row: 0, col: 0, paragraphs: ['Singular'], direction: 'ltr'},
-                        {row: 0, col: 1, paragraphs: ['Plural'], direction: 'ltr'},
+                        { row: 0, col: 0, paragraphs: ['Singular'], direction: 'ltr' },
+                        { row: 0, col: 1, paragraphs: ['Plural'], direction: 'ltr' },
                     ],
                 },
             },
-            {columns: [['1. Footnote apparatus.']], direction: 'ltr', kind: 'note'},
+            { columns: [['1. Footnote apparatus.']], direction: 'ltr', kind: 'note' },
         ]);
     });
 });

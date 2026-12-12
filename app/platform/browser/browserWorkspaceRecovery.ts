@@ -1,12 +1,12 @@
-import {decodeManifest, DOCUMENTS_DIR, isDirty, MANIFEST_NAME} from '@document-store/manifest';
+import { decodeManifest, DOCUMENTS_DIR, isDirty, MANIFEST_NAME } from '@document-store/manifest';
 import {
     type IWorkspaceCheckpoint as ICoreWorkspaceCheckpoint,
     readWorkspaceCheckpoints,
     removeWorkspaceCheckpoint,
     writeWorkspaceCheckpoint,
 } from '@document-store/workspaceCheckpoint';
-import {browserDocumentLockName, browserDocumentStore} from '@app/platform/browser/browserDocumentRepository';
-import {tryReadRecentFilesFromStorage} from '@app/platform/browser/browserRecentFilesStore';
+import { browserDocumentLockName, browserDocumentStore } from '@app/platform/browser/browserDocumentRepository';
+import { tryReadRecentFilesFromStorage } from '@app/platform/browser/browserRecentFilesStore';
 import {
     collectOrInspectBrowserDocuments,
     extractWorkspaceLayoutSourceIds,
@@ -21,9 +21,9 @@ import {
     isAbsent,
     restoreUnsavedBrowserRecoveryTab,
 } from '@app/platform/browser/browserWorkspaceRecoveryTab';
-import {heldBrowserLockNames, holdBrowserLock} from '@app/platform/browser/runBrowserLock';
-import {createPaneId} from '@contracts/editorPanes';
-import {createEpochMs} from '@contracts/timestamps';
+import { heldBrowserLockNames, holdBrowserLock } from '@app/platform/browser/runBrowserLock';
+import { createPaneId } from '@contracts/editorPanes';
+import { createEpochMs } from '@contracts/timestamps';
 import {
     decodeStoredWorkspaceCheckpoint,
     decodeWorkspaceAnnotationRecovery,
@@ -33,18 +33,18 @@ import {
     type IWorkspaceCheckpointTab,
     toStoredWorkspaceCheckpoint,
 } from '@contracts/workspaceCheckpoint';
-import {BrowserLogger} from '@app/utils/browserLogger';
+import { BrowserLogger } from '@app/utils/browserLogger';
 
 const WINDOW_LOCK_PREFIX = 'evb-window:';
 const LOG_SECTION = 'workspace-recovery';
 
-const durableStore = () => browserDocumentStore.stores().then(({durable}) => durable);
+const durableStore = () => browserDocumentStore.stores().then(({ durable }) => durable);
 
 /** The lock a live window holds; a checkpoint whose window lock is free belongs to a window that is gone. */
 export const browserWindowLockName = (windowId: string) => `${WINDOW_LOCK_PREFIX}${windowId}`;
 
-let collection: Promise<{unsaved: string[]; held: string[]} | null> | null = null;
-let claimed: {windowId: string; release: () => void} | null = null;
+let collection: Promise<{ unsaved: string[]; held: string[] } | null> | null = null;
+let claimed: { windowId: string; release: () => void } | null = null;
 let restoredSourceIds = new Set<string>();
 
 /**
@@ -99,13 +99,13 @@ async function completeCheckpoint(checkpoint: IWorkspaceCheckpoint | null, orpha
             ...checkpoint,
             activeTabId: null,
             tabs: [],
-            panes: checkpoint.panes.map((pane) => ({...pane, tabIds: [], activeTabId: null})),
+            panes: checkpoint.panes.map((pane) => ({ ...pane, tabIds: [], activeTabId: null })),
         };
     }
     if (tabs.length === 0) {
         return null;
     }
-    const panes = checkpoint?.panes.length ? [...checkpoint.panes] : [{paneId, tabIds: [], activeTabId: null}];
+    const panes = checkpoint?.panes.length ? [...checkpoint.panes] : [{ paneId, tabIds: [], activeTabId: null }];
     const added = tabs.filter((tab) => !checkpoint?.tabs.some((existing) => existing.tabId === tab.tabId));
     const pane = panes.find((entry) => entry.paneId === paneId) ?? panes[0]!;
     panes[panes.indexOf(pane)] = {
@@ -118,10 +118,10 @@ async function completeCheckpoint(checkpoint: IWorkspaceCheckpoint | null, orpha
         capturedAt: checkpoint?.capturedAt ?? createEpochMs(),
         activePaneId: checkpoint?.activePaneId ?? paneId,
         activeTabId: checkpoint?.activeTabId ?? tabs[0]!.tabId,
-        layout: checkpoint?.layout ?? {type: 'leaf', paneId},
+        layout: checkpoint?.layout ?? { type: 'leaf', paneId },
         panes,
         tabs,
-        ...(checkpoint?.notReopened ? {notReopened: checkpoint.notReopened} : {}),
+        ...(checkpoint?.notReopened ? { notReopened: checkpoint.notReopened } : {}),
     });
 }
 
@@ -147,7 +147,7 @@ export async function claimBrowserWorkspaceCheckpoint(windowId: string, inherite
     const unnamed = [...unsaved].filter((id) => !named.has(id));
     const candidates = checkpoints
         .flatMap(([id, checkpoint]) =>
-            checkpoint ? [{id, names: namesOf(checkpoint), workspace: decodeStoredWorkspaceCheckpoint(checkpoint.layout)}] : [],
+            checkpoint ? [{ id, names: namesOf(checkpoint), workspace: decodeStoredWorkspaceCheckpoint(checkpoint.layout) }] : [],
         )
         .sort(
             (left, right) =>
@@ -180,7 +180,7 @@ export async function claimBrowserWorkspaceCheckpoint(windowId: string, inherite
             release();
             continue;
         }
-        claimed = {windowId: candidate.id, release};
+        claimed = { windowId: candidate.id, release };
         const shown = new Set(candidate.workspace?.tabs.map((tab) => directoryOf(tab.workingCopyRef)));
         restored = await completeCheckpoint(
             candidate.workspace,
@@ -273,7 +273,7 @@ function writeWindowCheckpoint(windowId: string): Promise<boolean> {
                     return true;
                 }
                 await writeWorkspaceCheckpoint(durable.port, windowId, {
-                    tabs: Object.fromEntries([...directories].map((dir) => [dir, {directory: dir, view: null}])),
+                    tabs: Object.fromEntries([...directories].map((dir) => [dir, { directory: dir, view: null }])),
                     layout: start?.layout ?? layout ?? null,
                 });
                 if (persistedWindowId === windowId) {
@@ -328,7 +328,7 @@ registerBrowserWorkspaceRetention({
 
 /** Commits a document's drafts, or clears them without a payload. False for an outdated revision: the renderer sends them again. */
 export async function setBrowserDocumentDrafts(drafts: IWorkspaceCheckpointAnnotationRecovery) {
-    const {workingCopyRef} = drafts;
+    const { workingCopyRef } = drafts;
     const entry = workingCopyRef
         ? await browserDocumentStore.ensureEntry(workingCopyRef).catch((error: unknown) => {
               BrowserLogger.warn(LOG_SECTION, 'Drafts were not stored: their document could not be looked up', {

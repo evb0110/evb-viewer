@@ -138,7 +138,7 @@
 
 <script setup lang="ts">
 import PdfContextMenuBase from '@app/modules/pdf-viewer/components/PdfContextMenuBase.vue';
-import type {IPageContextMenuState} from '@app/types/pdfContextMenu';
+import type { IPageContextMenuState } from '@app/types/pdfContextMenu';
 
 const {
     isDjvuMode = false,
@@ -164,7 +164,7 @@ const emit = defineEmits<{
     'invert-selection': [];
 }>();
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 
 function getRenderedPageIndicator(page: number) {
     if (typeof document === 'undefined') {
@@ -184,7 +184,7 @@ function getRenderedPageIndicator(page: number) {
 const menuTitle = computed(() => {
     const [page] = menu.pages;
     if (menu.pages.length === 1 && page !== undefined) {
-        return t('pageOps.pageTarget', {page: getRenderedPageIndicator(page)});
+        return t('pageOps.pageTarget', { page: getRenderedPageIndicator(page) });
     }
 
     return t('pageOps.pagesSelected', menu.pages.length);

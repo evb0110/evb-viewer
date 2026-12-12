@@ -1,10 +1,10 @@
-import type {IScanCleanupOptions, IScanCleanupPageOverride} from '@contracts/scan-cleanup/domain';
+import type { IScanCleanupOptions, IScanCleanupPageOverride } from '@contracts/scan-cleanup/domain';
 import {
     attachScanCleanupPageOverrideDefaults,
     getScanCleanupPageOverride,
     getScanCleanupPageOverrideDefaults,
 } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { requirePageNumber } from '@contracts/pageNumbers';
 
 /**
  * The page-plan recipe detection evidence was measured with. Bumped when the

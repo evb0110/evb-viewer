@@ -1,6 +1,6 @@
-import {resolve} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {describe, expect, it} from 'vitest';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { describe, expect, it } from 'vitest';
 
 const ciHealthPath = resolve(process.cwd(), 'scripts/ci/ci-health.mjs');
 
@@ -71,35 +71,35 @@ interface ILandingMetrics {
 }
 
 interface ITargetEvaluation {
-    targets: {metric: string; value: number | null; meets: boolean | null; actual: string; target: string}[];
-    breaches: {metric: string; value: number | null; meets: boolean | null; actual: string; target: string}[];
+    targets: { metric: string; value: number | null; meets: boolean | null; actual: string; target: string }[];
+    breaches: { metric: string; value: number | null; meets: boolean | null; actual: string; target: string }[];
     allGreen: boolean;
 }
 
 interface ICiHealthModule {
     summarizeLanding: (
-        inspected: {run: ILandingRunFixture; attempts: {number: number; jobs: IJobFixture[]}[]}[],
+        inspected: { run: ILandingRunFixture; attempts: { number: number; jobs: IJobFixture[] }[] }[],
         prs: ILandingPrFixture[],
-        scope: {from: number; to: number; branch: string; workflow: string},
+        scope: { from: number; to: number; branch: string; workflow: string },
     ) => ILandingMetrics;
     evaluateLandingTargets: (metrics: ILandingMetrics) => ITargetEvaluation;
     collectNonLandingWorkflows: (
         runGh: (args: string[]) => string | Promise<string>,
-        scope: {from: number; to: number; branch: string; workflow: string},
-    ) => Promise<{workflow: string; runs: number; sampledRuns?: number; runnerMinutes: number; unavailable: boolean}[]>;
+        scope: { from: number; to: number; branch: string; workflow: string },
+    ) => Promise<{ workflow: string; runs: number; sampledRuns?: number; runnerMinutes: number; unavailable: boolean }[]>;
     formatLandingReport: (report: {
-        scope: {from: number; to: number; branch: string; workflow: string};
+        scope: { from: number; to: number; branch: string; workflow: string };
         metrics: ILandingMetrics;
         targets: ITargetEvaluation['targets'];
         breaches: ITargetEvaluation['breaches'];
         allGreen: boolean;
         flipFindings: unknown[];
-        nonLandingWorkflows?: {workflow: string; runs: number; sampledRuns?: number; runnerMinutes: number; unavailable: boolean}[];
+        nonLandingWorkflows?: { workflow: string; runs: number; sampledRuns?: number; runnerMinutes: number; unavailable: boolean }[];
     }) => string;
     collectLanding: (
         runGh: (args: string[]) => string | Promise<string>,
-        scope: {from: number; to: number; branch: string; workflow: string},
-    ) => Promise<{metrics: ILandingMetrics; flipFindings: unknown[]; nonLandingWorkflows: unknown[]}>;
+        scope: { from: number; to: number; branch: string; workflow: string },
+    ) => Promise<{ metrics: ILandingMetrics; flipFindings: unknown[]; nonLandingWorkflows: unknown[] }>;
     createNativeGithubApiRunner: (config: {
         token: string;
         repo: string;
@@ -114,7 +114,7 @@ const ciHealth = (await import(pathToFileURL(ciHealthPath).href)) as ICiHealthMo
 
 const WINDOW_FROM = Date.parse('2026-12-01T00:00:00Z');
 const WINDOW_TO = Date.parse('2026-12-08T00:00:00Z');
-const SCOPE = {from: WINDOW_FROM, to: WINDOW_TO, branch: 'main', workflow: 'ci.yml'};
+const SCOPE = { from: WINDOW_FROM, to: WINDOW_TO, branch: 'main', workflow: 'ci.yml' };
 
 function makeJob(id: number, overrides: Partial<IJobFixture> = {}): IJobFixture {
     return {
@@ -178,22 +178,26 @@ describe('ci-health landing runnerMinutesPerLandedPr', () => {
                         number: 1,
                         jobs: [
                             // 10m failed job
-                            makeJob(10, {conclusion: 'failure'}),
+                            makeJob(10, { conclusion: 'failure' }),
                             // Skipped job must be excluded
-                            makeJob(11, {conclusion: 'skipped', started_at: '2026-12-02T10:01:00Z', completed_at: '2026-12-02T10:06:00Z'}),
+                            makeJob(11, {
+                                conclusion: 'skipped',
+                                started_at: '2026-12-02T10:01:00Z',
+                                completed_at: '2026-12-02T10:06:00Z',
+                            }),
                             // Unstarted cancelled job must be excluded and not counted as missing timestamp
-                            makeJob(12, {conclusion: 'cancelled', started_at: null, completed_at: '2026-12-02T10:02:00Z'}),
+                            makeJob(12, { conclusion: 'cancelled', started_at: null, completed_at: '2026-12-02T10:02:00Z' }),
                             // Verdict-bearing job missing completed_at counts toward missingTimestampJobCount
-                            makeJob(13, {conclusion: 'success', started_at: '2026-12-02T10:01:00Z', completed_at: null}),
+                            makeJob(13, { conclusion: 'success', started_at: '2026-12-02T10:01:00Z', completed_at: null }),
                         ],
                     },
                     {
                         number: 2,
                         jobs: [
                             // Duplicate job ID 10 must be deduplicated
-                            makeJob(10, {conclusion: 'failure'}),
+                            makeJob(10, { conclusion: 'failure' }),
                             // 20m rerun job on failed run
-                            makeJob(14, {started_at: '2026-12-02T10:15:00Z', completed_at: '2026-12-02T10:35:00Z'}),
+                            makeJob(14, { started_at: '2026-12-02T10:15:00Z', completed_at: '2026-12-02T10:35:00Z' }),
                         ],
                     },
                 ],
@@ -218,9 +222,9 @@ describe('ci-health landing runnerMinutesPerLandedPr', () => {
                     {
                         number: 1,
                         jobs: [
-                            makeJob(20, {started_at: '2026-12-02T10:41:00Z', completed_at: '2026-12-02T11:11:00Z'}),
+                            makeJob(20, { started_at: '2026-12-02T10:41:00Z', completed_at: '2026-12-02T11:11:00Z' }),
                             // In-progress job must be excluded
-                            makeJob(21, {conclusion: null, started_at: '2026-12-02T10:41:00Z', completed_at: null}),
+                            makeJob(21, { conclusion: null, started_at: '2026-12-02T10:41:00Z', completed_at: null }),
                         ],
                     },
                 ],
@@ -274,7 +278,7 @@ describe('ci-health landing runnerMinutesPerLandedPr', () => {
                 attempts: [
                     {
                         number: 1,
-                        jobs: [makeJob(40, {started_at: '2026-12-03T10:00:00Z', completed_at: '2026-12-03T10:15:00Z'})],
+                        jobs: [makeJob(40, { started_at: '2026-12-03T10:00:00Z', completed_at: '2026-12-03T10:15:00Z' })],
                     },
                 ],
             },
@@ -297,7 +301,7 @@ describe('ci-health landing runnerMinutesPerLandedPr', () => {
                 attempts: [
                     {
                         number: 1,
-                        jobs: [makeJob(50, {started_at: '2026-12-02T11:02:00Z', completed_at: '2026-12-02T11:27:00Z'})],
+                        jobs: [makeJob(50, { started_at: '2026-12-02T11:02:00Z', completed_at: '2026-12-02T11:27:00Z' })],
                     },
                 ],
             },
@@ -320,7 +324,7 @@ describe('ci-health landing runnerMinutesPerLandedPr', () => {
                 attempts: [
                     {
                         number: 1,
-                        jobs: [makeJob(60, {started_at: '2026-12-04T11:02:00Z', completed_at: '2026-12-04T11:17:00Z'})],
+                        jobs: [makeJob(60, { started_at: '2026-12-04T11:02:00Z', completed_at: '2026-12-04T11:17:00Z' })],
                     },
                 ],
             },
@@ -343,7 +347,7 @@ describe('ci-health landing runnerMinutesPerLandedPr', () => {
                 attempts: [
                     {
                         number: 1,
-                        jobs: [makeJob(70, {started_at: '2026-12-04T12:00:00Z', completed_at: '2026-12-04T13:00:00Z'})],
+                        jobs: [makeJob(70, { started_at: '2026-12-04T12:00:00Z', completed_at: '2026-12-04T13:00:00Z' })],
                     },
                 ],
             },
@@ -466,8 +470,8 @@ describe('ci-health landing runnerMinutesPerLandedPr', () => {
             ...breached,
             flipFindings: [],
             nonLandingWorkflows: [
-                {workflow: 'ci-nightly.yml', runs: 20, sampledRuns: 15, runnerMinutes: 42.5, unavailable: false},
-                {workflow: 'release.yml', runs: 0, sampledRuns: 0, runnerMinutes: 0, unavailable: true},
+                { workflow: 'ci-nightly.yml', runs: 20, sampledRuns: 15, runnerMinutes: 42.5, unavailable: false },
+                { workflow: 'release.yml', runs: 0, sampledRuns: 0, runnerMinutes: 0, unavailable: true },
             ],
         });
         expect(markdown).toContain('| runnerMinutesPerLandedPr | 205.5m | ≤ 200m (standing ≤ 150m) | Breached |');
@@ -539,7 +543,7 @@ describe('ci-health landing runnerMinutesPerLandedPr', () => {
             requests.push(url);
             if (url.includes('/pulls?') && pullListCalls === 0) {
                 pullListCalls += 1;
-                return new Response('transient gateway timeout', {status: 504});
+                return new Response('transient gateway timeout', { status: 504 });
             }
             if (url.includes('/pulls?')) {
                 return new Response(
@@ -551,11 +555,11 @@ describe('ci-health landing runnerMinutesPerLandedPr', () => {
                             updated_at: '2026-12-02T11:00:00Z',
                             merged_at: '2026-12-02T11:00:00Z',
                             merge_commit_sha: 'merge42',
-                            base: {ref: 'main'},
-                            head: {sha: 'head42', ref: 'feat/42', repo: {id: 1}},
+                            base: { ref: 'main' },
+                            head: { sha: 'head42', ref: 'feat/42', repo: { id: 1 } },
                         },
                     ]),
-                    {status: 200, headers: {'content-type': 'application/json'}},
+                    { status: 200, headers: { 'content-type': 'application/json' } },
                 );
             }
             if (url.includes('/workflows/ci.yml/runs?event=pull_request') && !url.includes('page=2')) {
@@ -574,8 +578,8 @@ describe('ci-health landing runnerMinutesPerLandedPr', () => {
                                 conclusion: 'success',
                                 created_at: '2026-12-02T10:00:00Z',
                                 html_url: 'https://example.test/runs/501',
-                                head_repository: {id: 1},
-                                pull_requests: [{number: 42}],
+                                head_repository: { id: 1 },
+                                pull_requests: [{ number: 42 }],
                             },
                         ],
                     }),
@@ -589,13 +593,13 @@ describe('ci-health landing runnerMinutesPerLandedPr', () => {
                 );
             }
             if (url.includes('/workflows/ci.yml/runs?event=pull_request') && url.includes('page=2')) {
-                return new Response(JSON.stringify({workflow_runs: []}), {
+                return new Response(JSON.stringify({ workflow_runs: [] }), {
                     status: 200,
-                    headers: {'content-type': 'application/json'},
+                    headers: { 'content-type': 'application/json' },
                 });
             }
             if (url.includes('/runs/501/attempts/1/jobs')) {
-                return new Response('bad gateway', {status: 502});
+                return new Response('bad gateway', { status: 502 });
             }
             if (url.includes('/runs/501/jobs?filter=all')) {
                 return new Response(
@@ -609,7 +613,7 @@ describe('ci-health landing runnerMinutesPerLandedPr', () => {
                                 created_at: '2026-12-02T10:00:00Z',
                                 started_at: '2026-12-02T10:01:00Z',
                                 completed_at: '2026-12-02T10:11:00Z',
-                                steps: [{name: 'Lint', conclusion: 'success'}],
+                                steps: [{ name: 'Lint', conclusion: 'success' }],
                             },
                             {
                                 id: 5012,
@@ -619,16 +623,16 @@ describe('ci-health landing runnerMinutesPerLandedPr', () => {
                                 created_at: '2026-12-02T10:20:00Z',
                                 started_at: '2026-12-02T10:21:00Z',
                                 completed_at: '2026-12-02T10:31:00Z',
-                                steps: [{name: 'Lint', conclusion: 'success'}],
+                                steps: [{ name: 'Lint', conclusion: 'success' }],
                             },
                         ],
                     }),
-                    {status: 200, headers: {'content-type': 'application/json'}},
+                    { status: 200, headers: { 'content-type': 'application/json' } },
                 );
             }
-            return new Response(JSON.stringify({workflow_runs: []}), {
+            return new Response(JSON.stringify({ workflow_runs: [] }), {
                 status: 200,
-                headers: {'content-type': 'application/json'},
+                headers: { 'content-type': 'application/json' },
             });
         };
 

@@ -1,15 +1,15 @@
 // @vitest-environment happy-dom
-import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
-import {ref, computed} from 'vue';
-import {chmodSync, mkdirSync, mkdtempSync, rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ref, computed } from 'vue';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type * as UpdatesOwner from '@electron/updates';
-import type {useAppUpdates} from '@app/composables/useAppUpdates';
-import type {IAppUpdateStatus} from '@contracts/updatesPlatformFeature';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
-import type {IPlatformApi} from '@contracts/platformApi';
-import {createShutdownCoordinator} from '@electron/bootstrap/shutdown';
+import type { useAppUpdates } from '@app/composables/useAppUpdates';
+import type { IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import type { IPlatformApi } from '@contracts/platformApi';
+import { createShutdownCoordinator } from '@electron/bootstrap/shutdown';
 
 type TMockSettings = Record<string, unknown>;
 type TMockSettingsUpdater = (settings: TMockSettings) => Partial<TMockSettings> | undefined | Promise<Partial<TMockSettings> | undefined>;
@@ -22,7 +22,7 @@ interface IMockPendingUpdateStartup {
 }
 
 // The window that asks for manual checks; the tests read the status pushed to it.
-const requester = {senderId: 1};
+const requester = { senderId: 1 };
 
 const mocks = vi.hoisted(() => {
     class TestCancellationToken {
@@ -80,12 +80,12 @@ const mocks = vi.hoisted(() => {
     autoUpdater.setFeedURL = vi.fn();
     const checkMacCodeSignature = vi.fn(async () => true as boolean | null);
     const sessionCookies = {
-        get: vi.fn(async (): Promise<Array<{value: string}>> => []),
+        get: vi.fn(async (): Promise<Array<{ value: string }>> => []),
         set: vi.fn(async () => undefined),
     };
 
     return {
-        systemPreferences: {setUserDefault: vi.fn()},
+        systemPreferences: { setUserDefault: vi.fn() },
         app: {
             getVersion: vi.fn(() => '1.0.0'),
             isPackaged: true,
@@ -95,7 +95,7 @@ const mocks = vi.hoisted(() => {
         autoUpdater,
         checkMacCodeSignature,
         fetch: vi.fn(),
-        session: {defaultSession: {cookies: sessionCookies}},
+        session: { defaultSession: { cookies: sessionCookies } },
         loadSettings: vi.fn(async () => ({})),
         markUpdateInstallPending: vi.fn(async () => {}),
         recordPendingUpdateStartup: vi.fn<() => Promise<IMockPendingUpdateStartup | null>>(async () => null),
@@ -125,7 +125,7 @@ vi.mock('electron', () => ({
 
 vi.mock('electron-updater', () => ({
     CancellationToken: mocks.CancellationToken,
-    default: {autoUpdater: mocks.autoUpdater},
+    default: { autoUpdater: mocks.autoUpdater },
 }));
 
 vi.mock('@electron/config', () => ({
@@ -150,19 +150,19 @@ vi.mock('@electron/updateHealthMarker', () => ({
     recordPendingUpdateStartup: mocks.recordPendingUpdateStartup,
     UPDATE_STARTUP_FAILURE_THRESHOLD: 3,
 }));
-vi.mock('@electron/updates/checkMacCodeSignature', () => ({checkMacCodeSignature: mocks.checkMacCodeSignature}));
+vi.mock('@electron/updates/checkMacCodeSignature', () => ({ checkMacCodeSignature: mocks.checkMacCodeSignature }));
 
-vi.mock('@electron/utils/createLogger', () => ({createLogger: () => mocks.logger}));
+vi.mock('@electron/utils/createLogger', () => ({ createLogger: () => mocks.logger }));
 
 let rendererPlatform: IPlatformApi = createElectronPlatformApiFixture();
-vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => rendererPlatform}));
+vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => rendererPlatform }));
 vi.mock('@app/utils/browserLogger', () => ({
     BrowserLogger: {
         error: vi.fn(),
         diagnostic: vi.fn(),
     },
 }));
-vi.mock('@app/composables/useTypedI18n', () => ({useTypedI18n: () => ({t: (key: string) => key})}));
+vi.mock('@app/composables/useTypedI18n', () => ({ useTypedI18n: () => ({ t: (key: string) => key }) }));
 
 const originalPlatform = process.platform;
 const originalArch = process.arch;
@@ -175,13 +175,13 @@ function createMetadataResponse(version: string, setCookie?: string) {
     if (setCookie) {
         headers.set('set-cookie', setCookie);
     }
-    const body = JSON.stringify({release: {tag: version}});
+    const body = JSON.stringify({ release: { tag: version } });
     return {
         headers,
         ok: true,
         status: 200,
-        body: {getReader: () => new Response(body).body!.getReader()},
-        json: async () => ({release: {tag: version}}),
+        body: { getReader: () => new Response(body).body!.getReader() },
+        json: async () => ({ release: { tag: version } }),
     };
 }
 
@@ -207,7 +207,7 @@ async function loadUpdatesModule() {
 
 beforeAll(() => {
     writableBundle = mkdtempSync(join(tmpdir(), 'evb-updater-bundle-'));
-    mkdirSync(join(writableBundle, 'Contents', 'MacOS'), {recursive: true});
+    mkdirSync(join(writableBundle, 'Contents', 'MacOS'), { recursive: true });
     Object.defineProperty(process, 'platform', {
         configurable: true,
         value: 'darwin',
@@ -289,7 +289,7 @@ describe('updates robustness', () => {
     async function stageDownloadedUpdate(updates: Awaited<ReturnType<typeof loadUpdatesModule>>, version = '1.1.0') {
         mocks.fetch.mockResolvedValue(createMetadataResponse(version));
         mocks.autoUpdater.checkForUpdates.mockImplementationOnce(async () => {
-            mocks.autoUpdater.emit('update-downloaded', {version});
+            mocks.autoUpdater.emit('update-downloaded', { version });
         });
         await updates.triggerManualUpdateCheck(requester);
     }
@@ -299,7 +299,7 @@ describe('updates robustness', () => {
         async () => {
             const root = mkdtempSync(join(tmpdir(), 'evb-update-permission-'));
             const bundle = join(root, 'EVB Viewer.app');
-            mkdirSync(join(bundle, 'Contents', 'MacOS'), {recursive: true});
+            mkdirSync(join(bundle, 'Contents', 'MacOS'), { recursive: true });
             const originalExecPath = process.execPath;
             Object.defineProperty(process, 'execPath', {
                 configurable: true,
@@ -315,7 +315,7 @@ describe('updates robustness', () => {
                     shutdownRequested = true;
                 });
 
-                await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: false});
+                await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({ started: false });
                 expect(shutdownRequested).toBe(false);
                 expect(mocks.markUpdateInstallPending).not.toHaveBeenCalled();
                 expect(updates.getUpdateStatus(requester)).toMatchObject({
@@ -346,7 +346,7 @@ describe('updates robustness', () => {
 
         const updates = await loadUpdatesModule();
         const statuses: Array<Record<string, unknown>> = [];
-        updates.initializeUpdates((statusFor) => statuses.push({...updates.projectUpdateStatusForWindow(statusFor, requester.senderId)}));
+        updates.initializeUpdates((statusFor) => statuses.push({ ...updates.projectUpdateStatusForWindow(statusFor, requester.senderId) }));
 
         await updates.triggerManualUpdateCheck(requester);
 
@@ -368,7 +368,7 @@ describe('updates robustness', () => {
 
         const updates = await loadUpdatesModule();
         const statuses: Array<Record<string, unknown>> = [];
-        updates.initializeUpdates((statusFor) => statuses.push({...updates.projectUpdateStatusForWindow(statusFor, requester.senderId)}));
+        updates.initializeUpdates((statusFor) => statuses.push({ ...updates.projectUpdateStatusForWindow(statusFor, requester.senderId) }));
         await flushPromises();
 
         expect(statuses.at(-1)).toMatchObject({
@@ -381,7 +381,7 @@ describe('updates robustness', () => {
             expect.stringContaining('Update installation failed: 1.1.0 could not be installed'),
             {
                 code: 'MAIN_UPDATE_STARTUP_FAILED',
-                cause: expect.objectContaining({pendingVersion: '1.1.0'}),
+                cause: expect.objectContaining({ pendingVersion: '1.1.0' }),
             },
         );
     });
@@ -390,12 +390,12 @@ describe('updates robustness', () => {
         mocks.fetch.mockResolvedValue(createMetadataResponse('1.1.0'));
         mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
             mocks.autoUpdater.emit('checking-for-update');
-            mocks.autoUpdater.emit('update-available', {version: '1.1.0'});
+            mocks.autoUpdater.emit('update-available', { version: '1.1.0' });
         });
 
         const updates = await loadUpdatesModule();
         const statuses: Array<Record<string, unknown>> = [];
-        updates.initializeUpdates((statusFor) => statuses.push({...updates.projectUpdateStatusForWindow(statusFor, requester.senderId)}));
+        updates.initializeUpdates((statusFor) => statuses.push({ ...updates.projectUpdateStatusForWindow(statusFor, requester.senderId) }));
 
         await updates.triggerManualUpdateCheck(requester);
         await flushPromises();
@@ -408,7 +408,7 @@ describe('updates robustness', () => {
             version: '1.1.0',
         });
 
-        expect(updates.downloadAvailableUpdate(requester)).toEqual({started: true});
+        expect(updates.downloadAvailableUpdate(requester)).toEqual({ started: true });
         await flushPromises();
         expect(mocks.autoUpdater.downloadUpdate).toHaveBeenCalledOnce();
         expect(statuses.at(-1)).toMatchObject({
@@ -423,7 +423,7 @@ describe('updates robustness', () => {
         mocks.fetch.mockResolvedValue(createMetadataResponse('1.1.0'));
         let finishDownload: (() => void) | null = null;
         mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
-            mocks.autoUpdater.emit('update-available', {version: '1.1.0'});
+            mocks.autoUpdater.emit('update-available', { version: '1.1.0' });
         });
         mocks.autoUpdater.downloadUpdate.mockImplementation(
             () =>
@@ -434,9 +434,9 @@ describe('updates robustness', () => {
         const updates = await loadUpdatesModule();
         updates.initializeUpdates(() => undefined);
         await updates.triggerManualUpdateCheck(requester);
-        expect(updates.downloadAvailableUpdate(requester)).toEqual({started: true});
+        expect(updates.downloadAvailableUpdate(requester)).toEqual({ started: true });
         await flushPromises();
-        const cancellationToken = mocks.autoUpdater.downloadUpdate.mock.calls[0]?.[0] as {cancelled: boolean};
+        const cancellationToken = mocks.autoUpdater.downloadUpdate.mock.calls[0]?.[0] as { cancelled: boolean };
 
         const shutdownPromise = updates.shutdownUpdates();
 
@@ -457,13 +457,13 @@ describe('updates robustness', () => {
             if (callNumber === 1) {
                 return new Promise<void>((resolve) => {
                     resolveAutoCheck = () => {
-                        mocks.autoUpdater.emit('update-not-available', {version: '1.0.0'});
+                        mocks.autoUpdater.emit('update-not-available', { version: '1.0.0' });
                         resolve();
                     };
                 });
             }
 
-            mocks.autoUpdater.emit('update-not-available', {version: '1.0.0'});
+            mocks.autoUpdater.emit('update-not-available', { version: '1.0.0' });
             return Promise.resolve();
         });
 
@@ -471,7 +471,7 @@ describe('updates robustness', () => {
         const statuses: Array<Record<string, unknown>> = [];
 
         updates.initializeUpdates((statusFor) => {
-            statuses.push({...updates.projectUpdateStatusForWindow(statusFor, requester.senderId)});
+            statuses.push({ ...updates.projectUpdateStatusForWindow(statusFor, requester.senderId) });
         });
 
         await vi.advanceTimersByTimeAsync(1_000);
@@ -507,7 +507,10 @@ describe('updates robustness', () => {
         const pushedTo = new Map<number, Array<Record<string, unknown>>>();
         updates.initializeUpdates((statusFor) => {
             for (const senderId of [requester.senderId, 2]) {
-                pushedTo.set(senderId, [...(pushedTo.get(senderId) ?? []), {...updates.projectUpdateStatusForWindow(statusFor, senderId)}]);
+                pushedTo.set(senderId, [
+                    ...(pushedTo.get(senderId) ?? []),
+                    { ...updates.projectUpdateStatusForWindow(statusFor, senderId) },
+                ]);
             }
         });
 
@@ -533,7 +536,7 @@ describe('updates robustness', () => {
         const updates = await loadUpdatesModule();
         const statuses: IAppUpdateStatus[] = [];
         updates.initializeUpdates((statusFor) => {
-            statuses.push({...updates.projectUpdateStatusForWindow(statusFor, requester.senderId)});
+            statuses.push({ ...updates.projectUpdateStatusForWindow(statusFor, requester.senderId) });
         });
 
         const manualCheck = updates.triggerManualUpdateCheck(requester);
@@ -567,7 +570,7 @@ describe('updates robustness', () => {
     });
 
     it('does not use the mirror as an alternate release authority', async () => {
-        mocks.fetch.mockImplementation(async (url: string, init?: {method?: string}) => {
+        mocks.fetch.mockImplementation(async (url: string, init?: { method?: string }) => {
             if (url === 'https://updates.example.test/latest') {
                 throw new Error('landing blocked');
             }
@@ -584,7 +587,7 @@ describe('updates robustness', () => {
         });
         mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
             mocks.autoUpdater.emit('checking-for-update');
-            mocks.autoUpdater.emit('update-available', {version: '1.1.0'});
+            mocks.autoUpdater.emit('update-available', { version: '1.1.0' });
         });
 
         const updates = await loadUpdatesModule();
@@ -602,8 +605,8 @@ describe('updates robustness', () => {
             github: 404,
             mirror: 'rejected',
         },
-    ])('keeps one feed error inconclusive when the other feed is $name', async ({github, mirror}) => {
-        mocks.fetch.mockImplementation(async (url: string, init?: {method?: string}) => {
+    ])('keeps one feed error inconclusive when the other feed is $name', async ({ github, mirror }) => {
+        mocks.fetch.mockImplementation(async (url: string, init?: { method?: string }) => {
             if (url === 'https://updates.example.test/latest') {
                 return createMetadataResponse('1.1.0');
             }
@@ -620,7 +623,7 @@ describe('updates robustness', () => {
 
         const updates = await loadUpdatesModule();
         const statuses: Array<Record<string, unknown>> = [];
-        updates.initializeUpdates((statusFor) => statuses.push({...updates.projectUpdateStatusForWindow(statusFor, requester.senderId)}));
+        updates.initializeUpdates((statusFor) => statuses.push({ ...updates.projectUpdateStatusForWindow(statusFor, requester.senderId) }));
 
         await updates.triggerManualUpdateCheck(requester);
         await flushPromises();
@@ -637,13 +640,13 @@ describe('updates robustness', () => {
         mocks.fetch.mockResolvedValue(createMetadataResponse('1.1.0'));
         mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
             mocks.autoUpdater.emit('checking-for-update');
-            mocks.autoUpdater.emit('update-available', {version: '1.1.0'});
-            mocks.autoUpdater.emit('update-downloaded', {version: staleVersion});
+            mocks.autoUpdater.emit('update-available', { version: '1.1.0' });
+            mocks.autoUpdater.emit('update-downloaded', { version: staleVersion });
         });
 
         const updates = await loadUpdatesModule();
         const statuses: Array<Record<string, unknown>> = [];
-        updates.initializeUpdates((statusFor) => statuses.push({...updates.projectUpdateStatusForWindow(statusFor, requester.senderId)}));
+        updates.initializeUpdates((statusFor) => statuses.push({ ...updates.projectUpdateStatusForWindow(statusFor, requester.senderId) }));
 
         await updates.triggerManualUpdateCheck(requester);
         await flushPromises();
@@ -653,7 +656,7 @@ describe('updates robustness', () => {
             phase: 'no-update',
             version: '1.0.0',
         });
-        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: false});
+        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({ started: false });
         expect(mocks.logger.warn).toHaveBeenCalledWith('Discarding downloaded update', {
             invalidVersion: staleVersion,
             context: 'download event',
@@ -662,7 +665,7 @@ describe('updates robustness', () => {
 
         mocks.autoUpdater.checkForUpdates.mockImplementationOnce(async () => {
             mocks.autoUpdater.emit('checking-for-update');
-            mocks.autoUpdater.emit('update-not-available', {version: '1.0.0'});
+            mocks.autoUpdater.emit('update-not-available', { version: '1.0.0' });
         });
         await updates.triggerManualUpdateCheck(requester);
         await flushPromises();
@@ -674,8 +677,8 @@ describe('updates robustness', () => {
         mocks.fetch.mockResolvedValue(createMetadataResponse('1.1.0'));
         mocks.autoUpdater.checkForUpdates.mockImplementationOnce(async () => {
             mocks.autoUpdater.emit('checking-for-update');
-            mocks.autoUpdater.emit('update-available', {version: '1.1.0'});
-            mocks.autoUpdater.emit('update-downloaded', {version: '1.1.0'});
+            mocks.autoUpdater.emit('update-available', { version: '1.1.0' });
+            mocks.autoUpdater.emit('update-downloaded', { version: '1.1.0' });
         });
 
         const updates = await loadUpdatesModule();
@@ -684,8 +687,8 @@ describe('updates robustness', () => {
         await flushPromises();
 
         mocks.app.getVersion.mockReturnValue('1.1.0');
-        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: false});
-        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: false});
+        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({ started: false });
+        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({ started: false });
         expect(mocks.markUpdateInstallPending).not.toHaveBeenCalled();
         expect(mocks.autoUpdater.quitAndInstall).not.toHaveBeenCalled();
         expect(mocks.logger.warn).toHaveBeenCalledWith(
@@ -697,8 +700,8 @@ describe('updates robustness', () => {
         mocks.fetch.mockResolvedValue(createMetadataResponse('1.1.0'));
         mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
             mocks.autoUpdater.emit('checking-for-update');
-            mocks.autoUpdater.emit('update-available', {version: '1.1.0'});
-            mocks.autoUpdater.emit('update-downloaded', {version: '1.1.0'});
+            mocks.autoUpdater.emit('update-available', { version: '1.1.0' });
+            mocks.autoUpdater.emit('update-downloaded', { version: '1.1.0' });
         });
 
         const updates = await loadUpdatesModule();
@@ -718,7 +721,7 @@ describe('updates robustness', () => {
         await updates.triggerManualUpdateCheck(requester);
         await flushPromises();
 
-        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: true});
+        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({ started: true });
         expect(mocks.updateSettings).toHaveBeenCalled();
         expect(mocks.markUpdateInstallPending).not.toHaveBeenCalled();
         expect(mocks.autoUpdater.quitAndInstall).not.toHaveBeenCalled();
@@ -738,8 +741,8 @@ describe('updates robustness', () => {
         mocks.fetch.mockResolvedValue(createMetadataResponse('1.1.0'));
         mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
             mocks.autoUpdater.emit('checking-for-update');
-            mocks.autoUpdater.emit('update-available', {version: '1.1.0'});
-            mocks.autoUpdater.emit('update-downloaded', {version: '1.1.0'});
+            mocks.autoUpdater.emit('update-available', { version: '1.1.0' });
+            mocks.autoUpdater.emit('update-downloaded', { version: '1.1.0' });
         });
         const updates = await loadUpdatesModule();
         const preservation = Promise.withResolvers<undefined>();
@@ -756,7 +759,7 @@ describe('updates robustness', () => {
             runPreservationSteps: () => preservation.promise,
             runBestEffortCleanupSteps: async () => {},
         });
-        updates.configureUpdateInstallShutdown((install) => coordinator.requestGracefulQuit({afterCleanup: install}));
+        updates.configureUpdateInstallShutdown((install) => coordinator.requestGracefulQuit({ afterCleanup: install }));
         updates.initializeUpdates(() => undefined);
         await updates.triggerManualUpdateCheck(requester);
         await flushPromises();
@@ -782,8 +785,8 @@ describe('updates robustness', () => {
         mocks.fetch.mockResolvedValue(createMetadataResponse('1.1.0'));
         mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
             mocks.autoUpdater.emit('checking-for-update');
-            mocks.autoUpdater.emit('update-available', {version: '1.1.0'});
-            mocks.autoUpdater.emit('update-downloaded', {version: '1.1.0'});
+            mocks.autoUpdater.emit('update-available', { version: '1.1.0' });
+            mocks.autoUpdater.emit('update-downloaded', { version: '1.1.0' });
         });
 
         const updates = await loadUpdatesModule();
@@ -796,7 +799,7 @@ describe('updates robustness', () => {
         await updates.triggerManualUpdateCheck(requester);
         await flushPromises();
 
-        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: false});
+        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({ started: false });
         expect(mocks.markUpdateInstallPending).not.toHaveBeenCalled();
         expect(mocks.autoUpdater.quitAndInstall).not.toHaveBeenCalled();
         expect(mocks.logger.info).toHaveBeenCalledWith('Discarding cached downloaded update in favor of newer metadata release', {
@@ -809,8 +812,8 @@ describe('updates robustness', () => {
         mocks.fetch.mockResolvedValue(createMetadataResponse('1.1.0'));
         mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
             mocks.autoUpdater.emit('checking-for-update');
-            mocks.autoUpdater.emit('update-available', {version: '1.1.0'});
-            mocks.autoUpdater.emit('update-downloaded', {version: '1.1.0'});
+            mocks.autoUpdater.emit('update-available', { version: '1.1.0' });
+            mocks.autoUpdater.emit('update-downloaded', { version: '1.1.0' });
         });
 
         const updates = await loadUpdatesModule();
@@ -818,7 +821,7 @@ describe('updates robustness', () => {
         await updates.triggerManualUpdateCheck(requester);
         await flushPromises();
 
-        mocks.fetch.mockImplementation(async (_url: string, init?: {method?: string}) => {
+        mocks.fetch.mockImplementation(async (_url: string, init?: { method?: string }) => {
             if (init?.method === 'HEAD') {
                 return createEmptyResponse(404);
             }
@@ -828,7 +831,7 @@ describe('updates robustness', () => {
         await updates.triggerManualUpdateCheck(requester);
         await flushPromises();
 
-        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: false});
+        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({ started: false });
         expect(mocks.markUpdateInstallPending).not.toHaveBeenCalled();
         expect(mocks.autoUpdater.quitAndInstall).not.toHaveBeenCalled();
         expect(mocks.logger.warn).toHaveBeenCalledWith('Discarding cached downloaded update because its updater feed is unavailable', {
@@ -841,7 +844,7 @@ describe('updates robustness', () => {
         const sentCookies: Array<string | null> = [];
         let serverTag = '1.2.0';
         mocks.session.defaultSession.cookies.get.mockResolvedValueOnce([]);
-        mocks.fetch.mockImplementation(async (url: string, init?: {headers?: Headers; method?: string}) => {
+        mocks.fetch.mockImplementation(async (url: string, init?: { headers?: Headers; method?: string }) => {
             if (init?.method === 'HEAD') {
                 return createEmptyResponse(200);
             }
@@ -856,8 +859,8 @@ describe('updates robustness', () => {
         });
         mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
             mocks.autoUpdater.emit('checking-for-update');
-            mocks.autoUpdater.emit('update-available', {version: '1.2.0'});
-            mocks.autoUpdater.emit('update-downloaded', {version: '1.2.0'});
+            mocks.autoUpdater.emit('update-available', { version: '1.2.0' });
+            mocks.autoUpdater.emit('update-downloaded', { version: '1.2.0' });
         });
 
         const updates = await loadUpdatesModule();
@@ -876,16 +879,16 @@ describe('updates robustness', () => {
         const wallSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() - 3_600_000);
         try {
             serverTag = '1.0.0';
-            await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: false});
+            await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({ started: false });
         } finally {
             perfSpy.mockRestore();
             wallSpy.mockRestore();
         }
         expect(sentCookies).toEqual([null, `evb_release_cohort=${cohortCookie}`]);
         expect(mocks.session.defaultSession.cookies.set).toHaveBeenCalledWith(
-            expect.objectContaining({name: 'evb_release_cohort', value: cohortCookie}),
+            expect.objectContaining({ name: 'evb_release_cohort', value: cohortCookie }),
         );
-        expect(updates.getUpdateStatus(requester)).toMatchObject({phase: 'no-update', version: '1.0.0'});
+        expect(updates.getUpdateStatus(requester)).toMatchObject({ phase: 'no-update', version: '1.0.0' });
         expect(mocks.markUpdateInstallPending).not.toHaveBeenCalled();
         expect(mocks.autoUpdater.quitAndInstall).not.toHaveBeenCalled();
         expect(mocks.logger.warn).toHaveBeenCalledWith('Discarding cached downloaded update because release metadata rolled back', {
@@ -896,7 +899,7 @@ describe('updates robustness', () => {
 
     it('reconfigures the updater feed when downloading the replacement stable release after a canary rollback', async () => {
         let serverTag = '1.2.0';
-        mocks.fetch.mockImplementation(async (url: string, init?: {method?: string}) => {
+        mocks.fetch.mockImplementation(async (url: string, init?: { method?: string }) => {
             if (init?.method === 'HEAD') {
                 return createEmptyResponse(200);
             }
@@ -907,8 +910,8 @@ describe('updates robustness', () => {
         });
         mocks.autoUpdater.checkForUpdates.mockImplementationOnce(async () => {
             mocks.autoUpdater.emit('checking-for-update');
-            mocks.autoUpdater.emit('update-available', {version: '1.2.0'});
-            mocks.autoUpdater.emit('update-downloaded', {version: '1.2.0'});
+            mocks.autoUpdater.emit('update-available', { version: '1.2.0' });
+            mocks.autoUpdater.emit('update-downloaded', { version: '1.2.0' });
         });
 
         const updates = await loadUpdatesModule();
@@ -917,34 +920,34 @@ describe('updates robustness', () => {
         await flushPromises();
 
         serverTag = '1.1.0';
-        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: false});
-        expect(updates.getUpdateStatus(requester)).toMatchObject({phase: 'available', version: '1.1.0'});
+        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({ started: false });
+        expect(updates.getUpdateStatus(requester)).toMatchObject({ phase: 'available', version: '1.1.0' });
         expect(mocks.markUpdateInstallPending).not.toHaveBeenCalled();
         expect(mocks.autoUpdater.quitAndInstall).not.toHaveBeenCalled();
 
         mocks.autoUpdater.setFeedURL.mockClear();
         mocks.autoUpdater.checkForUpdates.mockImplementationOnce(async () => {
-            mocks.autoUpdater.emit('update-available', {version: '1.1.0'});
+            mocks.autoUpdater.emit('update-available', { version: '1.1.0' });
         });
         mocks.autoUpdater.downloadUpdate.mockImplementationOnce(async () => {
-            mocks.autoUpdater.emit('update-downloaded', {version: '1.1.0'});
+            mocks.autoUpdater.emit('update-downloaded', { version: '1.1.0' });
             return [];
         });
-        expect(updates.downloadAvailableUpdate(requester)).toEqual({started: true});
+        expect(updates.downloadAvailableUpdate(requester)).toEqual({ started: true });
         await vi.advanceTimersByTimeAsync(0);
         await flushPromises();
 
-        expect(mocks.autoUpdater.setFeedURL).toHaveBeenCalledWith(expect.objectContaining({url: expect.stringMatching(/\/v1\.1\.0$/u)}));
+        expect(mocks.autoUpdater.setFeedURL).toHaveBeenCalledWith(expect.objectContaining({ url: expect.stringMatching(/\/v1\.1\.0$/u) }));
         expect(mocks.autoUpdater.downloadUpdate).toHaveBeenCalledOnce();
-        expect(updates.getUpdateStatus(requester)).toMatchObject({phase: 'downloaded', version: '1.1.0'});
+        expect(updates.getUpdateStatus(requester)).toMatchObject({ phase: 'downloaded', version: '1.1.0' });
     });
 
     it('still installs an already-downloaded update when install-time rollout verification is offline', async () => {
         mocks.fetch.mockResolvedValue(createMetadataResponse('1.1.0'));
         mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
             mocks.autoUpdater.emit('checking-for-update');
-            mocks.autoUpdater.emit('update-available', {version: '1.1.0'});
-            mocks.autoUpdater.emit('update-downloaded', {version: '1.1.0'});
+            mocks.autoUpdater.emit('update-available', { version: '1.1.0' });
+            mocks.autoUpdater.emit('update-downloaded', { version: '1.1.0' });
         });
 
         const updates = await loadUpdatesModule();
@@ -952,15 +955,15 @@ describe('updates robustness', () => {
         await updates.triggerManualUpdateCheck(requester);
         await flushPromises();
 
-        mocks.fetch.mockRejectedValue(Object.assign(new Error('offline'), {code: 'ENETUNREACH'}));
-        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: true});
+        mocks.fetch.mockRejectedValue(Object.assign(new Error('offline'), { code: 'ENETUNREACH' }));
+        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({ started: true });
         expect(mocks.markUpdateInstallPending).toHaveBeenCalledWith('1.1.0');
         expect(mocks.autoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
     });
 
     it('completes an ordinary quit without installing when a held Restart candidate is later withdrawn', async () => {
         let serverTag = '1.2.0';
-        mocks.fetch.mockImplementation(async (url: string, init?: {method?: string}) => {
+        mocks.fetch.mockImplementation(async (url: string, init?: { method?: string }) => {
             if (init?.method === 'HEAD') {
                 return createEmptyResponse(200);
             }
@@ -971,16 +974,16 @@ describe('updates robustness', () => {
         });
         mocks.autoUpdater.checkForUpdates.mockImplementationOnce(async () => {
             mocks.autoUpdater.emit('checking-for-update');
-            mocks.autoUpdater.emit('update-available', {version: '1.2.0'});
-            mocks.autoUpdater.emit('update-downloaded', {version: '1.2.0'});
+            mocks.autoUpdater.emit('update-available', { version: '1.2.0' });
+            mocks.autoUpdater.emit('update-downloaded', { version: '1.2.0' });
         });
 
         const updates = await loadUpdatesModule();
         let held = true;
-        const app = {exit: vi.fn(), quit: vi.fn()};
+        const app = { exit: vi.fn(), quit: vi.fn() };
         const coordinator = createShutdownCoordinator({
             app,
-            logger: {...mocks.logger, debug: vi.fn()},
+            logger: { ...mocks.logger, debug: vi.fn() },
             runPreservationSteps: async (context) => {
                 if (held) {
                     context.retryablePreservationFailure = true;
@@ -988,20 +991,20 @@ describe('updates robustness', () => {
             },
             runBestEffortCleanupSteps: async () => {},
         });
-        updates.configureUpdateInstallShutdown((install, onHeld) => coordinator.requestGracefulQuit({afterCleanup: install, onHeld}));
+        updates.configureUpdateInstallShutdown((install, onHeld) => coordinator.requestGracefulQuit({ afterCleanup: install, onHeld }));
         updates.initializeUpdates(() => undefined);
         await updates.triggerManualUpdateCheck(requester);
         await flushPromises();
 
         // First Restart is held by a retryable preservation failure; coordinator retains afterCleanup.
-        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: true});
+        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({ started: true });
         await vi.advanceTimersByTimeAsync(0);
-        expect(updates.getUpdateStatus(requester)).toMatchObject({phase: 'downloaded', reason: 'restart-held', version: '1.2.0'});
+        expect(updates.getUpdateStatus(requester)).toMatchObject({ phase: 'downloaded', reason: 'restart-held', version: '1.2.0' });
 
         // Server withdraws 1.2.0; second Restart rejects and clears the downloaded candidate.
         serverTag = '1.0.0';
-        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: false});
-        expect(updates.getUpdateStatus(requester)).toMatchObject({phase: 'no-update', version: '1.0.0'});
+        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({ started: false });
+        expect(updates.getUpdateStatus(requester)).toMatchObject({ phase: 'no-update', version: '1.0.0' });
 
         // Later ordinary Quit must not install the withdrawn candidate.
         held = false;
@@ -1017,8 +1020,8 @@ describe('updates robustness', () => {
         mocks.markUpdateInstallPending.mockRejectedValueOnce(new Error('disk is read-only'));
         mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
             mocks.autoUpdater.emit('checking-for-update');
-            mocks.autoUpdater.emit('update-available', {version: '1.1.0'});
-            mocks.autoUpdater.emit('update-downloaded', {version: '1.1.0'});
+            mocks.autoUpdater.emit('update-available', { version: '1.1.0' });
+            mocks.autoUpdater.emit('update-downloaded', { version: '1.1.0' });
         });
 
         const updates = await loadUpdatesModule();
@@ -1027,7 +1030,7 @@ describe('updates robustness', () => {
         await updates.triggerManualUpdateCheck(requester);
         await flushPromises();
 
-        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: true});
+        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({ started: true });
         expect(updates.getUpdateStatus().reason).toBe('install-preparation-failed');
         expect(mocks.logger.error).toHaveBeenCalledWith(
             'Update installation aborted: failed to write update health marker: disk is read-only',
@@ -1042,7 +1045,7 @@ describe('updates robustness', () => {
     it('rejects oversized release metadata before reading its body', async () => {
         vi.resetModules();
         const metadata = await import('@electron/updates/fetchLatestReleaseMetadataVersion');
-        const response = new Response('{"release":{"tag":"1.1.0"}}', {headers: {'content-length': String(16 * 1024 + 1)}});
+        const response = new Response('{"release":{"tag":"1.1.0"}}', { headers: { 'content-length': String(16 * 1024 + 1) } });
         mocks.fetch.mockResolvedValue(response);
 
         await expect(metadata.fetchLatestReleaseMetadataVersion('https://updates.example.test/latest', mocks.logger)).rejects.toThrow(
@@ -1070,9 +1073,9 @@ describe('updates robustness', () => {
     it('keeps a download that lost its connection retryable', async () => {
         mocks.fetch.mockResolvedValue(createMetadataResponse('1.1.0'));
         mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
-            mocks.autoUpdater.emit('update-available', {version: '1.1.0'});
+            mocks.autoUpdater.emit('update-available', { version: '1.1.0' });
         });
-        mocks.autoUpdater.downloadUpdate.mockRejectedValueOnce(Object.assign(new Error('socket hang up'), {code: 'ECONNRESET'}));
+        mocks.autoUpdater.downloadUpdate.mockRejectedValueOnce(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }));
         const updates = await loadUpdatesModule();
         updates.initializeUpdates(() => undefined);
         await updates.triggerManualUpdateCheck(requester);
@@ -1085,7 +1088,7 @@ describe('updates robustness', () => {
             version: '1.1.0',
             requestedHere: true,
         });
-        expect(updates.downloadAvailableUpdate(requester)).toEqual({started: true});
+        expect(updates.downloadAvailableUpdate(requester)).toEqual({ started: true });
     });
 
     it('shows the restart once it is requested and returns to ready when the quit is held', async () => {
@@ -1100,8 +1103,8 @@ describe('updates robustness', () => {
         });
         await stageDownloadedUpdate(updates);
 
-        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: true});
-        expect(statuses.at(-1)).toMatchObject({phase: 'installing', version: '1.1.0', requestedHere: true});
+        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({ started: true });
+        expect(statuses.at(-1)).toMatchObject({ phase: 'installing', version: '1.1.0', requestedHere: true });
 
         held[0]?.();
         expect(statuses.at(-1)).toMatchObject({
@@ -1111,7 +1114,7 @@ describe('updates robustness', () => {
             requestedHere: true,
         });
         // A second request installs the same download.
-        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({started: true});
+        await expect(updates.installDownloadedUpdate(requester)).resolves.toEqual({ started: true });
         expect(held).toHaveLength(2);
     });
 
@@ -1135,7 +1138,7 @@ describe('updates robustness', () => {
 
     it('refreshes a stale available offer before downloading so the newest release is fetched', async () => {
         let offeredVersion = '1.1.0';
-        mocks.fetch.mockImplementation(async (_url: string, init?: {method?: string}) => {
+        mocks.fetch.mockImplementation(async (_url: string, init?: { method?: string }) => {
             if (init?.method === 'HEAD') {
                 return createEmptyResponse(200);
             }
@@ -1143,10 +1146,10 @@ describe('updates robustness', () => {
         });
         mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
             mocks.autoUpdater.emit('checking-for-update');
-            mocks.autoUpdater.emit('update-available', {version: offeredVersion});
+            mocks.autoUpdater.emit('update-available', { version: offeredVersion });
         });
         mocks.autoUpdater.downloadUpdate.mockImplementation(async () => {
-            mocks.autoUpdater.emit('update-downloaded', {version: offeredVersion});
+            mocks.autoUpdater.emit('update-downloaded', { version: offeredVersion });
             return [];
         });
 
@@ -1155,7 +1158,7 @@ describe('updates robustness', () => {
         const performanceNowSpy = vi.spyOn(performance, 'now').mockImplementation(() => monotonicNowMs);
         const statuses: Array<Record<string, unknown>> = [];
         updates.initializeUpdates((statusFor) => {
-            statuses.push({...updates.projectUpdateStatusForWindow(statusFor, requester.senderId)});
+            statuses.push({ ...updates.projectUpdateStatusForWindow(statusFor, requester.senderId) });
         });
 
         try {
@@ -1168,7 +1171,7 @@ describe('updates robustness', () => {
 
             offeredVersion = '1.2.0';
             monotonicNowMs += 5 * 60_000;
-            expect(updates.downloadAvailableUpdate(requester)).toEqual({started: true});
+            expect(updates.downloadAvailableUpdate(requester)).toEqual({ started: true });
             await vi.advanceTimersByTimeAsync(0);
 
             expect(mocks.autoUpdater.setFeedURL).toHaveBeenLastCalledWith({
@@ -1191,7 +1194,7 @@ describe('updates robustness', () => {
     it('keeps a stale offer stale after a transient refresh failure and reconfigures feed when refresh falls back to mirror', async () => {
         let failMetadata = false;
         let blockGithubHead = false;
-        mocks.fetch.mockImplementation(async (url: string, init?: {method?: string}) => {
+        mocks.fetch.mockImplementation(async (url: string, init?: { method?: string }) => {
             if (url === 'https://updates.example.test/latest') {
                 if (failMetadata) {
                     throw new Error('temporary network outage');
@@ -1208,10 +1211,10 @@ describe('updates robustness', () => {
         });
         mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
             mocks.autoUpdater.emit('checking-for-update');
-            mocks.autoUpdater.emit('update-available', {version: '1.1.0'});
+            mocks.autoUpdater.emit('update-available', { version: '1.1.0' });
         });
         mocks.autoUpdater.downloadUpdate.mockImplementation(async () => {
-            mocks.autoUpdater.emit('update-downloaded', {version: '1.1.0'});
+            mocks.autoUpdater.emit('update-downloaded', { version: '1.1.0' });
             return [];
         });
 
@@ -1226,7 +1229,7 @@ describe('updates robustness', () => {
             // Advance monotonic clock past staleness window; first download attempt hits transient metadata error.
             monotonicNowMs += 5 * 60_000;
             failMetadata = true;
-            expect(updates.downloadAvailableUpdate(requester)).toEqual({started: true});
+            expect(updates.downloadAvailableUpdate(requester)).toEqual({ started: true });
             await vi.advanceTimersByTimeAsync(0);
             // The offer stays, so the failure is one the user can retry.
             expect(updates.getUpdateStatus(requester)).toMatchObject({
@@ -1238,7 +1241,7 @@ describe('updates robustness', () => {
             // Retry still re-verifies because the candidate remained stale; GitHub HEAD 404s so mirror wins.
             failMetadata = false;
             blockGithubHead = true;
-            expect(updates.downloadAvailableUpdate(requester)).toEqual({started: true});
+            expect(updates.downloadAvailableUpdate(requester)).toEqual({ started: true });
             await vi.advanceTimersByTimeAsync(0);
 
             expect(mocks.autoUpdater.setFeedURL).toHaveBeenLastCalledWith({
@@ -1259,7 +1262,7 @@ describe('updates robustness', () => {
 
     it('does not let a backward wall-clock jump extend the stale-offer refresh window', async () => {
         let offeredVersion = '1.1.0';
-        mocks.fetch.mockImplementation(async (_url: string, init?: {method?: string}) => {
+        mocks.fetch.mockImplementation(async (_url: string, init?: { method?: string }) => {
             if (init?.method === 'HEAD') {
                 return createEmptyResponse(200);
             }
@@ -1267,10 +1270,10 @@ describe('updates robustness', () => {
         });
         mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
             mocks.autoUpdater.emit('checking-for-update');
-            mocks.autoUpdater.emit('update-available', {version: offeredVersion});
+            mocks.autoUpdater.emit('update-available', { version: offeredVersion });
         });
         mocks.autoUpdater.downloadUpdate.mockImplementation(async () => {
-            mocks.autoUpdater.emit('update-downloaded', {version: offeredVersion});
+            mocks.autoUpdater.emit('update-downloaded', { version: offeredVersion });
             return [];
         });
 
@@ -1286,7 +1289,7 @@ describe('updates robustness', () => {
             offeredVersion = '1.3.0';
             vi.setSystemTime(Date.now() - 60 * 60_000);
             monotonicNowMs += 5 * 60_000;
-            expect(updates.downloadAvailableUpdate(requester)).toEqual({started: true});
+            expect(updates.downloadAvailableUpdate(requester)).toEqual({ started: true });
             await vi.advanceTimersByTimeAsync(0);
 
             expect(mocks.autoUpdater.setFeedURL).toHaveBeenLastCalledWith({
@@ -1302,7 +1305,7 @@ describe('updates robustness', () => {
     function fanout(updates: Awaited<ReturnType<typeof loadUpdatesModule>>) {
         const events: IAppUpdateStatus[][] = [];
         updates.initializeUpdates((statusFor) =>
-            events.push([1, 2, 3].map((id) => ({...updates.projectUpdateStatusForWindow(statusFor, id)}))),
+            events.push([1, 2, 3].map((id) => ({ ...updates.projectUpdateStatusForWindow(statusFor, id) }))),
         );
         return events;
     }
@@ -1316,7 +1319,7 @@ describe('updates robustness', () => {
         });
         const updates = await loadUpdatesModule();
         const events = fanout(updates);
-        await updates.triggerManualUpdateCheck({senderId: 1});
+        await updates.triggerManualUpdateCheck({ senderId: 1 });
         const errors = events.filter((e) => e[0]!.phase === 'error');
 
         expect(errors.length).toBe(1);
@@ -1327,11 +1330,11 @@ describe('updates robustness', () => {
     it('publishes one result when two windows start the same check together', async () => {
         mocks.fetch.mockResolvedValue(createMetadataResponse('1.1.0'));
         mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
-            mocks.autoUpdater.emit('update-available', {version: '1.1.0'});
+            mocks.autoUpdater.emit('update-available', { version: '1.1.0' });
         });
         const owner = await loadUpdatesModule();
         const events = fanout(owner);
-        await Promise.all([owner.triggerManualUpdateCheck({senderId: 1}), owner.triggerManualUpdateCheck({senderId: 2})]);
+        await Promise.all([owner.triggerManualUpdateCheck({ senderId: 1 }), owner.triggerManualUpdateCheck({ senderId: 2 })]);
         const results = events.filter((event) => event[0]!.phase === 'available');
         expect(results).toHaveLength(1);
         expect(results[0]!.map((status) => status.requestedHere)).toEqual([true, true, false]);
@@ -1339,14 +1342,14 @@ describe('updates robustness', () => {
 
     it('keeps a closed asker from retargeting its result to surviving windows', async () => {
         mocks.fetch.mockResolvedValue(createMetadataResponse('1.1.0'));
-        const {promise: gate, resolve: release} = Promise.withResolvers<undefined>();
+        const { promise: gate, resolve: release } = Promise.withResolvers<undefined>();
         mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
             await gate;
-            mocks.autoUpdater.emit('update-not-available', {version: '1.0.0'});
+            mocks.autoUpdater.emit('update-not-available', { version: '1.0.0' });
         });
         const updates = await loadUpdatesModule();
         const events = fanout(updates);
-        const check = updates.triggerManualUpdateCheck({senderId: 99});
+        const check = updates.triggerManualUpdateCheck({ senderId: 99 });
         await vi.advanceTimersByTimeAsync(0);
         release(undefined);
         await check;
@@ -1355,7 +1358,7 @@ describe('updates robustness', () => {
     async function renderers(owner: Awaited<ReturnType<typeof loadUpdatesModule>>, ids = [1, 2, 3]) {
         vi.stubGlobal('ref', ref);
         vi.stubGlobal('computed', computed);
-        vi.stubGlobal('useTypedI18n', () => ({t: (key: string) => key}));
+        vi.stubGlobal('useTypedI18n', () => ({ t: (key: string) => key }));
         const listeners = new Map<number, (status: IAppUpdateStatus) => void>();
         const result: Array<ReturnType<typeof useAppUpdates>> = [];
         owner.initializeUpdates((statusFor) => {
@@ -1368,18 +1371,18 @@ describe('updates robustness', () => {
             vi.resetModules();
             rendererPlatform = createElectronPlatformApiFixture({
                 updates: {
-                    getState: async () => owner.getUpdateStatus({senderId: id}),
+                    getState: async () => owner.getUpdateStatus({ senderId: id }),
                     onStatus: (listener) => {
                         listeners.set(id, listener);
                         return () => {
                             listeners.delete(id);
                         };
                     },
-                    check: () => owner.triggerManualUpdateCheck({senderId: id}),
-                    download: async () => owner.downloadAvailableUpdate({senderId: id}),
+                    check: () => owner.triggerManualUpdateCheck({ senderId: id }),
+                    download: async () => owner.downloadAvailableUpdate({ senderId: id }),
                 },
             });
-            const {useAppUpdates} = await import('@app/composables/useAppUpdates');
+            const { useAppUpdates } = await import('@app/composables/useAppUpdates');
             const ui = useAppUpdates();
             await ui.ensureInitialized();
             result.push(ui);
@@ -1406,12 +1409,12 @@ describe('updates robustness', () => {
     it('keeps joined renderers non-blocking during download and surfaces its failure only to requesters', async () => {
         mocks.fetch.mockResolvedValue(createMetadataResponse('1.1.0'));
         mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
-            mocks.autoUpdater.emit('update-available', {version: '1.1.0'});
+            mocks.autoUpdater.emit('update-available', { version: '1.1.0' });
         });
         const owner = await loadUpdatesModule();
         const ui = await renderers(owner);
-        await owner.triggerManualUpdateCheck({senderId: 1});
-        await owner.triggerManualUpdateCheck({senderId: 2});
+        await owner.triggerManualUpdateCheck({ senderId: 1 });
+        await owner.triggerManualUpdateCheck({ senderId: 2 });
         const gate = Promise.withResolvers<undefined>();
         mocks.autoUpdater.downloadUpdate.mockImplementation(async () => {
             await gate.promise;
@@ -1419,10 +1422,10 @@ describe('updates robustness', () => {
             mocks.autoUpdater.emit('error', failure);
             throw failure;
         });
-        owner.downloadAvailableUpdate({senderId: 1});
+        owner.downloadAvailableUpdate({ senderId: 1 });
         await flushPromises();
-        owner.downloadAvailableUpdate({senderId: 2});
-        const progress = {...ui[1]!.dialog.value};
+        owner.downloadAvailableUpdate({ senderId: 2 });
+        const progress = { ...ui[1]!.dialog.value };
         gate.resolve(undefined);
         await vi.advanceTimersByTimeAsync(0);
         expect(progress).toMatchObject({
@@ -1464,22 +1467,22 @@ describe('updates robustness', () => {
 
     it('a delayed install error remains attributed to the approving window', async () => {
         mocks.fetch.mockResolvedValue(createMetadataResponse('1.1.0'));
-        mocks.autoUpdater.checkForUpdates.mockImplementation(async () => mocks.autoUpdater.emit('update-available', {version: '1.1.0'}));
+        mocks.autoUpdater.checkForUpdates.mockImplementation(async () => mocks.autoUpdater.emit('update-available', { version: '1.1.0' }));
         const owner = await loadUpdatesModule();
         const ui = await renderers(owner);
         let install: (() => Promise<void>) | undefined;
         owner.configureUpdateInstallShutdown((callback) => {
             install = callback;
         });
-        await owner.triggerManualUpdateCheck({senderId: 1});
+        await owner.triggerManualUpdateCheck({ senderId: 1 });
         mocks.autoUpdater.downloadUpdate.mockImplementation(async () => {
-            mocks.autoUpdater.emit('update-downloaded', {version: '1.1.0'});
+            mocks.autoUpdater.emit('update-downloaded', { version: '1.1.0' });
             return [];
         });
-        owner.downloadAvailableUpdate({senderId: 1});
+        owner.downloadAvailableUpdate({ senderId: 1 });
         await vi.advanceTimersByTimeAsync(0);
         expect(install).toBeUndefined();
-        await owner.installDownloadedUpdate({senderId: 1});
+        await owner.installDownloadedUpdate({ senderId: 1 });
         expect(install).toBeDefined();
         await install!();
         mocks.autoUpdater.emit('error', new Error('Squirrel rejected the downloaded ZIP'));
@@ -1488,19 +1491,19 @@ describe('updates robustness', () => {
 
     it('repeated native install errors have one terminal presentation', async () => {
         mocks.fetch.mockResolvedValue(createMetadataResponse('1.1.0'));
-        mocks.autoUpdater.checkForUpdates.mockImplementation(async () => mocks.autoUpdater.emit('update-available', {version: '1.1.0'}));
+        mocks.autoUpdater.checkForUpdates.mockImplementation(async () => mocks.autoUpdater.emit('update-available', { version: '1.1.0' }));
         const owner = await loadUpdatesModule();
         const events: IAppUpdateStatus[][] = [];
         owner.initializeUpdates((s) => events.push([1, 2, 3].map((id) => owner.projectUpdateStatusForWindow(s, id))));
         owner.configureUpdateInstallShutdown(() => {});
-        await owner.triggerManualUpdateCheck({senderId: 1});
+        await owner.triggerManualUpdateCheck({ senderId: 1 });
         mocks.autoUpdater.downloadUpdate.mockImplementation(async () => {
-            mocks.autoUpdater.emit('update-downloaded', {version: '1.1.0'});
+            mocks.autoUpdater.emit('update-downloaded', { version: '1.1.0' });
             return [];
         });
-        owner.downloadAvailableUpdate({senderId: 1});
+        owner.downloadAvailableUpdate({ senderId: 1 });
         await vi.advanceTimersByTimeAsync(0);
-        await owner.installDownloadedUpdate({senderId: 1});
+        await owner.installDownloadedUpdate({ senderId: 1 });
         const error = new Error('native install failed');
         mocks.autoUpdater.emit('error', error);
         mocks.autoUpdater.emit('error', error);
@@ -1510,25 +1513,25 @@ describe('updates robustness', () => {
     });
     it('a rejected download does not later reopen a ready result', async () => {
         mocks.fetch.mockResolvedValue(createMetadataResponse('1.1.0'));
-        mocks.autoUpdater.checkForUpdates.mockImplementation(async () => mocks.autoUpdater.emit('update-available', {version: '1.1.0'}));
+        mocks.autoUpdater.checkForUpdates.mockImplementation(async () => mocks.autoUpdater.emit('update-available', { version: '1.1.0' }));
         const owner = await loadUpdatesModule();
         const ui = await renderers(owner);
         let requestedInstall = false;
         owner.configureUpdateInstallShutdown(() => {
             requestedInstall = true;
         });
-        await owner.triggerManualUpdateCheck({senderId: 1});
+        await owner.triggerManualUpdateCheck({ senderId: 1 });
         const skipped = Promise.withResolvers<Record<string, unknown>>();
         mocks.loadSettings.mockImplementationOnce(() => skipped.promise);
         mocks.autoUpdater.downloadUpdate.mockImplementation(async () => {
             // AppUpdater.done dispatches update-downloaded before its final
             // cached-blockmap copy; that subsequent filesystem await can reject.
-            mocks.autoUpdater.emit('update-downloaded', {version: '1.1.0'});
+            mocks.autoUpdater.emit('update-downloaded', { version: '1.1.0' });
             throw new Error('EACCES copying current.blockmap after update-downloaded');
         });
-        owner.downloadAvailableUpdate({senderId: 1});
+        owner.downloadAvailableUpdate({ senderId: 1 });
         await vi.advanceTimersByTimeAsync(0);
-        const failed = {...ui[0]!.dialog.value};
+        const failed = { ...ui[0]!.dialog.value };
         skipped.resolve({});
         await vi.advanceTimersByTimeAsync(0);
         expect(failed.phase).toBe('error');
@@ -1542,10 +1545,10 @@ describe('updates robustness', () => {
     it('keeps native installation errors outside the shipped shutdown path', async () => {
         mocks.fetch.mockResolvedValue(createMetadataResponse('1.1.0'));
         mocks.autoUpdater.checkForUpdates.mockImplementation(async () => {
-            mocks.autoUpdater.emit('update-available', {version: '1.1.0'});
+            mocks.autoUpdater.emit('update-available', { version: '1.1.0' });
         });
         mocks.autoUpdater.downloadUpdate.mockImplementation(async () => {
-            mocks.autoUpdater.emit('update-downloaded', {version: '1.1.0'});
+            mocks.autoUpdater.emit('update-downloaded', { version: '1.1.0' });
             return [];
         });
         const owner = await loadUpdatesModule();
@@ -1554,10 +1557,10 @@ describe('updates robustness', () => {
         owner.configureUpdateInstallShutdown((callback) => {
             install = callback;
         });
-        await owner.triggerManualUpdateCheck({senderId: 1});
-        owner.downloadAvailableUpdate({senderId: 1});
+        await owner.triggerManualUpdateCheck({ senderId: 1 });
+        owner.downloadAvailableUpdate({ senderId: 1 });
         await vi.advanceTimersByTimeAsync(0);
-        await owner.installDownloadedUpdate({senderId: 1});
+        await owner.installDownloadedUpdate({ senderId: 1 });
         await owner.shutdownUpdates();
         await install!();
         mocks.autoUpdater.emit('error', new Error('native installer failed after cleanup'));

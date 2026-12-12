@@ -1,6 +1,6 @@
-import {createBrandedId, isBrandedString, parseBranded} from '@contracts/brand';
-import type {TBrand} from '@contracts/brand';
-import type {TTabId} from '@contracts/windowTabs';
+import { createBrandedId, isBrandedString, parseBranded } from '@contracts/brand';
+import type { TBrand } from '@contracts/brand';
+import type { TTabId } from '@contracts/windowTabs';
 
 export type TPaneId = TBrand<string, 'PaneId'>;
 

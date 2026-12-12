@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     resolveImagePlacementControlsPosition,
     type IImagePlacementClientBox,
@@ -28,7 +28,7 @@ function resolveAt(left: number, top: number) {
     const frame = box(left, top, 80, 60);
     const position = resolveImagePlacementControlsPosition({
         frame,
-        occupied: {...frame, top: frame.top - 47},
+        occupied: { ...frame, top: frame.top - 47 },
         visible,
         controlsWidth,
         controlsHeight,
@@ -38,7 +38,7 @@ function resolveAt(left: number, top: number) {
         throw new Error('Expected a clamped controls position');
     }
     const client = box(frame.left + position.left, frame.top + position.top, controlsWidth, controlsHeight);
-    return {position, client};
+    return { position, client };
 }
 
 function expectInside(client: IImagePlacementClientBox) {
@@ -50,7 +50,7 @@ function expectInside(client: IImagePlacementClientBox) {
 
 describe('resolveImagePlacementControlsPosition', () => {
     it('keeps the bar below and start-aligned when it fits', () => {
-        const {position} = resolveAt(300, 200);
+        const { position } = resolveAt(300, 200);
         expect(position).toEqual({
             left: 0,
             top: 60 + gapPx,
@@ -64,12 +64,12 @@ describe('resolveImagePlacementControlsPosition', () => {
         ['bottom-left', 100, 590],
         ['bottom-right', 820, 590],
     ])('keeps Apply inside the viewport for an image at the %s page edge', (_edge, left, top) => {
-        const {client} = resolveAt(left, top);
+        const { client } = resolveAt(left, top);
         expectInside(client);
     });
 
     it('flips above the image and its rotate handle when below would leave the viewport', () => {
-        const {position, client} = resolveAt(820, 590);
+        const { position, client } = resolveAt(820, 590);
         expect(position.side).toBe('above');
         expect(client.bottom).toBe(590 - 47 - gapPx);
     });

@@ -1,5 +1,5 @@
-import type {Ref} from 'vue';
-import type {IScanCleanupActivity, TScanCleanupActivityStep} from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
+import type { Ref } from 'vue';
+import type { IScanCleanupActivity, TScanCleanupActivityStep } from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
 
 interface IScanCleanupActivityStepTiming {
     startedAtMs: number;
@@ -38,7 +38,7 @@ export const useScanCleanupActivityTimeline = (activity: Readonly<Ref<IScanClean
             for (const step of next.steps) {
                 const timing = current?.steps[step.id];
                 if (step.state === 'active' && (timing === undefined || timing.endedAtMs !== undefined)) {
-                    steps[step.id] = {startedAtMs: at};
+                    steps[step.id] = { startedAtMs: at };
                     changed = true;
                 } else if (step.state === 'done' && timing !== undefined && timing.endedAtMs === undefined) {
                     steps[step.id] = {
@@ -61,7 +61,7 @@ export const useScanCleanupActivityTimeline = (activity: Readonly<Ref<IScanClean
                 };
             }
         },
-        {immediate: true},
+        { immediate: true },
     );
     return timeline;
 };

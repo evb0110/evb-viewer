@@ -1,11 +1,11 @@
-import {afterAll, beforeEach, describe, expect, it, vi} from 'vitest';
-import {appendFile, mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {tmpdir} from 'node:os';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 
-const mocks = vi.hoisted(() => ({detectDjvuHasText: vi.fn()}));
+const mocks = vi.hoisted(() => ({ detectDjvuHasText: vi.fn() }));
 
-vi.mock('@electron/features/djvu/main/textSearch', () => ({detectDjvuHasText: mocks.detectDjvuHasText}));
+vi.mock('@electron/features/djvu/main/textSearch', () => ({ detectDjvuHasText: mocks.detectDjvuHasText }));
 
 const temporaryDirectories: string[] = [];
 
@@ -55,15 +55,15 @@ describe('DjVu text capability cache', () => {
     it('caches both capability outcomes and invalidates them when the source changes', async () => {
         const filePath = await createSource('mutable.djvu');
         mocks.detectDjvuHasText.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-        const {getCachedDjvuHasText} = await loadCacheModule();
+        const { getCachedDjvuHasText } = await loadCacheModule();
 
-        await expect(getCachedDjvuHasText(filePath, undefined, undefined, {memoryAdmissionTimeoutMs: null})).resolves.toBe(false);
-        await expect(getCachedDjvuHasText(filePath, undefined, undefined, {memoryAdmissionTimeoutMs: null})).resolves.toBe(false);
+        await expect(getCachedDjvuHasText(filePath, undefined, undefined, { memoryAdmissionTimeoutMs: null })).resolves.toBe(false);
+        await expect(getCachedDjvuHasText(filePath, undefined, undefined, { memoryAdmissionTimeoutMs: null })).resolves.toBe(false);
         expect(mocks.detectDjvuHasText).toHaveBeenCalledTimes(1);
 
         await appendFile(filePath, '-with-text');
 
-        await expect(getCachedDjvuHasText(filePath, undefined, undefined, {memoryAdmissionTimeoutMs: null})).resolves.toBe(true);
+        await expect(getCachedDjvuHasText(filePath, undefined, undefined, { memoryAdmissionTimeoutMs: null })).resolves.toBe(true);
         expect(mocks.detectDjvuHasText).toHaveBeenCalledTimes(2);
     });
 
@@ -75,16 +75,16 @@ describe('DjVu text capability cache', () => {
             sharedSignal = signal;
             return scan.promise;
         });
-        const {getCachedDjvuHasText} = await loadCacheModule();
+        const { getCachedDjvuHasText } = await loadCacheModule();
         const firstController = new AbortController();
         const secondController = new AbortController();
 
-        const first = getCachedDjvuHasText(filePath, firstController.signal, undefined, {memoryAdmissionTimeoutMs: null});
-        const second = getCachedDjvuHasText(filePath, secondController.signal, undefined, {memoryAdmissionTimeoutMs: null});
+        const first = getCachedDjvuHasText(filePath, firstController.signal, undefined, { memoryAdmissionTimeoutMs: null });
+        const second = getCachedDjvuHasText(filePath, secondController.signal, undefined, { memoryAdmissionTimeoutMs: null });
         await vi.waitFor(() => expect(mocks.detectDjvuHasText).toHaveBeenCalledTimes(1));
         firstController.abort();
 
-        await expect(first).rejects.toMatchObject({name: 'AbortError'});
+        await expect(first).rejects.toMatchObject({ name: 'AbortError' });
         expect(sharedSignal?.aborted).toBe(false);
         scan.resolve(true);
         await expect(second).resolves.toBe(true);
@@ -95,14 +95,14 @@ describe('DjVu text capability cache', () => {
         const backgroundScan = createDeferred<boolean>();
         const interactiveScan = createDeferred<boolean>();
         mocks.detectDjvuHasText.mockImplementationOnce(() => backgroundScan.promise).mockImplementationOnce(() => interactiveScan.promise);
-        const {getCachedDjvuHasText} = await loadCacheModule();
+        const { getCachedDjvuHasText } = await loadCacheModule();
 
-        const background = getCachedDjvuHasText(filePath, undefined, undefined, {memoryAdmissionTimeoutMs: null});
+        const background = getCachedDjvuHasText(filePath, undefined, undefined, { memoryAdmissionTimeoutMs: null });
         await vi.waitFor(() => expect(mocks.detectDjvuHasText).toHaveBeenCalledTimes(1));
-        const interactive = getCachedDjvuHasText(filePath, undefined, undefined, {memoryAdmissionTimeoutMs: 20_000});
+        const interactive = getCachedDjvuHasText(filePath, undefined, undefined, { memoryAdmissionTimeoutMs: 20_000 });
         await vi.waitFor(() => expect(mocks.detectDjvuHasText).toHaveBeenCalledTimes(2));
-        expect(mocks.detectDjvuHasText.mock.calls[0]?.[3]).toEqual({memoryAdmissionTimeoutMs: null});
-        expect(mocks.detectDjvuHasText.mock.calls[1]?.[3]).toEqual({memoryAdmissionTimeoutMs: 20_000});
+        expect(mocks.detectDjvuHasText.mock.calls[0]?.[3]).toEqual({ memoryAdmissionTimeoutMs: null });
+        expect(mocks.detectDjvuHasText.mock.calls[1]?.[3]).toEqual({ memoryAdmissionTimeoutMs: 20_000 });
 
         interactiveScan.reject(new Error('low-memory-timeout'));
         await expect(interactive).rejects.toThrow('low-memory-timeout');

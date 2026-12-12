@@ -1,5 +1,5 @@
-import type {IPdfTextContent} from '@app/types/pdfDocument';
-import type {IPdfPageMatches} from '@app/types/pdfUi';
+import type { IPdfTextContent } from '@app/types/pdfDocument';
+import type { IPdfPageMatches } from '@app/types/pdfUi';
 export interface IPageHighlightSignatureState {
     signatureByPage: Map<number, string>;
     pendingRoot: HTMLElement | null;

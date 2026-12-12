@@ -1,35 +1,35 @@
-import {createHash} from 'node:crypto';
-import {EventEmitter} from 'node:events';
-import {mkdir, mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {build} from 'esbuild';
-import {decode} from 'fast-png';
-import {expect, it, onTestFinished} from 'vitest';
-import {analyzeBrowserScanCleanupPage, renderBrowserScanCleanupPreview} from '@app/platform/browser-api/browserScanCleanupWasm';
-import {BROWSER_SCAN_CLEANUP_WASM_PATH} from '@app/platform/browser/browserToolWasmPaths';
+import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { build } from 'esbuild';
+import { decode } from 'fast-png';
+import { expect, it, onTestFinished } from 'vitest';
+import { analyzeBrowserScanCleanupPage, renderBrowserScanCleanupPreview } from '@app/platform/browser-api/browserScanCleanupWasm';
+import { BROWSER_SCAN_CLEANUP_WASM_PATH } from '@app/platform/browser/browserToolWasmPaths';
 import {
     decodeNativeScanCleanupOutputMetadataJson,
     decodeNativeScanCleanupPageMetadataJson,
     type TNativeScanCleanupOutputArtifactMetadataV3,
 } from '@contracts/scan-cleanup/nativeArtifactCodecs';
-import type {IScanCleanupWasmAnalyzeRequest, IScanCleanupWasmRenderPreviewRequest} from '@contracts/scan-cleanup/browserScanCleanupWasm';
-import type {TScanCleanupWasmOutcome} from '@contracts/scan-cleanup/browserScanCleanupWorker';
-import {createOcrScanCleanupOptions} from '@contracts/scan-cleanup/ocrPreprocessing';
-import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
+import type { IScanCleanupWasmAnalyzeRequest, IScanCleanupWasmRenderPreviewRequest } from '@contracts/scan-cleanup/browserScanCleanupWasm';
+import type { TScanCleanupWasmOutcome } from '@contracts/scan-cleanup/browserScanCleanupWorker';
+import { createOcrScanCleanupOptions } from '@contracts/scan-cleanup/ocrPreprocessing';
+import { WORKER_BUNDLES_BY_ID } from '@electron-worker-bundles/electronWorkerBundles.js';
 import {
     runScanCleanupEngineCall,
     setScanCleanupEngineLaneOpenerForTests,
     shutdownScanCleanupEngineClient,
     withScanCleanupEngineSession,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineClient';
-import {createScanCleanupEngineHostAdapter} from '@electron/features/scan-cleanup/engine/scanCleanupEngineHostAdapter';
+import { createScanCleanupEngineHostAdapter } from '@electron/features/scan-cleanup/engine/scanCleanupEngineHostAdapter';
 import {
     setScanCleanupEngineThreadsWasmPathOverrideForTests,
     setScanCleanupEngineWasmPathOverrideForTests,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineModule';
-import {JobBroker} from '@electron/resources/jobBroker';
-import {createDesktopEngineHostController, type IDesktopEngineUtilityProcess} from '@electron/utils/desktopEngineHostClient';
+import { JobBroker } from '@electron/resources/jobBroker';
+import { createDesktopEngineHostController, type IDesktopEngineUtilityProcess } from '@electron/utils/desktopEngineHostClient';
 import {
     decodeDesktopEngineHostEvent,
     decodeDesktopEngineHostRequest,
@@ -38,10 +38,10 @@ import {
     type IDesktopEngineGroupLaneInstance,
     type TDesktopEngineHostEvent,
 } from '@electron/utils/desktopEngineHostProtocol';
-import {encodePnm} from '@ocr-core/ppmRaster';
-import {workerBundleBuildOptions} from '@scripts/lib/electron-worker-build.mjs';
-import {loadStagedWasmFixture} from '../stagedWasmFixture';
-import {installBrowserWasmHostShim} from './browserWasmHostShim';
+import { encodePnm } from '@ocr-core/ppmRaster';
+import { workerBundleBuildOptions } from '@scripts/lib/electron-worker-build.mjs';
+import { loadStagedWasmFixture } from '../stagedWasmFixture';
+import { installBrowserWasmHostShim } from './browserWasmHostShim';
 
 const width = 128;
 const height = 96;
@@ -51,11 +51,11 @@ const options = {
     layout: 'force-single' as const,
     manualSkewDegrees: 0,
     manualContentBoxes: {
-        full: {xNormalized: 0.125, yNormalized: 0.125, widthNormalized: 0.75, heightNormalized: 0.75, rotationDegrees: 0 as const},
+        full: { xNormalized: 0.125, yNormalized: 0.125, widthNormalized: 0.75, heightNormalized: 0.75, rotationDegrees: 0 as const },
     },
-    margins: {leftMm: 0, topMm: 0, rightMm: 0, bottomMm: 0},
+    margins: { leftMm: 0, topMm: 0, rightMm: 0, bottomMm: 0 },
 };
-const page = {options, sourcePageIndex: 0, canvasScope: 'page' as const};
+const page = { options, sourcePageIndex: 0, canvasScope: 'page' as const };
 
 function makeRaster() {
     // The cleanup guest accepts P6 or PNG. Give each channel the same gray sample.
@@ -86,7 +86,7 @@ function geometry(metadata: TNativeScanCleanupOutputArtifactMetadataV3) {
 
 class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopEngineUtilityProcess {
     readonly pid = 45_000;
-    private readonly lanes = new Map<number, {controller: IDesktopEngineGroupLaneInstance; exited: boolean}>();
+    private readonly lanes = new Map<number, { controller: IDesktopEngineGroupLaneInstance; exited: boolean }>();
     private exited = false;
 
     constructor(
@@ -132,7 +132,7 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                         callbacks: {
                             emitReady: (details) => {
                                 if (!entry.exited) {
-                                    this.emitEvent({type: 'ready', lane: laneId, ...(details !== undefined ? {details} : {})});
+                                    this.emitEvent({ type: 'ready', lane: laneId, ...(details !== undefined ? { details } : {}) });
                                 }
                             },
                             emitReply: (message, opts) => {
@@ -140,8 +140,8 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                                     this.emitEvent({
                                         type: 'reply',
                                         lane: laneId,
-                                        ...(opts?.requestId !== undefined ? {requestId: opts.requestId} : {}),
-                                        ...(opts?.progress !== undefined ? {progress: opts.progress} : {}),
+                                        ...(opts?.requestId !== undefined ? { requestId: opts.requestId } : {}),
+                                        ...(opts?.progress !== undefined ? { progress: opts.progress } : {}),
                                         message,
                                     });
                                 }
@@ -151,7 +151,7 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                                     this.emitEvent({
                                         type: 'error',
                                         lane: laneId,
-                                        ...(opts?.requestId !== undefined ? {requestId: opts.requestId} : {}),
+                                        ...(opts?.requestId !== undefined ? { requestId: opts.requestId } : {}),
                                         error: serializeDesktopEngineError(error),
                                     });
                                 }
@@ -162,7 +162,7 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                                 }
                                 entry.exited = true;
                                 this.lanes.delete(laneId);
-                                this.emitEvent({type: 'exited', lane: laneId, code});
+                                this.emitEvent({ type: 'exited', lane: laneId, code });
                             },
                         },
                     });
@@ -172,15 +172,15 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                     entry.controller = instance;
                     this.lanes.set(laneId, entry);
                 } catch (error) {
-                    this.emitEvent({type: 'error', lane: laneId, error: serializeDesktopEngineError(error)});
-                    this.emitEvent({type: 'exited', lane: laneId, code: 1});
+                    this.emitEvent({ type: 'error', lane: laneId, error: serializeDesktopEngineError(error) });
+                    this.emitEvent({ type: 'exited', lane: laneId, code: 1 });
                 }
                 return;
             }
             case 'run': {
                 const entry = this.lanes.get(request.lane);
                 if (entry && !entry.exited) {
-                    entry.controller.run(request.message, request.requestId !== undefined ? {requestId: request.requestId} : undefined);
+                    entry.controller.run(request.message, request.requestId !== undefined ? { requestId: request.requestId } : undefined);
                 }
                 return;
             }
@@ -188,9 +188,9 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                 const entry = this.lanes.get(request.lane);
                 if (entry && !entry.exited) {
                     entry.controller.cancel?.({
-                        ...(request.requestId !== undefined ? {requestId: request.requestId} : {}),
-                        ...(request.reason !== undefined ? {reason: request.reason} : {}),
-                        ...(request.message !== undefined ? {message: request.message} : {}),
+                        ...(request.requestId !== undefined ? { requestId: request.requestId } : {}),
+                        ...(request.reason !== undefined ? { reason: request.reason } : {}),
+                        ...(request.message !== undefined ? { message: request.message } : {}),
                     });
                 }
                 return;
@@ -198,7 +198,7 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
             case 'end': {
                 const entry = this.lanes.get(request.lane);
                 if (!entry) {
-                    this.emitEvent({type: 'exited', lane: request.lane, code: 1});
+                    this.emitEvent({ type: 'exited', lane: request.lane, code: 1 });
                     return;
                 }
                 void entry.controller.terminate();
@@ -264,7 +264,7 @@ it('qualifies browser pixels and analysis against real Desktop serial and Rayon 
         setScanCleanupEngineLaneOpenerForTests(null);
         setScanCleanupEngineWasmPathOverrideForTests(undefined);
         setScanCleanupEngineThreadsWasmPathOverrideForTests(undefined);
-        await rm(root, {recursive: true, force: true});
+        await rm(root, { recursive: true, force: true });
     });
     setScanCleanupEngineWasmPathOverrideForTests(single.path);
     setScanCleanupEngineThreadsWasmPathOverrideForTests(threads.path);
@@ -275,26 +275,26 @@ it('qualifies browser pixels and analysis against real Desktop serial and Rayon 
     const analysisPath = join(root, 'analysis.ppm');
     const truncatedPath = join(root, 'truncated.ppm');
     await Promise.all([writeFile(inputPath, source), writeFile(analysisPath, source), writeFile(truncatedPath, truncated)]);
-    const analyzePage = {...page, analysisPurpose: 'page-plan'} satisfies IScanCleanupWasmAnalyzeRequest['page'];
+    const analyzePage = { ...page, analysisPurpose: 'page-plan' } satisfies IScanCleanupWasmAnalyzeRequest['page'];
     const renderPage = {
         ...page,
         canvasScope: 'document' as const,
-        documentCanvas: {widthPoints: 40, heightPoints: 32, widthPx: 160, heightPx: 128},
+        documentCanvas: { widthPoints: 40, heightPoints: 32, widthPx: 160, heightPx: 128 },
     };
     const renderPreview = (analysis: Uint8Array) =>
         renderBrowserScanCleanupPreview({
             input: source,
             page: renderPage,
-            analysisPlane: {source: 'raster', raster: analysis, dpi: options.dpi},
+            analysisPlane: { source: 'raster', raster: analysis, dpi: options.dpi },
             planeEncoding: 'png',
         } satisfies IScanCleanupWasmRenderPreviewRequest);
     const browserRender = unwrap(await renderPreview(source));
-    const browserAnalysis = unwrap(await analyzeBrowserScanCleanupPage({input: source, page: analyzePage})).pageMetadata;
+    const browserAnalysis = unwrap(await analyzeBrowserScanCleanupPage({ input: source, page: analyzePage })).pageMetadata;
     const browserOutput = browserRender.outputs[0]!;
     expect(browserRender.outputs).toHaveLength(1);
-    const baseline = {geometry: geometry(browserOutput.metadata), pixels: decode(browserOutput.plane.data), analysis: browserAnalysis};
+    const baseline = { geometry: geometry(browserOutput.metadata), pixels: decode(browserOutput.plane.data), analysis: browserAnalysis };
     expect(baseline.geometry).toEqual({
-        crop: {xPx: 16, yPx: 12, widthPx: 96, heightPx: 72},
+        crop: { xPx: 16, yPx: 12, widthPx: 96, heightPx: 72 },
         size: [96, 72],
         canvas: [160, 128],
         placement: [32, 0],
@@ -303,8 +303,8 @@ it('qualifies browser pixels and analysis against real Desktop serial and Rayon 
     expect(baseline.pixels.data).toContain(255);
     expect(baseline.analysis.outputCount).toBe(1);
 
-    const broker = new JobBroker({cpuTokens: 2, estimatedResidentBytes: 1024 ** 3, nativeProcesses: 2, ioWeight: 2});
-    const requestJson = JSON.stringify({...renderPage, analysisDpi: options.dpi, renderMode: 'preview'});
+    const broker = new JobBroker({ cpuTokens: 2, estimatedResidentBytes: 1024 ** 3, nativeProcesses: 2, ioWeight: 2 });
+    const requestJson = JSON.stringify({ ...renderPage, analysisDpi: options.dpi, renderMode: 'preview' });
     const cwd = process.cwd();
     // Use the client's ordinary dist-electron resolver inside this Vitest fork.
     process.chdir(root);
@@ -322,29 +322,34 @@ it('qualifies browser pixels and analysis against real Desktop serial and Rayon 
                     kind: 'ocr-preprocess',
                     priority: 'user',
                     memoryAdmissionTimeoutMs: null,
-                    resources: {cpuTokens: 2, estimatedResidentBytes: 512 * 1024 ** 2, nativeProcesses: 0, ioWeight: 1},
+                    resources: { cpuTokens: 2, estimatedResidentBytes: 512 * 1024 ** 2, nativeProcesses: 0, ioWeight: 1 },
                 },
                 (brokerRun) =>
                     withScanCleanupEngineSession(brokerRun, async () => {
-                        const call = {brokerRun, cpuTokens: 2, exclusivePage: variant === 'threads', signal: new AbortController().signal};
-                        const input = {role: 'input', path: inputPath} as const;
+                        const call = {
+                            brokerRun,
+                            cpuTokens: 2,
+                            exclusivePage: variant === 'threads',
+                            signal: new AbortController().signal,
+                        };
+                        const input = { role: 'input', path: inputPath } as const;
                         const render = (path: string, output: string) =>
                             runScanCleanupEngineCall(
                                 {
                                     operation: 'render-page',
                                     requestJson,
-                                    attachments: [input, {role: 'analysis', path}],
+                                    attachments: [input, { role: 'analysis', path }],
                                     planesMode: 'encoded',
-                                    outputs: [{role: 'composite', path: output, encoding: 'png'}],
+                                    outputs: [{ role: 'composite', path: output, encoding: 'png' }],
                                 },
                                 call,
                             );
                         const cleanOutput = join(root, `${variant}-clean.png`);
                         const clean = await render(analysisPath, cleanOutput);
-                        expect(clean).toMatchObject({variant, moduleSha256: digest});
+                        expect(clean).toMatchObject({ variant, moduleSha256: digest });
                         expect(clean.outputs).toHaveLength(1);
                         const analyzed = await runScanCleanupEngineCall(
-                            {operation: 'analyze-page', requestJson: JSON.stringify(analyzePage), attachments: [input]},
+                            { operation: 'analyze-page', requestJson: JSON.stringify(analyzePage), attachments: [input] },
                             call,
                         );
                         const visibleOutput = async (metadata: string, output: string) => ({
@@ -365,7 +370,7 @@ it('qualifies browser pixels and analysis against real Desktop serial and Rayon 
                         });
                         expect((await readdir(root)).filter((name) => name.startsWith(`${variant}-failed`))).toEqual([]);
                         const recovered = await render(analysisPath, failedOutput);
-                        expect(recovered).toMatchObject({variant, moduleSha256: digest});
+                        expect(recovered).toMatchObject({ variant, moduleSha256: digest });
                         expect(await visibleOutput(recovered.outputs[0]!.metadataJson, failedOutput)).toEqual(desktopOutput);
                     }),
             );
@@ -377,10 +382,10 @@ it('qualifies browser pixels and analysis against real Desktop serial and Rayon 
 
     await expect(renderPreview(truncated)).resolves.toMatchObject({
         status: 'failed',
-        error: {code: 'invalid-request', message: expect.stringContaining('CanonicalAnalysis')},
+        error: { code: 'invalid-request', message: expect.stringContaining('CanonicalAnalysis') },
     });
     const recovered = unwrap(await renderPreview(source)).outputs[0]!;
-    expect({geometry: geometry(recovered.metadata), pixels: decode(recovered.plane.data)}).toEqual({
+    expect({ geometry: geometry(recovered.metadata), pixels: decode(recovered.plane.data) }).toEqual({
         geometry: baseline.geometry,
         pixels: baseline.pixels,
     });
@@ -391,9 +396,9 @@ it('refuses the browser raster size declared in a tiny header and runs a healthy
     const browser = installBrowserWasmHostShim(() => '.', [BROWSER_SCAN_CLEANUP_WASM_PATH]);
     onTestFinished(() => browser.dispose());
     const oversized = new TextEncoder().encode('P6\n1000000 1\n255\n');
-    await expect(analyzeBrowserScanCleanupPage({input: oversized, page})).resolves.toMatchObject({
+    await expect(analyzeBrowserScanCleanupPage({ input: oversized, page })).resolves.toMatchObject({
         status: 'failed',
-        error: {code: 'too-large'},
+        error: { code: 'too-large' },
     });
-    expect(unwrap(await analyzeBrowserScanCleanupPage({input: makeRaster(), page})).pageMetadata.outputCount).toBe(1);
+    expect(unwrap(await analyzeBrowserScanCleanupPage({ input: makeRaster(), page })).pageMetadata.outputCount).toBe(1);
 });

@@ -1,13 +1,13 @@
-import {normalizeCropMargins} from '@contracts/shared';
-import type {ICropMargins} from '@app/types/crop';
-import type {IWorkspaceAgentCommandContext} from '@app/types/workspaceExpose';
-import type {IUseDocumentWorkspaceAgentOptions} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentTypes';
-import {getAgentNumberArrayInput} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
+import { normalizeCropMargins } from '@contracts/shared';
+import type { ICropMargins } from '@app/types/crop';
+import type { IWorkspaceAgentCommandContext } from '@app/types/workspaceExpose';
+import type { IUseDocumentWorkspaceAgentOptions } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentTypes';
+import { getAgentNumberArrayInput } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
 import {
     defineAgentActionHandler,
     type IAgentActionHandlerDefinition,
 } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentActionRegistry';
-import {normalizeAgentPageNumber} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentPages';
+import { normalizeAgentPageNumber } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentPages';
 
 interface ICreateDocumentAgentFilePageHistoryActionsOptions extends Pick<
     IUseDocumentWorkspaceAgentOptions,
@@ -26,7 +26,7 @@ interface ICreateDocumentAgentFilePageHistoryActionsOptions extends Pick<
 > {
     waitForAgentMutationStateSettled: () => Promise<void>;
     runPdfPageOperationAgentAction: (
-        run: () => Promise<{completed: boolean} & object>,
+        run: () => Promise<{ completed: boolean } & object>,
         context?: IWorkspaceAgentCommandContext,
     ) => Promise<object>;
 }
@@ -71,7 +71,7 @@ export function createDocumentAgentFilePageHistoryActions(
     return [
         defineAgentActionHandler({
             ids: ['file.repair_save'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseEmptyInput,
             async run(_input, _actionId, context) {
                 await options.waitForAgentMutationStateSettled();
@@ -86,7 +86,7 @@ export function createDocumentAgentFilePageHistoryActions(
         }),
         defineAgentActionHandler({
             ids: ['file.optimize_for_interaction'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseEmptyInput,
             async run(_input, _actionId, context) {
                 await options.waitForAgentMutationStateSettled();
@@ -101,7 +101,7 @@ export function createDocumentAgentFilePageHistoryActions(
         }),
         defineAgentActionHandler({
             ids: ['page_ops.crop'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseCropInput,
             async run(cropInput: ReturnType<typeof parseCropInput>, _actionId, context) {
                 return options.runPdfPageOperationAgentAction(async () => {
@@ -120,7 +120,7 @@ export function createDocumentAgentFilePageHistoryActions(
         }),
         defineAgentActionHandler({
             ids: ['page_ops.remove_crop'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseRemoveCropInput,
             async run(pages: number[], _actionId, context) {
                 return options.runPdfPageOperationAgentAction(async () => {
@@ -137,7 +137,7 @@ export function createDocumentAgentFilePageHistoryActions(
         }),
         defineAgentActionHandler({
             ids: ['history.undo'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseEmptyInput,
             async run(_input, _actionId, context) {
                 if (!options.canUndo.value) {
@@ -158,7 +158,7 @@ export function createDocumentAgentFilePageHistoryActions(
         }),
         defineAgentActionHandler({
             ids: ['history.redo'],
-            policy: {mutatesDocument: true},
+            policy: { mutatesDocument: true },
             parse: parseEmptyInput,
             async run(_input, _actionId, context) {
                 if (!options.canRedo.value) {

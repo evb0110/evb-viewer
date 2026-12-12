@@ -1,10 +1,10 @@
-import {openCommandCancellationScope} from '@electron/native-tools/commandCancellationScope';
-import {createAbortError} from '@contracts/isAbortError';
-import {parseLogLevel} from '@contracts/logRecord';
-import {createLogger} from '@electron/utils/createLogger';
-import {normalizePathForLookup} from '@electron/file-access/normalizePathForLookup';
-import {registerMainOperation, type IMainOperationUserCancel} from '@electron/operation-lifecycle/mainOperationLifecycle';
-import {runWithWorkingCopyMutationCommitSignal} from '@electron/file-access/workingCopyMutationCommitSignal';
+import { openCommandCancellationScope } from '@electron/native-tools/commandCancellationScope';
+import { createAbortError } from '@contracts/isAbortError';
+import { parseLogLevel } from '@contracts/logRecord';
+import { createLogger } from '@electron/utils/createLogger';
+import { normalizePathForLookup } from '@electron/file-access/normalizePathForLookup';
+import { registerMainOperation, type IMainOperationUserCancel } from '@electron/operation-lifecycle/mainOperationLifecycle';
+import { runWithWorkingCopyMutationCommitSignal } from '@electron/file-access/workingCopyMutationCommitSignal';
 
 const log = createLogger('workingCopyMutationQueue');
 interface IWorkingCopyMutationQueueEntry {
@@ -109,7 +109,7 @@ export function enqueueWorkingCopyMutation<T>(
     const activeEntryAtEnqueue = activeWorkingCopyMutations.get(queueKey);
     const enqueuedAt = performance.now();
     // The mutation's commands share one scope from enqueue until the mutation settles.
-    const cancellation = openCommandCancellationScope({prefix: 'working-copy-mutation'});
+    const cancellation = openCommandCancellationScope({ prefix: 'working-copy-mutation' });
     const lifecycleOperation = registerMainOperation({
         kind: 'critical-write',
         ownerWebContentsId: options.ownerWebContentsId,

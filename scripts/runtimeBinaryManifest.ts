@@ -1,4 +1,4 @@
-import type {IRuntimeBinaryDataManifestEntry, IRuntimeBinaryManifest} from '@scripts/runtimeBinaryArchive';
+import type { IRuntimeBinaryDataManifestEntry, IRuntimeBinaryManifest } from '@scripts/runtimeBinaryArchive';
 
 const RUNTIME_ASSET_BASE_URL = 'https://github.com/evb0110/evb-viewer/releases/download';
 

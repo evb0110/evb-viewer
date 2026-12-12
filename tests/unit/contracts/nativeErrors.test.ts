@@ -4,7 +4,7 @@ import {
     isNativeErrorEnvelope,
     markUnprovenNativeTermination,
 } from '@contracts/nativeErrors';
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 describe('native error envelopes', () => {
     it('rejects unknown and message-only failures', () => {
@@ -14,7 +14,7 @@ describe('native error envelopes', () => {
                 message: 'detail',
             }),
         ).toBe(false);
-        expect(hasNativeErrorCode({message: 'encrypted document'})).toBe(false);
+        expect(hasNativeErrorCode({ message: 'encrypted document' })).toBe(false);
     });
 
     it('unwraps unproven native termination details across SuppressedError, AggregateError, and cycles', () => {
@@ -40,13 +40,13 @@ describe('native error envelopes', () => {
         cyclicSuppressed.error = cyclicSuppressed;
         expect(getUnprovenNativeTerminationDetail(cyclicSuppressed)).toBeUndefined();
 
-        expect(getUnprovenNativeTerminationDetail(new Error('wrapped', {cause: markedPrimary}))).toBe('primary child alive');
-        expect(getUnprovenNativeTerminationDetail(new Error('outer', {cause: new Error('inner', {cause: markedDisposer})}))).toBe(
+        expect(getUnprovenNativeTerminationDetail(new Error('wrapped', { cause: markedPrimary }))).toBe('primary child alive');
+        expect(getUnprovenNativeTerminationDetail(new Error('outer', { cause: new Error('inner', { cause: markedDisposer }) }))).toBe(
             'disposer child alive',
         );
-        expect(getUnprovenNativeTerminationDetail(new Error('outer', {cause: new AggregateError([plain, markedPrimary], 'joined')}))).toBe(
-            'primary child alive',
-        );
+        expect(
+            getUnprovenNativeTerminationDetail(new Error('outer', { cause: new AggregateError([plain, markedPrimary], 'joined') })),
+        ).toBe('primary child alive');
 
         const cyclicCause = new Error('cyclic cause');
         cyclicCause.cause = cyclicCause;

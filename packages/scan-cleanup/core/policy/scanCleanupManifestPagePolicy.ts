@@ -6,8 +6,8 @@ import type {
     TScanCleanupLayoutClassification,
     TScanCleanupOutputMode,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {getScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { getScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import { requirePageNumber } from '@contracts/pageNumbers';
 import {
     resolveEffectiveScanCleanupOptions,
     resolveScanCleanupPipelineMaxPixels,
@@ -16,7 +16,7 @@ import {
     type IScanCleanupExperimentalOptions,
     type TScanCleanupQualityPath,
 } from '@evb/scan-cleanup/core/policy/effectiveOptions';
-import {ScanCleanupContractError} from '@evb/scan-cleanup/core/errors';
+import { ScanCleanupContractError } from '@evb/scan-cleanup/core/errors';
 
 type TManifestPage = INativeScanCleanupManifestV3['pages'][number];
 type TManifestPageOptions = TManifestPage['options'];
@@ -76,13 +76,13 @@ export function clampNativeLimit(value: unknown, maximum: number, label: string)
 export function serializeNativeScanCleanupOptions(
     options: IEffectiveNativeScanCleanupOptionsV3,
 ): INativeScanCleanupManifestV3['pages'][number]['options'] {
-    const {despeckleLevel, manualZones, ...baselineOptions} = options;
+    const { despeckleLevel, manualZones, ...baselineOptions } = options;
     const derivedDespeckleLevel = options.despeckle ? 'normal' : 'off';
     const hasManualZones = manualZones.picture.length > 0 || manualZones.fill.length > 0;
     return {
         ...baselineOptions,
-        ...(despeckleLevel === derivedDespeckleLevel ? {} : {despeckleLevel}),
-        ...(hasManualZones ? {manualZones} : {}),
+        ...(despeckleLevel === derivedDespeckleLevel ? {} : { despeckleLevel }),
+        ...(hasManualZones ? { manualZones } : {}),
     };
 }
 
@@ -106,7 +106,7 @@ export function resolveScanCleanupManifestPageOptions({
     // analyzed as for automatic mode, so switching the output mode never
     // leaves a run with plans measured under another.
     const pagePlan = analysisPurpose === 'page-plan';
-    const {outputModeOverride: _outputModeOverride, ...automaticPageOverride} = pageOverride;
+    const { outputModeOverride: _outputModeOverride, ...automaticPageOverride } = pageOverride;
     const resolvedOutputMode = pagePlan ? undefined : page.resolvedOutputMode;
     const resolvedOptions = {
         ...resolveEffectiveScanCleanupOptions({
@@ -118,25 +118,25 @@ export function resolveScanCleanupManifestPageOptions({
                 : options,
             pageOverride: pagePlan ? automaticPageOverride : pageOverride,
             dpi: page.dpi,
-            ...(page.sourceDpi === undefined ? {} : {sourceDpi: page.sourceDpi}),
-            ...(page.sourceHasBilevelLayer === undefined ? {} : {sourceHasBilevelLayer: page.sourceHasBilevelLayer}),
-            ...(page.sourceBackgroundDpi === undefined ? {} : {sourceBackgroundDpi: page.sourceBackgroundDpi}),
-            ...(page.facingPairGeometry === undefined ? {} : {facingPairGeometry: page.facingPairGeometry}),
-            ...(page.requestedRenderDpi === undefined ? {} : {requestedRenderDpi: page.requestedRenderDpi}),
-            ...(page.renderCrop === undefined ? {} : {renderCrop: page.renderCrop}),
-            ...(resolvedOutputMode === undefined ? {} : {resolvedOutputMode}),
-            ...(page.lockResolvedOutputMode === true && !pagePlan ? {lockResolvedOutputMode: true} : {}),
-            ...(page.preferSoftAlphaForeground === undefined ? {} : {preferSoftAlphaForeground: page.preferSoftAlphaForeground}),
-            ...(page.resolvedTextToneDiagnostics === undefined ? {} : {resolvedTextToneDiagnostics: page.resolvedTextToneDiagnostics}),
-            ...(page.observedLayout === undefined ? {} : {observedLayout: page.observedLayout}),
-            ...(page.automaticSplit === undefined ? {} : {automaticSplit: page.automaticSplit}),
-            ...(page.automaticContentBoxes === undefined ? {} : {automaticContentBoxes: page.automaticContentBoxes}),
-            ...(page.automaticSkewDegrees === undefined ? {} : {automaticSkewDegrees: page.automaticSkewDegrees}),
+            ...(page.sourceDpi === undefined ? {} : { sourceDpi: page.sourceDpi }),
+            ...(page.sourceHasBilevelLayer === undefined ? {} : { sourceHasBilevelLayer: page.sourceHasBilevelLayer }),
+            ...(page.sourceBackgroundDpi === undefined ? {} : { sourceBackgroundDpi: page.sourceBackgroundDpi }),
+            ...(page.facingPairGeometry === undefined ? {} : { facingPairGeometry: page.facingPairGeometry }),
+            ...(page.requestedRenderDpi === undefined ? {} : { requestedRenderDpi: page.requestedRenderDpi }),
+            ...(page.renderCrop === undefined ? {} : { renderCrop: page.renderCrop }),
+            ...(resolvedOutputMode === undefined ? {} : { resolvedOutputMode }),
+            ...(page.lockResolvedOutputMode === true && !pagePlan ? { lockResolvedOutputMode: true } : {}),
+            ...(page.preferSoftAlphaForeground === undefined ? {} : { preferSoftAlphaForeground: page.preferSoftAlphaForeground }),
+            ...(page.resolvedTextToneDiagnostics === undefined ? {} : { resolvedTextToneDiagnostics: page.resolvedTextToneDiagnostics }),
+            ...(page.observedLayout === undefined ? {} : { observedLayout: page.observedLayout }),
+            ...(page.automaticSplit === undefined ? {} : { automaticSplit: page.automaticSplit }),
+            ...(page.automaticContentBoxes === undefined ? {} : { automaticContentBoxes: page.automaticContentBoxes }),
+            ...(page.automaticSkewDegrees === undefined ? {} : { automaticSkewDegrees: page.automaticSkewDegrees }),
             // Page-plan analysis measures this geometry; it never replays it.
-            ...(page.sourceCleanupGeometry === undefined || pagePlan ? {} : {sourceCleanupGeometry: page.sourceCleanupGeometry}),
-            ...(page.placementAnchors === undefined ? {} : {placementAnchors: page.placementAnchors}),
+            ...(page.sourceCleanupGeometry === undefined || pagePlan ? {} : { sourceCleanupGeometry: page.sourceCleanupGeometry }),
+            ...(page.placementAnchors === undefined ? {} : { placementAnchors: page.placementAnchors }),
             qualityPath,
-            ...(experimental === undefined ? {} : {experimental}),
+            ...(experimental === undefined ? {} : { experimental }),
         }),
         ...(page.resolvedOptions ?? {}),
         // Page-plan analysis owns automatic evidence. A manual crop is
@@ -171,11 +171,11 @@ export function resolveScanCleanupManifestPageOptions({
 export function serializeScanCleanupManifestDocumentPrior(prior: IScanCleanupDocumentPrior): NonNullable<TManifestPage['documentPrior']> {
     return {
         dominantLayout: prior.dominantLayout,
-        ...(prior.cutterRatioMedian === undefined ? {} : {cutterRatioMedian: prior.cutterRatioMedian}),
+        ...(prior.cutterRatioMedian === undefined ? {} : { cutterRatioMedian: prior.cutterRatioMedian }),
         clusterDims: prior.clusterDims,
         agreementStrength: prior.agreementStrength,
-        ...(prior.strokeWidthMedianPx === undefined ? {} : {strokeWidthMedianPx: prior.strokeWidthMedianPx}),
-        ...(prior.xHeightMedianPx === undefined ? {} : {xHeightMedianPx: prior.xHeightMedianPx}),
-        ...(prior.cutterCorridor === undefined ? {} : {cutterCorridor: prior.cutterCorridor}),
+        ...(prior.strokeWidthMedianPx === undefined ? {} : { strokeWidthMedianPx: prior.strokeWidthMedianPx }),
+        ...(prior.xHeightMedianPx === undefined ? {} : { xHeightMedianPx: prior.xHeightMedianPx }),
+        ...(prior.cutterCorridor === undefined ? {} : { cutterCorridor: prior.cutterCorridor }),
     };
 }

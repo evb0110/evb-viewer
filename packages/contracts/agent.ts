@@ -1,19 +1,19 @@
-import type {TEditorLayoutNode, TPaneId} from '@contracts/editorPanes';
-import type {TDocumentBackend, TDocumentRef} from '@contracts/documentRef';
-import {parseDocumentRef} from '@contracts/documentRef';
-import type {IDocumentRevisionInfo, TDocumentRevisionToken} from '@contracts/documentRevision';
-import {isDocumentRevisionInfo, parseDocumentRevisionToken} from '@contracts/documentRevision';
-import type {TDocumentInstanceId} from '@contracts/documentInstanceId';
-import {parseDocumentInstanceId} from '@contracts/documentInstanceId';
-import type {TRequestId, TSessionId} from '@contracts/shared';
-import {parseRequestId, parseSessionId} from '@contracts/shared';
-import type {TEpochMs, TIsoTimestamp} from '@contracts/timestamps';
-import {parseEpochMs, parseIsoTimestamp} from '@contracts/timestamps';
-import type {TTabId} from '@contracts/windowTabs';
-import {parseTabId} from '@contracts/windowTabs';
+import type { TEditorLayoutNode, TPaneId } from '@contracts/editorPanes';
+import type { TDocumentBackend, TDocumentRef } from '@contracts/documentRef';
+import { parseDocumentRef } from '@contracts/documentRef';
+import type { IDocumentRevisionInfo, TDocumentRevisionToken } from '@contracts/documentRevision';
+import { isDocumentRevisionInfo, parseDocumentRevisionToken } from '@contracts/documentRevision';
+import type { TDocumentInstanceId } from '@contracts/documentInstanceId';
+import { parseDocumentInstanceId } from '@contracts/documentInstanceId';
+import type { TRequestId, TSessionId } from '@contracts/shared';
+import { parseRequestId, parseSessionId } from '@contracts/shared';
+import type { TEpochMs, TIsoTimestamp } from '@contracts/timestamps';
+import { parseEpochMs, parseIsoTimestamp } from '@contracts/timestamps';
+import type { TTabId } from '@contracts/windowTabs';
+import { parseTabId } from '@contracts/windowTabs';
 import * as v from 'valibot';
-import {isAgentWorkspaceSnapshot} from '@contracts/isAgentWorkspaceSnapshot';
-import {SERIALIZABLE_ERROR_ENVELOPE_SCHEMA} from '@contracts/serializableError';
+import { isAgentWorkspaceSnapshot } from '@contracts/isAgentWorkspaceSnapshot';
+import { SERIALIZABLE_ERROR_ENVELOPE_SCHEMA } from '@contracts/serializableError';
 
 export type TAgentDocumentKind = 'empty' | 'pdf' | 'djvu' | 'image' | 'unknown';
 export type TAgentDocumentReadinessStatus = 'ready' | 'needs-preparation' | 'unknown' | 'empty';
@@ -266,7 +266,7 @@ const agentAssistantErrorEnvelopeSchema = v.pipe(
             v.picklist(['unknown', 'usage_limit', 'permission_error', 'validation_error', 'provider_error', 'transport_error']),
         ),
         providerCode: v.optional(v.string()),
-        details: v.object({timestamp: agentEpochTimestampSchema}),
+        details: v.object({ timestamp: agentEpochTimestampSchema }),
     }),
     v.readonly(),
 );
@@ -394,7 +394,7 @@ const agentCommandExecutionScopeSchemaWithTarget = v.object({
 const agentCommandSchema = v.union([
     v.object({
         name: v.literal('activate_tab'),
-        arguments: v.object({tabId: agentTabIdSchema}),
+        arguments: v.object({ tabId: agentTabIdSchema }),
     }),
     v.pipe(
         v.object({
@@ -404,11 +404,11 @@ const agentCommandSchema = v.union([
                 tabId: v.optional(v.nullable(agentTabIdSchema)),
             }),
         }),
-        v.transform(({arguments: args, ...command}) => ({
+        v.transform(({ arguments: args, ...command }) => ({
             ...command,
             arguments: {
                 page: args.page,
-                ...(args.tabId == null ? {} : {tabId: args.tabId}),
+                ...(args.tabId == null ? {} : { tabId: args.tabId }),
             },
         })),
     ),
@@ -422,13 +422,13 @@ const agentCommandSchema = v.union([
                 dryRun: v.optional(v.boolean()),
             }),
         }),
-        v.transform(({arguments: args, ...command}) => ({
+        v.transform(({ arguments: args, ...command }) => ({
             ...command,
             arguments: {
                 id: args.id,
-                ...(args.tabId == null ? {} : {tabId: args.tabId}),
-                ...(args.input === undefined ? {} : {input: args.input}),
-                ...(args.dryRun === undefined ? {} : {dryRun: args.dryRun}),
+                ...(args.tabId == null ? {} : { tabId: args.tabId }),
+                ...(args.input === undefined ? {} : { input: args.input }),
+                ...(args.dryRun === undefined ? {} : { dryRun: args.dryRun }),
             },
         })),
     ),
@@ -440,11 +440,11 @@ const agentCommandSchema = v.union([
                 tabId: v.optional(v.nullable(agentTabIdSchema)),
             }),
         }),
-        v.transform(({arguments: args, ...command}) => ({
+        v.transform(({ arguments: args, ...command }) => ({
             ...command,
             arguments: {
                 uri: args.uri,
-                ...(args.tabId == null ? {} : {tabId: args.tabId}),
+                ...(args.tabId == null ? {} : { tabId: args.tabId }),
             },
         })),
     ),
@@ -463,7 +463,7 @@ type TAgentWorkspaceSnapshotRequestOutput = Omit<TAgentWorkspaceSnapshotRequestI
 const agentWorkspaceSnapshotRequestSchema = v.pipe(
     agentWorkspaceSnapshotRequestSchemaWithoutScope,
     v.transform((request): TAgentWorkspaceSnapshotRequestOutput => {
-        const {scope, ...rest} = request;
+        const { scope, ...rest } = request;
         return scope == null
             ? rest
             : {
@@ -485,7 +485,7 @@ type TAgentCommandRequestOutput = Omit<TAgentCommandRequestInput, 'scope'> & {
 const agentCommandRequestSchema = v.pipe(
     agentCommandRequestSchemaInput,
     v.transform((request): TAgentCommandRequestOutput => {
-        const {scope, ...rest} = request;
+        const { scope, ...rest } = request;
         return scope == null
             ? rest
             : {
@@ -533,9 +533,9 @@ const agentAnnotationRefMessage = 'Annotation reference requires at least one no
 const agentAnnotationIdentifierSchema = v.pipe(v.string(), v.regex(/\S/, agentAnnotationRefMessage));
 export const AGENT_ANNOTATION_REF_SCHEMA = v.union(
     [
-        v.looseObject({stableKey: agentAnnotationIdentifierSchema}),
-        v.looseObject({annotationId: agentAnnotationIdentifierSchema}),
-        v.looseObject({id: agentAnnotationIdentifierSchema}),
+        v.looseObject({ stableKey: agentAnnotationIdentifierSchema }),
+        v.looseObject({ annotationId: agentAnnotationIdentifierSchema }),
+        v.looseObject({ id: agentAnnotationIdentifierSchema }),
     ],
     agentAnnotationRefMessage,
 );
@@ -571,7 +571,7 @@ export const AGENT_ASSISTANT_REQUEST_IMAGE_ATTACHMENTS_SCHEMA = v.pipe(
     v.array(v.unknown()),
     v.maxLength(ASSISTANT_MAX_IMAGE_ATTACHMENTS, `assistant attachments exceeds maximum item count (${ASSISTANT_MAX_IMAGE_ATTACHMENTS})`),
     v.transform((attachments) =>
-        attachments.map((attachment) => v.parse(agentAssistantRequestImageAttachmentSchema, attachment, {abortEarly: true})),
+        attachments.map((attachment) => v.parse(agentAssistantRequestImageAttachmentSchema, attachment, { abortEarly: true })),
     ),
 );
 
@@ -580,10 +580,10 @@ export type TAgentCommandName = v.InferOutput<typeof AGENT_COMMAND_SCHEMA>['name
 export type IAgentCommandExecutionScope = v.InferOutput<typeof AGENT_COMMAND_EXECUTION_SCOPE_SCHEMA>;
 export type IAgentWorkspaceSnapshotRequest = v.InferOutput<typeof AGENT_WORKSPACE_SNAPSHOT_REQUEST_SCHEMA>;
 export type IAgentWorkspaceSnapshotResponse = v.InferOutput<typeof AGENT_WORKSPACE_SNAPSHOT_RESPONSE_SCHEMA>;
-export type IAgentActivateTabCommand = Extract<v.InferOutput<typeof AGENT_COMMAND_SCHEMA>, {name: 'activate_tab'}>;
-export type IAgentGoToPageCommand = Extract<v.InferOutput<typeof AGENT_COMMAND_SCHEMA>, {name: 'go_to_page'}>;
-export type IAgentRunActionCommand = Extract<v.InferOutput<typeof AGENT_COMMAND_SCHEMA>, {name: 'run_action'}>;
-export type IAgentReadResourceCommand = Extract<v.InferOutput<typeof AGENT_COMMAND_SCHEMA>, {name: 'read_resource'}>;
+export type IAgentActivateTabCommand = Extract<v.InferOutput<typeof AGENT_COMMAND_SCHEMA>, { name: 'activate_tab' }>;
+export type IAgentGoToPageCommand = Extract<v.InferOutput<typeof AGENT_COMMAND_SCHEMA>, { name: 'go_to_page' }>;
+export type IAgentRunActionCommand = Extract<v.InferOutput<typeof AGENT_COMMAND_SCHEMA>, { name: 'run_action' }>;
+export type IAgentReadResourceCommand = Extract<v.InferOutput<typeof AGENT_COMMAND_SCHEMA>, { name: 'read_resource' }>;
 export type TAgentCommand = v.InferOutput<typeof AGENT_COMMAND_SCHEMA>;
 export type IAgentCommandRequest = v.InferOutput<typeof AGENT_COMMAND_REQUEST_SCHEMA>;
 export type IAgentCommandCancelRequest = v.InferOutput<typeof AGENT_COMMAND_CANCEL_REQUEST_SCHEMA>;

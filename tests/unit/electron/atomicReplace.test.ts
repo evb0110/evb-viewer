@@ -2,11 +2,11 @@ import type * as TFsPromisesOriginalModule from 'fs/promises';
 import type * as TNodeCryptoOriginalModule from 'node:crypto';
 import type * as TViMockOriginalModule from '@electron/file-access/workingCopyMutationCommitSignal';
 
-import {mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {assertDestinationWritable} from '@electron/file-access/documentPublication';
+import { mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { assertDestinationWritable } from '@electron/file-access/documentPublication';
 
 const mocks = vi.hoisted(() => ({
     close: vi.fn(),
@@ -67,9 +67,9 @@ describe('atomicReplace', () => {
             close: mocks.close,
             sync: mocks.sync,
         });
-        mocks.readFile.mockRejectedValue(Object.assign(new Error('not found'), {code: 'ENOENT'}));
+        mocks.readFile.mockRejectedValue(Object.assign(new Error('not found'), { code: 'ENOENT' }));
         mocks.rename.mockResolvedValue(undefined);
-        mocks.stat.mockResolvedValue({isFile: () => true});
+        mocks.stat.mockResolvedValue({ isFile: () => true });
         mocks.unlink.mockResolvedValue(undefined);
         mocks.sync.mockResolvedValue(undefined);
     });
@@ -80,10 +80,10 @@ describe('atomicReplace', () => {
 
     it('still rejects unexpected temp-file fsync failures', async () => {
         setPlatform('darwin');
-        const fsyncError = Object.assign(new Error('operation not permitted, fsync'), {code: 'EPERM'});
+        const fsyncError = Object.assign(new Error('operation not permitted, fsync'), { code: 'EPERM' });
         mocks.sync.mockRejectedValueOnce(fsyncError);
 
-        const {atomicReplace} = await import('@electron/utils/atomicReplace');
+        const { atomicReplace } = await import('@electron/utils/atomicReplace');
 
         await expect(atomicReplace('/out/tmp.pdf', '/out/extract.pdf')).rejects.toThrow('operation not permitted');
 
@@ -95,9 +95,9 @@ describe('atomicReplace', () => {
         setPlatform('linux');
         const conflict = new Error('destination changed');
         const assertDestinationCurrent = vi.fn().mockRejectedValue(conflict);
-        const {atomicReplace} = await import('@electron/utils/atomicReplace');
+        const { atomicReplace } = await import('@electron/utils/atomicReplace');
 
-        await expect(atomicReplace('/out/tmp.pdf', '/out/extract.pdf', {assertDestinationCurrent})).rejects.toBe(conflict);
+        await expect(atomicReplace('/out/tmp.pdf', '/out/extract.pdf', { assertDestinationCurrent })).rejects.toBe(conflict);
 
         expect(assertDestinationCurrent).toHaveBeenCalledOnce();
         expect(mocks.markMutationCommitStarted).not.toHaveBeenCalled();
@@ -108,9 +108,9 @@ describe('atomicReplace', () => {
         setPlatform('win32');
         const conflict = new Error('destination changed');
         const assertDestinationCurrent = vi.fn().mockRejectedValue(conflict);
-        const {atomicReplace} = await import('@electron/utils/atomicReplace');
+        const { atomicReplace } = await import('@electron/utils/atomicReplace');
 
-        await expect(atomicReplace('C:\\out\\tmp.pdf', 'C:\\out\\extract.pdf', {assertDestinationCurrent})).rejects.toBe(conflict);
+        await expect(atomicReplace('C:\\out\\tmp.pdf', 'C:\\out\\extract.pdf', { assertDestinationCurrent })).rejects.toBe(conflict);
 
         expect(assertDestinationCurrent).toHaveBeenCalledOnce();
         expect(mocks.markMutationCommitStarted).not.toHaveBeenCalled();
@@ -128,7 +128,7 @@ describe('atomicReplace', () => {
         symlinkSync(referentPath, destinationPath);
 
         try {
-            const {atomicReplace} = await import('@electron/utils/atomicReplace');
+            const { atomicReplace } = await import('@electron/utils/atomicReplace');
 
             await expect(atomicReplace(sourcePath, destinationPath)).rejects.toThrow(
                 `Invalid file path: symlink path segment is not allowed (${destinationPath})`,
@@ -151,13 +151,13 @@ describe('atomicReplace', () => {
         writeFileSync(destination, 'original');
         mocks.open.mockImplementationOnce(async () => {
             rmSync(destination);
-            throw Object.assign(new Error('destination disappeared'), {code: 'ENOENT'});
+            throw Object.assign(new Error('destination disappeared'), { code: 'ENOENT' });
         });
 
         try {
             await expect(assertDestinationWritable(destination)).resolves.toBeUndefined();
         } finally {
-            rmSync(root, {force: true, recursive: true});
+            rmSync(root, { force: true, recursive: true });
         }
     });
 
@@ -176,11 +176,11 @@ describe('atomicReplace', () => {
                 mocks.rename.mockImplementationOnce(async () => {
                     // Another editor writes its revision while the first attempt is refused.
                     writeFileSync(destinationPath, 'OTHER-EDITOR-REVISION');
-                    throw Object.assign(new Error('sharing violation'), {code: 'EBUSY'});
+                    throw Object.assign(new Error('sharing violation'), { code: 'EBUSY' });
                 });
                 mocks.rename.mockImplementation(actualFs.rename);
                 const admitted = readFileSync(destinationPath, 'utf8');
-                const {atomicReplace} = await import('@electron/utils/atomicReplace');
+                const { atomicReplace } = await import('@electron/utils/atomicReplace');
 
                 const assertDestinationCurrent = async () => {
                     if (readFileSync(destinationPath, 'utf8') !== admitted) {
@@ -188,7 +188,7 @@ describe('atomicReplace', () => {
                     }
                 };
 
-                await expect(atomicReplace(sourcePath, destinationPath, {assertDestinationCurrent})).rejects.toThrow(
+                await expect(atomicReplace(sourcePath, destinationPath, { assertDestinationCurrent })).rejects.toThrow(
                     'Original file changed on disk',
                 );
 
@@ -208,11 +208,11 @@ describe('atomicReplace', () => {
         async (code) => {
             const sleeps: number[] = [];
             mocks.rename
-                .mockRejectedValueOnce(Object.assign(new Error(`transient ${code} #1`), {code}))
-                .mockRejectedValueOnce(Object.assign(new Error(`transient ${code} #2`), {code}))
+                .mockRejectedValueOnce(Object.assign(new Error(`transient ${code} #1`), { code }))
+                .mockRejectedValueOnce(Object.assign(new Error(`transient ${code} #2`), { code }))
                 .mockResolvedValueOnce(undefined);
 
-            const {atomicReplace} = await import('@electron/utils/atomicReplace');
+            const { atomicReplace } = await import('@electron/utils/atomicReplace');
             await atomicReplace('C:\\out\\tmp.pdf', 'C:\\out\\extract.pdf', {
                 durable: false,
                 windowsRetry: {
@@ -230,16 +230,16 @@ describe('atomicReplace', () => {
 
     it('exhausts Windows retry budget [10, 25, 50, 100, 200] ms and fails cleanly when destination is missing', async () => {
         const sleeps: number[] = [];
-        const busy = Object.assign(new Error('sharing violation'), {code: 'EBUSY'});
+        const busy = Object.assign(new Error('sharing violation'), { code: 'EBUSY' });
         mocks.rename.mockRejectedValue(busy);
         mocks.stat.mockImplementation(async (target: unknown) => {
             if (target === 'C:\\out\\extract.pdf') {
-                throw Object.assign(new Error('missing'), {code: 'ENOENT'});
+                throw Object.assign(new Error('missing'), { code: 'ENOENT' });
             }
-            return {isFile: () => true};
+            return { isFile: () => true };
         });
 
-        const {atomicReplace} = await import('@electron/utils/atomicReplace');
+        const { atomicReplace } = await import('@electron/utils/atomicReplace');
         await expect(
             atomicReplace('C:\\out\\tmp.pdf', 'C:\\out\\extract.pdf', {
                 durable: false,
@@ -257,22 +257,22 @@ describe('atomicReplace', () => {
     });
 
     it.each([
-        {platform: 'win32' as const, code: 'EXDEV'},
-        {platform: 'win32' as const, code: 'ENOTEMPTY'},
-        {platform: 'darwin' as const, code: 'EBUSY'},
-        {platform: 'linux' as const, code: 'EACCES'},
-    ])('does not retry $code on $platform', async ({platform, code}) => {
+        { platform: 'win32' as const, code: 'EXDEV' },
+        { platform: 'win32' as const, code: 'ENOTEMPTY' },
+        { platform: 'darwin' as const, code: 'EBUSY' },
+        { platform: 'linux' as const, code: 'EACCES' },
+    ])('does not retry $code on $platform', async ({ platform, code }) => {
         const sleeps: number[] = [];
-        const err = Object.assign(new Error(`fail ${code}`), {code});
+        const err = Object.assign(new Error(`fail ${code}`), { code });
         mocks.rename.mockRejectedValueOnce(err);
         mocks.stat.mockImplementation(async (target: unknown) => {
             if (target === '/out/extract.pdf') {
-                throw Object.assign(new Error('missing'), {code: 'ENOENT'});
+                throw Object.assign(new Error('missing'), { code: 'ENOENT' });
             }
-            return {isFile: () => true};
+            return { isFile: () => true };
         });
 
-        const {atomicReplace} = await import('@electron/utils/atomicReplace');
+        const { atomicReplace } = await import('@electron/utils/atomicReplace');
         await expect(
             atomicReplace('/out/tmp.pdf', '/out/extract.pdf', {
                 durable: false,
@@ -305,13 +305,13 @@ describe('atomicReplace', () => {
                 mocks.readFile.mockImplementation(actualFs.readFile);
                 mocks.unlink.mockImplementation(actualFs.unlink);
 
-                const promotionFailure = Object.assign(new Error('promotion blocked'), {code: 'EACCES'});
+                const promotionFailure = Object.assign(new Error('promotion blocked'), { code: 'EACCES' });
                 let observedBackupPath = '';
                 mocks.rename.mockImplementation(async (from: unknown, to: unknown) => {
                     const src = String(from);
                     const dst = String(to);
                     if (src === staged && dst === destination) {
-                        throw Object.assign(new Error('same-name replace refused'), {code: 'ENOTEMPTY'});
+                        throw Object.assign(new Error('same-name replace refused'), { code: 'ENOTEMPTY' });
                     }
                     if (src === destination && dst.startsWith(`${destination}.bak-`)) {
                         observedBackupPath = dst;
@@ -327,12 +327,12 @@ describe('atomicReplace', () => {
                 });
                 mocks.stat.mockImplementation(async (target: unknown) => {
                     if (observedBackupPath && String(target) === observedBackupPath) {
-                        throw Object.assign(new Error(`stat failed ${statErrorCode}`), {code: statErrorCode});
+                        throw Object.assign(new Error(`stat failed ${statErrorCode}`), { code: statErrorCode });
                     }
                     return actualFs.stat(String(target));
                 });
 
-                const {atomicReplace} = await import('@electron/utils/atomicReplace');
+                const { atomicReplace } = await import('@electron/utils/atomicReplace');
                 await expect(
                     atomicReplace(staged, destination, {
                         durable: false,
@@ -344,10 +344,10 @@ describe('atomicReplace', () => {
                 ).rejects.toBe(promotionFailure);
 
                 // Journal and displaced backup must both remain intact for subsequent recovery.
-                expect((JSON.parse(readFileSync(journal, 'utf8')) as {backupPath?: string}).backupPath).toBe(observedBackupPath);
+                expect((JSON.parse(readFileSync(journal, 'utf8')) as { backupPath?: string }).backupPath).toBe(observedBackupPath);
                 expect(readFileSync(observedBackupPath, 'utf8')).toBe('{"theme":"dark"}\n');
             } finally {
-                rmSync(root, {force: true, recursive: true});
+                rmSync(root, { force: true, recursive: true });
             }
         },
     );
@@ -360,20 +360,20 @@ describe('atomicReplace', () => {
             if (String(target) === '/out/.staged.tmp') {
                 openCalls += 1;
                 if (openCalls <= 2) {
-                    throw Object.assign(new Error('av scanning staged file'), {code: 'EBUSY'});
+                    throw Object.assign(new Error('av scanning staged file'), { code: 'EBUSY' });
                 }
             }
-            return {close: mocks.close, sync: mocks.sync};
+            return { close: mocks.close, sync: mocks.sync };
         });
         mocks.rename.mockImplementation(async () => {
             renameCalls += 1;
             if (renameCalls <= 2) {
-                throw Object.assign(new Error('destination locked'), {code: 'EPERM'});
+                throw Object.assign(new Error('destination locked'), { code: 'EPERM' });
             }
             return undefined;
         });
 
-        const {atomicReplace} = await import('@electron/utils/atomicReplace');
+        const { atomicReplace } = await import('@electron/utils/atomicReplace');
         await atomicReplace('/out/.staged.tmp', '/out/doc.pdf', {
             durable: true,
             windowsRetry: {
@@ -408,7 +408,7 @@ describe('atomicReplace', () => {
             writeFileSync(destination, 'old-bytes');
             writeFileSync(staged, 'new-bytes');
 
-            const {capturePathSaveWitness} = await import('@electron/file-access/originalPathSaveWitness');
+            const { capturePathSaveWitness } = await import('@electron/file-access/originalPathSaveWitness');
             const destinationSnapshot = (await capturePathSaveWitness(destination))!.getSnapshotForJournal();
             const sourceSnapshot = (await capturePathSaveWitness(staged))!.getSnapshotForJournal();
             const renumberedSourceSnapshot = {
@@ -429,13 +429,13 @@ describe('atomicReplace', () => {
                 }),
             );
 
-            const {recoverWindowsAtomicReplace} = await import('@electron/utils/atomicReplace');
-            await expect(recoverWindowsAtomicReplace(destination, {windowsRetry: {platform: 'win32'}})).resolves.toBe(true);
+            const { recoverWindowsAtomicReplace } = await import('@electron/utils/atomicReplace');
+            await expect(recoverWindowsAtomicReplace(destination, { windowsRetry: { platform: 'win32' } })).resolves.toBe(true);
             expect(readFileSync(destination, 'utf8')).toBe('new-bytes');
             expect(() => readFileSync(journal, 'utf8')).toThrow();
             expect(() => readFileSync(backup, 'utf8')).toThrow();
         } finally {
-            rmSync(root, {force: true, recursive: true});
+            rmSync(root, { force: true, recursive: true });
         }
     });
 
@@ -460,7 +460,7 @@ describe('atomicReplace', () => {
             writeFileSync(destination, original);
             writeFileSync(staged, Buffer.alloc(1024 * 1024, 0x42));
 
-            const {capturePathSaveWitness} = await import('@electron/file-access/originalPathSaveWitness');
+            const { capturePathSaveWitness } = await import('@electron/file-access/originalPathSaveWitness');
             const destinationSnapshot = (await capturePathSaveWitness(destination))!.getSnapshotForJournal();
             const sourceSnapshot = (await capturePathSaveWitness(staged))!.getSnapshotForJournal();
             await actualFs.rename(destination, backup);
@@ -477,14 +477,14 @@ describe('atomicReplace', () => {
                 }),
             );
 
-            const {recoverWindowsAtomicReplace} = await import('@electron/utils/atomicReplace');
-            await expect(recoverWindowsAtomicReplace(destination, {windowsRetry: {platform: 'win32'}})).rejects.toThrow(
+            const { recoverWindowsAtomicReplace } = await import('@electron/utils/atomicReplace');
+            await expect(recoverWindowsAtomicReplace(destination, { windowsRetry: { platform: 'win32' } })).rejects.toThrow(
                 'refused to overwrite destination',
             );
-            expect((JSON.parse(readFileSync(journal, 'utf8')) as {backupPath?: string}).backupPath).toBe(backup);
+            expect((JSON.parse(readFileSync(journal, 'utf8')) as { backupPath?: string }).backupPath).toBe(backup);
             expect(readFileSync(backup)[128 * 1024]).toBe(0x41);
         } finally {
-            rmSync(root, {force: true, recursive: true});
+            rmSync(root, { force: true, recursive: true });
         }
     });
 
@@ -503,27 +503,27 @@ describe('atomicReplace', () => {
             mocks.stat.mockImplementation(actualFs.stat);
             mocks.rename.mockImplementation(async (from: unknown, to: unknown) => {
                 if (String(from) === staged && String(to) === destination) {
-                    throw Object.assign(new Error('same-name replace refused'), {code: 'ENOTEMPTY'});
+                    throw Object.assign(new Error('same-name replace refused'), { code: 'ENOTEMPTY' });
                 }
                 return actualFs.rename(String(from), String(to));
             });
             mocks.unlink.mockImplementation(async (target: unknown) => {
                 if (String(target) === staged) {
-                    throw Object.assign(new Error('staged file still scanned'), {code: 'EBUSY'});
+                    throw Object.assign(new Error('staged file still scanned'), { code: 'EBUSY' });
                 }
                 return actualFs.unlink(String(target));
             });
 
-            const {atomicReplace} = await import('@electron/utils/atomicReplace');
+            const { atomicReplace } = await import('@electron/utils/atomicReplace');
             await expect(
                 atomicReplace(staged, destination, {
                     durable: false,
-                    windowsRetry: {platform: 'win32', sleep: async () => undefined},
+                    windowsRetry: { platform: 'win32', sleep: async () => undefined },
                 }),
             ).resolves.toBeUndefined();
             expect(readFileSync(destination, 'utf8')).toBe('new-bytes');
         } finally {
-            rmSync(root, {force: true, recursive: true});
+            rmSync(root, { force: true, recursive: true });
         }
     });
 
@@ -534,7 +534,7 @@ describe('atomicReplace', () => {
         vi.doMock('fs/promises', () => ({
             ...fs,
             link: async () => {
-                throw Object.assign(new Error('No hard links'), {code: 'ENOTSUP'});
+                throw Object.assign(new Error('No hard links'), { code: 'ENOTSUP' });
             },
         }));
         try {
@@ -547,12 +547,12 @@ describe('atomicReplace', () => {
             if (kind === 'symlink') {
                 await fs.symlink(join(root, 'absent'), destination);
             }
-            const {moveFileToMissingPath} = await import('@electron/utils/atomicReplace');
+            const { moveFileToMissingPath } = await import('@electron/utils/atomicReplace');
             if (kind === 'missing') {
                 await moveFileToMissingPath(source, destination);
                 expect(await fs.readFile(destination, 'utf8')).toBe('export bytes');
             } else {
-                await expect(moveFileToMissingPath(source, destination)).rejects.toMatchObject({code: 'EEXIST'});
+                await expect(moveFileToMissingPath(source, destination)).rejects.toMatchObject({ code: 'EEXIST' });
                 expect(await fs.readFile(source, 'utf8')).toBe('export bytes');
                 if (kind === 'file') {
                     expect(await fs.readFile(destination, 'utf8')).toBe('earlier bytes');
@@ -583,7 +583,7 @@ describe('atomicReplace', () => {
         vi.doMock('fs/promises', () => ({
             ...fs,
             link: async () => {
-                throw Object.assign(new Error('No hard links'), {code: 'ENOTSUP'});
+                throw Object.assign(new Error('No hard links'), { code: 'ENOTSUP' });
             },
         }));
         try {
@@ -592,7 +592,7 @@ describe('atomicReplace', () => {
             const backup = `${destination}.bak-123456789abcdef0`;
             await fs.writeFile(destination, 'original');
             await fs.writeFile(staged, 'accepted-saved-work');
-            const {capturePathSaveWitness} = await import('@electron/file-access/originalPathSaveWitness');
+            const { capturePathSaveWitness } = await import('@electron/file-access/originalPathSaveWitness');
             const destinationSnapshot = (await capturePathSaveWitness(destination))!.getSnapshotForJournal();
             const sourceSnapshot = (await capturePathSaveWitness(staged))!.getSnapshotForJournal();
             await fs.writeFile(
@@ -615,7 +615,7 @@ describe('atomicReplace', () => {
                     await fs.rename(staged, destination);
                 }
             }
-            const {atomicReplace} = await import('@electron/utils/atomicReplace');
+            const { atomicReplace } = await import('@electron/utils/atomicReplace');
             await atomicReplace(staged, destination, {
                 durable: false,
                 assertDestinationCurrent: async () => {
@@ -627,7 +627,7 @@ describe('atomicReplace', () => {
                 expect(() => readFileSync(destination, 'utf8')).toThrow();
                 expect(readFileSync(backup, 'utf8')).toBe('external');
                 expect(
-                    (JSON.parse(readFileSync(`${destination}.evb-atomic-replace.json`, 'utf8')) as {backupPath?: string}).backupPath,
+                    (JSON.parse(readFileSync(`${destination}.evb-atomic-replace.json`, 'utf8')) as { backupPath?: string }).backupPath,
                 ).toBe(backup);
             } else {
                 expect(readFileSync(destination, 'utf8')).toBe(cut === 'install' ? 'accepted-saved-work' : 'original');

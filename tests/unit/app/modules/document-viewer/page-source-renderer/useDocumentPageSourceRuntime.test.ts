@@ -5,7 +5,7 @@ import {
     getLayoutPhysicalScrollSegment,
     PDF_VIEWER_SCROLL_SEGMENT_MAX_HEIGHT,
 } from '@app/modules/document-viewer/layout/pdfPageLayoutMetrics';
-import {describe, expect, it, vi} from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
     resolveDocumentPageDisplayLayoutsBounded,
     resolveDocumentPageHeightsBounded,
@@ -98,7 +98,7 @@ describe('page-source logical and physical scroll coordinates', () => {
             rotation: 0,
         });
         const heights = resolveDocumentPageHeightsBounded(resolveDocumentPageDisplayLayoutsBounded(metrics, 650, 900, 10, 'custom'));
-        const {layout, pageTops} = buildDocumentPageSourceScrollLayout(heights);
+        const { layout, pageTops } = buildDocumentPageSourceScrollLayout(heights);
         const viewport = createLayoutPhysicalScrollSession();
         expect(getLayoutContentHeight(layout)).toBe(40_180_220);
         for (const page of [1, 1046, 1047, 2093, 5010]) {
@@ -130,31 +130,31 @@ describe('page-source logical and physical scroll coordinates', () => {
 describe('document page-source render concurrency cap', () => {
     it('bounds concurrent page-source preview demand by performance profile and host hardware', () => {
         const GIB = 1024 ** 3;
-        expect(resolveDocumentPageSourceRenderConcurrency({tier: 'low', lowCpu: true, lowMemory: true})).toBe(1);
-        expect(resolveDocumentPageSourceRenderConcurrency({tier: 'high', lowCpu: true, lowMemory: false})).toBe(1);
-        expect(resolveDocumentPageSourceRenderConcurrency({tier: 'medium', lowCpu: false, lowMemory: true})).toBe(1);
+        expect(resolveDocumentPageSourceRenderConcurrency({ tier: 'low', lowCpu: true, lowMemory: true })).toBe(1);
+        expect(resolveDocumentPageSourceRenderConcurrency({ tier: 'high', lowCpu: true, lowMemory: false })).toBe(1);
+        expect(resolveDocumentPageSourceRenderConcurrency({ tier: 'medium', lowCpu: false, lowMemory: true })).toBe(1);
         expect(
             resolveDocumentPageSourceRenderConcurrency(
-                {tier: 'high', lowCpu: false, lowMemory: false},
-                {logicalCpus: 2, totalRamBytes: 16 * GIB},
+                { tier: 'high', lowCpu: false, lowMemory: false },
+                { logicalCpus: 2, totalRamBytes: 16 * GIB },
             ),
         ).toBe(1);
         expect(
             resolveDocumentPageSourceRenderConcurrency(
-                {tier: 'high', lowCpu: false, lowMemory: false},
-                {logicalCpus: 8, totalRamBytes: 8 * GIB},
+                { tier: 'high', lowCpu: false, lowMemory: false },
+                { logicalCpus: 8, totalRamBytes: 8 * GIB },
             ),
         ).toBe(1);
         expect(
             resolveDocumentPageSourceRenderConcurrency(
-                {tier: 'medium', lowCpu: false, lowMemory: false},
-                {logicalCpus: 4, totalRamBytes: 16 * GIB},
+                { tier: 'medium', lowCpu: false, lowMemory: false },
+                { logicalCpus: 4, totalRamBytes: 16 * GIB },
             ),
         ).toBe(2);
         expect(
             resolveDocumentPageSourceRenderConcurrency(
-                {tier: 'high', lowCpu: false, lowMemory: false},
-                {logicalCpus: 8, totalRamBytes: 16 * GIB},
+                { tier: 'high', lowCpu: false, lowMemory: false },
+                { logicalCpus: 8, totalRamBytes: 16 * GIB },
             ),
         ).toBe(2);
     });

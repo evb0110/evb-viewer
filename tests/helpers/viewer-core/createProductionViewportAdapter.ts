@@ -1,4 +1,4 @@
-import {createDocumentPageSlotRegistry as createPdfPageSlotRegistry} from '@app/modules/document-viewer/public';
+import { createDocumentPageSlotRegistry as createPdfPageSlotRegistry } from '@app/modules/document-viewer/public';
 import {
     resolveDocumentContinuousScrollGeometry,
     resolveDocumentContinuousScrollWindow,
@@ -9,8 +9,8 @@ export function createProductionViewportAdapter() {
 
     return {
         pageSlots,
-        resolveWindow(options: {currentPage: number; scrollTop: number; totalPages: number}) {
-            const pageHeights = Array.from({length: options.totalPages}, () => 1_000);
+        resolveWindow(options: { currentPage: number; scrollTop: number; totalPages: number }) {
+            const pageHeights = Array.from({ length: options.totalPages }, () => 1_000);
             const geometry = resolveDocumentContinuousScrollGeometry({
                 pageGapPx: 10,
                 pageHeights,

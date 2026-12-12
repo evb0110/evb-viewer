@@ -1,18 +1,18 @@
-import {join} from 'path';
+import { join } from 'path';
 import {
     SCAN_CLEANUP_RASTER_RETENTION_NAMESPACE,
     type IRetainedDocument,
     type IRetainedRawRaster,
     type IScanCleanupRasterDependencies,
 } from '@electron/features/scan-cleanup/scanCleanupRasterRetentionContracts';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
 
 const logger = createLogger('scan-cleanup-raster-retention-io');
 
 export function logScanCleanupMessage(level: 'debug' | 'error' | 'info' | 'warn', message: string) {
     if (level === 'error') {
-        logger.error(message, {code: 'MAIN_SCAN_CLEANUP_FAILED'});
+        logger.error(message, { code: 'MAIN_SCAN_CLEANUP_FAILED' });
         return;
     }
     logger[level](message);
@@ -28,7 +28,7 @@ export function closeScanCleanupPageSizeStores(document: IRetainedDocument, pend
     const closing = Promise.all(
         [...stores].map((store) =>
             store.close().catch((error) => {
-                logger.warn('Scan cleanup could not close the raster page-size store', {error: getErrorMessage(error)});
+                logger.warn('Scan cleanup could not close the raster page-size store', { error: getErrorMessage(error) });
             }),
         ),
     ).then(() => undefined);
@@ -92,7 +92,7 @@ export function createScanCleanupRasterRemovalCoordinator(input: {
                 force: true,
                 recursive: true,
             })
-            .catch((error) => logger.warn('Failed to drop a retained scan cleanup raster', {error: getErrorMessage(error)}));
+            .catch((error) => logger.warn('Failed to drop a retained scan cleanup raster', { error: getErrorMessage(error) }));
     const remove = (path: string) => {
         const cleanup: Promise<void> = input.enqueue(path, async () => {
             await removeQuietly(path);
@@ -133,7 +133,7 @@ type IRequiredRasterDependencies = IScanCleanupRasterDependencies &
     Required<Pick<IScanCleanupRasterDependencies, 'fileSystem' | 'getAvailableScratchBytes' | 'getSourceStatIdentity'>>;
 
 export function requireScanCleanupRasterDependencies(dependencies: IScanCleanupRasterDependencies): IRequiredRasterDependencies {
-    const {fileSystem, getAvailableScratchBytes, getSourceStatIdentity} = dependencies;
+    const { fileSystem, getAvailableScratchBytes, getSourceStatIdentity } = dependencies;
     if (!fileSystem || !getAvailableScratchBytes || !getSourceStatIdentity) {
         throw new Error('Scan cleanup retention requires complete injected capabilities');
     }

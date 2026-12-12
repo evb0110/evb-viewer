@@ -73,5 +73,5 @@ export function buildOutputFileNameWithSuffix(fileName: string, suffix: string) 
 }
 
 export function buildMultiPageTiffOutputSuffixes(partCount: number) {
-    return partCount <= 1 ? [''] : Array.from({length: partCount}, (_, index) => `-part-${String(index + 1).padStart(3, '0')}`);
+    return partCount <= 1 ? [''] : Array.from({ length: partCount }, (_, index) => `-part-${String(index + 1).padStart(3, '0')}`);
 }

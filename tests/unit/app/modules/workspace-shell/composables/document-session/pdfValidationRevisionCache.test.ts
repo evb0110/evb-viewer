@@ -1,4 +1,4 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     clearPdfValidationRevisionCacheForTests,
     validatePdfRevision,
@@ -28,22 +28,22 @@ describe('PDF validation revision cache', () => {
         const validate = vi.fn(async () => validResult);
         const revision = createRevision();
 
-        await expect(validatePdfRevision(revision, validate)).resolves.toMatchObject({cacheResult: 'miss'});
-        await expect(validatePdfRevision(revision, validate)).resolves.toMatchObject({cacheResult: 'hit'});
+        await expect(validatePdfRevision(revision, validate)).resolves.toMatchObject({ cacheResult: 'miss' });
+        await expect(validatePdfRevision(revision, validate)).resolves.toMatchObject({ cacheResult: 'hit' });
         // Same path, same size, same mtime (identical backingIdentity), but different admitted document instance.
         await expect(
-            validatePdfRevision(createRevision({documentInstance: 'electron-working-copy:/tmp/wc-2.pdf:drt1:doc-2:r1'}), validate),
-        ).resolves.toMatchObject({cacheResult: 'miss'});
+            validatePdfRevision(createRevision({ documentInstance: 'electron-working-copy:/tmp/wc-2.pdf:drt1:doc-2:r1' }), validate),
+        ).resolves.toMatchObject({ cacheResult: 'miss' });
         // Same document instance & backing, but newer byteRevision.
-        await expect(validatePdfRevision(createRevision({byteRevision: '2:drt1:doc-1:r2'}), validate)).resolves.toMatchObject({
+        await expect(validatePdfRevision(createRevision({ byteRevision: '2:drt1:doc-1:r2' }), validate)).resolves.toMatchObject({
             cacheResult: 'miss',
         });
         // Different backing mtime/size.
         await expect(
-            validatePdfRevision(createRevision({backingIdentity: '/documents/dictionary.pdf:170496793:1724000000001'}), validate),
-        ).resolves.toMatchObject({cacheResult: 'miss'});
+            validatePdfRevision(createRevision({ backingIdentity: '/documents/dictionary.pdf:170496793:1724000000001' }), validate),
+        ).resolves.toMatchObject({ cacheResult: 'miss' });
         // Distinct nonblank strings that differ only by whitespace must NOT collide.
-        await expect(validatePdfRevision(createRevision({byteRevision: `${revision.byteRevision} `}), validate)).resolves.toMatchObject({
+        await expect(validatePdfRevision(createRevision({ byteRevision: `${revision.byteRevision} ` }), validate)).resolves.toMatchObject({
             cacheResult: 'miss',
         });
 
@@ -56,10 +56,10 @@ describe('PDF validation revision cache', () => {
         const validateFull = vi.fn(async () => validResult);
         const revision = createRevision();
 
-        await expect(validatePdfRevision(revision, validateOpening, 'opening')).resolves.toMatchObject({cacheResult: 'miss'});
-        await expect(validatePdfRevision(revision, validateOpening, 'opening')).resolves.toMatchObject({cacheResult: 'hit'});
-        await expect(validatePdfRevision(revision, validateSave, 'save')).resolves.toMatchObject({cacheResult: 'miss'});
-        await expect(validatePdfRevision(revision, validateFull, 'full')).resolves.toMatchObject({cacheResult: 'miss'});
+        await expect(validatePdfRevision(revision, validateOpening, 'opening')).resolves.toMatchObject({ cacheResult: 'miss' });
+        await expect(validatePdfRevision(revision, validateOpening, 'opening')).resolves.toMatchObject({ cacheResult: 'hit' });
+        await expect(validatePdfRevision(revision, validateSave, 'save')).resolves.toMatchObject({ cacheResult: 'miss' });
+        await expect(validatePdfRevision(revision, validateFull, 'full')).resolves.toMatchObject({ cacheResult: 'miss' });
 
         expect(validateOpening).toHaveBeenCalledOnce();
         expect(validateSave).toHaveBeenCalledOnce();
@@ -80,8 +80,8 @@ describe('PDF validation revision cache', () => {
             byteRevision: '1:drt1:corrupt:r1',
         });
 
-        await expect(validatePdfRevision(revision, validate)).resolves.toMatchObject({cacheResult: 'miss'});
-        await expect(validatePdfRevision(revision, validate)).resolves.toMatchObject({cacheResult: 'miss'});
+        await expect(validatePdfRevision(revision, validate)).resolves.toMatchObject({ cacheResult: 'miss' });
+        await expect(validatePdfRevision(revision, validate)).resolves.toMatchObject({ cacheResult: 'miss' });
         expect(validate).toHaveBeenCalledTimes(2);
     });
 });

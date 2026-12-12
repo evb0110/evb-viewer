@@ -1,4 +1,4 @@
-import {PDF_POINTS_PER_INCH} from '@pdf-core/imageExportResolution';
+import { PDF_POINTS_PER_INCH } from '@pdf-core/imageExportResolution';
 
 const BOX_EQUALITY_EPSILON = 1e-4;
 const INTEGER_PIXEL_OFFSET_EPSILON = 1e-3;
@@ -223,7 +223,7 @@ export function resolvePopplerPageRenderPlan(page: IPdfPageBoxGeometry, physical
         heightPts: physical.heightPts,
         userUnit: physical.userUnit,
         rotation: physical.rotation,
-        ...(popplerRotation === undefined ? {} : {popplerRotation}),
+        ...(popplerRotation === undefined ? {} : { popplerRotation }),
     };
 
     if (page.renderBox === 'mediabox') {
@@ -394,7 +394,7 @@ export type TPdfRasterRequestPlan =
           widthPx: number;
           heightPx: number;
       })
-    | {kind: 'probe'; probeReason: TPdfRasterRequestProbeReason};
+    | { kind: 'probe'; probeReason: TPdfRasterRequestProbeReason };
 
 /**
  * The page box the PDF raster host draws: MediaBox for a MediaBox render,
@@ -421,7 +421,7 @@ export function resolvePdfRasterRequest(page: IPdfPageBoxGeometry): IPdfRasterRe
         const x1 = Math.min(media.xPoints + media.widthPoints, page.xPoints + page.widthPoints);
         const y1 = Math.min(media.yPoints + media.heightPoints, page.yPoints + page.heightPoints);
         const disjoint = x1 <= x0 + BOX_EQUALITY_EPSILON || y1 <= y0 + BOX_EQUALITY_EPSILON;
-        box = page.renderBox === 'mediabox' || disjoint ? media : {xPoints: x0, yPoints: y0, widthPoints: x1 - x0, heightPoints: y1 - y0};
+        box = page.renderBox === 'mediabox' || disjoint ? media : { xPoints: x0, yPoints: y0, widthPoints: x1 - x0, heightPoints: y1 - y0 };
     } else if (page.renderBox === 'mediabox') {
         return null;
     }
@@ -449,7 +449,7 @@ export function resolvePdfRasterRequest(page: IPdfPageBoxGeometry): IPdfRasterRe
                 box.xPoints + box.widthPoints > cropX1 + BOX_EQUALITY_EPSILON ||
                 box.yPoints + box.heightPoints > cropY1 + BOX_EQUALITY_EPSILON);
     }
-    return {box, requiresRemoveCrop};
+    return { box, requiresRemoveCrop };
 }
 
 /**
@@ -459,16 +459,16 @@ export function resolvePdfRasterRequest(page: IPdfPageBoxGeometry): IPdfRasterRe
  */
 export function planPdfRasterRequest(page: IPdfPageBoxGeometry, physicalDpi: number): TPdfRasterRequestPlan {
     if (typeof page.userUnit !== 'number' || !Number.isFinite(page.userUnit) || page.userUnit <= 0) {
-        return {kind: 'probe', probeReason: 'unprovable-user-unit'};
+        return { kind: 'probe', probeReason: 'unprovable-user-unit' };
     }
     const request =
         isFinitePositivePdfBox(page.xPoints, page.yPoints, page.widthPoints, page.heightPoints) && Number.isFinite(page.rotation)
             ? resolvePdfRasterRequest(page)
             : null;
     if (request === null) {
-        return {kind: 'probe', probeReason: 'unprovable-box'};
+        return { kind: 'probe', probeReason: 'unprovable-box' };
     }
-    const dimensions = resolvePdfRasterDimensions({...request.box, rotation: page.rotation, userUnit: page.userUnit}, physicalDpi);
+    const dimensions = resolvePdfRasterDimensions({ ...request.box, rotation: page.rotation, userUnit: page.userUnit }, physicalDpi);
     return {
         kind: 'render',
         ...request,
@@ -479,7 +479,7 @@ export function planPdfRasterRequest(page: IPdfPageBoxGeometry, physicalDpi: num
     };
 }
 
-export function isPdfRasterWithinLimits(widthPx: number, heightPx: number, limits: {maxPixels: number; maxDimensionPx: number}) {
+export function isPdfRasterWithinLimits(widthPx: number, heightPx: number, limits: { maxPixels: number; maxDimensionPx: number }) {
     const pixels = widthPx * heightPx;
     return (
         Number.isSafeInteger(pixels) &&

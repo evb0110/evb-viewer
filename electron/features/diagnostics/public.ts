@@ -1,4 +1,4 @@
-export {captureMainFailure, type IMainFailureInput} from '@electron/utils/captureMainFailure';
+export { captureMainFailure, type IMainFailureInput } from '@electron/utils/captureMainFailure';
 export {
     consumeStartupCrashMarker,
     getMainDiagnosticsPreference,

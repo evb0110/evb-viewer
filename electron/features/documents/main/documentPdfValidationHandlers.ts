@@ -1,17 +1,17 @@
-import type {IPdfConformanceAnalysisOptions, IPdfConformanceProfile, IPdfValidationResult} from '@contracts/pdfConformance';
-import type {IPdfPathValidationOptions} from '@contracts/electronApiDocuments';
+import type { IPdfConformanceAnalysisOptions, IPdfConformanceProfile, IPdfValidationResult } from '@contracts/pdfConformance';
+import type { IPdfPathValidationOptions } from '@contracts/electronApiDocuments';
 import {
     analyzePdfConformanceFile,
     validatePdfFile,
     validatePdfFileForOpening,
     validatePdfFileForSave,
 } from '@electron/features/documents/main/pdfConformance';
-import {resolveDocumentReadTransport, withContentReadLease} from '@electron/features/documents/main/documentFileReadHandlers';
-import {resolveExistingReadablePdfPath} from '@electron/features/documents/main/documentFilePathResolution';
-import {validateOpeningPdfWithGeometry} from '@electron/features/documents/main/openingPageGeometryOwner';
-import {getWorkingCopyBackingEntry} from '@electron/file-access/documentStore';
-import {registerMainOperation} from '@electron/operation-lifecycle/mainOperationLifecycle';
-import type {IDocumentsSenderIdContext} from '@electron/features/documents/documentsContexts';
+import { resolveDocumentReadTransport, withContentReadLease } from '@electron/features/documents/main/documentFileReadHandlers';
+import { resolveExistingReadablePdfPath } from '@electron/features/documents/main/documentFilePathResolution';
+import { validateOpeningPdfWithGeometry } from '@electron/features/documents/main/openingPageGeometryOwner';
+import { getWorkingCopyBackingEntry } from '@electron/file-access/documentStore';
+import { registerMainOperation } from '@electron/operation-lifecycle/mainOperationLifecycle';
+import type { IDocumentsSenderIdContext } from '@electron/features/documents/documentsContexts';
 
 async function readResolvedPdf<T>(context: IDocumentsSenderIdContext, filePath: unknown, read: (physicalPath: string) => Promise<T>) {
     const resolvedPath = await resolveExistingReadablePdfPath(filePath, context.senderId);
@@ -40,7 +40,7 @@ export async function handleAnalyzePdfConformance(
         return await readResolvedPdf(context, filePath, (physicalPath) =>
             analyzePdfConformanceFile(physicalPath, {
                 markerEvidence: options?.purpose === 'save-restrictions' ? 'structural-only' : 'full',
-                ...(operation === undefined ? {} : {signal: operation.signal}),
+                ...(operation === undefined ? {} : { signal: operation.signal }),
             }),
         );
     } finally {

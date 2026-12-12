@@ -1,4 +1,4 @@
-import {NATIVE_ERROR_CODES} from '@contracts/nativeErrors';
+import { NATIVE_ERROR_CODES } from '@contracts/nativeErrors';
 import type {
     AnalysisOutputMetadata,
     CleanupOptions,
@@ -28,15 +28,15 @@ import type {
     SubPageStage,
 } from '@contracts/scan-cleanup/nativeWire.generated';
 import * as v from 'valibot';
-import {isRecord} from '@contracts/runtimeGuards';
+import { isRecord } from '@contracts/runtimeGuards';
 import {
     SCAN_CLEANUP_DOCUMENT_PRIOR_SCHEMA,
     SCAN_CLEANUP_LAYOUT_CLASSIFICATIONS,
     SCAN_CLEANUP_OUTPUT_MODE_RECOMMENDATION_REASONS,
     SCAN_CLEANUP_OUTPUT_MODES,
 } from '@contracts/scan-cleanup/domain';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES} from '@contracts/scan-cleanup/inputLimits';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES } from '@contracts/scan-cleanup/inputLimits';
 
 export const SCAN_CLEANUP_NATIVE_PROTOCOL_VERSION = 3 as const;
 
@@ -358,7 +358,7 @@ const progress = v.pipe(
     ),
 );
 export const NATIVE_SCAN_CLEANUP_DOCUMENT_INK_PRIOR_SCHEMA = v.variant('status', [
-    v.strictObject({status: v.literal('none')}),
+    v.strictObject({ status: v.literal('none') }),
     v.pipe(
         v.strictObject({
             status: v.literal('calibrated'),
@@ -578,10 +578,10 @@ export const SCAN_CLEANUP_WARNING_EVENT_SCHEMA = v.message(
             }),
             warningEventMessage,
         ),
-        v.message(v.strictObject({code: warningEventCode('matched-canvas-margins-reduced')}), warningEventMessage),
-        v.message(v.strictObject({code: warningEventCode('matched-canvas-margins-unavailable')}), warningEventMessage),
+        v.message(v.strictObject({ code: warningEventCode('matched-canvas-margins-reduced') }), warningEventMessage),
+        v.message(v.strictObject({ code: warningEventCode('matched-canvas-margins-unavailable') }), warningEventMessage),
         paperDownscaled,
-        v.message(v.strictObject({code: warningEventCode('matched-canvas-optical-centering-fallback')}), warningEventMessage),
+        v.message(v.strictObject({ code: warningEventCode('matched-canvas-optical-centering-fallback') }), warningEventMessage),
         v.message(
             v.strictObject({
                 code: warningEventCode('matched-canvas-intrinsic-overflow'),
@@ -605,7 +605,7 @@ export const SCAN_CLEANUP_WARNING_EVENT_SCHEMA = v.message(
             }),
             warningEventMessage,
         ),
-        v.message(v.strictObject({code: warningEventCode('matched-canvas-dropped')}), warningEventMessage),
+        v.message(v.strictObject({ code: warningEventCode('matched-canvas-dropped') }), warningEventMessage),
         v.message(
             v.strictObject({
                 code: warningEventCode('matched-canvas-geometry-unmeasured'),
@@ -672,13 +672,13 @@ type TSameCodes<TCatalog extends string, TCarried extends string> = [TCatalog] e
 const _warningEventCodesMatchCatalog: TSameCodes<TScanCleanupWarningEventCode, TScanCleanupWarningEvent['code']> = true;
 // The stdout validators must accept exactly the shapes the sidecar declares.
 type TSameShape<TLeft, TRight> = [TLeft] extends [TRight] ? ([TRight] extends [TLeft] ? true : never) : never;
-type TExpand<T> = T extends infer O ? {[K in keyof O]: O[K]} : never;
+type TExpand<T> = T extends infer O ? { [K in keyof O]: O[K] } : never;
 type TStripOptionalUndefined<T> =
     T extends ReadonlyArray<infer U>
         ? Array<TStripOptionalUndefined<U>>
         : T extends Record<string, unknown>
           ? TExpand<
-                {[K in keyof T as undefined extends T[K] ? never : K]: TStripOptionalUndefined<T[K]>} & {
+                { [K in keyof T as undefined extends T[K] ? never : K]: TStripOptionalUndefined<T[K]> } & {
                     [K in keyof T as undefined extends T[K] ? K : never]?: TStripOptionalUndefined<Exclude<T[K], undefined>>;
                 }
             >

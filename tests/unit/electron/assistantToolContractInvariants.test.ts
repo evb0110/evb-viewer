@@ -1,7 +1,7 @@
-import {describe, expect, it} from 'vitest';
-import {AGENT_CAPABILITY_TEMPLATES} from '@electron/features/agent/mcp/agentCapabilityTemplates';
-import {validateJsonObjectAgainstSchema, validateMcpToolArguments} from '@electron/features/agent/mcp/mcpToolDefinitions';
-import {AGENT_OCR_RUN_INPUT_SCHEMA} from '@contracts/agentOcr';
+import { describe, expect, it } from 'vitest';
+import { AGENT_CAPABILITY_TEMPLATES } from '@electron/features/agent/mcp/agentCapabilityTemplates';
+import { validateJsonObjectAgainstSchema, validateMcpToolArguments } from '@electron/features/agent/mcp/mcpToolDefinitions';
+import { AGENT_OCR_RUN_INPUT_SCHEMA } from '@contracts/agentOcr';
 
 describe('assistant tool contract invariants', () => {
     it('uses the advertised schema itself as the recursive runtime validator', () => {
@@ -19,16 +19,16 @@ describe('assistant tool contract invariants', () => {
                 template.inputSchema,
             ),
         ).toThrow(/advertised schema/u);
-        expect(() => validateJsonObjectAgainstSchema('document.search', {query: 'needle'}, template.inputSchema)).not.toThrow();
+        expect(() => validateJsonObjectAgainstSchema('document.search', { query: 'needle' }, template.inputSchema)).not.toThrow();
     });
 
     it.each([
         ['annotation.open_note', {}],
-        ['annotation.update_note', {text: ''}],
+        ['annotation.update_note', { text: '' }],
     ])('rejects absent and blank annotation references for %s at the MCP boundary', (id, extra) => {
         for (const ref of [
             {},
-            {stableKey: ''},
+            { stableKey: '' },
             {
                 stableKey: ' \t\n',
                 annotationId: '\u00a0',
@@ -71,7 +71,7 @@ describe('assistant tool contract invariants', () => {
             throw new Error('ocr.start template is missing');
         }
         expect(template.inputSchema).toBe(AGENT_OCR_RUN_INPUT_SCHEMA);
-        expect(() => validateJsonObjectAgainstSchema('ocr.start', {supersessionPolicy: 'replace-all'}, template.inputSchema)).toThrow(
+        expect(() => validateJsonObjectAgainstSchema('ocr.start', { supersessionPolicy: 'replace-all' }, template.inputSchema)).toThrow(
             /advertised schema/u,
         );
         expect(() =>
@@ -87,9 +87,9 @@ describe('assistant tool contract invariants', () => {
             ),
         ).not.toThrow();
         for (const languages of [[], ['hebx'], ['hebx', 'eng'], ['eng', 'eng'], ['eng', 'rus', 'ell', 'heb', 'deu']]) {
-            expect(() => validateJsonObjectAgainstSchema('ocr.start', {languages}, template.inputSchema)).toThrow(/advertised schema/u);
+            expect(() => validateJsonObjectAgainstSchema('ocr.start', { languages }, template.inputSchema)).toThrow(/advertised schema/u);
         }
-        expect(() => validateJsonObjectAgainstSchema('ocr.start', {selectedLanguages: ['eng']}, template.inputSchema)).toThrow(
+        expect(() => validateJsonObjectAgainstSchema('ocr.start', { selectedLanguages: ['eng'] }, template.inputSchema)).toThrow(
             /advertised schema/u,
         );
     });

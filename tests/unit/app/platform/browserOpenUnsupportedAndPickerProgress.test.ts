@@ -1,8 +1,8 @@
-import {describe, expect, it} from 'vitest';
-import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
-import {createBrowserDocumentRef} from '@app/platform/browser/browserDocumentRefs';
-import {isSupportedBrowserOpenFileName} from '@app/platform/browser-api/browserFileName';
-import {openDocumentPaths} from '@app/platform/browser-api/browserWorkingCopyService';
+import { describe, expect, it } from 'vitest';
+import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
+import { createBrowserDocumentRef } from '@app/platform/browser/browserDocumentRefs';
+import { isSupportedBrowserOpenFileName } from '@app/platform/browser-api/browserFileName';
+import { openDocumentPaths } from '@app/platform/browser-api/browserWorkingCopyService';
 
 describe('browser open file validation and picker selection signal', () => {
     it.each([

@@ -1,8 +1,8 @@
-import {join} from 'node:path';
-import {describe, expect, it} from 'vitest';
-import {matchesSessionProcessIdentity, type IProcessIdentitySnapshot} from '@scripts/electron-run/electronRunProcessIdentity';
-import {projectRoot} from '@scripts/electron-run/projectRoot';
-import {electronUserDataPath, sessionDir} from '@scripts/electron-run/electronRunSessionPaths';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { matchesSessionProcessIdentity, type IProcessIdentitySnapshot } from '@scripts/electron-run/electronRunProcessIdentity';
+import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { electronUserDataPath, sessionDir } from '@scripts/electron-run/electronRunSessionPaths';
 
 function snapshot(overrides: Partial<IProcessIdentitySnapshot> = {}): IProcessIdentitySnapshot {
     return {
@@ -92,7 +92,7 @@ describe('electron run process identity', () => {
         };
         expect(
             matchesSessionProcessIdentity(
-                snapshot({command: `pnpm --dir ${projectRoot} electron:run --session=${sessionName} start`}),
+                snapshot({ command: `pnpm --dir ${projectRoot} electron:run --session=${sessionName} start` }),
                 expectation,
             ),
         ).toBe(true);
@@ -114,7 +114,7 @@ describe('electron run process identity', () => {
         ).toBe(true);
         expect(
             matchesSessionProcessIdentity(
-                snapshot({command: `pnpm --dir ${projectRoot} electron:run --session ${sessionName} start`}),
+                snapshot({ command: `pnpm --dir ${projectRoot} electron:run --session ${sessionName} start` }),
                 expectation,
             ),
         ).toBe(true);
@@ -128,31 +128,31 @@ describe('electron run process identity', () => {
         ).toBe(true);
         expect(
             matchesSessionProcessIdentity(
-                snapshot({command: `pnpm --dir ${projectRoot} electron:run --session=${sessionName}-reused start`}),
+                snapshot({ command: `pnpm --dir ${projectRoot} electron:run --session=${sessionName}-reused start` }),
                 expectation,
             ),
         ).toBe(false);
         expect(
             matchesSessionProcessIdentity(
-                snapshot({command: `pnpm --dir ${projectRoot} electron:run --session ${sessionName}-reused start`}),
+                snapshot({ command: `pnpm --dir ${projectRoot} electron:run --session ${sessionName}-reused start` }),
                 expectation,
             ),
         ).toBe(false);
-        expect(matchesSessionProcessIdentity(snapshot({command: '/usr/bin/sleep 3600'}), expectation)).toBe(false);
+        expect(matchesSessionProcessIdentity(snapshot({ command: '/usr/bin/sleep 3600' }), expectation)).toBe(false);
 
         const defaultExpectation = {
             kind: 'controller' as const,
             sessionName: 'default',
         };
-        expect(matchesSessionProcessIdentity(snapshot({command: `pnpm --dir ${projectRoot} electron:run start`}), defaultExpectation)).toBe(
-            true,
-        );
         expect(
-            matchesSessionProcessIdentity(snapshot({command: `pnpm -s --dir ${projectRoot} electron:run start`}), defaultExpectation),
+            matchesSessionProcessIdentity(snapshot({ command: `pnpm --dir ${projectRoot} electron:run start` }), defaultExpectation),
+        ).toBe(true);
+        expect(
+            matchesSessionProcessIdentity(snapshot({ command: `pnpm -s --dir ${projectRoot} electron:run start` }), defaultExpectation),
         ).toBe(true);
         expect(
             matchesSessionProcessIdentity(
-                snapshot({command: `pnpm --dir ${projectRoot} electron:run --session ${sessionName} start`}),
+                snapshot({ command: `pnpm --dir ${projectRoot} electron:run --session ${sessionName} start` }),
                 defaultExpectation,
             ),
         ).toBe(false);
@@ -166,9 +166,9 @@ describe('electron run process identity', () => {
         const ephemeralEntry = join('scripts', 'electron-run', 'ephemeralSessionEntry.ts');
         const absoluteEphemeralEntry = join(projectRoot, ephemeralEntry);
 
-        expect(matchesSessionProcessIdentity(snapshot({command: `node --import tsx ${ephemeralEntry} ${sessionName}`}), expectation)).toBe(
-            true,
-        );
+        expect(
+            matchesSessionProcessIdentity(snapshot({ command: `node --import tsx ${ephemeralEntry} ${sessionName}` }), expectation),
+        ).toBe(true);
         expect(
             matchesSessionProcessIdentity(
                 snapshot({
@@ -179,11 +179,11 @@ describe('electron run process identity', () => {
             ),
         ).toBe(true);
         expect(
-            matchesSessionProcessIdentity(snapshot({command: `node --import tsx ${ephemeralEntry} ${sessionName}-reused`}), expectation),
+            matchesSessionProcessIdentity(snapshot({ command: `node --import tsx ${ephemeralEntry} ${sessionName}-reused` }), expectation),
         ).toBe(false);
         expect(
             matchesSessionProcessIdentity(
-                snapshot({command: `node --import tsx scripts/electron-run/otherEntry.ts ${sessionName}`}),
+                snapshot({ command: `node --import tsx scripts/electron-run/otherEntry.ts ${sessionName}` }),
                 expectation,
             ),
         ).toBe(false);

@@ -1,4 +1,4 @@
-import type {IOcrWord} from '@contracts/shared';
+import type { IOcrWord } from '@contracts/shared';
 
 export function buildOcrTextLayerItemText(word: Pick<IOcrWord, 'text'>) {
     return `${word.text} `;

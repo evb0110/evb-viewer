@@ -1,9 +1,9 @@
-import type {IBookmarkDropPayload, IBookmarkDropTarget, IBookmarkItem} from '@app/types/pdfOutline';
-import {findBookmarkLocation, resolveMaxBookmarkDepth} from '@app/utils/pdfOutlineHelpers';
-import {PDF_NATIVE_MUTATION_LIMITS} from '@contracts/nativePdfMutationAdmission';
+import type { IBookmarkDropPayload, IBookmarkDropTarget, IBookmarkItem } from '@app/types/pdfOutline';
+import { findBookmarkLocation, resolveMaxBookmarkDepth } from '@app/utils/pdfOutlineHelpers';
+import { PDF_NATIVE_MUTATION_LIMITS } from '@contracts/nativePdfMutationAdmission';
 
 type TBookmarkDropDestination =
-    | {kind: 'root-end'}
+    | { kind: 'root-end' }
     | {
           kind: 'target';
           payload: IBookmarkDropPayload;
@@ -180,7 +180,7 @@ export const usePdfOutlineDragDrop = (
     }
 
     function moveBookmarksToRootEnd(draggedRootIds: string[]) {
-        const result = moveBookmarkNodes(bookmarks.value, draggedRootIds, {kind: 'root-end'});
+        const result = moveBookmarkNodes(bookmarks.value, draggedRootIds, { kind: 'root-end' });
         if (!result.moved) {
             return false;
         }
@@ -188,7 +188,7 @@ export const usePdfOutlineDragDrop = (
         return true;
     }
 
-    function handleBookmarkDragStart(payload: {id: string}) {
+    function handleBookmarkDragStart(payload: { id: string }) {
         if (!isEditMode.value) {
             return;
         }

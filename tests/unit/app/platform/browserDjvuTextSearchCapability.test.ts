@@ -1,8 +1,8 @@
-import type {IPdfSearchProgress, IPdfSearchResponse, TSearchResultOffset} from '@contracts/search';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireRequestId} from '@contracts/shared';
-import {beforeEach, describe, expect, it, vi} from 'vitest';
+import type { IPdfSearchProgress, IPdfSearchResponse, TSearchResultOffset } from '@contracts/search';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireRequestId } from '@contracts/shared';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     createWorker: vi.fn(),
@@ -14,7 +14,7 @@ vi.mock('@app/platform/browser-api/createDjvuWorkerFromPath', () => ({
     searchDjvuWorkerText: mocks.searchWorkerText,
 }));
 
-const {browserDjvuTextSearchCapability} = await import('@app/platform/browser-api/browserDjvuTextSearchCapability');
+const { browserDjvuTextSearchCapability } = await import('@app/platform/browser-api/browserDjvuTextSearchCapability');
 
 interface ISearchWorkerOptionsForTest {
     resultOffset?: TSearchResultOffset;

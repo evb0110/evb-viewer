@@ -1,4 +1,4 @@
-import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
+import { SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@contracts/scan-cleanup/inputLimits';
 
 export const SCAN_CLEANUP_PAGE_SCOPE_ERROR_CODE = 'SCAN_CLEANUP_INVALID_PAGE_SCOPE' as const;
 
@@ -83,7 +83,7 @@ export function resolveScanCleanupPageScopeLazy(
         pageNumbers === undefined && documentPageCount > SCAN_CLEANUP_STREAMING_BATCH_PAGES
             ? null
             : pageNumbers === undefined
-              ? Array.from({length: documentPageCount}, (_, index) => index + 1)
+              ? Array.from({ length: documentPageCount }, (_, index) => index + 1)
               : [...pageNumbers];
     if (requested === null) {
         return new ScanCleanupPageNumberRange(documentPageCount);

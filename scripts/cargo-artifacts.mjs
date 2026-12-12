@@ -1,7 +1,7 @@
-import {spawnSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {existsSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {copyFile, mkdir, readdir, readFile, rename, stat, writeFile} from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFile, mkdir, readdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 export function parseCargoToolBuildRequest(argv, usage) {
@@ -29,7 +29,7 @@ export function parseCargoToolBuildRequest(argv, usage) {
     return {
         dryRun,
         help: false,
-        ...(outputDirArgument ? {outputDir: outputDirArgument.slice('--output-dir='.length)} : {}),
+        ...(outputDirArgument ? { outputDir: outputDirArgument.slice('--output-dir='.length) } : {}),
         toolId: positional[0],
     };
 }
@@ -39,7 +39,7 @@ export function parseCargoTargetDirectory(metadataOutput) {
     try {
         metadata = JSON.parse(metadataOutput);
     } catch (error) {
-        throw new Error('Cargo metadata returned invalid JSON', {cause: error});
+        throw new Error('Cargo metadata returned invalid JSON', { cause: error });
     }
 
     if (typeof metadata?.target_directory !== 'string' || !path.isAbsolute(metadata.target_directory)) {
@@ -49,7 +49,7 @@ export function parseCargoTargetDirectory(metadataOutput) {
     return metadata.target_directory;
 }
 
-export function resolveCargoTargetDirectory({env = process.env, manifestPath, projectRoot, runCommand = spawnSync}) {
+export function resolveCargoTargetDirectory({ env = process.env, manifestPath, projectRoot, runCommand = spawnSync }) {
     const cargoArgs = ['metadata', '--manifest-path', manifestPath, '--format-version', '1', '--no-deps'];
     const result = runCommand('cargo', cargoArgs, {
         cwd: projectRoot,
@@ -64,7 +64,7 @@ export function resolveCargoTargetDirectory({env = process.env, manifestPath, pr
     return parseCargoTargetDirectory(result.stdout);
 }
 
-export function getCargoArtifactPath({fileName, profile = 'release', rustTarget, targetDirectory}) {
+export function getCargoArtifactPath({ fileName, profile = 'release', rustTarget, targetDirectory }) {
     return path.join(targetDirectory, ...(rustTarget ? [rustTarget] : []), profile, fileName);
 }
 
@@ -78,7 +78,7 @@ const WRAPPER_FILES = ['cargo-rustc-wrapper.mjs', 'cargo-rustc-wrapper.rs', 'car
  * only while the wrapper and its flags are those it was built with.
  * @param {{env: NodeJS.ProcessEnv, projectRoot: string, rustTarget?: string, targetDirectory: string}} options
  */
-export function discardCargoBuildFromOtherWrapperFlags({env, projectRoot, rustTarget, targetDirectory}) {
+export function discardCargoBuildFromOtherWrapperFlags({ env, projectRoot, rustTarget, targetDirectory }) {
     const hash = createHash('sha256').update(JSON.stringify(WRAPPER_FLAG_KEYS.map((key) => env[key] ?? null)));
     for (const file of WRAPPER_FILES) {
         hash.update(readFileSync(path.join(projectRoot, 'scripts', 'lib', file)));
@@ -99,7 +99,7 @@ export function discardCargoBuildFromOtherWrapperFlags({env, projectRoot, rustTa
         force: true,
         recursive: true,
     });
-    mkdirSync(profileDirectory, {recursive: true});
+    mkdirSync(profileDirectory, { recursive: true });
     writeFileSync(stampPath, identity);
 }
 
@@ -113,7 +113,7 @@ export async function collectFiles(sourcePaths) {
     async function visit(sourcePath) {
         const metadata = await stat(sourcePath);
         if (metadata.isDirectory()) {
-            const entries = await readdir(sourcePath, {withFileTypes: true});
+            const entries = await readdir(sourcePath, { withFileTypes: true });
             await Promise.all(entries.map((entry) => visit(path.join(sourcePath, entry.name))));
             return;
         }
@@ -126,7 +126,7 @@ export async function collectFiles(sourcePaths) {
     return files.sort();
 }
 
-export async function computeCargoInputFingerprint({cargoArgs, environment = {}, projectRoot, sourcePaths, toolchain}) {
+export async function computeCargoInputFingerprint({ cargoArgs, environment = {}, projectRoot, sourcePaths, toolchain }) {
     const hash = createHash('sha256');
     hash.update(
         JSON.stringify({
@@ -149,7 +149,7 @@ export async function computeCargoInputFingerprint({cargoArgs, environment = {},
     };
 }
 
-export async function readValidCargoBuildReceipt({binaryPath, fingerprint, receiptPath}) {
+export async function readValidCargoBuildReceipt({ binaryPath, fingerprint, receiptPath }) {
     try {
         const receipt = JSON.parse(await readFile(receiptPath, 'utf8'));
         if (receipt?.schemaVersion !== 1 || receipt.inputFingerprint !== fingerprint || receipt.binaryPath !== binaryPath) {
@@ -168,7 +168,7 @@ export async function readValidCargoBuildReceipt({binaryPath, fingerprint, recei
     }
 }
 
-export async function writeCargoBuildReceipt({artifact, binaryPath, fileCount, fingerprint, receiptPath, toolchain}) {
+export async function writeCargoBuildReceipt({ artifact, binaryPath, fileCount, fingerprint, receiptPath, toolchain }) {
     const receipt = {
         artifact,
         binaryPath,
@@ -177,7 +177,7 @@ export async function writeCargoBuildReceipt({artifact, binaryPath, fileCount, f
         schemaVersion: 1,
         toolchain,
     };
-    await mkdir(path.dirname(receiptPath), {recursive: true});
+    await mkdir(path.dirname(receiptPath), { recursive: true });
     const temporaryPath = `${receiptPath}.${process.pid}.tmp`;
     await writeFile(temporaryPath, `${JSON.stringify(receipt, null, 2)}\n`);
     await rename(temporaryPath, receiptPath);
@@ -260,7 +260,7 @@ async function newestSourceFile(sourcePaths) {
             throw error;
         }
         if (metadata.isDirectory()) {
-            const entries = await readdir(sourcePath, {withFileTypes: true});
+            const entries = await readdir(sourcePath, { withFileTypes: true });
             await Promise.all(entries.map((entry) => visit(path.join(sourcePath, entry.name))));
             return;
         }
@@ -275,7 +275,7 @@ async function newestSourceFile(sourcePaths) {
     return newest;
 }
 
-export async function assertStagedCargoArtifactFresh({binaryPath, buildCommand, sourcePaths}) {
+export async function assertStagedCargoArtifactFresh({ binaryPath, buildCommand, sourcePaths }) {
     const [binaryMetadata, newestSource] = await Promise.all([stat(binaryPath), newestSourceFile(sourcePaths)]);
     if (!newestSource) {
         throw new Error(`No native sources found for staged binary: ${binaryPath}`);

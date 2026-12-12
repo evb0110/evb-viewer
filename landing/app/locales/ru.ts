@@ -3,7 +3,7 @@ export default {
         title: 'EVB Viewer',
         description:
             'Офлайн-инструменты для очистки исходных сканов и файлов DjVu, OCR, аннотирования и экспорта в PDF на macOS, Windows и Linux. Бесплатно, лицензия MIT.',
-        seo: {titleTemplate: '{title} · EVB Viewer'},
+        seo: { titleTemplate: '{title} · EVB Viewer' },
     },
     header: {
         nav: {

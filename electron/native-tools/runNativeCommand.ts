@@ -1,11 +1,11 @@
-import type {ChildProcessByStdio} from 'child_process';
-import {basename, isAbsolute} from 'node:path';
-import {createManagedScratchTempDir, removeManagedScratchTempDir} from '@electron/utils/managedScratchTemp';
-import {isProcessTreeAlive} from '@electron/utils/processTree';
-import {getAppTempNamespacePathForNamespace} from '@node-runtime/appTempNamespace';
-import {StringDecoder} from 'string_decoder';
-import {Readable, type Writable} from 'stream';
-import {pipeline} from 'stream/promises';
+import type { ChildProcessByStdio } from 'child_process';
+import { basename, isAbsolute } from 'node:path';
+import { createManagedScratchTempDir, removeManagedScratchTempDir } from '@electron/utils/managedScratchTemp';
+import { isProcessTreeAlive } from '@electron/utils/processTree';
+import { getAppTempNamespacePathForNamespace } from '@node-runtime/appTempNamespace';
+import { StringDecoder } from 'string_decoder';
+import { Readable, type Writable } from 'stream';
+import { pipeline } from 'stream/promises';
 import {
     formatArgForLog,
     formatCommandFailureMessage,
@@ -13,20 +13,20 @@ import {
     type IProcessResult,
     type TProcessLog,
 } from '@electron/native-tools/processResult';
-import {abortErrorFromSignal, createAbortError} from '@electron/utils/abort';
-import {getCommandDirectory, prependDirectoryToPath} from '@electron/native-tools/toolRegistry';
-import {getErrorMessage} from '@electron/utils/error';
-import {createTextChunkAccumulator} from '@electron/native-tools/createTextChunkAccumulator';
-import {runtimeConfig} from '@electron/runtimeConfig';
-import {registerManagedProcess, type IManagedProcessRegistration} from '@electron/native-tools/managedProcessRegistry';
+import { abortErrorFromSignal, createAbortError } from '@electron/utils/abort';
+import { getCommandDirectory, prependDirectoryToPath } from '@electron/native-tools/toolRegistry';
+import { getErrorMessage } from '@electron/utils/error';
+import { createTextChunkAccumulator } from '@electron/native-tools/createTextChunkAccumulator';
+import { runtimeConfig } from '@electron/runtimeConfig';
+import { registerManagedProcess, type IManagedProcessRegistration } from '@electron/native-tools/managedProcessRegistry';
 import {
     getNativeChildProcessTerminationProof,
     spawnNativeChildProcess,
     terminateDetachedChildProcess,
 } from '@electron/utils/nativeChildProcess';
-import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
-import {createLogger} from '@electron/utils/createLogger';
-import {isNativeErrorEnvelope, type TNativeErrorCode} from '@contracts/nativeErrors';
+import { markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
+import { createLogger } from '@electron/utils/createLogger';
+import { isNativeErrorEnvelope, type TNativeErrorCode } from '@contracts/nativeErrors';
 import {
     PDF_IMAGE_COMBINE_BINARY,
     PDF_IMAGE_COMBINE_THREADS_ENV,
@@ -151,7 +151,7 @@ async function runNativeCommandUnderLease(
     options: IRunCommandOptions,
     heldLease: IJobBrokerLease | undefined,
 ): Promise<IProcessResult> {
-    const {signal} = options;
+    const { signal } = options;
     const broker = heldLease === undefined ? getConfiguredMainJobBroker() : null;
     if (broker === null) {
         return runNativeCommandCore(command, args, withLeaseCommandEnv(command, options, heldLease));
@@ -171,11 +171,13 @@ async function runNativeCommandUnderLease(
                 memoryAdmissionTimeoutMs: null,
                 resources: {
                     ...NATIVE_COMMAND_RESOURCES,
-                    ...(isImageCombine ? {estimatedResidentBytes: resolvePdfImageCombineResidentBytes(broker.getSnapshot().capacity)} : {}),
+                    ...(isImageCombine
+                        ? { estimatedResidentBytes: resolvePdfImageCombineResidentBytes(broker.getSnapshot().capacity) }
+                        : {}),
                 },
-                ...(signal === undefined ? {} : {signal}),
+                ...(signal === undefined ? {} : { signal }),
             },
-            ({lease, onTerminationProof}) => {
+            ({ lease, onTerminationProof }) => {
                 admitted = true;
                 return runNativeCommandCore(command, args, {
                     ...withLeaseCommandEnv(command, options, lease),
@@ -230,10 +232,10 @@ function parseNativeErrorEnvelope(stderr: string): NativeToolError | null {
 }
 
 function createCommandRunContext(command: string, args: string[], options: IRunCommandOptions): ICommandRunContext {
-    const {cwd, env, commandLabel, defaultCwdToCommandDir = false, prependCommandDirToPath = false, includeProcessEnv = true} = options;
+    const { cwd, env, commandLabel, defaultCwdToCommandDir = false, prependCommandDirToPath = false, includeProcessEnv = true } = options;
     const commandDir = getCommandDirectory(command);
     const effectiveCwd = cwd ?? (defaultCwdToCommandDir ? (commandDir ?? undefined) : undefined);
-    const baseEnv: NodeJS.ProcessEnv = includeProcessEnv ? {...process.env} : {};
+    const baseEnv: NodeJS.ProcessEnv = includeProcessEnv ? { ...process.env } : {};
     const mergedEnv = env
         ? {
               ...baseEnv,
@@ -283,8 +285,8 @@ function spawnNativeProcess(
     pipeStdin: boolean,
 ): TNativeProcess {
     const location = {
-        ...(context.effectiveCwd === undefined ? {} : {cwd: context.effectiveCwd}),
-        ...(context.effectiveEnv === undefined ? {} : {env: context.effectiveEnv}),
+        ...(context.effectiveCwd === undefined ? {} : { cwd: context.effectiveCwd }),
+        ...(context.effectiveEnv === undefined ? {} : { env: context.effectiveEnv }),
     };
     return spawnNativeChildProcess(command, args, {
         shell: false,
@@ -321,13 +323,13 @@ function resolveNativeCommandAdmission(options: IRunCommandOptions) {
 export async function runNativeCommand(command: string, args: string[], options: IRunCommandOptions = {}): Promise<IProcessResult> {
     const appTempNamespace = runtimeConfig.appTempNamespace;
     if (!appTempNamespace || !/^[a-z\d][a-z\d-]{0,63}$/u.test(appTempNamespace) || !isAbsolute(command)) {
-        const {heldLease, callerTerminationProof} = resolveNativeCommandAdmission(options);
+        const { heldLease, callerTerminationProof } = resolveNativeCommandAdmission(options);
         const effectiveOptions =
             callerTerminationProof === options.onTerminationProof
                 ? options
                 : {
                       ...options,
-                      ...(callerTerminationProof === undefined ? {} : {onTerminationProof: callerTerminationProof}),
+                      ...(callerTerminationProof === undefined ? {} : { onTerminationProof: callerTerminationProof }),
                   };
         return runNativeCommandUnderLease(command, args, effectiveOptions, heldLease);
     }
@@ -336,7 +338,7 @@ export async function runNativeCommand(command: string, args: string[], options:
     // Revalidate the caller's lease after scratch-dir creation so a lease that
     // ended or became retained while awaiting disk I/O falls back to a fresh
     // leaf lease without routing the new child's proof to the rejected lease.
-    const {heldLease, callerTerminationProof} = resolveNativeCommandAdmission(options);
+    const { heldLease, callerTerminationProof } = resolveNativeCommandAdmission(options);
     const manifestIndex = args.indexOf('--manifest');
     const manifestPath = manifestIndex < 0 ? undefined : args[manifestIndex + 1];
     let registration: Promise<IManagedProcessRegistration | null> | null = null;
@@ -396,7 +398,7 @@ export async function runNativeCommand(command: string, args: string[], options:
                         pid,
                         hasExited,
                         binaryPath: binaryPath ?? command,
-                        ...(manifestPath === undefined ? {} : {manifestPath}),
+                        ...(manifestPath === undefined ? {} : { manifestPath }),
                         scratchPath,
                     }).catch((error) => {
                         options.log?.('warn', `Could not record managed process pid ${String(pid)}: ${getErrorMessage(error)}`);
@@ -683,7 +685,7 @@ function runNativeCommandCore(command: string, args: string[], options: IRunComm
             abortHandler = () => {
                 requestTermination(abortErrorFromSignal(signal));
             };
-            signal.addEventListener('abort', abortHandler, {once: true});
+            signal.addEventListener('abort', abortHandler, { once: true });
         }
         if (cancelGroup) {
             unregisterCancelGroup = registerCommandCancelHandler(cancelGroup, () => {
@@ -736,9 +738,9 @@ function runNativeCommandCore(command: string, args: string[], options: IRunComm
                 log?.('error', `${context.displayName} timed out after ${timeoutMs}ms${idle}; cmd=${context.displayCommand}`);
                 // The output captured before the deadline, within the byte caps,
                 // travels on the plain timeout error so classification is unchanged.
-                const {stdout, stderr} = output.snapshot();
+                const { stdout, stderr } = output.snapshot();
                 requestTermination(
-                    Object.assign(new Error(`${context.displayName} timed out after ${timeoutMs}ms${idle}`), {stdout, stderr}),
+                    Object.assign(new Error(`${context.displayName} timed out after ${timeoutMs}ms${idle}`), { stdout, stderr }),
                 );
             }, timeoutMs);
         }
@@ -898,7 +900,7 @@ function runNativeCommandCore(command: string, args: string[], options: IRunComm
             // failure to report. A failing input source ends the command.
             proc.stdin.on('error', ignoreLateProcessError);
             pipeline(Readable.from(stdin), proc.stdin).catch((error: unknown) => {
-                const code = (error as {code?: unknown}).code;
+                const code = (error as { code?: unknown }).code;
                 if (code !== 'EPIPE' && code !== 'ERR_STREAM_PREMATURE_CLOSE' && code !== 'ERR_STREAM_DESTROYED') {
                     requestTermination(error instanceof Error ? error : new Error(getErrorMessage(error)));
                 }

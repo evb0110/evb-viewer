@@ -1,20 +1,20 @@
-import {Worker} from 'node:worker_threads';
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {markUnprovenNativeTermination} from '@contracts/nativeErrors';
+import { Worker } from 'node:worker_threads';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { markUnprovenNativeTermination } from '@contracts/nativeErrors';
 import {
     NATIVE_WASM_THREADS_INITIAL_MEMORY_PAGES,
     NATIVE_WASM_THREADS_MAXIMUM_MEMORY_PAGES,
     reportNativeWasmThreadFault,
 } from '@contracts/nativeWasmThreadHost';
-import {isRecord} from '@contracts/runtimeGuards';
-import {loadVerifiedWasmModule} from '@node-runtime/verifiedWasmLoader';
+import { isRecord } from '@contracts/runtimeGuards';
+import { loadVerifiedWasmModule } from '@node-runtime/verifiedWasmLoader';
 import {
     DesktopEngineHostProtocolError,
     type IDesktopEngineGroupAdapter,
     type IDesktopEngineGroupLaneContext,
     type IDesktopEngineGroupLaneInstance,
 } from '@electron/utils/desktopEngineHostProtocol';
-import {SCAN_CLEANUP_ENGINE_MAX_THREADS} from '@electron/features/scan-cleanup/engine/scanCleanupEngineBudget';
+import { SCAN_CLEANUP_ENGINE_MAX_THREADS } from '@electron/features/scan-cleanup/engine/scanCleanupEngineBudget';
 import {
     ScanCleanupEngineError,
     type IScanCleanupEngineHostCallMessage,
@@ -44,7 +44,7 @@ export interface IScanCleanupEngineHostAdapterOptions {
 interface IAdapterWorkerEntry {
     readonly worker: Worker;
     exited: boolean;
-    terminationAttempt: Promise<{proven: boolean; error?: unknown}> | null;
+    terminationAttempt: Promise<{ proven: boolean; error?: unknown }> | null;
 }
 
 interface IValidatedThreadedStartConfig {
@@ -62,7 +62,7 @@ function validateThreadedStartConfig(
         throw new DesktopEngineHostProtocolError(
             context.family,
             'Threaded scan-cleanup lane requires workerData with a valid thread count',
-            {lane: context.lane},
+            { lane: context.lane },
         );
     }
     const rawThreads = workerData.threads;
@@ -75,7 +75,7 @@ function validateThreadedStartConfig(
         throw new DesktopEngineHostProtocolError(
             context.family,
             `Threaded scan-cleanup lane thread count out of range: ${String(rawThreads)}`,
-            {lane: context.lane},
+            { lane: context.lane },
         );
     }
     let maximumMemoryPages: number | undefined;
@@ -90,12 +90,12 @@ function validateThreadedStartConfig(
             throw new DesktopEngineHostProtocolError(
                 context.family,
                 `Threaded scan-cleanup lane maximumMemoryPages out of range: ${String(rawPages)}`,
-                {lane: context.lane},
+                { lane: context.lane },
             );
         }
         maximumMemoryPages = rawPages;
     }
-    return {threads: rawThreads, maximumMemoryPages};
+    return { threads: rawThreads, maximumMemoryPages };
 }
 
 function validateSpawnThreadsDescriptors(spawns: unknown, expectedThreads: number): spawns is IScanCleanupEngineThreadSpawnDescriptor[] {
@@ -107,7 +107,7 @@ function validateSpawnThreadsDescriptors(spawns: unknown, expectedThreads: numbe
         if (!isRecord(item)) {
             return false;
         }
-        const {threadId, startArg} = item;
+        const { threadId, startArg } = item;
         if (
             typeof threadId !== 'number' ||
             !Number.isSafeInteger(threadId) ||
@@ -158,7 +158,7 @@ export function createScanCleanupEngineHostAdapter(options: IScanCleanupEngineHo
 
     return {
         startLane(context: IDesktopEngineGroupLaneContext): IDesktopEngineGroupLaneInstance {
-            const {start, callbacks} = context;
+            const { start, callbacks } = context;
             if (start.kind !== 'scan-cleanup-serial' && start.kind !== 'scan-cleanup-threaded') {
                 throw new DesktopEngineHostProtocolError(context.family, `Scan-cleanup adapter cannot start lane kind "${start.kind}"`, {
                     lane: context.lane,
@@ -170,7 +170,7 @@ export function createScanCleanupEngineHostAdapter(options: IScanCleanupEngineHo
                 throw new DesktopEngineHostProtocolError(
                     context.family,
                     `Lane kind "${start.kind}" requires verified WASM role "${expectedRole}"`,
-                    {lane: context.lane},
+                    { lane: context.lane },
                 );
             }
             const wasmDescriptor = start.wasm;
@@ -229,16 +229,16 @@ export function createScanCleanupEngineHostAdapter(options: IScanCleanupEngineHo
             let teardownPromise: Promise<void> | null = null;
             let unprovenEmitted = false;
 
-            const terminateEntry = (entry: IAdapterWorkerEntry): Promise<{proven: boolean; error?: unknown}> => {
+            const terminateEntry = (entry: IAdapterWorkerEntry): Promise<{ proven: boolean; error?: unknown }> => {
                 if (entry.exited) {
-                    return Promise.resolve({proven: true});
+                    return Promise.resolve({ proven: true });
                 }
                 if (entry.terminationAttempt !== null) {
                     return entry.terminationAttempt;
                 }
-                entry.terminationAttempt = new Promise<{proven: boolean; error?: unknown}>((resolveAttempt) => {
+                entry.terminationAttempt = new Promise<{ proven: boolean; error?: unknown }>((resolveAttempt) => {
                     let done = false;
-                    const settle = (result: {proven: boolean; error?: unknown}) => {
+                    const settle = (result: { proven: boolean; error?: unknown }) => {
                         if (done) {
                             return;
                         }
@@ -246,10 +246,10 @@ export function createScanCleanupEngineHostAdapter(options: IScanCleanupEngineHo
                         entry.worker.off('exit', onExit);
                         resolveAttempt(result);
                     };
-                    const onExit = () => settle({proven: true});
+                    const onExit = () => settle({ proven: true });
                     entry.worker.once('exit', onExit);
                     if (entry.exited) {
-                        settle({proven: true});
+                        settle({ proven: true });
                         return;
                     }
                     Promise.resolve()
@@ -257,11 +257,11 @@ export function createScanCleanupEngineHostAdapter(options: IScanCleanupEngineHo
                         .then(
                             () => {
                                 if (entry.exited) {
-                                    settle({proven: true});
+                                    settle({ proven: true });
                                 }
                             },
                             (error: unknown) => {
-                                settle(entry.exited ? {proven: true} : {proven: false, error});
+                                settle(entry.exited ? { proven: true } : { proven: false, error });
                             },
                         );
                 });
@@ -322,7 +322,7 @@ export function createScanCleanupEngineHostAdapter(options: IScanCleanupEngineHo
                 if (ended || faulted || controllerEntry === null || controllerEntry.exited) {
                     callbacks.emitError(
                         new ScanCleanupEngineError('ENGINE_FAILED', faultReason ?? 'Scan-cleanup engine lane is no longer available'),
-                        {requestId: message.callId},
+                        { requestId: message.callId },
                     );
                     return;
                 }
@@ -349,7 +349,7 @@ export function createScanCleanupEngineHostAdapter(options: IScanCleanupEngineHo
                                 completed: reply.completed,
                                 total: reply.total,
                             } satisfies TScanCleanupEngineHostReply,
-                            {requestId: reply.callId, progress: true},
+                            { requestId: reply.callId, progress: true },
                         );
                         return;
                     }
@@ -369,10 +369,10 @@ export function createScanCleanupEngineHostAdapter(options: IScanCleanupEngineHo
                                     ok: false,
                                     code: reply.code,
                                     error: message,
-                                    ...(reply.nativeErrorCode === undefined ? {} : {nativeErrorCode: reply.nativeErrorCode}),
-                                    ...(reply.faulted === true || faulted ? {faulted: true} : {}),
+                                    ...(reply.nativeErrorCode === undefined ? {} : { nativeErrorCode: reply.nativeErrorCode }),
+                                    ...(reply.faulted === true || faulted ? { faulted: true } : {}),
                                 } satisfies TScanCleanupEngineHostReply,
-                                {requestId: reply.callId},
+                                { requestId: reply.callId },
                             );
                             return;
                         }
@@ -383,7 +383,7 @@ export function createScanCleanupEngineHostAdapter(options: IScanCleanupEngineHo
                                 ok: true,
                                 result: reply.result,
                             } satisfies TScanCleanupEngineHostReply,
-                            {requestId: reply.callId},
+                            { requestId: reply.callId },
                         );
                     }
                 });
@@ -422,7 +422,7 @@ export function createScanCleanupEngineHostAdapter(options: IScanCleanupEngineHo
                     faultReason ??= reason;
                     notifyFaultCell();
                     if (readyEmitted && !ended && !exitedEmitted) {
-                        callbacks.emitReply({type: 'faulted', reason: faultReason} satisfies TScanCleanupEngineHostReply);
+                        callbacks.emitReply({ type: 'faulted', reason: faultReason } satisfies TScanCleanupEngineHostReply);
                         if (activeCallId === null) {
                             void terminateAll(exitCode);
                         }
@@ -457,7 +457,7 @@ export function createScanCleanupEngineHostAdapter(options: IScanCleanupEngineHo
                 }
                 readyEmitted = true;
                 runStartupCleanups();
-                callbacks.emitReady({...details});
+                callbacks.emitReady({ ...details });
                 for (const queued of pendingRuns.splice(0)) {
                     if (ended || faulted) {
                         break;
@@ -466,7 +466,7 @@ export function createScanCleanupEngineHostAdapter(options: IScanCleanupEngineHo
                 }
             };
 
-            const startSerialWorker = (loaded: {module: WebAssembly.Module; sha256: string}) => {
+            const startSerialWorker = (loaded: { module: WebAssembly.Module; sha256: string }) => {
                 const workerPath = context.resolveWorkerPath('scan-cleanup-engine');
                 const workerData: IScanCleanupEngineWorkerData = {
                     module: loaded.module,
@@ -478,7 +478,7 @@ export function createScanCleanupEngineHostAdapter(options: IScanCleanupEngineHo
                         ? options.workerFactories.single(workerPath, workerData)
                         : new Worker(workerPath, {
                               workerData,
-                              ...(start.resourceLimits !== undefined ? {resourceLimits: start.resourceLimits} : {}),
+                              ...(start.resourceLimits !== undefined ? { resourceLimits: start.resourceLimits } : {}),
                           });
                 } catch (error) {
                     failAndTerminate(new ScanCleanupEngineError('ENGINE_UNAVAILABLE', getErrorMessage(error)), 1);
@@ -544,14 +544,14 @@ export function createScanCleanupEngineHostAdapter(options: IScanCleanupEngineHo
                 });
             };
 
-            const startThreadedWorkers = (loaded: {module: WebAssembly.Module; sha256: string}) => {
+            const startThreadedWorkers = (loaded: { module: WebAssembly.Module; sha256: string }) => {
                 const controllerWorkerPath = context.resolveWorkerPath('scan-cleanup-engine-threads-controller');
                 const threadWorkerPath = context.resolveWorkerPath('scan-cleanup-engine-thread');
                 const controllerWorkerData: IScanCleanupEngineThreadsControllerWorkerData = {
                     module: loaded.module,
                     moduleSha256: loaded.sha256,
                     threads,
-                    ...(threadedConfig?.maximumMemoryPages === undefined ? {} : {maximumMemoryPages: threadedConfig.maximumMemoryPages}),
+                    ...(threadedConfig?.maximumMemoryPages === undefined ? {} : { maximumMemoryPages: threadedConfig.maximumMemoryPages }),
                 };
 
                 let controllerWorker: Worker;
@@ -560,7 +560,7 @@ export function createScanCleanupEngineHostAdapter(options: IScanCleanupEngineHo
                         ? options.workerFactories.controller(controllerWorkerPath, controllerWorkerData)
                         : new Worker(controllerWorkerPath, {
                               workerData: controllerWorkerData,
-                              ...(start.resourceLimits !== undefined ? {resourceLimits: start.resourceLimits} : {}),
+                              ...(start.resourceLimits !== undefined ? { resourceLimits: start.resourceLimits } : {}),
                           });
                 } catch (error) {
                     failAndTerminate(new ScanCleanupEngineError('ENGINE_UNAVAILABLE', getErrorMessage(error)), 1);
@@ -653,7 +653,7 @@ export function createScanCleanupEngineHostAdapter(options: IScanCleanupEngineHo
                                     ? options.workerFactories.thread(threadWorkerPath, threadWorkerData)
                                     : new Worker(threadWorkerPath, {
                                           workerData: threadWorkerData,
-                                          ...(start.resourceLimits !== undefined ? {resourceLimits: start.resourceLimits} : {}),
+                                          ...(start.resourceLimits !== undefined ? { resourceLimits: start.resourceLimits } : {}),
                                       });
                             } catch (error) {
                                 failAndTerminate(
@@ -826,7 +826,7 @@ export function createScanCleanupEngineHostAdapter(options: IScanCleanupEngineHo
                             new DesktopEngineHostProtocolError(context.family, 'Invalid scan-cleanup engine call message', {
                                 lane: context.lane,
                             }),
-                            {requestId: runOptions?.requestId},
+                            { requestId: runOptions?.requestId },
                         );
                         return;
                     }

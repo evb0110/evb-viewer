@@ -2,27 +2,27 @@ import type {
     IDocumentNavigationRequest,
     IDocumentNavigationTicket,
 } from '@app/modules/document-viewer/navigation/documentNavigationRequest';
-import type {HTMLAttributes, Ref, ShallowRef, StyleValue} from 'vue';
+import type { HTMLAttributes, Ref, ShallowRef, StyleValue } from 'vue';
 import {
     createDocumentPageSlotRegistry,
     type IDocumentPageSlotRegistry,
 } from '@app/modules/document-viewer/page-slots/createDocumentPageSlotRegistry';
-import type {IDocumentPageSource, TDocumentPageSourceKind} from '@app/modules/document-viewer/source/documentPageSource';
-import {workspaceSurfaceBudgetController} from '@app/modules/document-viewer/runtime/workspaceSurfaceBudgetController';
+import type { IDocumentPageSource, TDocumentPageSourceKind } from '@app/modules/document-viewer/source/documentPageSource';
+import { workspaceSurfaceBudgetController } from '@app/modules/document-viewer/runtime/workspaceSurfaceBudgetController';
 import {
     createDocumentViewportWritePort,
     type IDocumentViewportWritePort,
 } from '@app/modules/document-viewer/runtime/documentViewportWritePort';
-import {createDocumentViewerRenderCoordinator} from '@app/modules/document-viewer/runtime/createDocumentViewerRenderCoordinator';
+import { createDocumentViewerRenderCoordinator } from '@app/modules/document-viewer/runtime/createDocumentViewerRenderCoordinator';
 import {
     createDocumentOpenSurfaceSession,
     isDocumentOpenEmptySurfaceTransition,
     type IDocumentOpenSurfaceSession,
     resolveDocumentViewportCurrentPage,
 } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
-import type {IDocumentWheelInteraction} from '@app/modules/document-viewer/input/documentWheelInteraction';
-import type {IDocumentViewportFlingBackdrop} from '@app/modules/document-viewer/runtime/documentViewportFlingBackdrop';
-import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
+import type { IDocumentWheelInteraction } from '@app/modules/document-viewer/input/documentWheelInteraction';
+import type { IDocumentViewportFlingBackdrop } from '@app/modules/document-viewer/runtime/documentViewportFlingBackdrop';
+import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
 
 export interface IDocumentViewerRuntime {
     readonly instanceId: string;
@@ -51,7 +51,7 @@ export interface IDocumentViewerRuntime {
     dispatchViewportWheel(interaction: IDocumentWheelInteraction): void;
     dispatchViewportEvent(type: TDocumentViewportEventType, event?: Event): void;
     navigate(request: IDocumentNavigationRequest): IDocumentNavigationTicket | null;
-    observePage(pageNumber: number, options?: {supersedeNavigation?: boolean}): number;
+    observePage(pageNumber: number, options?: { supersedeNavigation?: boolean }): number;
 }
 
 export type TDocumentViewportEventType =
@@ -117,7 +117,7 @@ export function createDocumentViewerRuntime(
     const source = shallowRef<IDocumentPageSource | null>(null);
     const viewportElement = shallowRef<HTMLElement | null>(null);
     // An intent begun for one source must not land on its successor.
-    const viewportWritePort = createDocumentViewportWritePort({readSource: () => source.value});
+    const viewportWritePort = createDocumentViewportWritePort({ readSource: () => source.value });
     const viewportFeature = shallowRef<IDocumentViewportFeatureBinding | null>(null);
     const viewportClass = computed(() => viewportFeature.value?.getClass() ?? '');
     const viewportStyle = computed(() => viewportFeature.value?.getStyle() ?? {});

@@ -1,6 +1,6 @@
-import {isNil, isString} from 'es-toolkit/predicate';
-import {trim} from 'es-toolkit/string';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
+import { isNil, isString } from 'es-toolkit/predicate';
+import { trim } from 'es-toolkit/string';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 
 export const MAX_IPC_PATH_LENGTH = 4_096;
 

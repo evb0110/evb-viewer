@@ -1,4 +1,4 @@
-import type {IScanCleanupPreviewRequest} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type { IScanCleanupPreviewRequest } from '@contracts/scan-cleanup/electronApiScanCleanup';
 
 /**
  * Without a matched page size a preview reads only its own page's exception
@@ -18,13 +18,13 @@ export function narrowScanCleanupPreviewRequestToPage<
     const pageKey = String(request.pageNumber);
     const override = request.options.pageOverrides[pageKey];
     const layout = request.layoutByPage?.[pageKey];
-    const {detectionResultStoreId: _detectionResultStoreId, pagePlanEvidenceByPage: _pagePlanEvidenceByPage, ...rest} = request;
+    const { detectionResultStoreId: _detectionResultStoreId, pagePlanEvidenceByPage: _pagePlanEvidenceByPage, ...rest } = request;
     return {
         ...rest,
         options: {
             ...request.options,
-            pageOverrides: override === undefined ? {} : {[pageKey]: override},
+            pageOverrides: override === undefined ? {} : { [pageKey]: override },
         },
-        ...(request.layoutByPage === undefined ? {} : {layoutByPage: layout === undefined ? {} : {[pageKey]: layout}}),
+        ...(request.layoutByPage === undefined ? {} : { layoutByPage: layout === undefined ? {} : { [pageKey]: layout } }),
     } as TRequest;
 }

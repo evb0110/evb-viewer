@@ -1,4 +1,4 @@
-import type {IDocumentPageLabelRange, IDocumentPageRange, TDocumentPageLabelLookup} from '@pdf-core/pdfPageLabels';
+import type { IDocumentPageLabelRange, IDocumentPageRange, TDocumentPageLabelLookup } from '@pdf-core/pdfPageLabels';
 import {
     buildPageLabelsFromRanges,
     buildPageLabelSegments,
@@ -6,7 +6,7 @@ import {
     formatPageLabelForDisplay,
     isImplicitDefaultPageLabels,
 } from '@pdf-core/pdfPageLabels';
-import {pageLabelMatchesText} from '@pdf-core/pdfPageLabelFormatting';
+import { pageLabelMatchesText } from '@pdf-core/pdfPageLabelFormatting';
 
 /**
  * The viewer requests page labels as a whole array. Keep that shape only for the
@@ -16,7 +16,12 @@ import {pageLabelMatchesText} from '@pdf-core/pdfPageLabelFormatting';
 export const PAGE_LABEL_SMALL_COMPATIBILITY_MAX_PAGES = 200;
 export const PAGE_LABEL_DENSE_READ_MAX_PAGES = 100_000;
 
-export type {IDocumentPageLabelModel, IDocumentPageLabelRange, IDocumentPageRange, TDocumentPageLabelLookup} from '@pdf-core/pdfPageLabels';
+export type {
+    IDocumentPageLabelModel,
+    IDocumentPageLabelRange,
+    IDocumentPageRange,
+    TDocumentPageLabelLookup,
+} from '@pdf-core/pdfPageLabels';
 export {
     applyPageLabelRange,
     applySparsePageLabelUpdates,

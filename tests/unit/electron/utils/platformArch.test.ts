@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {resolvePlatformArch} from '@electron/utils/platformArch';
+import { describe, expect, it } from 'vitest';
+import { resolvePlatformArch } from '@electron/utils/platformArch';
 
 describe('platform/arch resolution', () => {
     it('throws for unsupported platform values', () => {

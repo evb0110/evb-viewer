@@ -2,27 +2,27 @@
 
 import type * as TViMockOriginalModule from '@app/modules/document-viewer/source/createDjvuPageSource';
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {computed, createApp, defineComponent, h, nextTick, provide, ref, shallowRef, watch, type Ref} from 'vue';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { computed, createApp, defineComponent, h, nextTick, provide, ref, shallowRef, watch, type Ref } from 'vue';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
 import DocumentPageSourceFeaturePack from '@app/modules/document-viewer/page-source-renderer/DocumentPageSourceFeaturePack.vue';
 import * as pageSourceState from '@app/modules/document-viewer/page-source-renderer/documentPageSourceFeaturePackState';
-import {useDocumentOpenVisualSettle} from '@app/modules/workspace-shell/composables/useDocumentOpenVisualSettle';
+import { useDocumentOpenVisualSettle } from '@app/modules/workspace-shell/composables/useDocumentOpenVisualSettle';
 import {
     createDocumentOpenSurfaceSession,
     type IDocumentOpenSurfaceSession,
 } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
-import {createDocumentViewerRuntime, documentViewerRuntimeKey} from '@app/modules/document-viewer/public';
-import {createPageNavigationRequest, type IDocumentPageSource} from '@app/modules/document-viewer/public';
-import type {IDocumentViewerExpose} from '@app/modules/pdf-viewer/public';
+import { createDocumentViewerRuntime, documentViewerRuntimeKey } from '@app/modules/document-viewer/public';
+import { createPageNavigationRequest, type IDocumentPageSource } from '@app/modules/document-viewer/public';
+import type { IDocumentViewerExpose } from '@app/modules/pdf-viewer/public';
 
 const mocks = vi.hoisted(() => ({
     createDjvuPagePreviewSourceFromPath: vi.fn(),
     createDjvuPageSource: vi.fn(),
 }));
 
-vi.mock('@app/platform/browser-api/public', () => ({createDjvuPagePreviewSourceFromPath: mocks.createDjvuPagePreviewSourceFromPath}));
+vi.mock('@app/platform/browser-api/public', () => ({ createDjvuPagePreviewSourceFromPath: mocks.createDjvuPagePreviewSourceFromPath }));
 vi.mock('@app/modules/document-viewer/source/createDjvuPageSource', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     createDjvuPageSource: mocks.createDjvuPageSource,
@@ -80,7 +80,7 @@ function createFeaturePackHost(
         setup() {
             const authority = createDocumentViewerRuntime(ref('djvu'), surface);
             const totalPages = ref(0);
-            const featurePack = shallowRef<(IDocumentViewerExpose & {isDocumentLoading?: () => boolean}) | null>(null);
+            const featurePack = shallowRef<(IDocumentViewerExpose & { isDocumentLoading?: () => boolean }) | null>(null);
             // The shell reads the renderer's loading live from what it exposes.
             const isLoading = computed(() => featurePack.value?.isDocumentLoading?.() ?? false);
             const settle = useDocumentOpenVisualSettle({
@@ -170,13 +170,13 @@ async function flushOpeningFrame() {
 
 describe('DocumentPageSourceFeaturePack concurrent open surfaces', () => {
     it.each([
-        {scenario: 'no required target renders', isActive: false},
-        {scenario: 'the navigation ticket retires before commit', isActive: true},
-    ])('settles the DjVu visual when $scenario', async ({isActive}) => {
-        vi.useFakeTimers({toFake: ['requestAnimationFrame', 'cancelAnimationFrame']});
+        { scenario: 'no required target renders', isActive: false },
+        { scenario: 'the navigation ticket retires before commit', isActive: true },
+    ])('settles the DjVu visual when $scenario', async ({ isActive }) => {
+        vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
         layOutLoadedPages(false);
         const documentRef = '/documents/unpresented.djvu' as TDocumentRef;
-        mocks.createDjvuPagePreviewSourceFromPath.mockResolvedValue({path: documentRef});
+        mocks.createDjvuPagePreviewSourceFromPath.mockResolvedValue({ path: documentRef });
         mocks.createDjvuPageSource.mockResolvedValue(createPageSource(documentRef, 2));
         const surface = createDocumentOpenSurfaceSession();
         surface.begin(
@@ -193,7 +193,7 @@ describe('DocumentPageSourceFeaturePack concurrent open surfaces', () => {
         }
 
         let visual: boolean | 'pending' = 'pending';
-        const {createDocumentPageSourceOpenJob} = pageSourceState;
+        const { createDocumentPageSourceOpenJob } = pageSourceState;
         vi.spyOn(pageSourceState, 'createDocumentPageSourceOpenJob').mockImplementation(() => {
             const job = createDocumentPageSourceOpenJob();
             void job.visual.then((result) => {
@@ -207,7 +207,7 @@ describe('DocumentPageSourceFeaturePack concurrent open surfaces', () => {
         const root = document.createElement('div');
         document.body.append(root);
         const app = createApp(createFeaturePackHost(surface, documentRef, errors, settle, ref(false), ref(isActive)));
-        app.component('USkeleton', defineComponent({setup: () => () => h('span')}));
+        app.component('USkeleton', defineComponent({ setup: () => () => h('span') }));
         app.component(
             'UButton',
             defineComponent({
@@ -227,8 +227,8 @@ describe('DocumentPageSourceFeaturePack concurrent open surfaces', () => {
                 expect(image?.isConnected).toBe(true);
                 expect(visual).toBe('pending');
                 const ticket = surface.navigationTicket.value!;
-                expect(surface.reportNavigation(ticket, {kind: 'abandoned', by: 'user-input'})).toBe(true);
-                await expect(ticket.finished).resolves.toEqual({kind: 'superseded', by: 'user-input'});
+                expect(surface.reportNavigation(ticket, { kind: 'abandoned', by: 'user-input' })).toBe(true);
+                await expect(ticket.finished).resolves.toEqual({ kind: 'superseded', by: 'user-input' });
                 await flushOpeningFrame();
             } else {
                 expect(image).toBeNull();
@@ -243,7 +243,7 @@ describe('DocumentPageSourceFeaturePack concurrent open surfaces', () => {
 
     it('opens a DjVu at the page its opening was sent to before the source arrived, not at page 1', async () => {
         layOutLoadedPages();
-        mocks.createDjvuPagePreviewSourceFromPath.mockImplementation(async (path: TDocumentRef) => ({path}));
+        mocks.createDjvuPagePreviewSourceFromPath.mockImplementation(async (path: TDocumentRef) => ({ path }));
         mocks.createDjvuPageSource.mockImplementation(async (path: TDocumentRef) => createPageSource(path, 5));
         const documentRef = '/documents/remembered.djvu' as TDocumentRef;
         const surface = createDocumentOpenSurfaceSession();
@@ -266,13 +266,13 @@ describe('DocumentPageSourceFeaturePack concurrent open surfaces', () => {
                     committedPages.push(page);
                 }
             },
-            {flush: 'sync'},
+            { flush: 'sync' },
         );
         const settle = createWorkspaceOpenSettleHarness();
         const root = document.createElement('div');
         document.body.append(root);
         const app = createApp(createFeaturePackHost(surface, documentRef, ref<unknown[]>([]), settle, ref(false)));
-        app.component('USkeleton', defineComponent({setup: () => () => h('span')}));
+        app.component('USkeleton', defineComponent({ setup: () => () => h('span') }));
         app.component(
             'UButton',
             defineComponent({
@@ -299,7 +299,7 @@ describe('DocumentPageSourceFeaturePack concurrent open surfaces', () => {
         layOutLoadedPages();
         const documentRef = '/documents/reopened.djvu' as TDocumentRef;
         const source = createPageSource(documentRef);
-        mocks.createDjvuPagePreviewSourceFromPath.mockImplementation(async (path: TDocumentRef) => ({path}));
+        mocks.createDjvuPagePreviewSourceFromPath.mockImplementation(async (path: TDocumentRef) => ({ path }));
         mocks.createDjvuPageSource.mockResolvedValue(source);
         const surface = createDocumentOpenSurfaceSession();
         surface.begin({
@@ -312,7 +312,7 @@ describe('DocumentPageSourceFeaturePack concurrent open surfaces', () => {
         const root = document.createElement('div');
         document.body.append(root);
         const app = createApp(createFeaturePackHost(surface, documentRef, errors, settle, ref(false)));
-        app.component('USkeleton', defineComponent({setup: () => () => h('span')}));
+        app.component('USkeleton', defineComponent({ setup: () => () => h('span') }));
         app.component(
             'UButton',
             defineComponent({
@@ -386,7 +386,7 @@ describe('DocumentPageSourceFeaturePack concurrent open surfaces', () => {
             };
         });
         const successorSources: IDocumentPageSource[] = [];
-        mocks.createDjvuPagePreviewSourceFromPath.mockImplementation(async (path: TDocumentRef) => ({path}));
+        mocks.createDjvuPagePreviewSourceFromPath.mockImplementation(async (path: TDocumentRef) => ({ path }));
         mocks.createDjvuPageSource.mockImplementation(async (path: TDocumentRef) => {
             if (path === predecessorRef) {
                 return predecessorSource;
@@ -438,7 +438,7 @@ describe('DocumentPageSourceFeaturePack concurrent open surfaces', () => {
                 setup: () => () => (activeTab.value === 'predecessor' ? h(PredecessorHost) : showSuccessor.value ? h(SuccessorHost) : null),
             }),
         );
-        app.component('USkeleton', defineComponent({setup: () => () => h('span')}));
+        app.component('USkeleton', defineComponent({ setup: () => () => h('span') }));
         app.component(
             'UButton',
             defineComponent({

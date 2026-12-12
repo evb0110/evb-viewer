@@ -1,10 +1,10 @@
-import {app} from 'electron';
-import {readFile, rm, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
+import { app } from 'electron';
+import { readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import * as v from 'valibot';
-import {isErrnoException} from '@contracts/runtimeGuards';
-import {atomicReplace, makeSiblingTempPath, recoverWindowsAtomicReplace} from '@electron/utils/atomicReplace';
-import {normalizeVersion} from '@electron/updates/versionCompare';
+import { isErrnoException } from '@contracts/runtimeGuards';
+import { atomicReplace, makeSiblingTempPath, recoverWindowsAtomicReplace } from '@electron/utils/atomicReplace';
+import { normalizeVersion } from '@electron/updates/versionCompare';
 
 const updateHealthMarkerSchema = v.object({
     version: v.literal(1),
@@ -52,7 +52,7 @@ async function readMarker() {
         }
     }
     try {
-        const parsed = v.safeParse(updateHealthMarkerSchema, JSON.parse(content) as unknown, {abortEarly: true});
+        const parsed = v.safeParse(updateHealthMarkerSchema, JSON.parse(content) as unknown, { abortEarly: true });
         return parsed.success ? parsed.output : null;
     } catch {
         return null;
@@ -104,7 +104,7 @@ async function removeMarker() {
     if (process.platform === 'win32') {
         await recoverWindowsAtomicReplace(markerPath);
     }
-    await rm(markerPath, {force: true});
+    await rm(markerPath, { force: true });
 }
 
 export async function markPendingUpdateHealthy(currentVersion: string) {

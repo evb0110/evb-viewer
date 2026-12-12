@@ -1,14 +1,14 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createServer, request as createHttpRequest} from 'node:http';
-import type {IncomingMessage, Server} from 'node:http';
-import {connect as createNetConnection} from 'node:net';
-import type {AddressInfo} from 'node:net';
-import {isAbortError} from '@contracts/isAbortError';
-import {createHttpHandler} from '@electron/features/agent/mcp/createHttpHandler';
-import {abortAssistantToolRequestsForBinding} from '@electron/features/agent/mcpServer';
-import type {IAssistantSessionScopeBinding} from '@electron/features/agent/assistantMcpSessionScope';
-import type {IProcessMcpRequestOptions} from '@electron/features/agent/mcp/mcpServerCore';
-import {requireTabId} from '@contracts/windowTabs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createServer, request as createHttpRequest } from 'node:http';
+import type { IncomingMessage, Server } from 'node:http';
+import { connect as createNetConnection } from 'node:net';
+import type { AddressInfo } from 'node:net';
+import { isAbortError } from '@contracts/isAbortError';
+import { createHttpHandler } from '@electron/features/agent/mcp/createHttpHandler';
+import { abortAssistantToolRequestsForBinding } from '@electron/features/agent/mcpServer';
+import type { IAssistantSessionScopeBinding } from '@electron/features/agent/assistantMcpSessionScope';
+import type { IProcessMcpRequestOptions } from '@electron/features/agent/mcp/mcpServerCore';
+import { requireTabId } from '@contracts/windowTabs';
 
 const servers: Server[] = [];
 
@@ -84,41 +84,41 @@ describe('createHttpHandler', () => {
         });
 
         expect(response.status).toBe(401);
-        expect(await response.json()).toEqual({error: 'Unauthorized.'});
+        expect(await response.json()).toEqual({ error: 'Unauthorized.' });
     });
 
     it('accepts authorized JSON-RPC requests', async () => {
-        const url = await listen(createHttpHandler(createOptions(), {bearerToken: 'secret'}));
+        const url = await listen(createHttpHandler(createOptions(), { bearerToken: 'secret' }));
 
         const response = await fetch(url, {
             method: 'POST',
-            headers: {Authorization: 'Bearer secret'},
+            headers: { Authorization: 'Bearer secret' },
             body: JSON.stringify({
                 jsonrpc: '2.0',
                 id: 1,
                 method: 'tools/list',
             }),
         });
-        const body = (await response.json()) as {result?: unknown};
+        const body = (await response.json()) as { result?: unknown };
 
         expect(response.status).toBe(200);
         expect(JSON.stringify(body.result)).toContain('evb_workspace_snapshot');
     });
 
     it.each(['한'])('rejects an authorized %s body over one MiB despite its shorter UTF-16 length', async (character) => {
-        const url = await listen(createHttpHandler(createOptions(), {bearerToken: 'secret'}));
+        const url = await listen(createHttpHandler(createOptions(), { bearerToken: 'secret' }));
         const body = JSON.stringify({
             jsonrpc: '2.0',
             id: 1,
             method: 'tools/list',
-            params: {padding: character.repeat(400_000)},
+            params: { padding: character.repeat(400_000) },
         });
         expect(body.length).toBeLessThan(1024 * 1024);
         expect(Buffer.byteLength(body)).toBeGreaterThan(1024 * 1024);
         await expect(
             fetch(url, {
                 method: 'POST',
-                headers: {Authorization: 'Bearer secret'},
+                headers: { Authorization: 'Bearer secret' },
                 body,
             }),
         ).rejects.toThrow();
@@ -131,7 +131,7 @@ describe('createHttpHandler', () => {
             await new Promise<void>((resolve) => setImmediate(resolve));
             return {};
         });
-        const url = await listen(createHttpHandler(options, {bearerToken: 'secret'}), (request) => {
+        const url = await listen(createHttpHandler(options, { bearerToken: 'secret' }), (request) => {
             request.on('data', () => events.push('data'));
             request.on('end', () => events.push('end'));
             request.on('close', () => events.push('close'));
@@ -139,7 +139,7 @@ describe('createHttpHandler', () => {
 
         const response = await fetch(url, {
             method: 'POST',
-            headers: {Authorization: 'Bearer secret'},
+            headers: { Authorization: 'Bearer secret' },
             body: JSON.stringify({
                 jsonrpc: '2.0',
                 id: 1,
@@ -163,7 +163,7 @@ describe('createHttpHandler', () => {
             resolveClosed = resolve;
         });
         const options = createOptions();
-        const url = await listen(createHttpHandler(options, {bearerToken: 'secret'}), (request) => {
+        const url = await listen(createHttpHandler(options, { bearerToken: 'secret' }), (request) => {
             request.on('data', () => events.push('data'));
             request.on('aborted', () => events.push('aborted'));
             request.on('close', () => {
@@ -238,7 +238,7 @@ describe('createHttpHandler', () => {
             receivedSignal = signal;
             started.resolve(undefined);
             await new Promise<void>((_resolve, reject) => {
-                signal?.addEventListener('abort', () => reject(signal.reason), {once: true});
+                signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
             });
             operationStarted = true;
             return {};
@@ -252,14 +252,14 @@ describe('createHttpHandler', () => {
         );
         const request = fetch(url, {
             method: 'POST',
-            headers: {Authorization: 'Bearer secret'},
+            headers: { Authorization: 'Bearer secret' },
             body: JSON.stringify({
                 jsonrpc: '2.0',
                 id: 1,
                 method: 'tools/call',
                 params: {
                     name: 'evb_inspect_document_text',
-                    arguments: {tabId: 'tab-1'},
+                    arguments: { tabId: 'tab-1' },
                 },
             }),
         });
@@ -268,14 +268,14 @@ describe('createHttpHandler', () => {
         expect(abortAssistantToolRequestsForBinding(activeRequestControllers, binding, 'Reset canceled the request')).toBe(1);
         const response = await request;
         expect(response.status).toBe(200);
-        expect(await response.json()).toMatchObject({result: {isError: true}});
+        expect(await response.json()).toMatchObject({ result: { isError: true } });
         expect(receivedSignal?.aborted).toBe(true);
         expect(operationStarted).toBe(false);
         expect(activeRequestControllers).toHaveLength(0);
     });
 
     it('rejects browser-origin requests unless explicitly allowed', async () => {
-        const url = await listen(createHttpHandler(createOptions(), {bearerToken: 'secret'}));
+        const url = await listen(createHttpHandler(createOptions(), { bearerToken: 'secret' }));
 
         const response = await fetch(url, {
             method: 'POST',
@@ -291,13 +291,13 @@ describe('createHttpHandler', () => {
         });
 
         expect(response.status).toBe(403);
-        expect(await response.json()).toEqual({error: 'Browser-origin MCP requests are not allowed.'});
+        expect(await response.json()).toEqual({ error: 'Browser-origin MCP requests are not allowed.' });
     });
 
     it('rejects oversized JSON-RPC batches before processing', async () => {
         const options = createOptions();
-        const url = await listen(createHttpHandler(options, {bearerToken: 'secret'}));
-        const batch = Array.from({length: 33}, (_, index) => ({
+        const url = await listen(createHttpHandler(options, { bearerToken: 'secret' }));
+        const batch = Array.from({ length: 33 }, (_, index) => ({
             jsonrpc: '2.0',
             id: index + 1,
             method: index === 0 ? 'tools/call' : 'tools/list',
@@ -313,7 +313,7 @@ describe('createHttpHandler', () => {
 
         const response = await fetch(url, {
             method: 'POST',
-            headers: {Authorization: 'Bearer secret'},
+            headers: { Authorization: 'Bearer secret' },
             body: JSON.stringify(batch),
         });
         const error = getErrorRecord(await response.json());
@@ -347,18 +347,18 @@ describe('createHttpHandler', () => {
             receivedSignal = signal;
             started.resolve(undefined);
             await new Promise<void>((_resolve, reject) => {
-                signal?.addEventListener('abort', () => reject(signal.reason), {once: true});
+                signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
             });
             return {};
         });
-        const url = await listen(createHttpHandler(options, {bearerToken: 'secret'}));
+        const url = await listen(createHttpHandler(options, { bearerToken: 'secret' }));
         const body = JSON.stringify({
             jsonrpc: '2.0',
             id: 1,
             method: 'tools/call',
             params: {
                 name: 'evb_inspect_document_text',
-                arguments: {tabId: 'tab-1'},
+                arguments: { tabId: 'tab-1' },
             },
         });
         const parsed = new URL(url);

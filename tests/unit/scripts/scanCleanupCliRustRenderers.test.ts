@@ -1,17 +1,17 @@
-import {mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import {decode as decodePng} from 'fast-png';
-import {degrees, PDFDocument, PDFName, PDFNumber, rgb} from 'pdf-lib';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {readPngDimensions, readPpmDimensions} from '@evb/scan-cleanup/core/rasterLayerDimensions';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { decode as decodePng } from 'fast-png';
+import { degrees, PDFDocument, PDFName, PDFNumber, rgb } from 'pdf-lib';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readPngDimensions, readPpmDimensions } from '@evb/scan-cleanup/core/rasterLayerDimensions';
 import * as pageOpsWasmRunner from '@node-runtime/pdfPageOpsWasmRunner';
-import {CLI_RUST_RASTER_IDENTITY, createCliRustRenderers} from '@scripts/scanCleanupCliAdapters';
+import { CLI_RUST_RASTER_IDENTITY, createCliRustRenderers } from '@scripts/scanCleanupCliAdapters';
 
-vi.mock('@node-runtime/pdfPageOpsWasmRunner', {spy: true});
+vi.mock('@node-runtime/pdfPageOpsWasmRunner', { spy: true });
 
 const REPO_ROOT = resolve('.');
-const DUMMY_PATHS = {pdftoppmBinary: 'pdf-raster-host'};
+const DUMMY_PATHS = { pdftoppmBinary: 'pdf-raster-host' };
 const noopLog = () => undefined;
 
 const tempDirs: string[] = [];
@@ -22,7 +22,7 @@ async function makeTempDir(prefix: string): Promise<string> {
     return dir;
 }
 
-function parsePpmRgb(bytes: Buffer): {width: number; height: number; rgb: Uint8Array} {
+function parsePpmRgb(bytes: Buffer): { width: number; height: number; rgb: Uint8Array } {
     let newlines = 0;
     let offset = 0;
     while (offset < bytes.length && newlines < 3) {
@@ -38,7 +38,7 @@ function parsePpmRgb(bytes: Buffer): {width: number; height: number; rgb: Uint8A
     const height = Number(headerTokens[2]);
     const rgbBytes = new Uint8Array(bytes.buffer, bytes.byteOffset + offset, bytes.byteLength - offset);
     expect(rgbBytes.byteLength).toBe(width * height * 3);
-    return {width, height, rgb: rgbBytes};
+    return { width, height, rgb: rgbBytes };
 }
 
 function rgbAt(rgbBytes: Uint8Array, width: number, x: number, y: number): [number, number, number] {
@@ -53,7 +53,7 @@ function pngRgbAt(decoded: ReturnType<typeof decodePng>, x: number, y: number): 
 
 afterEach(async () => {
     vi.clearAllMocks();
-    await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, {recursive: true, force: true})));
+    await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
 describe('CLI Rust PDF renderers (op54 + op55 tile)', () => {
@@ -67,8 +67,8 @@ describe('CLI Rust PDF renderers (op54 + op55 tile)', () => {
         const doc = await PDFDocument.create();
         const page = doc.addPage([100, 200]);
         // Top-left (PDF y: 100..200, x: 0..50): red; bottom-right (PDF y: 0..100, x: 50..100): blue.
-        page.drawRectangle({x: 0, y: 100, width: 50, height: 100, color: rgb(1, 0, 0)});
-        page.drawRectangle({x: 50, y: 0, width: 50, height: 100, color: rgb(0, 0, 1)});
+        page.drawRectangle({ x: 0, y: 100, width: 50, height: 100, color: rgb(1, 0, 0) });
+        page.drawRectangle({ x: 50, y: 0, width: 50, height: 100, color: rgb(0, 0, 1) });
         await writeFile(pdfPath, await doc.save());
 
         const renderers = createCliRustRenderers(REPO_ROOT);
@@ -86,9 +86,9 @@ describe('CLI Rust PDF renderers (op54 + op55 tile)', () => {
                 height: 40,
             });
 
-            expect(await readPpmDimensions(ppmPath)).toEqual({width: 100, height: 200, isColor: true});
-            expect(await readPngDimensions(pngPath)).toEqual({width: 100, height: 200});
-            expect(await readPpmDimensions(cropPath)).toEqual({width: 30, height: 40, isColor: true});
+            expect(await readPpmDimensions(ppmPath)).toEqual({ width: 100, height: 200, isColor: true });
+            expect(await readPngDimensions(pngPath)).toEqual({ width: 100, height: 200 });
+            expect(await readPpmDimensions(cropPath)).toEqual({ width: 30, height: 40, isColor: true });
 
             const full = parsePpmRgb(await readFile(ppmPath));
             const crop = parsePpmRgb(await readFile(cropPath));
@@ -117,9 +117,9 @@ describe('CLI Rust PDF renderers (op54 + op55 tile)', () => {
             const tileRequests = vi
                 .mocked(pageOpsWasmRunner.executeDesktopPageOpsRequest)
                 .mock.calls.filter(([, req]) => req.kind === 'decodePageImage')
-                .map(([, req]) => (req as {request: unknown}).request);
+                .map(([, req]) => (req as { request: unknown }).request);
             for (const req of tileRequests) {
-                expect(req).toMatchObject({box: 'view', intent: 'none', opaque: true});
+                expect(req).toMatchObject({ box: 'view', intent: 'none', opaque: true });
             }
 
             // Atomic staging must leave no leftover *.tmp files in the output directory.
@@ -136,8 +136,8 @@ describe('CLI Rust PDF renderers (op54 + op55 tile)', () => {
         const doc = await PDFDocument.create();
         const page = doc.addPage([120, 120]);
         // Outer green band in MediaBox (0..20), inner red square inside CropBox (20..100).
-        page.drawRectangle({x: 0, y: 0, width: 120, height: 120, color: rgb(0, 1, 0)});
-        page.drawRectangle({x: 20, y: 20, width: 80, height: 80, color: rgb(1, 0, 0)});
+        page.drawRectangle({ x: 0, y: 0, width: 120, height: 120, color: rgb(0, 1, 0) });
+        page.drawRectangle({ x: 20, y: 20, width: 80, height: 80, color: rgb(1, 0, 0) });
         page.setCropBox(20, 20, 80, 80);
         await writeFile(pdfPath, await doc.save());
 
@@ -175,10 +175,10 @@ describe('CLI Rust PDF renderers (op54 + op55 tile)', () => {
             const viewImg = parsePpmRgb(await readFile(viewPath));
             const mediaImg = parsePpmRgb(await readFile(mediaPath));
 
-            expect({width: viewImg.width, height: viewImg.height}).toEqual({width: 80, height: 80});
+            expect({ width: viewImg.width, height: viewImg.height }).toEqual({ width: 80, height: 80 });
             expect(rgbAt(viewImg.rgb, viewImg.width, 5, 5)).toEqual([255, 0, 0]);
 
-            expect({width: mediaImg.width, height: mediaImg.height}).toEqual({width: 120, height: 120});
+            expect({ width: mediaImg.width, height: mediaImg.height }).toEqual({ width: 120, height: 120 });
             expect(rgbAt(mediaImg.rgb, mediaImg.width, 5, 5)).toEqual([0, 255, 0]);
             expect(rgbAt(mediaImg.rgb, mediaImg.width, 60, 60)).toEqual([255, 0, 0]);
 
@@ -196,18 +196,18 @@ describe('CLI Rust PDF renderers (op54 + op55 tile)', () => {
     });
 
     it.each([
-        {rotation: 0 as const, expectedDims: {width: 80, height: 120}, redPoint: [10, 10] as const},
-        {rotation: 90 as const, expectedDims: {width: 120, height: 80}, redPoint: [110, 10] as const},
-        {rotation: 180 as const, expectedDims: {width: 80, height: 120}, redPoint: [70, 110] as const},
-        {rotation: 270 as const, expectedDims: {width: 120, height: 80}, redPoint: [10, 70] as const},
-    ])('honors page rotation $rotation and non-zero MediaBox origin', async ({rotation, expectedDims, redPoint}) => {
+        { rotation: 0 as const, expectedDims: { width: 80, height: 120 }, redPoint: [10, 10] as const },
+        { rotation: 90 as const, expectedDims: { width: 120, height: 80 }, redPoint: [110, 10] as const },
+        { rotation: 180 as const, expectedDims: { width: 80, height: 120 }, redPoint: [70, 110] as const },
+        { rotation: 270 as const, expectedDims: { width: 120, height: 80 }, redPoint: [10, 70] as const },
+    ])('honors page rotation $rotation and non-zero MediaBox origin', async ({ rotation, expectedDims, redPoint }) => {
         const dir = await makeTempDir(`evb-cli-rust-rot-${String(rotation)}-`);
         const pdfPath = join(dir, 'rotated.pdf');
         const doc = await PDFDocument.create();
         const page = doc.addPage([80, 120]);
         page.setMediaBox(10, 20, 80, 120);
         // Unrotated top-left corner of MediaBox [10..90, 20..140]: x=[10..30], y=[120..140].
-        page.drawRectangle({x: 10, y: 120, width: 20, height: 20, color: rgb(1, 0, 0)});
+        page.drawRectangle({ x: 10, y: 120, width: 20, height: 20, color: rgb(1, 0, 0) });
         page.setRotation(degrees(rotation));
         await writeFile(pdfPath, await doc.save());
 
@@ -216,7 +216,7 @@ describe('CLI Rust PDF renderers (op54 + op55 tile)', () => {
             const ppmPath = join(dir, 'out.ppm');
             await renderers.renderPagePpm(DUMMY_PATHS, noopLog, 1, pdfPath, ppmPath, 72);
             const img = parsePpmRgb(await readFile(ppmPath));
-            expect({width: img.width, height: img.height}).toEqual(expectedDims);
+            expect({ width: img.width, height: img.height }).toEqual(expectedDims);
             expect(rgbAt(img.rgb, img.width, redPoint[0], redPoint[1])).toEqual([255, 0, 0]);
         } finally {
             await renderers.dispose();
@@ -229,7 +229,7 @@ describe('CLI Rust PDF renderers (op54 + op55 tile)', () => {
         const doc = await PDFDocument.create();
         const page = doc.addPage([100, 200]);
         page.node.set(PDFName.of('UserUnit'), PDFNumber.of(2));
-        page.drawRectangle({x: 0, y: 0, width: 100, height: 200, color: rgb(0, 0, 1)});
+        page.drawRectangle({ x: 0, y: 0, width: 100, height: 200, color: rgb(0, 0, 1) });
         await writeFile(pdfPath, await doc.save());
 
         const renderers = createCliRustRenderers(REPO_ROOT);
@@ -237,7 +237,7 @@ describe('CLI Rust PDF renderers (op54 + op55 tile)', () => {
             // Poppler-scaled DPI 144 (= physical 72 * UserUnit 2) yields 200x400 px.
             const fullPath = join(dir, 'full.ppm');
             await renderers.renderPagePpm(DUMMY_PATHS, noopLog, 1, pdfPath, fullPath, 144);
-            expect(await readPpmDimensions(fullPath)).toEqual({width: 200, height: 400, isColor: true});
+            expect(await readPpmDimensions(fullPath)).toEqual({ width: 200, height: 400, isColor: true });
 
             const fitPath = join(dir, 'fit.ppm');
             await renderers.renderPagePpm(DUMMY_PATHS, noopLog, 1, pdfPath, fitPath, 144, undefined, undefined, undefined, {
@@ -247,7 +247,7 @@ describe('CLI Rust PDF renderers (op54 + op55 tile)', () => {
                 maxPixels: 16_000_000,
                 scaleToFitPx: 100,
             });
-            expect(await readPpmDimensions(fitPath)).toEqual({width: 50, height: 100, isColor: true});
+            expect(await readPpmDimensions(fitPath)).toEqual({ width: 50, height: 100, isColor: true });
         } finally {
             await renderers.dispose();
         }
@@ -270,7 +270,7 @@ describe('CLI Rust PDF renderers (op54 + op55 tile)', () => {
                 Subtype: 'Square',
                 Rect: [30, 30, 70, 70],
                 F: 4,
-                AP: {N: apRef},
+                AP: { N: apRef },
             }),
         );
         page.node.set(PDFName.of('Annots'), doc.context.obj([annotRef]));
@@ -374,7 +374,7 @@ describe('CLI Rust PDF renderers (op54 + op55 tile)', () => {
             aborted.abort(new DOMException('Canceled', 'AbortError'));
             await expect(
                 renderers.renderPagePpm(DUMMY_PATHS, noopLog, 1, pdfPath, join(dir, 'aborted.ppm'), 72, undefined, aborted.signal),
-            ).rejects.toMatchObject({name: 'AbortError'});
+            ).rejects.toMatchObject({ name: 'AbortError' });
 
             const remaining = await readdir(dir);
             expect(remaining).toEqual(['small.pdf']);
@@ -392,12 +392,12 @@ describe('CLI Rust PDF renderers (op54 + op55 tile)', () => {
 
         const spy = vi.mocked(pageOpsWasmRunner.executeDesktopPageOpsRequest).mockImplementation((_runner, request) => {
             if (request.kind === 'decodePageImage' && !('resource' in request.request)) {
-                return {pixels: new Uint8Array(request.request.width * request.request.height * 4).fill(255)} as never;
+                return { pixels: new Uint8Array(request.request.width * request.request.height * 4).fill(255) } as never;
             }
             return {
                 kind: 'page',
                 pageNumber: 1,
-                ref: {num: 1, gen: 0},
+                ref: { num: 1, gen: 0 },
                 view: [0, 0, 16, 16],
                 rotation: 0,
                 userUnit: 1,
@@ -405,11 +405,11 @@ describe('CLI Rust PDF renderers (op54 + op55 tile)', () => {
                 hasStructure: false,
             } as never;
         });
-        const renderers = createCliRustRenderers(REPO_ROOT, {layerPolicy: 'pdf-default'});
+        const renderers = createCliRustRenderers(REPO_ROOT, { layerPolicy: 'pdf-default' });
         try {
             const outPath = join(dir, 'layered.ppm');
             await renderers.renderPagePpm(DUMMY_PATHS, noopLog, 1, pdfPath, outPath, 72);
-            expect(await readPpmDimensions(outPath)).toEqual({width: 16, height: 16, isColor: true});
+            expect(await readPpmDimensions(outPath)).toEqual({ width: 16, height: 16, isColor: true });
             const tileCall = spy.mock.calls.find(([, req]) => req.kind === 'decodePageImage');
             expect(tileCall?.[1]).toMatchObject({
                 kind: 'decodePageImage',

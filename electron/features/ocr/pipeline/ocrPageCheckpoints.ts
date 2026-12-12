@@ -1,20 +1,25 @@
-import {createHash, randomUUID} from 'node:crypto';
-import {existsSync, readFileSync, statSync} from 'node:fs';
-import {mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile} from 'node:fs/promises';
-import {dirname, join, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {uniqBy} from 'es-toolkit/array';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { uniqBy } from 'es-toolkit/array';
 import * as v from 'valibot';
-import {BROWSER_OCR_ENGINE_REVISION} from '@contracts/browserOcrEngine';
-import {BROWSER_QPDF_ENGINE_WASM_SHA256} from '@contracts/browserQpdfEngine';
-import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
+import { BROWSER_OCR_ENGINE_REVISION } from '@contracts/browserOcrEngine';
+import { BROWSER_QPDF_ENGINE_WASM_SHA256 } from '@contracts/browserQpdfEngine';
+import type { IDocumentRevisionInfo } from '@contracts/documentRevision';
 import {
     OCR_DIAGNOSTIC_SCHEMA,
     type IOcrSearchablePdfOptions,
     type TOcrDiagnosticCode,
     type TOcrSearchablePdfPages,
 } from '@contracts/electronApiOcr';
-import {EARLY_PRINT_MODEL_CODES, OCR_LANGUAGE_MODEL_SHA256, type TOcrLanguageCode, withOcrModelSublanguages} from '@contracts/ocrLanguages';
+import {
+    EARLY_PRINT_MODEL_CODES,
+    OCR_LANGUAGE_MODEL_SHA256,
+    type TOcrLanguageCode,
+    withOcrModelSublanguages,
+} from '@contracts/ocrLanguages';
 import {
     decodeOcrStructuredPageLayer,
     encodeOcrStructuredPageLayer,
@@ -26,20 +31,23 @@ import {
     type TPdfRasterChannels,
     type TPdfRasterIntent,
 } from '@contracts/pdfRasterJob';
-import {resolvePdfTileWasmPath} from '@node-runtime/pdfPageOpsHost';
-import {readExpectedDesktopWasmSha256, type TDesktopWasmRole} from '@node-runtime/verifiedWasmLoader';
-import {EARLY_PRINT_RECIPE_REVISION} from '@ocr-core/earlyPrintReading';
+import { resolvePdfTileWasmPath } from '@node-runtime/pdfPageOpsHost';
+import { readExpectedDesktopWasmSha256, type TDesktopWasmRole } from '@node-runtime/verifiedWasmLoader';
+import { EARLY_PRINT_RECIPE_REVISION } from '@ocr-core/earlyPrintReading';
 import {
     canReadEarlyPrintForSelection,
     MULTILINGUAL_FUSION_RECIPE_REVISION,
     planMultilingualScriptPasses,
 } from '@ocr-core/multilingualFusion';
-import {EARLY_PRINT_REREAD_LANGUAGES, isSingleFraLanguage, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
-import {createTesseractPassPlan, resolveTesseractRecipe} from '@ocr-core/tesseractRecipe';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public';
-import {OCR_RASTER_PAINT_OPTIONS, OCR_RASTER_POLICY_VERSION} from '@electron/features/ocr/pipeline/popplerStage';
-import {getScanCleanupEngineIdentitySync, type IScanCleanupEngineIdentity} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
-import {getNativeToolBuildIdentity} from '@electron/native-tools/runNativeToolCommand';
+import { EARLY_PRINT_REREAD_LANGUAGES, isSingleFraLanguage, type IOcrRecognizedPage } from '@ocr-core/recognizeOcrPages';
+import { createTesseractPassPlan, resolveTesseractRecipe } from '@ocr-core/tesseractRecipe';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public';
+import { OCR_RASTER_PAINT_OPTIONS, OCR_RASTER_POLICY_VERSION } from '@electron/features/ocr/pipeline/popplerStage';
+import {
+    getScanCleanupEngineIdentitySync,
+    type IScanCleanupEngineIdentity,
+} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
+import { getNativeToolBuildIdentity } from '@electron/native-tools/runNativeToolCommand';
 
 /** Version 6: the page's structured layer replaced Tesseract's page PDF and its word fitting. */
 const CHECKPOINT_VERSION = 6;
@@ -60,7 +68,7 @@ function hashFilesDeterministicallySync(filePaths: readonly string[]): string | 
     const fingerprints: string[] = [];
     for (const filePath of filePaths) {
         try {
-            const st = statSync(filePath, {bigint: true});
+            const st = statSync(filePath, { bigint: true });
             if (!st.isFile()) {
                 return null;
             }
@@ -84,13 +92,13 @@ function hashFilesDeterministicallySync(filePaths: readonly string[]): string | 
         hash.update('\0');
     }
     const digest = hash.digest('hex');
-    ocrFileDigestCache.set(cacheKey, {fingerprint, digest});
+    ocrFileDigestCache.set(cacheKey, { fingerprint, digest });
     return digest;
 }
 
 function hashSingleFileSyncCached(filePath: string): string | null {
     try {
-        const st = statSync(filePath, {bigint: true});
+        const st = statSync(filePath, { bigint: true });
         if (!st.isFile()) {
             return null;
         }
@@ -100,7 +108,7 @@ function hashSingleFileSyncCached(filePath: string): string | null {
             return cached.digest;
         }
         const digest = createHash('sha256').update(readFileSync(filePath)).digest('hex');
-        ocrSingleFileSha256Cache.set(filePath, {fingerprint, digest});
+        ocrSingleFileSha256Cache.set(filePath, { fingerprint, digest });
         return digest;
     } catch {
         return null;
@@ -133,14 +141,14 @@ function resolveDesktopWasmArtifactSha256Sync(input: {
     resolvedPath: string | null | undefined;
     defaultPath: string | null;
 }): string | null {
-    const {role, stagedArtifactId, resolvedPath, defaultPath} = input;
+    const { role, stagedArtifactId, resolvedPath, defaultPath } = input;
     if (resolvedPath === null || resolvedPath === undefined || !existsSync(resolvedPath)) {
         return null;
     }
     const isDefaultArtifact = defaultPath !== null && resolve(resolvedPath) === resolve(defaultPath);
     if (isDefaultArtifact) {
         try {
-            return readExpectedDesktopWasmSha256(role, {stagedArtifactId});
+            return readExpectedDesktopWasmSha256(role, { stagedArtifactId });
         } catch {
             // Unstaged test or checkout without .tmp/wasm-build-ids.json: fall back to hashing the resolved file.
         }
@@ -207,8 +215,8 @@ function describeEarlyPrintPassPlan(
         initVariables: plan.initVariables,
         initKey: plan.initKey,
         hocrCharBoxes: plan.runtime.hocrCharBoxes,
-        ...(plan.runtime.psm === undefined ? {} : {psm: plan.runtime.psm}),
-        ...(plan.runtime.thresholdingMethod === undefined ? {} : {thresholdingMethod: plan.runtime.thresholdingMethod}),
+        ...(plan.runtime.psm === undefined ? {} : { psm: plan.runtime.psm }),
+        ...(plan.runtime.thresholdingMethod === undefined ? {} : { thresholdingMethod: plan.runtime.thresholdingMethod }),
     };
 }
 
@@ -257,7 +265,7 @@ export function describeOcrRecipePlan(selection: TOcrSearchablePdfPages, options
                               describeEarlyPrintPassPlan('base', scriptPlan.passes[0]!.languages, options, true),
                               describeEarlyPrintPassPlan('longS', EARLY_PRINT_REREAD_LANGUAGES.longS, options, true),
                               reuseBaseAsLigatures
-                                  ? {role: 'ligatures' as const, reusedFromBase: true as const}
+                                  ? { role: 'ligatures' as const, reusedFromBase: true as const }
                                   : describeEarlyPrintPassPlan('ligatures', EARLY_PRINT_REREAD_LANGUAGES.ligatures, options, false),
                           ],
                       },
@@ -306,13 +314,13 @@ export function resolveOcrRasterRecipeIdentity(options?: {
     });
 
     const defaultTilePath = resolvePdfTileWasmPath({
-        ...(defaultPageOpsPath === null ? {} : {pageOpsWasmPath: defaultPageOpsPath}),
+        ...(defaultPageOpsPath === null ? {} : { pageOpsWasmPath: defaultPageOpsPath }),
     });
     const tilePath =
         options?.tileWasmPath !== undefined
             ? options.tileWasmPath
             : pageOpsPath !== null && pageOpsPath !== undefined
-              ? resolvePdfTileWasmPath({pageOpsWasmPath: pageOpsPath})
+              ? resolvePdfTileWasmPath({ pageOpsWasmPath: pageOpsPath })
               : defaultTilePath;
     const tileWasmSha256 = resolveDesktopWasmArtifactSha256Sync({
         role: 'pdf-tile',
@@ -387,7 +395,7 @@ let checkpointClaims: Promise<unknown> = Promise.resolve();
 
 /** Removes checkpoint directories nobody used within a week, except those a running job holds. */
 async function cleanupStaleOcrJobDirectories(rootDir: string, now: number) {
-    const entries = await readdir(rootDir, {withFileTypes: true}).catch(() => []);
+    const entries = await readdir(rootDir, { withFileTypes: true }).catch(() => []);
     await Promise.all(
         entries
             .filter((entry) => entry.isDirectory() && !activeCheckpointDirNames.has(entry.name))
@@ -420,7 +428,7 @@ export function claimOcrCheckpointDir(rootDir: string, fingerprint: string) {
             const now = new Date();
             await cleanupStaleOcrJobDirectories(rootDir, now.getTime());
             const dir = join(rootDir, name);
-            await mkdir(dir, {recursive: true});
+            await mkdir(dir, { recursive: true });
             await utimes(dir, now, now);
             return {
                 dir,
@@ -456,7 +464,7 @@ function sha256(bytes: Uint8Array) {
 export async function persistOcrPageCheckpoint(
     checkpointDir: string,
     page: IOcrRecognizedPage,
-    options?: {rasterBackend?: TOcrRasterBackend},
+    options?: { rasterBackend?: TOcrRasterBackend },
 ) {
     const paths = checkpointPaths(checkpointDir, page.pageNumber);
     const suffix = `.${process.pid}.${randomUUID()}.tmp`;
@@ -468,14 +476,14 @@ export async function persistOcrPageCheckpoint(
             JSON.stringify({
                 version: CHECKPOINT_VERSION,
                 layerSha256: sha256(layer),
-                ...(options?.rasterBackend === undefined ? {} : {rasterBackend: options.rasterBackend}),
-                page: {pageNumber: page.pageNumber, diagnostics: page.diagnostics},
+                ...(options?.rasterBackend === undefined ? {} : { rasterBackend: options.rasterBackend }),
+                page: { pageNumber: page.pageNumber, diagnostics: page.diagnostics },
             }),
         );
         await rename(`${paths.layer}${suffix}`, paths.layer);
         await rename(`${paths.json}${suffix}`, paths.json);
     } finally {
-        await Promise.all([rm(`${paths.layer}${suffix}`, {force: true}), rm(`${paths.json}${suffix}`, {force: true})]).catch(
+        await Promise.all([rm(`${paths.layer}${suffix}`, { force: true }), rm(`${paths.json}${suffix}`, { force: true })]).catch(
             () => undefined,
         );
     }
@@ -488,7 +496,7 @@ export async function persistOcrPageCheckpoint(
 async function readCheckpoint(checkpointDir: string, pageNumber: number) {
     const paths = checkpointPaths(checkpointDir, pageNumber);
     try {
-        const parsed = v.safeParse(checkpointSchema, JSON.parse(await readFile(paths.json, 'utf8')), {abortEarly: true});
+        const parsed = v.safeParse(checkpointSchema, JSON.parse(await readFile(paths.json, 'utf8')), { abortEarly: true });
         if (!parsed.success || parsed.output.page.pageNumber !== pageNumber) {
             return null;
         }
@@ -504,7 +512,7 @@ async function readCheckpoint(checkpointDir: string, pageNumber: number) {
         return {
             layerPath: paths.layer,
             rasterBackend: parsed.output.rasterBackend,
-            page: {...parsed.output.page, layer} satisfies IOcrRecognizedPage,
+            page: { ...parsed.output.page, layer } satisfies IOcrRecognizedPage,
         };
     } catch {
         return null;
@@ -536,7 +544,7 @@ export async function restoreOcrPageCheckpoint(
     const checkpoint = await readCheckpoint(checkpointDir, pageNumber);
     if (!checkpoint) {
         const paths = checkpointPaths(checkpointDir, pageNumber);
-        await Promise.all([rm(paths.json, {force: true}), rm(paths.layer, {force: true})]).catch(() => undefined);
+        await Promise.all([rm(paths.json, { force: true }), rm(paths.layer, { force: true })]).catch(() => undefined);
         return null;
     }
     if (checkpoint.page.diagnostics.some((diagnostic) => DEGRADED_DIAGNOSTIC_CODES.has(diagnostic.code))) {
@@ -562,6 +570,6 @@ export async function* iterateOcrPageCheckpoints(acceptedPages: ReadonlySet<numb
         if (!checkpoint) {
             throw new Error(`The recognized text of page ${pageNumber} is missing or damaged; run OCR again`);
         }
-        yield {pageNumber, layerPath: checkpoint.layerPath};
+        yield { pageNumber, layerPath: checkpoint.layerPath };
     }
 }

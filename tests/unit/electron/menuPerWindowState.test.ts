@@ -1,4 +1,4 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 interface IMenuItemLike {
     id?: string;
@@ -40,7 +40,7 @@ const mocks = vi.hoisted(() => ({
     })),
     setApplicationMenu: vi.fn(),
     sendActionToFirstResponder: vi.fn(),
-    config: {isMac: false},
+    config: { isMac: false },
     appListeners: new Map<string, (...args: unknown[]) => void>(),
     createWindow: (_id: number, _title: string): IMenuPerWindowStateTestWindow => {
         throw new Error('createWindow mock not initialized');
@@ -104,7 +104,7 @@ vi.mock('electron', () => {
                     this.removeListener(event, wrapper);
                     handler(...args);
                 },
-                {listener: handler},
+                { listener: handler },
             );
             return this.on(event, wrapper);
         }
@@ -117,7 +117,7 @@ vi.mock('electron', () => {
             this.handlers.set(
                 event,
                 existing.filter(
-                    (candidate) => candidate !== handler && (candidate as {listener?: (...args: unknown[]) => void}).listener !== handler,
+                    (candidate) => candidate !== handler && (candidate as { listener?: (...args: unknown[]) => void }).listener !== handler,
                 ),
             );
             return this;
@@ -160,13 +160,13 @@ vi.mock('@electron/window/registry', () => ({
     getWindowByIdFromRegistry: (windowId: number) => mocks.windows.find((window) => window.id === windowId) ?? null,
 }));
 
-vi.mock('@electron/recentFiles', () => ({getRecentFilesSync: () => []}));
+vi.mock('@electron/recentFiles', () => ({ getRecentFilesSync: () => [] }));
 
-vi.mock('@electron/te', () => ({te: (key: string) => key}));
+vi.mock('@electron/te', () => ({ te: (key: string) => key }));
 
-vi.mock('@electron/config', () => ({config: mocks.config}));
+vi.mock('@electron/config', () => ({ config: mocks.config }));
 
-const {activateApplicationMenuItem, decodeApplicationMenuItemQuery, setupMenu, setMenuDocumentState, refreshMenu} =
+const { activateApplicationMenuItem, decodeApplicationMenuItemQuery, setupMenu, setMenuDocumentState, refreshMenu } =
     await import('@electron/menu');
 
 interface IApplicationMenuItemLike {
@@ -315,7 +315,7 @@ describe('menu per-window document state', () => {
         firstWindow.close();
         expect(isSaveEnabled(getLastMenuTemplate())).toBe(true);
         expect(isSaveAsEnabled(getLastMenuTemplate())).toBe(true);
-        expect(activateApplicationMenuItem({accelerator: 'CmdOrCtrl+S'})).toMatchObject({
+        expect(activateApplicationMenuItem({ accelerator: 'CmdOrCtrl+S' })).toMatchObject({
             activated: true,
             windowId: secondWindow.id,
         });
@@ -454,7 +454,7 @@ describe('automation menu item activation', () => {
         const closeWindow = vi.spyOn(firstWindow, 'close');
 
         // On macOS Window > Close also has Cmd+W; File > Close Tab comes first.
-        expect(activateApplicationMenuItem({accelerator: 'CmdOrCtrl+W'})).toEqual({
+        expect(activateApplicationMenuItem({ accelerator: 'CmdOrCtrl+W' })).toEqual({
             activated: true,
             label: 'menu.closeTab',
             windowId: 1,
@@ -474,12 +474,12 @@ describe('automation menu item activation', () => {
             canCloseTab: false,
         });
 
-        expect(activateApplicationMenuItem({accelerator: 'Ctrl+W'})).toEqual({
+        expect(activateApplicationMenuItem({ accelerator: 'Ctrl+W' })).toEqual({
             activated: false,
             reason: 'disabled',
             label: 'menu.closeTab',
         });
-        expect(activateApplicationMenuItem({accelerator: 'Ctrl+Alt+F12'})).toEqual({
+        expect(activateApplicationMenuItem({ accelerator: 'Ctrl+Alt+F12' })).toEqual({
             activated: false,
             reason: 'not-found',
         });
@@ -494,7 +494,7 @@ describe('automation menu item activation', () => {
         const closeWindow = vi.spyOn(window, 'close');
 
         // No tab to close, so Cmd+W reaches Window > Close.
-        expect(activateApplicationMenuItem({accelerator: 'Cmd+W'})).toMatchObject({
+        expect(activateApplicationMenuItem({ accelerator: 'Cmd+W' })).toMatchObject({
             activated: true,
             windowId: 1,
         });
@@ -503,14 +503,14 @@ describe('automation menu item activation', () => {
     });
 
     it('accepts a query naming exactly one of id or accelerator', () => {
-        expect(decodeApplicationMenuItemQuery({id: 'new-pane-right'})).toEqual({id: 'new-pane-right'});
+        expect(decodeApplicationMenuItemQuery({ id: 'new-pane-right' })).toEqual({ id: 'new-pane-right' });
         expect(() =>
             decodeApplicationMenuItemQuery({
                 id: 'new-pane-right',
                 accelerator: 'Ctrl+W',
             }),
         ).toThrow();
-        expect(() => decodeApplicationMenuItemQuery({id: ''})).toThrow();
+        expect(() => decodeApplicationMenuItemQuery({ id: '' })).toThrow();
         expect(() => decodeApplicationMenuItemQuery('Ctrl+W')).toThrow();
     });
 });

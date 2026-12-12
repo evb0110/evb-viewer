@@ -13,7 +13,7 @@ export const PDF_IMAGE_COMBINE_PROGRESS_SCHEMA = v.pipe(
         elapsedMs: v.pipe(v.number(), v.finite(), v.minValue(0)),
         estimatedRemainingMs: v.optional(v.pipe(v.number(), v.finite(), v.minValue(0))),
     }),
-    v.transform(({processed, total, percent, elapsedMs, estimatedRemainingMs}) => ({
+    v.transform(({ processed, total, percent, elapsedMs, estimatedRemainingMs }) => ({
         processed,
         total,
         percent,

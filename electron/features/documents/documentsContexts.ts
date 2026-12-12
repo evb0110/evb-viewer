@@ -1,6 +1,6 @@
-import type {BrowserWindow, WebContents} from 'electron';
-import type {IPdfPrintLayoutReport} from '@contracts/electronApiDocuments';
-import type {TOpenPathOwner} from '@electron/features/documents/main/openPathOwner';
+import type { BrowserWindow, WebContents } from 'electron';
+import type { IPdfPrintLayoutReport } from '@contracts/electronApiDocuments';
+import type { TOpenPathOwner } from '@electron/features/documents/main/openPathOwner';
 
 /** Sender facts each documents handler receives from its IPC binding. */
 export interface IDocumentsWebContentsContext {

@@ -1,21 +1,21 @@
-import type {BaseWindow, MenuItemConstructorOptions} from 'electron';
-import {app, BrowserWindow, Menu} from 'electron';
-import {countBy, sortBy} from 'es-toolkit/array';
-import {basename} from 'path';
-import {parseDocumentRef} from '@contracts/documentRef';
-import type {TTabId, TWindowTabsAction} from '@contracts/windowTabs';
-import {WINDOW_TABS_PLATFORM_FEATURE, type IWindowTabsEventMap} from '@contracts/windowTabsPlatformFeature';
-import type {IUpdatesEventMap} from '@contracts/updatesPlatformFeature';
-import type {IApplicationMenuDocumentState} from '@contracts/electronApiDocuments';
-import {DOCUMENT_MENU_PLATFORM_FEATURE, type IDocumentMenuEventMap as IDocumentsEventMap} from '@contracts/documentsPlatformFeature';
-import {config} from '@electron/config';
-import {createLogger} from '@electron/utils/createLogger';
-import {getRecentFilesSync} from '@electron/recentFiles';
-import {te} from '@electron/te';
-import {CORE_IPC_EVENT_CHANNELS, type ICoreEventMap} from '@electron/platform-ipc/coreContract';
-import {getAllRegisteredAppWindows, getWindowByIdFromRegistry} from '@electron/window/registry';
-import {onWindowClosed} from '@electron/window/onWindowClosed';
-import {getErrorMessage} from '@electron/utils/error';
+import type { BaseWindow, MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, Menu } from 'electron';
+import { countBy, sortBy } from 'es-toolkit/array';
+import { basename } from 'path';
+import { parseDocumentRef } from '@contracts/documentRef';
+import type { TTabId, TWindowTabsAction } from '@contracts/windowTabs';
+import { WINDOW_TABS_PLATFORM_FEATURE, type IWindowTabsEventMap } from '@contracts/windowTabsPlatformFeature';
+import type { IUpdatesEventMap } from '@contracts/updatesPlatformFeature';
+import type { IApplicationMenuDocumentState } from '@contracts/electronApiDocuments';
+import { DOCUMENT_MENU_PLATFORM_FEATURE, type IDocumentMenuEventMap as IDocumentsEventMap } from '@contracts/documentsPlatformFeature';
+import { config } from '@electron/config';
+import { createLogger } from '@electron/utils/createLogger';
+import { getRecentFilesSync } from '@electron/recentFiles';
+import { te } from '@electron/te';
+import { CORE_IPC_EVENT_CHANNELS, type ICoreEventMap } from '@electron/platform-ipc/coreContract';
+import { getAllRegisteredAppWindows, getWindowByIdFromRegistry } from '@electron/window/registry';
+import { onWindowClosed } from '@electron/window/onWindowClosed';
+import { getErrorMessage } from '@electron/utils/error';
 
 const logger = createLogger('menu');
 const DOCUMENTS_EVENT_CHANNELS = DOCUMENT_MENU_PLATFORM_FEATURE.eventChannels;
@@ -183,7 +183,7 @@ function buildMoveToWindowSubmenu(sourceWindowId: number, tabId: TTabId | undefi
     return buildWindowTargetSubmenu(sourceWindowId, (window) => ({
         kind: 'move-tab-to-window',
         targetWindowId: window.id,
-        ...(tabId ? {tabId} : {}),
+        ...(tabId ? { tabId } : {}),
     }));
 }
 
@@ -235,7 +235,7 @@ export function sendToWindow<TChannel extends TNativeMenuChannel>(
     } catch (error) {
         const message = getErrorMessage(error);
         // Menu clicks can race with window teardown; avoid surfacing this as a main-process crash.
-        logger.warn('Failed to send menu event to renderer', {channel, error: message});
+        logger.warn('Failed to send menu event to renderer', { channel, error: message });
         return false;
     }
 }
@@ -243,7 +243,7 @@ export function sendToWindow<TChannel extends TNativeMenuChannel>(
 function createWindowMenuAction<TChannel extends TNativeMenuChannel>(
     options: IWindowMenuActionOptions<TChannel>,
 ): MenuItemConstructorOptions {
-    const {channel, enabled = true, args = [] as TNativeMenuArgs<TChannel>, ...item} = options;
+    const { channel, enabled = true, args = [] as TNativeMenuArgs<TChannel>, ...item } = options;
 
     return {
         ...item,
@@ -258,7 +258,7 @@ async function isTextEditingFocused(window: BrowserWindow) {
     try {
         return Boolean(await window.webContents.executeJavaScript(TEXT_EDITING_FOCUS_SCRIPT, true));
     } catch (error) {
-        logger.warn('Failed to inspect focused edit target', {error: getErrorMessage(error)});
+        logger.warn('Failed to inspect focused edit target', { error: getErrorMessage(error) });
         return false;
     }
 }
@@ -266,7 +266,7 @@ async function isTextEditingFocused(window: BrowserWindow) {
 function createTextAwareWindowMenuAction<TChannel extends TNativeMenuChannel>(
     options: ITextAwareWindowMenuActionOptions<TChannel>,
 ): MenuItemConstructorOptions {
-    const {channel, enabled = true, args = [] as TNativeMenuArgs<TChannel>, nativeEditCommand, ...item} = options;
+    const { channel, enabled = true, args = [] as TNativeMenuArgs<TChannel>, nativeEditCommand, ...item } = options;
 
     return {
         ...item,
@@ -285,7 +285,7 @@ function createTextAwareWindowMenuAction<TChannel extends TNativeMenuChannel>(
                     try {
                         targetWindow.webContents[nativeEditCommand]();
                     } catch (error) {
-                        logger.warn('Failed to invoke native edit command', {nativeEditCommand, error: getErrorMessage(error)});
+                        logger.warn('Failed to invoke native edit command', { nativeEditCommand, error: getErrorMessage(error) });
                     }
                     return;
                 }
@@ -293,7 +293,7 @@ function createTextAwareWindowMenuAction<TChannel extends TNativeMenuChannel>(
                 if (enabled) {
                     sendToWindow(targetWindow, channel, ...args);
                 }
-            })().catch((error) => logger.warn('Failed to handle menu action', {channel, error: getErrorMessage(error)}));
+            })().catch((error) => logger.warn('Failed to handle menu action', { channel, error: getErrorMessage(error) }));
         },
     };
 }
@@ -323,7 +323,7 @@ function buildRecentFilesSubmenu(): MenuItemConstructorOptions[] {
 
     return [
         ...fileItems,
-        {type: 'separator'},
+        { type: 'separator' },
         {
             label: te('menu.clearRecentFiles'),
             click: (_, window) => {
@@ -431,7 +431,7 @@ function getFileMenu(state: TResolvedApplicationMenuDocumentState): MenuItemCons
                       } satisfies MenuItemConstructorOptions,
                   ]
                 : []),
-            {type: 'separator'},
+            { type: 'separator' },
             createWindowMenuAction({
                 label: te('menu.newTab'),
                 accelerator: 'CmdOrCtrl+T',
@@ -446,7 +446,7 @@ function getFileMenu(state: TResolvedApplicationMenuDocumentState): MenuItemCons
             ...(config.isMac
                 ? []
                 : [
-                      {type: 'separator' as const},
+                      { type: 'separator' as const },
                       {
                           label: te('menu.quit'),
                           accelerator: 'CmdOrCtrl+Q',
@@ -477,7 +477,7 @@ function getEditMenu(state: TResolvedApplicationMenuDocumentState): MenuItemCons
                           enabled: state.canMutatePages,
                           channel: DOCUMENTS_EVENT_CHANNELS.onMenuPasteImageFromClipboard,
                       }),
-                      {type: 'separator' as const},
+                      { type: 'separator' as const },
                   ]
                 : []),
             createTextAwareWindowMenuAction({
@@ -494,10 +494,10 @@ function getEditMenu(state: TResolvedApplicationMenuDocumentState): MenuItemCons
                 channel: DOCUMENTS_EVENT_CHANNELS.onMenuRedo,
                 nativeEditCommand: 'redo',
             }),
-            {type: 'separator'},
-            {role: 'cut'},
-            {role: 'copy'},
-            {role: 'paste'},
+            { type: 'separator' },
+            { role: 'cut' },
+            { role: 'copy' },
+            { role: 'paste' },
             {
                 label: te('menu.selectAll'),
                 accelerator: 'CmdOrCtrl+A',
@@ -515,11 +515,11 @@ function getEditMenu(state: TResolvedApplicationMenuDocumentState): MenuItemCons
                             modifiers: [config.isMac ? 'meta' : 'control'],
                         });
                     } catch (error) {
-                        logger.warn('Failed to handle Select All', {error: getErrorMessage(error)});
+                        logger.warn('Failed to handle Select All', { error: getErrorMessage(error) });
                     }
                 },
             },
-            {type: 'separator'},
+            { type: 'separator' },
             createWindowMenuAction({
                 label: te('menu.find'),
                 accelerator: 'CmdOrCtrl+F',
@@ -546,7 +546,7 @@ function getPagesMenu(state: TResolvedApplicationMenuDocumentState): MenuItemCon
                 enabled: canOperateOnSelection,
                 channel: DOCUMENTS_EVENT_CHANNELS.onMenuExtractPages,
             }),
-            {type: 'separator'},
+            { type: 'separator' },
             createWindowMenuAction({
                 label: te('menu.rotateClockwise'),
                 enabled: canOperateOnSelection,
@@ -558,7 +558,7 @@ function getPagesMenu(state: TResolvedApplicationMenuDocumentState): MenuItemCon
                 enabled: canOperateOnSelection,
                 channel: DOCUMENTS_EVENT_CHANNELS.onMenuRotateCcw,
             }),
-            {type: 'separator'},
+            { type: 'separator' },
             createWindowMenuAction({
                 label: te('menu.insertPages'),
                 enabled: state.canMutatePages,
@@ -585,7 +585,7 @@ function getViewMenu(state: TResolvedApplicationMenuDocumentState): MenuItemCons
                 enabled: documentActionsEnabled,
                 channel: DOCUMENTS_EVENT_CHANNELS.onMenuZoomOut,
             }),
-            {type: 'separator'},
+            { type: 'separator' },
             {
                 ...createWindowMenuAction({
                     label: te('menu.actualSize'),
@@ -618,7 +618,7 @@ function getViewMenu(state: TResolvedApplicationMenuDocumentState): MenuItemCons
             },
             ...(state.supportsContinuousScroll
                 ? [
-                      {type: 'separator' as const},
+                      { type: 'separator' as const },
                       {
                           ...createWindowMenuAction({
                               label: te('zoom.continuousScroll'),
@@ -632,7 +632,7 @@ function getViewMenu(state: TResolvedApplicationMenuDocumentState): MenuItemCons
                 : []),
             ...(state.supportsViewMode
                 ? [
-                      {type: 'separator' as const},
+                      { type: 'separator' as const },
                       {
                           ...createWindowMenuAction({
                               label: te('menu.singlePage'),
@@ -664,7 +664,7 @@ function getViewMenu(state: TResolvedApplicationMenuDocumentState): MenuItemCons
                 : []),
             ...(state.supportsViewRotation
                 ? [
-                      {type: 'separator' as const},
+                      { type: 'separator' as const },
                       createWindowMenuAction({
                           label: te('menu.rotateViewClockwise'),
                           enabled: documentActionsEnabled,
@@ -679,7 +679,7 @@ function getViewMenu(state: TResolvedApplicationMenuDocumentState): MenuItemCons
                       }),
                   ]
                 : []),
-            {type: 'separator'},
+            { type: 'separator' },
             createWindowMenuAction({
                 label: te('menu.navigateBack'),
                 accelerator: config.isMac ? 'Cmd+[' : 'Alt+Left',
@@ -696,7 +696,7 @@ function getViewMenu(state: TResolvedApplicationMenuDocumentState): MenuItemCons
             }),
             ...(state.canToggleAssistant
                 ? [
-                      {type: 'separator' as const},
+                      { type: 'separator' as const },
                       createWindowMenuAction({
                           label: te('menu.assistant'),
                           accelerator: 'CmdOrCtrl+Shift+A',
@@ -704,7 +704,7 @@ function getViewMenu(state: TResolvedApplicationMenuDocumentState): MenuItemCons
                       }),
                   ]
                 : []),
-            {type: 'separator'},
+            { type: 'separator' },
             createWindowMenuAction({
                 label: te('menu.newPaneRight'),
                 channel: WINDOW_TABS_PLATFORM_FEATURE.eventChannels.onMenuSplitEditor,
@@ -720,8 +720,8 @@ function getViewMenu(state: TResolvedApplicationMenuDocumentState): MenuItemCons
                 args: ['down'],
                 id: 'new-pane-down',
             }),
-            {type: 'separator'},
-            {role: 'toggleDevTools'},
+            { type: 'separator' },
+            { role: 'toggleDevTools' },
         ],
     };
 }
@@ -734,22 +734,22 @@ function getWindowMenu(activeWindow: BrowserWindow | null, state: TResolvedAppli
     return {
         label: te('menu.window'),
         submenu: [
-            {role: 'minimize'},
+            { role: 'minimize' },
             // Close Tab owns CmdOrCtrl+W. Off macOS the window's accelerator
             // table keeps the last menu item bound to a key, so the role's
             // default Ctrl+W would close the window instead of the tab.
             config.isMac
-                ? {role: 'close'}
+                ? { role: 'close' }
                 : {
                       role: 'close',
                       accelerator: 'Ctrl+Shift+W',
                   },
-            {type: 'separator'},
+            { type: 'separator' },
             {
                 label: te('menu.moveActiveTabToNewWindow'),
                 enabled: sourceWindowId !== null && canMoveActiveTabToNewWindow,
                 click: () => {
-                    sendWindowTabsAction(sourceWindowId, {kind: 'move-tab-to-new-window'});
+                    sendWindowTabsAction(sourceWindowId, { kind: 'move-tab-to-new-window' });
                 },
             },
             {
@@ -778,7 +778,7 @@ function getWindowMenu(activeWindow: BrowserWindow | null, state: TResolvedAppli
                           ]
                         : buildMergeWindowSubmenu(sourceWindowId),
             },
-            ...(config.isMac ? [{type: 'separator' as const}, {role: 'front' as const}] : []),
+            ...(config.isMac ? [{ type: 'separator' as const }, { role: 'front' as const }] : []),
         ],
     };
 }
@@ -791,16 +791,16 @@ function getHelpMenu(): MenuItemConstructorOptions {
                 label: te('menu.checkForUpdates'),
                 channel: CORE_IPC_EVENT_CHANNELS.menuCheckForUpdates,
             }),
-            {type: 'separator'},
+            { type: 'separator' },
             config.isMac
-                ? {role: 'about'}
+                ? { role: 'about' }
                 : {
                       label: te('menu.about'),
                       click: () => {
                           app.showAboutPanel();
                       },
                   },
-            {type: 'separator'},
+            { type: 'separator' },
             {
                 label: te('menu.acknowledgements'),
                 click: (_item, window) => {
@@ -810,7 +810,7 @@ function getHelpMenu(): MenuItemConstructorOptions {
                     }
 
                     void targetWindow.webContents.executeJavaScript(OPEN_ACKNOWLEDGEMENTS_PAGE_SCRIPT, true).catch((error) => {
-                        logger.warn('Failed to open acknowledgements page', {error: getErrorMessage(error)});
+                        logger.warn('Failed to open acknowledgements page', { error: getErrorMessage(error) });
                     });
                 },
             },
@@ -822,15 +822,15 @@ function getMacAppMenu(): MenuItemConstructorOptions {
     return {
         label: getAppName(),
         submenu: [
-            {role: 'about'},
-            {type: 'separator'},
-            {role: 'services'},
-            {type: 'separator'},
-            {role: 'hide'},
-            {role: 'hideOthers'},
-            {role: 'unhide'},
-            {type: 'separator'},
-            {role: 'quit'},
+            { role: 'about' },
+            { type: 'separator' },
+            { role: 'services' },
+            { type: 'separator' },
+            { role: 'hide' },
+            { role: 'hideOthers' },
+            { role: 'unhide' },
+            { type: 'separator' },
+            { role: 'quit' },
         ],
     };
 }
@@ -1059,7 +1059,7 @@ export function setMenuDocumentState(windowId: number, state: boolean | IApplica
     rebuildMenuForWindowStateChange(windowId, hasAcceleratorRelevantMenuStateChange(previous, normalized));
 }
 
-export type TApplicationMenuItemQuery = {id: string} | {accelerator: string};
+export type TApplicationMenuItemQuery = { id: string } | { accelerator: string };
 
 export type TApplicationMenuItemActivation =
     | {
@@ -1079,12 +1079,12 @@ export function decodeApplicationMenuItemQuery(value: unknown): TApplicationMenu
     const isQueryString = (entry: unknown): entry is string =>
         typeof entry === 'string' && entry.trim().length > 0 && entry.length <= MAX_MENU_ITEM_QUERY_LENGTH;
     if (typeof value === 'object' && value !== null) {
-        const {id, accelerator} = value as Record<string, unknown>;
+        const { id, accelerator } = value as Record<string, unknown>;
         if (isQueryString(id) && accelerator === undefined) {
-            return {id};
+            return { id };
         }
         if (isQueryString(accelerator) && id === undefined) {
-            return {accelerator};
+            return { accelerator };
         }
     }
     throw new Error('A menu item query names exactly one of id or accelerator');
@@ -1169,7 +1169,7 @@ export function activateApplicationMenuItem(
             reason: 'not-found',
         };
     }
-    const {label} = item;
+    const { label } = item;
     if (!item.visible || !item.enabled) {
         return {
             activated: false,
@@ -1194,12 +1194,12 @@ export function activateApplicationMenuItem(
             label,
         };
     }
-    logger.info('Automation activates menu item', {label});
+    logger.info('Automation activates menu item', { label });
     runItem(() => {
         // The window the key reached closed before the item ran; the item's
         // own fallback would pick another window, which no key press reaches.
         if (window?.isDestroyed()) {
-            logger.warn('Automation skipped menu item because its window closed', {label});
+            logger.warn('Automation skipped menu item because its window closed', { label });
             return;
         }
         try {
@@ -1213,7 +1213,7 @@ export function activateApplicationMenuItem(
                 focusedWindow: BaseWindow | undefined,
                 focusedWebContents: Electron.WebContents | undefined,
             ) => void;
-            click({triggeredByAccelerator: true}, window ?? undefined, window?.webContents);
+            click({ triggeredByAccelerator: true }, window ?? undefined, window?.webContents);
         } catch (error) {
             // The caller already heard the item ran and waits for its effect,
             // which never comes; the session stays up to show why.
@@ -1223,7 +1223,7 @@ export function activateApplicationMenuItem(
                     code: 'MAIN_AUTOMATION_MENU_ITEM_FAILED',
                     cause: error,
                 },
-                {label},
+                { label },
             );
         }
     });

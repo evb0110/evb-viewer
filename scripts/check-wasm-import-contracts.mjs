@@ -1,10 +1,10 @@
-import {createHash} from 'node:crypto';
-import {readFileSync} from 'node:fs';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import {fileURLToPath, pathToFileURL} from 'node:url';
-import {getCliErrorMessage} from './lib/cli-error.mjs';
-import {assertWasmImportContract} from './lib/wasmImportContracts.mjs';
-import {getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, WASM_ARTIFACTS} from './wasm-artifacts.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { getCliErrorMessage } from './lib/cli-error.mjs';
+import { assertWasmImportContract } from './lib/wasmImportContracts.mjs';
+import { getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, WASM_ARTIFACTS } from './wasm-artifacts.mjs';
 
 const defaultProjectRoot = fileURLToPath(new URL('../', import.meta.url));
 
@@ -13,7 +13,7 @@ function readStagedFile(root, relativePath) {
     try {
         return readFileSync(path.join(root, relativePath));
     } catch (error) {
-        throw new Error(`Cannot read staged WASM asset ${relativePath}: ${getCliErrorMessage(error)}`, {cause: error});
+        throw new Error(`Cannot read staged WASM asset ${relativePath}: ${getCliErrorMessage(error)}`, { cause: error });
     }
 }
 
@@ -49,7 +49,7 @@ export function assertBrowserWasmImportContract(root, relativePath, wasmBytes) {
 /** @param {string} [root] A checkout with staged public/wasm and resources/wasm. */
 export function checkStagedWasmImportContracts(root = defaultProjectRoot) {
     let checked = 0;
-    for (const {publicRelativePath, desktopRelativePath} of WASM_ARTIFACTS) {
+    for (const { publicRelativePath, desktopRelativePath } of WASM_ARTIFACTS) {
         const bytes = readStagedFile(root, publicRelativePath);
         assertBrowserWasmImportContract(root, publicRelativePath, bytes);
         checked++;

@@ -18,7 +18,7 @@ export const BROWSER_TIFF_FLATE_OVERHEAD_BYTES = 512 * 1024;
 export const DEFAULT_BROWSER_TIFF_PAGE_WORKSPACE_BUDGET_BYTES = 256 * 1024 * 1024;
 
 export interface ISeekableOpfsSyncAccessHandle {
-    write(buffer: BufferSource, options?: {at?: number}): number;
+    write(buffer: BufferSource, options?: { at?: number }): number;
     flush(): void;
     close(): void;
     getSize?(): number;
@@ -37,9 +37,9 @@ export interface ISeekableOpfsDirectoryEntry {
 }
 
 export interface ISeekableOpfsDirectoryHandle {
-    getDirectoryHandle(name: string, options?: {create?: boolean}): Promise<ISeekableOpfsDirectoryHandle>;
-    getFileHandle(name: string, options?: {create?: boolean}): Promise<ISeekableOpfsFileHandle>;
-    removeEntry(name: string, options?: {recursive?: boolean}): Promise<void>;
+    getDirectoryHandle(name: string, options?: { create?: boolean }): Promise<ISeekableOpfsDirectoryHandle>;
+    getFileHandle(name: string, options?: { create?: boolean }): Promise<ISeekableOpfsFileHandle>;
+    removeEntry(name: string, options?: { recursive?: boolean }): Promise<void>;
     entries?: () => AsyncIterable<[string, ISeekableOpfsDirectoryEntry]>;
 }
 
@@ -107,7 +107,7 @@ function writeAllAt(handle: ISeekableOpfsSyncAccessHandle, bytes: Uint8Array<Arr
     if (offset < 0n || offset > CLASSIC_TIFF_MAX_BYTE_LENGTH_BIGINT) {
         throw new RangeError('Staged TIFF write offset exceeds Classic TIFF 32-bit bounds');
     }
-    const written = handle.write(bytes, {at: Number(offset)});
+    const written = handle.write(bytes, { at: Number(offset) });
     if (written !== bytes.byteLength) {
         throw new Error(`Short OPFS write at offset ${offset.toString()}: wrote ${written} of ${bytes.byteLength} bytes`);
     }
@@ -146,7 +146,7 @@ export async function removeOpfsTiffStageSession(
     const baseDelayMs = options.baseDelayMs ?? 15;
     let stageRoot: ISeekableOpfsDirectoryHandle;
     try {
-        stageRoot = await rootDirectory.getDirectoryHandle(BROWSER_TIFF_STAGE_ROOT_DIR, {create: false});
+        stageRoot = await rootDirectory.getDirectoryHandle(BROWSER_TIFF_STAGE_ROOT_DIR, { create: false });
     } catch (error) {
         if (isOpfsNotFoundError(error)) {
             return;
@@ -155,7 +155,7 @@ export async function removeOpfsTiffStageSession(
     }
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
         try {
-            await stageRoot.removeEntry(sessionId, {recursive: true});
+            await stageRoot.removeEntry(sessionId, { recursive: true });
             return;
         } catch (error) {
             if (isOpfsNotFoundError(error)) {
@@ -191,8 +191,8 @@ async function reclaimAbandonedOpfsTiffStageSessions(stageRoot: ISeekableOpfsDir
     for (const siblingName of siblingNames) {
         let lockHandle: ISeekableOpfsSyncAccessHandle | null = null;
         try {
-            const siblingDir = await stageRoot.getDirectoryHandle(siblingName, {create: false});
-            const lockFile = await siblingDir.getFileHandle(BROWSER_TIFF_STAGE_LOCK_FILE, {create: true});
+            const siblingDir = await stageRoot.getDirectoryHandle(siblingName, { create: false });
+            const lockFile = await siblingDir.getFileHandle(BROWSER_TIFF_STAGE_LOCK_FILE, { create: true });
             if (typeof lockFile.createSyncAccessHandle !== 'function') {
                 return;
             }
@@ -209,7 +209,7 @@ async function reclaimAbandonedOpfsTiffStageSessions(stageRoot: ISeekableOpfsDir
             continue;
         }
         try {
-            await stageRoot.removeEntry(siblingName, {recursive: true});
+            await stageRoot.removeEntry(siblingName, { recursive: true });
         } catch {
             // Active sibling holding another handle or already removed; leave untouched.
         }
@@ -223,7 +223,7 @@ async function withTiffStageRegistryLock<T>(operation: () => Promise<T>): Promis
     if (!locks || typeof locks.request !== 'function') {
         throw new DOMException('Web Locks API is unavailable for OPFS TIFF staging', 'NotSupportedError');
     }
-    return await locks.request(BROWSER_TIFF_STAGE_REGISTRY_LOCK, {mode: 'exclusive'}, operation);
+    return await locks.request(BROWSER_TIFF_STAGE_REGISTRY_LOCK, { mode: 'exclusive' }, operation);
 }
 
 /**
@@ -292,11 +292,11 @@ export class BrowserTiffStageSession {
         if (this.disposed) {
             throw new Error('TIFF stage session is already disposed');
         }
-        const {sessionDir, lockHandle} = await withTiffStageRegistryLock(async () => {
-            const stageRoot = await this.rootDirectory.getDirectoryHandle(BROWSER_TIFF_STAGE_ROOT_DIR, {create: true});
-            const dir = await stageRoot.getDirectoryHandle(this.sessionId, {create: true});
+        const { sessionDir, lockHandle } = await withTiffStageRegistryLock(async () => {
+            const stageRoot = await this.rootDirectory.getDirectoryHandle(BROWSER_TIFF_STAGE_ROOT_DIR, { create: true });
+            const dir = await stageRoot.getDirectoryHandle(this.sessionId, { create: true });
             this.scratchCreated = true;
-            const lockFile = await dir.getFileHandle(BROWSER_TIFF_STAGE_LOCK_FILE, {create: true});
+            const lockFile = await dir.getFileHandle(BROWSER_TIFF_STAGE_LOCK_FILE, { create: true });
             if (typeof lockFile.createSyncAccessHandle !== 'function') {
                 throw new DOMException('Seekable OPFS FileSystemSyncAccessHandle is unavailable', 'NotSupportedError');
             }
@@ -311,7 +311,7 @@ export class BrowserTiffStageSession {
                 }
                 throw error;
             }
-            return {sessionDir: dir, lockHandle: handle};
+            return { sessionDir: dir, lockHandle: handle };
         });
         this.sessionDir = sessionDir;
         this.lockHandle = lockHandle;
@@ -335,7 +335,7 @@ export class BrowserTiffStageSession {
         }
         const nextPartIndex = this.currentPartIndex + 1;
         const fileName = buildStagePartFileName(nextPartIndex);
-        const fileHandle = await this.sessionDir.getFileHandle(fileName, {create: true});
+        const fileHandle = await this.sessionDir.getFileHandle(fileName, { create: true });
         if (typeof fileHandle.createSyncAccessHandle !== 'function') {
             throw new DOMException('Seekable OPFS FileSystemSyncAccessHandle is unavailable', 'NotSupportedError');
         }
@@ -405,11 +405,11 @@ export class BrowserTiffStageSession {
      * and Classic TIFF 32-bit bounds, splits onto a new part if required, and
      * writes payloads + IFD + prior IFD link by position.
      */
-    public async appendPage(page: IStagedTiffPageInput): Promise<{completedPart: IStagedTiffPart | null}> {
+    public async appendPage(page: IStagedTiffPageInput): Promise<{ completedPart: IStagedTiffPart | null }> {
         if (this.disposed || !this.activeHandle) {
             throw new Error('TIFF stage session is not open');
         }
-        const {width, height, rgba} = page;
+        const { width, height, rgba } = page;
         if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width <= 0 || height <= 0) {
             throw new RangeError(`Invalid TIFF page dimensions: ${width}x${height}`);
         }
@@ -494,8 +494,8 @@ export class BrowserTiffStageSession {
             width,
             height,
             rowsPerStrip,
-            ...(page.dpiX === undefined ? {} : {dpiX: page.dpiX}),
-            ...(page.dpiY === undefined ? {} : {dpiY: page.dpiY}),
+            ...(page.dpiX === undefined ? {} : { dpiX: page.dpiX }),
+            ...(page.dpiY === undefined ? {} : { dpiY: page.dpiY }),
             stripOffsets: layout.stripOffsets,
             stripByteLengths,
             ifdOffset: layout.ifdOffset,
@@ -513,20 +513,20 @@ export class BrowserTiffStageSession {
         this.currentPartBytes = layout.nextPartBytes;
         this.currentPartPageCount += 1;
 
-        return {completedPart};
+        return { completedPart };
     }
 
     /** Flushes and closes the final active part so the host can stream-copy it to its destination. */
-    public async finish(): Promise<{completedPart: IStagedTiffPart | null}> {
+    public async finish(): Promise<{ completedPart: IStagedTiffPart | null }> {
         if (this.disposed) {
-            return {completedPart: null};
+            return { completedPart: null };
         }
         const emptyFileName = this.currentPartPageCount === 0 ? this.activeFileName : null;
         const completedPart = this.finalizeActivePart();
         if (completedPart === null && emptyFileName !== null && this.sessionDir !== null) {
             await this.sessionDir.removeEntry(emptyFileName).catch(() => undefined);
         }
-        return {completedPart};
+        return { completedPart };
     }
 
     /** Deletes an already-closed staged part file after it has been copied to its destination. */
@@ -583,7 +583,7 @@ export class BrowserTiffStageSession {
         }
         // Still attempt best-effort removal, then surface the close failure so the host
         // terminates the worker and verifies K1 exclusive-handle release.
-        await removeOpfsTiffStageSession(this.rootDirectory, this.sessionId, {maxAttempts: 1}).catch(() => undefined);
+        await removeOpfsTiffStageSession(this.rootDirectory, this.sessionId, { maxAttempts: 1 }).catch(() => undefined);
         throw closeError;
     }
 }

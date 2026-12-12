@@ -2,10 +2,10 @@
 // end in, plus the constructors that make "nothing was written" always carry
 // why. Kept beside the save service rather than inside it so the reasons and
 // the shapes that use them stay one unit.
-import type {IPdfPersistFailure, IPdfPersistResult} from '@app/types/pdfUi';
-import type {IPdfNativeAnnotationIdentityBinding} from '@contracts/electronApiDocuments';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {TWorkspaceSaveFailureReason} from '@app/modules/workspace-shell/composables/useWorkspaceFailureSurface';
+import type { IPdfPersistFailure, IPdfPersistResult } from '@app/types/pdfUi';
+import type { IPdfNativeAnnotationIdentityBinding } from '@contracts/electronApiDocuments';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { TWorkspaceSaveFailureReason } from '@app/modules/workspace-shell/composables/useWorkspaceFailureSurface';
 
 /**
  * What a completed save is allowed to mark clean. Every flag defaults to false
@@ -44,7 +44,7 @@ export type TWorkspaceSaveAbortOrigin =
           phase: 'pre-write';
           plannedRevisionToken: TDocumentRevisionToken | null;
       }
-    | {phase: 'post-write'};
+    | { phase: 'post-write' };
 
 export type TWorkspaceSaveExecutionResult =
     | {
@@ -69,7 +69,7 @@ export type TWorkspaceSaveExecutionResult =
       };
 
 /** An abort that stopped before anything was handed to the persistence layer. */
-export type TWorkspaceSaveAbort = Extract<TWorkspaceSaveExecutionResult, {status: 'not-saved'}>;
+export type TWorkspaceSaveAbort = Extract<TWorkspaceSaveExecutionResult, { status: 'not-saved' }>;
 
 export function notSavedBeforeWrite(
     reason: TWorkspaceSaveAbortReason,
@@ -90,8 +90,8 @@ export function notSavedAfterWrite(reason: TWorkspaceSaveAbortReason, failure?: 
     return {
         status: 'not-saved',
         reason,
-        origin: {phase: 'post-write'},
-        ...(failure === undefined ? {} : {failure}),
+        origin: { phase: 'post-write' },
+        ...(failure === undefined ? {} : { failure }),
     };
 }
 

@@ -1,9 +1,9 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {readFile} from 'node:fs/promises';
-import {resolve} from 'node:path';
-import {DOMMatrix, ImageData, Path2D, createCanvas} from '@napi-rs/canvas';
-import type {TPdfViewerQuery} from '@contracts/pdfViewerData';
-import type {TPdfPageTileRequest} from '@contracts/pdfPageImage';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { DOMMatrix, ImageData, Path2D, createCanvas } from '@napi-rs/canvas';
+import type { TPdfViewerQuery } from '@contracts/pdfViewerData';
+import type { TPdfPageTileRequest } from '@contracts/pdfPageImage';
 
 const NativeWebAssembly = WebAssembly;
 
@@ -22,12 +22,12 @@ function toArrayBuffer(data: Uint8Array): ArrayBuffer {
 }
 
 class RangeBlob extends Blob {
-    public readonly log: {slices: Array<{start: number; end: number}>; wholeReads: number};
+    public readonly log: { slices: Array<{ start: number; end: number }>; wholeReads: number };
 
     public constructor(
         private readonly length: number,
         private readonly readAt: (start: number, end: number) => Uint8Array,
-        log: {slices: Array<{start: number; end: number}>; wholeReads: number} = {slices: [], wholeReads: 0},
+        log: { slices: Array<{ start: number; end: number }>; wholeReads: number } = { slices: [], wholeReads: 0 },
         private readonly offset = 0,
     ) {
         super([]);
@@ -41,7 +41,7 @@ class RangeBlob extends Blob {
     public override slice(start = 0, end = this.length) {
         const from = Math.max(0, Math.min(this.length, start));
         const to = Math.max(from, Math.min(this.length, end));
-        this.log.slices.push({start: this.offset + from, end: this.offset + to});
+        this.log.slices.push({ start: this.offset + from, end: this.offset + to });
         return new RangeBlob(to - from, this.readAt, this.log, this.offset + from);
     }
 
@@ -101,7 +101,7 @@ describe('Rust PDF JBIG2 consumer compatibility', () => {
     beforeEach(() => {
         vi.resetModules();
         pageOpsWorkerMock.run.mockReset();
-        vi.stubGlobal('location', {href: 'https://viewer.test/'});
+        vi.stubGlobal('location', { href: 'https://viewer.test/' });
         vi.stubGlobal('WebAssembly', NativeWebAssembly);
         Object.assign(globalThis, {
             DOMMatrix,
@@ -132,7 +132,7 @@ describe('Rust PDF JBIG2 consumer compatibility', () => {
                     : url.endsWith('/evb-pdf-tile.wasm')
                       ? tileWasm
                       : pageOpsWasm;
-                return new Response(toArrayBuffer(bytes), {status: 200});
+                return new Response(toArrayBuffer(bytes), { status: 200 });
             }),
         );
         vi.stubGlobal(
@@ -148,7 +148,7 @@ describe('Rust PDF JBIG2 consumer compatibility', () => {
         );
 
         const source = decodePbm(fixtureBytes);
-        const {tryCombineImageInputsWithWasm} = await import('@app/platform/browser-api/tryCombineImageInputsWithWasm');
+        const { tryCombineImageInputsWithWasm } = await import('@app/platform/browser-api/tryCombineImageInputsWithWasm');
         const combined = await tryCombineImageInputsWithWasm([], {
             pageSpecs: [
                 {
@@ -170,25 +170,25 @@ describe('Rust PDF JBIG2 consumer compatibility', () => {
         }
         expect(new TextDecoder('latin1').decode(combined.data)).toContain('/JBIG2Decode');
 
-        const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+        const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
         pageOpsWorkerMock.run.mockImplementation(
             async (
                 type: 'readViewerData' | 'decodePageImage',
-                payload: {source: Blob; query?: TPdfViewerQuery; request?: TPdfPageTileRequest},
+                payload: { source: Blob; query?: TPdfViewerQuery; request?: TPdfPageTileRequest },
             ) => {
                 if (type === 'readViewerData') {
-                    return tryRunBrowserPageOpsWithWasm('readViewerData', {source: payload.source, query: payload.query!});
+                    return tryRunBrowserPageOpsWithWasm('readViewerData', { source: payload.source, query: payload.query! });
                 }
-                return tryRunBrowserPageOpsWithWasm('decodePageImage', {source: payload.source, request: payload.request!});
+                return tryRunBrowserPageOpsWithWasm('decodePageImage', { source: payload.source, request: payload.request! });
             },
         );
 
         const pdfBlob = new RangeBlob(combined.data.byteLength, (start, end) => combined.data.slice(start, end));
-        const {loadBrowserPdfDocument} = await import('@app/platform/browser-api/loadBrowserPdfDocument');
+        const { loadBrowserPdfDocument } = await import('@app/platform/browser-api/loadBrowserPdfDocument');
         const document = await loadBrowserPdfDocument(pdfBlob);
         try {
             const page = await document.getPage(1);
-            const viewport = page.getViewport({scale: 1});
+            const viewport = page.getViewport({ scale: 1 });
             const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
             const context = canvas.getContext('2d');
             await page.render({

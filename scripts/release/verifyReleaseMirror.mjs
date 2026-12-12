@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 
-import {GetObjectCommand, HeadObjectCommand} from './s3-sigv4-client.mjs';
-import {fileURLToPath} from 'node:url';
+import { GetObjectCommand, HeadObjectCommand } from './s3-sigv4-client.mjs';
+import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import {setTimeout as wait} from 'node:timers/promises';
-import {createMirrorClient} from './publish-release-mirror.mjs';
+import { setTimeout as wait } from 'node:timers/promises';
+import { createMirrorClient } from './publish-release-mirror.mjs';
 import {
     DEFAULT_UPDATES_MIRROR_METADATA_URL,
     DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL,
@@ -41,7 +41,7 @@ async function runOrderedWithConcurrency(items, concurrency, worker) {
     let firstError;
     const width = Math.max(1, Math.min(concurrency, items.length));
     await Promise.all(
-        Array.from({length: width}, async () => {
+        Array.from({ length: width }, async () => {
             while (nextIndex < items.length) {
                 const index = nextIndex;
                 if (index >= failedIndex) {
@@ -75,7 +75,7 @@ async function runOrderedWithConcurrency(items, concurrency, worker) {
 // fetch rejects with a bare "fetch failed" and keeps the reason (reset, DNS,
 // TLS, timeout) in its cause; name the request and that reason.
 /** @param {IMirrorTransport} transport @param {string} url @param {RequestInit} [init] @returns {Promise<Response>} */
-async function request({fetchFn, delayFn}, url, init) {
+async function request({ fetchFn, delayFn }, url, init) {
     const method = init?.method ?? 'GET';
     for (let attempt = 1; ; attempt += 1) {
         const retryDelayMs = RETRY_DELAYS_MS[attempt - 1];
@@ -121,7 +121,7 @@ async function verifyMirrorObjects({
     delayFn = wait,
     createMirrorClientFn = createMirrorClient,
 }) {
-    const transport = {fetchFn, delayFn};
+    const transport = { fetchFn, delayFn };
     const metadataUrl = drillRunId ? mirrorUrl(DEFAULT_UPDATES_MIRROR_METADATA_URL, drillRunId) : DEFAULT_UPDATES_MIRROR_METADATA_URL;
     const releaseBase = drillRunId
         ? mirrorUrl(DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL, drillRunId)
@@ -148,9 +148,9 @@ async function verifyMirrorObjects({
                 throw new Error('Mirror release asset has no name');
             }
             const assetUrl = `${releaseBase}/${encodeURIComponent(tag)}/${encodeURIComponent(asset.name)}`;
-            let assetResponse = await request(transport, assetUrl, {method: 'HEAD'});
+            let assetResponse = await request(transport, assetUrl, { method: 'HEAD' });
             if (!assetResponse.ok) {
-                assetResponse = await request(transport, assetUrl, {headers: {Range: 'bytes=0-0'}});
+                assetResponse = await request(transport, assetUrl, { headers: { Range: 'bytes=0-0' } });
             }
             if (!assetResponse.ok) {
                 throw new Error(`Mirror release asset ${asset.name} returned HTTP ${assetResponse.status}`);
@@ -161,7 +161,7 @@ async function verifyMirrorObjects({
             throw error;
         }
         publicRoute = false;
-        const {bucket, client} = createMirrorClientFn(env);
+        const { bucket, client } = createMirrorClientFn(env);
         const channelKey = `evb-viewer/drill/${drillRunId}/channels/stable.json`;
         const releaseKey = `evb-viewer/drill/${drillRunId}/releases/${tag}`;
         const channelObject = await client.send(
@@ -217,7 +217,14 @@ async function verifyMirrorObjects({
 /** @param {string} tag @param {{repository?: string, drillRunId?: string, fetchFn?: typeof fetch, delayFn?: TDelay, env?: NodeJS.ProcessEnv, createMirrorClientFn?: typeof createMirrorClient}} [options] */
 async function verify(
     tag,
-    {repository = process.env.GITHUB_REPOSITORY, drillRunId, fetchFn = fetch, delayFn = wait, env = process.env, createMirrorClientFn} = {},
+    {
+        repository = process.env.GITHUB_REPOSITORY,
+        drillRunId,
+        fetchFn = fetch,
+        delayFn = wait,
+        env = process.env,
+        createMirrorClientFn,
+    } = {},
 ) {
     if (!tag || !repository) {
         throw new Error('Expected a release tag and GITHUB_REPOSITORY');
@@ -226,9 +233,9 @@ async function verify(
         // An anonymous call shares its runner's address-wide limit of 60 an hour; a token has its own.
         const token = env.GH_TOKEN || env.GITHUB_TOKEN;
         const response = await readPublic(
-            {fetchFn, delayFn},
+            { fetchFn, delayFn },
             `https://api.github.com/repos/${repository}/releases/latest`,
-            token ? {headers: {authorization: `Bearer ${token}`}} : undefined,
+            token ? { headers: { authorization: `Bearer ${token}` } } : undefined,
         );
         const release = await response.json();
         if (tag !== '--latest' && release.tag_name !== tag) {
@@ -240,15 +247,15 @@ async function verify(
     }
     return verifyMirrorObjects({
         tag,
-        ...(drillRunId ? {drillRunId} : {}),
+        ...(drillRunId ? { drillRunId } : {}),
         fetchFn,
         delayFn,
         env,
-        ...(createMirrorClientFn ? {createMirrorClientFn} : {}),
+        ...(createMirrorClientFn ? { createMirrorClientFn } : {}),
     });
 }
 
-export {verify, verifyMirrorObjects};
+export { verify, verifyMirrorObjects };
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
     const [tag, drillFlag, runId] = process.argv.slice(2);
@@ -256,7 +263,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
         if (!tag) {
             throw new Error('Usage: verifyReleaseMirror.mjs <release tag|--latest> [--drill <run id>]');
         }
-        const result = await verify(tag, drillFlag === '--drill' && runId ? {drillRunId: runId} : {});
+        const result = await verify(tag, drillFlag === '--drill' && runId ? { drillRunId: runId } : {});
         process.stdout.write(
             result.publicRoute
                 ? `Public GitHub and updater mirror both serve ${tag}.\n`

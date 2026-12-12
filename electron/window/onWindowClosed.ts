@@ -1,4 +1,4 @@
-import type {BrowserWindow} from 'electron';
+import type { BrowserWindow } from 'electron';
 
 type TWindowClosedListener = () => void;
 
@@ -55,7 +55,7 @@ export function onWindowClosed(window: BrowserWindow, listener: TWindowClosedLis
         window.once('closed', handleClosed);
     }
 
-    const registration: IWindowClosedRegistration = {listener};
+    const registration: IWindowClosedRegistration = { listener };
     subscription.registrations.add(registration);
 
     return () => {

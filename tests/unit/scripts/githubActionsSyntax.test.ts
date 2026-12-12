@@ -1,6 +1,6 @@
-import {readFile} from 'node:fs/promises';
-import {describe, expect, it} from 'vitest';
-import {checkGithubActionsSyntax} from '@scripts/checkGithubActionsSyntax';
+import { readFile } from 'node:fs/promises';
+import { describe, expect, it } from 'vitest';
+import { checkGithubActionsSyntax } from '@scripts/checkGithubActionsSyntax';
 
 const USES_PATTERN = /^\s*(?:-\s*)?uses:\s*['"]?([^\s'"#]+)['"]?/gmu;
 const PINNED_ACTION_REF_PATTERN = /^([\w.-]+\/[\w./-]+)@([0-9a-f]{40})$/u;

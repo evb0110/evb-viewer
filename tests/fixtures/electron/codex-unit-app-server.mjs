@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import {createInterface} from 'node:readline';
+import { createInterface } from 'node:readline';
 import {
     appendFileSync, writeFileSync,
 } from 'node:fs';
@@ -9,7 +9,7 @@ if (process.env.CODEX_UNIT_PIDS) {appendFileSync(process.env.CODEX_UNIT_PIDS, `$
 if (process.env.CODEX_UNIT_ARGV) {writeFileSync(process.env.CODEX_UNIT_ARGV, JSON.stringify(process.argv.slice(2)));}
 const mode = process.env.CODEX_UNIT_MODE ?? 'responsive';
 if (mode === 'hang') {process.stderr.write('\u001b[31mfixture login refresh is blocked\u001b[0m\n');}
-const input = createInterface({input: process.stdin});
+const input = createInterface({ input: process.stdin });
 input.on('line', line => {
     const request = JSON.parse(line);
     if (request.id === undefined) {return;}
@@ -33,7 +33,7 @@ input.on('line', line => {
                   config: {
                       model_provider: 'proxy',
                       model_providers: {
-                          proxy: {base_url: 'https://proxy.example.test/v1'},
+                          proxy: { base_url: 'https://proxy.example.test/v1' },
                       },
                   },
               }
@@ -43,7 +43,7 @@ input.on('line', line => {
                         model_provider: 'openai',
                         openai_base_url: 'https://api.openai.com/v1',
                         model_providers: {
-                            proxy: {base_url: 'https://proxy.example.test/v1'},
+                            proxy: { base_url: 'https://proxy.example.test/v1' },
                         },
                     },
                 }
@@ -56,15 +56,15 @@ input.on('line', line => {
                   }
                 : {
                       config: {
-                          mcp_servers: {outside: {}},
-                          plugins: {helper: {}},
+                          mcp_servers: { outside: {} },
+                          plugins: { helper: {} },
                       },
                   };
     const result = {
-        initialize: {userAgent: 'codex-unit'},
+        initialize: { userAgent: 'codex-unit' },
         'account/read': accountResult,
         'config/read': configResult,
-        'model/list': {data: [{
+        'model/list': { data: [{
             id: 'model-1',
             model: 'gpt-5.4',
             displayName: 'GPT 5.4',
@@ -74,21 +74,21 @@ input.on('line', line => {
                 description: 'High',
             }],
             defaultReasoningEffort: 'high',
-        }]},
-        'mcpServerStatus/list': {data: mode === 'leak' ? [{
+        }] },
+        'mcpServerStatus/list': { data: mode === 'leak' ? [{
             name: 'leaking-server',
-            tools: {exec: {}},
-        }] : []},
-        'thread/start': {thread: {id: 'fresh-thread'}},
-        'thread/resume': {thread: {id: request.params?.threadId}},
-        'turn/start': {turn: {id: 'turn-1'}},
+            tools: { exec: {} },
+        }] : [] },
+        'thread/start': { thread: { id: 'fresh-thread' } },
+        'thread/resume': { thread: { id: request.params?.threadId } },
+        'turn/start': { turn: { id: 'turn-1' } },
     }[request.method] ?? {};
     const response = mode === 'resume-error' && request.method === 'thread/resume'
-        ? {error: {
+        ? { error: {
             code: -32000,
             message: 'thread belongs to another home',
-        }}
-        : {result};
+        } }
+        : { result };
     process.stdout.write(`${JSON.stringify({
         jsonrpc: '2.0',
         id: request.id,

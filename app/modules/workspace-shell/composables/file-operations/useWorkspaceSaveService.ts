@@ -1,15 +1,15 @@
-import type {Ref} from 'vue';
-import {SavePublicationError} from '@document-store/documentDirectory';
-import type {TDocumentCommitReceipt} from '@app/types/workspaceExpose';
-import type {IDocumentOperationOwnership} from '@app/types/documentOperationKind';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import {isRecord} from '@contracts/runtimeGuards';
-import {findSerializableErrorEnvelope, SERIALIZABLE_ERROR_ENVELOPE_SCHEMA} from '@contracts/serializableError';
-import {createRequestId, type TRequestId} from '@contracts/shared';
-import type {ExpectedOutcome} from '@contracts/diagnostics/failureReceipt';
-import {getFailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {isFailurePresentation} from '@app/composables/useFailureToast';
+import type { Ref } from 'vue';
+import { SavePublicationError } from '@document-store/documentDirectory';
+import type { TDocumentCommitReceipt } from '@app/types/workspaceExpose';
+import type { IDocumentOperationOwnership } from '@app/types/documentOperationKind';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import { isRecord } from '@contracts/runtimeGuards';
+import { findSerializableErrorEnvelope, SERIALIZABLE_ERROR_ENVELOPE_SCHEMA } from '@contracts/serializableError';
+import { createRequestId, type TRequestId } from '@contracts/shared';
+import type { ExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
+import { getFailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { isFailurePresentation } from '@app/composables/useFailureToast';
 import type {
     IDocumentMutationRevisionOptions,
     IPdfOptimizeCandidateResult,
@@ -18,22 +18,22 @@ import type {
     IPdfOptimizeResult,
     TPreparedPdfOptimizeCopy,
 } from '@contracts/electronApiDocuments';
-import {pick} from 'es-toolkit';
-import {isAbortError} from '@contracts/isAbortError';
-import {getDocumentMutationErrorPayload, isStaleRevisionError} from '@contracts/documentMutationErrors';
-import type {IPdfViewerSaveTransactionResult, INativePdfMutationProjection} from '@app/modules/pdf-viewer/public';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getErrorMessage} from '@app/utils/error';
-import {toPdfDateString} from '@app/utils/pdfDate';
-import {getDocumentFilesCapability, getDocumentPdfCapability, getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
-import {getPdfLosslessOptimizationSkipReason} from '@pdf-core/pdfConformanceHelpers';
-import type {IPdfAnnotationParseResult} from '@contracts/pdfAnnotationParseTypes';
-import {committedAffectedPageIndices} from '@app/modules/pdf-viewer/public';
+import { pick } from 'es-toolkit';
+import { isAbortError } from '@contracts/isAbortError';
+import { getDocumentMutationErrorPayload, isStaleRevisionError } from '@contracts/documentMutationErrors';
+import type { IPdfViewerSaveTransactionResult, INativePdfMutationProjection } from '@app/modules/pdf-viewer/public';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getErrorMessage } from '@app/utils/error';
+import { toPdfDateString } from '@app/utils/pdfDate';
+import { getDocumentFilesCapability, getDocumentPdfCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
+import { getPdfLosslessOptimizationSkipReason } from '@pdf-core/pdfConformanceHelpers';
+import type { IPdfAnnotationParseResult } from '@contracts/pdfAnnotationParseTypes';
+import { committedAffectedPageIndices } from '@app/modules/pdf-viewer/public';
 import type {
     TWorkspaceFailureSurface,
     TWorkspaceSaveFailureReason,
 } from '@app/modules/workspace-shell/composables/useWorkspaceFailureSurface';
-import {useWorkspaceFailureSurface} from '@app/modules/workspace-shell/composables/useWorkspaceFailureSurface';
+import { useWorkspaceFailureSurface } from '@app/modules/workspace-shell/composables/useWorkspaceFailureSurface';
 import type {
     ISaveCompletionPolicy,
     TWorkspaceSaveAbort,
@@ -45,8 +45,8 @@ import {
     notSavedBeforeWrite,
     workingCopySaveResult,
 } from '@app/modules/workspace-shell/composables/file-operations/workspaceSaveExecutionResult';
-import {unencryptedSaveNoticeGate} from '@app/modules/workspace-shell/composables/file-operations/unencryptedSaveNoticeGate';
-import {nowMs, timedSavePhase} from '@app/modules/workspace-shell/composables/file-operations/workspaceSaveTiming';
+import { unencryptedSaveNoticeGate } from '@app/modules/workspace-shell/composables/file-operations/unencryptedSaveNoticeGate';
+import { nowMs, timedSavePhase } from '@app/modules/workspace-shell/composables/file-operations/workspaceSaveTiming';
 import {
     captureBaseline,
     collectDirtyState,
@@ -69,7 +69,7 @@ import type {
     TWorkspaceSavePlan,
     TWorkspaceSaveRequest,
 } from '@app/modules/workspace-shell/composables/file-operations/workspaceSaveExecutionSupport';
-export {createWorkspaceSavePlan} from '@app/modules/workspace-shell/composables/file-operations/workspaceSaveExecutionSupport';
+export { createWorkspaceSavePlan } from '@app/modules/workspace-shell/composables/file-operations/workspaceSaveExecutionSupport';
 export type {
     IWorkspaceSaveDependencies,
     IWorkspaceSaveDirtyState,
@@ -84,7 +84,7 @@ export interface IOptimizedPdfCandidateBinding {
     editGeneration: number;
 }
 
-export type TReadyPdfOptimizeCandidate = Extract<IPdfOptimizeCandidateResult, {outcome: 'ready'}>;
+export type TReadyPdfOptimizeCandidate = Extract<IPdfOptimizeCandidateResult, { outcome: 'ready' }>;
 
 /** A staged candidate and the revision it belongs to. */
 export interface IOptimizedPdfCandidateSession extends IOptimizedPdfCandidateBinding {
@@ -99,12 +99,12 @@ export type TOptimizedPdfCandidatePrepareOutcome =
     /** The platform made no candidate: not smaller, or not valid. */
     | {
           status: 'declined';
-          result: Exclude<IPdfOptimizeCandidateResult, {outcome: 'ready'}>;
+          result: Exclude<IPdfOptimizeCandidateResult, { outcome: 'ready' }>;
       }
     /** The document changed, or its unsaved edits could not be saved first. */
-    | {status: 'stale'}
-    | {status: 'cancelled'}
-    | {status: 'unavailable'};
+    | { status: 'stale' }
+    | { status: 'cancelled' }
+    | { status: 'unavailable' };
 
 export type TOptimizedPdfCandidateSaveOutcome =
     /** The copy is on disk; `adoptionFailed` when the tab could not switch to it. */
@@ -114,23 +114,23 @@ export type TOptimizedPdfCandidateSaveOutcome =
           adoptionFailed: boolean;
       }
     /** The reader closed the picker; the candidate stays ready. */
-    | {outcome: 'cancelled'}
+    | { outcome: 'cancelled' }
     /** The document changed since the candidate was made; nothing was written. */
-    | {outcome: 'stale'}
+    | { outcome: 'stale' }
     /** This candidate is already being saved. */
-    | {outcome: 'busy'}
+    | { outcome: 'busy' }
     /** Writing failed; the save flow reported why. */
-    | {outcome: 'failed'};
+    | { outcome: 'failed' };
 
 type TInternalWorkspaceSaveExecutionResult =
-    | (Extract<TWorkspaceSaveExecutionResult, {status: 'saved'}> & {
+    | (Extract<TWorkspaceSaveExecutionResult, { status: 'saved' }> & {
           /** Working path and revision captured for post-publication read-back, including Save As paths that omit `documentRevision`. */
           capturedWorkingPath?: TDocumentRef;
           capturedRevisionToken?: TDocumentRevisionToken;
           /** True when the document held the committed revision right after publication, then post-publish read-back failed or became stale. */
           readBackDeferredCommitHeld?: true;
       })
-    | Exclude<TWorkspaceSaveExecutionResult, {status: 'saved'}>;
+    | Exclude<TWorkspaceSaveExecutionResult, { status: 'saved' }>;
 
 function extractSavePublicationOutcome(error: unknown): {
     externalWriteCommitted: boolean | null;
@@ -154,13 +154,13 @@ function extractSavePublicationOutcome(error: unknown): {
         }
         seen.add(candidate);
         if (candidate instanceof SavePublicationError) {
-            return {externalWriteCommitted: candidate.externalWriteCommitted};
+            return { externalWriteCommitted: candidate.externalWriteCommitted };
         }
         if (
             'externalWriteCommitted' in candidate &&
             (typeof candidate.externalWriteCommitted === 'boolean' || candidate.externalWriteCommitted === null)
         ) {
-            return {externalWriteCommitted: candidate.externalWriteCommitted};
+            return { externalWriteCommitted: candidate.externalWriteCommitted };
         }
         candidate = 'cause' in candidate ? candidate.cause : null;
     }
@@ -210,7 +210,7 @@ async function validateWorkingCopy(
 }
 
 async function executeWorkingCopySave(
-    plan: Extract<TWorkspaceSavePlan, {kind: 'serialized'}>,
+    plan: Extract<TWorkspaceSavePlan, { kind: 'serialized' }>,
     deps: IWorkspaceSaveDependencies,
     completion: Partial<ISaveCompletionPolicy> = {},
 ): Promise<TWorkspaceSaveExecutionResult> {
@@ -237,7 +237,7 @@ async function executeWorkingCopySave(
 }
 
 async function executeNativeWorkingCopySave(
-    plan: Extract<TWorkspaceSavePlan, {kind: 'native-working-copy'}>,
+    plan: Extract<TWorkspaceSavePlan, { kind: 'native-working-copy' }>,
     deps: IWorkspaceSaveDependencies,
 ): Promise<TWorkspaceSaveExecutionResult> {
     if (!plan.target.expectedWorkingPath || !isTargetCurrent(plan, deps)) {
@@ -258,7 +258,7 @@ async function executeNativeWorkingCopySave(
 }
 
 async function persistNativeMutationProjection(
-    plan: Extract<TWorkspaceSavePlan, {kind: 'native-mutation' | 'staged-repair'}>,
+    plan: Extract<TWorkspaceSavePlan, { kind: 'native-mutation' | 'staged-repair' }>,
     projection: INativePdfMutationProjection,
     deps: IWorkspaceSaveDependencies,
     verifyPathBeforeExpose?: (path: TDocumentRef, knownSize: number) => Promise<void>,
@@ -274,10 +274,10 @@ async function persistNativeMutationProjection(
         expectedWorkingPath: plan.target.expectedWorkingPath,
         expectedDocumentRevisionToken: plan.target.expectedRevisionToken,
         modifiedAt: toPdfDateString(new Date()),
-        ...(workingCopyOnly ? {workingCopyOnly: true as const} : {}),
-        ...(plan.request.kind === 'save-as' && plan.request.optimizeLossless ? {optimizeLossless: true} : {}),
-        ...(verifyPathBeforeExpose ? {verifyPathBeforeExpose} : {}),
-        ...(assertBeforeExpose ? {assertBeforeExpose} : {}),
+        ...(workingCopyOnly ? { workingCopyOnly: true as const } : {}),
+        ...(plan.request.kind === 'save-as' && plan.request.optimizeLossless ? { optimizeLossless: true } : {}),
+        ...(verifyPathBeforeExpose ? { verifyPathBeforeExpose } : {}),
+        ...(assertBeforeExpose ? { assertBeforeExpose } : {}),
     };
     const placedImageGeometryUpdates = projection.placedImageGeometryUpdates ?? [];
     const mutations =
@@ -291,11 +291,11 @@ async function persistNativeMutationProjection(
 }
 
 async function executeNativeMutationSave(
-    plan: Extract<TWorkspaceSavePlan, {kind: 'native-mutation'}>,
+    plan: Extract<TWorkspaceSavePlan, { kind: 'native-mutation' }>,
     deps: IWorkspaceSaveDependencies,
 ): Promise<TInternalWorkspaceSaveExecutionResult> {
     const saveTransaction = (await deps.pdf.runSaveTransaction(
-        buildSaveTransactionRequest(plan, deps, plan.serializedFallback, {allowNativeMutationPlan: true}),
+        buildSaveTransactionRequest(plan, deps, plan.serializedFallback, { allowNativeMutationPlan: true }),
     )) as TSingleWriterSaveTransaction;
     const projection = saveTransaction.nativeMutationProjection;
     if (!projection && saveTransaction.verifiedUnchangedWorkingCopy === true) {
@@ -312,7 +312,7 @@ async function executeNativeMutationSave(
                 },
             },
             deps,
-            {markAnnotationStateSaved: true},
+            { markAnnotationStateSaved: true },
         );
         if (result.status === 'saved') {
             saveTransaction.commitAnnotationSave?.();
@@ -372,7 +372,7 @@ async function executeNativeMutationSave(
     saveTransaction.commitAnnotationSave?.(persisted.materializedIdentityBindings ?? materializedIdentityBindings);
     // A layer may be marked clean only if this save carried its edits; the
     // published mutations hold a key for each kind.
-    const {bookmarks, pageLabels, ...annotationEdits} = projection.mutations;
+    const { bookmarks, pageLabels, ...annotationEdits } = projection.mutations;
     const annotationEditsWritten = Object.keys(annotationEdits).length > 0 || Boolean(projection.placedImageGeometryUpdates?.length);
     const expectedWorkingPath = persisted.didSaveAs ? deps.document.workingCopyPath.value : plan.target.expectedWorkingPath;
     // Bind read-back to the published revision.
@@ -390,9 +390,9 @@ async function executeNativeMutationSave(
                 () =>
                     getDocumentWorkingCopyCapability().parsePdfAnnotations(expectedWorkingPath, {
                         expectedDocumentRevisionToken: committedRevisionToken,
-                        ...(pageIndices ? {pageIndices} : {}),
+                        ...(pageIndices ? { pageIndices } : {}),
                     }),
-                () => ({pageCount: pageIndices?.length ?? 'all'}),
+                () => ({ pageCount: pageIndices?.length ?? 'all' }),
             );
         const pageIndices = committedAffectedPageIndices(saveTransaction.affectedPageIndices, projection, deleteEffects);
         let readBackSkipped = false;
@@ -421,7 +421,7 @@ async function executeNativeMutationSave(
                         });
                         return true;
                     }
-                    BrowserLogger.warn('workspace', 'Parsing the saved pages failed; parsing the whole document', {error});
+                    BrowserLogger.warn('workspace', 'Parsing the saved pages failed; parsing the whole document', { error });
                     return false;
                 }));
         if (!replacedPages && !readBackSkipped) {
@@ -456,19 +456,19 @@ async function executeNativeMutationSave(
             markBookmarksStateSaved: bookmarks !== undefined,
             markPageLabelsStateSaved: pageLabels !== undefined,
         },
-        ...(expectedWorkingPath ? {capturedWorkingPath: expectedWorkingPath} : {}),
-        ...(committedRevisionToken ? {capturedRevisionToken: committedRevisionToken} : {}),
-        ...(readBackRefreshFailed && heldCommitBeforeReadBack ? {readBackDeferredCommitHeld: true as const} : {}),
+        ...(expectedWorkingPath ? { capturedWorkingPath: expectedWorkingPath } : {}),
+        ...(committedRevisionToken ? { capturedRevisionToken: committedRevisionToken } : {}),
+        ...(readBackRefreshFailed && heldCommitBeforeReadBack ? { readBackDeferredCommitHeld: true as const } : {}),
     };
 }
 
 /** Repair stages the pending edits into the working copy, then rewrites or publishes those bytes. */
 async function executeStagedRepairSave(
-    plan: Extract<TWorkspaceSavePlan, {kind: 'staged-repair'}>,
+    plan: Extract<TWorkspaceSavePlan, { kind: 'staged-repair' }>,
     deps: IWorkspaceSaveDependencies,
 ): Promise<TWorkspaceSaveExecutionResult> {
     const saveTransaction = (await deps.pdf.runSaveTransaction(
-        buildSaveTransactionRequest(plan, deps, plan.serializedFallback, {allowNativeMutationPlan: true}),
+        buildSaveTransactionRequest(plan, deps, plan.serializedFallback, { allowNativeMutationPlan: true }),
     )) as TSingleWriterSaveTransaction;
     const projection = saveTransaction.nativeMutationProjection;
     if (!projection) {
@@ -525,7 +525,7 @@ async function executeStagedRepairSave(
 const candidateAdoptionChecks = new WeakMap<TPreparedPdfOptimizeCopy, () => boolean>();
 
 async function executeOptimizationSave(
-    plan: Extract<TWorkspaceSavePlan, {kind: 'optimization'}>,
+    plan: Extract<TWorkspaceSavePlan, { kind: 'optimization' }>,
     deps: IWorkspaceSaveDependencies,
 ): Promise<TWorkspaceSaveExecutionResult> {
     const validationFailure = await validateWorkingCopy(plan, deps);
@@ -542,10 +542,10 @@ async function executeOptimizationSave(
             saveMode: getSaveMode(plan),
             expectedWorkingPath: plan.target.expectedWorkingPath,
             expectedDocumentRevisionToken: plan.target.expectedRevisionToken,
-            ...(plan.request.onResult ? {onResult: plan.request.onResult} : {}),
-            ...(plan.request.preparedOptimize ? {preparedOptimize: plan.request.preparedOptimize} : {}),
-            ...(isAdoptable ? {isAdoptable} : {}),
-            ...(plan.request.signal ? {signal: plan.request.signal} : {}),
+            ...(plan.request.onResult ? { onResult: plan.request.onResult } : {}),
+            ...(plan.request.preparedOptimize ? { preparedOptimize: plan.request.preparedOptimize } : {}),
+            ...(isAdoptable ? { isAdoptable } : {}),
+            ...(plan.request.signal ? { signal: plan.request.signal } : {}),
         }),
     );
     return workingCopySaveResult(persisted);
@@ -614,7 +614,7 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
     watch(
         () => [deps.document.sessionKey.value, deps.document.originalPath.value],
         () => failureSurface.clearSaveFailure(),
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
 
     async function executeSave(
@@ -692,7 +692,7 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
                         });
                     }
                 },
-                ...(isCandidateSave(request) ? [{persistFailure: false}] : []),
+                ...(isCandidateSave(request) ? [{ persistFailure: false }] : []),
             );
         }
 
@@ -721,10 +721,12 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
                       ? result.failure
                       : {
                             ...result.failure,
-                            ...(cleanMessage === undefined ? {} : {message: cleanMessage}),
-                            ...(derivedExternalWriteCommitted === undefined ? {} : {externalWriteCommitted: derivedExternalWriteCommitted}),
+                            ...(cleanMessage === undefined ? {} : { message: cleanMessage }),
+                            ...(derivedExternalWriteCommitted === undefined
+                                ? {}
+                                : { externalWriteCommitted: derivedExternalWriteCommitted }),
                             ...(derivedExternalWriteCommitted === true && result.failure.reason === 'write-failed'
-                                ? {reason: 'refresh-failed' as const}
+                                ? { reason: 'refresh-failed' as const }
                                 : {}),
                         };
             const detail =
@@ -740,12 +742,12 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
                 result.origin.phase === 'pre-write'
                     ? {
                           expectedRevisionToken: result.origin.plannedRevisionToken,
-                          ...(detail === undefined ? {} : {detail}),
-                          ...(diagnostics === undefined ? {} : {diagnostics}),
+                          ...(detail === undefined ? {} : { detail }),
+                          ...(diagnostics === undefined ? {} : { diagnostics }),
                       }
                     : {
-                          ...(detail === undefined ? {} : {detail}),
-                          ...(diagnostics === undefined ? {} : {diagnostics}),
+                          ...(detail === undefined ? {} : { detail }),
+                          ...(diagnostics === undefined ? {} : { diagnostics }),
                       },
             );
         }
@@ -763,7 +765,7 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
             const failure = isFailurePresentation(error)
                 ? error
                 : (getFailureReceipt(error) ??
-                  BrowserLogger.error('workspace', 'Save failed', error, {code: 'RENDERER_WORKSPACE_OPERATION_FAILED'}));
+                  BrowserLogger.error('workspace', 'Save failed', error, { code: 'RENDERER_WORKSPACE_OPERATION_FAILED' }));
             const rawDetail =
                 outcome?.message ??
                 (isFailurePresentation(error)
@@ -783,7 +785,7 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
                     phase: 'preflight',
                     reason: outcome?.externalWriteCommitted === true ? 'refresh-failed' : 'unknown',
                     message: rawDetail,
-                    ...(outcome === null ? {} : {externalWriteCommitted: outcome.externalWriteCommitted}),
+                    ...(outcome === null ? {} : { externalWriteCommitted: outcome.externalWriteCommitted }),
                     cause: error,
                 },
             });
@@ -791,7 +793,7 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
 
         const runSave = async () => {
             if (!queuedTargetIsCurrent()) {
-                BrowserLogger.debug('workspace', 'Dropped a queued save after its document lease became stale', {operationId});
+                BrowserLogger.debug('workspace', 'Dropped a queued save after its document lease became stale', { operationId });
                 return false;
             }
             try {
@@ -814,7 +816,7 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
                     // after that commit, otherwise the toolbar can start a save
                     // whose captured dirty state still describes a clean file.
                     // It also joins a pending re-read, so dirty geometry is in the written page frame.
-                    await deps.pdf.commitEditorsForSave?.({joinRead: true});
+                    await deps.pdf.commitEditorsForSave?.({ joinRead: true });
                     // A Save the app does not live to finish is rolled back at the next start; the drafts committed first
                     // hold its edits. A draft write that failed was told, and this Save's own commit holds them then.
                     await deps.lifecycle.commitDrafts('reported');
@@ -873,7 +875,7 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
                     await deps.lifecycle
                         .commitDrafts('reported')
                         .catch((error: unknown) =>
-                            BrowserLogger.warn('workspace', 'Drafts stay unsettled after a published Save', {error}),
+                            BrowserLogger.warn('workspace', 'Drafts stay unsettled after a published Save', { error }),
                         );
                     if (!holdsCommit() && !durableResultHeldBeforeReadBack) {
                         return false;
@@ -888,7 +890,7 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
                     onCommitted?.(committedRevision);
                 }
                 if (isCandidateSave(request) && result.persisted.adoption) {
-                    const adoptionOutcome = await result.persisted.adoption.catch(() => ({status: 'failed' as const}));
+                    const adoptionOutcome = await result.persisted.adoption.catch(() => ({ status: 'failed' as const }));
                     if (adoptionOutcome.status !== 'presented') {
                         return false;
                     }
@@ -957,7 +959,7 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
     const saveIfDirty = (onCommitted?: TDocumentCommitReceipt, holder?: IDocumentOperationOwnership) =>
         deps.hasPendingUnsavedChanges && !canSave.value
             ? Promise.resolve(!failureSurface.hasSaveFailure.value)
-            : save({kind: 'save'}, onCommitted, holder);
+            : save({ kind: 'save' }, onCommitted, holder);
 
     // Every unsaved edit moves this on, also one undone again: an optimized
     // candidate made before it no longer holds what the reader sees.
@@ -969,11 +971,11 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
                 editGeneration.value += 1;
             }
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
 
     function revisionOptionsFor(token: TDocumentRevisionToken | null): IDocumentMutationRevisionOptions | undefined {
-        return token === null ? undefined : {expectedDocumentRevisionToken: token};
+        return token === null ? undefined : { expectedDocumentRevisionToken: token };
     }
 
     /** The document is still the clean revision the candidate was made from. */
@@ -1018,7 +1020,7 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
     function discardOptimizedPdfCandidate(candidateId: string) {
         const discard = getDocumentFilesCapability().discardOptimizedPdfCandidate;
         void discard?.(candidateId).catch((error: unknown) =>
-            BrowserLogger.warn('workspace', 'Failed to discard an optimized PDF candidate', {error}),
+            BrowserLogger.warn('workspace', 'Failed to discard an optimized PDF candidate', { error }),
         );
     }
 
@@ -1033,7 +1035,7 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
         }
         void getDocumentFilesCapability()
             .cancelPdfOptimize?.(requestId)
-            .catch((error: unknown) => BrowserLogger.warn('workspace', 'Failed to cancel a PDF optimization', {error}));
+            .catch((error: unknown) => BrowserLogger.warn('workspace', 'Failed to cancel a PDF optimization', { error }));
     }
 
     async function assertOptimizeEligibleBeforeFlush(path: TDocumentRef) {
@@ -1044,7 +1046,7 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
         if (typeof analyze !== 'function') {
             return;
         }
-        const conformance = await analyze(path, {purpose: 'save-restrictions'});
+        const conformance = await analyze(path, { purpose: 'save-restrictions' });
         const skipReason = getPdfLosslessOptimizationSkipReason(conformance);
         if (skipReason) {
             throw new Error(`Optimize PDF does not rewrite a ${skipReason}: it would no longer be one.`);
@@ -1065,7 +1067,7 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
         const sessionKey = deps.document.sessionKey.value;
         const requestedPath = deps.document.workingCopyPath.value;
         if (!prepare || !requestedPath) {
-            return {status: 'unavailable'};
+            return { status: 'unavailable' };
         }
         if (deps.document.wasEncrypted?.value === true) {
             throw new Error(OPTIMIZE_ENCRYPTED_REFUSAL_ERROR);
@@ -1102,21 +1104,21 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
                 } satisfies IOptimizedPdfCandidateBinding;
             });
             if (!binding || controller.signal.aborted) {
-                return controller.signal.aborted ? {status: 'cancelled'} : {status: 'stale'};
+                return controller.signal.aborted ? { status: 'cancelled' } : { status: 'stale' };
             }
             optimizeRequests.set(controller, binding.sessionPath);
             const cancelRun = () => {
                 void getDocumentFilesCapability()
                     .cancelPdfOptimize?.(requestId)
-                    .catch((error: unknown) => BrowserLogger.warn('workspace', 'Failed to cancel a PDF optimization', {error}));
+                    .catch((error: unknown) => BrowserLogger.warn('workspace', 'Failed to cancel a PDF optimization', { error }));
             };
-            controller.signal.addEventListener('abort', cancelRun, {once: true});
+            controller.signal.addEventListener('abort', cancelRun, { once: true });
             let result: IPdfOptimizeCandidateResult;
             try {
                 result = await prepare(binding.sessionPath, options, requestId, revisionOptionsFor(binding.revisionToken));
             } catch (error) {
                 if (controller.signal.aborted || isAbortError(error)) {
-                    return {status: 'cancelled'};
+                    return { status: 'cancelled' };
                 }
                 throw error;
             } finally {
@@ -1124,19 +1126,19 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
             }
             if (result.outcome !== 'ready') {
                 if (result.outcome === 'cancelled' || controller.signal.aborted) {
-                    return {status: 'cancelled'};
+                    return { status: 'cancelled' };
                 }
                 if (!isOptimizedPdfCandidateCurrent(binding)) {
-                    return {status: 'stale'};
+                    return { status: 'stale' };
                 }
-                return {status: 'declined', result};
+                return { status: 'declined', result };
             }
-            const session: IOptimizedPdfCandidateSession = {...binding, candidate: result};
+            const session: IOptimizedPdfCandidateSession = { ...binding, candidate: result };
             if (controller.signal.aborted || !isOptimizedPdfCandidateCurrent(session)) {
                 discardOptimizedPdfCandidate(result.candidateId);
-                return controller.signal.aborted ? {status: 'cancelled'} : {status: 'stale'};
+                return controller.signal.aborted ? { status: 'cancelled' } : { status: 'stale' };
             }
-            return {status: 'ready', session};
+            return { status: 'ready', session };
         } finally {
             candidateRuns.delete(requestId);
             optimizeRequests.delete(controller);
@@ -1146,7 +1148,7 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
     const optimizeDraftSource = computed(() => {
         const sessionPath = deps.document.workingCopyPath.value;
         const revisionToken = deps.document.revisionToken.value;
-        return sessionPath && revisionToken ? {sessionKey: deps.document.sessionKey.value, sessionPath, revisionToken} : null;
+        return sessionPath && revisionToken ? { sessionKey: deps.document.sessionKey.value, sessionPath, revisionToken } : null;
     });
 
     async function capturePdfOptimizeDraftSample(
@@ -1154,17 +1156,17 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
         pageNumber: number,
         signal: AbortSignal,
     ) {
-        const {capturePdfOptimizeDraftSample: capture, cancelPdfOptimizeDraftSample: cancel} = getDocumentFilesCapability();
+        const { capturePdfOptimizeDraftSample: capture, cancelPdfOptimizeDraftSample: cancel } = getDocumentFilesCapability();
         if (!capture || !cancel || signal.aborted) {
             return null;
         }
         const requestId = createRequestId('pdf-optimize-draft');
         const abortCapture = () => {
             void cancel(requestId).catch((error: unknown) => {
-                BrowserLogger.warn('workspace', 'Failed to cancel an Optimize draft sample', {error});
+                BrowserLogger.warn('workspace', 'Failed to cancel an Optimize draft sample', { error });
             });
         };
-        signal.addEventListener('abort', abortCapture, {once: true});
+        signal.addEventListener('abort', abortCapture, { once: true });
         try {
             return await capture(source.sessionPath, pageNumber, requestId, source.revisionToken);
         } finally {
@@ -1190,27 +1192,27 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
     function saveOptimizedPdfCandidate(session: IOptimizedPdfCandidateSession): Promise<TOptimizedPdfCandidateSaveOutcome> {
         const candidateId = session.candidate.candidateId;
         if (savingCandidates.has(candidateId)) {
-            return Promise.resolve({outcome: 'busy'});
+            return Promise.resolve({ outcome: 'busy' });
         }
         if (!isOptimizedPdfCandidateCurrent(session)) {
-            return Promise.resolve({outcome: 'stale'});
+            return Promise.resolve({ outcome: 'stale' });
         }
         const files = getDocumentFilesCapability();
         const saveCandidate = files.saveOptimizedPdfCandidate;
         const nameFrom = deps.document.originalPath.value ?? session.sessionPath;
         const selection = files.prepareSaveOptimizedPdfCandidate?.(nameFrom);
         if (!selection && !saveCandidate) {
-            return Promise.resolve({outcome: 'failed'});
+            return Promise.resolve({ outcome: 'failed' });
         }
         savingCandidates.add(candidateId);
         return (async (): Promise<TOptimizedPdfCandidateSaveOutcome> => {
             try {
                 const preparedSave = selection ? await selection : undefined;
                 if (selection && !preparedSave) {
-                    return {outcome: 'cancelled'};
+                    return { outcome: 'cancelled' };
                 }
                 if (!isOptimizedPdfCandidateCurrent(session)) {
-                    return {outcome: 'stale'};
+                    return { outcome: 'stale' };
                 }
                 const write = preparedSave ?? saveCandidate;
                 const attempt: {
@@ -1233,16 +1235,16 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
                     const written = await write(path, candidateId, revisionOptions);
                     attempt.written = written;
                     // Switching to the copy now would drop the edit that arrived meanwhile.
-                    return written.outcome === 'saved' && !isOptimizedPdfCandidateCurrent(session) ? {...written, path: null} : written;
+                    return written.outcome === 'saved' && !isOptimizedPdfCandidateCurrent(session) ? { ...written, path: null } : written;
                 };
                 candidateWriters.add(writer);
                 candidateAdoptionChecks.set(writer, () => isOptimizedPdfCandidateCurrent(session));
                 const adopted = await save({
                     kind: 'optimize-copy',
-                    options: {preset: session.candidate.preset},
+                    options: { preset: session.candidate.preset },
                     preparedOptimize: writer,
                 });
-                const {written} = attempt;
+                const { written } = attempt;
                 if (written?.outcome === 'saved' && written.path) {
                     return {
                         outcome: 'saved',
@@ -1251,9 +1253,9 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
                     };
                 }
                 if (attempt.staleBeforeWrite) {
-                    return {outcome: 'stale'};
+                    return { outcome: 'stale' };
                 }
-                return written?.outcome === 'cancelled' ? {outcome: 'cancelled'} : {outcome: 'failed'};
+                return written?.outcome === 'cancelled' ? { outcome: 'cancelled' } : { outcome: 'failed' };
             } finally {
                 savingCandidates.delete(candidateId);
             }
@@ -1278,9 +1280,9 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
                 kind: 'save-as',
                 optimizeLossless,
             }),
-        handleRepairSave: save.bind(null, {kind: 'repair'}),
+        handleRepairSave: save.bind(null, { kind: 'repair' }),
         handleOptimizePdfForInteraction: async (onCommitted?: TDocumentCommitReceipt) =>
-            (!canSave.value || (await saveIfDirty())) && save({kind: 'optimize'}, onCommitted),
+            (!canSave.value || (await saveIfDirty())) && save({ kind: 'optimize' }, onCommitted),
         optimizeCandidateEditGeneration: readonly(editGeneration),
         optimizeDraftSource,
         capturePdfOptimizeDraftSample,

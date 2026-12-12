@@ -1,18 +1,18 @@
 #!/usr/bin/env node
-import {getCliErrorMessage} from '../lib/cli-error.mjs';
-import {createHash} from 'node:crypto';
-import {access, mkdir, readFile, readdir, rename, rm, stat, writeFile} from 'node:fs/promises';
-import {constants as fsConstants, createReadStream} from 'node:fs';
-import {readDesktopWasmManifest} from '../desktopWasmManifest.mjs';
-import {availableParallelism} from 'node:os';
-import {dirname, isAbsolute, join, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {tsImport} from 'tsx/esm/api';
-import {isExternalPdfOracleTool, resolveExternalPdfOracle} from '../externalPdfOracle.mjs';
-import {crossResolutionModeEvidence, pagePlanParityFailures, resolveFixturePages, reusablePagePlan} from './scan-cleanup-corpus-plan.mjs';
-import {runDiagnosticCommand} from './scan-cleanup-command.mjs';
-import {createScanCleanupDiagnosticsManifestScope} from './scan-cleanup-diagnostics-manifest.mjs';
-export {resolveFixturePages} from './scan-cleanup-corpus-plan.mjs';
+import { getCliErrorMessage } from '../lib/cli-error.mjs';
+import { createHash } from 'node:crypto';
+import { access, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { constants as fsConstants, createReadStream } from 'node:fs';
+import { readDesktopWasmManifest } from '../desktopWasmManifest.mjs';
+import { availableParallelism } from 'node:os';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { tsImport } from 'tsx/esm/api';
+import { isExternalPdfOracleTool, resolveExternalPdfOracle } from '../externalPdfOracle.mjs';
+import { crossResolutionModeEvidence, pagePlanParityFailures, resolveFixturePages, reusablePagePlan } from './scan-cleanup-corpus-plan.mjs';
+import { runDiagnosticCommand } from './scan-cleanup-command.mjs';
+import { createScanCleanupDiagnosticsManifestScope } from './scan-cleanup-diagnostics-manifest.mjs';
+export { resolveFixturePages } from './scan-cleanup-corpus-plan.mjs';
 
 const CORPUS_BINARIZATION_METHODS = new Set(['auto', 'otsu', 'sauvola', 'wolf']);
 
@@ -31,7 +31,7 @@ export function resolveFixtureOptions(fixture) {
     if (raw === undefined) {
         return {
             ...corpusOptions,
-            marginsMm: {...corpusOptions.marginsMm},
+            marginsMm: { ...corpusOptions.marginsMm },
             pageOverrides: {},
         };
     }
@@ -55,9 +55,9 @@ export function resolveFixtureOptions(fixture) {
     }
     return {
         ...corpusOptions,
-        ...(raw.binarization === undefined ? {} : {binarization: raw.binarization}),
-        ...(raw.cropContent === undefined ? {} : {crop: raw.cropContent}),
-        marginsMm: {...corpusOptions.marginsMm},
+        ...(raw.binarization === undefined ? {} : { binarization: raw.binarization }),
+        ...(raw.cropContent === undefined ? {} : { crop: raw.cropContent }),
+        marginsMm: { ...corpusOptions.marginsMm },
         pageOverrides: {},
     };
 }
@@ -101,7 +101,7 @@ function parseCorpusPageSelector(value, label) {
             if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 1 || to < from) {
                 throw new Error(`Invalid page selector ${String(value)} for ${label}`);
             }
-            return Array.from({length: to - from + 1}, (_, index) => from + index);
+            return Array.from({ length: to - from + 1 }, (_, index) => from + index);
         });
     if (pages.length === 0 || new Set(pages).size !== pages.length) {
         throw new Error(`Invalid page selector ${String(value)} for ${label}`);
@@ -130,7 +130,7 @@ function materializeFixtureConfig(fixture) {
     return {
         ...fixture,
         pdfPath,
-        ...(pages === undefined ? {} : {pages}),
+        ...(pages === undefined ? {} : { pages }),
     };
 }
 
@@ -142,13 +142,13 @@ const {
     resolveScanCleanupRequestedRenderDpi,
     serializeLegacyScanCleanupCompactManifest,
 } = await tsImport('../../packages/scan-cleanup/core/index.ts', import.meta.url);
-const {buildScanCleanupSourceMrcForegroundPdfMatrix} = await tsImport(
+const { buildScanCleanupSourceMrcForegroundPdfMatrix } = await tsImport(
     '../../packages/scan-cleanup/core/buildScanCleanupSourceMrcForegroundPdfMatrix.ts',
     import.meta.url,
 );
-const {runCliPageOps, runScanCleanupEngineManifest} = await tsImport('../scanCleanupCliAdapters.ts', import.meta.url);
-const {runPdfImageCombineHostInWorker} = await tsImport('../../packages/node-runtime/pdfImageCombineHostWasmRunner.ts', import.meta.url);
-const {readPngHeader} = await tsImport('../../packages/scan-cleanup/core/rasterLayerDimensions.ts', import.meta.url);
+const { runCliPageOps, runScanCleanupEngineManifest } = await tsImport('../scanCleanupCliAdapters.ts', import.meta.url);
+const { runPdfImageCombineHostInWorker } = await tsImport('../../packages/node-runtime/pdfImageCombineHostWasmRunner.ts', import.meta.url);
+const { readPngHeader } = await tsImport('../../packages/scan-cleanup/core/rasterLayerDimensions.ts', import.meta.url);
 
 function corpusPagePlan(analysis, previewOutputs, analysisDimensions) {
     const plan = reusablePagePlan(analysis, previewOutputs, analysisDimensions);
@@ -212,7 +212,7 @@ const corpusPageConcurrency = Math.max(
 async function mapWithConcurrency(items, concurrency, task) {
     const results = new Array(items.length);
     let cursor = 0;
-    const workers = Array.from({length: Math.min(concurrency, items.length)}, async () => {
+    const workers = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
         while (cursor < items.length) {
             const index = cursor;
             cursor += 1;
@@ -223,7 +223,7 @@ async function mapWithConcurrency(items, concurrency, task) {
     return results;
 }
 export function resolveFixtureExpectations(fixture, canonicalExpected) {
-    const resolved = canonicalExpected ? {...canonicalExpected} : {};
+    const resolved = canonicalExpected ? { ...canonicalExpected } : {};
     if (fixture.expectedOutputBytes !== undefined) {
         if (!Number.isSafeInteger(fixture.expectedOutputBytes) || fixture.expectedOutputBytes <= 0) {
             throw new Error(`Invalid expectedOutputBytes for fixture "${fixture.id}"`);
@@ -259,7 +259,7 @@ export function resolveFixtureExpectations(fixture, canonicalExpected) {
         ) {
             throw new Error(`Invalid expectedModeDistribution for fixture "${fixture.id}"`);
         }
-        resolved.expectedModeDistribution = {...distribution};
+        resolved.expectedModeDistribution = { ...distribution };
     }
     if (resolved.scannerBoundaryExceptions !== undefined) {
         const exceptions = resolved.scannerBoundaryExceptions;
@@ -290,7 +290,7 @@ export function resolveFixtureExpectations(fixture, canonicalExpected) {
         }
         resolved.scannerBoundaryExceptions = exceptions.map((exception) => ({
             ...exception,
-            bboxMm: {...exception.bboxMm},
+            bboxMm: { ...exception.bboxMm },
         }));
     }
     return resolved;
@@ -355,7 +355,7 @@ async function run(command, args, options = {}) {
         ...process.env,
         ...options.env,
     };
-    const resolvedCommand = isExternalPdfOracleTool(command) ? resolveExternalPdfOracle(command, {env}) : command;
+    const resolvedCommand = isExternalPdfOracleTool(command) ? resolveExternalPdfOracle(command, { env }) : command;
     return runDiagnosticCommand(resolvedCommand, args, {
         allowFailure: options.allowFailure,
         cwd: projectRoot,
@@ -536,7 +536,7 @@ async function extractMrcLayers(pdfPath, pageNumber, selectionOutputPath, backgr
             throw new Error(`MRC background extraction failed for page ${pageNumber}`);
         }
         await rename(extractedBackgroundPath, backgroundOutputPath);
-        await rm(extractedSelectionPath, {force: true});
+        await rm(extractedSelectionPath, { force: true });
         await run('pdfimages', ['-f', String(pageNumber), '-l', String(pageNumber), '-all', pdfPath, rawPrefix]);
         const extractedForegroundPath = `${rawPrefix}-${String(foregroundIndex).padStart(3, '0')}.jp2`;
         const extractedSelectionRawPath = `${rawPrefix}-${String(candidateIndex).padStart(3, '0')}.jb2e`;
@@ -561,7 +561,7 @@ async function extractMrcLayers(pdfPath, pageNumber, selectionOutputPath, backgr
         await Promise.all(
             siblings
                 .filter((name) => name.startsWith(`${prefixName}-`) || name.startsWith(`${rawPrefixName}-`))
-                .map((name) => rm(join(dirname(selectionOutputPath), name), {force: true})),
+                .map((name) => rm(join(dirname(selectionOutputPath), name), { force: true })),
         );
     }
 }
@@ -709,7 +709,7 @@ function parsePdfPageBoxes(output) {
 }
 
 function sourceMrcForegroundPdfMatrix(page, pageWidthPoints, pageHeightPoints) {
-    const {metadata, trustedMrcLayers} = page;
+    const { metadata, trustedMrcLayers } = page;
     const positiveFinite = (value) => typeof value === 'number' && Number.isFinite(value) && value > 0;
     const matrix = metadata.forwardTransform?.matrix;
     if (
@@ -835,11 +835,11 @@ async function runSidecar(manifestPath, manifestScope) {
         defaultScanCleanupBinary,
         manifestPath,
         new AbortController().signal,
-        (level, message) => logs.push(JSON.stringify({level, message})),
+        (level, message) => logs.push(JSON.stringify({ level, message })),
         (event) => {
             progress.push(JSON.stringify(event));
         },
-        {allowedPathRoot: manifestScope.allowedPathRoot},
+        { allowedPathRoot: manifestScope.allowedPathRoot },
     );
     return {
         stdout: progress.map((line) => line + '\n').join(''),
@@ -849,7 +849,7 @@ async function runSidecar(manifestPath, manifestScope) {
 
 async function clearRenderTargets(pages) {
     const paths = pages.flatMap((page) => [page.pageMetadataPath, ...page.outputs.flatMap((output) => Object.values(output))]);
-    await Promise.all(paths.map((path) => rm(path, {force: true})));
+    await Promise.all(paths.map((path) => rm(path, { force: true })));
 }
 
 async function readableFile(path) {
@@ -874,7 +874,7 @@ function buildRenderManifestPage(page, fixtureDir, renderMode) {
               matchPageSize: false,
               ...corpusPagePlan(page.analysis, [], page.detectionDimensions),
           }
-        : {...corpusPagePlan(page.analysis, page.previewOutputs, page.detectionDimensions)};
+        : { ...corpusPagePlan(page.analysis, page.previewOutputs, page.detectionDimensions) };
     return {
         inputPath: isPreview ? page.detectionRaster : page.renderRaster,
         ...(page.trustedMrcLayers === null
@@ -886,20 +886,20 @@ function buildRenderManifestPage(page, fixtureDir, renderMode) {
         pageNumber,
         dpi: pageDpi,
         sourceDpi: page.sourceDpi,
-        ...(page.sourceHasBilevelLayer ? {sourceHasBilevelLayer: true} : {}),
-        ...(page.sourceBackgroundDpi === undefined ? {} : {sourceBackgroundDpi: page.sourceBackgroundDpi}),
+        ...(page.sourceHasBilevelLayer ? { sourceHasBilevelLayer: true } : {}),
+        ...(page.sourceBackgroundDpi === undefined ? {} : { sourceBackgroundDpi: page.sourceBackgroundDpi }),
         requestedRenderDpi: isPreview ? page.detectionDpi : page.requestedRenderDpi,
         pageMetadataPath: join(fixtureDir, `${pagePrefix}-${pageNumber}-page.json`),
         resolvedOutputMode: page.analysis.recommendedOutputMode,
         ...(page.analysis.softAlphaForegroundRecommendation === undefined
             ? {}
-            : {preferSoftAlphaForeground: page.analysis.softAlphaForegroundRecommendation}),
+            : { preferSoftAlphaForeground: page.analysis.softAlphaForegroundRecommendation }),
         resolvedOptions: renderPlan,
         outputs: [0, 1].map((index) => {
             const outputPrefix = `${pagePrefix}-${pageNumber}-${index}`;
             const tonePreservationOutput = isPreview
                 ? {}
-                : {tonePreservationAlphaOutputPath: join(fixtureDir, `${outputPrefix}-tone-preservation-alpha.png`)};
+                : { tonePreservationAlphaOutputPath: join(fixtureDir, `${outputPrefix}-tone-preservation-alpha.png`) };
             return {
                 outputPath: join(fixtureDir, `${outputPrefix}.png`),
                 metadataPath: join(fixtureDir, `${outputPrefix}.json`),
@@ -1081,7 +1081,7 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
     const report = assertionReporter(fixture.id);
     const fixtureDir = join(workRoot, fixture.id);
     const manifestScope = createScanCleanupDiagnosticsManifestScope(fixtureDir, buildRunnableNativeScanCleanupManifest);
-    await mkdir(fixtureDir, {recursive: true});
+    await mkdir(fixtureDir, { recursive: true });
     console.log(`\n${fixture.id}`);
     const sourcePageBoxes = parsePdfPageBoxes(
         (
@@ -1147,8 +1147,8 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
             pageNumber: page.pageNumber,
             dpi: page.detectionDpi,
             sourceDpi: page.sourceDpi,
-            ...(page.sourceHasBilevelLayer ? {sourceHasBilevelLayer: true} : {}),
-            ...(page.sourceBackgroundDpi === undefined ? {} : {sourceBackgroundDpi: page.sourceBackgroundDpi}),
+            ...(page.sourceHasBilevelLayer ? { sourceHasBilevelLayer: true } : {}),
+            ...(page.sourceBackgroundDpi === undefined ? {} : { sourceBackgroundDpi: page.sourceBackgroundDpi }),
             pageMetadataPath: join(fixtureDir, `analysis-${page.pageNumber}.json`),
             outputs: [],
         })),
@@ -1166,7 +1166,7 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
         })),
     );
     const renderedRuns = await mapWithConcurrency(analyzedRuns, corpusPageConcurrency, async (page) => {
-        const {analysis, pageNumber, sourceDpi, sourceHasBilevelLayer, sourceRasterDetected, sourceRaster} = page;
+        const { analysis, pageNumber, sourceDpi, sourceHasBilevelLayer, sourceRasterDetected, sourceRaster } = page;
         const outputCarriesBinaryLayer = analysis.recommendedOutputMode === 'bw' || analysis.recommendedOutputMode === 'mixed';
         const requestedRenderDpi = resolveScanCleanupRequestedRenderDpi({
             sourceDpi,
@@ -1217,8 +1217,8 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
             pageNumber: page.pageNumber,
             dpi: page.renderDpi,
             sourceDpi: page.sourceDpi,
-            ...(page.sourceHasBilevelLayer ? {sourceHasBilevelLayer: true} : {}),
-            ...(page.sourceBackgroundDpi === undefined ? {} : {sourceBackgroundDpi: page.sourceBackgroundDpi}),
+            ...(page.sourceHasBilevelLayer ? { sourceHasBilevelLayer: true } : {}),
+            ...(page.sourceBackgroundDpi === undefined ? {} : { sourceBackgroundDpi: page.sourceBackgroundDpi }),
             requestedRenderDpi: page.requestedRenderDpi,
             pageMetadataPath: page.finalAnalysisMetadataPath,
             outputs: [],
@@ -1760,7 +1760,7 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
             page,
         };
     });
-    const boundaryArtifacts = boundaryComponentAudits.flatMap(({artifacts, page}) =>
+    const boundaryArtifacts = boundaryComponentAudits.flatMap(({ artifacts, page }) =>
         artifacts.map((component) => ({
             ...component,
             dpi: page.renderDpi,
@@ -1826,7 +1826,7 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
                 report.add(`output page ${page.pdfPage} PBM roundtrip`, false, 'embedded image extraction was not found');
                 continue;
             }
-            const comparison = await run('compare', ['-metric', 'AE', page.bilevelPath, extractedPath, 'null:'], {allowFailure: true});
+            const comparison = await run('compare', ['-metric', 'AE', page.bilevelPath, extractedPath, 'null:'], { allowFailure: true });
             const metricMatch = /^\s*([0-9.e+-]+)/iu.exec(comparison.stderr);
             const absoluteError = metricMatch ? Number(metricMatch[1]) : Number.NaN;
             report.add(
@@ -1873,7 +1873,7 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
             '--worst-count',
             String(Math.min(48, combinedPages.length)),
         ],
-        {allowFailure: true},
+        { allowFailure: true },
     );
     await Promise.all([
         writeFile(join(fixtureDir, 'artifact-audit-stdout.log'), artifactAudit.stdout),
@@ -1973,7 +1973,7 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
             reason: sourceAdmission.reason,
             status: sourceAdmission.admissionStatus,
         },
-        timing: {combineWallMs},
+        timing: { combineWallMs },
     };
     await writeFile(join(fixtureDir, 'fixture-report.json'), `${JSON.stringify(fixtureReport, null, 2)}\n`);
     return fixtureReport;
@@ -1981,7 +1981,7 @@ async function verifyFixture(fixture, expectedFixture, workRoot, sourceAdmission
 
 async function writeFixtureAdmissionReport(fixture, admission, workRoot) {
     const fixtureDir = join(workRoot, fixture.id);
-    await mkdir(fixtureDir, {recursive: true});
+    await mkdir(fixtureDir, { recursive: true });
     const report = {
         actualSha256: admission.actualSha256,
         admissionStatus: admission.admissionStatus,
@@ -2042,7 +2042,7 @@ async function main() {
     });
     const workRoot =
         args.workDir ?? join(projectRoot, '.devkit', `scan-cleanup-corpus-${new Date().toISOString().replaceAll(/[:.]/gu, '-')}`);
-    await mkdir(workRoot, {recursive: true});
+    await mkdir(workRoot, { recursive: true });
     const admittedRuns = [];
     for (const fixtureRun of fixtureRuns) {
         const admission = await writeFixtureAdmissionReport(fixtureRun.fixture, await inspectFixtureSource(fixtureRun.fixture), workRoot);
@@ -2057,7 +2057,7 @@ async function main() {
     readDesktopWasmManifest(projectRoot);
     const reports = [];
     const skipped = [];
-    for (const {admission, expectations, fixture} of admittedRuns) {
+    for (const { admission, expectations, fixture } of admittedRuns) {
         if (admission.admissionStatus === 'skipped') {
             console.log(`\n[SKIP] ${fixture.id}: optional fixture is absent (${fixture.pdfPath})`);
             const skippedReport = {
@@ -2103,7 +2103,7 @@ async function main() {
             timing: report.timing,
         })),
         generatedAt: new Date().toISOString(),
-        fixtureAdmissions: admittedRuns.map(({admission, fixture}) => ({
+        fixtureAdmissions: admittedRuns.map(({ admission, fixture }) => ({
             actualSha256: admission.actualSha256,
             admissionReportPath: admission.admissionReportPath,
             admissionStatus: admission.admissionStatus,

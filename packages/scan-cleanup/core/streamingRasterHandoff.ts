@@ -1,5 +1,5 @@
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@contracts/nativeErrors';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { getUnprovenNativeTerminationDetail, markUnprovenNativeTermination } from '@contracts/nativeErrors';
 
 export interface IResolvedStreamingRasterHandoffBudget {
     producerConcurrency: number;
@@ -66,7 +66,7 @@ interface IReadyEntry<TStaged> {
 export async function runBoundedRasterProducerConsumer<TItem, TStaged>(
     input: IRunBoundedRasterProducerConsumerInput<TItem, TStaged>,
 ): Promise<void> {
-    const {items, budget, signal, estimateItemBytes, produce, consumeChunk, cleanupStaged} = input;
+    const { items, budget, signal, estimateItemBytes, produce, consumeChunk, cleanupStaged } = input;
     if (items.length === 0) {
         return;
     }
@@ -147,7 +147,7 @@ export async function runBoundedRasterProducerConsumer<TItem, TStaged>(
     const handleExternalAbort = () => {
         notifyAll();
     };
-    signal.addEventListener('abort', handleExternalAbort, {once: true});
+    signal.addEventListener('abort', handleExternalAbort, { once: true });
 
     const estimatedBytesFor = (index: number) => {
         const estimated = estimateItemBytes(items[index]!, index);
@@ -255,7 +255,7 @@ export async function runBoundedRasterProducerConsumer<TItem, TStaged>(
     const producerLoop = (async () => {
         try {
             const workerCount = Math.min(budget.producerConcurrency, items.length);
-            const settled = await Promise.allSettled(Array.from({length: workerCount}, () => runProducerWorker()));
+            const settled = await Promise.allSettled(Array.from({ length: workerCount }, () => runProducerWorker()));
             for (const outcome of settled) {
                 if (outcome.status === 'rejected') {
                     recordFailure(outcome.reason);

@@ -22,7 +22,7 @@
                 v-for="zone in renderedZones"
                 :key="zone.id"
                 class="zone-editor-polygon"
-                :class="[`is-${zone.selection.kind}`, {'is-selected': isSelected(zone.selection)}]"
+                :class="[`is-${zone.selection.kind}`, { 'is-selected': isSelected(zone.selection) }]"
                 :points="polygonPoints(zone.polygon)"
                 vector-effect="non-scaling-stroke"
                 tabindex="0"
@@ -85,7 +85,7 @@ import type {
     IScanCleanupNormalizedZonePolygon,
     TScanCleanupPageRotation,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {CSSProperties} from 'vue';
+import type { CSSProperties } from 'vue';
 import {
     cloneScanCleanupZonePolygon,
     createScanCleanupRectangleZone,
@@ -156,7 +156,7 @@ const emit = defineEmits<{
     'update:manualZones': [value: IScanCleanupManualZones];
     'update:selected': [value: IScanCleanupZoneSelection | null];
 }>();
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const editor = ref<HTMLElement | null>(null);
 const draft = shallowRef<TZoneDrag | null>(null);
 const handles: readonly TScanCleanupZoneCorner[] = ['nw', 'ne', 'se', 'sw'];
@@ -408,7 +408,7 @@ function updateDrag(event: PointerEvent) {
     } else {
         current.polygon = resizeScanCleanupZonePolygon(current.original, current.corner, point);
     }
-    draft.value = {...current};
+    draft.value = { ...current };
 }
 
 function cloneZones() {
@@ -549,7 +549,7 @@ function deleteSelectedZone() {
     } else {
         next.fill.splice(selected.index, 1);
     }
-    pendingDeletedZone = {...selected};
+    pendingDeletedZone = { ...selected };
     emit('update:manualZones', next);
     emit('update:selected', null);
 }

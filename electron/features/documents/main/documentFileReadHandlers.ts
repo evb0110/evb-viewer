@@ -1,23 +1,23 @@
-import {statSync} from 'fs';
-import {open as openFileHandle, readFile} from 'fs/promises';
-import type {IFileStatResult} from '@contracts/electronApiDocuments';
-import {requireEpochMs} from '@contracts/timestamps';
+import { statSync } from 'fs';
+import { open as openFileHandle, readFile } from 'fs/promises';
+import type { IFileStatResult } from '@contracts/electronApiDocuments';
+import { requireEpochMs } from '@contracts/timestamps';
 import {
     getWorkingCopyBackingEntry,
     readOpenDocument,
     runWithWorkingCopyReadBacking,
     statOpenDocument,
 } from '@electron/file-access/documentStore';
-import {normalizePathForLookup} from '@electron/file-access/normalizePathForLookup';
+import { normalizePathForLookup } from '@electron/file-access/normalizePathForLookup';
 import {
     assertWithinIpcReadBudget,
     resolveExistingReadableDocumentOrImagePath,
 } from '@electron/features/documents/main/documentFilePathResolution';
-import type {IDocumentsSenderIdContext} from '@electron/features/documents/documentsContexts';
-import {quarantineWorkingCopy} from '@electron/file-access/workingCopyQuarantine';
-import {registerMainOperation} from '@electron/operation-lifecycle/mainOperationLifecycle';
-import {abortErrorFromSignal} from '@electron/utils/abort';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
+import type { IDocumentsSenderIdContext } from '@electron/features/documents/documentsContexts';
+import { quarantineWorkingCopy } from '@electron/file-access/workingCopyQuarantine';
+import { registerMainOperation } from '@electron/operation-lifecycle/mainOperationLifecycle';
+import { abortErrorFromSignal } from '@electron/utils/abort';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
 
 /** Bound each IPC read independently of the total document size. */
 const MAX_CHUNK = 8 * 1024 * 1024;
@@ -74,7 +74,7 @@ async function acquireRangeReadBudget(path: string, bytes: number, ownerWebConte
         }
         await new Promise<void>((resolve, reject) => {
             // The invoke and the window waiting for these bytes can give up before capacity returns.
-            const owner = registerMainOperation({kind: 'abortable-work', ownerWebContentsId});
+            const owner = registerMainOperation({ kind: 'abortable-work', ownerWebContentsId });
             const settle = () => {
                 clearTimeout(timer);
                 owner.signal.removeEventListener('abort', abort);
@@ -102,7 +102,7 @@ async function acquireRangeReadBudget(path: string, bytes: number, ownerWebConte
             if (owner.signal.aborted) {
                 abort();
             } else {
-                owner.signal.addEventListener('abort', abort, {once: true});
+                owner.signal.addEventListener('abort', abort, { once: true });
             }
         });
     } else {
@@ -156,7 +156,7 @@ export function resolveDocumentReadTransport(logicalRef: string, senderId?: numb
         identity,
         read: <T>(reader: (physicalPath: string) => Promise<T>) =>
             withContentReadLease(entry.ref, () =>
-                runWithWorkingCopyReadBacking(entry.ref, reader, senderId === undefined ? {} : {ownerWebContentsId: senderId}),
+                runWithWorkingCopyReadBacking(entry.ref, reader, senderId === undefined ? {} : { ownerWebContentsId: senderId }),
             ),
     };
 }
@@ -165,14 +165,14 @@ export async function handleFileRead(context: IDocumentsSenderIdContext, filePat
     const resolvedPath = await resolveExistingReadableDocumentOrImagePath(filePath, context.senderId);
     const entry = getWorkingCopyBackingEntry(resolvedPath, context.senderId);
     if (entry) {
-        const {size} = statOpenDocument(entry);
+        const { size } = statOpenDocument(entry);
         assertWithinIpcReadBudget(resolvedPath, size);
         return readOpenDocument(entry, 0, size);
     }
 
     let size: number;
     try {
-        ({size} = statSync(resolvedPath));
+        ({ size } = statSync(resolvedPath));
     } catch {
         throw new Error(`File not found: ${String(filePath)}`);
     }
@@ -198,7 +198,7 @@ async function readFileRange(path: string, offset: number, length: number) {
     const handle = await openFileHandle(path, 'r');
     try {
         const buf = Buffer.allocUnsafe(length);
-        const {bytesRead} = await handle.read(buf, 0, length, offset);
+        const { bytesRead } = await handle.read(buf, 0, length, offset);
         return new Uint8Array(buf.subarray(0, bytesRead));
     } finally {
         await handle.close();

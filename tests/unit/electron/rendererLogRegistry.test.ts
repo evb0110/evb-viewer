@@ -1,13 +1,13 @@
-import {EventEmitter} from 'node:events';
+import { EventEmitter } from 'node:events';
 import type * as TCreateLoggerModule from '@electron/utils/createLogger';
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import type {TRegisteredHandler} from '@tests/unit/electron/helpers/ipcRegistryHarness';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TRegisteredHandler } from '@tests/unit/electron/helpers/ipcRegistryHarness';
 
 type TMockSettings = Record<string, unknown>;
 type TMockSettingsUpdater = (settings: TMockSettings) => Partial<TMockSettings> | undefined | Promise<Partial<TMockSettings> | undefined>;
 
 const mocks = vi.hoisted(() => {
-    const agentService = {shutdownAssistant: vi.fn(async () => undefined)};
+    const agentService = { shutdownAssistant: vi.fn(async () => undefined) };
     return {
         handlers: new Map<string, TRegisteredHandler>(),
         logger: {
@@ -25,29 +25,29 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock('electron', () => ({
-    BrowserWindow: {fromWebContents: mocks.browserWindowFromWebContents},
+    BrowserWindow: { fromWebContents: mocks.browserWindowFromWebContents },
     ipcMain: {
         on: (channel: string, handler: TRegisteredHandler) => {
             mocks.handlers.set(channel, handler);
         },
         handle: vi.fn(),
     },
-    shell: {openExternal: vi.fn()},
-    webContents: {fromId: vi.fn(() => null)},
+    shell: { openExternal: vi.fn() },
+    webContents: { fromId: vi.fn(() => null) },
 }));
 
-vi.mock('@contracts/externalUrl', () => ({sanitizeAllowedExternalUrl: (value: unknown) => value}));
-vi.mock('@electron/features/agent/public', () => ({createAgentService: mocks.createAgentService}));
+vi.mock('@contracts/externalUrl', () => ({ sanitizeAllowedExternalUrl: (value: unknown) => value }));
+vi.mock('@electron/features/agent/public', () => ({ createAgentService: mocks.createAgentService }));
 vi.mock('@electron/features/documents/documentsMainBindings', () => ({
     DOCUMENTS_DIRECT_ARG_DECODERS: {},
     documentsMainBindings: {},
     registerDocumentsDirectIpc: vi.fn(),
 }));
-vi.mock('@electron/features/image-export/public', () => ({imageExportMainBindings: new Proxy({}, {get: () => vi.fn()})}));
-vi.mock('@electron/features/ocr/mainBindings', () => ({ocrMainBindings: new Proxy({}, {get: () => vi.fn()})}));
-vi.mock('@electron/features/page-ops/public', () => ({pageOpsMainBindings: new Proxy({}, {get: () => vi.fn()})}));
-vi.mock('@electron/features/search/public', () => ({prepareSearchMainBindings: () => new Proxy({}, {get: () => vi.fn()})}));
-vi.mock('@electron/menu', () => ({updateRecentFilesMenu: vi.fn()}));
+vi.mock('@electron/features/image-export/public', () => ({ imageExportMainBindings: new Proxy({}, { get: () => vi.fn() }) }));
+vi.mock('@electron/features/ocr/mainBindings', () => ({ ocrMainBindings: new Proxy({}, { get: () => vi.fn() }) }));
+vi.mock('@electron/features/page-ops/public', () => ({ pageOpsMainBindings: new Proxy({}, { get: () => vi.fn() }) }));
+vi.mock('@electron/features/search/public', () => ({ prepareSearchMainBindings: () => new Proxy({}, { get: () => vi.fn() }) }));
+vi.mock('@electron/menu', () => ({ updateRecentFilesMenu: vi.fn() }));
 vi.mock('@electron/settings', () => ({
     loadSettings: vi.fn(async () => ({})),
     updateSettings: vi.fn(async (updater: TMockSettingsUpdater) => {
@@ -72,7 +72,7 @@ vi.mock('@electron/window/registry', () => ({
 vi.mock('@electron/updates', () => ({
     deferDownloadedUpdate: vi.fn(),
     downloadAvailableUpdate: vi.fn(),
-    getUpdateStatus: vi.fn(() => ({phase: 'idle'})),
+    getUpdateStatus: vi.fn(() => ({ phase: 'idle' })),
     installDownloadedUpdate: vi.fn(),
     skipUpdateVersion: vi.fn(),
     triggerManualUpdateCheck: vi.fn(),
@@ -86,7 +86,7 @@ vi.mock('@electron/utils/createLogger', async (importOriginal) => ({
     createLogger: () => mocks.logger,
     writeLogRecord: mocks.writeLogRecord,
 }));
-vi.mock('@electron/config', () => ({config: {renderer: {trustedUrl: 'https://trusted.example/electron'}}}));
+vi.mock('@electron/config', () => ({ config: { renderer: { trustedUrl: 'https://trusted.example/electron' } } }));
 
 function createSender(id: number) {
     const sender = Object.assign(new EventEmitter(), {
@@ -109,14 +109,14 @@ describe('renderer log registry', () => {
         vi.clearAllMocks();
         mocks.handlers.clear();
         mocks.registeredWindowsById.clear();
-        mocks.browserWindowFromWebContents.mockImplementation((sender: {id?: number}) =>
+        mocks.browserWindowFromWebContents.mockImplementation((sender: { id?: number }) =>
             typeof sender.id === 'number' ? (mocks.registeredWindowsById.get(sender.id) ?? null) : null,
         );
         mocks.getWindowByIdFromRegistry.mockImplementation((windowId: number) => mocks.registeredWindowsById.get(windowId) ?? null);
     });
 
     it('keeps nested renderer payloads structured instead of collapsing them to [Object]', async () => {
-        const {registerIpcHandlers} = await import('@electron/platform-ipc/registerIpcHandlers');
+        const { registerIpcHandlers } = await import('@electron/platform-ipc/registerIpcHandlers');
         registerIpcHandlers();
 
         const handler = mocks.handlers.get('renderer:log');
@@ -134,7 +134,7 @@ describe('renderer log registry', () => {
                 message: 'payload',
                 timestamp: '2026-03-21T00:00:00.000Z',
                 data: {
-                    nested: {value: 1},
+                    nested: { value: 1 },
                     items: ['child'],
                 },
             },
@@ -148,16 +148,16 @@ describe('renderer log registry', () => {
                 msg: 'payload',
                 window: 8,
                 data: {
-                    nested: {value: 1},
+                    nested: { value: 1 },
                     items: ['child'],
                 },
             }),
-            {stdout: false},
+            { stdout: false },
         );
     });
 
     it('reuses a renderer-owned failure receipt without creating a main occurrence', async () => {
-        const {registerIpcHandlers} = await import('@electron/platform-ipc/registerIpcHandlers');
+        const { registerIpcHandlers } = await import('@electron/platform-ipc/registerIpcHandlers');
         registerIpcHandlers();
 
         const handler = mocks.handlers.get('renderer:log');
@@ -191,14 +191,14 @@ describe('renderer log registry', () => {
                 errorId: failureRef.eventId,
                 code: failureRef.code,
             }),
-            {stdout: false},
+            { stdout: false },
         );
     });
 });
 
 describe('normalizeRendererLogEntry', () => {
     it('falls back to info level when level is an unknown string', async () => {
-        const {normalizeRendererLogEntry} = await import('@electron/platform-ipc/registerIpcHandlers');
+        const { normalizeRendererLogEntry } = await import('@electron/platform-ipc/registerIpcHandlers');
         const entry = normalizeRendererLogEntry({
             level: 'critical',
             section: 'search',
@@ -209,7 +209,7 @@ describe('normalizeRendererLogEntry', () => {
     });
 
     it('keeps only a valid closed failure receipt', async () => {
-        const {normalizeRendererLogEntry} = await import('@electron/platform-ipc/registerIpcHandlers');
+        const { normalizeRendererLogEntry } = await import('@electron/platform-ipc/registerIpcHandlers');
         const failureRef = {
             eventId: '0123456789abcdef0123456789abcdef',
             code: 'RENDERER_ERROR_GUARD_FAILED',
@@ -235,14 +235,14 @@ describe('normalizeRendererLogEntry', () => {
     });
 
     it('drops extra metadata fields not in the canonical entry shape', async () => {
-        const {normalizeRendererLogEntry} = await import('@electron/platform-ipc/registerIpcHandlers');
+        const { normalizeRendererLogEntry } = await import('@electron/platform-ipc/registerIpcHandlers');
         const entry = normalizeRendererLogEntry({
             level: 'info',
             section: 'search',
             message: 'm',
             timestamp: '2026-03-21T00:00:00.000Z',
             extra: 'should-be-dropped',
-            anotherField: {nested: true},
+            anotherField: { nested: true },
         });
         expect(entry).toEqual({
             level: 'info',
@@ -254,7 +254,7 @@ describe('normalizeRendererLogEntry', () => {
     });
 
     it('uses defaults for null payload', async () => {
-        const {normalizeRendererLogEntry} = await import('@electron/platform-ipc/registerIpcHandlers');
+        const { normalizeRendererLogEntry } = await import('@electron/platform-ipc/registerIpcHandlers');
         const entry = normalizeRendererLogEntry(null);
         expect(entry.level).toBe('info');
         expect(entry.section).toBe('unknown');
@@ -264,7 +264,7 @@ describe('normalizeRendererLogEntry', () => {
     });
 
     it('retains bounded redacted details of nested errors serialized by the renderer', async () => {
-        const {normalizeRendererLogEntry} = await import('@electron/platform-ipc/registerIpcHandlers');
+        const { normalizeRendererLogEntry } = await import('@electron/platform-ipc/registerIpcHandlers');
         const entry = normalizeRendererLogEntry({
             level: 'error',
             message: 'Failed to invalidate',
@@ -274,11 +274,11 @@ describe('normalizeRendererLogEntry', () => {
                     name: 'RangeError',
                     message: 'Invalid page in /Users/evb/private/document.pdf',
                     stack: 'RangeError: Invalid page\n at navigation.ts:115:32',
-                    unrelated: {large: true},
+                    unrelated: { large: true },
                 },
             },
         });
-        const data = entry.data as {error: unknown};
+        const data = entry.data as { error: unknown };
         expect(data.error).toMatchObject({
             name: 'RangeError',
             message: expect.stringContaining('Invalid page'),
@@ -288,7 +288,7 @@ describe('normalizeRendererLogEntry', () => {
     });
 
     it('redacts secrets and local paths before serializing renderer log fields', async () => {
-        const {normalizeRendererLogEntry} = await import('@electron/platform-ipc/registerIpcHandlers');
+        const { normalizeRendererLogEntry } = await import('@electron/platform-ipc/registerIpcHandlers');
         const entry = normalizeRendererLogEntry({
             level: 'info',
             section: 'search',
@@ -296,7 +296,7 @@ describe('normalizeRendererLogEntry', () => {
             data: {
                 fileUrl: 'file:///Users/evb/private/report.pdf',
                 bearer: 'Bearer abc.def.ghi',
-                nested: {path: '/Users/evb/private/nested.pdf'},
+                nested: { path: '/Users/evb/private/nested.pdf' },
             },
         });
 
@@ -311,7 +311,7 @@ describe('normalizeRendererLogEntry', () => {
     });
 
     it('redacts URL secrets while preserving renderer log routing details', async () => {
-        const {normalizeRendererLogEntry} = await import('@electron/platform-ipc/registerIpcHandlers');
+        const { normalizeRendererLogEntry } = await import('@electron/platform-ipc/registerIpcHandlers');
         const entry = normalizeRendererLogEntry({
             level: 'error',
             section: 'updates',
@@ -325,7 +325,7 @@ describe('normalizeRendererLogEntry', () => {
     });
 
     it('redacts secret-named properties in structured renderer data', async () => {
-        const {normalizeRendererLogEntry} = await import('@electron/platform-ipc/registerIpcHandlers');
+        const { normalizeRendererLogEntry } = await import('@electron/platform-ipc/registerIpcHandlers');
         const entry = normalizeRendererLogEntry({
             message: 'failed',
             data: {

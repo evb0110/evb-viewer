@@ -1,11 +1,11 @@
-import type {Ref} from 'vue';
-import type {TStartSection} from '@app/types/startSection';
-import type {ITab} from '@app/types/tabs';
+import type { Ref } from 'vue';
+import type { TStartSection } from '@app/types/startSection';
+import type { ITab } from '@app/types/tabs';
 
 interface IAppShellToolPageOptions {
     activePaneId: Ref<string | null>;
     activateTabById: (tabId: string) => void;
-    createTab: (options: {paneId: string | null; activate: boolean}) => ITab;
+    createTab: (options: { paneId: string | null; activate: boolean }) => ITab;
     /** The first tab without a document that `isReusable` accepts. */
     findEmptyTab: (isReusable: (tab: ITab) => boolean) => ITab | null;
     getTabStartSection: (tabId: string) => TStartSection;

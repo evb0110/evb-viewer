@@ -33,7 +33,7 @@ export interface IQpdfFileStream {
 export interface IQpdfEmscriptenFs {
     mkdirTree(path: string): void;
     createNode(parent: IQpdfFsNode | null, name: string, mode: number, rdev: number): IQpdfFsNode;
-    mount(type: {mount(): IQpdfFsNode}, options: object, mountpoint: string): void;
+    mount(type: { mount(): IQpdfFsNode }, options: object, mountpoint: string): void;
     unmount(mountpoint: string): void;
     ErrnoError: new (errno: number) => Error;
 }
@@ -71,7 +71,7 @@ export class QpdfFsHostError extends Error {
     }
 }
 
-export type TQpdfMountEntry = {name: string; source: IWasmRangeSource; mtimeMs?: number} | {name: string; stage: IWasmSeekableStage};
+export type TQpdfMountEntry = { name: string; source: IWasmRangeSource; mtimeMs?: number } | { name: string; stage: IWasmSeekableStage };
 
 export interface IQpdfPositionalMountOptions {
     mountpoint: string;
@@ -168,7 +168,7 @@ export function mountQpdfPositionalFileSystem(fs: IQpdfEmscriptenFs, options: IQ
             };
         },
         // `open` with `O_TRUNC` and `ftruncate` arrive here; a stage has no mode or times to keep.
-        setattr(node: IQpdfFsNode, attr: {size?: number | bigint}) {
+        setattr(node: IQpdfFsNode, attr: { size?: number | bigint }) {
             const file = fileByNode.get(node);
             if (!file?.stage) {
                 throw errno(QPDF_FS_ERRNO.EPERM);
@@ -261,7 +261,7 @@ export function mountQpdfPositionalFileSystem(fs: IQpdfEmscriptenFs, options: IQ
                         length: source.length,
                         mtimeMs: 'source' in entry ? (entry.mtimeMs ?? 0) : 0,
                     };
-                    Object.assign(node, {node_ops, stream_ops: createStreamOps(file)});
+                    Object.assign(node, { node_ops, stream_ops: createStreamOps(file) });
                     fileByNode.set(node, file);
                     files.set(entry.name, file);
                 }

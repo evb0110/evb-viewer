@@ -1,5 +1,5 @@
-import {isRecord} from '@contracts/runtimeGuards';
-import {parseTabId} from '@contracts/windowTabs';
+import { isRecord } from '@contracts/runtimeGuards';
+import { parseTabId } from '@contracts/windowTabs';
 
 /**
  * JSON-RPC params arrive untrusted, so every MCP entry point has to narrow them

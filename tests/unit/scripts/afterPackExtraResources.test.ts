@@ -1,9 +1,9 @@
-import {createRequire} from 'node:module';
-import {chmod, mkdir, mkdtemp, rm, readFile, stat, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import { createRequire } from 'node:module';
+import { chmod, mkdir, mkdtemp, rm, readFile, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import {describe, expect, it} from 'vitest';
-import {getErrorMessage} from '@contracts/getErrorMessage';
+import { describe, expect, it } from 'vitest';
+import { getErrorMessage } from '@contracts/getErrorMessage';
 
 type TRequiredExtraResourceType = 'directory' | 'file';
 
@@ -12,7 +12,7 @@ interface IAfterPackContext {
     arch: number | string;
     electronPlatformName: string;
     packager: {
-        appInfo: {productFilename: string};
+        appInfo: { productFilename: string };
         getResourcesDir: (appOutDir: string) => string;
     };
 }
@@ -68,7 +68,7 @@ function createContext(platform: string, arch: string, resourcesDir: string): IA
         arch,
         electronPlatformName: platform,
         packager: {
-            appInfo: {productFilename: 'EVB Viewer'},
+            appInfo: { productFilename: 'EVB Viewer' },
             getResourcesDir: () => resourcesDir,
         },
     };
@@ -76,12 +76,12 @@ function createContext(platform: string, arch: string, resourcesDir: string): IA
 
 async function createRequiredPath(filePath: string, type: TRequiredExtraResourceType) {
     if (type === 'file') {
-        await mkdir(path.dirname(filePath), {recursive: true});
+        await mkdir(path.dirname(filePath), { recursive: true });
         await writeFile(filePath, 'fixture', 'utf8');
         return;
     }
 
-    await mkdir(filePath, {recursive: true});
+    await mkdir(filePath, { recursive: true });
 }
 
 async function createRequiredPaths(entries: IRequiredExtraResource[], side: 'source' | 'staged') {
@@ -123,8 +123,8 @@ describe('afterPack extraResources preflight', () => {
             expect(await readFile(path.join(destination, 'bin/pdf-print-dialog'), 'utf8')).toBe('fixture');
             expect(await readFile(path.join(destination, 'lib/libhelper.dylib'), 'utf8')).toBe('fixture');
             expect(await readFile(path.join(source, 'share/helper/metadata.txt'), 'utf8')).toBe('fixture');
-            await expect(stat(path.join(destination, 'share'))).rejects.toMatchObject({code: 'ENOENT'});
-            await expect(stat(path.join(source, 'bin'))).rejects.toMatchObject({code: 'ENOENT'});
+            await expect(stat(path.join(destination, 'share'))).rejects.toMatchObject({ code: 'ENOENT' });
+            await expect(stat(path.join(source, 'bin'))).rejects.toMatchObject({ code: 'ENOENT' });
             // A second pass over the packed app keeps the moved code.
             moveMacNativeToolResources(context);
             expect(await readFile(path.join(destination, 'bin/pdf-print-dialog'), 'utf8')).toBe('fixture');
@@ -195,7 +195,7 @@ describe('afterPack extraResources preflight', () => {
                     fixture.platform === 'darwin'
                         ? path.join(localeRoot, `${locale}.lproj`, 'locale.pak')
                         : path.join(localeRoot, `${locale}.pak`);
-                await mkdir(path.dirname(localePath), {recursive: true});
+                await mkdir(path.dirname(localePath), { recursive: true });
                 await writeFile(localePath, locale, 'utf8');
             }
 
@@ -215,7 +215,7 @@ describe('afterPack extraResources preflight', () => {
                 fixture.platform === 'darwin'
                     ? path.join(localeRoot, `${fixture.removed}.lproj`)
                     : path.join(localeRoot, `${fixture.removed}.pak`);
-            await expect(stat(removedPath)).rejects.toMatchObject({code: 'ENOENT'});
+            await expect(stat(removedPath)).rejects.toMatchObject({ code: 'ENOENT' });
         } finally {
             await rm(tempRoot, {
                 force: true,
@@ -231,8 +231,8 @@ describe('afterPack extraResources preflight', () => {
         const libraryPath = path.join(tempRoot, 'lib', 'libqpdf.dylib');
 
         try {
-            await mkdir(path.dirname(binaryPath), {recursive: true});
-            await mkdir(path.dirname(libraryPath), {recursive: true});
+            await mkdir(path.dirname(binaryPath), { recursive: true });
+            await mkdir(path.dirname(libraryPath), { recursive: true });
             await writeFile(binaryPath, 'binary');
             await writeFile(libraryPath, 'library');
             await mkdir(readOnlyDirectoryPath);
@@ -259,12 +259,12 @@ describe('afterPack extraResources preflight', () => {
         const tempRoot = await mkdtemp(path.join(tmpdir(), 'evb-after-pack-extra-resources-'));
         const resourcesDir = path.join(tempRoot, 'app-out', 'resources');
         const context = createContext('win32', 'arm64', resourcesDir);
-        const entries = requiredExtraResourcesForContext(context, {projectRoot: tempRoot});
+        const entries = requiredExtraResourcesForContext(context, { projectRoot: tempRoot });
 
         try {
             await createRequiredPaths(entries, 'source');
 
-            const message = captureErrorMessage(() => assertRequiredExtraResources(context, {projectRoot: tempRoot}));
+            const message = captureErrorMessage(() => assertRequiredExtraResources(context, { projectRoot: tempRoot }));
 
             expect(message).toContain(
                 `packaged Windows native process Job Object launcher (win32-arm64): ${path.join(resourcesDir, 'windows-job-launcher', 'win32-arm64')}`,
@@ -272,13 +272,13 @@ describe('afterPack extraResources preflight', () => {
 
             await createRequiredPaths(entries, 'staged');
 
-            expect(() => assertRequiredExtraResources(context, {projectRoot: tempRoot})).not.toThrow();
+            expect(() => assertRequiredExtraResources(context, { projectRoot: tempRoot })).not.toThrow();
 
             const launcher = entries.find((entry) => entry.label.startsWith('Windows native process Job Object launcher'))!;
             const launcherBinary = launcher.packagedEntries?.find((entry) => entry.label === 'evb-windows-job-launcher binary');
             expect(launcherBinary).toBeDefined();
             await writeFile(path.join(launcher.stagedPath, launcherBinary!.relativePath), 'stale-binary', 'utf8');
-            const mismatchMessage = captureErrorMessage(() => assertRequiredExtraResources(context, {projectRoot: tempRoot}));
+            const mismatchMessage = captureErrorMessage(() => assertRequiredExtraResources(context, { projectRoot: tempRoot }));
             expect(mismatchMessage).toContain('packaged evb-windows-job-launcher binary differs from staged build');
         } finally {
             await rm(tempRoot, {

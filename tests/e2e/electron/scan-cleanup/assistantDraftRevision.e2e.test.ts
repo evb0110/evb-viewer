@@ -1,19 +1,19 @@
-import {copyFileSync, mkdirSync, rmSync} from 'node:fs';
-import {join, resolve} from 'node:path';
-import {tmpdir} from 'node:os';
-import {afterAll, describe, expect, it} from 'vitest';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {openDocumentSidebarTab, openPdfInApp, waitForPdfLoaded} from '@tests/e2e/electron/helpers/viewerCore';
-import {readPdfCatalogWithPdfjs} from '@tests/e2e/electron/helpers/fixtures';
-import type {IE2EWindow} from '@tests/e2e/electron/helpers/e2EWindow';
+import { copyFileSync, mkdirSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { afterAll, describe, expect, it } from 'vitest';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { clickAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { openDocumentSidebarTab, openPdfInApp, waitForPdfLoaded } from '@tests/e2e/electron/helpers/viewerCore';
+import { readPdfCatalogWithPdfjs } from '@tests/e2e/electron/helpers/fixtures';
+import type { IE2EWindow } from '@tests/e2e/electron/helpers/e2EWindow';
 
 describe('Electron E2E - assistant draft revision', () => {
     const fixture = createElectronE2ESessionFixture({
         sessionName: () => `e2e-assistant-draft-revision-${Date.now()}`,
         timeoutMs: 60_000,
         isolateAssistantTools: true,
-        extraEnv: {CODEX_CLI_PATH: resolve(`tests/fixtures/electron/codex-model-picker.${process.platform === 'win32' ? 'cmd' : 'mjs'}`)},
+        extraEnv: { CODEX_CLI_PATH: resolve(`tests/fixtures/electron/codex-model-picker.${process.platform === 'win32' ? 'cmd' : 'mjs'}`) },
     });
 
     let fixtureDirectory = '';
@@ -29,14 +29,14 @@ describe('Electron E2E - assistant draft revision', () => {
     // A10-4: the assistant's own save commits a revision its turn must keep.
     it('lets an assistant turn read its document after the turn saves it', async () => {
         const session = fixture.getSession();
-        const {page} = session;
+        const { page } = session;
         const directory = join(tmpdir(), session.name);
         fixtureDirectory = directory;
-        mkdirSync(directory, {recursive: true});
+        mkdirSync(directory, { recursive: true });
         const pdfPath = join(directory, 'assistant-own-save.pdf');
         copyFileSync(resolve('tests/fixtures/release/packaged-core-smoke.pdf'), pdfPath);
         await page.evaluate(async () => {
-            await (window as IE2EWindow).electronAPI?.settings.save({assistantPanelEnabled: true});
+            await (window as IE2EWindow).electronAPI?.settings.save({ assistantPanelEnabled: true });
         });
         await page.reload();
         await openPdfInApp(page, pdfPath);
@@ -52,10 +52,10 @@ describe('Electron E2E - assistant draft revision', () => {
         if ((await page.$('.composer-input')) === null) {
             await clickAsUser(page, 'button[aria-label="Toggle EVB Assistant"]');
         }
-        await page.waitForSelector('.composer-input:not(:disabled)', {visible: true});
+        await page.waitForSelector('.composer-input:not(:disabled)', { visible: true });
         await clickAsUser(page, '.composer-input');
         await page.keyboard.type('A10-4 own save');
-        await page.waitForSelector('.composer-send:not(:disabled)', {visible: true});
+        await page.waitForSelector('.composer-send:not(:disabled)', { visible: true });
         await page.keyboard.press('Enter');
 
         const reply = '.assistant-message:not(.is-user):last-of-type';
@@ -67,16 +67,16 @@ describe('Electron E2E - assistant draft revision', () => {
 
     it('keeps assistant panels independent per tab and completes background resource reads after switching tabs', async () => {
         const session = fixture.getSession();
-        const {page} = session;
+        const { page } = session;
         const directory = join(tmpdir(), `${session.name}-multi-tab`);
-        mkdirSync(directory, {recursive: true});
+        mkdirSync(directory, { recursive: true });
         try {
             const pdfA = join(directory, 'tab-a-doc.pdf');
             const pdfB = join(directory, 'tab-b-doc.pdf');
             copyFileSync(resolve('tests/fixtures/release/packaged-core-smoke.pdf'), pdfA);
             copyFileSync(resolve('tests/fixtures/release/packaged-core-smoke.pdf'), pdfB);
             await page.evaluate(async () => {
-                await (window as IE2EWindow).electronAPI?.settings.save({assistantPanelEnabled: true});
+                await (window as IE2EWindow).electronAPI?.settings.save({ assistantPanelEnabled: true });
             });
             await page.reload();
 
@@ -106,7 +106,7 @@ describe('Electron E2E - assistant draft revision', () => {
             if ((await page.$('.composer-input')) === null) {
                 await clickAsUser(page, 'button[aria-label="Toggle EVB Assistant"]');
             }
-            await page.waitForSelector('.composer-input:not(:disabled)', {visible: true});
+            await page.waitForSelector('.composer-input:not(:disabled)', { visible: true });
             expect(await page.$eval('.agent-assistant-title', (el) => el.textContent?.trim())).toBe('tab-a-doc.pdf');
             await clickAsUser(page, '.composer-input');
             await page.keyboard.type('Draft on A');
@@ -117,7 +117,7 @@ describe('Electron E2E - assistant draft revision', () => {
 
             // Open Tab B's assistant panel: header shows Tab B and draft is empty.
             await clickAsUser(page, 'button[aria-label="Toggle EVB Assistant"]');
-            await page.waitForSelector('.composer-input:not(:disabled)', {visible: true});
+            await page.waitForSelector('.composer-input:not(:disabled)', { visible: true });
             expect(await page.$eval('.agent-assistant-title', (el) => el.textContent?.trim())).toBe('tab-b-doc.pdf');
             expect(await page.$eval('.composer-input', (el) => (el as HTMLTextAreaElement).value)).toBe('');
             await clickAsUser(page, '.composer-input');
@@ -132,11 +132,11 @@ describe('Electron E2E - assistant draft revision', () => {
             await page.$eval('.composer-input', (el) => {
                 const area = el as HTMLTextAreaElement;
                 area.value = '';
-                area.dispatchEvent(new Event('input', {bubbles: true}));
+                area.dispatchEvent(new Event('input', { bubbles: true }));
             });
             await clickAsUser(page, '.composer-input');
             await page.keyboard.type('PER-TAB-BG-READ');
-            await page.waitForSelector('.composer-send:not(:disabled)', {visible: true});
+            await page.waitForSelector('.composer-send:not(:disabled)', { visible: true });
             await page.keyboard.press('Enter');
             await page.waitForFunction(() =>
                 [...document.querySelectorAll('[role="tab"]')].some(

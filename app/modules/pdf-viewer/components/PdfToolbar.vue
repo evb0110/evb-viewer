@@ -344,14 +344,14 @@
 <script setup lang="ts">
 import ToolbarButton from '@app/components/ToolbarButton.vue';
 import ToolbarSaveSplitButton from '@app/components/toolbar/ToolbarSaveSplitButton.vue';
-import {AssistantToolbarToggle} from '@app/modules/agent-panel/public/component-exports/assistantToolbarToggle';
+import { AssistantToolbarToggle } from '@app/modules/agent-panel/public/component-exports/assistantToolbarToggle';
 import PrintCurrentPageIcon from '@app/components/icons/PrintCurrentPageIcon.vue';
-import {useShortcutLabels} from '@app/constants/shortcuts';
-import {useRuntimeEnvironment} from '@app/composables/useRuntimeEnvironment';
-import {useAssistantPanel} from '@app/composables/useAssistantPanel';
-import {getReaderCommandToolbarIcon} from '@app/utils/readerCommandIcons';
-import {isReaderPrintCommandDisabled} from '@app/utils/isReaderPrintCommandDisabled';
-import {isReaderCommandInline, type TReaderCommandId, type IReaderCommandSurface} from '@app/utils/readerCommandSurface';
+import { useShortcutLabels } from '@app/constants/shortcuts';
+import { useRuntimeEnvironment } from '@app/composables/useRuntimeEnvironment';
+import { useAssistantPanel } from '@app/composables/useAssistantPanel';
+import { getReaderCommandToolbarIcon } from '@app/utils/readerCommandIcons';
+import { isReaderPrintCommandDisabled } from '@app/utils/isReaderPrintCommandDisabled';
+import { isReaderCommandInline, type TReaderCommandId, type IReaderCommandSurface } from '@app/utils/readerCommandSurface';
 
 const {
     hasPdf,
@@ -458,7 +458,7 @@ type TToolbarCommand =
     | 'quick-note'
     | 'toggle-fullscreen';
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 
 const shortcutLabels = useShortcutLabels();
 const hasInteractiveDocument = computed(() => hasPdf && !documentBusy && !isOpeningDocument);
@@ -492,8 +492,8 @@ const showDocumentToolsCluster = computed(
 // The toolbar's container queries decide which groups it shows, so the
 // prerendered page already has the final layout. The window's More tools
 // lists what they hid; it reads the tier those queries set on the probe.
-const {isBrowserRuntime} = useRuntimeEnvironment();
-const {isEnabled: isAssistantToggleShown} = useAssistantPanel();
+const { isBrowserRuntime } = useRuntimeEnvironment();
+const { isEnabled: isAssistantToggleShown } = useAssistantPanel();
 const toolbarLayout = computed(() => {
     if (isBrowserRuntime.value) {
         return 'browser';

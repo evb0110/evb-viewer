@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 
-import {afterEach, beforeEach, describe, expect, it} from 'vitest';
-import {createApp, defineComponent, h} from 'vue';
-import {useAssistantPanelResize} from '@app/modules/workspace-shell/composables/useAssistantPanelResize';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createApp, defineComponent, h } from 'vue';
+import { useAssistantPanelResize } from '@app/modules/workspace-shell/composables/useAssistantPanelResize';
 
 const PANEL_WIDTH_STORAGE_KEY = 'evb-viewer:assistant:panel-width';
 
@@ -30,7 +30,7 @@ function mountPanelResize() {
 }
 
 function pointerEvent(type: string, clientX: number) {
-    return new PointerEvent(type, {clientX});
+    return new PointerEvent(type, { clientX });
 }
 
 async function nextFrame() {

@@ -1,8 +1,8 @@
-import {getErrorMessage} from '@electron/utils/error';
-import {requireRequestId, type TRequestId} from '@contracts/shared';
-import {createEpochMs} from '@contracts/timestamps';
-import type {IOcrErrorEnvelope, IOcrSearchablePdfOptions, TOcrSearchablePdfPages, TOcrErrorCode} from '@contracts/electronApiOcr';
-import {normalizeOcrPageSelection, normalizeOcrSearchablePdfOptions, OcrPayloadValidationError} from '@contracts/ocrRequestValidation';
+import { getErrorMessage } from '@electron/utils/error';
+import { requireRequestId, type TRequestId } from '@contracts/shared';
+import { createEpochMs } from '@contracts/timestamps';
+import type { IOcrErrorEnvelope, IOcrSearchablePdfOptions, TOcrSearchablePdfPages, TOcrErrorCode } from '@contracts/electronApiOcr';
+import { normalizeOcrPageSelection, normalizeOcrSearchablePdfOptions, OcrPayloadValidationError } from '@contracts/ocrRequestValidation';
 
 interface IOcrCreateSearchablePdfPayload {
     sourcePdfPath: string;
@@ -73,7 +73,7 @@ export function buildOcrErrorEnvelope(
         retryable: options.retryable ?? false,
         details: {
             timestamp: createEpochMs(),
-            ...(options.details ? {details: trimErrorDetails(options.details)} : {}),
+            ...(options.details ? { details: trimErrorDetails(options.details) } : {}),
         },
     };
 }
@@ -84,10 +84,10 @@ export function toOcrErrorEnvelope(
     retryable = false,
 ): IOcrErrorEnvelope {
     if (error instanceof OcrPayloadValidationError) {
-        return buildOcrErrorEnvelope(error.code, error.message, {retryable: false});
+        return buildOcrErrorEnvelope(error.code, error.message, { retryable: false });
     }
     if (error instanceof Error) {
-        return buildOcrErrorEnvelope(fallbackCode, getErrorMessage(error) || 'Unknown OCR error', {retryable});
+        return buildOcrErrorEnvelope(fallbackCode, getErrorMessage(error) || 'Unknown OCR error', { retryable });
     }
-    return buildOcrErrorEnvelope(fallbackCode, 'Unknown OCR error', {retryable});
+    return buildOcrErrorEnvelope(fallbackCode, 'Unknown OCR error', { retryable });
 }

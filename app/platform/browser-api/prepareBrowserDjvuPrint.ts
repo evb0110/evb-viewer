@@ -1,10 +1,10 @@
-import type {IDjvuPrintOptions, IDjvuPrintResult} from '@contracts/electronApiDjvu';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TJobId} from '@contracts/shared';
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
-import {getDocumentRefBaseName} from '@app/utils/documentRef';
-import {runBrowserDjvuConversion} from '@app/platform/browser-api/browserDjvuConversionPipeline';
-import {writeBrowserPrintLayoutDocument} from '@app/platform/browser-api/browserPrintLayout';
+import type { IDjvuPrintOptions, IDjvuPrintResult } from '@contracts/electronApiDjvu';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TJobId } from '@contracts/shared';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
+import { getDocumentRefBaseName } from '@app/utils/documentRef';
+import { runBrowserDjvuConversion } from '@app/platform/browser-api/browserDjvuConversionPipeline';
+import { writeBrowserPrintLayoutDocument } from '@app/platform/browser-api/browserPrintLayout';
 
 // Each print's cancellation, from conversion through layout and publication.
 const printCancellations = new Map<string, AbortController>();
@@ -42,7 +42,7 @@ export async function prepareBrowserDjvuPrint(
     const baseName = (getDocumentRefBaseName(djvuPath) ?? 'document').replace(/\.[^.]+$/u, '');
     const cancellation = new AbortController();
     printCancellations.set(jobId, cancellation);
-    const {signal} = cancellation;
+    const { signal } = cancellation;
     // Every ref this print owns until it is published; creation is inside, so a rejection still unregisters cancellation.
     let convertedPath: TDocumentRef | null = null;
     let printablePath: TDocumentRef | null = null;
@@ -57,7 +57,7 @@ export async function prepareBrowserDjvuPrint(
             {
                 jobId,
                 pdfStrategy: options.pdfStrategy ?? 'compact-djvu-aware',
-                ...(options.subsample === undefined ? {} : {subsample: options.subsample}),
+                ...(options.subsample === undefined ? {} : { subsample: options.subsample }),
                 preserveBookmarks: false,
             },
             options.pageNumbers,
@@ -66,7 +66,7 @@ export async function prepareBrowserDjvuPrint(
             return {
                 success: false,
                 jobId,
-                ...(converted.expected?.code === 'canceled' ? {canceled: true} : {}),
+                ...(converted.expected?.code === 'canceled' ? { canceled: true } : {}),
                 error: converted.error,
             };
         }

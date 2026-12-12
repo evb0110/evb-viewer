@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, reactive} from 'vue';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, reactive } from 'vue';
 import AssistantMarkdown from '@app/modules/agent-panel/components/AssistantMarkdown.vue';
-import {highlightAssistantCode} from '@app/modules/agent-panel/utils/highlightAssistantCode';
+import { highlightAssistantCode } from '@app/modules/agent-panel/utils/highlightAssistantCode';
 
-vi.mock('@app/composables/useTypedI18n', () => ({useTypedI18n: () => ({t: (key: string) => key})}));
+vi.mock('@app/composables/useTypedI18n', () => ({ useTypedI18n: () => ({ t: (key: string) => key }) }));
 
 const unmounts: Array<() => void> = [];
 afterEach(() => {
@@ -19,15 +19,15 @@ function render(text: string, onCopy?: (id: string, code: string) => void) {
     });
     const host = document.createElement('div');
     document.body.append(host);
-    const app = createApp(defineComponent({setup: () => () => h(AssistantMarkdown, props)}));
+    const app = createApp(defineComponent({ setup: () => () => h(AssistantMarkdown, props) }));
     app.component(
         'UButton',
         defineComponent({
             inheritAttrs: false,
             setup:
-                (_props, {attrs}) =>
+                (_props, { attrs }) =>
                 () =>
-                    h('button', {...attrs, type: 'button'}),
+                    h('button', { ...attrs, type: 'button' }),
         }),
     );
     app.mount(host);
@@ -47,7 +47,7 @@ function cellTexts(host: HTMLElement, selector: string) {
 
 describe('assistant message rendering', () => {
     it('renders inline code, strong, emphasis and safe links as elements', () => {
-        const {host} = render(
+        const { host } = render(
             'Use `smth` in **Die syrische Chronik** by *Luther* and [Docs](https://example.com/docs?a=1&amp;b=2). A &amp; B &#169; &#x1F600; &amp;copy; `&amp;` \\&amp;. <code>&amp;&amp;copy;</code>',
         );
         expect(host.querySelector('code')?.textContent).toBe('smth');
@@ -64,7 +64,7 @@ describe('assistant message rendering', () => {
     it('renders fenced code with its language and copies exactly the code text', () => {
         const copy = vi.fn();
         const code = 'const value = 1;\n| a | b |\n| --- | --- |\n| c | d |';
-        const {host} = render('Before\n```js\n' + code + '\n```\nAfter', copy);
+        const { host } = render('Before\n```js\n' + code + '\n```\nAfter', copy);
         expect(host.querySelector('pre')?.textContent).toBe(code);
         expect(host.querySelector('.markdown-code-header')?.textContent).toBe('js');
         expect(host.querySelector('table')).toBeNull();
@@ -77,13 +77,13 @@ describe('assistant message rendering', () => {
         ['<img src=x onerror=alert(1)> and <script>alert(1)</script>', 'img, script'],
         ['![remote](https://example.com/tracker.png)', 'img'],
     ])('keeps raw HTML and images as literal text: %s', (text, selector) => {
-        const {host} = render(text);
+        const { host } = render(text);
         expect(host.querySelectorAll(`.assistant-markdown ${selector}`)).toHaveLength(0);
         expect(host.textContent).toContain(text.startsWith('!') ? 'remote' : text.replace(/\n/gu, ''));
     });
 
     it.each(['javascript:alert(1)', 'data:text/html,hi'])('drops a link with an unsafe scheme but keeps its label: %s', (href) => {
-        const {host} = render(`[label](${href}) tail`);
+        const { host } = render(`[label](${href}) tail`);
         expect(host.querySelector('a')).toBeNull();
         expect(host.textContent).toBe('label tail');
     });
@@ -123,7 +123,7 @@ describe('assistant message rendering', () => {
                 },
             ]),
         );
-        const {host} = render('```ts\n' + source + '\n```');
+        const { host } = render('```ts\n' + source + '\n```');
         expect(host.querySelector('pre img')).toBeNull();
         expect(host.querySelector('pre')?.textContent).toBe(source);
     });

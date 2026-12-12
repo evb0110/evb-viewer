@@ -1,22 +1,22 @@
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import type * as TBrowserQpdfEngineClient from '@app/platform/browser-api/browserQpdfEngineClient';
 import type * as TViMockOriginalModule from '@app/utils/yieldToBrowser';
 
-import {readFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {afterEach, beforeEach, describe, expect, it, onTestFinished, vi} from 'vitest';
-import {getPdfLosslessOptimizationSkipReason} from '@pdf-core/pdfConformanceHelpers';
-import {createPdfConformanceFixture, type TPdfConformanceFixtureKind} from '@tests/helpers/createPdfConformanceFixture';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { getPdfLosslessOptimizationSkipReason } from '@pdf-core/pdfConformanceHelpers';
+import { createPdfConformanceFixture, type TPdfConformanceFixtureKind } from '@tests/helpers/createPdfConformanceFixture';
 
 const browserDocumentStoreMock = vi.hoisted(() => ({
     stat: vi.fn(),
-    requireEntry: vi.fn(async () => ({fileName: 'User $& file.pdf'})),
+    requireEntry: vi.fn(async () => ({ fileName: 'User $& file.pdf' })),
     read: vi.fn(),
     readRange: vi.fn(),
     readableBlob: vi.fn(),
     readableRevision: vi.fn(),
-    getDocumentRevision: vi.fn(async () => ({token: 'revision-1'})),
+    getDocumentRevision: vi.fn(async () => ({ token: 'revision-1' })),
     assertDocumentRevisionCurrent: vi.fn(async (_path: string, _token: string, _options?: unknown) => undefined),
 }));
 /** The store's pair of a Blob and its revision, from the two reads it pairs. */
@@ -25,7 +25,7 @@ const readableRevisionOfMocks = async (path: string) => ({
     token: (await browserDocumentStoreMock.getDocumentRevision()).token,
 });
 
-vi.mock('@app/platform/browserDocumentStore', () => ({browserDocumentStore: browserDocumentStoreMock}));
+vi.mock('@app/platform/browserDocumentStore', () => ({ browserDocumentStore: browserDocumentStoreMock }));
 const pdfLoaderMock = vi.hoisted(() => ({
     loadBrowserPdfDocument: vi.fn(),
 }));
@@ -38,8 +38,8 @@ vi.mock('@app/utils/yieldToBrowser', async (importOriginal) => ({
 }));
 // The worker runs the same page-ops WASM; this runs it in the test process.
 const runPageOpsInProcess = vi.hoisted(() =>
-    vi.fn(async (type: 'conformance', payload: {source: Blob}) => {
-        const {isBrowserPageOpsWasmFailure, tryRunBrowserPageOpsWithWasm} =
+    vi.fn(async (type: 'conformance', payload: { source: Blob }) => {
+        const { isBrowserPageOpsWasmFailure, tryRunBrowserPageOpsWithWasm } =
             await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
         const result = await tryRunBrowserPageOpsWithWasm(type, payload);
         if (isBrowserPageOpsWasmFailure(result)) {
@@ -48,7 +48,7 @@ const runPageOpsInProcess = vi.hoisted(() =>
         return result;
     }),
 );
-vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({runBrowserPageOpsWorkerRequest: runPageOpsInProcess}));
+vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', () => ({ runBrowserPageOpsWorkerRequest: runPageOpsInProcess }));
 
 const qpdfRun = vi.hoisted(() => vi.fn());
 vi.mock('@app/platform/browser-api/browserQpdfEngineClient', async (importOriginal) => ({
@@ -60,7 +60,7 @@ const NativeWebAssembly = WebAssembly;
 
 async function stubPageOpsWasmFetch() {
     const wasmBytes = await readFile(join(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'));
-    vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
+    vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
     vi.stubGlobal('WebAssembly', NativeWebAssembly);
     vi.stubGlobal(
         'fetch',
@@ -69,7 +69,7 @@ async function stubPageOpsWasmFetch() {
 }
 
 function storeDocument(bytes: Uint8Array) {
-    browserDocumentStoreMock.stat.mockResolvedValue({size: bytes.byteLength});
+    browserDocumentStoreMock.stat.mockResolvedValue({ size: bytes.byteLength });
     browserDocumentStoreMock.read.mockResolvedValue(bytes);
     browserDocumentStoreMock.readableBlob.mockResolvedValue(new Blob([bytes as BlobPart]));
     browserDocumentStoreMock.readRange.mockImplementation(async (_path: string, offset: number, length: number) =>
@@ -125,11 +125,11 @@ describe('browserPdfValidation', () => {
                 saveRestrictions: ['signed_original_requires_save_as'],
             },
         },
-    ])('reports the structure of a $kind PDF', async ({kind, expected}) => {
+    ])('reports the structure of a $kind PDF', async ({ kind, expected }) => {
         await stubPageOpsWasmFetch();
         storeDocument(await createPdfConformanceFixture(kind));
 
-        const {analyzeBrowserPdfConformance} = await import('@app/platform/browser-api/browserPdfValidation');
+        const { analyzeBrowserPdfConformance } = await import('@app/platform/browser-api/browserPdfValidation');
         await expect(analyzeBrowserPdfConformance('/tmp/browser.pdf')).resolves.toMatchObject(expected);
     });
 
@@ -138,7 +138,7 @@ describe('browserPdfValidation', () => {
         const bytes = await createPdfConformanceFixture('unsigned-signature-field');
         storeDocument(bytes);
 
-        const {analyzeBrowserPdfConformance, analyzeBrowserPdfConformanceData} =
+        const { analyzeBrowserPdfConformance, analyzeBrowserPdfConformanceData } =
             await import('@app/platform/browser-api/browserPdfValidation');
         const unsigned = {
             isSigned: false,
@@ -147,7 +147,7 @@ describe('browserPdfValidation', () => {
             saveRestrictions: [],
         };
         await expect(analyzeBrowserPdfConformance('/tmp/browser.pdf')).resolves.toMatchObject(unsigned);
-        await expect(analyzeBrowserPdfConformance('/tmp/browser.pdf', {purpose: 'save-restrictions'})).resolves.toMatchObject(unsigned);
+        await expect(analyzeBrowserPdfConformance('/tmp/browser.pdf', { purpose: 'save-restrictions' })).resolves.toMatchObject(unsigned);
         expect(getPdfLosslessOptimizationSkipReason(await analyzeBrowserPdfConformanceData(bytes))).toBeNull();
     });
 
@@ -155,14 +155,14 @@ describe('browserPdfValidation', () => {
         await stubPageOpsWasmFetch();
         storeDocument(new TextEncoder().encode('%PDF-1.7\n/ByteRange [0 1 2 3]\nnot a PDF body\n%%EOF\n'));
 
-        const {analyzeBrowserPdfConformance} = await import('@app/platform/browser-api/browserPdfValidation');
-        await expect(analyzeBrowserPdfConformance('/tmp/browser.pdf', {purpose: 'save-restrictions'})).rejects.toThrow();
+        const { analyzeBrowserPdfConformance } = await import('@app/platform/browser-api/browserPdfValidation');
+        await expect(analyzeBrowserPdfConformance('/tmp/browser.pdf', { purpose: 'save-restrictions' })).rejects.toThrow();
         await expect(analyzeBrowserPdfConformance('/tmp/browser.pdf')).rejects.toThrow();
     });
 
     it('reads authoritative catalog XMP (plain, RDF attributes, Flate, alt prefix), rejects orphan/oversized XMP, and tolerates bad-acroform/unreachable-bad-object', async () => {
         await stubPageOpsWasmFetch();
-        const {deflateSync} = await import('node:zlib');
+        const { deflateSync } = await import('node:zlib');
         const buildPdf = (objects: Array<[number, Uint8Array]>) => {
             const enc = (text: string) => new TextEncoder().encode(text);
             const chunks: Uint8Array[] = [enc('%PDF-1.7\n%\xf0\xf1\xf2\xf3\n')];
@@ -225,33 +225,41 @@ describe('browserPdfValidation', () => {
         overCapXmp.fill(0x20);
         overCapXmp.set(plainXmp, 0);
 
-        const {analyzeBrowserPdfConformance, analyzeBrowserPdfConformanceData} =
+        const { analyzeBrowserPdfConformance, analyzeBrowserPdfConformanceData } =
             await import('@app/platform/browser-api/browserPdfValidation');
 
         const cases: Array<[string, Uint8Array, Record<string, unknown>]> = [
-            ['xmp-plain', buildPdf([...base('/Metadata 5 0 R'), [5, metaObj('', plainXmp)]]), {pdfaLevel: 'PDF/A-2B', isEncrypted: false}],
+            [
+                'xmp-plain',
+                buildPdf([...base('/Metadata 5 0 R'), [5, metaObj('', plainXmp)]]),
+                { pdfaLevel: 'PDF/A-2B', isEncrypted: false },
+            ],
             [
                 'xmp-rdf-attributes',
                 buildPdf([...base('/Metadata 5 0 R'), [5, metaObj('', attrXmp)]]),
-                {pdfaLevel: 'PDF/A-2B', isEncrypted: false},
+                { pdfaLevel: 'PDF/A-2B', isEncrypted: false },
             ],
             [
                 'xmp-flate',
                 buildPdf([...base('/Metadata 5 0 R'), [5, metaObj('/Filter /FlateDecode', new Uint8Array(deflateSync(plainXmp)))]]),
-                {pdfaLevel: 'PDF/A-2B', isEncrypted: false},
+                { pdfaLevel: 'PDF/A-2B', isEncrypted: false },
             ],
             [
                 'xmp-alt-prefix',
                 buildPdf([...base('/Metadata 5 0 R'), [5, metaObj('', altPrefixXmp)]]),
-                {pdfaLevel: 'PDF/A-3U', isEncrypted: false},
+                { pdfaLevel: 'PDF/A-3U', isEncrypted: false },
             ],
-            ['xmp-orphan', buildPdf([...base(''), [5, metaObj('', plainXmp)]]), {pdfaLevel: null, isEncrypted: false}],
-            ['xmp-over-2mib', buildPdf([...base('/Metadata 5 0 R'), [5, metaObj('', overCapXmp)]]), {pdfaLevel: null, isEncrypted: false}],
-            ['bad-acroform', buildPdf(base('/AcroForm 17')), {hasAcroForm: false, isEncrypted: false, pdfaLevel: null}],
+            ['xmp-orphan', buildPdf([...base(''), [5, metaObj('', plainXmp)]]), { pdfaLevel: null, isEncrypted: false }],
+            [
+                'xmp-over-2mib',
+                buildPdf([...base('/Metadata 5 0 R'), [5, metaObj('', overCapXmp)]]),
+                { pdfaLevel: null, isEncrypted: false },
+            ],
+            ['bad-acroform', buildPdf(base('/AcroForm 17')), { hasAcroForm: false, isEncrypted: false, pdfaLevel: null }],
             [
                 'unreachable-bad-object',
                 buildPdf([...base(''), [5, new TextEncoder().encode('<< /Broken')]]),
-                {isSigned: false, isEncrypted: false, pdfaLevel: null},
+                { isSigned: false, isEncrypted: false, pdfaLevel: null },
             ],
             [
                 'encrypt-comment',
@@ -259,7 +267,7 @@ describe('browserPdfValidation', () => {
                     ...base('').slice(0, 3),
                     [4, new TextEncoder().encode('<< /Length 36 >>\nstream\n% /Encrypt\n0 0 0 rg 10 10 30 40 re f\nendstream')],
                 ]),
-                {isEncrypted: false, canIncrementalSave: true, pdfaLevel: null},
+                { isEncrypted: false, canIncrementalSave: true, pdfaLevel: null },
             ],
         ];
 
@@ -278,7 +286,7 @@ describe('browserPdfValidation', () => {
     it.each([3])('accepts full checks with exit %s and preserves caller bytes and display names', async (exitCode) => {
         const data = Uint8Array.of(1, 2, 3);
         qpdfRun.mockImplementation(async (_command, input) => {
-            structuredClone(input, {transfer: [input.buffer]});
+            structuredClone(input, { transfer: [input.buffer] });
             return {
                 exitCode,
                 stdout: 'checking /work/input.pdf\ninformation',
@@ -286,8 +294,8 @@ describe('browserPdfValidation', () => {
                 output: null,
             };
         });
-        const {validateBrowserPdfData} = await import('@app/platform/browser-api/browserPdfValidation');
-        await expect(validateBrowserPdfData(data, {fileName: 'My $& file.pdf'})).resolves.toEqual({
+        const { validateBrowserPdfData } = await import('@app/platform/browser-api/browserPdfValidation');
+        await expect(validateBrowserPdfData(data, { fileName: 'My $& file.pdf' })).resolves.toEqual({
             isValid: true,
             tool: 'qpdf',
             errors: [],
@@ -304,11 +312,11 @@ describe('browserPdfValidation', () => {
             stderr: '',
             output: null,
         });
-        const {validateBrowserPdfPath} = await import('@app/platform/browser-api/browserPdfValidation');
-        await expect(validateBrowserPdfPath('browser://documents/input', {purpose: 'opening'})).rejects.toMatchObject({
+        const { validateBrowserPdfPath } = await import('@app/platform/browser-api/browserPdfValidation');
+        await expect(validateBrowserPdfPath('browser://documents/input', { purpose: 'opening' })).rejects.toMatchObject({
             code: 'no-pages',
         });
-        await expect(validateBrowserPdfPath('browser://documents/input', {purpose: 'save'})).resolves.toMatchObject({
+        await expect(validateBrowserPdfPath('browser://documents/input', { purpose: 'save' })).resolves.toMatchObject({
             isValid: false,
             errors: ['PDF has no pages'],
             warnings: [],
@@ -323,8 +331,8 @@ describe('browserPdfValidation', () => {
             stderr: 'warning',
             output: null,
         });
-        const {validateBrowserPdfPath} = await import('@app/platform/browser-api/browserPdfValidation');
-        await expect(validateBrowserPdfPath('browser://documents/input', {purpose: 'opening'})).resolves.toMatchObject({
+        const { validateBrowserPdfPath } = await import('@app/platform/browser-api/browserPdfValidation');
+        await expect(validateBrowserPdfPath('browser://documents/input', { purpose: 'opening' })).resolves.toMatchObject({
             isValid: false,
             errors: ['PDF structural validation returned an invalid page count'],
             warnings: [],
@@ -339,13 +347,13 @@ describe('browserPdfValidation', () => {
             stderr: 'warning /work/input.pdf',
             output: null,
         });
-        const {validateBrowserPdfPath} = await import('@app/platform/browser-api/browserPdfValidation');
-        await expect(validateBrowserPdfPath('browser://documents/input', {purpose})).resolves.toMatchObject({
+        const { validateBrowserPdfPath } = await import('@app/platform/browser-api/browserPdfValidation');
+        await expect(validateBrowserPdfPath('browser://documents/input', { purpose })).resolves.toMatchObject({
             isValid: true,
             warnings: ['warning User $& file.pdf'],
         });
         // The engine's worker reads the document's own file by range; the window never reads it whole.
-        expect(qpdfRun).toHaveBeenCalledWith('page-count', expect.any(Blob), {timeoutMs: 10_000});
+        expect(qpdfRun).toHaveBeenCalledWith('page-count', expect.any(Blob), { timeoutMs: 10_000 });
         expect(new Uint8Array(await (qpdfRun.mock.calls[0]![1] as Blob).arrayBuffer())).toEqual(Uint8Array.of(1));
         expect(browserDocumentStoreMock.read).not.toHaveBeenCalled();
     });
@@ -357,7 +365,7 @@ describe('browserPdfValidation', () => {
             stderr: '  ',
             output: null,
         });
-        const {validateBrowserPdfData} = await import('@app/platform/browser-api/browserPdfValidation');
+        const { validateBrowserPdfData } = await import('@app/platform/browser-api/browserPdfValidation');
         await expect(validateBrowserPdfData(Uint8Array.of(1))).resolves.toMatchObject({
             isValid: false,
             errors: [`qpdf(validate-pdf) failed with exit code ${exitCode}. No process output was captured.`],
@@ -368,11 +376,11 @@ describe('browserPdfValidation', () => {
 
     it('reports no result for a stored revision that changed while its full check timed out', async () => {
         await stubPageOpsWasmFetch();
-        const {BrowserQpdfEngineTimeoutError} = await import('@app/platform/browser-api/browserQpdfEngineClient');
-        const {validateBrowserPdfPath} = await import('@app/platform/browser-api/browserPdfValidation');
+        const { BrowserQpdfEngineTimeoutError } = await import('@app/platform/browser-api/browserQpdfEngineClient');
+        const { validateBrowserPdfPath } = await import('@app/platform/browser-api/browserPdfValidation');
         // Revision 1 is damaged; revision 2, saved while qpdf ran on revision 1, is sound.
         storeDocument(Uint8Array.of(1, 2, 3));
-        const stale = Object.assign(new Error('The document changed'), {code: 'stale-revision'});
+        const stale = Object.assign(new Error('The document changed'), { code: 'stale-revision' });
         const current = browserDocumentStoreMock.assertDocumentRevisionCurrent.getMockImplementation()!;
         onTestFinished(() => void browserDocumentStoreMock.assertDocumentRevisionCurrent.mockImplementation(current));
         qpdfRun.mockImplementationOnce(async () => {
@@ -387,21 +395,21 @@ describe('browserPdfValidation', () => {
 
     it('reports no result for an edit validated while the document was undone to the revision before it', async () => {
         await stubPageOpsWasmFetch();
-        const {validateBrowserPdfPath} = await import('@app/platform/browser-api/browserPdfValidation');
+        const { validateBrowserPdfPath } = await import('@app/platform/browser-api/browserPdfValidation');
         // Revision A is damaged; B, an edit of it, is sound. The edit lands before validation reads the document,
         // and is undone while qpdf checks it.
-        const revisions = {A: Uint8Array.of(1, 2, 3), B: await createPdfConformanceFixture('plain')};
+        const revisions = { A: Uint8Array.of(1, 2, 3), B: await createPdfConformanceFixture('plain') };
         let current: keyof typeof revisions = 'A';
-        const stale = Object.assign(new Error('The document changed'), {code: 'stale-revision'});
+        const stale = Object.assign(new Error('The document changed'), { code: 'stale-revision' });
         storeDocument(revisions.A);
-        browserDocumentStoreMock.getDocumentRevision.mockImplementation(async () => ({token: current}));
+        browserDocumentStoreMock.getDocumentRevision.mockImplementation(async () => ({ token: current }));
         browserDocumentStoreMock.readableBlob.mockImplementation(async () => {
             current = 'B';
             return new Blob([revisions[current] as BlobPart]);
         });
         browserDocumentStoreMock.readableRevision.mockImplementation(async () => {
             current = 'B';
-            return {blob: new Blob([revisions[current] as BlobPart]), token: current};
+            return { blob: new Blob([revisions[current] as BlobPart]), token: current };
         });
         browserDocumentStoreMock.assertDocumentRevisionCurrent.mockImplementation(async (_path, token) => {
             if (token !== current) {
@@ -409,13 +417,13 @@ describe('browserPdfValidation', () => {
             }
         });
         onTestFinished(() => {
-            browserDocumentStoreMock.getDocumentRevision.mockImplementation(async () => ({token: 'revision-1'}));
+            browserDocumentStoreMock.getDocumentRevision.mockImplementation(async () => ({ token: 'revision-1' }));
             browserDocumentStoreMock.assertDocumentRevisionCurrent.mockImplementation(async () => undefined);
         });
         qpdfRun.mockImplementationOnce(async (_command: string, input: Blob) => {
             const sound = new Uint8Array(await input.arrayBuffer()).byteLength === revisions.B.byteLength;
             current = 'A';
-            return {exitCode: sound ? 0 : 2, stdout: '', stderr: sound ? '' : 'damaged', output: null};
+            return { exitCode: sound ? 0 : 2, stdout: '', stderr: sound ? '' : 'damaged', output: null };
         });
 
         // B's result is not A's: A is current again, and its check has not run.
@@ -424,12 +432,12 @@ describe('browserPdfValidation', () => {
     });
 
     it('keeps the above-cap range route with an explicit diagnostic and refuses data before copying', async () => {
-        const {BROWSER_QPDF_MAX_INPUT_BYTES} = await import('@contracts/browserQpdfEngine');
-        const large = Object.defineProperty(new Blob(), 'size', {value: BROWSER_QPDF_MAX_INPUT_BYTES + 1});
+        const { BROWSER_QPDF_MAX_INPUT_BYTES } = await import('@contracts/browserQpdfEngine');
+        const large = Object.defineProperty(new Blob(), 'size', { value: BROWSER_QPDF_MAX_INPUT_BYTES + 1 });
         browserDocumentStoreMock.readableBlob.mockResolvedValue(large);
         const destroy = vi.fn(async () => {});
-        pdfLoaderMock.loadBrowserPdfDocument.mockResolvedValue({numPages: 1, loadingTask: {destroy}});
-        const {validateBrowserPdfPath, validateBrowserPdfData} = await import('@app/platform/browser-api/browserPdfValidation');
+        pdfLoaderMock.loadBrowserPdfDocument.mockResolvedValue({ numPages: 1, loadingTask: { destroy } });
+        const { validateBrowserPdfPath, validateBrowserPdfData } = await import('@app/platform/browser-api/browserPdfValidation');
         await expect(validateBrowserPdfPath('browser://documents/large')).resolves.toMatchObject({
             isValid: true,
             tool: 'browser',
@@ -437,8 +445,8 @@ describe('browserPdfValidation', () => {
         });
         // No oversized allocation is needed to prove admission happens before slice/transfer.
         const data = Uint8Array.of(1);
-        Object.defineProperty(data, 'byteLength', {value: BROWSER_QPDF_MAX_INPUT_BYTES + 1});
-        await expect(validateBrowserPdfData(data)).rejects.toMatchObject({code: 'browser-byte-limit'});
+        Object.defineProperty(data, 'byteLength', { value: BROWSER_QPDF_MAX_INPUT_BYTES + 1 });
+        await expect(validateBrowserPdfData(data)).rejects.toMatchObject({ code: 'browser-byte-limit' });
         // The Rust PDF engine reads the revision the result is for, by range.
         expect(pdfLoaderMock.loadBrowserPdfDocument).toHaveBeenCalledExactlyOnceWith(large);
         expect(destroy).toHaveBeenCalledTimes(1);
@@ -473,7 +481,7 @@ describe('browser qpdf engine worker', () => {
         let listener: ((event: MessageEvent<unknown>) => Promise<void>) | undefined;
         const posted: unknown[] = [];
         vi.stubGlobal('self', {
-            location: {href: 'https://viewer.test/workspace'},
+            location: { href: 'https://viewer.test/workspace' },
             addEventListener: (_type: string, handler: typeof listener) => {
                 listener = handler;
             },
@@ -486,7 +494,7 @@ describe('browser qpdf engine worker', () => {
             const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
             fetchedUrls.push(url);
             const bytes = url.includes('evb-pdf-page-ops.wasm') ? pageOpsWasm : qpdfWasm;
-            return new Response(Uint8Array.from(bytes), {headers: {'content-type': 'application/wasm'}});
+            return new Response(Uint8Array.from(bytes), { headers: { 'content-type': 'application/wasm' } });
         });
         const reads: number[] = [];
         vi.stubGlobal(
@@ -508,16 +516,16 @@ describe('browser qpdf engine worker', () => {
         const pageOpsListener = listener!;
         let nextId = 1;
         const run = async (command: string, input: Uint8Array | Blob, extra: Record<string, unknown> = {}) => {
-            await qpdfListener({data: {id: nextId++, type: 'run', payload: {command, input, ...extra}}} as MessageEvent<unknown>);
-            return posted.at(-1) as {ok: boolean; data: {exitCode: number; stdout: string; stderr: string; output: Uint8Array | null}};
+            await qpdfListener({ data: { id: nextId++, type: 'run', payload: { command, input, ...extra } } } as MessageEvent<unknown>);
+            return posted.at(-1) as { ok: boolean; data: { exitCode: number; stdout: string; stderr: string; output: Uint8Array | null } };
         };
         const judgeAdmission = async (source: Blob) => {
-            await pageOpsListener({data: {id: nextId++, type: 'appendAdmission', payload: {source}}} as MessageEvent<unknown>);
-            return posted.at(-1) as {ok: boolean; data: {verdict: string}};
+            await pageOpsListener({ data: { id: nextId++, type: 'appendAdmission', payload: { source } } } as MessageEvent<unknown>);
+            return posted.at(-1) as { ok: boolean; data: { verdict: string } };
         };
         const inspectForOptimize = async (source: Blob) => {
-            await pageOpsListener({data: {id: nextId++, type: 'inspectPdfOptimize', payload: {source}}} as MessageEvent<unknown>);
-            return posted.at(-1) as {ok: boolean; data: Record<string, unknown>};
+            await pageOpsListener({ data: { id: nextId++, type: 'inspectPdfOptimize', payload: { source } } } as MessageEvent<unknown>);
+            return posted.at(-1) as { ok: boolean; data: Record<string, unknown> };
         };
         return {
             run,
@@ -530,7 +538,7 @@ describe('browser qpdf engine worker', () => {
 
     it('checks and rewrites a mounted Blob read by bounded ranges, with the result its bytes give', async () => {
         const pdf = new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/optimize-typeset-photo.pdf')));
-        const {run, reads} = await startEngine();
+        const { run, reads } = await startEngine();
 
         const checkedBytes = await run('check', pdf.slice());
         const checkedBlob = await run('check', new SyncReadableBlob(pdf));
@@ -565,7 +573,7 @@ describe('browser qpdf engine worker', () => {
 
     it('judges append admission in browserPageOps.worker by bounded ranges without loading qpdf or calling Blob.arrayBuffer()', async () => {
         const pdf = new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/optimize-typeset-photo.pdf')));
-        const {run, judgeAdmission, reads, fetchedUrls} = await startEngine();
+        const { run, judgeAdmission, reads, fetchedUrls } = await startEngine();
 
         const blob = new SyncReadableBlob(pdf);
         const arrayBufferSpy = vi.spyOn(blob, 'arrayBuffer').mockImplementation(() => {
@@ -574,7 +582,7 @@ describe('browser qpdf engine worker', () => {
         const admittedBlob = await judgeAdmission(blob);
         expect(arrayBufferSpy).not.toHaveBeenCalled();
         expect(admittedBlob.ok).toBe(true);
-        expect(admittedBlob.data).toEqual({verdict: 'appendable', reason: null});
+        expect(admittedBlob.data).toEqual({ verdict: 'appendable', reason: null });
         expect(fetchedUrls.some((url) => url.includes('evb-qpdf.wasm'))).toBe(false);
         expect(reads.length).toBeGreaterThan(0);
         expect(Math.max(...reads)).toBeLessThanOrEqual(64 * 1024);
@@ -619,24 +627,26 @@ describe('browser qpdf engine worker', () => {
     });
     it("runs Optimize's qpdf rewrite from its two flags and refuses a request without them", async () => {
         const pdf = new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/optimize-typeset-photo.pdf')));
-        const {run} = await startEngine();
+        const { run } = await startEngine();
 
-        const compacted = await run('optimize-rewrite', new SyncReadableBlob(pdf), {optimize: {compressStreams: true, linearize: false}});
+        const compacted = await run('optimize-rewrite', new SyncReadableBlob(pdf), {
+            optimize: { compressStreams: true, linearize: false },
+        });
         expect(compacted.ok).toBe(true);
         expect(compacted.data.exitCode).toBe(0);
         const compactedText = Buffer.from(compacted.data.output!).toString('latin1');
         expect(compactedText).toContain('/ObjStm');
         expect(compactedText).not.toContain('/Linearized');
 
-        const linearized = await run('optimize-rewrite', pdf.slice(), {optimize: {compressStreams: true, linearize: true}});
+        const linearized = await run('optimize-rewrite', pdf.slice(), { optimize: { compressStreams: true, linearize: true } });
         expect(linearized.data.exitCode).toBe(0);
         expect(Buffer.from(linearized.data.output!).toString('latin1')).toContain('/Linearized');
 
         const refused = await run('optimize-rewrite', pdf.slice());
-        expect(refused).toMatchObject({ok: false, error: 'Invalid browser qpdf engine request'});
+        expect(refused).toMatchObject({ ok: false, error: 'Invalid browser qpdf engine request' });
         const smuggled = await run('optimize-rewrite', pdf.slice(), {
-            optimize: {compressStreams: true, linearize: false, argv: ['--decrypt']},
+            optimize: { compressStreams: true, linearize: false, argv: ['--decrypt'] },
         });
-        expect(smuggled).toMatchObject({ok: false, error: 'Invalid browser qpdf engine request'});
+        expect(smuggled).toMatchObject({ ok: false, error: 'Invalid browser qpdf engine request' });
     });
 });

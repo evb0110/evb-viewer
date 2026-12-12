@@ -11,7 +11,7 @@
             <div
                 ref="stripElement"
                 class="document-viewer-fling-backdrop__strip"
-                :class="{'document-viewer-fling-backdrop__strip--visible': active}"
+                :class="{ 'document-viewer-fling-backdrop__strip--visible': active }"
                 :style="strip.style"
             >
                 <div
@@ -38,10 +38,10 @@
 </template>
 
 <script setup lang="ts">
-import {useTimeoutFn} from '@vueuse/core';
-import {FLING_BACKDROP_HOLD_MS, FLING_BACKDROP_USER_WHEEL_WINDOW_MS} from '@app/constants/timeouts';
+import { useTimeoutFn } from '@vueuse/core';
+import { FLING_BACKDROP_HOLD_MS, FLING_BACKDROP_USER_WHEEL_WINDOW_MS } from '@app/constants/timeouts';
 import DocumentPageSkeleton from '@app/components/document-viewer/DocumentPageSkeleton.vue';
-import {injectDocumentViewerRuntime, resolveDocumentWheelInteraction} from '@app/modules/document-viewer/public';
+import { injectDocumentViewerRuntime, resolveDocumentWheelInteraction } from '@app/modules/document-viewer/public';
 
 interface IScrollTimelineOptions {
     source: Element;
@@ -74,12 +74,12 @@ let binding: {
     rowPitch: number;
     scrollRange: number;
 } | null = null;
-const {start: startHold} = useTimeoutFn(
+const { start: startHold } = useTimeoutFn(
     () => {
         active.value = false;
     },
     FLING_BACKDROP_HOLD_MS,
-    {immediate: false},
+    { immediate: false },
 );
 // Rebinds the scroll animation when no binding exists yet, for example while
 // the scroll range was still empty.
@@ -136,7 +136,7 @@ function syncScrollRange() {
     const scrollRange = element.scrollHeight - element.clientHeight;
     if (scrollRange > 0 && scrollRange !== binding.scrollRange) {
         binding.scrollRange = scrollRange;
-        binding.animation.effect?.updateTiming({iterations: scrollRange / binding.rowPitch});
+        binding.animation.effect?.updateTiming({ iterations: scrollRange / binding.rowPitch });
     }
 }
 
@@ -184,8 +184,8 @@ watch(
                 showStrip();
             }
         };
-        element.addEventListener('scroll', handleScroll, {passive: true});
-        element.addEventListener('wheel', handleWheel, {passive: true});
+        element.addEventListener('scroll', handleScroll, { passive: true });
+        element.addEventListener('wheel', handleWheel, { passive: true });
         // The content resizes without the viewport when pages are added or
         // removed. Resize callbacks run before paint, so the iterations never lag
         // the scroll range by a visible frame.
@@ -214,7 +214,7 @@ watch(
                 }
             }
         });
-        contentObserver.observe(element, {childList: true});
+        contentObserver.observe(element, { childList: true });
         onCleanup(() => {
             element.removeEventListener('scroll', handleScroll);
             element.removeEventListener('wheel', handleWheel);
@@ -222,11 +222,11 @@ watch(
             contentObserver.disconnect();
         });
     },
-    {immediate: true},
+    { immediate: true },
 );
 
 function rowKeyframes(rowPitch: number) {
-    return [{transform: 'translateY(0)'}, {transform: `translateY(${-rowPitch}px)`}];
+    return [{ transform: 'translateY(0)' }, { transform: `translateY(${-rowPitch}px)` }];
 }
 
 // The compositor drives the strip from the viewport's scroll offset: each
@@ -266,7 +266,7 @@ watch(
             binding = null;
         });
     },
-    {immediate: true},
+    { immediate: true },
 );
 
 // A zoom or a pane resize changes the row pitch, during a divider drag on
@@ -281,7 +281,7 @@ watch(pitch, (rowPitch) => {
         return;
     }
     effect.setKeyframes(rowKeyframes(rowPitch));
-    effect.updateTiming({iterations: binding.scrollRange / rowPitch});
+    effect.updateTiming({ iterations: binding.scrollRange / rowPitch });
     binding.rowPitch = rowPitch;
 });
 </script>

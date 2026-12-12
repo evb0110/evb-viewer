@@ -1,14 +1,14 @@
-import {resolveScanCleanupDocumentPlacementAnchors} from '@evb/scan-cleanup/core/placementAnchors';
+import { resolveScanCleanupDocumentPlacementAnchors } from '@evb/scan-cleanup/core/placementAnchors';
 import * as v from 'valibot';
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import type {
     IScanCleanupOptions,
     IScanCleanupPageOverride,
     TScanCleanupLayoutClassification,
     TScanCleanupOutputHalf,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {SCAN_CLEANUP_PLACEMENT_ANCHORS_SCHEMA} from '@contracts/scan-cleanup/ipcRequestCodecs';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { SCAN_CLEANUP_PLACEMENT_ANCHORS_SCHEMA } from '@contracts/scan-cleanup/ipcRequestCodecs';
+import { requirePageNumber } from '@contracts/pageNumbers';
 import {
     createScanCleanupDetectionSignature,
     createScanCleanupPlacementAnchorCalibrationSignature,
@@ -46,7 +46,7 @@ describe('scan cleanup page overrides', () => {
             readingOrder: 'ltr',
             skipBlankPages: false,
             pageOverrides: {},
-            pageOverrideDefaults: createScanCleanupPageOverride({excluded: true}),
+            pageOverrideDefaults: createScanCleanupPageOverride({ excluded: true }),
         };
         const serializedOptions = JSON.parse(JSON.stringify(options)) as IScanCleanupOptions;
 
@@ -64,14 +64,14 @@ describe('scan cleanup page overrides', () => {
             crop: true,
             matchPageSize: true,
             pageAlignment: 'ink',
-            marginsMm: {leftMm: 8, rightMm: 2, topMm: 5, bottomMm: 4},
+            marginsMm: { leftMm: 8, rightMm: 2, topMm: 5, bottomMm: 4 },
             skipBlankPages: false,
             pageOverrides: {},
         };
-        const rtl = {...options, readingOrder: 'rtl' as const};
+        const rtl = { ...options, readingOrder: 'rtl' as const };
         const edited = {
             ...rtl,
-            pageOverrides: {'1': createScanCleanupPageOverride({placementOverrides: {right: 'top-right'}})},
+            pageOverrides: { '1': createScanCleanupPageOverride({ placementOverrides: { right: 'top-right' } }) },
         };
         expect(createScanCleanupDetectionSignature(rtl)).toBe(createScanCleanupDetectionSignature(options));
         expect(createScanCleanupDetectionSignature(edited)).toBe(createScanCleanupDetectionSignature(options));
@@ -104,7 +104,7 @@ describe('scan cleanup page overrides', () => {
             pageOverrideDefaults,
         });
         const zeroRotation = detectionOptions(createScanCleanupPageOverride());
-        const ninetyRotation = detectionOptions(createScanCleanupPageOverride({rotationDegrees: 90}));
+        const ninetyRotation = detectionOptions(createScanCleanupPageOverride({ rotationDegrees: 90 }));
         const manualSplit = detectionOptions(
             createScanCleanupPageOverride({
                 manualSplit: {
@@ -113,7 +113,7 @@ describe('scan cleanup page overrides', () => {
                 },
             }),
         );
-        const excluded = detectionOptions(createScanCleanupPageOverride({excluded: true}));
+        const excluded = detectionOptions(createScanCleanupPageOverride({ excluded: true }));
 
         expect(createScanCleanupDetectionSignature(ninetyRotation)).not.toBe(createScanCleanupDetectionSignature(zeroRotation));
         expect(createScanCleanupDetectionSignature(manualSplit)).not.toBe(createScanCleanupDetectionSignature(zeroRotation));
@@ -124,7 +124,7 @@ describe('scan cleanup page overrides', () => {
 
     it('estimates a million-page scalar exclusion without expanding page state', () => {
         const pageOverrides = {};
-        const pageOverrideDefaults = createScanCleanupPageOverride({excluded: true});
+        const pageOverrideDefaults = createScanCleanupPageOverride({ excluded: true });
 
         expect(
             estimateScanCleanupOutputPages(
@@ -145,16 +145,16 @@ describe('scan cleanup page overrides', () => {
 
     it('keeps a built-in page value that differs from the all-pages default', () => {
         const overrides = {};
-        attachScanCleanupPageOverrideDefaults(overrides, createScanCleanupPageOverride({rotationDegrees: 90}));
+        attachScanCleanupPageOverrideDefaults(overrides, createScanCleanupPageOverride({ rotationDegrees: 90 }));
         setScanCleanupPageOverride(overrides, requirePageNumber(3), createScanCleanupPageOverride());
         expect(getScanCleanupPageOverride(overrides, requirePageNumber(3)).rotationDegrees).toBe(0);
         expect(getScanCleanupPageOverride(overrides, requirePageNumber(4)).rotationDegrees).toBe(90);
 
-        setScanCleanupPageOverride(overrides, requirePageNumber(5), createScanCleanupPageOverride({rotationDegrees: 90}));
+        setScanCleanupPageOverride(overrides, requirePageNumber(5), createScanCleanupPageOverride({ rotationDegrees: 90 }));
         expect(Object.keys(overrides)).toEqual(['3']);
 
         const excludedDefaults = {};
-        attachScanCleanupPageOverrideDefaults(excludedDefaults, createScanCleanupPageOverride({excluded: true}));
+        attachScanCleanupPageOverrideDefaults(excludedDefaults, createScanCleanupPageOverride({ excluded: true }));
         setScanCleanupPageOverride(excludedDefaults, requirePageNumber(2), createScanCleanupPageOverride());
         expect(getScanCleanupPageOverride(excludedDefaults, requirePageNumber(2)).excluded).toBe(false);
         expect(getScanCleanupPageOverride(excludedDefaults, requirePageNumber(1)).excluded).toBe(true);
@@ -166,9 +166,9 @@ describe('scan cleanup page overrides', () => {
             [4, 'single-uncut-page' as const],
         ]);
         const pageOverrides = {
-            '2': createScanCleanupPageOverride({excluded: true}),
-            '3': createScanCleanupPageOverride({layoutOverride: 'spread'}),
-            '4': createScanCleanupPageOverride({layoutOverride: 'keep-left'}),
+            '2': createScanCleanupPageOverride({ excluded: true }),
+            '3': createScanCleanupPageOverride({ layoutOverride: 'spread' }),
+            '4': createScanCleanupPageOverride({ layoutOverride: 'keep-left' }),
         };
         expect(
             estimateScanCleanupOutputPages(
@@ -208,10 +208,10 @@ describe('scan cleanup ink placement', () => {
         expect(
             resolvedTops([sample(1, 'full', 0.5), sample(2, 'full', 0.5), sample(3, 'full', 0.75), sample(4, 'full', 0.625)], 0),
         ).toEqual([
-            [1, {full: 0}],
-            [2, {full: 0}],
-            [3, {full: 0.25}],
-            [4, {full: 0.125}],
+            [1, { full: 0 }],
+            [2, { full: 0 }],
+            [3, { full: 0.25 }],
+            [4, { full: 0.125 }],
         ]);
     });
 
@@ -219,10 +219,10 @@ describe('scan cleanup ink placement', () => {
         expect(
             resolvedTops([sample(1, 'full', 0.1), sample(2, 'full', 0.12), sample(3, 'full', 0.13), sample(4, 'full', 0.4)], 0.05),
         ).toEqual([
-            [1, {full: 0}],
-            [2, {full: 0}],
-            [3, {full: 0}],
-            [4, {full: expect.closeTo(0.28, 10)}],
+            [1, { full: 0 }],
+            [2, { full: 0 }],
+            [3, { full: 0 }],
+            [4, { full: expect.closeTo(0.28, 10) }],
         ]);
     });
 
@@ -230,10 +230,10 @@ describe('scan cleanup ink placement', () => {
         expect(
             resolvedTops([sample(1, 'full', 0.1), sample(2, 'full', 0.14), sample(3, 'full', 0.18), sample(4, 'full', 0.1)], 0.05),
         ).toEqual([
-            [1, {full: 0}],
-            [2, {full: 0}],
-            [3, {full: expect.closeTo(0.08, 10)}],
-            [4, {full: 0}],
+            [1, { full: 0 }],
+            [2, { full: 0 }],
+            [3, { full: expect.closeTo(0.08, 10) }],
+            [4, { full: 0 }],
         ]);
     });
 
@@ -242,7 +242,7 @@ describe('scan cleanup ink placement', () => {
         // other page carries. They are real ink, but they are not the book's
         // top edge: they print at the top margin and the running heads stay
         // there too, instead of every text page dropping by the difference.
-        const runningHeads = Array.from({length: 40}, (_, index) =>
+        const runningHeads = Array.from({ length: 40 }, (_, index) =>
             sample(index + 3, index % 2 === 0 ? 'left' : 'right', 0.06 + (index % 3) * 0.001),
         );
         const tops = resolvedTops(
@@ -294,8 +294,8 @@ describe('scan cleanup ink placement', () => {
         // The verso's ink joins the running heads' cluster and the recto's,
         // 0.003 lower, the next one. Snapped separately the halves would
         // print 0.035 apart; the sheet takes the better supported correction.
-        const runningHeads = Array.from({length: 20}, (_, index) => sample(index + 2, 'full', 0.1));
-        const lowerPosition = Array.from({length: 3}, (_, index) => sample(index + 22, 'full', 0.135));
+        const runningHeads = Array.from({ length: 20 }, (_, index) => sample(index + 2, 'full', 0.1));
+        const lowerPosition = Array.from({ length: 3 }, (_, index) => sample(index + 22, 'full', 0.135));
         const tops = resolvedTops([sample(1, 'left', 0.118), sample(1, 'right', 0.121), ...runningHeads, ...lowerPosition], 0.02);
         expect(tops[0]).toEqual([
             1,
@@ -312,16 +312,16 @@ describe('scan cleanup ink placement', () => {
         // ask for an anchor below the canvas, which a run request refuses.
         const anchors = resolveScanCleanupPlacementAnchors(
             [
-                ...Array.from({length: 20}, (_, index) => sample(index + 2, 'full', 0)),
-                ...Array.from({length: 40}, (_, index) => sample(index + 22, 'full', 0.11)),
+                ...Array.from({ length: 20 }, (_, index) => sample(index + 2, 'full', 0)),
+                ...Array.from({ length: 40 }, (_, index) => sample(index + 22, 'full', 0.11)),
                 sample(1, 'left', 0.1),
                 sample(1, 'right', 0.995),
             ],
             4 / 256,
         ).get(1);
         expect(v.parse(SCAN_CLEANUP_PLACEMENT_ANCHORS_SCHEMA, anchors)).toEqual({
-            left: {yNormalized: expect.closeTo(0.105, 10)},
-            right: {yNormalized: expect.closeTo(1, 10)},
+            left: { yNormalized: expect.closeTo(0.105, 10) },
+            right: { yNormalized: expect.closeTo(1, 10) },
         });
     });
 });
@@ -344,7 +344,7 @@ describe('scan cleanup ink sheets', () => {
             pageNumber,
             layoutClassification,
             evidence: {
-                outputs: Object.fromEntries(Object.entries(tops).map(([half, yNormalized]) => [half, {contentBox: box(yNormalized)}])),
+                outputs: Object.fromEntries(Object.entries(tops).map(([half, yNormalized]) => [half, { contentBox: box(yNormalized) }])),
             },
             metadata: {
                 pageNumber: requirePageNumber(pageNumber),
@@ -380,81 +380,81 @@ describe('scan cleanup ink sheets', () => {
         };
     }
 
-    const distinctTops = {full: 0.15, left: 0.11, right: 0.13};
-    const distinctBoxes = {full: box(0.15), left: box(0.11), right: box(0.13)};
-    const cutter = {xNormalized: 0.74, rotationDegrees: 0 as const};
+    const distinctTops = { full: 0.15, left: 0.11, right: 0.13 };
+    const distinctBoxes = { full: box(0.15), left: box(0.11), right: box(0.13) };
+    const cutter = { xNormalized: 0.74, rotationDegrees: 0 as const };
 
     it.each([
         {
             name: 'keeps only the left box with Keep Left and a manual cutter',
             classification: 'two-page-spread',
-            override: {layoutOverride: 'keep-left', manualSplit: cutter},
-            expected: {left: 0.11},
+            override: { layoutOverride: 'keep-left', manualSplit: cutter },
+            expected: { left: 0.11 },
         },
         {
             name: 'keeps only the full box with Single over a spread and a manual cutter',
             classification: 'two-page-spread',
-            override: {layoutOverride: 'single', manualSplit: cutter},
-            expected: {full: 0.15},
+            override: { layoutOverride: 'single', manualSplit: cutter },
+            expected: { full: 0.15 },
         },
         {
             name: 'uses both halves with Spread over an uncut classification and no cutter',
             classification: 'single-uncut-page',
-            override: {layoutOverride: 'spread'},
-            expected: {left: 0.11, right: 0.13},
+            override: { layoutOverride: 'spread' },
+            expected: { left: 0.11, right: 0.13 },
         },
         {
             name: 'uses both halves with Auto and a manual cutter over an uncut classification',
             classification: 'single-uncut-page',
-            override: {manualSplit: cutter},
-            expected: {left: 0.11, right: 0.13},
+            override: { manualSplit: cutter },
+            expected: { left: 0.11, right: 0.13 },
         },
         {
             name: 'ignores a saved full box after detecting a spread',
             classification: 'two-page-spread',
-            override: {manualContentBoxes: {full: box(0.15)}},
-            expected: {left: 0.11, right: 0.13},
+            override: { manualContentBoxes: { full: box(0.15) } },
+            expected: { left: 0.11, right: 0.13 },
         },
-    ] as const)('$name', ({classification, override, expected}) => {
-        const options = inkOptions({'1': createScanCleanupPageOverride(override)});
+    ] as const)('$name', ({ classification, override, expected }) => {
+        const options = inkOptions({ '1': createScanCleanupPageOverride(override) });
         expect(collectScanCleanupSheetInkTops(options, sheet(1, classification, distinctTops), 792)).toEqual(expected);
     });
 
     it('keeps the left box when an offcut names no output and the cutter is at 0.74', () => {
-        const options = inkOptions({'1': createScanCleanupPageOverride({manualContentBoxes: distinctBoxes})});
+        const options = inkOptions({ '1': createScanCleanupPageOverride({ manualContentBoxes: distinctBoxes }) });
         const offcut = {
             ...sheet(1, 'page-with-offcut', {}),
-            evidence: {outputs: {}, automaticSplit: cutter},
+            evidence: { outputs: {}, automaticSplit: cutter },
         };
-        expect(collectScanCleanupSheetInkTops(options, offcut, 792)).toEqual({left: 0.11});
+        expect(collectScanCleanupSheetInkTops(options, offcut, 792)).toEqual({ left: 0.11 });
     });
 
     it('uses the reported offcut half ahead of the wider side of the cutter', () => {
-        const entry = sheet(1, 'page-with-offcut', {full: 0.15, right: 0.13});
+        const entry = sheet(1, 'page-with-offcut', { full: 0.15, right: 0.13 });
         const offcut = {
             ...entry,
-            evidence: {outputs: entry.evidence?.outputs ?? {}, automaticSplit: cutter},
+            evidence: { outputs: entry.evidence?.outputs ?? {}, automaticSplit: cutter },
         };
-        const options = inkOptions({'1': createScanCleanupPageOverride({manualContentBoxes: distinctBoxes})});
-        expect(collectScanCleanupSheetInkTops(options, offcut, 792)).toEqual({right: 0.13});
+        const options = inkOptions({ '1': createScanCleanupPageOverride({ manualContentBoxes: distinctBoxes }) });
+        expect(collectScanCleanupSheetInkTops(options, offcut, 792)).toEqual({ right: 0.13 });
     });
 
     it('uses the available manual boxes for a retained offcut with no evidence', () => {
-        const options = inkOptions({'1': createScanCleanupPageOverride({manualContentBoxes: distinctBoxes})});
-        const offcut = {...sheet(1, 'page-with-offcut', {}), evidence: undefined};
+        const options = inkOptions({ '1': createScanCleanupPageOverride({ manualContentBoxes: distinctBoxes }) });
+        const offcut = { ...sheet(1, 'page-with-offcut', {}), evidence: undefined };
         expect(collectScanCleanupSheetInkTops(options, offcut, 792)).toEqual(distinctTops);
     });
 
     // Running heads at 0.10 and a lower position at 0.15; the 4 mm tolerance is
     // 0.0143 of the 792-point sheet, so a top at 0.11 joins the running heads.
     const book = [
-        ...Array.from({length: 30}, (_, index) => sheet(index + 2, 'single-uncut-page', {full: 0.1})),
-        ...Array.from({length: 3}, (_, index) => sheet(index + 32, 'single-uncut-page', {full: 0.15})),
+        ...Array.from({ length: 30 }, (_, index) => sheet(index + 2, 'single-uncut-page', { full: 0.1 })),
+        ...Array.from({ length: 3 }, (_, index) => sheet(index + 32, 'single-uncut-page', { full: 0.15 })),
     ];
 
     it("lets only a sheet's ink halves choose its correction", () => {
         const anchors = resolveScanCleanupDocumentPlacementAnchors(
-            inkOptions({'1': createScanCleanupPageOverride({placementOverrides: {left: 'top-center'}})}),
+            inkOptions({ '1': createScanCleanupPageOverride({ placementOverrides: { left: 'top-center' } }) }),
             [
                 sheet(1, 'two-page-spread', {
                     left: 0.11,
@@ -463,7 +463,7 @@ describe('scan cleanup ink sheets', () => {
                 ...book,
             ],
         );
-        expect(anchors.get(1)).toEqual({right: {yNormalized: expect.closeTo(0.05, 10)}});
+        expect(anchors.get(1)).toEqual({ right: { yNormalized: expect.closeTo(0.05, 10) } });
     });
 
     it('keeps the wider side of an offcut whose evidence names no output', () => {
@@ -492,7 +492,7 @@ describe('scan cleanup ink sheets', () => {
                 ...book,
             ],
         );
-        expect(anchors.get(1)).toEqual({right: {yNormalized: expect.closeTo(0.05, 10)}});
+        expect(anchors.get(1)).toEqual({ right: { yNormalized: expect.closeTo(0.05, 10) } });
     });
 
     it('places a manual box on a sheet the detector left without evidence', () => {
@@ -500,7 +500,7 @@ describe('scan cleanup ink sheets', () => {
             inkOptions({
                 '1': createScanCleanupPageOverride({
                     layoutOverride: 'single',
-                    manualContentBoxes: {full: box(0.15)},
+                    manualContentBoxes: { full: box(0.15) },
                 }),
             }),
             [
@@ -511,7 +511,7 @@ describe('scan cleanup ink sheets', () => {
                 ...book,
             ],
         );
-        expect(anchors.get(1)).toEqual({full: {yNormalized: expect.closeTo(0.05, 10)}});
+        expect(anchors.get(1)).toEqual({ full: { yNormalized: expect.closeTo(0.05, 10) } });
     });
 
     it('does not place a half the layout no longer produces', () => {
@@ -521,11 +521,11 @@ describe('scan cleanup ink sheets', () => {
             inkOptions({
                 '1': createScanCleanupPageOverride({
                     layoutOverride: 'keep-right',
-                    manualContentBoxes: {left: box(0.11)},
+                    manualContentBoxes: { left: box(0.11) },
                 }),
             }),
-            [sheet(1, 'two-page-spread', {right: 0.15}), ...book],
+            [sheet(1, 'two-page-spread', { right: 0.15 }), ...book],
         );
-        expect(anchors.get(1)).toEqual({right: {yNormalized: expect.closeTo(0.05, 10)}});
+        expect(anchors.get(1)).toEqual({ right: { yNormalized: expect.closeTo(0.05, 10) } });
     });
 });

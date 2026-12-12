@@ -1,8 +1,8 @@
-import {createServer as createNetServer} from 'node:net';
-import {execFileSync, execSync, spawnSync, type ChildProcess} from 'node:child_process';
-import {readFileSync} from 'node:fs';
-import {uniq} from 'es-toolkit/array';
-import {delay} from 'es-toolkit/promise';
+import { createServer as createNetServer } from 'node:net';
+import { execFileSync, execSync, spawnSync, type ChildProcess } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { uniq } from 'es-toolkit/array';
+import { delay } from 'es-toolkit/promise';
 
 // SIGKILL only schedules teardown, so a killed process stays visible to
 // `kill(pid, 0)` until the kernel reaps it. Callers read the liveness check
@@ -19,7 +19,7 @@ export async function findFreePort(): Promise<number> {
                 reject(new Error('Failed to allocate free port'));
                 return;
             }
-            const {port} = addr;
+            const { port } = addr;
             server.close(() => resolve(port));
         });
         server.on('error', reject);
@@ -28,7 +28,7 @@ export async function findFreePort(): Promise<number> {
 
 export function getPidsOnPort(port: number): number[] {
     try {
-        const output = execSync(`lsof -ti :${port} 2>/dev/null || true`, {encoding: 'utf8'});
+        const output = execSync(`lsof -ti :${port} 2>/dev/null || true`, { encoding: 'utf8' });
         return output
             .split('\n')
             .map((entry) => Number(entry.trim()))
@@ -72,7 +72,7 @@ export function collectDescendantPidsUnix(rootPid: number) {
     }
 
     try {
-        const output = execSync('ps -eo pid=,ppid=', {encoding: 'utf8'});
+        const output = execSync('ps -eo pid=,ppid=', { encoding: 'utf8' });
         const childrenByParent = new Map<number, number[]>();
 
         for (const line of output.split('\n')) {
@@ -119,7 +119,7 @@ export function findPidsByCommandSubstring(substring: string) {
     }
 
     try {
-        const output = execSync('ps -ax -o pid=,command=', {encoding: 'utf8'});
+        const output = execSync('ps -ax -o pid=,command=', { encoding: 'utf8' });
         const pids: number[] = [];
         for (const line of output.split('\n')) {
             const match = line.match(/^\s*(\d+)\s+(.+)$/);
@@ -148,13 +148,13 @@ export function findPidsByCommandSubstring(substring: string) {
  * Resolves true when it found the root alive and terminated its tree, false
  * when the root was already gone or termination could not be confirmed.
  */
-export async function killProcessTree(pid: number, graceMs = 1500, options: {force?: boolean} = {}) {
+export async function killProcessTree(pid: number, graceMs = 1500, options: { force?: boolean } = {}) {
     if (!isProcessAlive(pid)) {
         return false;
     }
 
     if (process.platform === 'win32') {
-        const {status} = spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {stdio: 'ignore'});
+        const { status } = spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' });
         // TerminateProcess is asynchronous like SIGKILL, so the process stays
         // visible to the liveness check callers read straight afterwards.
         const rootExited = await waitForProcessesExit([pid], FORCED_EXIT_TIMEOUT_MS);
@@ -165,10 +165,10 @@ export async function killProcessTree(pid: number, graceMs = 1500, options: {for
     const descendants = collectDescendantPidsUnix(pid);
     const targets = uniq([...descendants, pid]);
     if (options.force) {
-        killPids(targets, {signal: 'SIGKILL'});
+        killPids(targets, { signal: 'SIGKILL' });
         return waitForProcessesExit(targets, FORCED_EXIT_TIMEOUT_MS);
     }
-    killPids(targets, {signal: 'SIGTERM'});
+    killPids(targets, { signal: 'SIGTERM' });
 
     if (graceMs > 0) {
         const deadline = Date.now() + graceMs;
@@ -183,7 +183,7 @@ export async function killProcessTree(pid: number, graceMs = 1500, options: {for
 
     const remaining = targets.filter((targetPid) => isProcessAlive(targetPid));
     if (remaining.length > 0) {
-        killPids(remaining, {signal: 'SIGKILL'});
+        killPids(remaining, { signal: 'SIGKILL' });
         return waitForProcessesExit(remaining, FORCED_EXIT_TIMEOUT_MS);
     }
     return true;

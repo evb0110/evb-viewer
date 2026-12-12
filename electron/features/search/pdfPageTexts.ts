@@ -1,28 +1,32 @@
-import {mkdtemp, rm, stat, writeFile} from 'node:fs/promises';
-import {join} from 'path';
-import {range} from 'es-toolkit/math';
-import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
-import {createPdfDerivedView, type IPdfDerivedView} from '@electron/pdf/pdfDerivedView';
-import {createPdfPageSizeStore, type IPdfPageSize, type IPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
-import {normalizeExtractedPageText} from '@pdf-core/pdfSearchAlgorithms';
-import {openPdfPageTextVisibilitySession, type TOcrPdfTextVisibilityAnalysis} from '@electron/pdf/inspectPdfPageTextVisibility';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {isStaleRevisionError} from '@contracts/documentMutationErrors';
-import {hasNativeErrorCode} from '@contracts/nativeErrors';
-import type {IPdfOcrPageTextVisibility, TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
-import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {createLogger} from '@electron/utils/createLogger';
-import {openDesktopEngineLane, type IDesktopEngineLane, type IOpenDesktopEngineLaneOptions} from '@electron/utils/desktopEngineHostClient';
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { join } from 'path';
+import { range } from 'es-toolkit/math';
+import { getPdfPageCount } from '@electron/pdf/pdfPageCount';
+import { createPdfDerivedView, type IPdfDerivedView } from '@electron/pdf/pdfDerivedView';
+import { createPdfPageSizeStore, type IPdfPageSize, type IPdfPageSizeStore } from '@electron/pdf/pdfPageSizes';
+import { normalizeExtractedPageText } from '@pdf-core/pdfSearchAlgorithms';
+import { openPdfPageTextVisibilitySession, type TOcrPdfTextVisibilityAnalysis } from '@electron/pdf/inspectPdfPageTextVisibility';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
+import { isStaleRevisionError } from '@contracts/documentMutationErrors';
+import { hasNativeErrorCode } from '@contracts/nativeErrors';
+import type { IPdfOcrPageTextVisibility, TPdfOcrNormalizedBox } from '@contracts/pdfOcrTextVisibility';
+import { abortErrorFromSignal, isAbortError } from '@electron/utils/abort';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { createLogger } from '@electron/utils/createLogger';
+import {
+    openDesktopEngineLane,
+    type IDesktopEngineLane,
+    type IOpenDesktopEngineLaneOptions,
+} from '@electron/utils/desktopEngineHostClient';
 import {
     DesktopEngineHostProtocolError,
     isDesktopEngineHostError,
     type IDesktopEngineLaneStartDescriptor,
 } from '@electron/utils/desktopEngineHostProtocol';
-import {getErrorMessage} from '@electron/utils/error';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {runResultWorkerTask} from '@electron/utils/workerTask';
-import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
+import { getErrorMessage } from '@electron/utils/error';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+import { runResultWorkerTask } from '@electron/utils/workerTask';
+import { WORKER_BUNDLES_BY_ID } from '@electron-worker-bundles/electronWorkerBundles.js';
 import {
     createAuthorizedPdfTextExtractReader,
     PDF_TEXT_BATCH_FRAMING_OVERHEAD_BYTES,
@@ -34,11 +38,11 @@ import {
     readAuthorizedPdfTextOcrProbeBatch,
     type IAuthorizedPdfTextExtractReader,
 } from '@electron/features/search/pdfTextWorkerProtocol';
-import {streamItems} from '@electron/features/search/streamItems';
-import {mainJobBroker, type TTerminationProofSink} from '@electron/resources/jobBroker';
-import type {IPageText} from '@electron/features/search/pageText';
-import {formatExistingTextProbeFailure} from '@ocr-core/ocrPageSelection';
-import {readOcrLayerLayout} from '@ocr-core/readOcrLayerLayout';
+import { streamItems } from '@electron/features/search/streamItems';
+import { mainJobBroker, type TTerminationProofSink } from '@electron/resources/jobBroker';
+import type { IPageText } from '@electron/features/search/pageText';
+import { formatExistingTextProbeFailure } from '@ocr-core/ocrPageSelection';
+import { readOcrLayerLayout } from '@ocr-core/readOcrLayerLayout';
 import {
     isPureEvbOcrVisibility,
     readPdfPageText,
@@ -46,7 +50,7 @@ import {
     type TPdfPageCropStatus,
     type TPdfPageTextResult,
 } from '@pdf-core/pdfPageText';
-import type {IPdfPageRange, IPdfOcrProbeBatch, TExtractPdfPageTextPurpose} from '@electron/features/search/pdfTextExtraction';
+import type { IPdfPageRange, IPdfOcrProbeBatch, TExtractPdfPageTextPurpose } from '@electron/features/search/pdfTextExtraction';
 import * as v from 'valibot';
 
 export type TPdfTextLaneFactory = (start: IDesktopEngineLaneStartDescriptor, options?: IOpenDesktopEngineLaneOptions) => IDesktopEngineLane;
@@ -90,7 +94,7 @@ function openPdfTextLane(start: IDesktopEngineLaneStartDescriptor, options?: IOp
 }
 
 function cleanupBatchDirAfterLaneExit(batchDir: string, lane: IDesktopEngineLane | null) {
-    const removeDir = () => rm(batchDir, {recursive: true, force: true}).catch(() => undefined);
+    const removeDir = () => rm(batchDir, { recursive: true, force: true }).catch(() => undefined);
     if (lane === null || lane.exited) {
         return removeDir();
     }
@@ -454,8 +458,8 @@ export function streamPdfWorkerPageTexts(
                             sliceLastPage: batchLastPage ?? Number.POSITIVE_INFINITY,
                             sliceAllowedPages: batchAllowedPages,
                             sliceExpectedCount: batchExpectedCount,
-                            ...(options.maxPageBytes === undefined ? {} : {maxPageBytes: options.maxPageBytes}),
-                            ...(remainingTotalTextBytes === undefined ? {} : {maxTotalTextBytes: remainingTotalTextBytes}),
+                            ...(options.maxPageBytes === undefined ? {} : { maxPageBytes: options.maxPageBytes }),
+                            ...(remainingTotalTextBytes === undefined ? {} : { maxTotalTextBytes: remainingTotalTextBytes }),
                         });
                         const pump = createAuthorizedPagePump({
                             reader,
@@ -482,20 +486,20 @@ export function streamPdfWorkerPageTexts(
                                     workerData: {
                                         op: 'extract-pages',
                                         pdfPath,
-                                        ...(pageOpsWasmPath === undefined ? {} : {pageOpsWasmPath}),
+                                        ...(pageOpsWasmPath === undefined ? {} : { pageOpsWasmPath }),
                                         outputPath,
                                         maxResultBytes,
                                         firstPage: batchFirstPage,
-                                        ...(batchLastPage === undefined ? {} : {lastPage: batchLastPage}),
+                                        ...(batchLastPage === undefined ? {} : { lastPage: batchLastPage }),
                                         visiblePageOnly,
                                         purpose: options.purpose,
-                                        ...(batchPageNumbers !== undefined ? {pageNumbers: batchPageNumbers} : {}),
-                                        ...(options.maxPageBytes === undefined ? {} : {maxPageBytes: options.maxPageBytes}),
-                                        ...(remainingTotalTextBytes === undefined ? {} : {maxTotalTextBytes: remainingTotalTextBytes}),
+                                        ...(batchPageNumbers !== undefined ? { pageNumbers: batchPageNumbers } : {}),
+                                        ...(options.maxPageBytes === undefined ? {} : { maxPageBytes: options.maxPageBytes }),
+                                        ...(remainingTotalTextBytes === undefined ? {} : { maxTotalTextBytes: remainingTotalTextBytes }),
                                         maxBatchBytes: workerMaxBatchBytes,
                                     },
                                 },
-                                {signal: batchSignal},
+                                { signal: batchSignal },
                             );
                             options.onTerminationProof?.(
                                 lane.exitProof.then(
@@ -515,7 +519,7 @@ export function streamPdfWorkerPageTexts(
                                         if (!parsed.success) {
                                             return false;
                                         }
-                                        const {pageNumber, bytesWritten} = parsed.output;
+                                        const { pageNumber, bytesWritten } = parsed.output;
                                         const inBounds =
                                             pageNumber > progressLastPage &&
                                             pageNumber >= batchFirstPage &&
@@ -537,7 +541,7 @@ export function streamPdfWorkerPageTexts(
                                 pump.rethrowErrorIfAny();
                                 throw workerError;
                             }
-                            const parsedResult = v.safeParse(PDF_TEXT_WORKER_EXTRACT_RESULT_SCHEMA, rawResult, {abortEarly: true});
+                            const parsedResult = v.safeParse(PDF_TEXT_WORKER_EXTRACT_RESULT_SCHEMA, rawResult, { abortEarly: true });
                             if (!parsedResult.success) {
                                 const invalidPayloadError = new Error('PDF text worker returned an invalid payload');
                                 await abortPumpAndDrain(invalidPayloadError);
@@ -602,7 +606,7 @@ export function streamPdfWorkerPageTexts(
                     },
                 );
 
-                const {result: batchResult, sawOverBudget, batchEmitted} = batchOutcome;
+                const { result: batchResult, sawOverBudget, batchEmitted } = batchOutcome;
 
                 if (sawOverBudget) {
                     break;
@@ -689,9 +693,9 @@ async function tryReadDecodedEvbPage(
             purpose,
             visibility,
             evbLayer,
-            ...(cropStatus === undefined ? {} : {cropStatus}),
-            ...(maxPageBytes === undefined ? {} : {maxOutputBytes: maxPageBytes}),
-            ...(signal === undefined ? {} : {signal}),
+            ...(cropStatus === undefined ? {} : { cropStatus }),
+            ...(maxPageBytes === undefined ? {} : { maxOutputBytes: maxPageBytes }),
+            ...(signal === undefined ? {} : { signal }),
         },
     );
     if (needsPageExtraction) {
@@ -710,14 +714,14 @@ async function tryReadDecodedEvbPage(
     return {
         pageNumber,
         text: result.text,
-        ...(result.layout === undefined ? {} : {layout: result.layout}),
+        ...(result.layout === undefined ? {} : { layout: result.layout }),
     };
 }
 
 async function createPdfSourceWitness(pdfPath: string): Promise<() => Promise<void>> {
-    const source = await stat(pdfPath, {bigint: true});
+    const source = await stat(pdfPath, { bigint: true });
     return async () => {
-        const current = await stat(pdfPath, {bigint: true});
+        const current = await stat(pdfPath, { bigint: true });
         if (
             current.dev !== source.dev ||
             current.ino !== source.ino ||
@@ -757,7 +761,16 @@ export function streamPdfPageTexts(
     options: TStreamPdfPageTextsOptions = {},
     onProgress?: (pageNumber: number) => void,
 ): AsyncGenerator<IPageText> {
-    const {signal, visiblePageOnly = false, purpose, priority, maxPageBytes, maxTotalTextBytes, maxTotalTextLength, ...pageRange} = options;
+    const {
+        signal,
+        visiblePageOnly = false,
+        purpose,
+        priority,
+        maxPageBytes,
+        maxTotalTextBytes,
+        maxTotalTextLength,
+        ...pageRange
+    } = options;
     const effectivePurpose: TExtractPdfPageTextPurpose = purpose ?? (visiblePageOnly ? 'visible-search' : 'catalog');
     const cancellation = new AbortController();
     const iterator = (async function* () {
@@ -765,7 +778,7 @@ export function streamPdfPageTexts(
             const effectiveSignal = signal ? AbortSignal.any([signal, cancellation.signal]) : cancellation.signal;
             effectiveSignal.throwIfAborted();
             const assertSource = await createPdfSourceWitness(pdfPath);
-            const lastPage = pageRange.lastPage ?? (await getPdfPageCount(pdfPath, {signal: effectiveSignal}));
+            const lastPage = pageRange.lastPage ?? (await getPdfPageCount(pdfPath, { signal: effectiveSignal }));
             if (pageRange.lastPage === undefined) {
                 effectiveSignal.throwIfAborted();
                 await assertSource();
@@ -852,9 +865,9 @@ async function* streamPdfPageTextWindows(
         return totalTextLength > maxTotalTextLength;
     };
     let totalTextBytes = 0;
-    const consumeTotalTextBytes = (page: IPageText): {page: IPageText; exceeded: boolean} => {
+    const consumeTotalTextBytes = (page: IPageText): { page: IPageText; exceeded: boolean } => {
         if (maxTotalTextBytes === undefined || page.overBudget === true) {
-            return {page, exceeded: page.overBudget === true};
+            return { page, exceeded: page.overBudget === true };
         }
         const textBytes = Buffer.byteLength(page.text, 'utf8');
         if (totalTextBytes + textBytes > maxTotalTextBytes) {
@@ -868,7 +881,7 @@ async function* streamPdfPageTextWindows(
             };
         }
         totalTextBytes += textBytes;
-        return {page, exceeded: false};
+        return { page, exceeded: false };
     };
     const assertSource = pinnedAssertSource ?? (await createPdfSourceWitness(pdfPath));
     // Working copies are normally decrypted at open. Direct path reads can
@@ -877,7 +890,7 @@ async function* streamPdfPageTextWindows(
     async function* readWorkerPages(rangeInput: IPdfPageRange, options: IStreamPdfWorkerPageTextsOptions) {
         if (!decrypted) {
             try {
-                yield* streamPdfWorkerPageTexts(pdfPath, rangeInput, signal, {...options, assertSource});
+                yield* streamPdfWorkerPageTexts(pdfPath, rangeInput, signal, { ...options, assertSource });
                 return;
             } catch (error) {
                 if (
@@ -894,7 +907,7 @@ async function* streamPdfPageTextWindows(
                     assertRevisionCurrent: assertSource,
                     ownerId: 'pdf-text',
                     priority,
-                    ...(signal ? {signal} : {}),
+                    ...(signal ? { signal } : {}),
                 });
             }
         }
@@ -957,7 +970,7 @@ async function* streamPdfPageTextWindows(
                 prefetchedInspection = null;
                 inspection = await inspectionPromise;
                 if (inspection.status === 'degraded') {
-                    log.warn('OCR visibility unavailable, reading pages through the Rust text worker', {message: inspection.message});
+                    log.warn('OCR visibility unavailable, reading pages through the Rust text worker', { message: inspection.message });
                     if (inspection.reason !== 'native-tool-failed') {
                         inspectionAvailable = false;
                         void visibilitySession.close().catch(() => undefined);
@@ -978,7 +991,7 @@ async function* streamPdfPageTextWindows(
                         pdfPageOpsBinary,
                         tempDir: getAppTempDir(),
                         nativeMetadataOnly: true,
-                        ...(signal === undefined ? {} : {signal}),
+                        ...(signal === undefined ? {} : { signal }),
                         log: (level, message) => (level === 'error' ? log.warn(message) : log[level](message)),
                     });
                     try {
@@ -1086,9 +1099,9 @@ async function* streamPdfPageTextWindows(
                 {
                     purpose,
                     priority,
-                    ...(useSparsePageNumbers ? {pageNumbers: undecodedPages} : {}),
-                    ...(maxPageBytes === undefined ? {} : {maxPageBytes}),
-                    ...(remainingTotalTextBytes === undefined ? {} : {maxTotalTextBytes: remainingTotalTextBytes}),
+                    ...(useSparsePageNumbers ? { pageNumbers: undecodedPages } : {}),
+                    ...(maxPageBytes === undefined ? {} : { maxPageBytes }),
+                    ...(remainingTotalTextBytes === undefined ? {} : { maxTotalTextBytes: remainingTotalTextBytes }),
                     shouldContinueAfterBatch: () => deferredOverBudgetPage === null,
                 },
             )) {
@@ -1256,7 +1269,7 @@ export async function probePdfOcrPageBatches(input: {
                     workerData: {
                         op: 'probe-ocr-batch',
                         pdfPath: input.pdfPath,
-                        ...(pageOpsWasmPath === undefined ? {} : {pageOpsWasmPath}),
+                        ...(pageOpsWasmPath === undefined ? {} : { pageOpsWasmPath }),
                         outputPath,
                         maxResultBytes,
                         firstPage: batch.firstPage,
@@ -1278,7 +1291,7 @@ export async function probePdfOcrPageBatches(input: {
                 invalidResultMessage: 'PDF text worker returned an invalid OCR probe result',
                 createWorkerExitError: (code) => new Error(`PDF text worker exited with code ${code}`),
                 decodeResult(data) {
-                    const parsed = v.safeParse(PDF_TEXT_WORKER_OCR_PROBE_RESULT_SCHEMA, data, {abortEarly: true});
+                    const parsed = v.safeParse(PDF_TEXT_WORKER_OCR_PROBE_RESULT_SCHEMA, data, { abortEarly: true });
                     return parsed.success ? parsed.output : null;
                 },
             });
@@ -1298,7 +1311,7 @@ export async function probePdfOcrPageBatches(input: {
             }
             const reason = getErrorMessage(err);
             for (let pageNumber = batch.firstPage; pageNumber <= batch.lastPage; pageNumber += 1) {
-                probeResults.set(pageNumber, {status: 'unavailable', reason: 'extraction-failed', message: reason});
+                probeResults.set(pageNumber, { status: 'unavailable', reason: 'extraction-failed', message: reason });
             }
             input.onWarning(formatExistingTextProbeFailure(batch.firstPage, batch.lastPage, reason));
         } finally {
@@ -1347,7 +1360,7 @@ export async function extractPdfAppendedPageTextBoxes(input: {
             let incrementPath: string | undefined;
             if (input.increment.byteLength > 0) {
                 incrementPath = join(batchDir, 'increment.bin');
-                await writeFile(incrementPath, input.increment, {mode: 0o600});
+                await writeFile(incrementPath, input.increment, { mode: 0o600 });
             }
             lane = openPdfTextLane(
                 {
@@ -1356,15 +1369,15 @@ export async function extractPdfAppendedPageTextBoxes(input: {
                     workerData: {
                         op: 'extract-appended-text-boxes',
                         pdfPath: input.pdfPath,
-                        ...(pageOpsWasmPath === undefined ? {} : {pageOpsWasmPath}),
+                        ...(pageOpsWasmPath === undefined ? {} : { pageOpsWasmPath }),
                         outputPath,
                         maxResultBytes,
                         pageNumbers: batchPages,
-                        ...(incrementPath === undefined ? {} : {incrementPath}),
+                        ...(incrementPath === undefined ? {} : { incrementPath }),
                     },
                 },
                 {
-                    ...(input.signal === undefined ? {} : {signal: input.signal}),
+                    ...(input.signal === undefined ? {} : { signal: input.signal }),
                     startupTimeoutMs: timeoutMs,
                 },
             );
@@ -1372,12 +1385,12 @@ export async function extractPdfAppendedPageTextBoxes(input: {
                 workerPath: PDF_TEXT_WORKER_FILENAME,
                 endpoint: lane,
                 timeoutMs,
-                ...(input.signal === undefined ? {} : {signal: input.signal}),
+                ...(input.signal === undefined ? {} : { signal: input.signal }),
                 invalidPayloadMessage: 'PDF text worker returned an invalid appended text-box payload',
                 invalidResultMessage: 'PDF text worker returned an invalid appended text-box result',
                 createWorkerExitError: (code) => new Error(`PDF text worker exited with code ${code}`),
                 decodeResult(data) {
-                    const parsed = v.safeParse(PDF_TEXT_WORKER_APPENDED_BOXES_RESULT_SCHEMA, data, {abortEarly: true});
+                    const parsed = v.safeParse(PDF_TEXT_WORKER_APPENDED_BOXES_RESULT_SCHEMA, data, { abortEarly: true });
                     return parsed.success ? parsed.output : null;
                 },
             });

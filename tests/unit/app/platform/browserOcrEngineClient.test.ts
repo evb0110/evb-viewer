@@ -1,13 +1,13 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {createOcrPassInitKey, type TBrowserOcrEngineRequest, type TBrowserOcrImage} from '@contracts/browserOcrEngine';
-import {OCR_LANGUAGE_MODEL_BYTES} from '@contracts/ocrLanguages';
-import {encodePnm} from '@ocr-core/ppmRaster';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createOcrPassInitKey, type TBrowserOcrEngineRequest, type TBrowserOcrImage } from '@contracts/browserOcrEngine';
+import { OCR_LANGUAGE_MODEL_BYTES } from '@contracts/ocrLanguages';
+import { encodePnm } from '@ocr-core/ppmRaster';
 
 const MIB = 1024 ** 2;
 
 class RecordingWorker extends EventTarget {
     public static instances: RecordingWorker[] = [];
-    public readonly posts: {request: TBrowserOcrEngineRequest; transfer: Transferable[]}[] = [];
+    public readonly posts: { request: TBrowserOcrEngineRequest; transfer: Transferable[] }[] = [];
     public readonly terminate = vi.fn();
 
     public constructor() {
@@ -16,24 +16,24 @@ class RecordingWorker extends EventTarget {
     }
 
     public postMessage(request: TBrowserOcrEngineRequest, transfer: Transferable[]) {
-        this.posts.push({request, transfer});
+        this.posts.push({ request, transfer });
     }
 
     public reply(data: unknown) {
-        this.dispatchEvent(new MessageEvent('message', {data}));
+        this.dispatchEvent(new MessageEvent('message', { data }));
     }
 }
 
 function recognitionPayload(image: TBrowserOcrImage = encodePnm(1, 1, 1, new Uint8Array(1))) {
-    const model = {languages: ['eng'], models: ['eng'] as const, initVariables: []};
-    const pass = {...model, models: [...model.models]};
+    const model = { languages: ['eng'], models: ['eng'] as const, initVariables: [] };
+    const pass = { ...model, models: [...model.models] };
     return {
         image,
-        passes: [{...pass, initKey: createOcrPassInitKey(pass), runtime: {dpi: 300, hocrCharBoxes: false}, outputBase: '/work/test'}],
+        passes: [{ ...pass, initKey: createOcrPassInitKey(pass), runtime: { dpi: 300, hocrCharBoxes: false }, outputBase: '/work/test' }],
     };
 }
 
-const result = {passes: [{outputs: [new Uint8Array([65])], stderr: ''}]};
+const result = { passes: [{ outputs: [new Uint8Array([65])], stderr: '' }] };
 
 function recognitionReply(worker: RecordingWorker, residentMiB: number) {
     return {
@@ -51,7 +51,7 @@ describe('browser OCR worker memory and lifecycle', () => {
         vi.resetModules();
         vi.useFakeTimers();
         vi.stubGlobal('Worker', RecordingWorker);
-        vi.stubGlobal('navigator', {hardwareConcurrency: 4, deviceMemory: 8, userAgent: 'Chrome'});
+        vi.stubGlobal('navigator', { hardwareConcurrency: 4, deviceMemory: 8, userAgent: 'Chrome' });
         vi.stubGlobal('crossOriginIsolated', false);
         RecordingWorker.instances = [];
     });
@@ -63,8 +63,8 @@ describe('browser OCR worker memory and lifecycle', () => {
     });
 
     it('charges two OCR lanes and their transfers, and admits foreground work only after idle termination', async () => {
-        const {browserHeavyWorkerAdmission: admission} = await import('@app/platform/browser-api/browserWorkerAdmission');
-        const {runBrowserOcrEngine} = await import('@app/platform/browser-api/browserOcrEngineClient');
+        const { browserHeavyWorkerAdmission: admission } = await import('@app/platform/browser-api/browserWorkerAdmission');
+        const { runBrowserOcrEngine } = await import('@app/platform/browser-api/browserOcrEngineClient');
         const backing = new Uint8Array(2 * MIB);
         const raster = encodePnm(1, 1, 1, new Uint8Array(1));
         backing.set(raster);
@@ -76,17 +76,17 @@ describe('browser OCR worker memory and lifecycle', () => {
         expect(oldWorker.posts[0]?.transfer).toEqual([backing.buffer]);
         expect(admission.snapshot()).toMatchObject({
             active: 2,
-            activeByCategory: {ocr: 2},
+            activeByCategory: { ocr: 2 },
             activeResidentBytes: engineEstimate * 2 + backing.byteLength + raster.byteLength,
             parkedResidentBytes: 0,
         });
 
-        const foreground = admission.acquireLane({category: 'qpdf', estimateBytes: 490 * MIB});
+        const foreground = admission.acquireLane({ category: 'qpdf', estimateBytes: 490 * MIB });
         expect(admission.snapshot().queuedInteractive).toBe(1);
         expect(oldWorker.terminate).not.toHaveBeenCalled();
         oldWorker.terminate.mockImplementation(() => {
             expect(admission.snapshot()).toMatchObject({
-                activeByCategory: {ocr: 1, qpdf: 0},
+                activeByCategory: { ocr: 1, qpdf: 0 },
                 parkedResidentBytes: 100 * MIB,
                 queuedInteractive: 1,
             });
@@ -96,15 +96,15 @@ describe('browser OCR worker memory and lifecycle', () => {
         const foregroundLease = await foreground;
         expect(oldWorker.terminate).toHaveBeenCalledOnce();
         expect(otherWorker.terminate).not.toHaveBeenCalled();
-        expect(admission.snapshot()).toMatchObject({activeByCategory: {ocr: 1, qpdf: 1}, parkedResidentBytes: 0});
+        expect(admission.snapshot()).toMatchObject({ activeByCategory: { ocr: 1, qpdf: 1 }, parkedResidentBytes: 0 });
 
         otherWorker.reply(recognitionReply(otherWorker, 140));
         await expect(second).resolves.toEqual(result);
-        expect(admission.snapshot()).toMatchObject({parkedLanes: 1, parkedResidentBytes: 140 * MIB});
+        expect(admission.snapshot()).toMatchObject({ parkedLanes: 1, parkedResidentBytes: 140 * MIB });
         foregroundLease.release();
         const warm = runBrowserOcrEngine(recognitionPayload(), signal);
         expect(RecordingWorker.instances).toHaveLength(2);
-        expect(admission.snapshot()).toMatchObject({activeByCategory: {ocr: 1}, parkedResidentBytes: 0});
+        expect(admission.snapshot()).toMatchObject({ activeByCategory: { ocr: 1 }, parkedResidentBytes: 0 });
         otherWorker.reply(recognitionReply(otherWorker, 80));
         await expect(warm).resolves.toEqual(result);
         expect(admission.snapshot().parkedResidentBytes).toBe(140 * MIB);
@@ -113,8 +113,8 @@ describe('browser OCR worker memory and lifecycle', () => {
     });
 
     it('keeps an unproven idle termination charged while a replacement runs', async () => {
-        const {browserHeavyWorkerAdmission: admission} = await import('@app/platform/browser-api/browserWorkerAdmission');
-        const {runBrowserOcrEngine} = await import('@app/platform/browser-api/browserOcrEngineClient');
+        const { browserHeavyWorkerAdmission: admission } = await import('@app/platform/browser-api/browserWorkerAdmission');
+        const { runBrowserOcrEngine } = await import('@app/platform/browser-api/browserOcrEngineClient');
         const signal = new AbortController().signal;
         const first = runBrowserOcrEngine(recognitionPayload(), signal);
         const [worker] = RecordingWorker.instances as [RecordingWorker];
@@ -125,33 +125,33 @@ describe('browser OCR worker memory and lifecycle', () => {
             throw new Error('termination proof missing');
         });
         const pressure = new AbortController();
-        const blocked = admission.acquireLane({category: 'qpdf', estimateBytes: 720 * MIB, signal: pressure.signal});
+        const blocked = admission.acquireLane({ category: 'qpdf', estimateBytes: 720 * MIB, signal: pressure.signal });
         expect(worker.terminate).toHaveBeenCalledOnce();
-        expect(admission.snapshot()).toMatchObject({queuedInteractive: 1, parkedResidentBytes: 100 * MIB});
+        expect(admission.snapshot()).toMatchObject({ queuedInteractive: 1, parkedResidentBytes: 100 * MIB });
         pressure.abort();
-        await expect(blocked).rejects.toMatchObject({name: 'AbortError'});
+        await expect(blocked).rejects.toMatchObject({ name: 'AbortError' });
 
         const replacement = runBrowserOcrEngine(recognitionPayload(), signal);
         const newWorker = RecordingWorker.instances[1]!;
-        expect(admission.snapshot()).toMatchObject({activeByCategory: {ocr: 1}, parkedResidentBytes: 100 * MIB});
+        expect(admission.snapshot()).toMatchObject({ activeByCategory: { ocr: 1 }, parkedResidentBytes: 100 * MIB });
         newWorker.reply(recognitionReply(newWorker, 80));
         await replacement;
         await vi.advanceTimersByTimeAsync(60_000);
-        expect(admission.snapshot()).toMatchObject({parkedLanes: 1, parkedResidentBytes: 100 * MIB});
+        expect(admission.snapshot()).toMatchObject({ parkedLanes: 1, parkedResidentBytes: 100 * MIB });
     });
 
     it('cancels a memory-queued OCR without posting, then discards replies for a superseded request', async () => {
-        const {browserHeavyWorkerAdmission: admission} = await import('@app/platform/browser-api/browserWorkerAdmission');
-        const {runBrowserOcrEngine} = await import('@app/platform/browser-api/browserOcrEngineClient');
-        const foreground = await admission.acquireLane({category: 'qpdf', estimateBytes: 500 * MIB});
+        const { browserHeavyWorkerAdmission: admission } = await import('@app/platform/browser-api/browserWorkerAdmission');
+        const { runBrowserOcrEngine } = await import('@app/platform/browser-api/browserOcrEngineClient');
+        const foreground = await admission.acquireLane({ category: 'qpdf', estimateBytes: 500 * MIB });
         const queuedAbort = new AbortController();
         const queued = runBrowserOcrEngine(recognitionPayload(), queuedAbort.signal);
         expect(admission.snapshot().queuedBatch).toBe(1);
         expect(RecordingWorker.instances).toHaveLength(0);
         queuedAbort.abort();
-        await expect(queued).rejects.toMatchObject({name: 'AbortError'});
+        await expect(queued).rejects.toMatchObject({ name: 'AbortError' });
         foreground.release();
-        expect(admission.snapshot()).toMatchObject({active: 0, queuedBatch: 0});
+        expect(admission.snapshot()).toMatchObject({ active: 0, queuedBatch: 0 });
 
         const publish = vi.fn();
         const supersededAbort = new AbortController();
@@ -163,10 +163,10 @@ describe('browser OCR worker memory and lifecycle', () => {
         const newWorker = RecordingWorker.instances[1]!;
         oldWorker.reply(stale);
         newWorker.reply(stale);
-        await expect(superseded).rejects.toMatchObject({name: 'AbortError'});
+        await expect(superseded).rejects.toMatchObject({ name: 'AbortError' });
         expect(oldWorker.terminate).toHaveBeenCalledOnce();
         expect(publish).not.toHaveBeenCalled();
-        expect(admission.snapshot()).toMatchObject({activeByCategory: {ocr: 1}, parkedResidentBytes: 0});
+        expect(admission.snapshot()).toMatchObject({ activeByCategory: { ocr: 1 }, parkedResidentBytes: 0 });
         newWorker.reply(recognitionReply(newWorker, 80));
         await current;
         expect(publish).toHaveBeenCalledExactlyOnceWith(result);
@@ -174,8 +174,8 @@ describe('browser OCR worker memory and lifecycle', () => {
     });
 
     it('preserves the browser preprocessing deadline, timeout text and abort reason', async () => {
-        const {preprocessBrowserOcrRaster} = await import('@app/platform/browser-api/browserOcrEngineClient');
-        const payload = {image: recognitionPayload().image, mode: 'clean' as const, dpi: 300};
+        const { preprocessBrowserOcrRaster } = await import('@app/platform/browser-api/browserOcrEngineClient');
+        const payload = { image: recognitionPayload().image, mode: 'clean' as const, dpi: 300 };
         const stalled = preprocessBrowserOcrRaster(payload, new AbortController().signal);
         const timeout = expect(stalled).rejects.toThrow('OCR preprocessing did not finish within its time limit');
         await vi.advanceTimersByTimeAsync(179_999);
@@ -205,39 +205,39 @@ describe('browser OCR worker memory and lifecycle', () => {
             };
             return bitmap as unknown as ImageBitmap;
         };
-        const clonedBitmaps: Array<{close: ReturnType<typeof vi.fn>}> = [];
+        const clonedBitmaps: Array<{ close: ReturnType<typeof vi.fn> }> = [];
         let pendingBitmapDeferred: ReturnType<typeof Promise.withResolvers<ImageBitmap>> | null = null;
         const createImageBitmapMock = vi.fn(async () => {
             if (pendingBitmapDeferred !== null) {
                 return pendingBitmapDeferred.promise;
             }
             const copy = makeBitmap();
-            clonedBitmaps.push(copy as unknown as {close: ReturnType<typeof vi.fn>});
+            clonedBitmaps.push(copy as unknown as { close: ReturnType<typeof vi.fn> });
             return copy;
         });
         vi.stubGlobal('createImageBitmap', createImageBitmapMock);
 
-        const {browserHeavyWorkerAdmission: admission} = await import('@app/platform/browser-api/browserWorkerAdmission');
-        const {runBrowserOcrEngine} = await import('@app/platform/browser-api/browserOcrEngineClient');
+        const { browserHeavyWorkerAdmission: admission } = await import('@app/platform/browser-api/browserWorkerAdmission');
+        const { runBrowserOcrEngine } = await import('@app/platform/browser-api/browserOcrEngineClient');
 
         // Block OCR admission with foreground QPDF memory reservation.
-        const foreground = await admission.acquireLane({category: 'qpdf', estimateBytes: 500 * MIB});
+        const foreground = await admission.acquireLane({ category: 'qpdf', estimateBytes: 500 * MIB });
         const sourceTile = makeBitmap();
-        const tiledImage = {width: 100, height: 100, tiles: [sourceTile]};
+        const tiledImage = { width: 100, height: 100, tiles: [sourceTile] };
 
         // 1. Queued request does NOT copy the bitmap while waiting for admission, and aborting it performs zero copies.
         const queuedAbort = new AbortController();
-        const queued = runBrowserOcrEngine(recognitionPayload(tiledImage), queuedAbort.signal, {copyImage: true});
+        const queued = runBrowserOcrEngine(recognitionPayload(tiledImage), queuedAbort.signal, { copyImage: true });
         expect(admission.snapshot().queuedBatch).toBe(1);
         expect(createImageBitmapMock).not.toHaveBeenCalled();
         queuedAbort.abort();
-        await expect(queued).rejects.toMatchObject({name: 'AbortError'});
+        await expect(queued).rejects.toMatchObject({ name: 'AbortError' });
         expect(createImageBitmapMock).not.toHaveBeenCalled();
         expect(sourceTile.close as ReturnType<typeof vi.fn>).not.toHaveBeenCalled();
 
         // 2. A second queued request copies ONLY after foreground releases and admission grants a lane.
         const admittedAbort = new AbortController();
-        const admittedPromise = runBrowserOcrEngine(recognitionPayload(tiledImage), admittedAbort.signal, {copyImage: true});
+        const admittedPromise = runBrowserOcrEngine(recognitionPayload(tiledImage), admittedAbort.signal, { copyImage: true });
         expect(admission.snapshot().queuedBatch).toBe(1);
         expect(createImageBitmapMock).not.toHaveBeenCalled();
 
@@ -259,7 +259,7 @@ describe('browser OCR worker memory and lifecycle', () => {
         const tile1 = makeBitmap();
         const tile2 = makeBitmap();
         const tile3 = makeBitmap();
-        const multiTileImage = {width: 100, height: 300, tiles: [tile1, tile2, tile3]};
+        const multiTileImage = { width: 100, height: 300, tiles: [tile1, tile2, tile3] };
         const firstTileCopy = makeBitmap();
         pendingBitmapDeferred = Promise.withResolvers<ImageBitmap>();
         let callIndex = 0;
@@ -271,7 +271,7 @@ describe('browser OCR worker memory and lifecycle', () => {
             return pendingBitmapDeferred!.promise;
         });
         const midCopyAbort = new AbortController();
-        const midCopyPromise = runBrowserOcrEngine(recognitionPayload(multiTileImage), midCopyAbort.signal, {copyImage: true});
+        const midCopyPromise = runBrowserOcrEngine(recognitionPayload(multiTileImage), midCopyAbort.signal, { copyImage: true });
         for (let tick = 0; tick < 8; tick += 1) {
             await Promise.resolve();
         }
@@ -285,15 +285,15 @@ describe('browser OCR worker memory and lifecycle', () => {
 
         const lateCopy = makeBitmap();
         pendingBitmapDeferred.resolve(lateCopy);
-        await expect(midCopyPromise).rejects.toMatchObject({name: 'AbortError'});
+        await expect(midCopyPromise).rejects.toMatchObject({ name: 'AbortError' });
         expect(lateCopy.close as ReturnType<typeof vi.fn>).toHaveBeenCalledOnce();
         expect(admission.snapshot().activeByCategory.ocr).toBe(0);
         expect(sourceTile.close as ReturnType<typeof vi.fn>).not.toHaveBeenCalled();
     });
 
     it('reuses a 1-lane canonical raster across passes, releases/takes cleanly, and reports lost raster after WASM heap recycle', async () => {
-        vi.stubGlobal('navigator', {hardwareConcurrency: 4, deviceMemory: 4, userAgent: 'Chrome'});
-        const {browserHeavyWorkerAdmission: admission} = await import('@app/platform/browser-api/browserWorkerAdmission');
+        vi.stubGlobal('navigator', { hardwareConcurrency: 4, deviceMemory: 4, userAgent: 'Chrome' });
+        const { browserHeavyWorkerAdmission: admission } = await import('@app/platform/browser-api/browserWorkerAdmission');
         const {
             BrowserOcrCanonicalRasterLostError,
             getBrowserOcrRecognizeLaneCount,
@@ -307,16 +307,16 @@ describe('browser OCR worker memory and lifecycle', () => {
         const raster = encodePnm(10, 10, 3, new Uint8Array(10 * 10 * 3).fill(200));
 
         // Pass 1 transfers the backing once with retainRasterId.
-        const pass1 = runBrowserOcrEngine({...recognitionPayload(raster), retainRasterId: 'page-1-r1'}, signal, {copyImage: false});
+        const pass1 = runBrowserOcrEngine({ ...recognitionPayload(raster), retainRasterId: 'page-1-r1' }, signal, { copyImage: false });
         const worker = RecordingWorker.instances[0]!;
         expect(worker.posts[0]?.transfer).toEqual([raster.buffer]);
         worker.reply(recognitionReply(worker, 120));
         await expect(pass1).resolves.toEqual(result);
 
         // Pass 2 reuses cachedRasterId with zero transfer bytes on the same worker!
-        const pass2 = runBrowserOcrEngine({cachedRasterId: 'page-1-r1', passes: recognitionPayload().passes}, signal);
+        const pass2 = runBrowserOcrEngine({ cachedRasterId: 'page-1-r1', passes: recognitionPayload().passes }, signal);
         expect(worker.posts[1]?.transfer).toEqual([]);
-        expect(worker.posts[1]?.request.payload).toMatchObject({cachedRasterId: 'page-1-r1'});
+        expect(worker.posts[1]?.request.payload).toMatchObject({ cachedRasterId: 'page-1-r1' });
         worker.reply({
             ...recognitionReply(worker, 180),
             retainedRasterBytes: 90 * MIB,
@@ -330,18 +330,20 @@ describe('browser OCR worker memory and lifecycle', () => {
         expect(admission.snapshot().parkedResidentBytes).toBe(180 * MIB);
         expect(worker.posts.at(-1)?.request).toEqual({
             type: 'release-raster',
-            payload: {rasterId: 'page-1-r1'},
+            payload: { rasterId: 'page-1-r1' },
         });
         expect(worker.terminate).not.toHaveBeenCalled();
 
         // Asking for a released canonical raster throws BrowserOcrCanonicalRasterLostError.
         await expect(
-            runBrowserOcrEngine({cachedRasterId: 'page-1-r1', passes: recognitionPayload().passes}, signal),
+            runBrowserOcrEngine({ cachedRasterId: 'page-1-r1', passes: recognitionPayload().passes }, signal),
         ).rejects.toBeInstanceOf(BrowserOcrCanonicalRasterLostError);
 
         // When WASM heap exceeds the recycle cap, the worker recycles immediately and cachedRasterId reports lost cleanly.
         const bigRaster = encodePnm(10, 10, 3, new Uint8Array(10 * 10 * 3).fill(190));
-        const bigPass = runBrowserOcrEngine({...recognitionPayload(bigRaster), retainRasterId: 'page-big-r1'}, signal, {copyImage: false});
+        const bigPass = runBrowserOcrEngine({ ...recognitionPayload(bigRaster), retainRasterId: 'page-big-r1' }, signal, {
+            copyImage: false,
+        });
         worker.reply({
             id: worker.posts.at(-1)!.request.id,
             ok: true,
@@ -353,12 +355,12 @@ describe('browser OCR worker memory and lifecycle', () => {
         await expect(bigPass).resolves.toEqual(result);
         expect(worker.terminate).toHaveBeenCalledOnce();
         await expect(
-            runBrowserOcrEngine({cachedRasterId: 'page-big-r1', passes: recognitionPayload().passes}, signal),
+            runBrowserOcrEngine({ cachedRasterId: 'page-big-r1', passes: recognitionPayload().passes }, signal),
         ).rejects.toBeInstanceOf(BrowserOcrCanonicalRasterLostError);
 
         // Take transfers canonical PPM back and clears the slot on the replacement worker.
         const raster2 = encodePnm(8, 8, 3, new Uint8Array(8 * 8 * 3).fill(180));
-        const pass3 = runBrowserOcrEngine({...recognitionPayload(raster2), retainRasterId: 'page-2-r2'}, signal, {copyImage: false});
+        const pass3 = runBrowserOcrEngine({ ...recognitionPayload(raster2), retainRasterId: 'page-2-r2' }, signal, { copyImage: false });
         const worker2 = RecordingWorker.instances[1]!;
         worker2.reply(recognitionReply(worker2, 120));
         await expect(pass3).resolves.toEqual(result);
@@ -370,7 +372,7 @@ describe('browser OCR worker memory and lifecycle', () => {
             id: takePost.request.id,
             ok: true,
             type: 'take-raster',
-            data: {image: raster2},
+            data: { image: raster2 },
             residentBytes: 120 * MIB,
             wasmMemoryBytes: 64 * MIB,
         });

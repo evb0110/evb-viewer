@@ -1,14 +1,14 @@
-import {vi} from 'vitest';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken, type IDocumentRevisionInfo, type TDocumentRevisionToken} from '@contracts/documentRevision';
-import {createStaleRevisionError} from '@contracts/documentMutationErrors';
-import type {IPdfPageImageOptions, IPdfViewerDataOptions} from '@contracts/documentsPlatformFeatureNativePageSchemas';
-import type {TPdfPageImageRequest, TPdfPageImageResult} from '@contracts/pdfPageImage';
-import type {TPdfViewerData, TPdfViewerQuery} from '@contracts/pdfViewerData';
-import {requireEpochMs} from '@contracts/timestamps';
-import type {IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
-import type {ILoadBrowserPdfDocumentOptions} from '@app/platform/browser-api/loadBrowserPdfDocument';
-import {openPdfEngineDocument} from '@app/modules/pdf-viewer/engine/pdf-document-source/createPdfEngineDocument';
+import { vi } from 'vitest';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken, type IDocumentRevisionInfo, type TDocumentRevisionToken } from '@contracts/documentRevision';
+import { createStaleRevisionError } from '@contracts/documentMutationErrors';
+import type { IPdfPageImageOptions, IPdfViewerDataOptions } from '@contracts/documentsPlatformFeatureNativePageSchemas';
+import type { TPdfPageImageRequest, TPdfPageImageResult } from '@contracts/pdfPageImage';
+import type { TPdfViewerData, TPdfViewerQuery } from '@contracts/pdfViewerData';
+import { requireEpochMs } from '@contracts/timestamps';
+import type { IPdfDocument, IPdfPage } from '@app/types/pdfDocument';
+import type { ILoadBrowserPdfDocumentOptions } from '@app/platform/browser-api/loadBrowserPdfDocument';
+import { openPdfEngineDocument } from '@app/modules/pdf-viewer/engine/pdf-document-source/createPdfEngineDocument';
 
 export interface IMockPdfPageSpec {
     /** Viewport width at scale 1 (after rotation and userUnit). Default: 100. */
@@ -21,7 +21,7 @@ export interface IMockPdfPageSpec {
     readonly userUnit?: number;
     readonly hasAnnotations?: boolean;
     readonly hasStructure?: boolean;
-    readonly stampSize?: {readonly width: number; readonly height: number};
+    readonly stampSize?: { readonly width: number; readonly height: number };
 }
 
 export interface IMockPdfDocumentSpec {
@@ -80,11 +80,11 @@ function resolvePageView(spec: IMockPdfPageSpec): [number, number, number, numbe
     return [0, 0, rawWidth, rawHeight];
 }
 
-export function buildMockPdfPageData(pageNumber: number, spec: IMockPdfPageSpec = {}): Extract<TPdfViewerData, {kind: 'page'}> {
+export function buildMockPdfPageData(pageNumber: number, spec: IMockPdfPageSpec = {}): Extract<TPdfViewerData, { kind: 'page' }> {
     return {
         kind: 'page',
         pageNumber,
-        ref: {num: pageNumber, gen: 0},
+        ref: { num: pageNumber, gen: 0 },
         view: resolvePageView(spec),
         rotation: spec.rotation ?? 0,
         userUnit: spec.userUnit ?? 1,
@@ -130,7 +130,7 @@ export function resolveMockPdfViewerData(query: TPdfViewerQuery, spec: IMockPdfD
                 dpi: null,
             };
         case 'stampSize': {
-            const stampSize = spec.page?.(query.pageNumber)?.stampSize ?? {width: 4, height: 4};
+            const stampSize = spec.page?.(query.pageNumber)?.stampSize ?? { width: 4, height: 4 };
             return {
                 kind: 'stampSize',
                 width: stampSize.width,
@@ -156,7 +156,7 @@ export function resolveMockPdfViewerData(query: TPdfViewerQuery, spec: IMockPdfD
 }
 
 function defaultPageImageResult(request: TPdfPageImageRequest): TPdfPageImageResult {
-    return {pixels: new Uint8Array(request.width * request.height * 4)};
+    return { pixels: new Uint8Array(request.width * request.height * 4) };
 }
 
 /**
@@ -189,7 +189,7 @@ export function createMockRustPdfDocuments() {
         return entry;
     }
 
-    function setDocument(path: TDocumentRef, config: Omit<IMockRustPdfDocumentConfig, 'revision'> & {revision?: TDocumentRevisionToken}) {
+    function setDocument(path: TDocumentRef, config: Omit<IMockRustPdfDocumentConfig, 'revision'> & { revision?: TDocumentRevisionToken }) {
         const previous = documents.get(path);
         const revision = config.revision ?? nextAutoRevision(path);
         const entry: IStoredRustDocumentEntry = {
@@ -448,12 +448,12 @@ function instrumentEngineDocument(document: IPdfDocument, plan: IMockBrowserPdfO
  * the real `openPdfEngineDocument` / `createPdfEngineDocument` engine adapter.
  */
 export function createMockBrowserPdfLoader() {
-    let defaultPlan: IMockBrowserPdfOpenPlan = {pageCount: 1};
+    let defaultPlan: IMockBrowserPdfOpenPlan = { pageCount: 1 };
     const queue: IQueuedBrowserOpen[] = [];
     const openedHandles: IMockBrowserPdfOpenHandle[] = [];
 
     function enqueueOpen(plan: IMockBrowserPdfOpenPlan = {}): IMockBrowserPdfOpenHandle {
-        const {handle, bindRuntime} = createOpenHandle();
+        const { handle, bindRuntime } = createOpenHandle();
         queue.push({
             plan,
             attach: bindRuntime,
@@ -464,7 +464,7 @@ export function createMockBrowserPdfLoader() {
 
     function enqueueDeferredOpen(plan: IMockBrowserPdfOpenPlan = {}): IMockBrowserPdfDeferredOpenHandle {
         const gate = Promise.withResolvers<void>();
-        const {handle, bindRuntime} = createOpenHandle();
+        const { handle, bindRuntime } = createOpenHandle();
         queue.push({
             plan,
             gate: gate.promise,
@@ -477,8 +477,8 @@ export function createMockBrowserPdfLoader() {
         });
     }
 
-    function enqueueRejectedOpen(error: Error, options?: {triggerRangeReadFailure?: boolean}) {
-        const {handle, bindRuntime} = createOpenHandle();
+    function enqueueRejectedOpen(error: Error, options?: { triggerRangeReadFailure?: boolean }) {
+        const { handle, bindRuntime } = createOpenHandle();
         queue.push({
             plan: {},
             rejectError: error,
@@ -503,11 +503,11 @@ export function createMockBrowserPdfLoader() {
             openedHandles.push(handle);
 
             const controller = new AbortController();
-            const {signal} = controller;
+            const { signal } = controller;
             const onCallerAbort = () => controller.abort(options.signal?.reason);
             if (!plan.ignoreAbort) {
                 options.signal?.throwIfAborted();
-                options.signal?.addEventListener('abort', onCallerAbort, {once: true, signal});
+                options.signal?.addEventListener('abort', onCallerAbort, { once: true, signal });
             }
             bindRuntime({
                 signal: options.signal,
@@ -533,7 +533,7 @@ export function createMockBrowserPdfLoader() {
                             abort();
                             return;
                         }
-                        signal.addEventListener('abort', abort, {once: true});
+                        signal.addEventListener('abort', abort, { once: true });
                         void queued.gate!.then(
                             () => {
                                 signal.removeEventListener('abort', abort);
@@ -585,7 +585,7 @@ export function createMockBrowserPdfLoader() {
     );
 
     function reset() {
-        defaultPlan = {pageCount: 1};
+        defaultPlan = { pageCount: 1 };
         queue.length = 0;
         openedHandles.length = 0;
         loadBrowserPdfDocument.mockClear();

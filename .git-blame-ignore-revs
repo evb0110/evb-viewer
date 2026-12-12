@@ -7,3 +7,6 @@ dd2561c0ffbdc99f1f92e26496bb41daa00c3c0d
 
 # refactor(types): replace app/types/pdfContracts.ts shim with direct @contracts imports (wave 3B)
 4dddd4ef3b5333e3afb4433cfe902cca72a762b6
+
+# style: apply object-curly-spacing autofix and Prettier bracketSpacing
+6e3cc8c70ff4cde0fe1da43862130b54134a35ee

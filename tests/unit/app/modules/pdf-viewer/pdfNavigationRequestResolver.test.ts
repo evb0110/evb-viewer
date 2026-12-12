@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 
-import {describe, expect, it, vi} from 'vitest';
-import {cast} from '@tests/helpers/cast';
-import {resolvePdfNavigationAnchor, resolveTextAnchorRect} from '@app/modules/pdf-viewer/runtime/viewport/pdfNavigationRequestResolver';
-import type {IDocumentNavigationRequest} from '@app/modules/document-viewer/public';
+import { describe, expect, it, vi } from 'vitest';
+import { cast } from '@tests/helpers/cast';
+import { resolvePdfNavigationAnchor, resolveTextAnchorRect } from '@app/modules/pdf-viewer/runtime/viewport/pdfNavigationRequestResolver';
+import type { IDocumentNavigationRequest } from '@app/modules/document-viewer/public';
 
 function request(overrides: Partial<IDocumentNavigationRequest> = {}): IDocumentNavigationRequest {
     return {

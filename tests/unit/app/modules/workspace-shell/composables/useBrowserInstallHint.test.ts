@@ -1,7 +1,7 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {effectScope, nextTick, ref, watch} from 'vue';
-import type {EffectScope, Ref} from 'vue';
-import type {StorageLike} from '@vueuse/core';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { effectScope, nextTick, ref, watch } from 'vue';
+import type { EffectScope, Ref } from 'vue';
+import type { StorageLike } from '@vueuse/core';
 import {
     BROWSER_INSTALL_HINT_COOKIE_KEY,
     BROWSER_INSTALL_HINT_STORAGE_KEY,
@@ -54,8 +54,8 @@ function installBrowserGlobals() {
             browserStorage.set(key, value);
         },
     };
-    vi.stubGlobal('window', {localStorage});
-    vi.stubGlobal('location', {protocol: 'https:'});
+    vi.stubGlobal('window', { localStorage });
+    vi.stubGlobal('location', { protocol: 'https:' });
     vi.stubGlobal('document', {
         get cookie() {
             return cookieHeader;
@@ -68,8 +68,8 @@ function installBrowserGlobals() {
             }
         },
     });
-    vi.stubGlobal('useRuntimeConfig', () => ({public: {landingUrl: 'https://evb-viewer.com'}}));
-    vi.stubGlobal('useCookie', (key: string, options?: {default?: () => string | null}) =>
+    vi.stubGlobal('useRuntimeConfig', () => ({ public: { landingUrl: 'https://evb-viewer.com' } }));
+    vi.stubGlobal('useCookie', (key: string, options?: { default?: () => string | null }) =>
         ref(readCookieFromHeader(key) ?? options?.default?.() ?? null),
     );
     vi.stubGlobal('useState', <T>(key: string, init: () => T) => {
@@ -83,11 +83,11 @@ function installBrowserGlobals() {
     });
 }
 
-async function createBrowserInstallHint(options: {runMount?: boolean} = {}) {
+async function createBrowserInstallHint(options: { runMount?: boolean } = {}) {
     const scope = effectScope();
     scopes.push(scope);
-    const {useBrowserInstallHint} = await import('@app/modules/workspace-shell/composables/useBrowserInstallHint');
-    const hint = scope.run(() => useBrowserInstallHint({isBrowserRuntime: ref(true)}));
+    const { useBrowserInstallHint } = await import('@app/modules/workspace-shell/composables/useBrowserInstallHint');
+    const hint = scope.run(() => useBrowserInstallHint({ isBrowserRuntime: ref(true) }));
     if (!hint) {
         throw new Error('Failed to create browser install hint composable');
     }
@@ -97,7 +97,7 @@ async function createBrowserInstallHint(options: {runMount?: boolean} = {}) {
         }
         await nextTick();
     }
-    return {hint};
+    return { hint };
 }
 
 describe('useBrowserInstallHint persistence', () => {
@@ -112,10 +112,10 @@ describe('useBrowserInstallHint persistence', () => {
         mocks.useStorage.mockImplementation((key: string, defaultValue: boolean, storage: StorageLike) => {
             const stored = storage.getItem(key);
             const state = ref(stored === null ? defaultValue : stored === 'true');
-            watch(state, (value) => storage.setItem(key, String(value)), {flush: 'sync'});
+            watch(state, (value) => storage.setItem(key, String(value)), { flush: 'sync' });
             return state;
         });
-        mocks.useTimeoutFn.mockReturnValue({start: mocks.startAutoDismiss});
+        mocks.useTimeoutFn.mockReturnValue({ start: mocks.startAutoDismiss });
         installBrowserGlobals();
     });
 
@@ -129,7 +129,7 @@ describe('useBrowserInstallHint persistence', () => {
     it('hides the hint before mount from the SSR dismissal cookie and mirrors it to local storage without expiring it', async () => {
         cookieHeader = `${BROWSER_INSTALL_HINT_COOKIE_KEY}=1; unrelated=value`;
 
-        const {hint} = await createBrowserInstallHint({runMount: false});
+        const { hint } = await createBrowserInstallHint({ runMount: false });
         expect(hint.showBrowserInstallHint.value).toBe(false);
 
         for (const callback of mocks.mountedCallbacks.splice(0)) {
@@ -143,7 +143,7 @@ describe('useBrowserInstallHint persistence', () => {
     });
 
     it('persists a new manual dismissal in both local storage and the SSR cookie', async () => {
-        const {hint} = await createBrowserInstallHint();
+        const { hint } = await createBrowserInstallHint();
         expect(hint.showBrowserInstallHint.value).toBe(true);
 
         hint.dismissBrowserInstallHint('manual');

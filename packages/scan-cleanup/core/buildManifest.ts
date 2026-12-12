@@ -4,11 +4,11 @@ import type {
     TScanCleanupAssemblerBackend,
     TScanCleanupTransportMode,
 } from '@evb/scan-cleanup/core/types';
-import {isScanCleanupCliFallbackSentinel} from '@evb/scan-cleanup/core/compactManifest';
-import {composeScanCleanupStampBuildIds, hashScanCleanupBackendMarker} from '@evb/scan-cleanup/core/provenanceStamp';
-import {sha256ScanCleanupFile} from '@evb/scan-cleanup/core/sha256ScanCleanupFile';
-import type {TScanCleanupStampBuildIds} from '@evb/scan-cleanup/core/provenanceStamp';
-import {getErrorMessage} from '@contracts/getErrorMessage';
+import { isScanCleanupCliFallbackSentinel } from '@evb/scan-cleanup/core/compactManifest';
+import { composeScanCleanupStampBuildIds, hashScanCleanupBackendMarker } from '@evb/scan-cleanup/core/provenanceStamp';
+import { sha256ScanCleanupFile } from '@evb/scan-cleanup/core/sha256ScanCleanupFile';
+import type { TScanCleanupStampBuildIds } from '@evb/scan-cleanup/core/provenanceStamp';
+import { getErrorMessage } from '@contracts/getErrorMessage';
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/u;
 
@@ -27,13 +27,13 @@ export function resolveExecutedScanCleanupBinarySha256s(
     const singleSha = byVariant.get('single');
     const threadsSha = byVariant.get('threads');
     if (threadsSha !== undefined && singleSha === undefined) {
-        return {scanCleanup: threadsSha};
+        return { scanCleanup: threadsSha };
     }
     if (singleSha !== undefined && threadsSha === undefined) {
-        return {scanCleanup: singleSha};
+        return { scanCleanup: singleSha };
     }
     if (singleSha !== undefined && threadsSha !== undefined) {
-        return {scanCleanup: singleSha, scanCleanupThreads: threadsSha};
+        return { scanCleanup: singleSha, scanCleanupThreads: threadsSha };
     }
     return {};
 }
@@ -111,6 +111,6 @@ async function hashNativeBinaryFile(path: string, role: string, hashNativeBinary
         }
         return await sha256ScanCleanupFile(path);
     } catch (error) {
-        throw new Error(`Provenance stamp requires a readable ${role} binary at ${path}: ` + getErrorMessage(error), {cause: error});
+        throw new Error(`Provenance stamp requires a readable ${role} binary at ${path}: ` + getErrorMessage(error), { cause: error });
     }
 }

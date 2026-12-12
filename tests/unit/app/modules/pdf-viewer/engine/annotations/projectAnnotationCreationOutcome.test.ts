@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     type TAnnotationCreationOutcome,
     projectAnnotationCreationOutcome,
@@ -17,7 +17,7 @@ describe('projectAnnotationCreationOutcome', () => {
                 status: 'created',
                 annotationId: 'annotation-1',
             }),
-        ).toEqual({created: true});
+        ).toEqual({ created: true });
     });
 
     it('refuses success for an annotation whose editor never appeared', () => {

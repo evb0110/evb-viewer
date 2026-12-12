@@ -1,10 +1,10 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     createPdfRenderContinuationScheduler,
     type IContinuationSchedulerEnvironment,
 } from '@app/modules/pdf-viewer/engine/pdf-render-continuation-scheduler/pdfRenderContinuationScheduler';
 
-function createHarness(options: {inputPending?: boolean} = {}) {
+function createHarness(options: { inputPending?: boolean } = {}) {
     const tasks: Array<() => void> = [];
     const frames: Array<(timestamp: number) => void> = [];
     const frameHandles: number[] = [];

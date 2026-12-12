@@ -1,14 +1,14 @@
-import {watch, type Ref} from 'vue';
-import {tryOnScopeDispose} from '@vueuse/core';
-import {clamp} from 'es-toolkit/math';
-import type {IZoomStateAccess} from '@contracts/shared';
+import { watch, type Ref } from 'vue';
+import { tryOnScopeDispose } from '@vueuse/core';
+import { clamp } from 'es-toolkit/math';
+import type { IZoomStateAccess } from '@contracts/shared';
 import {
     createDocumentWheelZoomHandler,
     type IDocumentWheelInteraction,
     type IDocumentWheelSourceEvent,
     type IPdfSemanticAnchor,
 } from '@app/modules/document-viewer/public';
-import {pdfViewportScrollActivity} from '@app/modules/pdf-viewer/runtime/composables/pdf/pdfViewportScrollActivity';
+import { pdfViewportScrollActivity } from '@app/modules/pdf-viewer/runtime/composables/pdf/pdfViewportScrollActivity';
 
 // Trackpad momentum keeps sending plain packets after a pinch ends.
 const WHEEL_ZOOM_MOMENTUM_WINDOW_MS = 1400;
@@ -18,13 +18,13 @@ interface IUsePdfViewerWheelZoomOptions {
     isReady: () => boolean;
     effectiveScale: Readonly<Ref<number>>;
     /** Resolves the scale of the row under the pointer before the first wheel step (F3). */
-    resolveScaleAtPoint?: ((point: {x: number; y: number}) => number) | undefined;
+    resolveScaleAtPoint?: ((point: { x: number; y: number }) => number) | undefined;
     readZoom: () => IZoomStateAccess;
     handlePagedWheel: (event: IDocumentWheelSourceEvent, deltaPx?: number) => boolean;
     cancelPendingSearchScroll: () => void;
     markUserViewportInteraction: () => void;
     markZoomGestureActivity?: ((writeZoom?: () => void) => void) | undefined;
-    captureRelayoutAnchor: (point: {x: number; y: number}) => IPdfSemanticAnchor | null;
+    captureRelayoutAnchor: (point: { x: number; y: number }) => IPdfSemanticAnchor | null;
     relayout: (change?: () => void, anchor?: IPdfSemanticAnchor | null) => void;
     isSnipActive: () => boolean;
 }
@@ -42,7 +42,7 @@ export const usePdfViewerWheelZoom = (options: IUsePdfViewerWheelZoomOptions) =>
             stopObservingViewport?.();
             stopObservingViewport = container ? pdfViewportScrollActivity.observeViewport(container) : null;
         },
-        {immediate: true},
+        { immediate: true },
     );
     const stopScaleWatch = watch(options.effectiveScale, (nextScale, previousScale) => {
         if (previousScale !== undefined && nextScale !== previousScale) {
@@ -86,7 +86,7 @@ export const usePdfViewerWheelZoom = (options: IUsePdfViewerWheelZoomOptions) =>
     };
 
     const handleWheelZoom = createDocumentWheelZoomHandler(wheelZoomScale, readGestureZoom, {
-        beforeZoom: ({event}) => {
+        beforeZoom: ({ event }) => {
             const container = options.viewerContainer.value;
             if (!container) {
                 return;
@@ -103,7 +103,7 @@ export const usePdfViewerWheelZoom = (options: IUsePdfViewerWheelZoomOptions) =>
     });
 
     function handleViewerWheel(interaction: IDocumentWheelInteraction) {
-        const {event} = interaction;
+        const { event } = interaction;
         if (options.isSnipActive()) {
             event.preventDefault();
             return;
@@ -154,5 +154,5 @@ export const usePdfViewerWheelZoom = (options: IUsePdfViewerWheelZoomOptions) =>
         options.markUserViewportInteraction();
     }
 
-    return {handleViewerWheel};
+    return { handleViewerWheel };
 };

@@ -1,25 +1,25 @@
-import {spawn, type ChildProcessWithoutNullStreams} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
-import {existsSync} from 'node:fs';
-import {basename, join} from 'node:path';
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import electron from 'electron';
-import type {IAgentAssistantImageAttachment, IAgentAssistantModelOption, IAgentAssistantTokenUsage} from '@contracts/agent';
-import {isRecord} from '@contracts/runtimeGuards';
-import type {IAssistantLaunchContext} from '@electron/features/agent/assistantInstances';
-import {sanitizeAssistantProviderText} from '@electron/features/agent/assistantErrorEnvelope';
-import {parseAssistantImageDataUrl} from '@electron/features/agent/assistantOutgoingMessage';
+import type { IAgentAssistantImageAttachment, IAgentAssistantModelOption, IAgentAssistantTokenUsage } from '@contracts/agent';
+import { isRecord } from '@contracts/runtimeGuards';
+import type { IAssistantLaunchContext } from '@electron/features/agent/assistantInstances';
+import { sanitizeAssistantProviderText } from '@electron/features/agent/assistantErrorEnvelope';
+import { parseAssistantImageDataUrl } from '@electron/features/agent/assistantOutgoingMessage';
 import {
     ASSISTANT_IMAGE_ONLY_PROMPT,
     ASSISTANT_MCP_TOKEN_ENV,
     ASSISTANT_MCP_TOOLS,
     ASSISTANT_ROLE_PROMPT,
 } from '@electron/features/agent/codexAssistantConfig';
-import {resolveCodexProcessLaunch} from '@electron/features/agent/codexProcessLaunch';
-import {te} from '@electron/te';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import {createDetachedChildProcessSpawnOptions, terminateDetachedChildProcess} from '@electron/utils/nativeChildProcess';
-import {waitForBoundedOperation} from '@node-runtime/waitForBoundedOperation';
+import { resolveCodexProcessLaunch } from '@electron/features/agent/codexProcessLaunch';
+import { te } from '@electron/te';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { createDetachedChildProcessSpawnOptions, terminateDetachedChildProcess } from '@electron/utils/nativeChildProcess';
+import { waitForBoundedOperation } from '@node-runtime/waitForBoundedOperation';
 
 /**
  * Pi RPC client, model capability compiler, probe, and isolated chat session.
@@ -246,14 +246,14 @@ export function normalizePiModels(
         models.push({
             id: slug,
             label: name,
-            ...(isDefault ? {isDefault: true} : {}),
+            ...(isDefault ? { isDefault: true } : {}),
             ...(thinkingLevels.length
                 ? {
                       reasoningEfforts: thinkingLevels.map((level) => ({
                           id: level,
                           label: PI_THINKING_LEVEL_LABELS[level],
                       })),
-                      ...(defaultThinking ? {defaultReasoningEffort: defaultThinking} : {}),
+                      ...(defaultThinking ? { defaultReasoningEffort: defaultThinking } : {}),
                   }
                 : {}),
         });
@@ -265,7 +265,7 @@ export function normalizePiModels(
             target.isDefault = true;
         }
     }
-    return {models, defaultModel};
+    return { models, defaultModel };
 }
 
 /**
@@ -273,7 +273,7 @@ export function normalizePiModels(
  * such as `openrouter/anthropic/claude-sonnet-4` keep their full `modelId`.
  * Adapted from T3 Code packages/provider-pi/src/server/rpc.ts (1feecb3713), MIT.
  */
-export function resolvePiModelPair(slug: string): {provider: string; modelId: string} | null {
+export function resolvePiModelPair(slug: string): { provider: string; modelId: string } | null {
     const trimmed = slug.trim();
     if (!trimmed) {
         return null;
@@ -446,9 +446,9 @@ export class PiRpcClient {
                 this.pending.delete(id);
                 reject(new Error(`Pi RPC ${operation} timed out after ${Math.ceil(timeoutMs / 1000)}s.`));
             }, timeoutMs);
-            this.pending.set(id, {resolve, reject, timer});
+            this.pending.set(id, { resolve, reject, timer });
             try {
-                this.child.stdin.write(`${JSON.stringify({...payload, id})}\n`, (writeError) => {
+                this.child.stdin.write(`${JSON.stringify({ ...payload, id })}\n`, (writeError) => {
                     if (!writeError) {
                         return;
                     }
@@ -519,12 +519,12 @@ export async function probePiAssistant(
     const abort = () => {
         void stop();
     };
-    signal?.addEventListener('abort', abort, {once: true});
+    signal?.addEventListener('abort', abort, { once: true });
     const work = (async (): Promise<IPiProbeResult> => {
         try {
-            const stateData = await client.request({type: 'get_state'}, PI_CONTROL_TIMEOUT_MS);
-            const modelsData = await client.request({type: 'get_available_models'}, PI_CONTROL_TIMEOUT_MS);
-            const {models, defaultModel} = normalizePiModels(modelsData, stateData);
+            const stateData = await client.request({ type: 'get_state' }, PI_CONTROL_TIMEOUT_MS);
+            const modelsData = await client.request({ type: 'get_available_models' }, PI_CONTROL_TIMEOUT_MS);
+            const { models, defaultModel } = normalizePiModels(modelsData, stateData);
             return {
                 auth: models.length > 0 ? 'authenticated' : 'unauthenticated',
                 models,
@@ -586,7 +586,7 @@ function extractPiUsage(message: unknown): IAgentAssistantTokenUsage | null {
     return {
         inputTokens: input + cacheRead + cacheWrite,
         outputTokens: output,
-        ...(cacheRead > 0 ? {cachedInputTokens: cacheRead} : {}),
+        ...(cacheRead > 0 ? { cachedInputTokens: cacheRead } : {}),
     };
 }
 
@@ -601,7 +601,7 @@ interface IActivePiTurn {
     streamedAssistantIndices: Set<number>;
     streamedReasoningIndices: Set<number>;
     toolNames: Map<string, string>;
-    usage: {inputTokens: number; outputTokens: number; cachedInputTokens: number} | null;
+    usage: { inputTokens: number; outputTokens: number; cachedInputTokens: number } | null;
     settleWaiters: Array<() => void>;
 }
 
@@ -697,7 +697,7 @@ export class PiAssistantSession {
             try {
                 // get_state runs after session_start; require the extension's per-process
                 // isolation verification nonce before accepting the process.
-                const state = await client.request({type: 'get_state'}, PI_CONTROL_TIMEOUT_MS);
+                const state = await client.request({ type: 'get_state' }, PI_CONTROL_TIMEOUT_MS);
                 if (this.closing) {
                     await client.shutdown();
                     throw new Error('EVB Assistant stopped.');
@@ -798,7 +798,7 @@ export class PiAssistantSession {
             this.options.callbacks.onToolActivity(turnId, {
                 toolId,
                 name,
-                ...(detail ? {detail} : {}),
+                ...(detail ? { detail } : {}),
                 phase: 'running',
             });
             return;
@@ -848,7 +848,7 @@ export class PiAssistantSession {
                 this.options.callbacks.onUsage(turnId, {
                     inputTokens: turn.usage.inputTokens,
                     outputTokens: turn.usage.outputTokens,
-                    ...(turn.usage.cachedInputTokens > 0 ? {cachedInputTokens: turn.usage.cachedInputTokens} : {}),
+                    ...(turn.usage.cachedInputTokens > 0 ? { cachedInputTokens: turn.usage.cachedInputTokens } : {}),
                 });
             }
             if (recordString(message, 'stopReason') === 'error') {
@@ -938,7 +938,7 @@ export class PiAssistantSession {
                 if (!pair) {
                     throw new Error(`Pi model "${model}" must use provider/model format.`);
                 }
-                await client.request({type: 'set_model', provider: pair.provider, modelId: pair.modelId}, PI_CONTROL_TIMEOUT_MS);
+                await client.request({ type: 'set_model', provider: pair.provider, modelId: pair.modelId }, PI_CONTROL_TIMEOUT_MS);
                 this.appliedModel = model;
                 // Pi resets thinking to the target model's default on set_model.
                 this.appliedThinking = null;
@@ -949,7 +949,7 @@ export class PiAssistantSession {
             const modelInfo = modelOptions.find((candidate) => candidate.id === model);
             const advertisedEfforts = modelInfo?.reasoningEfforts?.map((option) => option.id) ?? [];
             if (effort && advertisedEfforts.includes(effort) && effort !== this.appliedThinking) {
-                await client.request({type: 'set_thinking_level', level: effort}, PI_CONTROL_TIMEOUT_MS);
+                await client.request({ type: 'set_thinking_level', level: effort }, PI_CONTROL_TIMEOUT_MS);
                 this.appliedThinking = effort;
                 if (!stillCurrent()) {
                     return;
@@ -968,14 +968,14 @@ export class PiAssistantSession {
                         mimeType: parsed.mimeType,
                     };
                 })
-                .filter((image): image is {type: 'image'; data: string; mimeType: string} => image !== null);
+                .filter((image): image is { type: 'image'; data: string; mimeType: string } => image !== null);
 
             turn.promptSent = true;
             const response = await client.request(
                 {
                     type: 'prompt',
                     message: text.trim() ? text : ASSISTANT_IMAGE_ONLY_PROMPT,
-                    ...(images.length > 0 ? {images} : {}),
+                    ...(images.length > 0 ? { images } : {}),
                 },
                 PI_CONTROL_TIMEOUT_MS,
             );
@@ -1045,7 +1045,7 @@ export class PiAssistantSession {
                 turn.settleWaiters.push(resolve);
             });
             try {
-                await client.request({type: 'abort'}, PI_INTERRUPT_GRACE_MS);
+                await client.request({ type: 'abort' }, PI_INTERRUPT_GRACE_MS);
                 await waitForBoundedOperation(settled, {
                     timeoutMs: PI_INTERRUPT_GRACE_MS,
                     timeoutError: () => new Error('Pi abort did not settle in time.'),
@@ -1075,7 +1075,7 @@ export class PiAssistantSession {
         }
         const targets = [client, startingClient].filter((target): target is PiRpcClient => target !== null);
         if (targets.length > 0) {
-            logger.info('Retiring Pi assistant session', {reason});
+            logger.info('Retiring Pi assistant session', { reason });
             await Promise.all(targets.map((target) => target.shutdown()));
         }
         await starting?.catch(() => undefined);

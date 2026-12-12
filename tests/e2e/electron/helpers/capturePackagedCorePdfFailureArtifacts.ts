@@ -1,13 +1,13 @@
-import {mkdir, writeFile} from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type {Browser} from 'puppeteer-core';
+import type { Browser } from 'puppeteer-core';
 
 const FAILURE_ARTIFACT_DIR = path.resolve(process.env.EVB_PACKAGED_SMOKE_ARTIFACT_DIR ?? '.devkit/test/packaged-core-pdf-smoke');
 
 export async function capturePackagedCorePdfFailureArtifacts(browser: Browser | null, error: unknown) {
     try {
         const page = browser ? ((await browser.pages()).find((candidate) => !candidate.isClosed()) ?? null) : null;
-        await mkdir(FAILURE_ARTIFACT_DIR, {recursive: true});
+        await mkdir(FAILURE_ARTIFACT_DIR, { recursive: true });
         const failure = {
             error:
                 error instanceof Error
@@ -15,7 +15,7 @@ export async function capturePackagedCorePdfFailureArtifacts(browser: Browser | 
                           message: error.message,
                           stack: error.stack,
                       }
-                    : {message: String(error)},
+                    : { message: String(error) },
             renderer: page
                 ? await page
                       .evaluate(() => {
@@ -34,7 +34,7 @@ export async function capturePackagedCorePdfFailureArtifacts(browser: Browser | 
                               workspace: testApi?.collectWorkspaceDebugState?.() ?? null,
                           };
                       })
-                      .catch((rendererError) => ({captureError: String(rendererError)}))
+                      .catch((rendererError) => ({ captureError: String(rendererError) }))
                 : null,
             timestamp: new Date().toISOString(),
         };

@@ -1,17 +1,17 @@
-import {copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import type {Page} from 'puppeteer-core';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {expect, it} from 'vitest';
-import {writePageOpsWorkerHook} from '@tests/e2e/electron/helpers/pageOpsWorkerHook';
-import {startElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {waitForPdfLoaded, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
-import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {readWorkspaceRecoveryRecords} from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
-import {stopSingleSession} from '@scripts/electron-run/stopSession';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { Page } from 'puppeteer-core';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { expect, it } from 'vitest';
+import { writePageOpsWorkerHook } from '@tests/e2e/electron/helpers/pageOpsWorkerHook';
+import { startElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { waitForPdfLoaded, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
+import { clickAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { readWorkspaceRecoveryRecords } from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
+import { stopSingleSession } from '@scripts/electron-run/stopSession';
 
-import {electronAppTempDirPath} from '@scripts/electron-run/electronRunSessionPaths';
+import { electronAppTempDirPath } from '@scripts/electron-run/electronRunSessionPaths';
 
 const SLOW_FILE_NAME = 'slow-opening.pdf';
 
@@ -95,29 +95,29 @@ Worker.prototype.emit = function(event, ...args) {
             (fileName: string) =>
                 (document.querySelector('.tab.is-active')?.textContent ?? '').includes(fileName) &&
                 document.querySelectorAll('.workspace-host[data-workspace-active="true"] .page_container--rendered').length > 0,
-            {timeout: 60_000},
+            { timeout: 60_000 },
             SLOW_FILE_NAME,
         );
         await expect
-            .poll(() => JSON.stringify(readWorkspaceRecoveryRecords(session.name)).includes(SLOW_FILE_NAME), {timeout: 60_000})
+            .poll(() => JSON.stringify(readWorkspaceRecoveryRecords(session.name)).includes(SLOW_FILE_NAME), { timeout: 60_000 })
             .toBe(true);
         const client = await session.page.createCDPSession();
         writeFileSync(armed, 'hold restored render');
         try {
             void client.send('Page.crash').catch(() => undefined);
-            await expect.poll(() => existsSync(held), {timeout: 60_000}).toBe(true);
+            await expect.poll(() => existsSync(held), { timeout: 60_000 }).toBe(true);
             // Recovery really is opening this tab, without a painted page,
             // while its durable recovery record names the same document.
             await crashWhileSlowDocumentOpens(session.page, session.name);
         } finally {
-            rmSync(armed, {force: true});
+            rmSync(armed, { force: true });
             writeFileSync(released, 'release restored render');
             await client.detach().catch(() => undefined);
         }
 
         // The next recovery keeps the workspace, leaves that document closed
         // and says so.
-        await expect.poll(() => readTabTitles(session.page).catch(() => []), {timeout: 60_000}).toEqual(['good.pdf', 'New Tab']);
+        await expect.poll(() => readTabTitles(session.page).catch(() => []), { timeout: 60_000 }).toEqual(['good.pdf', 'New Tab']);
         await expect
             .poll(
                 () =>
@@ -129,7 +129,7 @@ Worker.prototype.emit = function(event, ...args) {
                             ).join('\n'),
                         )
                         .catch(() => ''),
-                {timeout: 30_000},
+                { timeout: 30_000 },
             )
             .toContain(`Document not reopened\n${SLOW_FILE_NAME} stopped the viewer while it was opening, so it was not reopened.`);
         const goodTab = await session.page.waitForSelector('::-p-xpath(//*[contains(@class, "tab") and normalize-space(.)="good.pdf"])', {
@@ -147,7 +147,7 @@ Worker.prototype.emit = function(event, ...args) {
                     const records = JSON.stringify(readWorkspaceRecoveryRecords(session.name));
                     return records.includes('good.pdf') && !records.includes(SLOW_FILE_NAME);
                 },
-                {timeout: 60_000},
+                { timeout: 60_000 },
             )
             .toBe(true);
         await session.browser.disconnect();
@@ -155,8 +155,8 @@ Worker.prototype.emit = function(event, ...args) {
             preserveWorkspaceCheckpoint: true,
             crashElectronBeforeStop: true,
         });
-        session = await startElectronE2ESession(sessionName, {clean: false});
-        await expect.poll(() => readTabTitles(session.page).catch(() => []), {timeout: 60_000}).toEqual(['good.pdf', 'New Tab']);
+        session = await startElectronE2ESession(sessionName, { clean: false });
+        await expect.poll(() => readTabTitles(session.page).catch(() => []), { timeout: 60_000 }).toEqual(['good.pdf', 'New Tab']);
     } finally {
         await session.stop();
         rmSync(directory, {
@@ -172,7 +172,7 @@ it('#1609 reports a corrupt orphan manifest through the existing recovery notice
     copyFileSync(join(process.cwd(), 'tests/fixtures/release/packaged-core-smoke.pdf'), original);
     const originalBytes = readFileSync(original);
     const sessionName = `e2e-corrupt-manifest-1609-${Date.now()}`;
-    let session = await startElectronE2ESession(sessionName, {clean: true, initialOpenPaths: [original]});
+    let session = await startElectronE2ESession(sessionName, { clean: true, initialOpenPaths: [original] });
     try {
         await waitForPdfLoaded(session.page, 60_000);
         await waitForViewerInteractive(session.page, 60_000);
@@ -181,17 +181,17 @@ it('#1609 reports a corrupt orphan manifest through the existing recovery notice
         const [id] = readdirSync(documents);
         expect(id).toBeDefined();
         await session.browser.disconnect();
-        await stopSingleSession(session.name, {preserveWorkspaceCheckpoint: true, crashElectronBeforeStop: true});
+        await stopSingleSession(session.name, { preserveWorkspaceCheckpoint: true, crashElectronBeforeStop: true });
         // Model a crash before the window recorded a layout, with an existing but corrupt manifest.
         // Startup must retain this directory and report the recovery failure even without a named tab.
-        rmSync(join(store, 'workspaces'), {recursive: true, force: true});
+        rmSync(join(store, 'workspaces'), { recursive: true, force: true });
         // The runner preserves crash state only while a checkpoint exists. This empty checkpoint
         // names no document, so recovery still has to find the corrupt orphan itself.
-        mkdirSync(join(store, 'workspaces'), {recursive: true});
-        writeFileSync(join(store, 'workspaces', 'empty-window.json'), JSON.stringify({version: 1, tabs: {}, layout: null}));
+        mkdirSync(join(store, 'workspaces'), { recursive: true });
+        writeFileSync(join(store, 'workspaces', 'empty-window.json'), JSON.stringify({ version: 1, tabs: {}, layout: null }));
         const manifest = join(documents, id!, 'manifest.json');
         writeFileSync(manifest, '{corrupt recovery manifest');
-        session = await startElectronE2ESession(sessionName, {clean: false});
+        session = await startElectronE2ESession(sessionName, { clean: false });
         await expect
             .poll(
                 () =>
@@ -201,12 +201,12 @@ it('#1609 reports a corrupt orphan manifest through the existing recovery notice
                             (toast) => toast.innerText,
                         ).join('\n'),
                     ),
-                {timeout: 30_000},
+                { timeout: 30_000 },
             )
             .toContain('Unsaved changes not found');
         expect(readFileSync(manifest, 'utf8')).toBe('{corrupt recovery manifest');
         expect(readFileSync(original)).toEqual(originalBytes);
-        await session.page.screenshot({path: join(process.env.TMPDIR ?? tmpdir(), 'recovery-notice.png')});
+        await session.page.screenshot({ path: join(process.env.TMPDIR ?? tmpdir(), 'recovery-notice.png') });
         expect(
             await session.page.evaluate(() =>
                 Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]'), (tab) => tab.innerText).join('\n'),
@@ -214,6 +214,6 @@ it('#1609 reports a corrupt orphan manifest through the existing recovery notice
         ).not.toContain('Recovered document.pdf');
     } finally {
         await session.stop();
-        rmSync(directory, {recursive: true, force: true});
+        rmSync(directory, { recursive: true, force: true });
     }
 });

@@ -1,11 +1,11 @@
-import {execFileSync} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
-import {lstat, open, rm, truncate, unlink} from 'node:fs/promises';
-import {userInfo} from 'node:os';
-import {join} from 'node:path';
+import { lstat, open, rm, truncate, unlink } from 'node:fs/promises';
+import { userInfo } from 'node:os';
+import { join } from 'node:path';
 import * as v from 'valibot';
-import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
+import { WORKER_BUNDLES_BY_ID } from '@electron-worker-bundles/electronWorkerBundles.js';
 import {
     getDesktopPageOpsSessionAffinity,
     PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES,
@@ -14,17 +14,17 @@ import {
     type TDesktopPageOpsReply,
     type TDesktopPageOpsRequest,
 } from '@contracts/desktopPdfPageOps';
-import {PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS} from '@contracts/nativePdfTextBoxAppearance';
-import {PDF_PAGE_DISPLAY_LIST_SCHEMA} from '@contracts/pdfPageDisplayList';
-import {PDF_PAGE_IMAGE_MAX_PIXELS, PDF_PAGE_IMAGE_REQUEST_SCHEMA, type TPdfPageImageRequest} from '@contracts/pdfPageImage';
+import { PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS } from '@contracts/nativePdfTextBoxAppearance';
+import { PDF_PAGE_DISPLAY_LIST_SCHEMA } from '@contracts/pdfPageDisplayList';
+import { PDF_PAGE_IMAGE_MAX_PIXELS, PDF_PAGE_IMAGE_REQUEST_SCHEMA, type TPdfPageImageRequest } from '@contracts/pdfPageImage';
 import {
     PDF_VIEWER_DATA_MAX_JSON_BYTES,
     PDF_VIEWER_DATA_SCHEMA,
     PDF_VIEWER_QUERY_SCHEMA,
     type TPdfViewerQuery,
 } from '@contracts/pdfViewerData';
-import {readWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
-import {NATIVE_ERROR_CODES} from '@contracts/nativeErrors';
+import { readWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
+import { NATIVE_ERROR_CODES } from '@contracts/nativeErrors';
 import {
     assertPdfViewerDataMatchesQuery,
     createTempSiblingPath,
@@ -34,10 +34,10 @@ import {
     type IDesktopPageOpsAppendExtents,
     type IDesktopPageOpsHostOptions,
 } from '@node-runtime/pdfPageOpsHost';
-import {readExtentWitness, sameExtentWitness, type IExtentSegment} from '@node-runtime/pdfAppendExtents';
-import {isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
-import {registerCommandCancelHandler} from '@electron/native-tools/commandCancellationScope';
-import type {IJobResourceVector} from '@electron/resources/jobBroker';
+import { readExtentWitness, sameExtentWitness, type IExtentSegment } from '@node-runtime/pdfAppendExtents';
+import { isWasmIntegrityError } from '@node-runtime/verifiedWasmLoader';
+import { registerCommandCancelHandler } from '@electron/native-tools/commandCancellationScope';
+import type { IJobResourceVector } from '@electron/resources/jobBroker';
 import {
     createDesktopWasmWorkerPool,
     DESKTOP_WASM_WORKER_MEMORY_FLOOR_BYTES,
@@ -49,13 +49,13 @@ import {
     type IDesktopWasmRunOptions,
     type IDesktopWasmTask,
 } from '@electron/native-tools/desktopWasmWorkerPool';
-import {createAbortError} from '@electron/utils/abort';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {isBoundedDesktopEnginePlainData, isDesktopEngineHostError} from '@electron/utils/desktopEngineHostProtocol';
-import {getErrorMessage} from '@electron/utils/error';
-import {attachUnprovenTerminationMarker, getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {createWorkerTaskErrorFrame, runResultWorkerTask, WorkerTaskError} from '@electron/utils/workerTask';
-import type {WasmJob} from '@wasm-runtime/wasmJobTelemetry';
+import { createAbortError } from '@electron/utils/abort';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { isBoundedDesktopEnginePlainData, isDesktopEngineHostError } from '@electron/utils/desktopEngineHostProtocol';
+import { getErrorMessage } from '@electron/utils/error';
+import { attachUnprovenTerminationMarker, getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+import { createWorkerTaskErrorFrame, runResultWorkerTask, WorkerTaskError } from '@electron/utils/workerTask';
+import type { WasmJob } from '@wasm-runtime/wasmJobTelemetry';
 
 const MIB = 1024 * 1024;
 const PAGE_OPS_RASTER_BASE_RESIDENT_BYTES = 64 * MIB;
@@ -81,7 +81,7 @@ const PDF_PAGE_DISPLAY_LIST_RESPONSE_SCHEMA = v.nullable(PDF_PAGE_DISPLAY_LIST_S
 const MANAGED_SCRATCH_MARKER_FILE = '.evb-managed-scratch.json';
 
 function readFsConstants(): typeof fs.constants {
-    const constants = (fs as {constants?: typeof fs.constants}).constants;
+    const constants = (fs as { constants?: typeof fs.constants }).constants;
     if (!constants) {
         throw new Error('node:fs constants are unavailable');
     }
@@ -126,7 +126,7 @@ interface IPageOpsWorkerHostWireOptions extends IDesktopPageOpsHostOptions {
     pageImageOutputPath?: string;
 }
 
-type TWorkerReply = TDesktopPageOpsReply & {telemetry?: unknown; appendExtent?: unknown; appendReplayReady?: boolean};
+type TWorkerReply = TDesktopPageOpsReply & { telemetry?: unknown; appendExtent?: unknown; appendReplayReady?: boolean };
 
 function getWorkerSessionKeys(request: TDesktopPageOpsRequest): {
     sessionKey: string | undefined;
@@ -134,10 +134,10 @@ function getWorkerSessionKeys(request: TDesktopPageOpsRequest): {
 } {
     const affinity = getDesktopPageOpsSessionAffinity(request);
     if (affinity === null || !Number.isSafeInteger(affinity.sessionId) || affinity.sessionId <= 0) {
-        return {sessionKey: undefined, closeSessionKey: undefined};
+        return { sessionKey: undefined, closeSessionKey: undefined };
     }
     const key = `${affinity.namespace}:${String(affinity.sessionId)}`;
-    return affinity.closes ? {sessionKey: undefined, closeSessionKey: key} : {sessionKey: key, closeSessionKey: undefined};
+    return affinity.closes ? { sessionKey: undefined, closeSessionKey: key } : { sessionKey: key, closeSessionKey: undefined };
 }
 
 function createPrivatePageOpsTaskDir(): string {
@@ -168,14 +168,14 @@ function createPrivatePageOpsTaskDir(): string {
             0o600,
         );
         try {
-            const marker = `${JSON.stringify({pid: process.pid, startTime: null, prefix: 'pdf-page-ops-'})}\n`;
+            const marker = `${JSON.stringify({ pid: process.pid, startTime: null, prefix: 'pdf-page-ops-' })}\n`;
             fs.writeSync(markerFd, marker, undefined, 'utf8');
         } finally {
             fs.closeSync(markerFd);
         }
         return taskDir;
     } catch (error) {
-        void rm(taskDir, {recursive: true, force: true}).catch(() => undefined);
+        void rm(taskDir, { recursive: true, force: true }).catch(() => undefined);
         throw error;
     }
 }
@@ -183,7 +183,7 @@ function createPrivatePageOpsTaskDir(): string {
 function writePrivatePasswordCarrier(
     taskDir: string,
     passwordSnapshot: Uint8Array,
-): {passwordFilePath: string; passwordByteLength: number} {
+): { passwordFilePath: string; passwordByteLength: number } {
     if (passwordSnapshot.byteLength <= 0 || passwordSnapshot.byteLength > MAX_PASSWORD_CARRIER_BYTES) {
         passwordSnapshot.fill(0);
         throw new PdfPageOpsNativeError('invalid-request', 'Decrypt password length exceeds safe carrier limits');
@@ -213,7 +213,7 @@ function writePrivatePasswordCarrier(
                 throw new PdfPageOpsNativeError('io', 'Failed to enforce 0o600 permissions on private decrypt password carrier');
             }
         }
-        return {passwordFilePath, passwordByteLength: passwordSnapshot.byteLength};
+        return { passwordFilePath, passwordByteLength: passwordSnapshot.byteLength };
     } catch (error) {
         if (fd !== null) {
             try {
@@ -254,7 +254,7 @@ function maybeSerializeSpilledPageOpsRequest(request: TDesktopPageOpsRequest): B
 function writePrivateRequestJsonCarrier(
     taskDir: string,
     serializedBytes: Buffer,
-): {requestJsonPath: string; requestJsonByteLength: number} {
+): { requestJsonPath: string; requestJsonByteLength: number } {
     const fsConstants = readFsConstants();
     const requestJsonPath = join(taskDir, `req-${randomUUID()}.json`);
     let fd: number | null = null;
@@ -280,7 +280,7 @@ function writePrivateRequestJsonCarrier(
                 throw new PdfPageOpsNativeError('io', 'Failed to enforce 0o600 permissions on private PageOps request payload');
             }
         }
-        return {requestJsonPath, requestJsonByteLength: serializedBytes.byteLength};
+        return { requestJsonPath, requestJsonByteLength: serializedBytes.byteLength };
     } catch (error) {
         if (fd !== null) {
             try {
@@ -331,7 +331,7 @@ async function readStagedTextBoxAppearanceResult(
         const pdfBytes = new Uint8Array(st.size);
         let offset = 0;
         while (offset < pdfBytes.byteLength) {
-            const {bytesRead} = await handle.read(pdfBytes, offset, pdfBytes.byteLength - offset, offset);
+            const { bytesRead } = await handle.read(pdfBytes, offset, pdfBytes.byteLength - offset, offset);
             if (bytesRead <= 0) {
                 throw new PdfPageOpsNativeError('io', 'Short read while reading staged textBoxAppearance PDF');
             }
@@ -380,7 +380,7 @@ async function readStagedPageImageResult(
                 throw error;
             }
         }
-        return {pixels: null};
+        return { pixels: null };
     }
     if (
         candidate.pixelsPath !== expectedPath ||
@@ -400,18 +400,18 @@ async function readStagedPageImageResult(
         const pixels = new Uint8Array(expectedByteLength);
         let offset = 0;
         while (offset < pixels.byteLength) {
-            const {bytesRead} = await handle.read(pixels, offset, pixels.byteLength - offset, offset);
+            const { bytesRead } = await handle.read(pixels, offset, pixels.byteLength - offset, offset);
             if (bytesRead <= 0) {
                 throw new PdfPageOpsNativeError('io', 'Short read while reading staged decodePageImage RGBA buffer');
             }
             offset += bytesRead;
         }
         const probe = new Uint8Array(1);
-        const {bytesRead: extraRead} = await handle.read(probe, 0, 1, offset);
+        const { bytesRead: extraRead } = await handle.read(probe, 0, 1, offset);
         if (extraRead > 0) {
             throw new PdfPageOpsNativeError('io', 'Staged decodePageImage RGBA buffer grew past worker receipt');
         }
-        return {pixels};
+        return { pixels };
     } finally {
         await handle.close();
     }
@@ -429,7 +429,7 @@ function decodeBoundedJsonChunks<TSchema extends v.GenericSchema>(
     rawData: unknown,
     options: IBoundedJsonChunkDecodeOptions<TSchema>,
 ): v.InferOutput<TSchema> {
-    const {requestKind, field, label, maxChars, schema} = options;
+    const { requestKind, field, label, maxChars, schema } = options;
     const maxChunks = Math.ceil(maxChars / BOUNDED_JSON_CHUNK_MAX_CHARS);
     if (typeof rawData !== 'object' || rawData === null || Array.isArray(rawData)) {
         throw new PdfPageOpsNativeError('native-failure', `evb-pdf-page-ops worker returned an invalid ${requestKind} reply`);
@@ -466,7 +466,7 @@ function decodeBoundedJsonChunks<TSchema extends v.GenericSchema>(
             `evb-pdf-page-ops ${label} JSON could not be decoded: ${getErrorMessage(error)}`,
         );
     }
-    const validated = v.safeParse(schema, parsed, {abortEarly: true});
+    const validated = v.safeParse(schema, parsed, { abortEarly: true });
     if (!validated.success) {
         throw new PdfPageOpsNativeError('invalid-request', `evb-pdf-page-ops ${label} JSON failed schema validation`);
     }
@@ -518,7 +518,7 @@ function bindSealedAppendExtent(reply: unknown, stagedOutputPath: string | undef
     if (segment.witness === null || !sameExtentWitness(witness, segment.witness)) {
         throw new PdfPageOpsNativeError('io', `Append extent changed after the worker sealed it: ${stagedOutputPath}`);
     }
-    return {path: stagedOutputPath, witness};
+    return { path: stagedOutputPath, witness };
 }
 
 /** A typed PageOps runner: `runDesktopPageOpsWasm`, or a test or E2E stand-in with the same contract. */
@@ -539,7 +539,7 @@ function withResidentBytes(estimatedResidentBytes: number): Readonly<IJobResourc
     };
 }
 
-function resolveDecodedMrcResources(bounds: {maxPixels?: number; maxMemoryBytes?: number} | undefined) {
+function resolveDecodedMrcResources(bounds: { maxPixels?: number; maxMemoryBytes?: number } | undefined) {
     const boundedPixels = Math.min(
         readPositiveFiniteNumber(bounds?.maxPixels) ?? PAGE_OPS_OP48_DEFAULT_MAX_PIXELS,
         PAGE_OPS_OP48_DEFAULT_MAX_PIXELS,
@@ -589,7 +589,7 @@ function isPixelSizedRequest(request: TDesktopPageOpsRequest) {
     );
 }
 
-function decodeWorkerError(reply: Extract<TWorkerReply, {ok: false}>) {
+function decodeWorkerError(reply: Extract<TWorkerReply, { ok: false }>) {
     const message = typeof reply.error === 'string' && reply.error.length > 0 ? reply.error : 'evb-pdf-page-ops worker failed';
     if (typeof reply.nativeErrorCode === 'string' && (NATIVE_ERROR_CODES as readonly string[]).includes(reply.nativeErrorCode)) {
         return new PdfPageOpsNativeError(reply.nativeErrorCode, message);
@@ -620,7 +620,7 @@ function prepareAbortedWriteRollback(request: TDesktopPageOpsRequest): IAbortedW
     }
     if (target.kind === 'staged-tuple') {
         const [bg, fg, mask] = target.outputPaths;
-        return {stagedOutputPaths: [createTempSiblingPath(bg), createTempSiblingPath(fg), createTempSiblingPath(mask)]};
+        return { stagedOutputPaths: [createTempSiblingPath(bg), createTempSiblingPath(fg), createTempSiblingPath(mask)] };
     }
     const stagedOutputPath = createTempSiblingPath(target.outputPath);
     return target.deferCommit
@@ -631,7 +631,7 @@ function prepareAbortedWriteRollback(request: TDesktopPageOpsRequest): IAbortedW
                   finalPath: target.outputPath,
               },
           }
-        : {stagedOutputPath};
+        : { stagedOutputPath };
 }
 
 /** The request the worker runs: a deferred commit keeps the staged file so this owner renames it last. */
@@ -640,7 +640,7 @@ function toWorkerRequest(task: IPageOpsTask, rollback: IAbortedWriteRollback): T
         rollback.deferredCommit !== undefined &&
         (task.request.kind === 'renderScanCleanupRaster' || task.request.kind === 'extractMrcDecoded')
     ) {
-        return {...task.request, keepPartials: true};
+        return { ...task.request, keepPartials: true };
     }
     return task.request;
 }
@@ -650,17 +650,19 @@ function toHostOptions(
     rollback: IAbortedWriteRollback,
 ): IPageOpsWorkerHostWireOptions {
     return {
-        ...(rollback.stagedOutputPath === undefined ? {} : {stagedOutputPath: rollback.stagedOutputPath}),
-        ...(rollback.stagedOutputPaths === undefined ? {} : {stagedOutputPaths: rollback.stagedOutputPaths}),
-        ...(task.maxResponseBytes === undefined ? {} : {maxResponseBytes: task.maxResponseBytes}),
-        ...(task.appendExtents === undefined ? {} : {appendExtents: toAppendExtentsHost(task.appendExtents)}),
-        ...(task.passwordEmpty ? {passwordEmpty: true} : {}),
-        ...(rollback.textBoxAppearanceOutputPath === undefined ? {} : {textBoxAppearanceOutputPath: rollback.textBoxAppearanceOutputPath}),
-        ...(rollback.pageImageOutputPath === undefined ? {} : {pageImageOutputPath: rollback.pageImageOutputPath}),
+        ...(rollback.stagedOutputPath === undefined ? {} : { stagedOutputPath: rollback.stagedOutputPath }),
+        ...(rollback.stagedOutputPaths === undefined ? {} : { stagedOutputPaths: rollback.stagedOutputPaths }),
+        ...(task.maxResponseBytes === undefined ? {} : { maxResponseBytes: task.maxResponseBytes }),
+        ...(task.appendExtents === undefined ? {} : { appendExtents: toAppendExtentsHost(task.appendExtents) }),
+        ...(task.passwordEmpty ? { passwordEmpty: true } : {}),
+        ...(rollback.textBoxAppearanceOutputPath === undefined
+            ? {}
+            : { textBoxAppearanceOutputPath: rollback.textBoxAppearanceOutputPath }),
+        ...(rollback.pageImageOutputPath === undefined ? {} : { pageImageOutputPath: rollback.pageImageOutputPath }),
     };
 }
 
-function toAppendExtentsHost({onSealed: _onSealed, ...host}: IDesktopPageOpsAppendExtentsOption): IDesktopPageOpsAppendExtents {
+function toAppendExtentsHost({ onSealed: _onSealed, ...host }: IDesktopPageOpsAppendExtentsOption): IDesktopPageOpsAppendExtents {
     return host;
 }
 
@@ -669,7 +671,7 @@ function withoutDeferredPartial(data: unknown, rollback: IAbortedWriteRollback):
     if (rollback.deferredCommit === undefined || typeof data !== 'object' || data === null || !('partialPath' in data)) {
         return data;
     }
-    const {partialPath: _partialPath, ...rest} = data as {partialPath?: string};
+    const { partialPath: _partialPath, ...rest } = data as { partialPath?: string };
     return rest;
 }
 
@@ -770,7 +772,7 @@ async function cleanupPrivateTaskScratch(rollback: IAbortedWriteRollback) {
         const taskDir = rollback.privateTaskDir;
         delete rollback.privateTaskDir;
         try {
-            await rm(taskDir, {recursive: true, force: true});
+            await rm(taskDir, { recursive: true, force: true });
         } catch {
             // Best-effort removal; stale managed scratch sweep handles crash leftovers.
         }
@@ -785,7 +787,7 @@ async function cleanupStagedPartials(rollback: IAbortedWriteRollback) {
             // Staging file may not have been created or already renamed.
         }
         try {
-            await rm(getCloneStagingDirPath(rollback.stagedOutputPath), {recursive: true, force: true});
+            await rm(getCloneStagingDirPath(rollback.stagedOutputPath), { recursive: true, force: true });
         } catch {
             // Clone staging directory may not have been created or already removed.
         }
@@ -848,10 +850,10 @@ function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDeskt
             if (task.passwordSnapshot !== undefined) {
                 const privateTaskDir = rollback.privateTaskDir ?? createPrivatePageOpsTaskDir();
                 rollback.privateTaskDir = privateTaskDir;
-                const {passwordFilePath, passwordByteLength} = writePrivatePasswordCarrier(privateTaskDir, task.passwordSnapshot);
+                const { passwordFilePath, passwordByteLength } = writePrivatePasswordCarrier(privateTaskDir, task.passwordSnapshot);
                 task.passwordSnapshot = undefined;
                 rollback.passwordFilePath = passwordFilePath;
-                wireHost = {...host, passwordFilePath, passwordByteLength};
+                wireHost = { ...host, passwordFilePath, passwordByteLength };
             }
             if (rollback.requestJsonPath !== undefined) {
                 lane.worker.postMessage(
@@ -862,7 +864,7 @@ function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDeskt
                         requestJsonByteLength: rollback.requestJsonByteLength,
                         host: wireHost,
                     },
-                    {requestId: id},
+                    { requestId: id },
                 );
                 return;
             }
@@ -870,7 +872,7 @@ function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDeskt
             if (spilledBytes !== null) {
                 const privateTaskDir = rollback.privateTaskDir ?? createPrivatePageOpsTaskDir();
                 rollback.privateTaskDir = privateTaskDir;
-                const {requestJsonPath, requestJsonByteLength} = writePrivateRequestJsonCarrier(privateTaskDir, spilledBytes);
+                const { requestJsonPath, requestJsonByteLength } = writePrivateRequestJsonCarrier(privateTaskDir, spilledBytes);
                 rollback.requestJsonPath = requestJsonPath;
                 rollback.requestJsonByteLength = requestJsonByteLength;
                 lane.worker.postMessage(
@@ -881,16 +883,16 @@ function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDeskt
                         requestJsonByteLength,
                         host: wireHost,
                     },
-                    {requestId: id},
+                    { requestId: id },
                 );
                 return;
             }
-            lane.worker.postMessage({id, request: workerRequest, host: wireHost}, {requestId: id});
+            lane.worker.postMessage({ id, request: workerRequest, host: wireHost }, { requestId: id });
         },
         rollback: () => rollbackAbortedWrite(rollback),
         discard: () => cleanupStagedPartials(rollback),
         onReply(reply: TWorkerReply, dispatch) {
-            const {job} = task;
+            const { job } = task;
             if (reply.kind !== task.request.kind) {
                 void dispatch.fail(new Error(`evb-pdf-page-ops worker answered ${String(reply.kind)} for ${task.request.kind}`), true);
                 return;
@@ -924,7 +926,7 @@ function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDeskt
                 const expectedAppearancePath = rollback.textBoxAppearanceOutputPath;
                 const expectedPageImagePath = rollback.pageImageOutputPath;
                 const rawReplyData = withoutDeferredPartial(reply.data, rollback);
-                const {appendExtent} = reply;
+                const { appendExtent } = reply;
                 dispatch.commit(shouldRetire, async () => {
                     try {
                         if (
@@ -972,7 +974,7 @@ function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDeskt
             } else if (reply.appendReplayReady === true && host.appendExtents?.allowTail && !shouldRetire && !job.didTrap) {
                 try {
                     dispatch.assertCurrent();
-                    host = {...host, appendExtents: {...host.appendExtents, allowTail: false}};
+                    host = { ...host, appendExtents: { ...host.appendExtents, allowTail: false } };
                     dispatch.repost();
                 } catch (error) {
                     void dispatch.fail(error, true);
@@ -1003,7 +1005,7 @@ const pageOpsWorkerPool = createDesktopWasmWorkerPool<IPageOpsTask, unknown>({
     shutdownMessage: 'PDF page-ops worker pool shut down',
     // A close pinned to a busy session holder must not block other requests.
     order: 'scan',
-    targetGoneResult: {closed: true},
+    targetGoneResult: { closed: true },
     resources: (task) => resolvePageOpsWasmResources(task.request),
     assertHeldLease(task, lease) {
         const required = resolvePageOpsWasmResources(task.request).estimatedResidentBytes;
@@ -1048,24 +1050,24 @@ function runPageOpsJob(
     let requestSnapshot: TDesktopPageOpsRequest;
     try {
         requestSnapshot = structuredClone(
-            request.kind === 'decrypt' ? {kind: request.kind, inputPath: request.inputPath, outputPath: request.outputPath} : request,
+            request.kind === 'decrypt' ? { kind: request.kind, inputPath: request.inputPath, outputPath: request.outputPath } : request,
         );
     } catch (error) {
         passwordSnapshot?.fill(0);
         return Promise.reject(error);
     }
     if (requestSnapshot.kind === 'decodePageImage') {
-        const parsed = v.safeParse(PDF_PAGE_IMAGE_REQUEST_SCHEMA, requestSnapshot.request, {abortEarly: true});
+        const parsed = v.safeParse(PDF_PAGE_IMAGE_REQUEST_SCHEMA, requestSnapshot.request, { abortEarly: true });
         if (!parsed.success) {
             return Promise.reject(new PdfPageOpsNativeError('invalid-request', 'Invalid decode-page-image request'));
         }
-        requestSnapshot = {kind: 'decodePageImage', inputPath: requestSnapshot.inputPath, request: parsed.output};
+        requestSnapshot = { kind: 'decodePageImage', inputPath: requestSnapshot.inputPath, request: parsed.output };
     } else if (requestSnapshot.kind === 'readViewerData') {
-        const parsed = v.safeParse(PDF_VIEWER_QUERY_SCHEMA, requestSnapshot.query, {abortEarly: true});
+        const parsed = v.safeParse(PDF_VIEWER_QUERY_SCHEMA, requestSnapshot.query, { abortEarly: true });
         if (!parsed.success) {
             return Promise.reject(new PdfPageOpsNativeError('invalid-request', 'Invalid read-viewer-data query'));
         }
-        requestSnapshot = {kind: 'readViewerData', inputPath: requestSnapshot.inputPath, query: parsed.output};
+        requestSnapshot = { kind: 'readViewerData', inputPath: requestSnapshot.inputPath, query: parsed.output };
     }
     let appendExtents: IDesktopPageOpsAppendExtentsOption | undefined;
     if (options.appendExtents !== undefined) {
@@ -1073,13 +1075,13 @@ function runPageOpsJob(
             passwordSnapshot?.fill(0);
             return Promise.reject(new PdfPageOpsNativeError('invalid-request', `${request.kind} cannot write append extents`));
         }
-        appendExtents = {...structuredClone(toAppendExtentsHost(options.appendExtents)), onSealed: options.appendExtents.onSealed};
+        appendExtents = { ...structuredClone(toAppendExtentsHost(options.appendExtents)), onSealed: options.appendExtents.onSealed };
     }
-    const {sessionKey, closeSessionKey} = getWorkerSessionKeys(requestSnapshot);
+    const { sessionKey, closeSessionKey } = getWorkerSessionKeys(requestSnapshot);
     const startedAt = Date.now();
     const createTask = (targetLane?: IDesktopWasmLane): IPageOpsTask => ({
         ...pageOpsWorkerPool.createTaskLease(wasmPath, options, job, startedAt),
-        ...(targetLane === undefined ? {} : {targetLane}),
+        ...(targetLane === undefined ? {} : { targetLane }),
         request: requestSnapshot,
         passwordSnapshot,
         passwordEmpty,
@@ -1100,7 +1102,7 @@ function runPageOpsJob(
     const holders = [...pageOpsWorkerPool.lanes].filter(
         (lane) => lane.memory.broker === broker && !lane.closed && lane.wasmPath === wasmPath && lane.sessions.has(closeSessionKey),
     );
-    return holders.length === 0 ? Promise.resolve({closed: true}) : closeSessionHolders(holders, closeSessionKey, options, createTask);
+    return holders.length === 0 ? Promise.resolve({ closed: true }) : closeSessionHolders(holders, closeSessionKey, options, createTask);
 }
 
 /**
@@ -1114,7 +1116,7 @@ async function closeSessionHolders(
     options: IRunDesktopPageOpsWasmOptions,
     createTask: (targetLane: IDesktopWasmLane) => IPageOpsTask,
 ): Promise<unknown> {
-    let failure: {error: unknown} | undefined;
+    let failure: { error: unknown } | undefined;
     let groupCanceled = false;
     const unregister =
         options.cancelGroup === undefined
@@ -1139,7 +1141,7 @@ async function closeSessionHolders(
                 await pageOpsWorkerPool.run(task);
             } catch (error) {
                 if (failure === undefined) {
-                    failure = {error};
+                    failure = { error };
                 } else {
                     const unproven = getUnprovenNativeTerminationDetail(error);
                     if (unproven !== undefined) {
@@ -1162,7 +1164,7 @@ async function closeSessionHolders(
     if (failure !== undefined) {
         throw failure.error;
     }
-    return {closed: true};
+    return { closed: true };
 }
 
 /**
@@ -1211,9 +1213,9 @@ export async function probeDesktopPageOpsRasterCapabilities(wasmPath: string, id
                 return error;
             }
             if (isDesktopEngineHostError(error)) {
-                return new WorkerTaskError(createWorkerTaskErrorFrame(error), {cause: error});
+                return new WorkerTaskError(createWorkerTaskErrorFrame(error), { cause: error });
             }
-            return new Error(`evb-pdf-page-ops worker failed to start: ${getErrorMessage(error)}`, {cause: error});
+            return new Error(`evb-pdf-page-ops worker failed to start: ${getErrorMessage(error)}`, { cause: error });
         },
         createWorkerExitError: (code) => new Error(`evb-pdf-page-ops worker exited unexpectedly with code ${code}`),
         decodeResult: (data) => (typeof data === 'boolean' ? data : null),

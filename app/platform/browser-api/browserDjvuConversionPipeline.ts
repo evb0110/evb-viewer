@@ -1,48 +1,48 @@
-import {isAbortError} from '@contracts/isAbortError';
-import {getErrorMessage} from '@app/utils/error';
-import {uniq} from 'es-toolkit/array';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import {pageNumberToPageIndex, requirePageNumber} from '@contracts/pageNumbers';
-import type {IDjvuConvertOptions, IDjvuInfo, IDjvuPageSize, IDjvuProgress, IDjvuSizeEstimate} from '@contracts/electronApiDjvu';
-import type {THostResourceTier} from '@contracts/hostResourceProfile';
+import { isAbortError } from '@contracts/isAbortError';
+import { getErrorMessage } from '@app/utils/error';
+import { uniq } from 'es-toolkit/array';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import { pageNumberToPageIndex, requirePageNumber } from '@contracts/pageNumbers';
+import type { IDjvuConvertOptions, IDjvuInfo, IDjvuPageSize, IDjvuProgress, IDjvuSizeEstimate } from '@contracts/electronApiDjvu';
+import type { THostResourceTier } from '@contracts/hostResourceProfile';
 import {
     getDjvuCompactFidelity,
     normalizeDjvuPdfSubsample,
     resolveDjvuCompactFidelityPreset,
     resolveDjvuPdfExportStrategy,
 } from '@contracts/djvuConversionPolicy';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {createJobId, type TJobId} from '@contracts/shared';
-import {browserDocumentStore, isBrowserDocumentRef} from '@app/platform/browserDocumentStore';
-import type {IDjvuOutlineRawItem, IDjvuWorker} from '@app/platform/browser-api/browserDjvuWorkerClient';
-import {createDjvuWorkerFromPath, getDjvuWorkerPageSizes} from '@app/platform/browser-api/createDjvuWorkerFromPath';
-import {browserDjvuPagesMayHaveText, detectBrowserDjvuHasText} from '@app/platform/browser-api/detectBrowserDjvuHasText';
-import {yieldToBrowser} from '@app/utils/yieldToBrowser';
-import {buildBrowserDjvuCompactPage} from '@app/platform/browser-api/buildBrowserDjvuCompactPage';
-import {BrowserLogger} from '@app/utils/browserLogger';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { createJobId, type TJobId } from '@contracts/shared';
+import { browserDocumentStore, isBrowserDocumentRef } from '@app/platform/browserDocumentStore';
+import type { IDjvuOutlineRawItem, IDjvuWorker } from '@app/platform/browser-api/browserDjvuWorkerClient';
+import { createDjvuWorkerFromPath, getDjvuWorkerPageSizes } from '@app/platform/browser-api/createDjvuWorkerFromPath';
+import { browserDjvuPagesMayHaveText, detectBrowserDjvuHasText } from '@app/platform/browser-api/detectBrowserDjvuHasText';
+import { yieldToBrowser } from '@app/utils/yieldToBrowser';
+import { buildBrowserDjvuCompactPage } from '@app/platform/browser-api/buildBrowserDjvuCompactPage';
+import { BrowserLogger } from '@app/utils/browserLogger';
 import {
     decodeFailureReceipt,
     type ExpectedOutcome,
     type ExpectedOutcomeCode,
     type FailureReceipt,
 } from '@contracts/diagnostics/failureReceipt';
-import {runBrowserPdfCombineWorkerRequest} from '@app/platform/browser-api/browserPdfCombineWorkerClient';
-import {resolveBrowserPageLanes} from '@app/platform/browser-api/browserWorkerClient';
-import {createOrderedPdfMerge} from '@app/platform/browser-api/browserPageOpsCore';
-import {runBoundedRasterProducerConsumer} from '@evb/scan-cleanup/core/streamingRasterHandoff';
-import {isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
-import {appendPdfMutationsToBytes} from '@app/platform/browser/pdfPageEngine';
-import {toPdfDateString} from '@app/utils/pdfDate';
-import {toOwnedArrayBuffer} from '@app/platform/browser-api/browserDjvuCanvas';
-import {PdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
+import { runBrowserPdfCombineWorkerRequest } from '@app/platform/browser-api/browserPdfCombineWorkerClient';
+import { resolveBrowserPageLanes } from '@app/platform/browser-api/browserWorkerClient';
+import { createOrderedPdfMerge } from '@app/platform/browser-api/browserPageOpsCore';
+import { runBoundedRasterProducerConsumer } from '@evb/scan-cleanup/core/streamingRasterHandoff';
+import { isBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
+import { appendPdfMutationsToBytes } from '@app/platform/browser/pdfPageEngine';
+import { toPdfDateString } from '@app/utils/pdfDate';
+import { toOwnedArrayBuffer } from '@app/platform/browser-api/browserDjvuCanvas';
+import { PdfCombineCapabilityError } from '@contracts/pdfCombineErrors';
 import {
     createPdfCombineOutputTooLargeError,
     isPdfCombineOutputTooLargeError,
     PDF_COMBINE_OUTPUT_POLICY,
 } from '@contracts/pdfCombineOutputPolicy';
-import {BROWSER_PAGE_OPS_MAX_REQUEST_BYTES} from '@contracts/browserPageOpsLimits';
-import {getRawElectronPlatformApi} from '@app/utils/electronPlatformBridge';
-import type {IBrowserPdfCombineWasmPageSpec} from '@contracts/browserPdfCombineWorker';
+import { BROWSER_PAGE_OPS_MAX_REQUEST_BYTES } from '@contracts/browserPageOpsLimits';
+import { getRawElectronPlatformApi } from '@app/utils/electronPlatformBridge';
+import type { IBrowserPdfCombineWasmPageSpec } from '@contracts/browserPdfCombineWorker';
 import {
     DjvuCanceledError,
     renderDjvuPage,
@@ -114,7 +114,7 @@ function classifyBrowserDjvuExpectedOutcome(error: unknown): ExpectedOutcome | u
 }
 
 function hasNativeDjvuBridge() {
-    const electronApi = getRawElectronPlatformApi() as {djvu?: unknown} | undefined;
+    const electronApi = getRawElectronPlatformApi() as { djvu?: unknown } | undefined;
     const djvu = electronApi?.djvu;
     if (!djvu || typeof djvu !== 'object') {
         return false;
@@ -141,7 +141,7 @@ export function assertBrowserDjvuSource(path: TDocumentRef, operation: TBrowserD
         throw new PdfCombineCapabilityError(
             'native-unavailable',
             `Native DjVu ${operationDescription} capability is unavailable for desktop path: ${path}`,
-            {operation: `djvu-${operation}`},
+            { operation: `djvu-${operation}` },
         );
     }
 }
@@ -520,14 +520,14 @@ async function buildDjvuPdfWithWasm(options: {
                     const page = await options.buildPageSpec(worker, outputPage, pageSignal);
                     routes.set(page.route, (routes.get(page.route) ?? 0) + 1);
                     // The foreground conversion waits for this combine while its DjVu workers stay resident.
-                    const {data} = await runBrowserPdfCombineWorkerRequest(
+                    const { data } = await runBrowserPdfCombineWorkerRequest(
                         'combinePdfs',
                         {
                             inputs: [],
-                            wasmImagePreprocessing: {pageSpecs: [page.spec]},
+                            wasmImagePreprocessing: { pageSpecs: [page.spec] },
                         },
                         pageSignal,
-                        {priority: 'interactive'},
+                        { priority: 'interactive' },
                     );
                     return {
                         staged: data,
@@ -707,7 +707,7 @@ export async function runBrowserDjvuConversion(
     options: IDjvuConvertOptions,
     pageNumbers?: readonly number[],
     // Only a caller that presents the source-text notice pays for the page scan.
-    {reportSourceText = false}: {reportSourceText?: boolean} = {},
+    { reportSourceText = false }: { reportSourceText?: boolean } = {},
 ) {
     const jobId: TJobId = options.jobId ?? createJobId('djvu-convert');
     const abortController = createDjvuJob(jobId);
@@ -715,7 +715,7 @@ export async function runBrowserDjvuConversion(
     const reportProgress = (phase: IDjvuProgress['phase'], percent: number) =>
         emitProgress({
             jobId,
-            ...(options.requestId ? {requestId: options.requestId} : {}),
+            ...(options.requestId ? { requestId: options.requestId } : {}),
             documentRef: djvuPath,
             phase,
             percent,
@@ -733,7 +733,7 @@ export async function runBrowserDjvuConversion(
         }
 
         reportProgress('loading', 0);
-        const worker = await createDjvuWorkerFromPath(djvuPath, {signal: abortController.signal, priority: 'batch'});
+        const worker = await createDjvuWorkerFromPath(djvuPath, { signal: abortController.signal, priority: 'batch' });
         attachDjvuJobWorker(jobId, worker);
         throwIfCanceled(abortController.signal);
         const pageSizes = await getDjvuWorkerPageSizes(worker);
@@ -808,7 +808,7 @@ export async function runBrowserDjvuConversion(
             reportProgress('bookmarks', 95);
         };
         const createRenderWorker = async () => {
-            const renderWorker = await createDjvuWorkerFromPath(djvuPath, {signal: abortController.signal, priority: 'batch'});
+            const renderWorker = await createDjvuWorkerFromPath(djvuPath, { signal: abortController.signal, priority: 'batch' });
             attachDjvuJobWorker(jobId, renderWorker);
             return renderWorker;
         };
@@ -872,7 +872,7 @@ export async function runBrowserDjvuConversion(
             pdfPath,
             jobId,
             pageSizes: pages.map((page) => page.metrics),
-            ...(hasSourceText ? {notice: 'source-text-not-preserved' as const} : {}),
+            ...(hasSourceText ? { notice: 'source-text-not-preserved' as const } : {}),
         };
     } catch (error) {
         const expected = classifyBrowserDjvuExpectedOutcome(error);
@@ -887,7 +887,7 @@ export async function runBrowserDjvuConversion(
 
         const failure =
             getBrowserDjvuFailureReceipt(error) ??
-            BrowserLogger.error('djvu-browser', 'DjVu conversion failed', error, {code: 'RENDERER_DJVU_OPERATION_FAILED'});
+            BrowserLogger.error('djvu-browser', 'DjVu conversion failed', error, { code: 'RENDERER_DJVU_OPERATION_FAILED' });
         return {
             success: false as const,
             jobId,
@@ -902,12 +902,12 @@ export async function runBrowserDjvuConversion(
 export function cancelBrowserDjvuConversion(jobId: string) {
     const job = activeJobs.get(jobId);
     if (!job) {
-        return {canceled: false};
+        return { canceled: false };
     }
 
     job.abortController.abort();
     cleanupDjvuJob(jobId);
-    return {canceled: true};
+    return { canceled: true };
 }
 
 export function onBrowserDjvuConversionProgress(callback: (progress: IDjvuProgress) => void) {

@@ -1,25 +1,25 @@
 import * as v from 'valibot';
-import {PDF_ANNOTATION_INDEX_SIDECAR_HEADER_SCHEMA} from '@contracts/pdfAnnotationParseSchemas';
-import {createReadStream} from 'node:fs';
-import {isRecord} from '@contracts/runtimeGuards';
-import {createScanCleanupSidecarProtocolHandler} from '@evb/scan-cleanup/core/createScanCleanupSidecarProtocolHandler';
-import {rename} from 'fs/promises';
-import {join} from 'path';
-import type {TQpdfPageSelection} from '@contracts/qpdfCommand';
+import { PDF_ANNOTATION_INDEX_SIDECAR_HEADER_SCHEMA } from '@contracts/pdfAnnotationParseSchemas';
+import { createReadStream } from 'node:fs';
+import { isRecord } from '@contracts/runtimeGuards';
+import { createScanCleanupSidecarProtocolHandler } from '@evb/scan-cleanup/core/createScanCleanupSidecarProtocolHandler';
+import { rename } from 'fs/promises';
+import { join } from 'path';
+import type { TQpdfPageSelection } from '@contracts/qpdfCommand';
 import type {
     TScanCleanupLog,
     IRunScanCleanupPipelineDependencies,
     IScanCleanupWorkerPaths,
     IScanCleanupRunCommandOptions,
 } from '@evb/scan-cleanup/core/types';
-import type {IScanCleanupRenderedOutput} from '@evb/scan-cleanup/core/scanCleanupOutputComposition';
+import type { IScanCleanupRenderedOutput } from '@evb/scan-cleanup/core/scanCleanupOutputComposition';
 import {
     buildScanCleanupPageOpsInstructions,
     isScanCleanupCliFallbackSentinel,
     toLegacyScanCleanupPageOpsInstructions,
 } from '@evb/scan-cleanup/core/compactManifest';
-import type {IScanCleanupTextLayerPlan} from '@evb/scan-cleanup/core/sourceTextLayer';
-import {ScanCleanupContractError, ScanCleanupNativeToolUnavailableError} from '@evb/scan-cleanup/core/errors';
+import type { IScanCleanupTextLayerPlan } from '@evb/scan-cleanup/core/sourceTextLayer';
+import { ScanCleanupContractError, ScanCleanupNativeToolUnavailableError } from '@evb/scan-cleanup/core/errors';
 
 export const SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS = 10 * 60 * 1000;
 
@@ -51,13 +51,13 @@ async function assertSourceAnnotationsHaveGeometry(
         paths.qpdfBinary,
         {
             command: 'assemble-pages',
-            pages: [{source: 'file', inputPath: preparedPdfPath, range: pages.join(',')}],
+            pages: [{ source: 'file', inputPath: preparedPdfPath, range: pages.join(',') }],
             outputPath: sourcePagesPath,
         },
         {
             signal,
             log,
-            ...(onTerminationProof === undefined ? {} : {onTerminationProof}),
+            ...(onTerminationProof === undefined ? {} : { onTerminationProof }),
             commandLabel: 'qpdf(scan-cleanup:refused-annotation-pages)',
             timeoutMs: SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS,
         },
@@ -67,15 +67,15 @@ async function assertSourceAnnotationsHaveGeometry(
     const sidecarPath = join(scratch, 'source-annotations.jsonl');
     await dependencies.runPageOps(
         paths.pdfPageOpsBinary,
-        {kind: 'annotationNameIndex', inputPath: sourcePagesPath, outputPath: sidecarPath},
+        { kind: 'annotationNameIndex', inputPath: sourcePagesPath, outputPath: sidecarPath },
         {
             signal,
             commandLabel: 'evb-pdf-page-ops(annotation-index:scan-cleanup)',
             timeoutMs: SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS,
-            ...(onTerminationProof === undefined ? {} : {onTerminationProof}),
+            ...(onTerminationProof === undefined ? {} : { onTerminationProof }),
         },
     );
-    const source = createReadStream(sidecarPath, {signal});
+    const source = createReadStream(sidecarPath, { signal });
     let protocolError: Error | undefined;
     const protocol = createScanCleanupSidecarProtocolHandler({
         stdout: source,
@@ -156,20 +156,20 @@ export async function overlayScanCleanupTextLayer(
     }
     const textLayerPdfPath = join(scratch, 'text-layer-cleaned.pdf');
     const stampHex = paths.provenanceStampSupport === false ? undefined : provenanceStampHex;
-    const {report} = await dependencies.runPageOps(
+    const { report } = await dependencies.runPageOps(
         paths.pdfPageOpsBinary,
         {
             kind: 'overlayText',
             inputPath: stagedPdfPath,
             sourcePath: preparedPdfPath,
             outputPath: textLayerPdfPath,
-            instructions: {pages: [...pages], ...(stampHex === undefined ? {} : {provenanceStampHex: stampHex})},
+            instructions: { pages: [...pages], ...(stampHex === undefined ? {} : { provenanceStampHex: stampHex }) },
         },
         {
             signal,
             commandLabel: 'evb-pdf-page-ops(overlay-text:scan-cleanup)',
             timeoutMs: SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS,
-            ...(onTerminationProof === undefined ? {} : {onTerminationProof}),
+            ...(onTerminationProof === undefined ? {} : { onTerminationProof }),
         },
     );
     await rename(textLayerPdfPath, stagedPdfPath);
@@ -219,7 +219,7 @@ export async function assembleWithCompactSourcePages(
                     {
                         cropRect: page.cropRect,
                         contentTransform: page.contentTransform,
-                        ...(page.sourceClipRect ? {sourceClipRect: page.sourceClipRect} : {}),
+                        ...(page.sourceClipRect ? { sourceClipRect: page.sourceClipRect } : {}),
                     },
                 ],
             })),
@@ -238,7 +238,7 @@ export async function assembleWithCompactSourcePages(
                 signal,
                 commandLabel: 'evb-pdf-page-ops(split-pages:compact-scan-cleanup-pages)',
                 timeoutMs: SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS,
-                ...(onTerminationProof === undefined ? {} : {onTerminationProof}),
+                ...(onTerminationProof === undefined ? {} : { onTerminationProof }),
             },
         );
 
@@ -250,7 +250,7 @@ export async function assembleWithCompactSourcePages(
         const flush = () => {
             if (runPrimary !== undefined) {
                 const range = formatQpdfPageRun(runFirst, runLast);
-                selections.push(runPrimary ? {source: 'primary', range} : {source: 'file', inputPath: rasterizedPdfPath, range});
+                selections.push(runPrimary ? { source: 'primary', range } : { source: 'file', inputPath: rasterizedPdfPath, range });
             }
         };
         outputPages.forEach((output, index) => {
@@ -287,7 +287,7 @@ export async function assembleWithCompactSourcePages(
                 commandLabel: 'qpdf(scan-cleanup:retain-compact-source-pages)',
                 timeoutMs: SCAN_CLEANUP_ASSEMBLY_STEP_TIMEOUT_MS,
                 log,
-                ...(onTerminationProof === undefined ? {} : {onTerminationProof}),
+                ...(onTerminationProof === undefined ? {} : { onTerminationProof }),
             },
         );
         log(

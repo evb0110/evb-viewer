@@ -1,6 +1,6 @@
-import {describe, expect, it} from 'vitest';
-import {getPointMinMaxBounds} from '@app/modules/pdf-viewer/engine/pdf-shape-resize/getPointMinMaxBounds';
-import {toShapeRect} from '@app/modules/pdf-viewer/engine/pdf-shape-resize/toShapeRect';
+import { describe, expect, it } from 'vitest';
+import { getPointMinMaxBounds } from '@app/modules/pdf-viewer/engine/pdf-shape-resize/getPointMinMaxBounds';
+import { toShapeRect } from '@app/modules/pdf-viewer/engine/pdf-shape-resize/toShapeRect';
 
 describe('pdfShapeResize', () => {
     it('enforces minSize 0.01 for degenerate single-point shapes via toShapeRect', () => {

@@ -1,7 +1,7 @@
-import type {IDocumentStore} from './documentDirectory';
-import {decodeManifest, DOCUMENTS_DIR, type IManifest, isDirty, isOpenOnlyManifest, MANIFEST_NAME, STORE_ID_PATTERN} from './manifest';
-import type {IStorePort} from './storePort';
-import {checkpointWindowId, type IUnreadableEntry, readWorkspaceCheckpoints, WORKSPACES_DIR} from './workspaceCheckpoint';
+import type { IDocumentStore } from './documentDirectory';
+import { decodeManifest, DOCUMENTS_DIR, type IManifest, isDirty, isOpenOnlyManifest, MANIFEST_NAME, STORE_ID_PATTERN } from './manifest';
+import type { IStorePort } from './storePort';
+import { checkpointWindowId, type IUnreadableEntry, readWorkspaceCheckpoints, WORKSPACES_DIR } from './workspaceCheckpoint';
 
 /**
  * Removes the document directories nothing needs and returns the unsaved ones no window holds, for the recovery
@@ -35,13 +35,13 @@ export async function readDirectoryManifest(
         if (listed !== null && !listed.includes(MANIFEST_NAME)) {
             return undefined;
         }
-        unreadable.push({path, directory: id, error});
+        unreadable.push({ path, directory: id, error });
         return null;
     }
 }
 
 export async function collectDocuments(store: IDocumentStore, hold: (id: string) => Promise<(() => void) | null>) {
-    const {port} = store;
+    const { port } = store;
     const workspaceEntries = await port.list(WORKSPACES_DIR);
     let removedStaleWorkspaceEntry = false;
     for (const name of workspaceEntries) {
@@ -102,5 +102,5 @@ export async function collectDocuments(store: IDocumentStore, hold: (id: string)
             await port.remove(`${SIGNED_ORIGINALS_DIR}/${name}`).catch(() => undefined);
         }
     }
-    return {removed, unsaved, held, unreadable};
+    return { removed, unsaved, held, unreadable };
 }

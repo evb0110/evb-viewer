@@ -1,6 +1,6 @@
-import type {IAnnotationCommentSummary} from '@app/types/annotations';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {requireEpochMs} from '@contracts/timestamps';
+import type { IAnnotationCommentSummary } from '@app/types/annotations';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { requireEpochMs } from '@contracts/timestamps';
 
 export function createComment(overrides: Partial<IAnnotationCommentSummary> = {}): IAnnotationCommentSummary {
     return {

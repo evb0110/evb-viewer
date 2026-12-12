@@ -1,11 +1,11 @@
 import '@tests/helpers/pdfjsNodeOracleDomPolyfill';
-import {resolve} from 'node:path';
-import {describe, expect, it, vi} from 'vitest';
-import {getDocument} from 'pdfjs-dist/legacy/build/pdf.mjs';
-import {createPdfjsNodeDocumentOptions} from '@tests/helpers/pdfjsNodeOracleOptions';
-import {readPdfPageText, resolvePdfPageCropStatus, type IPdfPageTextSource} from '@pdf-core/pdfPageText';
-import {canAttachWordsToCanonicalText} from '@pdf-core/pdfTextGeometry';
-import {assembleSearchablePageTextItems} from '@pdf-core/pdfSearchAlgorithms';
+import { resolve } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { createPdfjsNodeDocumentOptions } from '@tests/helpers/pdfjsNodeOracleOptions';
+import { readPdfPageText, resolvePdfPageCropStatus, type IPdfPageTextSource } from '@pdf-core/pdfPageText';
+import { canAttachWordsToCanonicalText } from '@pdf-core/pdfTextGeometry';
+import { assembleSearchablePageTextItems } from '@pdf-core/pdfSearchAlgorithms';
 import {
     coalesceMirroredRtlTextContent,
     coalesceMirroredRtlTextLayerItems,
@@ -70,17 +70,17 @@ async function openFixtureDocument(relativePath: string) {
 
 describe('P2-03 catalog reading order, tagged-table veto, and canonical visible projections', () => {
     it('reorders six two-column pitches (10 to 16 pt) into authored A-then-B column sequence', async () => {
-        const {doc, destroy} = await openFixtureDocument('tests/fixtures/pdf-text/two-col-six-pitches.pdf');
+        const { doc, destroy } = await openFixtureDocument('tests/fixtures/pdf-text/two-col-six-pitches.pdf');
         try {
             expect(doc.numPages).toBe(6);
             const expectedLines = [
-                ...Array.from({length: 12}, (_, index) => `A${String(index + 1).padStart(2, '0')} The author writes a full sentence.`),
-                ...Array.from({length: 12}, (_, index) => `B${String(index + 1).padStart(2, '0')} The author writes a full sentence.`),
+                ...Array.from({ length: 12 }, (_, index) => `A${String(index + 1).padStart(2, '0')} The author writes a full sentence.`),
+                ...Array.from({ length: 12 }, (_, index) => `B${String(index + 1).padStart(2, '0')} The author writes a full sentence.`),
             ].join('\n');
 
             for (let pageNumber = 1; pageNumber <= 6; pageNumber += 1) {
                 const page = await doc.getPage(pageNumber);
-                const result = await readPdfPageText(page as unknown as IPdfPageTextSource, {purpose: 'catalog'});
+                const result = await readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'catalog' });
                 expect(result, `pitch page ${pageNumber}`).toEqual({
                     status: 'available',
                     text: expectedLines,
@@ -93,7 +93,7 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
     });
 
     it('reorders two- and three-column bands with title, caption, and footnote while keeping the 5-row numeric table row-paired', async () => {
-        const {doc, destroy} = await openFixtureDocument('tests/fixtures/pdf-text/layout-bands.pdf');
+        const { doc, destroy } = await openFixtureDocument('tests/fixtures/pdf-text/layout-bands.pdf');
         try {
             expect(doc.numPages).toBe(3);
 
@@ -102,10 +102,10 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
                 [2, 3],
             ] as const) {
                 const page = await doc.getPage(pageNumber);
-                const result = await readPdfPageText(page as unknown as IPdfPageTextSource, {purpose: 'catalog'});
-                const expectedBody = Array.from({length: columnCount}, (_, col) =>
+                const result = await readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'catalog' });
+                const expectedBody = Array.from({ length: columnCount }, (_, col) =>
                     Array.from(
-                        {length: 12},
+                        { length: 12 },
                         (_, row) => `${String.fromCharCode(65 + col)}${String(row + 1).padStart(2, '0')} with several words here.`,
                     ),
                 ).flat();
@@ -125,7 +125,7 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
             // 5-row numeric table stays row-paired (not reordered).
             const numericPage = await doc.getPage(3);
             const numericSpy = vi.spyOn(numericPage, 'getStructTree');
-            const numericResult = await readPdfPageText(numericPage as unknown as IPdfPageTextSource, {purpose: 'catalog'});
+            const numericResult = await readPdfPageText(numericPage as unknown as IPdfPageTextSource, { purpose: 'catalog' });
             expect(numericResult).toEqual({
                 status: 'available',
                 text: ['Species Count Year', 'Oak 14 2024', 'Pine 22 2025', 'Ash 15 2026', 'Elm 11 2027'].join('\n'),
@@ -143,36 +143,42 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
         try {
             // Page 1: 12 rows with touching (o) + /ActualText (ffi) + (ce) and logical 123 עולם abc.
             const p1 = await adversarial.doc.getPage(1);
-            const r1 = await readPdfPageText(p1 as unknown as IPdfPageTextSource, {purpose: 'catalog'});
+            const r1 = await readPdfPageText(p1 as unknown as IPdfPageTextSource, { purpose: 'catalog' });
             expect(r1).toEqual({
                 status: 'available',
                 text: [
-                    ...Array.from({length: 12}, (_, index) => `A${String(index + 1).padStart(2, '0')} at the office again`),
-                    ...Array.from({length: 12}, (_, index) => `B${String(index + 1).padStart(2, '0')} says these words 123 עולם abc`),
+                    ...Array.from({ length: 12 }, (_, index) => `A${String(index + 1).padStart(2, '0')} at the office again`),
+                    ...Array.from({ length: 12 }, (_, index) => `B${String(index + 1).padStart(2, '0')} says these words 123 עולם abc`),
                 ].join('\n'),
             });
             p1.cleanup();
 
             // Page 2: 5 pt staggered two-column prose.
             const p2 = await adversarial.doc.getPage(2);
-            const r2 = await readPdfPageText(p2 as unknown as IPdfPageTextSource, {purpose: 'catalog'});
+            const r2 = await readPdfPageText(p2 as unknown as IPdfPageTextSource, { purpose: 'catalog' });
             expect(r2).toEqual({
                 status: 'available',
                 text: [
-                    ...Array.from({length: 12}, (_, index) => `A${String(index + 1).padStart(2, '0')} The author writes a full sentence.`),
-                    ...Array.from({length: 12}, (_, index) => `B${String(index + 1).padStart(2, '0')} The author writes a full sentence.`),
+                    ...Array.from(
+                        { length: 12 },
+                        (_, index) => `A${String(index + 1).padStart(2, '0')} The author writes a full sentence.`,
+                    ),
+                    ...Array.from(
+                        { length: 12 },
+                        (_, index) => `B${String(index + 1).padStart(2, '0')} The author writes a full sentence.`,
+                    ),
                 ].join('\n'),
             });
             p2.cleanup();
 
             // Page 3: untagged prose table emits column-major (D12).
             const p3 = await adversarial.doc.getPage(3);
-            const r3 = await readPdfPageText(p3 as unknown as IPdfPageTextSource, {purpose: 'catalog'});
+            const r3 = await readPdfPageText(p3 as unknown as IPdfPageTextSource, { purpose: 'catalog' });
             expect(r3).toEqual({
                 status: 'available',
                 text: [
-                    ...Array.from({length: 12}, () => 'Approval condition includes prior consent'),
-                    ...Array.from({length: 12}, () => 'Review response requires signed notice'),
+                    ...Array.from({ length: 12 }, () => 'Approval condition includes prior consent'),
+                    ...Array.from({ length: 12 }, () => 'Review response requires signed notice'),
                 ].join('\n'),
             });
             p3.cleanup();
@@ -184,11 +190,11 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
         const tagged = await openFixtureDocument('tests/fixtures/pdf-text/tagged-prose-table.pdf');
         try {
             const page = await tagged.doc.getPage(1);
-            const result = await readPdfPageText(page as unknown as IPdfPageTextSource, {purpose: 'catalog'});
+            const result = await readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'catalog' });
             expect(result).toEqual({
                 status: 'available',
                 text: Array.from(
-                    {length: 12},
+                    { length: 12 },
                     () => 'Approval condition includes prior consent Review response requires signed notice',
                 ).join('\n'),
             });
@@ -202,8 +208,8 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
         const generated = await openFixtureDocument('tests/fixtures/electron/generated-text.pdf');
         try {
             const page = await generated.doc.getPage(1);
-            const catalog = await readPdfPageText(page as unknown as IPdfPageTextSource, {purpose: 'catalog'});
-            const visibleWithoutBoxes = await readPdfPageText(page as unknown as IPdfPageTextSource, {purpose: 'visible-search'});
+            const catalog = await readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'catalog' });
+            const visibleWithoutBoxes = await readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'visible-search' });
             const visibleWithBoxes = await readPdfPageText(page as unknown as IPdfPageTextSource, {
                 purpose: 'visible-search',
                 includeWordBoxes: true,
@@ -240,7 +246,7 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
             expect(forms.doc.numPages).toBe(2);
             for (const pageNumber of [1, 2]) {
                 const page = await forms.doc.getPage(pageNumber);
-                const visibleWithoutBoxes = await readPdfPageText(page as unknown as IPdfPageTextSource, {purpose: 'visible-search'});
+                const visibleWithoutBoxes = await readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'visible-search' });
                 const visibleWithBoxes = await readPdfPageText(page as unknown as IPdfPageTextSource, {
                     purpose: 'visible-search',
                     includeWordBoxes: true,
@@ -264,7 +270,7 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
         const s2 = await openFixtureDocument('tests/fixtures/pdf-text/s2-crop-boundary.pdf');
         try {
             const p1 = await s2.doc.getPage(1);
-            const p1WithoutBoxes = await readPdfPageText(p1 as unknown as IPdfPageTextSource, {purpose: 'visible-search'});
+            const p1WithoutBoxes = await readPdfPageText(p1 as unknown as IPdfPageTextSource, { purpose: 'visible-search' });
             const p1WithBoxes = await readPdfPageText(p1 as unknown as IPdfPageTextSource, {
                 purpose: 'visible-search',
                 includeWordBoxes: true,
@@ -280,7 +286,7 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
             p1.cleanup();
 
             const p2 = await s2.doc.getPage(2);
-            const p2WithoutBoxes = await readPdfPageText(p2 as unknown as IPdfPageTextSource, {purpose: 'visible-search'});
+            const p2WithoutBoxes = await readPdfPageText(p2 as unknown as IPdfPageTextSource, { purpose: 'visible-search' });
             const p2WithBoxes = await readPdfPageText(p2 as unknown as IPdfPageTextSource, {
                 purpose: 'visible-search',
                 includeWordBoxes: true,
@@ -298,17 +304,21 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
         }
 
         // MediaBox 100.75 vs CropBox 100.499 and all four fractional edges.
-        expect(resolvePdfPageCropStatus({x: 0, y: 0, width: 100.75, height: 200}, {x: 0, y: 0, width: 100.499, height: 200})).toBe(
+        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 100.75, height: 200 }, { x: 0, y: 0, width: 100.499, height: 200 })).toBe(
             'cropped',
         );
-        expect(resolvePdfPageCropStatus({x: 0, y: 0, width: 100, height: 200}, {x: 0.001, y: 0, width: 99.999, height: 200})).toBe(
+        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 100, height: 200 }, { x: 0.001, y: 0, width: 99.999, height: 200 })).toBe(
             'cropped',
         );
-        expect(resolvePdfPageCropStatus({x: 0, y: 0, width: 100, height: 200}, {x: 0, y: 0.001, width: 100, height: 199.999})).toBe(
+        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 100, height: 200 }, { x: 0, y: 0.001, width: 100, height: 199.999 })).toBe(
             'cropped',
         );
-        expect(resolvePdfPageCropStatus({x: 0, y: 0, width: 100, height: 200}, {x: 0, y: 0, width: 99.999, height: 200})).toBe('cropped');
-        expect(resolvePdfPageCropStatus({x: 0, y: 0, width: 100, height: 200}, {x: 0, y: 0, width: 100, height: 199.999})).toBe('cropped');
+        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 100, height: 200 }, { x: 0, y: 0, width: 99.999, height: 200 })).toBe(
+            'cropped',
+        );
+        expect(resolvePdfPageCropStatus({ x: 0, y: 0, width: 100, height: 200 }, { x: 0, y: 0, width: 100, height: 199.999 })).toBe(
+            'cropped',
+        );
     });
 
     it('matches whole-array assembly across 256-item flush boundaries, including RTL mark repair and rejected-item EOL carry', async () => {
@@ -334,7 +344,7 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
                     fontName: 'f1',
                     hasEOL: false,
                 });
-                items.push({str: ' ', dir: 'rtl', transform: [10, 0, 0, 10, 80, y], width: 2, height: 10, fontName: 'f1', hasEOL: false});
+                items.push({ str: ' ', dir: 'rtl', transform: [10, 0, 0, 10, 80, y], width: 2, height: 10, fontName: 'f1', hasEOL: false });
                 items.push({
                     str: '\u05B0\u05E7',
                     dir: 'rtl',
@@ -371,11 +381,11 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
             view: [0, 0, 300, 800],
             getTextContent: async () => ({
                 items,
-                styles: {f1: {fontFamily: 'sans-serif', vertical: false, ascent: 0.8, descent: -0.2}},
+                styles: { f1: { fontFamily: 'sans-serif', vertical: false, ascent: 0.8, descent: -0.2 } },
             }),
         };
 
-        const streamed = await readPdfPageText(page, {purpose: 'visible-search'});
+        const streamed = await readPdfPageText(page, { purpose: 'visible-search' });
         expect(streamed.status).toBe('available');
 
         // Build reference via full unbounded array path.
@@ -406,7 +416,7 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
     });
 
     it('validates complete monotonic operator word mapping and recovers missing explicit spaces once in shared projection (D14)', async () => {
-        const box = (text: string) => ({text, x: 10, y: 10, width: 20, height: 10});
+        const box = (text: string) => ({ text, x: 10, y: 10, width: 20, height: 10 });
         expect(canAttachWordsToCanonicalText('', [box('VISIBLE')])).toBe(false);
         expect(canAttachWordsToCanonicalText('Alpha', [box('Alpha'), box('Extra')])).toBe(false);
         expect(canAttachWordsToCanonicalText('Alpha Beta', [box('Alpha')])).toBe(false);
@@ -419,14 +429,14 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
             view: [0, 0, 300, 200],
             getTextContent: async () => ({
                 items: [
-                    {str: 'Alpha', dir: 'ltr', transform: [10, 0, 0, 10, 10, 100], width: 25, height: 10, hasEOL: false},
-                    {str: '', dir: 'ltr', transform: [10, 0, 0, 10, 35, 100], width: 0, height: 10, hasEOL: false},
-                    {str: 'Beta', dir: 'ltr', transform: [10, 0, 0, 10, 50, 100], width: 20, height: 10, hasEOL: false},
+                    { str: 'Alpha', dir: 'ltr', transform: [10, 0, 0, 10, 10, 100], width: 25, height: 10, hasEOL: false },
+                    { str: '', dir: 'ltr', transform: [10, 0, 0, 10, 35, 100], width: 0, height: 10, hasEOL: false },
+                    { str: 'Beta', dir: 'ltr', transform: [10, 0, 0, 10, 50, 100], width: 20, height: 10, hasEOL: false },
                 ],
                 styles: {},
             }),
         };
-        expect(await readPdfPageText(page, {purpose: 'visible-search'})).toEqual({
+        expect(await readPdfPageText(page, { purpose: 'visible-search' })).toEqual({
             status: 'available',
             text: 'Alpha Beta',
         });
@@ -448,15 +458,15 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
                     ].join('\n');
                 })
                 .join('\n');
-            return buildSyntheticPdf({fontBase: '/Courier', content});
+            return buildSyntheticPdf({ fontBase: '/Courier', content });
         };
 
         // Exact 2.0 em (20 pt) -> admitted, reorders column-major.
-        const exact2EmTask = getDocument({data: buildGutterPdf(20), useWorkerFetch: false, stopAtErrors: true});
+        const exact2EmTask = getDocument({ data: buildGutterPdf(20), useWorkerFetch: false, stopAtErrors: true });
         try {
             const doc = await exact2EmTask.promise;
             const page = await doc.getPage(1);
-            expect(await readPdfPageText(page as unknown as IPdfPageTextSource, {purpose: 'catalog'})).toEqual({
+            expect(await readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'catalog' })).toEqual({
                 status: 'available',
                 text: [...leftRows, ...rightRows].join('\n'),
             });
@@ -466,11 +476,11 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
         }
 
         // 1.9 em (19 pt) -> below 2.0 em threshold, stays row-major.
-        const narrowTask = getDocument({data: buildGutterPdf(19), useWorkerFetch: false, stopAtErrors: true});
+        const narrowTask = getDocument({ data: buildGutterPdf(19), useWorkerFetch: false, stopAtErrors: true });
         try {
             const doc = await narrowTask.promise;
             const page = await doc.getPage(1);
-            expect(await readPdfPageText(page as unknown as IPdfPageTextSource, {purpose: 'catalog'})).toEqual({
+            expect(await readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'catalog' })).toEqual({
                 status: 'available',
                 text: leftRows.map((left, index) => `${left} ${rightRows[index]}`).join('\n'),
             });
@@ -541,13 +551,13 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
             extraObjects,
         });
 
-        const loadingTask = getDocument({data: pdfBytes, useWorkerFetch: false, stopAtErrors: true});
+        const loadingTask = getDocument({ data: pdfBytes, useWorkerFetch: false, stopAtErrors: true });
         try {
             const doc = await loadingTask.promise;
             const page = await doc.getPage(1);
 
             // Confirm PDF.js resolves named /Properties MCIDs identically to inline /MCID dicts.
-            const marked = await page.getTextContent({includeMarkedContent: true});
+            const marked = await page.getTextContent({ includeMarkedContent: true });
             const resolvedIds = marked.items
                 .filter((item) => 'type' in item && item.type === 'beginMarkedContentProps')
                 .map((item) => ('id' in item ? item.id : null));
@@ -555,7 +565,7 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
             expect(resolvedIds.every((id) => typeof id === 'string' && /_mc\d+$/u.test(id))).toBe(true);
 
             // D12 veto fires: tagged table stays row-major instead of reordering column-major.
-            const result = await readPdfPageText(page as unknown as IPdfPageTextSource, {purpose: 'catalog'});
+            const result = await readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'catalog' });
             expect(result).toEqual({
                 status: 'available',
                 text: rows.map(([left, right]) => `${left} ${right}`).join('\n'),
@@ -616,11 +626,11 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
             extraObjects,
         });
 
-        const loadingTask = getDocument({data: oneColTableBesideProse, useWorkerFetch: false, stopAtErrors: true});
+        const loadingTask = getDocument({ data: oneColTableBesideProse, useWorkerFetch: false, stopAtErrors: true });
         try {
             const doc = await loadingTask.promise;
             const page = await doc.getPage(1);
-            const result = await readPdfPageText(page as unknown as IPdfPageTextSource, {purpose: 'catalog'});
+            const result = await readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'catalog' });
             expect(result).toEqual({
                 status: 'available',
                 text: [...leftRows, ...rightRows].join('\n'),
@@ -678,7 +688,7 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
         try {
             const doc = await twoTablesTask.promise;
             const page = await doc.getPage(1);
-            expect(await readPdfPageText(page as unknown as IPdfPageTextSource, {purpose: 'catalog'})).toEqual({
+            expect(await readPdfPageText(page as unknown as IPdfPageTextSource, { purpose: 'catalog' })).toEqual({
                 status: 'available',
                 text: [...leftRows, ...rightRows].join('\n'),
             });
@@ -712,14 +722,14 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
         const rawItems: IPdfTextLayerRawItem[] = [
             glyph('ܕ', 400, 600, 8),
             glyph('̈ܣ', 392, 600, 8),
-            {str: ' ', dir: 'ltr', transform: [-16, 0, 0, 12, 384, 600], width: 8, height: 0, fontName: 'g_d0_f1', hasEOL: false},
+            { str: ' ', dir: 'ltr', transform: [-16, 0, 0, 12, 384, 600], width: 8, height: 0, fontName: 'g_d0_f1', hasEOL: false },
             glyph('ܐ', 376, 600, 8),
-            {str: ' ', dir: 'ltr', transform: [-16, 0, 0, 12, 368, 600], width: 10, height: 0, fontName: 'g_d0_f1', hasEOL: false},
+            { str: ' ', dir: 'ltr', transform: [-16, 0, 0, 12, 368, 600], width: 10, height: 0, fontName: 'g_d0_f1', hasEOL: false },
             glyph('ܠ', 358, 603, 8),
             glyph('ܼܗ', 350, 603, 8),
-            {str: ' ', dir: 'ltr', transform: [-16, 0, 0, 12, 342, 603], width: 8, height: 0, fontName: 'g_d0_f1', hasEOL: false},
+            { str: ' ', dir: 'ltr', transform: [-16, 0, 0, 12, 342, 603], width: 8, height: 0, fontName: 'g_d0_f1', hasEOL: false },
             glyph('.', 334, 603, 8, 'ltr'),
-            {str: '', dir: 'ltr', transform: [-16, 0, 0, 12, 400, 560], width: 0, height: 0, fontName: 'g_d0_f1', hasEOL: true},
+            { str: '', dir: 'ltr', transform: [-16, 0, 0, 12, 400, 560], width: 0, height: 0, fontName: 'g_d0_f1', hasEOL: true },
             // Second line with a 50pt (> 2.5 * 12) column gutter separating two columns.
             glyph('ܡ', 400, 560, 8),
             glyph('ܢ', 392, 560, 8),
@@ -727,7 +737,7 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
             glyph('ܘ', 322, 560, 8),
         ];
 
-        const coalesced = coalesceMirroredRtlTextLayerItems(rawItems, {g_d0_f1: {vertical: false}});
+        const coalesced = coalesceMirroredRtlTextLayerItems(rawItems, { g_d0_f1: { vertical: false } });
         expect(coalesced).toHaveLength(3);
 
         const line1 = coalesced[0] as IPdfTextLayerRawItem;
@@ -749,8 +759,8 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
         expect(col2.transform[4]).toBeCloseTo(314, 4);
 
         // Streaming across chunk boundaries keeps a split mirrored RTL line together.
-        const chunk1 = {items: rawItems.slice(0, 5), styles: {g_d0_f1: {vertical: false}}, lang: null};
-        const chunk2 = {items: rawItems.slice(5), styles: {g_d0_f1: {vertical: false}}, lang: null};
+        const chunk1 = { items: rawItems.slice(0, 5), styles: { g_d0_f1: { vertical: false } }, lang: null };
+        const chunk2 = { items: rawItems.slice(5), styles: { g_d0_f1: { vertical: false } }, lang: null };
         const stream = new ReadableStream({
             start(controller) {
                 controller.enqueue(chunk1);
@@ -761,7 +771,7 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
         const reader = stream.getReader();
         const streamedItems: IPdfTextLayerRawItem[] = [];
         for (;;) {
-            const {value, done} = await reader.read();
+            const { value, done } = await reader.read();
             if (done) {
                 break;
             }
@@ -772,10 +782,10 @@ describe('P2-03 catalog reading order, tagged-table veto, and canonical visible 
         // Non-mirrored visual-order RTL and LTR text passes through by reference without allocation.
         const normalContent = {
             items: [
-                {str: 'שלום', dir: 'rtl', transform: [12, 0, 0, 12, 100, 700], width: 32, height: 12, fontName: 'f1', hasEOL: false},
-                {str: 'Hello', dir: 'ltr', transform: [12, 0, 0, 12, 150, 700], width: 30, height: 12, fontName: 'f1', hasEOL: true},
+                { str: 'שלום', dir: 'rtl', transform: [12, 0, 0, 12, 100, 700], width: 32, height: 12, fontName: 'f1', hasEOL: false },
+                { str: 'Hello', dir: 'ltr', transform: [12, 0, 0, 12, 150, 700], width: 30, height: 12, fontName: 'f1', hasEOL: true },
             ],
-            styles: {f1: {vertical: false}},
+            styles: { f1: { vertical: false } },
             lang: null,
         };
         expect(coalesceMirroredRtlTextContent(normalContent)).toBe(normalContent);

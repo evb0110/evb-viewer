@@ -1,10 +1,15 @@
-import type {IFailurePresentation} from '@app/composables/useFailureToast';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getErrorMessage} from '@app/utils/error';
-import {captureFailureForPresentation} from '@app/utils/failureReporter';
-import {isAbortError} from '@contracts/isAbortError';
-import {isRecord} from '@contracts/runtimeGuards';
-import {getFailureReceipt, isExpectedOutcome, type ExpectedOutcome, type ExpectedOutcomeCode} from '@contracts/diagnostics/failureReceipt';
+import type { IFailurePresentation } from '@app/composables/useFailureToast';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getErrorMessage } from '@app/utils/error';
+import { captureFailureForPresentation } from '@app/utils/failureReporter';
+import { isAbortError } from '@contracts/isAbortError';
+import { isRecord } from '@contracts/runtimeGuards';
+import {
+    getFailureReceipt,
+    isExpectedOutcome,
+    type ExpectedOutcome,
+    type ExpectedOutcomeCode,
+} from '@contracts/diagnostics/failureReceipt';
 export type TAssistantFailureAction =
     | 'refresh'
     | 'install'
@@ -86,14 +91,14 @@ export interface IAssistantFailureOptions {
 export function captureAssistantFailure(error: unknown, options: IAssistantFailureOptions): IFailurePresentation {
     const existingFailure = getFailureReceipt(error);
     const capture = existingFailure
-        ? {failure: existingFailure}
+        ? { failure: existingFailure }
         : captureFailureForPresentation({
               code: 'ASSISTANT_ACTION_FAILED',
               local: {
                   source: options.section ?? 'assistant',
                   message: options.logMessage ?? options.title,
                   cause: error,
-                  data: {action: options.action},
+                  data: { action: options.action },
               },
           });
     const logMessage = options.logMessage ?? options.title;
@@ -103,6 +108,6 @@ export function captureAssistantFailure(error: unknown, options: IAssistantFailu
     return {
         ...capture,
         title: options.title,
-        ...(description.trim().length > 0 ? {description} : {}),
+        ...(description.trim().length > 0 ? { description } : {}),
     };
 }

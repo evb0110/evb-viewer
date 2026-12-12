@@ -1,4 +1,4 @@
-import {isBrowserExtensionPage} from '@app/utils/isBrowserExtensionPage';
+import { isBrowserExtensionPage } from '@app/utils/isBrowserExtensionPage';
 
 interface IResolveAppWindowTitleOptions {
     appTitle: string;
@@ -9,7 +9,7 @@ interface IResolveAppWindowTitleOptions {
 
 const MAX_WINDOW_TITLE_FILE_NAME_LENGTH = 60;
 
-function formatBrowserPageTitle(options: {appName: string; fileName?: string | null}) {
+function formatBrowserPageTitle(options: { appName: string; fileName?: string | null }) {
     const appName = options.appName.trim();
     const fileName = options.fileName?.trim() ?? '';
 
@@ -31,7 +31,7 @@ function truncateWindowTitleFileName(value: string) {
 
     // Whole characters only, so an emoji or accented letter is never cut in half.
     let kept = '';
-    for (const {segment} of new Intl.Segmenter(undefined, {granularity: 'grapheme'}).segment(value)) {
+    for (const { segment } of new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(value)) {
         if (kept.length + segment.length > MAX_WINDOW_TITLE_FILE_NAME_LENGTH - 1) {
             break;
         }

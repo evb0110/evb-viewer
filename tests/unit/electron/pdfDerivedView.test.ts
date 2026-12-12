@@ -1,19 +1,19 @@
-import {runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {createHash} from 'node:crypto';
-import {existsSync} from 'node:fs';
-import {copyFile, link, lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {PDFDocument, PDFName, PDFNumber, rgb} from 'pdf-lib';
-import {afterAll, afterEach, beforeAll, describe, expect, it} from 'vitest';
-import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {createPdfDerivedView, PdfDerivedViewError} from '@electron/pdf/pdfDerivedView';
-import {readPdfNativePageGeometry} from '@electron/pdf/pdfPageSizes';
-import {JobBroker} from '@electron/resources/jobBroker';
-import {readFileIdentity} from '@electron/utils/fileIdentity';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
+import { runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { copyFile, link, lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PDFDocument, PDFName, PDFNumber, rgb } from 'pdf-lib';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
+import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { createPdfDerivedView, PdfDerivedViewError } from '@electron/pdf/pdfDerivedView';
+import { readPdfNativePageGeometry } from '@electron/pdf/pdfPageSizes';
+import { JobBroker } from '@electron/resources/jobBroker';
+import { readFileIdentity } from '@electron/utils/fileIdentity';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
 
 const REPO_ROOT = join(import.meta.dirname, '..', '..', '..');
 const FIXTURES_DIR = join(REPO_ROOT, 'tests', 'fixtures', 'pdf-raster');
@@ -60,7 +60,7 @@ afterEach(async () => {
     await shutdownPdfPageOpsWorkers();
     while (tempDirs.length > 0) {
         const dir = tempDirs.pop()!;
-        await rm(dir, {recursive: true, force: true});
+        await rm(dir, { recursive: true, force: true });
     }
 });
 
@@ -68,7 +68,7 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
     it('creates a private mode-0700 remove-crop view for crop.pdf, preserves signed/original bytes, and verifies multi-page unselected views', async () => {
         const root = await makeTempDir();
         const scratchRoot = join(root, 'scratch');
-        await mkdir(scratchRoot, {recursive: true});
+        await mkdir(scratchRoot, { recursive: true });
         const broker = createTestBroker();
 
         const originalCropBytes = await readFile(CROP_FIXTURE_PATH);
@@ -110,11 +110,11 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
             });
         } finally {
             const disposed = await view.dispose();
-            expect(disposed).toEqual({removed: true, terminationProven: true});
+            expect(disposed).toEqual({ removed: true, terminationProven: true });
             expect(existsSync(view.stageDir)).toBe(false);
         }
-        const {used, parked} = broker.getSnapshot();
-        expect(used).toEqual({cpuTokens: 0, nativeProcesses: 0, ioWeight: 0, estimatedResidentBytes: parked.standaloneBytes});
+        const { used, parked } = broker.getSnapshot();
+        expect(used).toEqual({ cpuTokens: 0, nativeProcesses: 0, ioWeight: 0, estimatedResidentBytes: parked.standaloneBytes });
 
         // Signed PDF input remains byte-identical after remove-crop derived view.
         const signedBytesBefore = await readFile(SIGNED_CROP_FIXTURE_PATH);
@@ -139,12 +139,12 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
         const p1 = pdf.addPage([96, 80]);
         p1.node.set(PDFName.of('Rotate'), PDFNumber.of(90));
         p1.node.set(PDFName.of('UserUnit'), PDFNumber.of(2));
-        p1.drawRectangle({x: 0, y: 0, width: 96, height: 80, color: rgb(0.9, 0.1, 0.1)});
+        p1.drawRectangle({ x: 0, y: 0, width: 96, height: 80, color: rgb(0.9, 0.1, 0.1) });
         const p2 = pdf.addPage([96, 80]);
         p2.node.set(PDFName.of('Rotate'), PDFNumber.of(180));
         p2.node.set(PDFName.of('UserUnit'), PDFNumber.of(1.5));
-        p2.drawRectangle({x: 0, y: 0, width: 96, height: 80, color: rgb(0.1, 0.1, 0.9)});
-        await writeFile(multiPath, await pdf.save({useObjectStreams: false}));
+        p2.drawRectangle({ x: 0, y: 0, width: 96, height: 80, color: rgb(0.1, 0.1, 0.9) });
+        await writeFile(multiPath, await pdf.save({ useObjectStreams: false }));
 
         const multiView = await createPdfDerivedView({
             kind: 'remove-crop',
@@ -185,7 +185,7 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
     it('detects SOURCE_REPLACED on original or stage drift, rejects aliases/symlinks/reused outputs, and enforces STAGING_DISK_BUDGET', async () => {
         const root = await makeTempDir();
         const scratchRoot = join(root, 'scratch');
-        await mkdir(scratchRoot, {recursive: true});
+        await mkdir(scratchRoot, { recursive: true });
         const broker = createTestBroker();
 
         const mutableSource = join(root, 'mutable-crop.pdf');
@@ -203,10 +203,10 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
                 broker,
                 readFreeSpaceBytes: async () => 10 * MIB,
             }),
-        ).rejects.toMatchObject({code: 'STAGING_DISK_BUDGET'});
+        ).rejects.toMatchObject({ code: 'STAGING_DISK_BUDGET' });
 
         // 2. Always stages inside private mode-0700 dir and rejects symlink, hard-link, and non-regular output aliases!
-        const aliasCases: Array<{name: string; createAlias: (targetPath: string) => Promise<void>}> = [
+        const aliasCases: Array<{ name: string; createAlias: (targetPath: string) => Promise<void> }> = [
             {
                 name: 'symlink-to-source',
                 createAlias: (targetPath) => symlink(mutableSource, targetPath),
@@ -238,13 +238,13 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
                             expect(observedStageDir.startsWith(scratchRoot)).toBe(true);
                             await aliasCase.createAlias(outPath);
                             opts?.onTerminationProof?.(Promise.resolve(true));
-                            return {written: true} as never;
+                            return { written: true } as never;
                         }
                         return runDesktopPageOpsWasm(wasmPath, request, opts);
                     },
                 }),
                 aliasCase.name,
-            ).rejects.toMatchObject({code: 'OUTPUT_ALIAS_REJECTED'});
+            ).rejects.toMatchObject({ code: 'OUTPUT_ALIAS_REJECTED' });
             expect(observedStageDir).toBeTruthy();
             expect(existsSync(observedStageDir)).toBe(false);
         }
@@ -260,7 +260,7 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
         });
         try {
             await rename(replacementSource, mutableSource);
-            await expect(view.assertCurrent()).rejects.toMatchObject({code: 'SOURCE_REPLACED'});
+            await expect(view.assertCurrent()).rejects.toMatchObject({ code: 'SOURCE_REPLACED' });
         } finally {
             await view.dispose();
         }
@@ -269,7 +269,7 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
     it('enforces K1 on cancel mid-write and dispose: deletes after proven exit, retains stage and lease when proof fails', async () => {
         const root = await makeTempDir();
         const scratchRoot = join(root, 'scratch');
-        await mkdir(scratchRoot, {recursive: true});
+        await mkdir(scratchRoot, { recursive: true });
 
         // Case A: Cancel mid-write with PROVEN worker termination -> stage deleted, working broker charge released.
         {
@@ -293,11 +293,11 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
                     return runDesktopPageOpsWasm(wasmPath, request, opts);
                 },
             });
-            await expect(promise).rejects.toMatchObject({name: 'AbortError'});
+            await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
             expect(observedStageDir).toBeTruthy();
             expect(existsSync(observedStageDir)).toBe(false);
-            const {used, parked} = broker.getSnapshot();
-            expect(used).toEqual({cpuTokens: 0, nativeProcesses: 0, ioWeight: 0, estimatedResidentBytes: parked.standaloneBytes});
+            const { used, parked } = broker.getSnapshot();
+            expect(used).toEqual({ cpuTokens: 0, nativeProcesses: 0, ioWeight: 0, estimatedResidentBytes: parked.standaloneBytes });
         }
 
         // Case B: Cancel mid-write with UNPROVEN worker termination -> stage retained, broker lease retained, marked TERMINATION_UNPROVEN!
@@ -385,7 +385,7 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
 
             consumerAProof.resolve(true);
             const result = await disposePromise;
-            expect(result).toEqual({removed: true, terminationProven: true});
+            expect(result).toEqual({ removed: true, terminationProven: true });
             expect(existsSync(view.stageDir)).toBe(false);
         }
     });
@@ -411,19 +411,19 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
             await expect(
                 runDesktopPageOpsWasm(
                     pageOpsBinary,
-                    {kind: 'inspectScanCleanupPdf', inputPath: ENCRYPTED_FIXTURE_PATH, selector: {kind: 'pages', pages: [1]}},
-                    {commandLabel: 'evb-pdf-page-ops(inspect-scan-cleanup-pdf)'},
+                    { kind: 'inspectScanCleanupPdf', inputPath: ENCRYPTED_FIXTURE_PATH, selector: { kind: 'pages', pages: [1] } },
+                    { commandLabel: 'evb-pdf-page-ops(inspect-scan-cleanup-pdf)' },
                 ),
-            ).rejects.toMatchObject({code: 'encrypted'});
+            ).rejects.toMatchObject({ code: 'encrypted' });
 
             // Run I1 inspect-scan-cleanup-pdf on the decrypted derived view!
             const parsed = (await runDesktopPageOpsWasm(
                 pageOpsBinary,
-                {kind: 'inspectScanCleanupPdf', inputPath: view.path, selector: {kind: 'pages', pages: [1]}},
-                {commandLabel: 'evb-pdf-page-ops(inspect-scan-cleanup-pdf)'},
+                { kind: 'inspectScanCleanupPdf', inputPath: view.path, selector: { kind: 'pages', pages: [1] } },
+                { commandLabel: 'evb-pdf-page-ops(inspect-scan-cleanup-pdf)' },
             )) as {
                 pageCount?: number;
-                pages?: Array<{pageNumber?: number; rasterInventoryIncompleteReason?: string}>;
+                pages?: Array<{ pageNumber?: number; rasterInventoryIncompleteReason?: string }>;
             };
             expect(parsed.pageCount).toBe(1);
             expect(parsed.pages).toHaveLength(1);
@@ -434,8 +434,8 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
             await view.dispose();
         }
         expect(existsSync(view.stageDir)).toBe(false);
-        const {used, parked} = broker.getSnapshot();
-        expect(used).toEqual({cpuTokens: 0, nativeProcesses: 0, ioWeight: 0, estimatedResidentBytes: parked.standaloneBytes});
+        const { used, parked } = broker.getSnapshot();
+        expect(used).toEqual({ cpuTokens: 0, nativeProcesses: 0, ioWeight: 0, estimatedResidentBytes: parked.standaloneBytes });
     });
 
     it('rejects an AES-256 R6 PDF that requires a non-empty password', async () => {
@@ -459,8 +459,8 @@ describe('pdfDerivedView (remove-crop and decrypt-empty-password)', () => {
                 scratchRoot,
                 broker,
             }),
-        ).rejects.toMatchObject({code: 'needs-password'});
-        const {used, parked} = broker.getSnapshot();
-        expect(used).toEqual({cpuTokens: 0, nativeProcesses: 0, ioWeight: 0, estimatedResidentBytes: parked.standaloneBytes});
+        ).rejects.toMatchObject({ code: 'needs-password' });
+        const { used, parked } = broker.getSnapshot();
+        expect(used).toEqual({ cpuTokens: 0, nativeProcesses: 0, ioWeight: 0, estimatedResidentBytes: parked.standaloneBytes });
     });
 });

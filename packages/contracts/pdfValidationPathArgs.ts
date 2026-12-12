@@ -1,4 +1,4 @@
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import * as v from 'valibot';
 
 const documentRefSchema = v.pipe(
@@ -7,7 +7,7 @@ const documentRefSchema = v.pipe(
     v.transform((value) => parseDocumentRef(value) as TDocumentRef),
 );
 const validationOptionsSchema = v.object(
-    {purpose: v.picklist(['opening', 'save'], "validation options must be {purpose: 'opening' | 'save'}")},
+    { purpose: v.picklist(['opening', 'save'], "validation options must be {purpose: 'opening' | 'save'}") },
     "validation options must be {purpose: 'opening' | 'save'}",
 );
 export type IPdfPathValidationOptions = v.InferOutput<typeof validationOptionsSchema>;

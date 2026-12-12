@@ -1,4 +1,4 @@
-import {isDeepStrictEqual} from 'node:util';
+import { isDeepStrictEqual } from 'node:util';
 
 /** @typedef {{params: string[], results: string[]}} IFunctionSignature */
 /** @typedef {{min: number, max: number | null}} ILimits */
@@ -24,7 +24,7 @@ const VALUE_TYPES = new Map([
     [0x70, 'funcref'],
     [0x6f, 'externref'],
 ]);
-const utf8 = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
+const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 class WasmReader {
     #offset = 0;
@@ -106,7 +106,7 @@ class WasmReader {
         if (max !== null && max < min) {
             throw new Error('WebAssembly limits maximum is below the minimum');
         }
-        return {min, max, shared: flags === 3};
+        return { min, max, shared: flags === 3 };
     }
 
     /** @returns {IFunctionSignature} */
@@ -132,25 +132,25 @@ class WasmReader {
                 if (signature === undefined) {
                     throw new Error(`Unknown WebAssembly function type index ${index}`);
                 }
-                return {module, name, kind: 'function', signature};
+                return { module, name, kind: 'function', signature };
             }
             case 1: {
                 const element = this.readValueType();
                 if (element !== 'funcref' && element !== 'externref') {
                     throw new Error(`Unsupported WebAssembly table element type ${element}`);
                 }
-                const {min, max} = this.readLimits(false);
-                return {module, name, kind: 'table', signature: {element, min, max}};
+                const { min, max } = this.readLimits(false);
+                return { module, name, kind: 'table', signature: { element, min, max } };
             }
             case 2:
-                return {module, name, kind: 'memory', signature: this.readLimits(true)};
+                return { module, name, kind: 'memory', signature: this.readLimits(true) };
             case 3: {
                 const type = this.readValueType();
                 const mutable = this.readByte();
                 if (mutable > 1) {
                     throw new Error(`Invalid WebAssembly global mutability ${mutable}`);
                 }
-                return {module, name, kind: 'global', signature: {type, mutable: mutable === 1}};
+                return { module, name, kind: 'global', signature: { type, mutable: mutable === 1 } };
             }
             default:
                 throw new Error(`Unsupported WebAssembly import kind ${kind}`);
@@ -413,7 +413,7 @@ const IMPORT_CONTRACTS = new Map([
     [
         'evb-scan-cleanup-threads.wasm',
         [
-            {module: 'env', name: 'memory', kind: 'memory', signature: {min: 96, max: 65536, shared: true}},
+            { module: 'env', name: 'memory', kind: 'memory', signature: { min: 96, max: 65536, shared: true } },
             ...functions('env', [['evb_progress', 'i32 i32 i32', '']]),
             ...functions('wasi_snapshot_preview1', [
                 ['clock_time_get', 'i32 i64 i32', 'i32'],
@@ -469,17 +469,17 @@ const IMPORT_CONTRACTS = new Map([
 ]);
 
 /** @param {IImportName} entry */
-function importKey({module, name}) {
+function importKey({ module, name }) {
     return JSON.stringify([module, name]);
 }
 
 /** @param {IImportName} entry */
-function importLabel({module, name}) {
+function importLabel({ module, name }) {
     return `${JSON.stringify(module)}.${JSON.stringify(name)}`;
 }
 
 /** @param {IWasmImport} entry */
-function describeSignature({kind, signature}) {
+function describeSignature({ kind, signature }) {
     return `${kind} ${JSON.stringify(signature)}`;
 }
 
@@ -499,7 +499,7 @@ export function assertWasmImportContract(engineFileName, bytes) {
     try {
         imports = parseWasmImports(bytes);
     } catch (error) {
-        throw new Error(`${engineFileName}: ${error instanceof Error ? error.message : String(error)}`, {cause: error});
+        throw new Error(`${engineFileName}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
     }
 
     const remaining = new Map(contract.map((entry) => [importKey(entry), entry]));

@@ -1,6 +1,6 @@
-import {describe, expect, it} from 'vitest';
-import type {IViewerInvariantReport} from '@app/modules/viewer-invariants/viewerInvariantTypes';
-import {evaluateViewerInvariantCheckpoint} from '@tests/e2e/electron/helpers/viewerInvariants';
+import { describe, expect, it } from 'vitest';
+import type { IViewerInvariantReport } from '@app/modules/viewer-invariants/viewerInvariantTypes';
+import { evaluateViewerInvariantCheckpoint } from '@tests/e2e/electron/helpers/viewerInvariants';
 
 function createReport(overrides: Partial<IViewerInvariantReport> = {}): IViewerInvariantReport {
     return {
@@ -13,14 +13,14 @@ function createReport(overrides: Partial<IViewerInvariantReport> = {}): IViewerI
         observedAt: 1_700_000_000_000,
         passed: ['R1-toolbar-page-visible', 'A1-annotation-page-containment', 'S0-viewer-settled'],
         skipped: [
-            {id: 'L1-fit-mode-scroll-range', kind: 'not-applicable', reason: 'the viewer is at a custom zoom, not a fit mode'},
+            { id: 'L1-fit-mode-scroll-range', kind: 'not-applicable', reason: 'the viewer is at a custom zoom, not a fit mode' },
             {
                 id: 'A1-annotation-normalized-drift',
                 kind: 'not-applicable',
                 reason: 'stateless observation skips two-observation comparisons',
             },
-            {id: 'A2-note-window-over-chrome', kind: 'not-applicable', reason: 'no note window is open'},
-            {id: 'A2-note-window-follows-anchor', kind: 'not-applicable', reason: 'no comparable earlier observation'},
+            { id: 'A2-note-window-over-chrome', kind: 'not-applicable', reason: 'no note window is open' },
+            { id: 'A2-note-window-follows-anchor', kind: 'not-applicable', reason: 'no comparable earlier observation' },
             {
                 id: 'C2-renderer-diagnostics-clean',
                 kind: 'not-applicable',
@@ -53,7 +53,7 @@ describe('evaluateViewerInvariantCheckpoint', () => {
         const report = createReport({
             violations: [
                 {
-                    evidence: {annotationId: 'note-1'},
+                    evidence: { annotationId: 'note-1' },
                     id: 'A2-note-window-over-chrome',
                     message: 'note covers toolbar',
                 },
@@ -62,14 +62,14 @@ describe('evaluateViewerInvariantCheckpoint', () => {
 
         const tolerated = evaluateViewerInvariantCheckpoint(report, {
             checkpoint: 'known defect',
-            expected: [{annotationId: 'note-1', id: 'A2-note-window-over-chrome', reason: 'tracked bug'}],
+            expected: [{ annotationId: 'note-1', id: 'A2-note-window-over-chrome', reason: 'tracked bug' }],
         });
         expect(tolerated.tolerated).toHaveLength(1);
 
         expect(() =>
             evaluateViewerInvariantCheckpoint(createReport(), {
                 checkpoint: 'fixed defect with stale exception',
-                expected: [{annotationId: 'note-1', id: 'A2-note-window-over-chrome', reason: 'tracked bug'}],
+                expected: [{ annotationId: 'note-1', id: 'A2-note-window-over-chrome', reason: 'tracked bug' }],
             }),
         ).toThrow(/tolerated but not observed: A2-note-window-over-chrome on note-1/u);
     });
@@ -78,8 +78,8 @@ describe('evaluateViewerInvariantCheckpoint', () => {
         const report = createReport({
             passed: [],
             skipped: [
-                {id: 'R1-toolbar-page-visible', kind: 'unavailable', reason: 'no single painted workspace host is active'},
-                {id: 'L1-fit-mode-scroll-range', kind: 'not-applicable', reason: 'the viewer is at a custom zoom, not a fit mode'},
+                { id: 'R1-toolbar-page-visible', kind: 'unavailable', reason: 'no single painted workspace host is active' },
+                { id: 'L1-fit-mode-scroll-range', kind: 'not-applicable', reason: 'the viewer is at a custom zoom, not a fit mode' },
             ],
         });
 

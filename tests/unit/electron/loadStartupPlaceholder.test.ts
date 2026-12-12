@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {buildStartupPlaceholderHtml} from '@electron/window/loadStartupPlaceholder';
+import { describe, expect, it } from 'vitest';
+import { buildStartupPlaceholderHtml } from '@electron/window/loadStartupPlaceholder';
 
 describe('buildStartupPlaceholderHtml', () => {
     it('escapes a title that contains HTML syntax', () => {

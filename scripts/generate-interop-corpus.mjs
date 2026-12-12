@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 
-import {createHash} from 'node:crypto';
-import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {basename, join, resolve} from 'node:path';
-import {PDFDocument, PDFHexString, PDFName, PDFNumber, PDFString, StandardFonts, degrees, drawImage} from 'pdf-lib';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, join, resolve } from 'node:path';
+import { PDFDocument, PDFHexString, PDFName, PDFNumber, PDFString, StandardFonts, degrees, drawImage } from 'pdf-lib';
 import * as stockPdfJs from 'pdfjs-dist-codex-preview/legacy/build/pdf.mjs';
-import {REQUIRED_CASES, checkQpdf, inspectPdf, validateCorpus} from './verify-interop-corpus.mjs';
+import { REQUIRED_CASES, checkQpdf, inspectPdf, validateCorpus } from './verify-interop-corpus.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const corpusDirectory = join(root, 'tests/fixtures/electron/interop');
@@ -26,7 +26,7 @@ function literal(value) {
     return value.replaceAll('\\', '\\\\').replaceAll('(', '\\(').replaceAll(')', '\\)');
 }
 
-function appearance(context, font, {background, border, label, width, height}) {
+function appearance(context, font, { background, border, label, width, height }) {
     const content = [
         'q',
         `${background} rg`,
@@ -45,7 +45,7 @@ function appearance(context, font, {background, border, label, width, height}) {
         context.stream(Buffer.from(content, 'ascii'), {
             Type: PDFName.of('XObject'),
             Subtype: PDFName.of('Form'),
-            Resources: context.obj({Font: context.obj({F1: font.ref})}),
+            Resources: context.obj({ Font: context.obj({ F1: font.ref }) }),
             BBox: [0, 0, width, height],
         }),
     );
@@ -132,7 +132,7 @@ async function createSyntheticPdf(outputPath) {
             }),
             {
                 BBox: context.obj([0, 0, 86, 56]),
-                Resources: {XObject: {[stampImageName]: stampImage.ref}},
+                Resources: { XObject: { [stampImageName]: stampImage.ref } },
             },
         ),
     );
@@ -147,7 +147,7 @@ async function createSyntheticPdf(outputPath) {
         RC: PDFHexString.fromText('<body xmlns="http://www.w3.org/1999/xhtml">Rich text sentinel</body>'),
         DS: PDFString.of('font: Helvetica 11pt; text-align: left'),
         EVBVendorKey: PDFHexString.fromText('preserve-text-box-vendor-key'),
-        AP: context.obj({N: textBoxAppearance}),
+        AP: context.obj({ N: textBoxAppearance }),
     });
 
     const highlight = annotation({
@@ -158,7 +158,7 @@ async function createSyntheticPdf(outputPath) {
         Contents: PDFHexString.fromText('Editable interoperability highlight'),
         C: [1, 0.8, 0],
         CA: PDFNumber.of(0.45),
-        AP: context.obj({N: highlightAppearance}),
+        AP: context.obj({ N: highlightAppearance }),
     });
 
     const shape = annotation({
@@ -170,7 +170,7 @@ async function createSyntheticPdf(outputPath) {
         CA: PDFNumber.of(0.5),
         Border: [0, 0, 2],
         EVBVendorKey: PDFHexString.fromText('preserve-shape-vendor-key'),
-        AP: context.obj({N: shapeAppearance}),
+        AP: context.obj({ N: shapeAppearance }),
     });
 
     const stamp = annotation({
@@ -179,7 +179,7 @@ async function createSyntheticPdf(outputPath) {
         NM: PDFHexString.fromText('interop-stamp'),
         Name: PDFName.of('Approved'),
         Contents: PDFHexString.fromText('Approved interoperability stamp'),
-        AP: context.obj({N: stampAppearance}),
+        AP: context.obj({ N: stampAppearance }),
     });
 
     const legacyNote = annotation({
@@ -188,7 +188,7 @@ async function createSyntheticPdf(outputPath) {
         NM: PDFHexString.fromText('interop-marker-edited-legacy-note'),
         Contents: PDFHexString.fromText('Legacy note to edit'),
         Popup: null,
-        AP: context.obj({N: blankAppearance}),
+        AP: context.obj({ N: blankAppearance }),
     });
     const legacyPopup = annotation({
         Subtype: PDFName.of('Popup'),
@@ -298,7 +298,7 @@ async function saveWithStockPdfJs(inputPath, outputPath) {
         const saved = await document.saveDocument();
         await writeFile(outputPath, Buffer.from(saved));
     } catch (caught) {
-        throw new Error(`stock unpatched pdf.js ${STOCK_PDFJS_VERSION} saveDocument failed: ${caught.message}`, {cause: caught});
+        throw new Error(`stock unpatched pdf.js ${STOCK_PDFJS_VERSION} saveDocument failed: ${caught.message}`, { cause: caught });
     } finally {
         await document?.destroy().catch(() => undefined);
     }
@@ -316,7 +316,7 @@ async function hashFile(filePath) {
     };
 }
 
-async function makeEntry({filePath, provenance}) {
+async function makeEntry({ filePath, provenance }) {
     const inventory = await inspectPdf(filePath);
     const qpdf = await checkQpdf(filePath);
     const hash = await hashFile(filePath);
@@ -371,7 +371,7 @@ async function createManifest(workDirectory) {
                 'The final bytes and one additional FreeText annotation were written by stock pdf.js. The other annotation dictionaries originated in the synthetic input, so this does not claim that stock pdf.js authored every annotation kind.',
         },
     });
-    const inventories = [syntheticEntry, stockEntry].map((entry) => ({requiredCases: entry.inventory.requiredCases}));
+    const inventories = [syntheticEntry, stockEntry].map((entry) => ({ requiredCases: entry.inventory.requiredCases }));
     return {
         schemaVersion: 1,
         generator: 'scripts/generate-interop-corpus.mjs',
@@ -384,7 +384,7 @@ async function createManifest(workDirectory) {
 }
 
 async function copyGeneratedFiles(workDirectory, destinationDirectory, manifest) {
-    await mkdir(destinationDirectory, {recursive: true});
+    await mkdir(destinationDirectory, { recursive: true });
     for (const entry of manifest.entries) {
         await writeFile(join(destinationDirectory, entry.file), await readFile(join(workDirectory, entry.file)));
     }
@@ -448,4 +448,4 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     }
 }
 
-export {createManifest};
+export { createManifest };

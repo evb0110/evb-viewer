@@ -1,10 +1,10 @@
-import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
-import {mkdtemp, readdir, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createOcrPageSizeSource} from '@electron/features/ocr/pipeline/pdfPageSizeProbe';
-import {pageOpsPort, type TPageOpsTestDouble} from '@tests/helpers/scanCleanupTestPorts';
+import { markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
+import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createOcrPageSizeSource } from '@electron/features/ocr/pipeline/pdfPageSizeProbe';
+import { pageOpsPort, type TPageOpsTestDouble } from '@tests/helpers/scanCleanupTestPorts';
 
 let tempDir: string | null = null;
 
@@ -36,7 +36,7 @@ function nativePageSizesCommand(pageSizes: unknown[]) {
                 pages: pageSizes,
             })}\n`,
         );
-        return {written: true} as never;
+        return { written: true } as never;
     });
 }
 
@@ -64,7 +64,7 @@ describe('OCR worker native page-size probe', () => {
         tempDir = probeTempDir;
         const sourcePdfPath = join(probeTempDir, 'huge.pdf');
         const runPageOps = nativePageSizesCommand(
-            Array.from({length: 6}, (_, index) => ({
+            Array.from({ length: 6 }, (_, index) => ({
                 pageNumber: index + 1,
                 widthInches: 8.5 + index,
                 heightInches: 11,

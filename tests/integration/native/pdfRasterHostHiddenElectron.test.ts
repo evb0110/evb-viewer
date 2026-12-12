@@ -1,14 +1,14 @@
-import {execFileSync, spawnSync} from 'node:child_process';
-import {existsSync, readFileSync} from 'node:fs';
-import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import esbuild from 'esbuild';
-import {desktopWasmDefines} from '@scripts/desktopWasmManifest.mjs';
-import {copyBuiltDesktopEngineWorkers} from '@tests/helpers/stageImageCombineWorkers';
-import {PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts, rgb} from 'pdf-lib';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import {parsePnmHeader} from '@ocr-core/ppmRaster';
-import {createProductEnvWithoutPopplerOracle, resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
+import { desktopWasmDefines } from '@scripts/desktopWasmManifest.mjs';
+import { copyBuiltDesktopEngineWorkers } from '@tests/helpers/stageImageCombineWorkers';
+import { PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts, rgb } from 'pdf-lib';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { parsePnmHeader } from '@ocr-core/ppmRaster';
+import { createProductEnvWithoutPopplerOracle, resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
 import {
     buildElectronExecutablePath,
     prepareAutomationAppEntry,
@@ -37,7 +37,7 @@ function parseNetpbm(bytes: Uint8Array) {
         const offset = header.headerBytes + (py * header.width + px) * header.channels;
         if (header.channels === 1) {
             const luma = bytes[offset]!;
-            return {r: luma, g: luma, b: luma};
+            return { r: luma, g: luma, b: luma };
         }
         return {
             r: bytes[offset]!,
@@ -45,7 +45,7 @@ function parseNetpbm(bytes: Uint8Array) {
             b: bytes[offset + 2]!,
         };
     };
-    return {header, sample};
+    return { header, sample };
 }
 
 function computeImageMae(a: Uint8Array, b: Uint8Array) {
@@ -72,45 +72,45 @@ async function buildGeometryFixturePdf(outputPath: string) {
         const page = pdf.addPage([300, 200]);
         page.setMediaBox(-40, -30, 300, 200);
         page.setCropBox(10, 20, 200, 100);
-        page.drawRectangle({x: -40, y: -30, width: 300, height: 200, color: rgb(0.96, 0.96, 0.96)});
-        page.drawRectangle({x: 10, y: 80, width: 40, height: 40, color: rgb(0.9, 0.05, 0.05)});
-        page.drawRectangle({x: 170, y: 20, width: 40, height: 40, color: rgb(0.05, 0.1, 0.9)});
+        page.drawRectangle({ x: -40, y: -30, width: 300, height: 200, color: rgb(0.96, 0.96, 0.96) });
+        page.drawRectangle({ x: 10, y: 80, width: 40, height: 40, color: rgb(0.9, 0.05, 0.05) });
+        page.drawRectangle({ x: 170, y: 20, width: 40, height: 40, color: rgb(0.05, 0.1, 0.9) });
     }
 
     // Page 2: Quarter turn 90 degrees, MediaBox [0, 0, 200, 100], Red at PDF bottom-left (0..40, 0..40) -> rendered top-left!
     {
         const page = pdf.addPage([200, 100]);
         page.node.set(PDFName.of('Rotate'), PDFNumber.of(90));
-        page.drawRectangle({x: 0, y: 0, width: 200, height: 100, color: rgb(0.96, 0.96, 0.96)});
-        page.drawRectangle({x: 0, y: 0, width: 40, height: 40, color: rgb(0.9, 0.05, 0.05)});
-        page.drawRectangle({x: 160, y: 60, width: 40, height: 40, color: rgb(0.05, 0.1, 0.9)});
+        page.drawRectangle({ x: 0, y: 0, width: 200, height: 100, color: rgb(0.96, 0.96, 0.96) });
+        page.drawRectangle({ x: 0, y: 0, width: 40, height: 40, color: rgb(0.9, 0.05, 0.05) });
+        page.drawRectangle({ x: 160, y: 60, width: 40, height: 40, color: rgb(0.05, 0.1, 0.9) });
     }
 
     // Page 3: Real /Rotate 90.0 (placeholder 4500 replaced in-place with 90.0)
     {
         const page = pdf.addPage([200, 100]);
         page.node.set(PDFName.of('Rotate'), PDFNumber.of(4500));
-        page.drawRectangle({x: 0, y: 0, width: 200, height: 100, color: rgb(0.96, 0.96, 0.96)});
-        page.drawRectangle({x: 0, y: 0, width: 40, height: 40, color: rgb(0.9, 0.05, 0.05)});
-        page.drawRectangle({x: 160, y: 60, width: 40, height: 40, color: rgb(0.05, 0.1, 0.9)});
+        page.drawRectangle({ x: 0, y: 0, width: 200, height: 100, color: rgb(0.96, 0.96, 0.96) });
+        page.drawRectangle({ x: 0, y: 0, width: 40, height: 40, color: rgb(0.9, 0.05, 0.05) });
+        page.drawRectangle({ x: 160, y: 60, width: 40, height: 40, color: rgb(0.05, 0.1, 0.9) });
     }
 
     // Page 4: /UserUnit 2.5 (100x80 user units = 250x200 pts physical)
     {
         const page = pdf.addPage([100, 80]);
         page.node.set(PDFName.of('UserUnit'), PDFNumber.of(2.5));
-        page.drawRectangle({x: 0, y: 0, width: 100, height: 80, color: rgb(0.96, 0.96, 0.96)});
-        page.drawRectangle({x: 0, y: 50, width: 30, height: 30, color: rgb(0.05, 0.75, 0.1)});
-        page.drawRectangle({x: 70, y: 0, width: 30, height: 30, color: rgb(0.05, 0.1, 0.9)});
+        page.drawRectangle({ x: 0, y: 0, width: 100, height: 80, color: rgb(0.96, 0.96, 0.96) });
+        page.drawRectangle({ x: 0, y: 50, width: 30, height: 30, color: rgb(0.05, 0.75, 0.1) });
+        page.drawRectangle({ x: 70, y: 0, width: 30, height: 30, color: rgb(0.05, 0.1, 0.9) });
     }
 
     // Page 5: Cross-tile seams (300x300 pts @ 72 DPI -> 300x300 px; tiled at 128px crosses x=128,256 & y=128,256)
     {
         const page = pdf.addPage([300, 300]);
-        page.drawRectangle({x: 0, y: 0, width: 300, height: 300, color: rgb(0.98, 0.98, 0.98)});
-        page.drawRectangle({x: 118, y: 118, width: 64, height: 64, color: rgb(0.85, 0.2, 0.1)});
-        page.drawLine({start: {x: 10, y: 290}, end: {x: 290, y: 10}, thickness: 4, color: rgb(0.1, 0.1, 0.1)});
-        page.drawText('SEAM-CHECK-128-256', {x: 75, y: 160, size: 18, font, color: rgb(0.05, 0.1, 0.7)});
+        page.drawRectangle({ x: 0, y: 0, width: 300, height: 300, color: rgb(0.98, 0.98, 0.98) });
+        page.drawRectangle({ x: 118, y: 118, width: 64, height: 64, color: rgb(0.85, 0.2, 0.1) });
+        page.drawLine({ start: { x: 10, y: 290 }, end: { x: 290, y: 10 }, thickness: 4, color: rgb(0.1, 0.1, 0.1) });
+        page.drawText('SEAM-CHECK-128-256', { x: 75, y: 160, size: 18, font, color: rgb(0.05, 0.1, 0.7) });
     }
 
     // Page 6: Annotations (AnnotationMode.DISABLE vs ENABLE vs intent:'print')
@@ -118,7 +118,7 @@ async function buildGeometryFixturePdf(outputPath: string) {
     // plus Red screen-only (no Print flag) annotation at bottom-right (130..190, 10..70) with appearance stream!
     {
         const page = pdf.addPage([200, 200]);
-        page.drawRectangle({x: 0, y: 0, width: 200, height: 200, color: rgb(0.96, 0.96, 0.96)});
+        page.drawRectangle({ x: 0, y: 0, width: 200, height: 200, color: rgb(0.96, 0.96, 0.96) });
         const makeAppearance = (r: number, g: number, b: number) =>
             pdf.context.register(
                 pdf.context.stream(`q ${r} ${g} ${b} rg 0 0 60 60 re f Q`, {
@@ -133,7 +133,7 @@ async function buildGeometryFixturePdf(outputPath: string) {
                 Subtype: PDFName.of('Square'),
                 Rect: [10, 130, 70, 190],
                 F: 4, // Print flag set
-                AP: {N: makeAppearance(0.05, 0.8, 0.1)},
+                AP: { N: makeAppearance(0.05, 0.8, 0.1) },
                 Contents: PDFString.of('Printable green stamp'),
             }),
         );
@@ -143,14 +143,14 @@ async function buildGeometryFixturePdf(outputPath: string) {
                 Subtype: PDFName.of('Square'),
                 Rect: [130, 10, 190, 70],
                 F: 0, // Print flag NOT set (display-only)
-                AP: {N: makeAppearance(0.9, 0.05, 0.05)},
+                AP: { N: makeAppearance(0.9, 0.05, 0.05) },
                 Contents: PDFString.of('Screen-only red stamp'),
             }),
         );
         page.node.set(PDFName.of('Annots'), pdf.context.obj([greenPrintAnnot, redScreenOnlyAnnot]));
     }
 
-    const rawBytes = await pdf.save({useObjectStreams: false});
+    const rawBytes = await pdf.save({ useObjectStreams: false });
     const buffer = Buffer.from(rawBytes);
     const placeholder = Buffer.from('/Rotate 4500', 'ascii');
     const replacement = Buffer.from('/Rotate 90.0', 'ascii');
@@ -166,11 +166,11 @@ async function buildInheritedRotateRealZeroPdf(outputPath: string) {
     const page = pdf.addPage([200, 100]);
     // Leaf Real 0.0 overrides inherited integer 90 -> canonical rotation is 0!
     page.node.set(PDFName.of('Rotate'), PDFNumber.of(450));
-    page.drawRectangle({x: 0, y: 0, width: 200, height: 100, color: rgb(0.96, 0.96, 0.96)});
-    page.drawRectangle({x: 0, y: 60, width: 40, height: 40, color: rgb(0.9, 0.05, 0.05)});
-    page.drawRectangle({x: 160, y: 0, width: 40, height: 40, color: rgb(0.05, 0.1, 0.9)});
+    page.drawRectangle({ x: 0, y: 0, width: 200, height: 100, color: rgb(0.96, 0.96, 0.96) });
+    page.drawRectangle({ x: 0, y: 60, width: 40, height: 40, color: rgb(0.9, 0.05, 0.05) });
+    page.drawRectangle({ x: 160, y: 0, width: 40, height: 40, color: rgb(0.05, 0.1, 0.9) });
 
-    const rawBytes = await pdf.save({useObjectStreams: false});
+    const rawBytes = await pdf.save({ useObjectStreams: false });
     const buffer = Buffer.from(rawBytes);
     const placeholder = Buffer.from('/Rotate 450', 'ascii');
     const replacement = Buffer.from('/Rotate 0.0', 'ascii');
@@ -183,15 +183,15 @@ async function buildInheritedRotateRealZeroPdf(outputPath: string) {
 async function buildLargeRangePdf(outputPath: string) {
     const pdf = await PDFDocument.create();
     const page1 = pdf.addPage([200, 100]);
-    page1.drawRectangle({x: 0, y: 0, width: 200, height: 100, color: rgb(0.95, 0.95, 0.95)});
-    page1.drawRectangle({x: 10, y: 10, width: 50, height: 50, color: rgb(0.9, 0.1, 0.1)});
+    page1.drawRectangle({ x: 0, y: 0, width: 200, height: 100, color: rgb(0.95, 0.95, 0.95) });
+    page1.drawRectangle({ x: 10, y: 10, width: 50, height: 50, color: rgb(0.9, 0.1, 0.1) });
     // Add an unreferenced 2.5 MiB padding stream so full-file reads exceed 2.5 MiB while page 1 only needs header+tail+page1!
     const padding = new Uint8Array(2.5 * 1024 * 1024);
     for (let i = 0; i < padding.length; i += 4096) {
         padding[i] = (i >>> 12) & 0xff;
     }
     pdf.context.register(pdf.context.stream(padding));
-    await writeFile(outputPath, await pdf.save({useObjectStreams: false}));
+    await writeFile(outputPath, await pdf.save({ useObjectStreams: false }));
 }
 
 let workRoot = '';
@@ -246,7 +246,7 @@ interface IHarnessOutputPayload {
             width: number;
             height: number;
         };
-        cancelDuringOpen: {rejectedCode: string | null; capturedPid: number; stillAlive: boolean; brokerActiveAfter: number};
+        cancelDuringOpen: { rejectedCode: string | null; capturedPid: number; stillAlive: boolean; brokerActiveAfter: number };
         cancelDuringRender: {
             rejectedName: string | null;
             terminationProvenBeforeClose: boolean;
@@ -263,23 +263,23 @@ interface IHarnessOutputPayload {
             stillAlive: boolean;
             brokerActiveAfter: number;
         };
-        rendererCrash: {rejectedCode: string | null; terminationProven: boolean; stillAlive: boolean; brokerActiveAfter: number};
-        sourceReplacement: {rejectedCode: string | null; terminationProven: boolean; stillAlive: boolean; brokerActiveAfter: number};
+        rendererCrash: { rejectedCode: string | null; terminationProven: boolean; stillAlive: boolean; brokerActiveAfter: number };
+        sourceReplacement: { rejectedCode: string | null; terminationProven: boolean; stillAlive: boolean; brokerActiveAfter: number };
         unprovenTermination: {
             hasUnprovenDetail: boolean;
             scratchKept: boolean;
             brokerActiveRetained: number;
         };
-        enclosingBrokerRun: {activeInsideRun: number; activeAfterRun: number; terminationProven: boolean};
-        userUnitMismatch: {rejectedCode: string | null; terminationProven: boolean; stillAlive: boolean; brokerActiveAfter: number};
+        enclosingBrokerRun: { activeInsideRun: number; activeAfterRun: number; terminationProven: boolean };
+        userUnitMismatch: { rejectedCode: string | null; terminationProven: boolean; stillAlive: boolean; brokerActiveAfter: number };
     };
     p205: {
         probeGeometry: {
-            pages: Array<{page: number; view: [number, number, number, number]; userUnit: number; rotate: number}>;
+            pages: Array<{ page: number; view: [number, number, number, number]; userUnit: number; rotate: number }>;
             terminationProven: boolean;
             stillAlive: boolean;
         };
-        defaultLimitRefusals: {large49: string | null; thin40001: string | null};
+        defaultLimitRefusals: { large49: string | null; thin40001: string | null };
         complex49: {
             estimateBytes: number;
             outputBytes: number;
@@ -326,14 +326,14 @@ async function ensureHarnessPrepared() {
         });
     }
     const devkitTmp = join(REPO_ROOT, '.devkit', 'tmp');
-    await mkdir(devkitTmp, {recursive: true});
+    await mkdir(devkitTmp, { recursive: true });
     workRoot = await mkdtemp(join(devkitTmp, 'w05-raster-int-'));
     const fixturesDir = join(workRoot, 'fixtures');
     sharedOutputsDir = join(workRoot, 'outputs');
     sharedScratchDir = join(workRoot, 'scratch');
-    await mkdir(fixturesDir, {recursive: true});
-    await mkdir(sharedOutputsDir, {recursive: true});
-    await mkdir(sharedScratchDir, {recursive: true});
+    await mkdir(fixturesDir, { recursive: true });
+    await mkdir(sharedOutputsDir, { recursive: true });
+    await mkdir(sharedScratchDir, { recursive: true });
 
     sharedGeometryPdfPath = join(fixturesDir, 'geometry.pdf');
     sharedInheritedRealZeroPdfPath = join(fixturesDir, 'inherited-rot90-real0.pdf');
@@ -371,7 +371,7 @@ async function ensureHarnessPrepared() {
         });
         sharedCommand = hidden.executablePath;
     } else {
-        sharedElectronBin = buildElectronExecutablePath({rootDir: REPO_ROOT});
+        sharedElectronBin = buildElectronExecutablePath({ rootDir: REPO_ROOT });
         sharedCommand = process.platform === 'linux' && !process.env.DISPLAY ? 'xvfb-run' : sharedElectronBin;
     }
 }
@@ -394,7 +394,7 @@ async function runHarnessSlice(sliceName: string, inputSpec: Record<string, unkn
     const run = spawnSync(sharedCommand, args, {
         cwd: REPO_ROOT,
         env: {
-            ...createProductEnvWithoutPopplerOracle(sanitizeElectronLaunchEnv(process.env), {shadowDirRoot: userDataDir}),
+            ...createProductEnvWithoutPopplerOracle(sanitizeElectronLaunchEnv(process.env), { shadowDirRoot: userDataDir }),
             EVB_AUTOMATION_NO_FOCUS: '1',
             EVB_AUTOMATION_HIDE_WINDOW: '1',
             EVB_W05_RASTER_HARNESS_INPUT: inputJsonPath,
@@ -413,7 +413,7 @@ async function runHarnessSlice(sliceName: string, inputSpec: Record<string, unkn
 
 afterAll(async () => {
     if (workRoot) {
-        await rm(workRoot, {recursive: true, force: true}).catch(() => undefined);
+        await rm(workRoot, { recursive: true, force: true }).catch(() => undefined);
     }
 });
 
@@ -438,7 +438,7 @@ describe('pdfRasterHost live hidden-Electron integration proof', () => {
                     pages: [
                         {
                             page: 1,
-                            box: {xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792},
+                            box: { xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792 },
                             rotation: 0,
                             userUnit: 1,
                             dpi: 150,
@@ -448,7 +448,7 @@ describe('pdfRasterHost live hidden-Electron integration proof', () => {
                         },
                         {
                             page: 1,
-                            box: {xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792},
+                            box: { xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792 },
                             rotation: 0,
                             userUnit: 1,
                             dpi: 150,
@@ -465,7 +465,7 @@ describe('pdfRasterHost live hidden-Electron integration proof', () => {
                     pages: [
                         {
                             page: 1,
-                            box: {xPoints: 0, yPoints: 0, widthPoints: 432, heightPoints: 576},
+                            box: { xPoints: 0, yPoints: 0, widthPoints: 432, heightPoints: 576 },
                             rotation: 0,
                             userUnit: 1,
                             dpi: 150,
@@ -484,7 +484,7 @@ describe('pdfRasterHost live hidden-Electron integration proof', () => {
                         // [0] Offset/negative MediaBox + inset CropBox
                         {
                             page: 1,
-                            box: {xPoints: 10, yPoints: 20, widthPoints: 200, heightPoints: 100},
+                            box: { xPoints: 10, yPoints: 20, widthPoints: 200, heightPoints: 100 },
                             rotation: 0,
                             userUnit: 1,
                             dpi: 72,
@@ -495,7 +495,7 @@ describe('pdfRasterHost live hidden-Electron integration proof', () => {
                         // [1] Integer Rotate 90
                         {
                             page: 2,
-                            box: {xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 100},
+                            box: { xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 100 },
                             rotation: 90,
                             userUnit: 1,
                             dpi: 72,
@@ -506,7 +506,7 @@ describe('pdfRasterHost live hidden-Electron integration proof', () => {
                         // [2] Real Rotate 90.0
                         {
                             page: 3,
-                            box: {xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 100},
+                            box: { xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 100 },
                             rotation: 90,
                             userUnit: 1,
                             dpi: 72,
@@ -517,7 +517,7 @@ describe('pdfRasterHost live hidden-Electron integration proof', () => {
                         // [3] UserUnit 2.5
                         {
                             page: 4,
-                            box: {xPoints: 0, yPoints: 0, widthPoints: 100, heightPoints: 80},
+                            box: { xPoints: 0, yPoints: 0, widthPoints: 100, heightPoints: 80 },
                             rotation: 0,
                             userUnit: 2.5,
                             dpi: 72,
@@ -528,7 +528,7 @@ describe('pdfRasterHost live hidden-Electron integration proof', () => {
                         // [4] Fractional DPI 137.5 full page
                         {
                             page: 1,
-                            box: {xPoints: 10, yPoints: 20, widthPoints: 200, heightPoints: 100},
+                            box: { xPoints: 10, yPoints: 20, widthPoints: 200, heightPoints: 100 },
                             rotation: 0,
                             userUnit: 1,
                             dpi: 137.5,
@@ -539,11 +539,11 @@ describe('pdfRasterHost live hidden-Electron integration proof', () => {
                         // [5] Fractional DPI 137.5 detail ROI
                         {
                             page: 1,
-                            box: {xPoints: 10, yPoints: 20, widthPoints: 200, heightPoints: 100},
+                            box: { xPoints: 10, yPoints: 20, widthPoints: 200, heightPoints: 100 },
                             rotation: 0,
                             userUnit: 1,
                             dpi: 137.5,
-                            region: {x: 15, y: 10, width: 80, height: 60},
+                            region: { x: 15, y: 10, width: 80, height: 60 },
                             intent: 'display',
                             annotations: 'disable',
                             channels: 3,
@@ -551,7 +551,7 @@ describe('pdfRasterHost live hidden-Electron integration proof', () => {
                         // [6] Single-tile seam baseline
                         {
                             page: 5,
-                            box: {xPoints: 0, yPoints: 0, widthPoints: 300, heightPoints: 300},
+                            box: { xPoints: 0, yPoints: 0, widthPoints: 300, heightPoints: 300 },
                             rotation: 0,
                             userUnit: 1,
                             dpi: 72,
@@ -562,7 +562,7 @@ describe('pdfRasterHost live hidden-Electron integration proof', () => {
                         // [7] Annotations DISABLE
                         {
                             page: 6,
-                            box: {xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 200},
+                            box: { xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 200 },
                             rotation: 0,
                             userUnit: 1,
                             dpi: 72,
@@ -573,7 +573,7 @@ describe('pdfRasterHost live hidden-Electron integration proof', () => {
                         // [8] Annotations ENABLE + display
                         {
                             page: 6,
-                            box: {xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 200},
+                            box: { xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 200 },
                             rotation: 0,
                             userUnit: 1,
                             dpi: 72,
@@ -584,7 +584,7 @@ describe('pdfRasterHost live hidden-Electron integration proof', () => {
                         // [9] Annotations ENABLE + print
                         {
                             page: 6,
-                            box: {xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 200},
+                            box: { xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 200 },
                             rotation: 0,
                             userUnit: 1,
                             dpi: 72,
@@ -601,7 +601,7 @@ describe('pdfRasterHost live hidden-Electron integration proof', () => {
                     pages: [
                         {
                             page: 1,
-                            box: {xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 100},
+                            box: { xPoints: 0, yPoints: 0, widthPoints: 200, heightPoints: 100 },
                             rotation: 0,
                             userUnit: 1,
                             dpi: 72,
@@ -619,7 +619,7 @@ describe('pdfRasterHost live hidden-Electron integration proof', () => {
                     pages: [
                         {
                             page: 5,
-                            box: {xPoints: 0, yPoints: 0, widthPoints: 300, heightPoints: 300},
+                            box: { xPoints: 0, yPoints: 0, widthPoints: 300, heightPoints: 300 },
                             rotation: 0,
                             userUnit: 1,
                             dpi: 72,
@@ -640,9 +640,9 @@ describe('pdfRasterHost live hidden-Electron integration proof', () => {
         expect(typesetEntry.exclusiveFromSiblingViewer).toBe(true);
         expect(typesetEntry.terminationProven).toBe(true);
         expect(typesetEntry.stillAliveAfterClose).toBe(false);
-        expect(typesetEntry.pages[0]).toMatchObject({width: 1275, height: 1650, channels: 3, format: 'P6'});
-        expect(typesetEntry.pages[1]).toMatchObject({width: 1275, height: 1650, channels: 1, format: 'P5'});
-        expect(ccittEntry.pages[0]).toMatchObject({width: 900, height: 1200, channels: 1, format: 'P5'});
+        expect(typesetEntry.pages[0]).toMatchObject({ width: 1275, height: 1650, channels: 3, format: 'P6' });
+        expect(typesetEntry.pages[1]).toMatchObject({ width: 1275, height: 1650, channels: 1, format: 'P5' });
+        expect(ccittEntry.pages[0]).toMatchObject({ width: 900, height: 1200, channels: 1, format: 'P5' });
 
         const pdftoppm = resolveExternalPdfOracle('pdftoppm');
         const popplerPrefix = join(workRoot, 'poppler-typeset');

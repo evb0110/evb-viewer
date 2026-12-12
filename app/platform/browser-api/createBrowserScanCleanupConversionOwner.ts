@@ -6,22 +6,22 @@ import type {
     TScanCleanupStartResult,
     TScanCleanupSummary,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {attachScanCleanupPageOverrideDefaults} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES, BROWSER_PAGE_OPS_MAX_REQUEST_BYTES} from '@contracts/browserPageOpsLimits';
-import {REQUEST_HEADER} from '@contracts/browserPageOpsWasm.generated';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {createJobId} from '@contracts/shared';
-import {createEpochMs} from '@contracts/timestamps';
-import {formatScanCleanupOutputName} from '@evb/scan-cleanup/core/formatScanCleanupOutputName';
-import {getErrorMessage} from '@app/utils/error';
-import {browserDocumentStore, getBrowserDocumentFileName} from '@app/platform/browserDocumentStore';
-import {createBrowserDocumentRef} from '@app/platform/browser/browserDocumentRefs';
-import {createBrowserScanCleanupJobRegistry} from '@app/platform/browser-api/createBrowserScanCleanupJobRegistry';
-import type {createBrowserScanCleanupDetectionOwner} from '@app/platform/browser-api/createBrowserScanCleanupDetectionOwner';
-import {classifyBrowserScanCleanupError} from '@app/platform/browser-api/classifyBrowserScanCleanupError';
-import {borrowBrowserScanCleanupSource, readBoundedRevisionBlobBytes} from '@app/platform/browser-api/browserScanCleanupSources';
-import {awaitWithAbort} from '@app/utils/asyncHelpers';
+import { attachScanCleanupPageOverrideDefaults } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES, BROWSER_PAGE_OPS_MAX_REQUEST_BYTES } from '@contracts/browserPageOpsLimits';
+import { REQUEST_HEADER } from '@contracts/browserPageOpsWasm.generated';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { createJobId } from '@contracts/shared';
+import { createEpochMs } from '@contracts/timestamps';
+import { formatScanCleanupOutputName } from '@evb/scan-cleanup/core/formatScanCleanupOutputName';
+import { getErrorMessage } from '@app/utils/error';
+import { browserDocumentStore, getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
+import { createBrowserDocumentRef } from '@app/platform/browser/browserDocumentRefs';
+import { createBrowserScanCleanupJobRegistry } from '@app/platform/browser-api/createBrowserScanCleanupJobRegistry';
+import type { createBrowserScanCleanupDetectionOwner } from '@app/platform/browser-api/createBrowserScanCleanupDetectionOwner';
+import { classifyBrowserScanCleanupError } from '@app/platform/browser-api/classifyBrowserScanCleanupError';
+import { borrowBrowserScanCleanupSource, readBoundedRevisionBlobBytes } from '@app/platform/browser-api/browserScanCleanupSources';
+import { awaitWithAbort } from '@app/utils/asyncHelpers';
 
 type TJobListener = Parameters<IScanCleanupCapability['onJobState']>[0];
 
@@ -120,7 +120,7 @@ export function createBrowserScanCleanupConversionOwner(detection: ReturnType<ty
         lease: ReturnType<typeof detection.leaseResultStore>,
         context: Parameters<Parameters<typeof jobs.start>[0]['run']>[0],
     ): Promise<IConversionResult> => {
-        const {signal} = context;
+        const { signal } = context;
         const publish = (status: 'running' | 'committing', progress: TScanCleanupJobState['progress']) => {
             context.publish({
                 jobId: context.latest().jobId,
@@ -133,7 +133,7 @@ export function createBrowserScanCleanupConversionOwner(detection: ReturnType<ty
         try {
             const source = await awaitWithAbort(borrow.opened, signal);
             const token = requireDocumentRevisionToken(request.documentRevision);
-            const {runBrowserScanCleanupConversion, BrowserScanCleanupEngineChangedError} =
+            const { runBrowserScanCleanupConversion, BrowserScanCleanupEngineChangedError } =
                 await import('@app/platform/browser-api/runBrowserScanCleanupConversion');
             const {
                 detectionResultStoreId: _detectionResultStoreId,
@@ -145,13 +145,13 @@ export function createBrowserScanCleanupConversionOwner(detection: ReturnType<ty
                 request: {
                     ...pipelineRequest,
                     outputPdfPath: '',
-                    ...(lease === null ? {} : {detectionResultStore: lease.store}),
+                    ...(lease === null ? {} : { detectionResultStore: lease.store }),
                 },
                 source,
                 readSource: async () => {
                     signal.throwIfAborted();
                     await source.assertCurrent?.();
-                    const {blob, instance, byteRevision} = await browserDocumentStore.readableRevision(request.sourcePdfPath, {token});
+                    const { blob, instance, byteRevision } = await browserDocumentStore.readableRevision(request.sourcePdfPath, { token });
                     signal.throwIfAborted();
                     const bytes = await readBoundedRevisionBlobBytes(
                         blob,
@@ -162,7 +162,7 @@ export function createBrowserScanCleanupConversionOwner(detection: ReturnType<ty
                     await browserDocumentStore.assertDocumentRevisionCurrent(request.sourcePdfPath, token, {
                         strict: true,
                         expectedInstance: instance,
-                        ...(byteRevision === undefined ? {} : {expectedByteRevision: byteRevision}),
+                        ...(byteRevision === undefined ? {} : { expectedByteRevision: byteRevision }),
                     });
                     await source.assertCurrent?.();
                     return bytes;
@@ -247,7 +247,7 @@ export function createBrowserScanCleanupConversionOwner(detection: ReturnType<ty
                 ref: request.sourcePdfPath,
                 owner: request,
             });
-            const {settled} = jobs.start({
+            const { settled } = jobs.start({
                 jobId,
                 owner: request,
                 initial: {

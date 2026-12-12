@@ -1,4 +1,4 @@
-import type {IAssistantInstanceStatus} from '@contracts/assistant';
+import type { IAssistantInstanceStatus } from '@contracts/assistant';
 
 export type TSettingsAssistantStatusTone = 'disabled' | 'checking' | 'ready' | 'warning' | 'error';
 
@@ -15,7 +15,7 @@ export function getSettingsAssistantStatusModel(status: IAssistantInstanceStatus
     if (!status || status.state === 'checking') {
         return {
             tone: 'checking' as TSettingsAssistantStatusTone,
-            label: {key: 'assistant.statusChecking' as const},
+            label: { key: 'assistant.statusChecking' as const },
             authMethodKey: null as 'assistant.authCustomEndpoint' | null,
             authMethod: null as string | null,
             message: status?.message ?? '',
@@ -26,7 +26,7 @@ export function getSettingsAssistantStatusModel(status: IAssistantInstanceStatus
     if (!status.enabled || status.state === 'disabled') {
         return {
             tone: 'disabled' as TSettingsAssistantStatusTone,
-            label: {key: 'assistant.stateDisabled' as const},
+            label: { key: 'assistant.stateDisabled' as const },
             authMethodKey: null as 'assistant.authCustomEndpoint' | null,
             authMethod: null as string | null,
             message: status.message ?? '',
@@ -37,7 +37,7 @@ export function getSettingsAssistantStatusModel(status: IAssistantInstanceStatus
     if (status.state === 'missing') {
         return {
             tone: 'error' as TSettingsAssistantStatusTone,
-            label: {key: 'assistant.statusNotFound' as const},
+            label: { key: 'assistant.statusNotFound' as const },
             authMethodKey: null as 'assistant.authCustomEndpoint' | null,
             authMethod: null as string | null,
             message: status.message ?? '',
@@ -48,7 +48,7 @@ export function getSettingsAssistantStatusModel(status: IAssistantInstanceStatus
     if (status.auth === 'unauthenticated') {
         return {
             tone: 'warning' as TSettingsAssistantStatusTone,
-            label: {key: 'assistant.statusNotAuthenticated' as const},
+            label: { key: 'assistant.statusNotAuthenticated' as const },
             authMethodKey: null as 'assistant.authCustomEndpoint' | null,
             authMethod: null as string | null,
             message: status.message ?? '',
@@ -59,7 +59,7 @@ export function getSettingsAssistantStatusModel(status: IAssistantInstanceStatus
     if (status.state === 'warning') {
         return {
             tone: 'warning' as TSettingsAssistantStatusTone,
-            label: {key: 'assistant.statusNeedsAttention' as const},
+            label: { key: 'assistant.statusNeedsAttention' as const },
             authMethodKey: null as 'assistant.authCustomEndpoint' | null,
             authMethod: null as string | null,
             message: status.message ?? '',
@@ -70,7 +70,7 @@ export function getSettingsAssistantStatusModel(status: IAssistantInstanceStatus
     if (status.state === 'error') {
         return {
             tone: 'error' as TSettingsAssistantStatusTone,
-            label: {key: 'assistant.statusUnavailable' as const},
+            label: { key: 'assistant.statusUnavailable' as const },
             authMethodKey: null as 'assistant.authCustomEndpoint' | null,
             authMethod: null as string | null,
             message: status.message ?? '',
@@ -98,7 +98,7 @@ export function getSettingsAssistantStatusModel(status: IAssistantInstanceStatus
     }
     return {
         tone: 'ready' as TSettingsAssistantStatusTone,
-        label: {key: 'assistant.statusAvailable' as const},
+        label: { key: 'assistant.statusAvailable' as const },
         authMethodKey: null as 'assistant.authCustomEndpoint' | null,
         authMethod: null as string | null,
         message: status.message ?? '',

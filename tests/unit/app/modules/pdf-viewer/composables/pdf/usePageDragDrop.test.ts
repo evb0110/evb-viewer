@@ -1,28 +1,28 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {nextTick, ref} from 'vue';
-import {usePageDragDrop} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePageDragDrop';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
-import {toastDescriptionContaining} from '@tests/helpers/toastDescription';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { nextTick, ref } from 'vue';
+import { usePageDragDrop } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePageDragDrop';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { toastDescriptionContaining } from '@tests/helpers/toastDescription';
 
 vi.mock('vue', async () => ({
     ...(await vi.importActual('vue')),
     onUnmounted: vi.fn(),
 }));
 
-const localeTranslator = vi.hoisted(() => ({translate: (key: string): string => key}));
-vi.mock('@app/composables/useTypedI18n', () => ({useTypedI18n: () => ({t: (key: string) => localeTranslator.translate(key)})}));
+const localeTranslator = vi.hoisted(() => ({ translate: (key: string): string => key }));
+vi.mock('@app/composables/useTypedI18n', () => ({ useTypedI18n: () => ({ t: (key: string) => localeTranslator.translate(key) }) }));
 const toastAddMock = vi.fn();
 
 function createDropEvent(paths: string[]) {
     const files = paths.map((path, index) => {
         const file = new File([], `file-${index}`);
-        Object.defineProperty(file, 'path', {value: path});
+        Object.defineProperty(file, 'path', { value: path });
         return file;
     });
     const event = new Event('drop');
-    Object.defineProperty(event, 'dataTransfer', {value: {files}});
-    Object.defineProperty(event, 'preventDefault', {value: vi.fn()});
+    Object.defineProperty(event, 'dataTransfer', { value: { files } });
+    Object.defineProperty(event, 'preventDefault', { value: vi.fn() });
     return event as DragEvent;
 }
 
@@ -85,8 +85,8 @@ describe('usePageDragDrop', () => {
     beforeEach(() => {
         toastAddMock.mockClear();
         localeTranslator.translate = (key) => key;
-        vi.stubGlobal('useTypedI18n', () => ({t: (key: string) => key}));
-        vi.stubGlobal('useToast', () => ({add: toastAddMock}));
+        vi.stubGlobal('useTypedI18n', () => ({ t: (key: string) => key }));
+        vi.stubGlobal('useToast', () => ({ add: toastAddMock }));
     });
 
     afterEach(() => {
@@ -103,8 +103,8 @@ describe('usePageDragDrop', () => {
         vi.stubGlobal('window', {
             ...globalThis,
             electronAPI: createElectronPlatformApiFixture({
-                documentPicker: {registerFilesForOpen: pickerRegisterFilesForOpen},
-                documentWorkingCopy: {cleanupFile},
+                documentPicker: { registerFilesForOpen: pickerRegisterFilesForOpen },
+                documentWorkingCopy: { cleanupFile },
             }),
         });
         let source = {};
@@ -123,7 +123,7 @@ describe('usePageDragDrop', () => {
         await drop;
         expect(onExternalFileDrop).not.toHaveBeenCalled();
         expect(cleanupFile).toHaveBeenCalledWith('/docs/insert.pdf');
-        expect(toastAddMock).toHaveBeenCalledWith(expect.objectContaining({description: 'errors.pageOps.dropCancelled'}));
+        expect(toastAddMock).toHaveBeenCalledWith(expect.objectContaining({ description: 'errors.pageOps.dropCancelled' }));
     });
 
     it('registers external dropped paths through the split picker capability', async () => {
@@ -135,7 +135,7 @@ describe('usePageDragDrop', () => {
         ]);
         vi.stubGlobal('window', {
             ...globalThis,
-            electronAPI: createElectronPlatformApiFixture({documentPicker: {registerFilesForOpen: pickerRegisterFilesForOpen}}),
+            electronAPI: createElectronPlatformApiFixture({ documentPicker: { registerFilesForOpen: pickerRegisterFilesForOpen } }),
         });
 
         const onExternalFileDrop = vi.fn();
@@ -156,7 +156,7 @@ describe('usePageDragDrop', () => {
     });
 
     it('reports failed page-insert registration and inserts remaining valid files', async () => {
-        const registerFilesForOpen = vi.fn(async (files: Array<{name: string}>) => {
+        const registerFilesForOpen = vi.fn(async (files: Array<{ name: string }>) => {
             if (files[0]?.name === 'file-0') {
                 throw new Error('page ingestion failed');
             }
@@ -164,7 +164,7 @@ describe('usePageDragDrop', () => {
         });
         vi.stubGlobal('window', {
             ...globalThis,
-            electronAPI: createElectronPlatformApiFixture({documentPicker: {registerFilesForOpen}}),
+            electronAPI: createElectronPlatformApiFixture({ documentPicker: { registerFilesForOpen } }),
         });
 
         const onExternalFileDrop = vi.fn();
@@ -191,7 +191,7 @@ describe('usePageDragDrop', () => {
     });
 
     it('flushes the mouseup position before committing a page reorder', async () => {
-        const {container, windowTarget} = createDragEventTarget();
+        const { container, windowTarget } = createDragEventTarget();
         const onReorder = vi.fn();
         const dragDrop = usePageDragDrop({
             getDocumentSource: () => null,

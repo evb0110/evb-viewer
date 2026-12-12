@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 
-import {getCliErrorMessage} from './lib/cli-error.mjs';
-import {resolveExternalPdfOracle} from './externalPdfOracle.mjs';
-import {spawn} from 'node:child_process';
-import {access, mkdir, readFile, readdir, stat, writeFile} from 'node:fs/promises';
-import {constants as fsConstants} from 'node:fs';
-import {createHash} from 'node:crypto';
-import {basename, dirname, isAbsolute, join, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import { getCliErrorMessage } from './lib/cli-error.mjs';
+import { resolveExternalPdfOracle } from './externalPdfOracle.mjs';
+import { spawn } from 'node:child_process';
+import { access, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const defaultManifestPath = join(projectRoot, '.devkit', 'scan-cleanup-regress.json');
@@ -112,7 +112,7 @@ function parsePageSelector(value, label) {
         if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 1 || to < from) {
             throw new Error(`Invalid pages for ${label}`);
         }
-        return Array.from({length: to - from + 1}, (_, index) => from + index);
+        return Array.from({ length: to - from + 1 }, (_, index) => from + index);
     });
     if (pages.length === 0 || new Set(pages).size !== pages.length) {
         throw new Error(`Invalid pages for ${label}`);
@@ -181,7 +181,7 @@ async function runChecked(command, args, options = {}) {
 function corpusEntry(manifest, name) {
     const entry = manifest.corpora?.[name];
     if (typeof entry === 'string') {
-        return {config: entry};
+        return { config: entry };
     }
     if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
         return entry;
@@ -197,7 +197,7 @@ function cliEntry(manifest, name) {
     return entry;
 }
 
-async function runCorpus({entry, env, name, workDir, allowMissingExpectations = false}) {
+async function runCorpus({ entry, env, name, workDir, allowMissingExpectations = false }) {
     const configPath = configuredPath(entry.config, env, `${name} corpus config`);
     const expectedPath = configuredPath(entry.expected ?? defaultExpectedPath, env, `${name} expected results`);
     const args = [
@@ -215,7 +215,7 @@ async function runCorpus({entry, env, name, workDir, allowMissingExpectations = 
     if (allowMissingExpectations) {
         args.push('--allow-missing-expectations');
     }
-    await runChecked('pnpm', args, {env});
+    await runChecked('pnpm', args, { env });
 }
 
 function cliPages(entry, name, env) {
@@ -229,7 +229,7 @@ function cliPages(entry, name, env) {
         if (!Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 1 || to < from) {
             throw new Error(`Invalid pageRange for ${name}`);
         }
-        return Array.from({length: to - from + 1}, (_, index) => from + index);
+        return Array.from({ length: to - from + 1 }, (_, index) => from + index);
     }
     return value === undefined ? undefined : parsePageSelector(value, `${name} pages`);
 }
@@ -435,21 +435,21 @@ function conversionArgs(source, output, pages) {
     ];
 }
 
-async function runCliConversion({entry, env, name, outputRoot, pages}) {
+async function runCliConversion({ entry, env, name, outputRoot, pages }) {
     const source = configuredPath(entry.source, env, `${name} source PDF`);
     if (!(await readableFile(source))) {
         throw new Error(`${name} source PDF is missing: ${source}`);
     }
     const output = join(outputRoot, `${name}.cleaned.pdf`);
-    await mkdir(outputRoot, {recursive: true});
-    await runChecked(process.execPath, conversionArgs(source, output, pages), {env});
+    await mkdir(outputRoot, { recursive: true });
+    await runChecked(process.execPath, conversionArgs(source, output, pages), { env });
     return {
         cleaned: output,
         source,
     };
 }
 
-async function runWordLossAudit({cleaned, env, name, outputRoot, source, pages, wordLossBaseline}) {
+async function runWordLossAudit({ cleaned, env, name, outputRoot, source, pages, wordLossBaseline }) {
     const baseline = parseWordLossBaseline(wordLossBaseline, name, pages);
     const reportPath = join(outputRoot, `${name}.word-loss.json`);
     const args = [
@@ -469,7 +469,7 @@ async function runWordLossAudit({cleaned, env, name, outputRoot, source, pages, 
         '1',
         ...(pages === undefined ? [] : ['--from', String(Math.min(...pages)), '--to', String(Math.max(...pages))]),
     ];
-    await runChecked(process.execPath, args, {env});
+    await runChecked(process.execPath, args, { env });
     await assertWordLossReport(reportPath, name, pages, baseline);
     return reportPath;
 }
@@ -484,14 +484,14 @@ async function assertWordLossReport(reportPath, name, pages, baseline) {
     validateWordLossReport(report, name, pages, baseline);
 }
 
-async function renderHeaderPages({cleaned, env, outputRoot, source}) {
+async function renderHeaderPages({ cleaned, env, outputRoot, source }) {
     const summary = await readJson(`${cleaned}.summary.json`, 'Rome header conversion summary');
     const mapping = summary.sourcePageToOutputPages;
     if (!Array.isArray(mapping) && (!mapping || typeof mapping !== 'object')) {
         throw new Error('Rome header conversion summary has no sourcePageToOutputPages mapping');
     }
-    await mkdir(outputRoot, {recursive: true});
-    const pdftoppm = resolveExternalPdfOracle('pdftoppm', {env});
+    await mkdir(outputRoot, { recursive: true });
+    const pdftoppm = resolveExternalPdfOracle('pdftoppm', { env });
     for (const sourcePage of headerPages) {
         const outputPages = Array.isArray(mapping)
             ? mapping.find((record) => record.sourcePage === sourcePage)?.outputPages
@@ -501,7 +501,9 @@ async function renderHeaderPages({cleaned, env, outputRoot, source}) {
         }
         for (const outputPage of outputPages) {
             const pageRoot = join(outputRoot, `source-${String(sourcePage)}-output-${String(outputPage)}`);
-            await runChecked(pdftoppm, ['-r', '150', '-f', String(outputPage), '-l', String(outputPage), '-png', cleaned, pageRoot], {env});
+            await runChecked(pdftoppm, ['-r', '150', '-f', String(outputPage), '-l', String(outputPage), '-png', cleaned, pageRoot], {
+                env,
+            });
             const rendered = (await readdir(outputRoot)).filter((name) => name.startsWith(`${basename(pageRoot)}-`));
             if (rendered.length === 0) {
                 throw new Error(`pdftoppm did not render Rome source page ${String(sourcePage)}`);
@@ -540,9 +542,9 @@ async function runStep(results, label, action) {
 
 async function collectLevel3StreamHashes(pdfPath, outputRoot, env = process.env) {
     const streamRoot = join(outputRoot, 'level-3-streams');
-    await mkdir(streamRoot, {recursive: true});
+    await mkdir(streamRoot, { recursive: true });
     const prefix = join(streamRoot, 'stream');
-    await runChecked(resolveExternalPdfOracle('pdfimages', {env}), ['-all', pdfPath, prefix], {env});
+    await runChecked(resolveExternalPdfOracle('pdfimages', { env }), ['-all', pdfPath, prefix], { env });
     const names = (await readdir(streamRoot)).filter((name) => name.startsWith('stream-')).sort();
     const records = await Promise.all(
         names.map(async (name) => {
@@ -562,7 +564,7 @@ async function main() {
         return;
     }
     const results = [];
-    await mkdir(args.workDir, {recursive: true});
+    await mkdir(args.workDir, { recursive: true });
     const manifest = await runStep(results, 'load regress manifest', () => readJson(args.manifest, 'scan-cleanup regress manifest'));
     if (manifest === null) {
         await writeSummary(args.workDir, results);
@@ -643,7 +645,7 @@ async function main() {
             const pages = headerPages;
             const converted = await runStep(results, 'CLI parity conversion: Rome headers 46/49/52/56', () =>
                 runCliConversion({
-                    entry: {source},
+                    entry: { source },
                     env,
                     name: 'rome-headers',
                     outputRoot: join(args.workDir, 'rome'),

@@ -1,15 +1,15 @@
-import type {IPdfDocument, IPdfPage, IPdfRenderTask, TPdfPageRenderOptions} from '@app/types/pdfDocument';
-import type {TPdfSource} from '@app/types/pdfUi';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {TPdfPageDisplayList} from '@contracts/pdfPageDisplayList';
-import type {IPdfAnnotationRenderInput} from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
-import {isPathPdfSource} from '@app/modules/pdf-viewer/engine/pdf-document-source/isPathPdfSource';
-import {readPdfDocumentLoadedRevision} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
-import {getDocumentFilesCapability} from '@app/utils/platformDocuments';
-import {awaitWithAbort} from '@app/utils/asyncHelpers';
-import {isAbortError} from '@contracts/isAbortError';
-import {paintPdfDisplayList} from '@app/modules/pdf-viewer/runtime/rendering/paintPdfDisplayList';
+import type { IPdfDocument, IPdfPage, IPdfRenderTask, TPdfPageRenderOptions } from '@app/types/pdfDocument';
+import type { TPdfSource } from '@app/types/pdfUi';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { TPdfPageDisplayList } from '@contracts/pdfPageDisplayList';
+import type { IPdfAnnotationRenderInput } from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
+import { isPathPdfSource } from '@app/modules/pdf-viewer/engine/pdf-document-source/isPathPdfSource';
+import { readPdfDocumentLoadedRevision } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
+import { getDocumentFilesCapability } from '@app/utils/platformDocuments';
+import { awaitWithAbort } from '@app/utils/asyncHelpers';
+import { isAbortError } from '@contracts/isAbortError';
+import { paintPdfDisplayList } from '@app/modules/pdf-viewer/runtime/rendering/paintPdfDisplayList';
 
 interface IPdfPaintSource {
     document: IPdfDocument | null;
@@ -25,14 +25,14 @@ export type TPdfPagePainter = (page: IPdfPage, options: TPdfPageRenderOptions, a
 const displayLists = new WeakMap<IPdfDocument, Map<number, TPdfPageDisplayList | null>>();
 const MAX_CACHED_PAGES = 8;
 
-function resolveSource({document, source, path, revision}: IPdfPaintSource) {
+function resolveSource({ document, source, path, revision }: IPdfPaintSource) {
     if (!document || !source || !path || !revision || readPdfDocumentLoadedRevision(document) !== revision) {
         return null;
     }
     if (isPathPdfSource(source) && (source.path !== path || (source.revision && source.revision !== revision))) {
         return null;
     }
-    return {document, path, revision};
+    return { document, path, revision };
 }
 
 /** The raster scheduler owns a single task from source selection through final paint. */
@@ -51,8 +51,8 @@ export function createPdfPagePainter(readSource: () => IPdfPaintSource): TPdfPag
             return page.render(options);
         }
 
-        const {document, path, revision} = source;
-        const {pageNumber} = page;
+        const { document, path, revision } = source;
+        const { pageNumber } = page;
         const cache = displayLists.get(document) ?? new Map<number, TPdfPageDisplayList | null>();
         displayLists.set(document, cache);
         const cached = cache.get(pageNumber);
@@ -61,7 +61,7 @@ export function createPdfPagePainter(readSource: () => IPdfPaintSource): TPdfPag
         }
 
         const controller = new AbortController();
-        const {signal} = controller;
+        const { signal } = controller;
         let fallback: IPdfRenderTask | undefined;
         let onContinue: IPdfRenderTask['onContinue'];
 
@@ -100,11 +100,11 @@ export function createPdfPagePainter(readSource: () => IPdfPaintSource): TPdfPag
                 if (item.op !== 'image' || images.has(item.resource)) {
                     continue;
                 }
-                const {resource, width, height} = item;
-                const {pixels} = await awaitWithAbort(
+                const { resource, width, height } = item;
+                const { pixels } = await awaitWithAbort(
                     getDocumentFilesCapability().getPdfPageImage(path, {
                         expectedDocumentRevisionToken: revision,
-                        request: {pageNumber, resource, width, height},
+                        request: { pageNumber, resource, width, height },
                         signal,
                     }),
                     signal,

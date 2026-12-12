@@ -1,5 +1,5 @@
-import {join} from 'node:path';
-import {GlobalFonts} from '@napi-rs/canvas';
+import { join } from 'node:path';
+import { GlobalFonts } from '@napi-rs/canvas';
 
 export const FIXTURE_SANS_FONT_FAMILY = 'EvbFixtureSans';
 export const FIXTURE_SERIF_FONT_FAMILY = 'EvbFixtureSerif';

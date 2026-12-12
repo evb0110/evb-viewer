@@ -1,7 +1,7 @@
-import {EventEmitter} from 'node:events';
-import {dirname, join} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {WORKER_BUNDLES_BY_ID} from '@electron-worker-bundles/electronWorkerBundles.js';
+import { EventEmitter } from 'node:events';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { WORKER_BUNDLES_BY_ID } from '@electron-worker-bundles/electronWorkerBundles.js';
 import {
     setScanCleanupEngineLaneOpenerForTests,
     shutdownScanCleanupEngineClient,
@@ -10,7 +10,7 @@ import {
     createScanCleanupEngineHostAdapter,
     type IScanCleanupEngineHostAdapterOptions,
 } from '@electron/features/scan-cleanup/engine/scanCleanupEngineHostAdapter';
-import {createDesktopEngineHostController, type IDesktopEngineUtilityProcess} from '@electron/utils/desktopEngineHostClient';
+import { createDesktopEngineHostController, type IDesktopEngineUtilityProcess } from '@electron/utils/desktopEngineHostClient';
 import {
     decodeDesktopEngineHostEvent,
     decodeDesktopEngineHostRequest,
@@ -24,7 +24,7 @@ const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopEngineUtilityProcess {
     readonly pid = process.pid;
-    private readonly lanes = new Map<number, {controller: IDesktopEngineGroupLaneInstance; exited: boolean}>();
+    private readonly lanes = new Map<number, { controller: IDesktopEngineGroupLaneInstance; exited: boolean }>();
     private exited = false;
 
     constructor(
@@ -70,7 +70,7 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                         callbacks: {
                             emitReady: (details) => {
                                 if (!entry.exited) {
-                                    this.emitEvent({type: 'ready', lane: laneId, ...(details !== undefined ? {details} : {})});
+                                    this.emitEvent({ type: 'ready', lane: laneId, ...(details !== undefined ? { details } : {}) });
                                 }
                             },
                             emitReply: (message, opts) => {
@@ -78,8 +78,8 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                                     this.emitEvent({
                                         type: 'reply',
                                         lane: laneId,
-                                        ...(opts?.requestId !== undefined ? {requestId: opts.requestId} : {}),
-                                        ...(opts?.progress !== undefined ? {progress: opts.progress} : {}),
+                                        ...(opts?.requestId !== undefined ? { requestId: opts.requestId } : {}),
+                                        ...(opts?.progress !== undefined ? { progress: opts.progress } : {}),
                                         message,
                                     });
                                 }
@@ -89,7 +89,7 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                                     this.emitEvent({
                                         type: 'error',
                                         lane: laneId,
-                                        ...(opts?.requestId !== undefined ? {requestId: opts.requestId} : {}),
+                                        ...(opts?.requestId !== undefined ? { requestId: opts.requestId } : {}),
                                         error: serializeDesktopEngineError(error),
                                     });
                                 }
@@ -100,7 +100,7 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                                 }
                                 entry.exited = true;
                                 this.lanes.delete(laneId);
-                                this.emitEvent({type: 'exited', lane: laneId, code});
+                                this.emitEvent({ type: 'exited', lane: laneId, code });
                             },
                         },
                     });
@@ -110,15 +110,15 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                     entry.controller = instance;
                     this.lanes.set(laneId, entry);
                 } catch (error) {
-                    this.emitEvent({type: 'error', lane: laneId, error: serializeDesktopEngineError(error)});
-                    this.emitEvent({type: 'exited', lane: laneId, code: 1});
+                    this.emitEvent({ type: 'error', lane: laneId, error: serializeDesktopEngineError(error) });
+                    this.emitEvent({ type: 'exited', lane: laneId, code: 1 });
                 }
                 return;
             }
             case 'run': {
                 const entry = this.lanes.get(request.lane);
                 if (entry && !entry.exited) {
-                    entry.controller.run(request.message, request.requestId !== undefined ? {requestId: request.requestId} : undefined);
+                    entry.controller.run(request.message, request.requestId !== undefined ? { requestId: request.requestId } : undefined);
                 }
                 return;
             }
@@ -126,9 +126,9 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
                 const entry = this.lanes.get(request.lane);
                 if (entry && !entry.exited) {
                     entry.controller.cancel?.({
-                        ...(request.requestId !== undefined ? {requestId: request.requestId} : {}),
-                        ...(request.reason !== undefined ? {reason: request.reason} : {}),
-                        ...(request.message !== undefined ? {message: request.message} : {}),
+                        ...(request.requestId !== undefined ? { requestId: request.requestId } : {}),
+                        ...(request.reason !== undefined ? { reason: request.reason } : {}),
+                        ...(request.message !== undefined ? { message: request.message } : {}),
                     });
                 }
                 return;
@@ -136,7 +136,7 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
             case 'end': {
                 const entry = this.lanes.get(request.lane);
                 if (!entry) {
-                    this.emitEvent({type: 'exited', lane: request.lane, code: 1});
+                    this.emitEvent({ type: 'exited', lane: request.lane, code: 1 });
                     return;
                 }
                 void entry.controller.terminate();

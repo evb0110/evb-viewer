@@ -1,11 +1,11 @@
-import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
-import {stat} from 'node:fs/promises';
-import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {isPdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsHost';
-import {isAbortError} from '@electron/utils/abort';
-import {getErrorMessage} from '@electron/utils/error';
-import {hasNativeErrorCode, type TNativeErrorCode} from '@contracts/nativeErrors';
-import {PDF_OCR_TEXT_VISIBILITY_REPORT_MAX_BYTES, type IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
+import { getUnprovenNativeTerminationDetail } from '@contracts/nativeErrors';
+import { stat } from 'node:fs/promises';
+import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { isPdfPageOpsWasmPath } from '@node-runtime/pdfPageOpsHost';
+import { isAbortError } from '@electron/utils/abort';
+import { getErrorMessage } from '@electron/utils/error';
+import { hasNativeErrorCode, type TNativeErrorCode } from '@contracts/nativeErrors';
+import { PDF_OCR_TEXT_VISIBILITY_REPORT_MAX_BYTES, type IPdfOcrPageTextVisibility } from '@contracts/pdfOcrTextVisibility';
 
 const OCR_TEXT_VISIBILITY_TIMEOUT_MS = 2 * 60 * 1000;
 // Bounded page windows keep every visibility response small (~40 KiB per window)
@@ -37,7 +37,7 @@ function allocateVisibilitySessionId() {
 }
 
 async function readDocumentIdentity(pdfPath: string) {
-    const fileStat = await stat(pdfPath, {bigint: true}).catch(() => null);
+    const fileStat = await stat(pdfPath, { bigint: true }).catch(() => null);
     return fileStat ? `${pdfPath}\0${fileStat.dev}:${fileStat.ino}:${fileStat.size}:${fileStat.mtimeNs}:${fileStat.ctimeNs}` : null;
 }
 
@@ -87,9 +87,9 @@ export function openPdfPageTextVisibilitySession(input: {
                 pdfPath: input.pdfPath,
                 pageNumbers,
                 pdfPageOpsBinary: input.pdfPageOpsBinary,
-                ...(signal === undefined ? {} : {signal}),
-                ...(input.withEvbOcrText === undefined ? {} : {withEvbOcrText: input.withEvbOcrText}),
-                ...(activeSessionId === undefined ? {} : {sessionId: activeSessionId}),
+                ...(signal === undefined ? {} : { signal }),
+                ...(input.withEvbOcrText === undefined ? {} : { withEvbOcrText: input.withEvbOcrText }),
+                ...(activeSessionId === undefined ? {} : { sessionId: activeSessionId }),
             });
             if (activeSessionId !== undefined) {
                 inFlightSessionInspections.add(request);
@@ -111,7 +111,7 @@ export function openPdfPageTextVisibilitySession(input: {
             }
             await runDesktopPageOpsWasm(
                 input.pdfPageOpsBinary,
-                {kind: 'closeOcrTextVisibilitySession', sessionId},
+                { kind: 'closeOcrTextVisibilitySession', sessionId },
                 {
                     commandLabel: 'evb-pdf-page-ops(ocr-text-visibility:close)',
                     timeoutMs: 5_000,
@@ -147,10 +147,10 @@ export async function inspectPdfPageTextVisibility(input: {
     const session = openPdfPageTextVisibilitySession({
         pdfPath: input.pdfPath,
         pdfPageOpsBinary: input.pdfPageOpsBinary,
-        ...(input.withEvbOcrText === undefined ? {} : {withEvbOcrText: input.withEvbOcrText}),
+        ...(input.withEvbOcrText === undefined ? {} : { withEvbOcrText: input.withEvbOcrText }),
     });
     const visibility = new Map<number, IPdfOcrPageTextVisibility>();
-    let firstDegraded: Extract<TOcrPdfTextVisibilityAnalysis, {status: 'degraded'}> | null = null;
+    let firstDegraded: Extract<TOcrPdfTextVisibilityAnalysis, { status: 'degraded' }> | null = null;
     try {
         for (let offset = 0; offset < uniquePages.length; offset += OCR_TEXT_VISIBILITY_MAX_BATCH_PAGES) {
             const batchPages = uniquePages.slice(offset, offset + OCR_TEXT_VISIBILITY_MAX_BATCH_PAGES);
@@ -200,12 +200,12 @@ export async function readEvbOcrStripIncrement(input: {
     try {
         const report = await runDesktopPageOpsWasm(
             input.pdfPageOpsBinary,
-            {kind: 'ocrTextVisibility', inputPath: input.pdfPath, pages: uniquePages, stripEvbOcrIncrement: true},
+            { kind: 'ocrTextVisibility', inputPath: input.pdfPath, pages: uniquePages, stripEvbOcrIncrement: true },
             {
                 commandLabel: 'evb-pdf-page-ops(ocr-strip-evb-increment)',
                 timeoutMs: OCR_TEXT_VISIBILITY_TIMEOUT_MS,
                 maxResponseBytes: OCR_TEXT_VISIBILITY_WITH_TEXT_MAX_RESPONSE_BYTES,
-                ...(input.signal ? {signal: input.signal} : {}),
+                ...(input.signal ? { signal: input.signal } : {}),
             },
         );
         if (report.stripIncrementBase64 === undefined) {
@@ -259,8 +259,8 @@ async function inspectPdfPageTextVisibilityWithSession(input: {
                 kind: 'ocrTextVisibility',
                 inputPath: input.pdfPath,
                 pages: [...new Set(input.pageNumbers)],
-                ...(input.sessionId === undefined ? {} : {sessionId: input.sessionId}),
-                ...(input.withEvbOcrText === true ? {withEvbOcrText: true} : {}),
+                ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
+                ...(input.withEvbOcrText === true ? { withEvbOcrText: true } : {}),
             },
             {
                 commandLabel: 'evb-pdf-page-ops(ocr-text-visibility)',
@@ -269,7 +269,7 @@ async function inspectPdfPageTextVisibilityWithSession(input: {
                     input.withEvbOcrText === true
                         ? OCR_TEXT_VISIBILITY_WITH_TEXT_MAX_RESPONSE_BYTES
                         : OCR_TEXT_VISIBILITY_MAX_RESPONSE_BYTES,
-                ...(input.signal ? {signal: input.signal} : {}),
+                ...(input.signal ? { signal: input.signal } : {}),
             },
         );
         return {

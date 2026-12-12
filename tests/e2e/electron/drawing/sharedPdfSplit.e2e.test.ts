@@ -1,8 +1,8 @@
-import {appendFile, readFile, rm, writeFile} from 'node:fs/promises';
-import {basename, dirname, join} from 'node:path';
-import {delay} from 'es-toolkit/promise';
-import type {Page} from 'puppeteer-core';
-import {afterEach, describe, expect, it, onTestFinished} from 'vitest';
+import { appendFile, readFile, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
+import { delay } from 'es-toolkit/promise';
+import type { Page } from 'puppeteer-core';
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
 import {
     createCanonicalAnnotationSurfaceFixturePdf,
     createMultiPageTextFixturePdf,
@@ -12,9 +12,9 @@ import {
     readPdfPageSnapshots,
     readPdfTextAnnotationRecords,
 } from '@tests/e2e/electron/helpers/fixtures';
-import {startElectronE2ESession, type IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {createCanonicalTextBoxWithPointer, selectAllFocusedAnnotationText} from '@tests/e2e/electron/helpers/viewerAnnotations';
-import {clickAsUser, clickFoundAsUser, activateMenuItemAsUser} from '@tests/e2e/electron/helpers/userInput';
+import { startElectronE2ESession, type IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { createCanonicalTextBoxWithPointer, selectAllFocusedAnnotationText } from '@tests/e2e/electron/helpers/viewerAnnotations';
+import { clickAsUser, clickFoundAsUser, activateMenuItemAsUser } from '@tests/e2e/electron/helpers/userInput';
 import {
     goToPageViaToolbar,
     openAnnotationsTab,
@@ -22,14 +22,14 @@ import {
     waitForPdfLoaded,
     waitForViewerInteractive,
 } from '@tests/e2e/electron/helpers/viewerCore';
-import {activatePaneByTab, createNewWorkspaceTab, splitActiveTabFromTabMenu} from '@tests/e2e/electron/helpers/workspaceTabs';
+import { activatePaneByTab, createNewWorkspaceTab, splitActiveTabFromTabMenu } from '@tests/e2e/electron/helpers/workspaceTabs';
 import {
     requireWorkspaceCommand,
     getLatestAutomationEventId,
     waitForAutomationEvent,
     type IWorkspaceExposeProbeWindow,
 } from '@tests/e2e/electron/helpers/workspaceExpose';
-import {sessionDir} from '@scripts/electron-run/electronRunSessionPaths';
+import { sessionDir } from '@scripts/electron-run/electronRunSessionPaths';
 
 // Issue #845, owner-approved design R5: Split shows one document in two views.
 // The views share annotations, undo, dirty state and save; each keeps its own
@@ -73,7 +73,7 @@ let session: IElectronE2ESession | null = null;
 // T4: a page edit is visible in every linked view, including its painted rail.
 
 afterEach(async () => {
-    await session?.stop({preserveArtifacts: true});
+    await session?.stop({ preserveArtifacts: true });
     session = null;
 });
 
@@ -106,7 +106,7 @@ async function clickToolbarButton(page: Page, label: string) {
                 return (ariaLabel === name || ariaLabel.startsWith(`${name} (`)) && !button.disabled;
             }),
         label,
-        {description: `toolbar ${label}`},
+        { description: `toolbar ${label}` },
     );
 }
 
@@ -293,7 +293,7 @@ async function selectAllInFocusedField(page: Page) {
     const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
     await page.keyboard.down(modifier);
     try {
-        await page.keyboard.press('KeyA', {commands: ['selectAll']});
+        await page.keyboard.press('KeyA', { commands: ['selectAll'] });
     } finally {
         await page.keyboard.up(modifier);
     }
@@ -309,7 +309,7 @@ async function numberPagesWithPrefix(page: Page, paneId: string, prefix: string)
     await clickAsUser(page, prefixInput);
     await page.waitForFunction(
         (selector: string) => document.activeElement === document.querySelector(selector),
-        {timeout: SETTLE_TIMEOUT_MS},
+        { timeout: SETTLE_TIMEOUT_MS },
         prefixInput,
     );
     // Replace whatever prefix the field still shows.
@@ -317,7 +317,7 @@ async function numberPagesWithPrefix(page: Page, paneId: string, prefix: string)
     await page.keyboard.type(prefix);
     await page.waitForFunction(
         (selector: string, expected: string) => document.querySelector<HTMLInputElement>(selector)?.value === expected,
-        {timeout: SETTLE_TIMEOUT_MS},
+        { timeout: SETTLE_TIMEOUT_MS },
         prefixInput,
         prefix,
     );
@@ -355,7 +355,7 @@ async function waitForSelectedThumbnailPages(page: Page, paneId: string, expecte
                     .sort((left, right) => left - right);
                 return selected.join(',') === key;
             },
-            {timeout: SETTLE_TIMEOUT_MS},
+            { timeout: SETTLE_TIMEOUT_MS },
             `${paneSelector(paneId)} .pdf-thumbnails [data-thumbnail-page]`,
             expectedKey,
         );
@@ -369,7 +369,7 @@ async function waitForSelectedThumbnailPages(page: Page, paneId: string, expecte
 async function clickSelectionBarAction(page: Page, paneId: string, label: string) {
     await clickFoundAsUser(
         page,
-        ({selector, action}: {selector: string; action: string}) =>
+        ({ selector, action }: { selector: string; action: string }) =>
             Array.from(document.querySelectorAll<HTMLButtonElement>(`${selector} .page-selection-bar-button[aria-label]`)).find(
                 (button) => button.getAttribute('aria-label') === action && !button.disabled && button.getBoundingClientRect().width > 0,
             ),
@@ -377,7 +377,7 @@ async function clickSelectionBarAction(page: Page, paneId: string, label: string
             selector: paneSelector(paneId),
             action: label,
         },
-        {description: `${paneId} selection bar ${label}`},
+        { description: `${paneId} selection bar ${label}` },
     );
 }
 
@@ -416,13 +416,13 @@ async function waitForBookmarkTitles(
                     .map((row) => row.textContent?.trim() ?? '');
                 return (includes === null || titles.includes(includes)) && (count === null || titles.length === count);
             },
-            {timeout: SETTLE_TIMEOUT_MS},
+            { timeout: SETTLE_TIMEOUT_MS },
             bookmarkRowsSelector(paneId),
             expected.includes ?? null,
             expected.count ?? null,
         );
     } catch (error) {
-        throw new Error(`${label}: ${JSON.stringify(await readBookmarkTitles(page, paneId))}`, {cause: error});
+        throw new Error(`${label}: ${JSON.stringify(await readBookmarkTitles(page, paneId))}`, { cause: error });
     }
     return readBookmarkTitles(page, paneId);
 }
@@ -430,18 +430,18 @@ async function waitForBookmarkTitles(
 /** Renames a bookmark in a pane's Bookmarks panel through its context menu, as a person does. */
 async function renameBookmark(page: Page, paneId: string, from: string, to: string) {
     const pane = paneSelector(paneId);
-    await waitForBookmarkTitles(page, paneId, `the ${paneId} panel lists ${from}`, {includes: from});
+    await waitForBookmarkTitles(page, paneId, `the ${paneId} panel lists ${from}`, { includes: from });
     if (!(await page.$(`${pane} .pdf-bookmarks-tree`))) {
         await page.waitForSelector(`${pane} .document-bookmarks-toolbar__actions button`, {
             visible: true,
             timeout: SETTLE_TIMEOUT_MS,
         });
         await clickAsUser(page, `${pane} .document-bookmarks-toolbar__actions button`);
-        await page.waitForSelector(`${pane} .pdf-bookmarks-tree`, {timeout: SETTLE_TIMEOUT_MS});
+        await page.waitForSelector(`${pane} .pdf-bookmarks-tree`, { timeout: SETTLE_TIMEOUT_MS });
     }
     await clickFoundAsUser(
         page,
-        ({selector, title}: {selector: string; title: string}) =>
+        ({ selector, title }: { selector: string; title: string }) =>
             Array.from(document.querySelectorAll<HTMLElement>(`${selector} .pdf-bookmark-item-row`)).find(
                 (candidate) => candidate.textContent?.trim() === title,
             ),
@@ -461,18 +461,18 @@ async function renameBookmark(page: Page, paneId: string, from: string, to: stri
                 (action) => action.getBoundingClientRect().width > 0,
             ),
         null,
-        {description: 'bookmark Rename'},
+        { description: 'bookmark Rename' },
     );
     const input = `${pane} .pdf-bookmark-item-input`;
     await page.waitForFunction(
         (selector: string) => document.activeElement === document.querySelector(selector),
-        {timeout: SETTLE_TIMEOUT_MS},
+        { timeout: SETTLE_TIMEOUT_MS },
         input,
     );
     await selectAllInFocusedField(page);
     await page.keyboard.type(to);
     await page.keyboard.press('Enter');
-    await waitForBookmarkTitles(page, paneId, `the ${paneId} panel shows the renamed bookmark`, {includes: to});
+    await waitForBookmarkTitles(page, paneId, `the ${paneId} panel shows the renamed bookmark`, { includes: to });
 }
 
 async function saveFromToolbar(page: Page, pdfPath: string) {
@@ -549,7 +549,7 @@ async function holdDraftSavePublication(page: Page) {
 async function openDraftSaveFixture(caseName: string, extraEnv: Record<string, string> = {}) {
     const key = `draft-save-${caseName}-${Date.now()}`;
     const path = await createCanonicalAnnotationSurfaceFixturePdf(`${key}.pdf`);
-    onTestFinished(() => rm(path, {force: true}));
+    onTestFinished(() => rm(path, { force: true }));
     const started = await startElectronE2ESession(`e2e-${key}`, {
         clean: true,
         initialOpenPaths: [path],
@@ -566,8 +566,8 @@ async function openDraftSaveFixture(caseName: string, extraEnv: Record<string, s
 
 async function openNoteDraft(page: Page) {
     await openAnnotationsTab(page);
-    await clickAsUser(page, `${ACTIVE_WORKSPACE} ${NOTE_CARD}`, {count: 2});
-    await page.waitForSelector(NOTE_DRAFT, {visible: true, timeout: SETTLE_TIMEOUT_MS});
+    await clickAsUser(page, `${ACTIVE_WORKSPACE} ${NOTE_CARD}`, { count: 2 });
+    await page.waitForSelector(NOTE_DRAFT, { visible: true, timeout: SETTLE_TIMEOUT_MS });
 }
 
 async function typeDraft(page: Page, selector: string, text: string) {
@@ -582,7 +582,7 @@ async function typeDraft(page: Page, selector: string, text: string) {
 }
 
 async function expectVisibleDraft(page: Page, selector: string, text: string) {
-    await page.waitForSelector(selector, {visible: true, timeout: SETTLE_TIMEOUT_MS});
+    await page.waitForSelector(selector, { visible: true, timeout: SETTLE_TIMEOUT_MS });
     expect(
         await page.$eval(selector, (element) =>
             element instanceof HTMLTextAreaElement ? element.value : element.textContent?.replace(/[\u200B\uFEFF]/gu, '').trim(),
@@ -606,7 +606,7 @@ async function saveDraftFromMenu(page: Page) {
         visible: true,
         timeout: SETTLE_TIMEOUT_MS,
     });
-    await activateMenuItemAsUser(page, {accelerator: 'CmdOrCtrl+S'});
+    await activateMenuItemAsUser(page, { accelerator: 'CmdOrCtrl+S' });
 }
 
 async function waitForFirstNoteSave(page: Page, path: string, afterEventId: number) {
@@ -633,7 +633,7 @@ async function waitForFirstNoteSave(page: Page, path: string, afterEventId: numb
                 )
             );
         },
-        {timeout: SAVE_TIMEOUT_MS},
+        { timeout: SAVE_TIMEOUT_MS },
         path,
         afterEventId,
     );
@@ -655,7 +655,7 @@ async function saveNewerDraft(page: Page, path: string, subtype: '/Text' | '/Fre
 async function copyDraftSave(path: string, count: 'first' | 'second') {
     // Use distinct paths so each viewer reopen reads the saved bytes afresh.
     const copy = join(dirname(path), `${count}-save-${basename(path)}`);
-    onTestFinished(() => rm(copy, {force: true}));
+    onTestFinished(() => rm(copy, { force: true }));
     await writeFile(copy, await readFile(path));
     return copy;
 }
@@ -668,7 +668,7 @@ async function expectDraftOnReopen(page: Page, path: string, subtype: '/Text' | 
     await page.mouse.move(point.x, point.y);
     const client = await page.createCDPSession();
     const delivery = await page.evaluateHandle(
-        (selector: string, {x, y}: IPoint) => {
+        (selector: string, { x, y }: IPoint) => {
             const aimedTarget = document.elementFromPoint(x, y);
             if (!aimedTarget?.matches('[data-pdf-page-track]') || !aimedTarget.closest(selector)) {
                 throw new Error('The PDF viewer gutter moved before the drag entered');
@@ -699,7 +699,7 @@ async function expectDraftOnReopen(page: Page, path: string, subtype: '/Text' | 
                 };
             };
             const events = ['dragenter', 'dragover', 'drop'] as const;
-            events.forEach((type) => window.addEventListener(type, observe, {capture: true, passive: true}));
+            events.forEach((type) => window.addEventListener(type, observe, { capture: true, passive: true }));
             return {
                 received,
                 stop() {
@@ -716,20 +716,20 @@ async function expectDraftOnReopen(page: Page, path: string, subtype: '/Text' | 
             files: [path],
             dragOperationsMask: 1,
         };
-        await client.send('Input.dispatchDragEvent', {type: 'dragEnter', ...point, data});
-        await client.send('Input.dispatchDragEvent', {type: 'dragOver', ...point, data});
+        await client.send('Input.dispatchDragEvent', { type: 'dragEnter', ...point, data });
+        await client.send('Input.dispatchDragEvent', { type: 'dragOver', ...point, data });
         const acceptedFileInput = {
             trusted: true,
             aimed: true,
             types: expect.arrayContaining(['Files']),
             consumed: true,
         };
-        const {dragenter, dragover} = await delivery.evaluate((observer) => observer.received);
+        const { dragenter, dragover } = await delivery.evaluate((observer) => observer.received);
         expect(
             dragover,
             `the ready viewer consumed the trusted file dragover (last dragenter: ${JSON.stringify(dragenter)})`,
         ).toMatchObject(acceptedFileInput);
-        await client.send('Input.dispatchDragEvent', {type: 'drop', ...point, data});
+        await client.send('Input.dispatchDragEvent', { type: 'drop', ...point, data });
         expect(
             await delivery.evaluate((observer) => observer.received.drop),
             'the ready viewer consumed the trusted file drop',
@@ -744,7 +744,7 @@ async function expectDraftOnReopen(page: Page, path: string, subtype: '/Text' | 
     }
     await page.waitForFunction(
         (selector: string, fileName: string) => document.querySelector(selector)?.textContent?.trim() === fileName,
-        {timeout: SETTLE_TIMEOUT_MS},
+        { timeout: SETTLE_TIMEOUT_MS },
         `${ACTIVE_PANE} .tab.is-active .tab-label`,
         fileName,
     );
@@ -768,7 +768,7 @@ async function waitForViewerDropPoint(page: Page, selector: string): Promise<IPo
                 }
                 const box = viewport.getBoundingClientRect();
                 const trackBox = track.getBoundingClientRect();
-                const {paddingLeft, paddingRight} = getComputedStyle(track);
+                const { paddingLeft, paddingRight } = getComputedStyle(track);
                 const gutterPoints = [
                     trackBox.left + Number.parseFloat(paddingLeft) / 2,
                     trackBox.right - Number.parseFloat(paddingRight) / 2,
@@ -779,17 +779,17 @@ async function waitForViewerDropPoint(page: Page, selector: string): Promise<IPo
                     for (const x of gutterPoints) {
                         const y = box.top + box.height * vertical;
                         if (document.elementFromPoint(x, y) === track) {
-                            return {x, y};
+                            return { x, y };
                         }
                     }
                 }
                 return false;
             },
-            {timeout: DROP_INPUT_TIMEOUT_MS},
+            { timeout: DROP_INPUT_TIMEOUT_MS },
             selector,
         )
         .catch((cause) => {
-            throw new Error('No exposed drop point in the ready viewer', {cause});
+            throw new Error('No exposed drop point in the ready viewer', { cause });
         });
     try {
         const point = await handle.jsonValue();
@@ -803,11 +803,11 @@ async function waitForViewerDropPoint(page: Page, selector: string): Promise<IPo
 }
 
 describe('#1601 step 3 Save publication', () => {
-    it.each([{scenario: 'in the same tab', switchTab: false}])(
+    it.each([{ scenario: 'in the same tab', switchTab: false }])(
         'keeps the newer note draft dirty $scenario',
-        async ({switchTab}) => {
+        async ({ switchTab }) => {
             const fixture = await openDraftSaveFixture(switchTab ? 'switch' : 'note');
-            const {page, path} = fixture;
+            const { page, path } = fixture;
             if (switchTab) {
                 await createNewWorkspaceTab(fixture);
                 await clickAsUser(page, `${ACTIVE_PANE} .tab:not(.is-active)[data-tab-id]`);
@@ -829,7 +829,7 @@ describe('#1601 step 3 Save publication', () => {
                 if (switchTab) {
                     const otherTab = `${ACTIVE_PANE} .tab[data-tab-id]:not(${noteTab})`;
                     await clickAsUser(page, otherTab);
-                    await page.waitForSelector(`${otherTab}.is-active`, {visible: true, timeout: SETTLE_TIMEOUT_MS});
+                    await page.waitForSelector(`${otherTab}.is-active`, { visible: true, timeout: SETTLE_TIMEOUT_MS });
                 }
             } finally {
                 await publication.release();
@@ -838,7 +838,7 @@ describe('#1601 step 3 Save publication', () => {
             const firstSave = await copyDraftSave(path, 'first');
             if (switchTab) {
                 await clickAsUser(page, `${ACTIVE_PANE} .tab${noteTab}`);
-                await page.waitForSelector(`${ACTIVE_PANE} .tab${noteTab}.is-active`, {visible: true, timeout: SETTLE_TIMEOUT_MS});
+                await page.waitForSelector(`${ACTIVE_PANE} .tab${noteTab}.is-active`, { visible: true, timeout: SETTLE_TIMEOUT_MS });
             }
             await expectVisibleDraft(page, NOTE_DRAFT, DRAFT_B);
             await saveNewerDraft(page, path, '/Text');
@@ -853,10 +853,10 @@ describe('#1601 step 3 Save publication', () => {
     it(
         'keeps the note draft and refuses to quit when Save publication fails',
         async () => {
-            const {page, path} = await openDraftSaveFixture('failed');
+            const { page, path } = await openDraftSaveFixture('failed');
             await openNoteDraft(page);
             await typeDraft(page, NOTE_DRAFT, DRAFT_A);
-            await activateMenuItemAsUser(page, {accelerator: 'CmdOrCtrl+Q'});
+            await activateMenuItemAsUser(page, { accelerator: 'CmdOrCtrl+Q' });
             const publication = await holdDraftSavePublication(page);
             const externalEdit = Buffer.from('\n% external edit during Save\n');
             const original = await readFile(path);
@@ -868,7 +868,7 @@ describe('#1601 step 3 Save publication', () => {
                             (button) => button.textContent?.trim() === 'Save changes',
                         ),
                     null,
-                    {description: 'Save changes before quitting'},
+                    { description: 'Save changes before quitting' },
                 );
                 await expectSavedDraft(await publication.stagedPath(), '/Text', DRAFT_A);
                 await typeDraft(page, NOTE_DRAFT, DRAFT_B);
@@ -878,7 +878,7 @@ describe('#1601 step 3 Save publication', () => {
             } finally {
                 await publication.release();
             }
-            await page.waitForSelector('[aria-label="Last save failed"]', {visible: true, timeout: SAVE_TIMEOUT_MS});
+            await page.waitForSelector('[aria-label="Last save failed"]', { visible: true, timeout: SAVE_TIMEOUT_MS });
             await page.waitForSelector('button.save-split-primary[aria-busy="false"]', {
                 visible: true,
                 timeout: SETTLE_TIMEOUT_MS,
@@ -906,7 +906,7 @@ describe('shared PDF split', () => {
                 clean: true,
                 initialOpenPaths: [pdfPath],
             });
-            const {page} = session;
+            const { page } = session;
             await waitForPdfLoaded(page);
             await waitForViewerInteractive(page);
 
@@ -919,7 +919,7 @@ describe('shared PDF split', () => {
             // It reads partway down that page: Split keeps the reading point, not only the page (T4).
             const sourceViewport = await centerOf(page, `${paneSelector(sourcePane!)} #pdf-viewer`);
             await page.mouse.move(sourceViewport.x, sourceViewport.y);
-            await page.mouse.wheel({deltaY: 120});
+            await page.mouse.wheel({ deltaY: 120 });
             const sourceView = await waitForSteadyPaneView(
                 page,
                 sourcePane!,
@@ -1131,7 +1131,7 @@ describe('shared PDF split', () => {
                 containsAll(view.listedTexts, listedBeforeClose),
             );
             await clickAsUser(page, `${paneSelector(rightPane!)} .tab.is-active[data-tab-id] .tab-close`);
-            await page.waitForFunction(() => document.querySelectorAll('.editor-pane').length === 1, {timeout: SETTLE_TIMEOUT_MS});
+            await page.waitForFunction(() => document.querySelectorAll('.editor-pane').length === 1, { timeout: SETTLE_TIMEOUT_MS });
             expect(await page.$$eval('[role="dialog"]', (dialogs) => dialogs.length), 'closing one view asks nothing').toBe(0);
             await waitForPaneView(
                 page,
@@ -1155,7 +1155,7 @@ describe('shared PDF split', () => {
                     Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"]')).some((dialog) =>
                         dialog.textContent?.includes('Close tab with unsaved changes?'),
                     ),
-                {timeout: SETTLE_TIMEOUT_MS},
+                { timeout: SETTLE_TIMEOUT_MS },
             );
             await clickFoundAsUser(
                 page,
@@ -1164,7 +1164,7 @@ describe('shared PDF split', () => {
                         (button) => button.textContent?.trim() === 'Discard changes',
                     ),
                 null,
-                {description: 'Discard changes'},
+                { description: 'Discard changes' },
             );
             await waitForPaneView(page, leftPane!, 'discarding the last view closes the document', (view) => view.showsStart);
             expect(await readFile(pdfPath)).toEqual(savedBytes);
@@ -1181,7 +1181,7 @@ describe('shared PDF split', () => {
                 clean: true,
                 initialOpenPaths: [pdfPath],
             });
-            const {page} = session;
+            const { page } = session;
             await waitForPdfLoaded(page);
             await waitForViewerInteractive(page);
             await splitActiveTabFromTabMenu(page, 'right');
@@ -1233,7 +1233,7 @@ describe('shared PDF split', () => {
                 clean: true,
                 initialOpenPaths: [pdfPath],
             });
-            const {page} = session;
+            const { page } = session;
             await waitForPdfLoaded(page);
             await waitForViewerInteractive(page);
             await splitActiveTabFromTabMenu(page, 'right');
@@ -1256,7 +1256,7 @@ describe('shared PDF split', () => {
             // The right view opens its Bookmarks panel for the first time, renames Last and saves.
             await activatePaneByTab(page, rightPane!);
             await openDocumentSidebarTab(page, 'Bookmarks');
-            const rightOpenedTitles = await waitForBookmarkTitles(page, rightPane!, 'the right panel lists the outline', {count: 3});
+            const rightOpenedTitles = await waitForBookmarkTitles(page, rightPane!, 'the right panel lists the outline', { count: 3 });
             await renameBookmark(page, rightPane!, 'Last', 'Last from right');
             await saveFromToolbar(page, pdfPath);
 
@@ -1285,7 +1285,7 @@ describe('shared PDF split', () => {
                 clean: true,
                 initialOpenPaths: [pdfPath],
             });
-            const {page} = session;
+            const { page } = session;
             await waitForPdfLoaded(page);
             await waitForViewerInteractive(page);
             await splitActiveTabFromTabMenu(page, 'right');
@@ -1373,7 +1373,7 @@ describe('shared PDF split', () => {
                     sameWidth(view.pageWidthPx, leftAfterDelete.pageWidthPx),
             );
 
-            await page.screenshot({path: join(sessionDir(session.name), 'history-after-undo.png')});
+            await page.screenshot({ path: join(sessionDir(session.name), 'history-after-undo.png') });
             await activatePaneByTab(page, rightPane!);
             await goToPageViaToolbar(page, 5);
             const rightBeforeRedo = await waitForSteadyPaneView(
@@ -1407,7 +1407,7 @@ describe('shared PDF split', () => {
                     view.centerText?.includes('Fixture 2/6') === true &&
                     sameWidth(view.pageWidthPx, leftAfterDelete.pageWidthPx),
             );
-            await page.screenshot({path: join(sessionDir(session.name), 'history-after-redo.png')});
+            await page.screenshot({ path: join(sessionDir(session.name), 'history-after-redo.png') });
 
             // Deleting from the right Pages bar without re-selecting removes original leaf 4 (now row 3),
             // leaving original leaves [2, 3, 5, 6] in the saved bytes.
@@ -1440,7 +1440,7 @@ describe('shared PDF split', () => {
                 clean: true,
                 initialOpenPaths: [pdfPath],
             });
-            const {page} = session;
+            const { page } = session;
             await waitForPdfLoaded(page);
             await waitForViewerInteractive(page);
             await splitActiveTabFromTabMenu(page, 'right');

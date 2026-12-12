@@ -1,7 +1,7 @@
-import type {IAnnotationCommentSummary} from '@app/types/annotations';
-import {annotationIdForSummary} from '@app/modules/pdf-viewer/public';
-import {isTextMarkupSubtype} from '@app/services/pdf/annotationSubtype';
-import {BrowserLogger} from '@app/utils/browserLogger';
+import type { IAnnotationCommentSummary } from '@app/types/annotations';
+import { annotationIdForSummary } from '@app/modules/pdf-viewer/public';
+import { isTextMarkupSubtype } from '@app/services/pdf/annotationSubtype';
+import { BrowserLogger } from '@app/utils/browserLogger';
 
 /**
  * A note window serves two shapes. A sticky note is the annotation, so

@@ -1,6 +1,6 @@
-import {getInputFileExtension, isImagePath, isDjvuPath} from '@electron/utils/documentFileTypes';
-import {open, stat} from 'fs/promises';
-import {readTiffFrameDimensions} from '@pdf-core/iterateDecodedTiffFrames';
+import { getInputFileExtension, isImagePath, isDjvuPath } from '@electron/utils/documentFileTypes';
+import { open, stat } from 'fs/promises';
+import { readTiffFrameDimensions } from '@pdf-core/iterateDecodedTiffFrames';
 
 interface IPdfCombineResourceLimits {
     maxInputBytes: number;
@@ -53,7 +53,7 @@ async function preflightImageInput(sourcePath: string, limits: IPdfCombineResour
                 async (offset, length) => {
                     throwIfAborted(signal);
                     const bytes = new Uint8Array(length);
-                    const {bytesRead} = await file.read(bytes, 0, length, offset);
+                    const { bytesRead } = await file.read(bytes, 0, length, offset);
                     return bytes.subarray(0, bytesRead);
                 },
                 {
@@ -65,7 +65,7 @@ async function preflightImageInput(sourcePath: string, limits: IPdfCombineResour
         } finally {
             await file.close();
         }
-        frames.forEach(({width, height}) => {
+        frames.forEach(({ width, height }) => {
             assertPixelLimit(width, height, sourcePath, limits);
         });
         if (frames.length === 0) {

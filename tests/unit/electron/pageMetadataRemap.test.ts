@@ -1,22 +1,22 @@
-import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
-import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {linkSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
+import type { TQpdfCommand } from '@pdf-core/qpdfCommands';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { linkSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
     applyPageMetadataRemap,
     remapPageMetadata,
     resolvePageMetadataSourceTargets,
 } from '@electron/features/page-ops/main/pageMetadataRemap';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
 
 const mocks = vi.hoisted(() => ({
     runDesktopPageOpsWasm: vi.fn(),
 }));
 
-vi.mock('@electron/features/page-ops/main/resolveNativePageOpsPath', () => ({resolveNativePageOpsPath: () => '/mock/evb-pdf-page-ops'}));
+vi.mock('@electron/features/page-ops/main/resolveNativePageOpsPath', () => ({ resolveNativePageOpsPath: () => '/mock/evb-pdf-page-ops' }));
 vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
     runDesktopPageOpsWasm: (path: string, request: TDesktopPageOpsRequest, options: unknown) => {
         return mocks.runDesktopPageOpsWasm(path, request, options);
@@ -43,7 +43,7 @@ describe('page metadata remap', () => {
         tempRoot = mkdtempSync(join(tmpdir(), 'evb-page-metadata-remap-'));
         mocks.runDesktopPageOpsWasm.mockReset();
         mocks.runDesktopPageOpsWasm.mockImplementation(async (_path: string, request: TQpdfCommand | TDesktopPageOpsRequest) =>
-            'command' in request ? {stdout: '', stderr: '', exitCode: 0} : {report: []},
+            'command' in request ? { stdout: '', stderr: '', exitCode: 0 } : { report: [] },
         );
     });
 
@@ -85,7 +85,7 @@ describe('page metadata remap', () => {
         };
         mocks.runDesktopPageOpsWasm.mockImplementation(async (_binary: string, request: TQpdfCommand | TDesktopPageOpsRequest) =>
             'command' in request
-                ? {stdout: '2', stderr: '', exitCode: 0}
+                ? { stdout: '2', stderr: '', exitCode: 0 }
                 : {
                       bookmarks: [
                           {
@@ -115,13 +115,13 @@ describe('page metadata remap', () => {
         });
         const moved = remapPageMetadata(source!, {
             previousPageCount: 2,
-            pages: [{fromPageNumber: 2}, {fromPageNumber: 1}],
+            pages: [{ fromPageNumber: 2 }, { fromPageNumber: 1 }],
         });
         expect(moved.bookmarks?.items[0]?.pageIndex).toBe(0);
         expect(moved.bookmarks?.items[0]?.originalDestination?.sourceTarget).toBe(0);
         const deleted = remapPageMetadata(source!, {
             previousPageCount: 2,
-            pages: [{fromPageNumber: 1}],
+            pages: [{ fromPageNumber: 1 }],
         });
         expect(deleted.bookmarks?.items.map((item) => item.title)).toEqual(['child']);
         expect(deleted.bookmarks?.items[0]?.originalDestination?.sourceTarget).toBe(0);
@@ -131,28 +131,28 @@ describe('page metadata remap', () => {
         mocks.runDesktopPageOpsWasm.mockResolvedValue({
             bookmarks: [],
             pageLabels: [
-                {pageIndex: 0, style: 'r', prefix: 'front-'},
-                {pageIndex: 2, style: 'D', prefix: 'chapter-'},
+                { pageIndex: 0, style: 'r', prefix: 'front-' },
+                { pageIndex: 2, style: 'D', prefix: 'chapter-' },
             ],
         });
-        const front = {startPage: 1, style: 'r' as const, prefix: 'front-', startNumber: 1};
+        const front = { startPage: 1, style: 'r' as const, prefix: 'front-', startNumber: 1 };
         const read = (prefix: string) =>
             resolvePageMetadataSourceTargets(
                 {
                     pageLabels: ['front-i', 'front-ii', `${prefix}1`, `${prefix}2`],
-                    pageLabelRanges: [front, {startPage: 3, style: 'D', prefix, startNumber: 1}],
+                    pageLabelRanges: [front, { startPage: 3, style: 'D', prefix, startNumber: 1 }],
                     bookmarks: [],
                     untitledBookmarkLabel: 'Untitled',
                 },
                 '/source.pdf',
-                {signal: new AbortController().signal, cancelGroup: 'test'},
+                { signal: new AbortController().signal, cancelGroup: 'test' },
             );
-        const deleteThird = {previousPageCount: 4, pages: [{fromPageNumber: 1}, {fromPageNumber: 2}, {fromPageNumber: 4}]};
+        const deleteThird = { previousPageCount: 4, pages: [{ fromPageNumber: 1 }, { fromPageNumber: 2 }, { fromPageNumber: 4 }] };
 
         expect(remapPageMetadata((await read('chapter-'))!, deleteThird).pageLabels).toBeUndefined();
         expect(remapPageMetadata((await read('part-'))!, deleteThird).pageLabels?.ranges).toEqual([
             front,
-            {startPage: 3, style: 'D', prefix: 'part-', startNumber: 2},
+            { startPage: 3, style: 'D', prefix: 'part-', startNumber: 2 },
         ]);
     });
 
@@ -165,7 +165,7 @@ describe('page metadata remap', () => {
             },
             {
                 previousPageCount: 4,
-                pages: [{fromPageNumber: 4}, {insertedId: 'inserted'}, {fromPageNumber: 1}, {fromPageNumber: 3}],
+                pages: [{ fromPageNumber: 4 }, { insertedId: 'inserted' }, { fromPageNumber: 1 }, { fromPageNumber: 3 }],
             },
         );
 
@@ -216,7 +216,7 @@ describe('page metadata remap', () => {
             },
             {
                 previousPageCount: 4,
-                pages: [{fromPageNumber: 4}, {insertedId: 'inserted'}, {fromPageNumber: 1}, {fromPageNumber: 3}],
+                pages: [{ fromPageNumber: 4 }, { insertedId: 'inserted' }, { fromPageNumber: 1 }, { fromPageNumber: 3 }],
             },
         );
 
@@ -264,7 +264,7 @@ describe('page metadata remap', () => {
             },
             {
                 previousPageCount: 4,
-                pages: [{fromPageNumber: 1}, {fromPageNumber: 2}, {fromPageNumber: 3}, {fromPageNumber: 4}],
+                pages: [{ fromPageNumber: 1 }, { fromPageNumber: 2 }, { fromPageNumber: 3 }, { fromPageNumber: 4 }],
             },
         );
 
@@ -295,7 +295,7 @@ describe('page metadata remap', () => {
                 workingCopyPath,
                 delta: {
                     previousPageCount: 1,
-                    pages: [{fromPageNumber: 1}],
+                    pages: [{ fromPageNumber: 1 }],
                 },
                 metadataSnapshot: {
                     pageLabels: ['1'],

@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {createAnchorPageWindow} from '@app/modules/document-viewer/virtualization/pageVirtualization';
+import { describe, expect, it } from 'vitest';
+import { createAnchorPageWindow } from '@app/modules/document-viewer/virtualization/pageVirtualization';
 
 describe('document viewer page virtualization', () => {
     it('creates fallback anchor windows clamped to document bounds', () => {

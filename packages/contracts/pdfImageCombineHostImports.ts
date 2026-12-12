@@ -1,5 +1,5 @@
-import {getCheckedWasmMemoryView} from '@contracts/getCheckedWasmMemoryView';
-import {getErrorMessage} from '@contracts/getErrorMessage';
+import { getCheckedWasmMemoryView } from '@contracts/getCheckedWasmMemoryView';
+import { getErrorMessage } from '@contracts/getErrorMessage';
 import {
     PDF_IMAGE_COMBINE_HOST_IMPORT_NAMES,
     PDF_IMAGE_COMBINE_HOST_PROGRESS_POLL,
@@ -70,7 +70,7 @@ export interface IImageCombineHostImports extends WebAssembly.Imports {
 export interface IImageCombineHostRun<T> {
     value: T;
     /** The output's first failure. What the engine reports after it is its consequence. */
-    sinkFailure: {error: unknown} | null;
+    sinkFailure: { error: unknown } | null;
 }
 
 export interface IImageCombineHostBinder {
@@ -85,10 +85,10 @@ interface IActiveCall {
     handles: Map<number, IImageCombineHostInput>;
     nextHandle: number;
     lastError: string;
-    sinkFailure: {error: unknown} | null;
+    sinkFailure: { error: unknown } | null;
 }
 
-const {io, tooLarge, invalidRequest, cancelled} = PDF_IMAGE_COMBINE_HOST_STATUS;
+const { io, tooLarge, invalidRequest, cancelled } = PDF_IMAGE_COMBINE_HOST_STATUS;
 const CANCELLED_MESSAGE = 'PDF image combine was cancelled';
 
 function isValidRange(offset: number, length: number) {
@@ -133,7 +133,7 @@ export function createImageCombineHostBinder(): IImageCombineHostBinder {
         if (typeof state === 'number') {
             return state;
         }
-        const {sink} = state.call;
+        const { sink } = state.call;
         if (!sink) {
             return fail(state, invalidRequest, 'This engine call writes no output');
         }
@@ -150,7 +150,7 @@ export function createImageCombineHostBinder(): IImageCombineHostBinder {
             action(sink, state.memory);
             return 0;
         } catch (error) {
-            state.sinkFailure = {error};
+            state.sinkFailure = { error };
             return fail(state, io, getErrorMessage(error));
         }
     };
@@ -162,7 +162,7 @@ export function createImageCombineHostBinder(): IImageCombineHostBinder {
                 if (typeof state === 'number') {
                     return state;
                 }
-                const {inputs} = state.call;
+                const { inputs } = state.call;
                 if (!inputs) {
                     return fail(state, invalidRequest, 'This engine call reads no inputs');
                 }
@@ -280,10 +280,10 @@ export function createImageCombineHostBinder(): IImageCombineHostBinder {
             if (active !== null) {
                 throw new Error('The file-backed image combine engine is already running a call');
             }
-            const state: IActiveCall = {memory, call, handles: new Map(), nextHandle: 1, lastError: '', sinkFailure: null};
+            const state: IActiveCall = { memory, call, handles: new Map(), nextHandle: 1, lastError: '', sinkFailure: null };
             active = state;
             try {
-                return {value: engineCall(), sinkFailure: state.sinkFailure};
+                return { value: engineCall(), sinkFailure: state.sinkFailure };
             } finally {
                 active = null;
                 for (const input of state.handles.values()) {

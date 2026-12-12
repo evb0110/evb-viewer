@@ -1,9 +1,9 @@
-import {mkdtempSync, rmSync, symlinkSync, writeFileSync} from 'fs';
-import {tmpdir} from 'os';
-import {join} from 'path';
-import {afterEach, beforeEach, describe, expect, it} from 'vitest';
-import {normalizeExistingPath} from '@electron/utils/normalizeExistingPath';
-import {isDjvuPath, isPdfPath, isSupportedOpenPath} from '@electron/image/pdfConversion';
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { normalizeExistingPath } from '@electron/utils/normalizeExistingPath';
+import { isDjvuPath, isPdfPath, isSupportedOpenPath } from '@electron/image/pdfConversion';
 
 let tempRoot = '';
 

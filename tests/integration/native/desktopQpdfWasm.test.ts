@@ -7,7 +7,7 @@ import {
     rm,
     stat,
 } from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import { tmpdir } from 'node:os';
 import {
     join,
 } from 'node:path';
@@ -19,32 +19,32 @@ import {
     expect,
     it,
 } from 'vitest';
-import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
-import {hasNativeErrorCode} from '@contracts/nativeErrors';
+import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
+import { hasNativeErrorCode } from '@contracts/nativeErrors';
 import {
     QPDF_SUCCESS_EXIT_CODES,
 } from '@pdf-core/qpdfCommands';
-import {validateDocumentSaveStagingFile} from '@electron/features/documents/main/fingerprintFileWithUtilityProcess';
+import { validateDocumentSaveStagingFile } from '@electron/features/documents/main/fingerprintFileWithUtilityProcess';
 import {
     validatePdfFile,
     validatePdfFileForOpening,
     validatePdfFileForSave,
 } from '@electron/features/documents/main/pdfConformance';
-import {analyzePdfConformancePath} from '@electron/features/documents/main/pdfConformancePathAnalysis';
-import {optimizePdfForSave} from '@electron/features/documents/main/pdfSaveAsOptimization';
+import { analyzePdfConformancePath } from '@electron/features/documents/main/pdfConformancePathAnalysis';
+import { optimizePdfForSave } from '@electron/features/documents/main/pdfSaveAsOptimization';
 import {
     verifyPdfStructureStrict,
 } from '@electron/features/page-ops/main/qpdf';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import type {TDesktopPageOpsMutations} from '@contracts/desktopPdfPageOps';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
+import { runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import type { TDesktopPageOpsMutations } from '@contracts/desktopPdfPageOps';
 import {
     resolveDesktopQpdfPath,
     runDesktopQpdfWasm,
     shutdownQpdfWasmWorkers,
 } from '@electron/native-tools/qpdfWasmWorkerClient';
-import {rewritePdfWithQpdf} from '@electron/pdf/pdfAppendBase';
-import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
+import { rewritePdfWithQpdf } from '@electron/pdf/pdfAppendBase';
+import { getPdfPageCount } from '@electron/pdf/pdfPageCount';
 
 const TIMEOUT_MS = 120_000;
 const SINGLE_STREAM_OVER_2GIB_BYTES = 2_254_857_830; // ~2.1 GiB (> 2^31 - 1)
@@ -68,7 +68,7 @@ afterAll(async () => {
 async function createSparseSingleStreamOver2GibPdf(
     filePath: string,
     payloadBytes: number,
-    options: {corruptXref?: boolean} = {},
+    options: { corruptXref?: boolean } = {},
 ) {
     const handle = await open(filePath, 'w');
     try {
@@ -147,7 +147,7 @@ describe('desktop evb-qpdf.wasm integration', () => {
 
         // 2. Annotate & Save: append a FreeText annotation via evb-pdf-page-ops.wasm.
         const expectedAnnotationText = 'Saved annotation on 2.1 GiB single-stream PDF';
-        const mutations = {freeTextNotes: [{
+        const mutations = { freeTextNotes: [{
             author: 'integration-test',
             color: null,
             createdAt: 1,
@@ -160,7 +160,7 @@ describe('desktop evb-qpdf.wasm integration', () => {
             pageIndex: 0,
             stableKey: 'single-stream-2gib:note-1',
             text: expectedAnnotationText,
-        }]} as TDesktopPageOpsMutations;
+        }] } as TDesktopPageOpsMutations;
 
         await runDesktopPageOpsWasm(pageOpsPath!, {
             kind: 'saveMutations',
@@ -169,7 +169,7 @@ describe('desktop evb-qpdf.wasm integration', () => {
             mutations,
             modifiedAt: 'D:20261127120000Z',
             mode: 'in-place',
-        }, {timeoutMs: TIMEOUT_MS});
+        }, { timeoutMs: TIMEOUT_MS });
 
         const savedStat = await stat(pdfPath);
         expect(savedStat.size).toBeGreaterThan(originalBytes);
@@ -191,7 +191,7 @@ describe('desktop evb-qpdf.wasm integration', () => {
                     validationBinary: resolveDesktopQpdfPath(),
                     changedObjectRefs: ['1 0 R'],
                 },
-                {timeoutMs: TIMEOUT_MS},
+                { timeoutMs: TIMEOUT_MS },
             ),
             runDesktopPageOpsWasm(
                 pageOpsPath!,
@@ -201,7 +201,7 @@ describe('desktop evb-qpdf.wasm integration', () => {
                     outputPath: parsedSidecarPath,
                     modifiedAt: 'D:20261127120000Z',
                 },
-                {timeoutMs: TIMEOUT_MS},
+                { timeoutMs: TIMEOUT_MS },
             ),
         ]);
         expect(saveValidation.isValid).toBe(true);
@@ -262,18 +262,18 @@ describe('desktop evb-qpdf.wasm integration', () => {
         ]);
 
         expect(hasNativeErrorCode(repairError)).toBe(true);
-        expect((repairError as {code: string}).code).toBe('too-large');
-        await expect(access(repairOutputPath)).rejects.toMatchObject({code: 'ENOENT'});
+        expect((repairError as { code: string }).code).toBe('too-large');
+        await expect(access(repairOutputPath)).rejects.toMatchObject({ code: 'ENOENT' });
 
         expect(hasNativeErrorCode(cappedError)).toBe(true);
-        expect((cappedError as {code: string}).code).toBe('too-large');
-        await expect(access(cappedRepairOutputPath)).rejects.toMatchObject({code: 'ENOENT'});
+        expect((cappedError as { code: string }).code).toBe('too-large');
+        await expect(access(cappedRepairOutputPath)).rejects.toMatchObject({ code: 'ENOENT' });
 
         expect(hasNativeErrorCode(optimizeError)).toBe(true);
-        expect((optimizeError as {code: string}).code).toBe('too-large');
+        expect((optimizeError as { code: string }).code).toBe('too-large');
         expect((await stat(pdfPath)).size).toBe(savedStat.size);
 
-        expect(conformanceError).toMatchObject({code: 'structural-output-too-large'});
+        expect(conformanceError).toMatchObject({ code: 'structural-output-too-large' });
 
         // Confirm no orphan staging temp files remain in tempRoot.
         const leftovers = (await readdir(tempRoot)).filter(name => name.includes('.evb-wasm-'));

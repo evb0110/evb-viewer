@@ -1,14 +1,14 @@
 // @vitest-environment happy-dom
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {delay} from 'es-toolkit/promise';
-import {computed, ref, shallowRef} from 'vue';
-import {useAppShellDirectionalTabs} from '@app/modules/workspace-shell/composables/useAppShellDirectionalTabs';
-import {cast} from '@tests/helpers/cast';
-import {requireDocumentRef} from '@contracts/documentRef';
-import type {IWorkspaceExpose} from '@app/types/workspaceExpose';
-import {registerTabsMenuBindings} from '@app/modules/workspace-shell/menu/registerTabsMenuBindings';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
-import {createWorkspaceExposeFixture} from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { delay } from 'es-toolkit/promise';
+import { computed, ref, shallowRef } from 'vue';
+import { useAppShellDirectionalTabs } from '@app/modules/workspace-shell/composables/useAppShellDirectionalTabs';
+import { cast } from '@tests/helpers/cast';
+import { requireDocumentRef } from '@contracts/documentRef';
+import type { IWorkspaceExpose } from '@app/types/workspaceExpose';
+import { registerTabsMenuBindings } from '@app/modules/workspace-shell/menu/registerTabsMenuBindings';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createWorkspaceExposeFixture } from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
 
 async function flushMicrotasks() {
     await Promise.resolve();
@@ -21,7 +21,7 @@ function createDeps(overrides: Partial<Parameters<typeof registerTabsMenuBinding
         isActive: ref(true),
         activeWorkspace: ref<IWorkspaceExpose | null>(null),
         activeTabId: ref<string | null>(null),
-        createTab: vi.fn(() => ({id: 'tab-1'})),
+        createTab: vi.fn(() => ({ id: 'tab-1' })),
         handleCloseTab: vi.fn(async (_tabId: string) => {}),
         handleFallbackToolbarOpenFile: vi.fn(async () => {}),
         openPathInAppropriateTab: vi.fn(async (_path: string) => true),
@@ -111,7 +111,7 @@ describe('registerTabsMenuBindings', () => {
     });
 
     it.each([true, false])('routes menu commands only while the shell is active (initially %s)', async (isActive) => {
-        const workspaceCommands = createWorkspaceExposeFixture({hasPdf: true});
+        const workspaceCommands = createWorkspaceExposeFixture({ hasPdf: true });
         const shellActive = ref(isActive);
         const deps = createDeps({
             isActive: shellActive,
@@ -139,7 +139,7 @@ describe('registerTabsMenuBindings', () => {
             .fn(async (_path: string) => true)
             .mockRejectedValueOnce(new Error('boom'))
             .mockResolvedValueOnce(true);
-        const deps = createDeps({openPathInAppropriateTab});
+        const deps = createDeps({ openPathInAppropriateTab });
         const menuApi = createRegistryMenuApi();
 
         registerBindings(menuApi.api, deps);
@@ -155,17 +155,17 @@ describe('registerTabsMenuBindings', () => {
     });
 });
 
-const shell = vi.hoisted(() => ({showItemInFolder: vi.fn()}));
-const platform = createElectronPlatformApiFixture({documentWindow: shell});
-vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => platform, hasElectronAPI: () => true}));
+const shell = vi.hoisted(() => ({ showItemInFolder: vi.fn() }));
+const platform = createElectronPlatformApiFixture({ documentWindow: shell });
+vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platform, hasElectronAPI: () => true }));
 afterEach(() => {
     vi.unstubAllGlobals();
 });
 describe('#1608 tab shell action feedback', () => {
-    it.each([{kind: 'copy-path'}, {kind: 'reveal-in-folder'}] as const)('reports $kind failure', async ({kind}) => {
+    it.each([{ kind: 'copy-path' }, { kind: 'reveal-in-folder' }] as const)('reports $kind failure', async ({ kind }) => {
         const messages: string[] = [];
         vi.stubGlobal('useToast', () => ({
-            add: (notice: {title: string; description?: string}) => {
+            add: (notice: { title: string; description?: string }) => {
                 messages.push([notice.title, notice.description].filter(Boolean).join(' '));
             },
         }));
@@ -182,25 +182,25 @@ describe('#1608 tab shell action feedback', () => {
             cast<Parameters<typeof useAppShellDirectionalTabs>[0]>({
                 activePaneId: ref('pane-1'),
                 panes: ref([]),
-                tabs: ref([{id: 'tab-1'}]),
-                documentSessionsByTabId: shallowRef({'tab-1': {snapshot: ref({identity: {originalPath: '/docs/a.pdf'}})}}),
+                tabs: ref([{ id: 'tab-1' }]),
+                documentSessionsByTabId: shallowRef({ 'tab-1': { snapshot: ref({ identity: { originalPath: '/docs/a.pdf' } }) } }),
                 isTabTransitionBusy: computed(() => false),
-                getPaneById: () => ({paneId: 'pane-1'}),
+                getPaneById: () => ({ paneId: 'pane-1' }),
                 activatePane: () => {},
                 activateTab: () => {},
             }),
         );
-        await tabs.handleTabContextCommand('pane-1', 'tab-1', {kind});
+        await tabs.handleTabContextCommand('pane-1', 'tab-1', { kind });
         expect(messages.join(' '), 'I1: clipboard/shell rejection must reach the user').toMatch(
             kind === 'copy-path' ? /cop|clipboard/i : /folder|reveal/i,
         );
     });
 
     it('blocks cross-pane and cross-window moves for busy Start tabs while keeping idle moves and explicit close working', async () => {
-        vi.stubGlobal('useToast', () => ({add: vi.fn()}));
+        vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
         const busyTabIds = ref(new Set<string>(['tab-combine']));
-        const paneLeft = {paneId: 'pane-left', tabIds: ['tab-combine'], activeTabId: 'tab-combine'};
-        const paneRight = {paneId: 'pane-right', tabIds: ['tab-doc'], activeTabId: 'tab-doc'};
+        const paneLeft = { paneId: 'pane-left', tabIds: ['tab-combine'], activeTabId: 'tab-combine' };
+        const paneRight = { paneId: 'pane-right', tabIds: ['tab-doc'], activeTabId: 'tab-doc' };
         const panes = ref([paneLeft, paneRight]);
         const moveTabToPane = vi.fn(() => true);
         const moveTabToNewWindow = vi.fn(async () => undefined);
@@ -210,7 +210,7 @@ describe('#1608 tab shell action feedback', () => {
             cast<Parameters<typeof useAppShellDirectionalTabs>[0]>({
                 activePaneId: ref('pane-left'),
                 panes,
-                tabs: ref([{id: 'tab-combine'}, {id: 'tab-doc'}]),
+                tabs: ref([{ id: 'tab-combine' }, { id: 'tab-doc' }]),
                 documentSessionsByTabId: shallowRef({}),
                 isTabTransitionBusy: computed(() => false),
                 getPaneById: (paneId: string | null | undefined) => panes.value.find((pane) => pane.paneId === paneId) ?? null,
@@ -229,26 +229,26 @@ describe('#1608 tab shell action feedback', () => {
         );
 
         expect(directional.tabContextAvailabilityByPane.value['pane-left']).toMatchObject({
-            move: {left: false, right: false, up: false, down: false},
+            move: { left: false, right: false, up: false, down: false },
             canClose: true,
             canMoveToNewWindow: false,
             canMoveToWindow: false,
         });
 
         directional.handleTabMoveDirection('pane-left', 'tab-combine', 'right');
-        await directional.handleTabContextCommand('pane-left', 'tab-combine', {kind: 'move-to-new-window'});
-        await directional.handleTabContextCommand('pane-left', 'tab-combine', {kind: 'move-to-window', targetWindowId: 2});
+        await directional.handleTabContextCommand('pane-left', 'tab-combine', { kind: 'move-to-new-window' });
+        await directional.handleTabContextCommand('pane-left', 'tab-combine', { kind: 'move-to-window', targetWindowId: 2 });
         await flushMicrotasks();
         expect(moveTabToPane).not.toHaveBeenCalled();
         expect(moveTabToNewWindow).not.toHaveBeenCalled();
         expect(moveTabToWindow).not.toHaveBeenCalled();
 
-        await directional.handleTabContextCommand('pane-left', 'tab-combine', {kind: 'close-tab'});
+        await directional.handleTabContextCommand('pane-left', 'tab-combine', { kind: 'close-tab' });
         expect(handleCloseTab).toHaveBeenCalledWith('pane-left', 'tab-combine');
 
         busyTabIds.value = new Set();
         expect(directional.tabContextAvailabilityByPane.value['pane-left']).toMatchObject({
-            move: {right: true},
+            move: { right: true },
             canMoveToNewWindow: true,
             canMoveToWindow: true,
         });

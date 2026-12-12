@@ -1,11 +1,11 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import type {IpcRenderer} from 'electron';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {DOCUMENT_WORKING_COPY_PLATFORM_FEATURE} from '@contracts/documentsPlatformFeature';
-import {getRawElectronPlatformApi} from '@app/utils/electronPlatformBridge';
-import {CORE_IPC_SEND_CHANNELS, IPC_INVOKE_REQUEST_ID_FIELD} from '@electron/platform-ipc/coreContract';
-import {createPlatformFeaturePreloadClient, createTypedIpcEventSubscriber} from '@electron/preload/ipcClient';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { IpcRenderer } from 'electron';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { DOCUMENT_WORKING_COPY_PLATFORM_FEATURE } from '@contracts/documentsPlatformFeature';
+import { getRawElectronPlatformApi } from '@app/utils/electronPlatformBridge';
+import { CORE_IPC_SEND_CHANNELS, IPC_INVOKE_REQUEST_ID_FIELD } from '@electron/platform-ipc/coreContract';
+import { createPlatformFeaturePreloadClient, createTypedIpcEventSubscriber } from '@electron/preload/ipcClient';
 
 describe('renderer IPC abort propagation', () => {
     afterEach(() => {
@@ -22,20 +22,20 @@ describe('renderer IPC abort propagation', () => {
             removeListener: vi.fn(),
         };
         const feature = DOCUMENT_WORKING_COPY_PLATFORM_FEATURE;
-        const untimed = {...feature.members, parsePdfAnnotations: feature.methods.parsePdfAnnotations.channel};
-        const preload = createPlatformFeaturePreloadClient(ipcRenderer as never, timed ? feature : {...feature, members: untimed});
+        const untimed = { ...feature.members, parsePdfAnnotations: feature.methods.parsePdfAnnotations.channel };
+        const preload = createPlatformFeaturePreloadClient(ipcRenderer as never, timed ? feature : { ...feature, members: untimed });
         // contextBridge copies plain values and proxies callbacks. A native
         // AbortSignal must never be handed to it.
         const parsePdfAnnotations = vi.fn((path, options) => {
             if (options.signal instanceof AbortSignal) {
                 throw new Error('AbortSignal cannot cross contextBridge');
             }
-            return preload.parsePdfAnnotations(path, {...options}).catch((error: unknown) => {
+            return preload.parsePdfAnnotations(path, { ...options }).catch((error: unknown) => {
                 // Error custom fields, including name, are lost at the bridge.
                 throw new Error(error instanceof Error ? error.message : String(error));
             });
         });
-        vi.stubGlobal('window', {electronAPI: {documentWorkingCopy: {parsePdfAnnotations}}});
+        vi.stubGlobal('window', { electronAPI: { documentWorkingCopy: { parsePdfAnnotations } } });
         const parse = (signal: AbortSignal) =>
             getRawElectronPlatformApi()!.documentWorkingCopy.parsePdfAnnotations(requireDocumentRef('/managed/working.pdf'), {
                 expectedDocumentRevisionToken: requireDocumentRevisionToken('drt1:abort-test'),
@@ -50,25 +50,25 @@ describe('renderer IPC abort propagation', () => {
     }
 
     it.each([true, false])('rejects with AbortError and cancels that request (timed: %s)', async (timed) => {
-        const {ipcRenderer, parse, reply} = setup(timed);
+        const { ipcRenderer, parse, reply } = setup(timed);
         const controller = new AbortController();
         const pending = parse(controller.signal);
-        const aborted = expect(pending).rejects.toMatchObject({name: 'AbortError'});
+        const aborted = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
         expect(ipcRenderer.invoke).toHaveBeenCalledOnce();
         const metadata = ipcRenderer.invoke.mock.calls[0]!.at(-1);
-        expect(metadata).toEqual({[IPC_INVOKE_REQUEST_ID_FIELD]: expect.any(String)});
+        expect(metadata).toEqual({ [IPC_INVOKE_REQUEST_ID_FIELD]: expect.any(String) });
         controller.abort();
         await aborted;
         expect(ipcRenderer.send).toHaveBeenCalledExactlyOnceWith(CORE_IPC_SEND_CHANNELS.ipcInvokeCanceled, metadata);
-        expect(ipcRenderer.invoke.mock.calls[0]![2]).toEqual({expectedDocumentRevisionToken: 'drt1:abort-test'});
+        expect(ipcRenderer.invoke.mock.calls[0]![2]).toEqual({ expectedDocumentRevisionToken: 'drt1:abort-test' });
         reply.reject(new Error('Main work aborted later'));
     });
 
     it('does not start an invoke for an already aborted signal', async () => {
-        const {ipcRenderer, parse} = setup();
+        const { ipcRenderer, parse } = setup();
         const controller = new AbortController();
         controller.abort();
-        await expect(parse(controller.signal)).rejects.toMatchObject({name: 'AbortError'});
+        await expect(parse(controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
         expect(ipcRenderer.invoke).not.toHaveBeenCalled();
         expect(ipcRenderer.send).not.toHaveBeenCalled();
     });
@@ -88,7 +88,7 @@ describe('createTypedIpcEventSubscriber diagnostics', () => {
         const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
         try {
-            const subscriber = createTypedIpcEventSubscriber<{'scan-cleanup:job:state': {status: 'running'}}>(ipcRenderer);
+            const subscriber = createTypedIpcEventSubscriber<{ 'scan-cleanup:job:state': { status: 'running' } }>(ipcRenderer);
             subscriber.onDecodedPayload(
                 'scan-cleanup:job:state',
                 () => {
@@ -96,7 +96,7 @@ describe('createTypedIpcEventSubscriber diagnostics', () => {
                 },
                 vi.fn(),
             );
-            listeners.get('scan-cleanup:job:state')?.({}, {status: 'invalid'});
+            listeners.get('scan-cleanup:job:state')?.({}, { status: 'invalid' });
 
             expect(ipcRenderer.send).toHaveBeenCalledWith(
                 CORE_IPC_SEND_CHANNELS.rendererLog,

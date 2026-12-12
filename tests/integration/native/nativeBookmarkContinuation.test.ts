@@ -6,8 +6,8 @@ import {
     rm,
     writeFile,
 } from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
     PDFDict,
     PDFDocument,
@@ -24,12 +24,12 @@ import {
     expect,
     it,
 } from 'vitest';
-import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
-import {normalizePdfNativeMutationSet} from '@contracts/nativePdfMutations';
-import {splitPdfNativeMutationSetIntoBoundedChunks} from '@pdf-core/nativePdfMutationPolicy';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
+import { normalizePdfNativeMutationSet } from '@contracts/nativePdfMutations';
+import { splitPdfNativeMutationSetIntoBoundedChunks } from '@pdf-core/nativePdfMutationPolicy';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
+import { runDesktopQpdfWasm, shutdownQpdfWasmWorkers } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
 
 let uninstallPageOpsQpdfLane: (() => void) | null = null;
 
@@ -79,10 +79,10 @@ describe('native bookmark continuation integration', () => {
         await writeFile(inputPath, await source.save());
         await copyFile(inputPath, workingPath);
 
-        const mutations = normalizePdfNativeMutationSet({bookmarks: {
+        const mutations = normalizePdfNativeMutationSet({ bookmarks: {
             totalPages: 1,
             untitledLabel: 'Untitled',
-            items: Array.from({length: 10_001}, (_, index) => ({
+            items: Array.from({ length: 10_001 }, (_, index) => ({
                 title: `Bookmark ${index}`,
                 pageIndex: 0,
                 pageYRatio: null,
@@ -92,7 +92,7 @@ describe('native bookmark continuation integration', () => {
                 color: null,
                 items: [],
             })),
-        }}, 'mutations');
+        } }, 'mutations');
         const chunks = splitPdfNativeMutationSetIntoBoundedChunks(mutations);
         expect(chunks).toHaveLength(3);
 
@@ -109,11 +109,11 @@ describe('native bookmark continuation integration', () => {
             });
         }
 
-        await expect(runDesktopQpdfWasm({command: 'check', inputPath: workingPath}, {
+        await expect(runDesktopQpdfWasm({ command: 'check', inputPath: workingPath }, {
             timeoutMs: NATIVE_BOOKMARK_TIMEOUT_MS,
         })).resolves.toBeTruthy();
 
-        const reopened = await PDFDocument.load(await readFile(workingPath), {updateMetadata: false});
+        const reopened = await PDFDocument.load(await readFile(workingPath), { updateMetadata: false });
         const outlines = reopened.catalog.lookup(PDFName.of('Outlines'), PDFDict);
         expect(outlines.get(PDFName.of('Count'))?.toString()).toBe('10001');
         let current = outlines.get(PDFName.of('First'));

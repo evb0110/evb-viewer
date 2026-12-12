@@ -1,9 +1,9 @@
-import type {IHostEnvironmentSnapshot, THostPlatform} from '@contracts/hostPlatformFeature';
-import type {ISettingsData, TUiScalePreference} from '@contracts/shared';
-import {clamp} from 'es-toolkit/math';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getHostCapability} from '@app/utils/getHostCapability';
-import {getRawElectronPlatformApi} from '@app/utils/electronPlatformBridge';
+import type { IHostEnvironmentSnapshot, THostPlatform } from '@contracts/hostPlatformFeature';
+import type { ISettingsData, TUiScalePreference } from '@contracts/shared';
+import { clamp } from 'es-toolkit/math';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getHostCapability } from '@app/utils/getHostCapability';
+import { getRawElectronPlatformApi } from '@app/utils/electronPlatformBridge';
 
 const FALLBACK_PLATFORM: THostPlatform = typeof process !== 'undefined' && process.platform === 'darwin' ? 'darwin' : 'linux';
 

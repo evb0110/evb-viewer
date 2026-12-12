@@ -1,25 +1,25 @@
 // @vitest-environment happy-dom
-import {readFileSync} from 'node:fs';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, ref, type App} from 'vue';
+import { readFileSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, ref, type App } from 'vue';
 import TabBar from '@app/modules/workspace-shell/components/layout/TabBar.vue';
-import type {TTabView} from '@app/types/tabs';
+import type { TTabView } from '@app/types/tabs';
 
 vi.mock('@app/utils/platformWindowTabs', () => ({
     canUseNativeWindowTabTransfers: () => false,
-    getWindowTabsCapability: () => ({listTargetWindows: async () => []}),
+    getWindowTabsCapability: () => ({ listTargetWindows: async () => [] }),
 }));
 
 const SlotStub = defineComponent({
     inheritAttrs: false,
     setup:
-        (_props, {slots}) =>
+        (_props, { slots }) =>
         () =>
             slots.default?.(),
 });
 
 function createTab(id: string, overrides: Partial<TTabView> = {}): TTabView {
-    return {id, fileName: `${id}.pdf`, originalPath: null, isDirty: false, isDjvu: false, isBusy: false, ...overrides};
+    return { id, fileName: `${id}.pdf`, originalPath: null, isDirty: false, isDjvu: false, isBusy: false, ...overrides };
 }
 
 describe('the tab bar', () => {
@@ -30,10 +30,10 @@ describe('the tab bar', () => {
     let scrollIntoView!: ReturnType<typeof vi.fn>;
 
     beforeEach(() => {
-        vi.stubGlobal('useToast', () => ({add: vi.fn()}));
+        vi.stubGlobal('useToast', () => ({ add: vi.fn() }));
         scrollIntoView = vi.fn();
         // happy-dom does not lay out or scroll; the call is what the strip asks for.
-        Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {configurable: true, writable: true, value: scrollIntoView});
+        Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, writable: true, value: scrollIntoView });
         tabs.value = ['one', 'two', 'three', 'four', 'five'].map((id) => createTab(id));
         activeTabId.value = 'one';
         app = createApp(
@@ -71,7 +71,7 @@ describe('the tab bar', () => {
     });
 
     it('marks a tab whose document runs a job in the close slot the dirty dot uses, adding no element', async () => {
-        tabs.value = [createTab('idle'), createTab('busy', {isBusy: true}), createTab('both', {isBusy: true, isDirty: true})];
+        tabs.value = [createTab('idle'), createTab('busy', { isBusy: true }), createTab('both', { isBusy: true, isDirty: true })];
         activeTabId.value = 'idle';
         await nextTick();
 
@@ -84,7 +84,7 @@ describe('the tab bar', () => {
         expect(tab('busy').getAttribute('aria-description')).toBe('tabs.busy');
         expect(tab('both').getAttribute('aria-description')).toBe('tabs.busy · tabs.unsavedChanges');
 
-        tabs.value = tabs.value.map((current) => ({...current, isBusy: false}));
+        tabs.value = tabs.value.map((current) => ({ ...current, isBusy: false }));
         await nextTick();
         expect(tab('both').classList.contains('is-busy')).toBe(false);
         expect(tab('both').classList.contains('is-dirty')).toBe(true);
@@ -98,20 +98,20 @@ describe('the tab bar', () => {
         await nextTick();
         expect(scrollIntoView).toHaveBeenCalledOnce();
         expect(scrollIntoView.mock.contexts[0]).toBe(tab('five'));
-        expect(scrollIntoView).toHaveBeenCalledWith({inline: 'nearest', block: 'nearest'});
+        expect(scrollIntoView).toHaveBeenCalledWith({ inline: 'nearest', block: 'nearest' });
     });
 
     it('leaves the strip in place while a reorder drag activates the tab it lifts', async () => {
         const dragged = tab('three');
         dragged.setPointerCapture = vi.fn();
-        dragged.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, button: 0, clientX: 100, pointerId: 1}));
+        dragged.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: 100, pointerId: 1 }));
         // The drag listens on the pressed tab once Vue has bound it.
         await nextTick();
-        dragged.dispatchEvent(new PointerEvent('pointermove', {bubbles: true, clientX: 140, pointerId: 1}));
+        dragged.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: 140, pointerId: 1 }));
         await nextTick();
         expect(activeTabId.value).toBe('three');
         expect(scrollIntoView).not.toHaveBeenCalled();
-        dragged.dispatchEvent(new PointerEvent('pointerup', {bubbles: true, clientX: 140, pointerId: 1}));
+        dragged.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: 140, pointerId: 1 }));
         await nextTick();
     });
 });

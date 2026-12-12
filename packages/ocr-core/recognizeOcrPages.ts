@@ -1,6 +1,6 @@
-import {BROWSER_OCR_ENGINE_OUTPUT_BASE, type IOcrPassPlan} from '@contracts/browserOcrEngine';
-import type {IOcrDiagnostic, IOcrSearchablePdfOptions, TOcrErrorCode} from '@contracts/electronApiOcr';
-import type {TOcrLanguageCode, TOcrModelCode} from '@contracts/ocrLanguages';
+import { BROWSER_OCR_ENGINE_OUTPUT_BASE, type IOcrPassPlan } from '@contracts/browserOcrEngine';
+import type { IOcrDiagnostic, IOcrSearchablePdfOptions, TOcrErrorCode } from '@contracts/electronApiOcr';
+import type { TOcrLanguageCode, TOcrModelCode } from '@contracts/ocrLanguages';
 import {
     decodeOcrLayoutRoleGrid,
     OCR_ORIENTATION_CONFIDENCE_THRESHOLD,
@@ -10,9 +10,9 @@ import {
     type IOcrTableGridAnalysis,
     type IOcrTableWordBox,
 } from '@contracts/ocrPageLayout';
-import {encodeOcrStructuredPageLayer, type IOcrStructuredPageLayer, type TOcrAffine} from '@contracts/ocrStructuredPageLayer';
-import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
-import {requirePageNumber, type TPageNumber} from '@contracts/pageNumbers';
+import { encodeOcrStructuredPageLayer, type IOcrStructuredPageLayer, type TOcrAffine } from '@contracts/ocrStructuredPageLayer';
+import type { TPdfOcrNormalizedBox } from '@contracts/pdfOcrTextVisibility';
+import { requirePageNumber, type TPageNumber } from '@contracts/pageNumbers';
 import {
     applyPageLayoutToStructuredLayer,
     filterFigureNoiseHocrPagesWithEdits,
@@ -21,16 +21,23 @@ import {
     replaceBridgedGutterLines,
     sampleLayoutRoleScores,
 } from '@ocr-core/applyPageLayout';
-import {applyTableGridsToStructuredLayer, type ITableRegionAssignment} from '@ocr-core/applyTableGrid';
-import {confirmsEarlyPrintLongS, hasLongSSignature, planEarlyPrintWordEdits, readEarlyPrintDictionary} from '@ocr-core/earlyPrintReading';
-import {hocrPagesToLines, hocrWordText, readHocrLines, readHocrPages, stripTrailingBidiMarks, type IHocrPage} from '@ocr-core/hocrReading';
-import {canReadEarlyPrintForSelection, fuseMultilingualHocrPages, planMultilingualScriptPasses} from '@ocr-core/multilingualFusion';
-import {buildOcrPageLayer, ocrPageLayerWords} from '@ocr-core/ocrPageLayer';
-import {resolveOcrPageDpi, resolveSmallTextUpsampleDpi} from '@ocr-core/ocrRenderDpi';
-import {composeOcrAffines, quarterTurnInverseAffine, type TQuarterTurnDegrees} from '@ocr-core/ppmRaster';
-import {applySyriacReread, needsSyriacReread} from '@ocr-core/syriacReread';
-import type {IOcrEngineRequest, IOcrEngineResult} from '@ocr-core/tesseractEngine';
-import {createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
+import { applyTableGridsToStructuredLayer, type ITableRegionAssignment } from '@ocr-core/applyTableGrid';
+import { confirmsEarlyPrintLongS, hasLongSSignature, planEarlyPrintWordEdits, readEarlyPrintDictionary } from '@ocr-core/earlyPrintReading';
+import {
+    hocrPagesToLines,
+    hocrWordText,
+    readHocrLines,
+    readHocrPages,
+    stripTrailingBidiMarks,
+    type IHocrPage,
+} from '@ocr-core/hocrReading';
+import { canReadEarlyPrintForSelection, fuseMultilingualHocrPages, planMultilingualScriptPasses } from '@ocr-core/multilingualFusion';
+import { buildOcrPageLayer, ocrPageLayerWords } from '@ocr-core/ocrPageLayer';
+import { resolveOcrPageDpi, resolveSmallTextUpsampleDpi } from '@ocr-core/ocrRenderDpi';
+import { composeOcrAffines, quarterTurnInverseAffine, type TQuarterTurnDegrees } from '@ocr-core/ppmRaster';
+import { applySyriacReread, needsSyriacReread } from '@ocr-core/syriacReread';
+import type { IOcrEngineRequest, IOcrEngineResult } from '@ocr-core/tesseractEngine';
+import { createTesseractPassPlan } from '@ocr-core/tesseractRecipe';
 
 const LONG_S_OUTPUT_BASE = '/work/ita_old';
 const LIGATURES_OUTPUT_BASE = '/work/fra';
@@ -75,7 +82,7 @@ function scoreHocrReadability(pages: readonly IHocrPage[]): IHocrReadabilityScor
     const letterRatio = nonSpaceChars > 0 ? letterChars / nonSpaceChars : 0;
     const weightedConf = letterChars > 0 ? confWeightedSum / letterChars : 0;
     const qualityScore = letterChars * (weightedConf / 100) * letterRatio;
-    return {letterChars, letterRatio, weightedConf, qualityScore};
+    return { letterChars, letterRatio, weightedConf, qualityScore };
 }
 
 /** The raster Tesseract reads and how its pixels map back to the rendered page. */
@@ -150,7 +157,7 @@ export interface IRecognizeOcrPagesInput<TImage> {
         raster: IOcrPageRaster<TImage>,
         clockwiseDegrees: TQuarterTurnDegrees,
         signal: AbortSignal,
-    ) => Promise<{image: TImage; width: number; height: number; release?: () => unknown} | null>;
+    ) => Promise<{ image: TImage; width: number; height: number; release?: () => unknown } | null>;
     /** Optional Option B semantic layout analysis (`PageLayoutNet`) on the page raster. */
     analyzeLayout?: (pageNumber: number, raster: IOcrPageRaster<TImage>, signal: AbortSignal) => Promise<IOcrPageLayoutAnalysis | null>;
     /** Optional `TableGridNet` structure analysis on detected table regions. */
@@ -167,7 +174,7 @@ export interface IRecognizeOcrPagesInput<TImage> {
         raster: IOcrPageRaster<TImage>,
         cropPx: readonly [number, number, number, number],
         signal: AbortSignal,
-    ) => Promise<{image: TImage; left: number; top: number; release?: () => unknown} | null>;
+    ) => Promise<{ image: TImage; left: number; top: number; release?: () => unknown } | null>;
     runEngine: (request: IOcrEngineRequest<TImage>, signal: AbortSignal) => Promise<IOcrEngineResult>;
     /** Installs the needed early-print models (`ita_old` first; `fra` and `lat_dictionary` only when confirmed). */
     prepareEarlyPrintModels: (codes: readonly TOcrModelCode[], signal?: AbortSignal) => Promise<void>;
@@ -215,8 +222,8 @@ export class OcrJobMessages<T> {
 export class OcrFatalJobError extends Error {
     public readonly code?: TOcrErrorCode;
 
-    public constructor(message: string, options?: {code?: TOcrErrorCode; cause?: unknown}) {
-        super(message, options?.cause === undefined ? undefined : {cause: options.cause});
+    public constructor(message: string, options?: { code?: TOcrErrorCode; cause?: unknown }) {
+        super(message, options?.cause === undefined ? undefined : { cause: options.cause });
         this.name = 'OcrFatalJobError';
         if (options?.code !== undefined) {
             this.code = options.code;
@@ -280,7 +287,7 @@ interface IOcrLaneState {
  */
 function planMultilingualPassExecutionOrder(passPlans: readonly IOcrPassPlan[], laneState: IOcrLaneState): number[] {
     const count = passPlans.length;
-    const indices = Array.from({length: count}, (_, index) => index);
+    const indices = Array.from({ length: count }, (_, index) => index);
     if (count <= 1) {
         return indices;
     }
@@ -308,7 +315,7 @@ function planMultilingualPassExecutionOrder(passPlans: readonly IOcrPassPlan[], 
  * writer.
  */
 export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<TImage>) {
-    const {signal, options} = input;
+    const { signal, options } = input;
     const fatalAbort = new AbortController();
     const laneSignal = AbortSignal.any([signal, fatalAbort.signal]);
     let hasFatalError = false;
@@ -389,8 +396,8 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
         }
         const pending = [...items];
         const workers = await Promise.allSettled(
-            Array.from({length: Math.max(1, Math.min(input.lanes, pending.length))}, async (_, laneIndex) => {
-                const laneState: IOcrLaneState = {laneIndex, lastPassInitKey: null};
+            Array.from({ length: Math.max(1, Math.min(input.lanes, pending.length)) }, async (_, laneIndex) => {
+                const laneState: IOcrLaneState = { laneIndex, lastPassInitKey: null };
                 for (let item = pending.shift(); item !== undefined; item = pending.shift()) {
                     throwIfAborted(laneSignal);
                     await work(item, laneState);
@@ -454,7 +461,7 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
         dpi: number,
         languages: readonly string[],
         initialPages: readonly IHocrPage[],
-    ): Promise<{pages: IHocrPage[]; edits: ReadonlyMap<number, string>} | null> => {
+    ): Promise<{ pages: IHocrPage[]; edits: ReadonlyMap<number, string> } | null> => {
         await ensureEarlyPrintModels(EARLY_PRINT_REREAD_LANGUAGES.longS);
         const longSResult = await input.runEngine(
             {
@@ -532,9 +539,9 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                 ligatures: ligatureLines,
             },
             await dictionary,
-            {latin: languages.includes('lat')},
+            { latin: languages.includes('lat') },
         );
-        return {pages, edits: new Map(edits.map((edit) => [edit.word, edit.to]))};
+        return { pages, edits: new Map(edits.map((edit) => [edit.word, edit.to])) };
     };
 
     const recognizePage = async (request: IOcrPageRequest, laneState: IOcrLaneState): Promise<IOcrRecognizedPage> => {
@@ -591,13 +598,13 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                 renderedWidthPx: source.renderedWidthPx ?? source.width,
                 renderedHeightPx: source.renderedHeightPx ?? source.height,
                 preprocessInverse: combinedInverse,
-                ...(source.diagnostic ? {diagnostic: source.diagnostic} : {}),
+                ...(source.diagnostic ? { diagnostic: source.diagnostic } : {}),
             };
         };
         try {
             let dpi = resolvePageDpiWithDiagnostic(pageNumber, pageDiagnostics);
             const wantOrientation = input.detectOrientation !== undefined && input.rotateRaster !== undefined;
-            renderedRaster = await input.renderPage(pageNumber, dpi, laneSignal, {detectOrientation: wantOrientation});
+            renderedRaster = await input.renderPage(pageNumber, dpi, laneSignal, { detectOrientation: wantOrientation });
             raster = renderedRaster;
             let detectedRotation: TQuarterTurnDegrees | null = null;
             if (wantOrientation) {
@@ -625,7 +632,7 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
             let edits: ReadonlyMap<number, string> = new Map();
             for (let attempt = 0; attempt < 2; attempt += 1) {
                 const passPlans = plan.passes.map((pass) => enginePass(pass.languages, BROWSER_OCR_ENGINE_OUTPUT_BASE, dpi, options));
-                const passPages: IHocrPage[][] = Array.from({length: passPlans.length});
+                const passPages: IHocrPage[][] = Array.from({ length: passPlans.length });
                 const executionOrder = planMultilingualPassExecutionOrder(passPlans, laneState);
                 let syriacReread: IHocrPage | undefined;
                 let upsampled = false;
@@ -633,7 +640,7 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                     const passIndex = executionOrder[orderIndex]!;
                     throwIfAborted(laneSignal);
                     const passPlan = passPlans[passIndex]!;
-                    const result = await input.runEngine({image: raster.image, passes: [passPlan]}, laneSignal);
+                    const result = await input.runEngine({ image: raster.image, passes: [passPlan] }, laneSignal);
                     throwIfAborted(laneSignal);
                     laneState.lastPassInitKey = passPlan.initKey;
                     let recognized = readHocrPages(decodeHocr(result.passes[0]!.outputs[0]));
@@ -642,7 +649,7 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                         const clearlyReadable =
                             rotatedScore.letterChars >= 12 && rotatedScore.weightedConf >= 82 && rotatedScore.letterRatio >= 0.8;
                         if (!clearlyReadable) {
-                            const uprightResult = await input.runEngine({image: renderedRaster.image, passes: [passPlan]}, laneSignal);
+                            const uprightResult = await input.runEngine({ image: renderedRaster.image, passes: [passPlan] }, laneSignal);
                             throwIfAborted(laneSignal);
                             const uprightRecognized = readHocrPages(decodeHocr(uprightResult.passes[0]!.outputs[0]));
                             const uprightScore = scoreHocrReadability(uprightRecognized);
@@ -662,7 +669,7 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                         if (liftedDpi !== null) {
                             await releaseCurrentRaster();
                             dpi = liftedDpi;
-                            renderedRaster = await input.renderPage(pageNumber, dpi, laneSignal, {detectOrientation: false});
+                            renderedRaster = await input.renderPage(pageNumber, dpi, laneSignal, { detectOrientation: false });
                             raster =
                                 detectedRotation !== null ? await applyDetectedRotation(renderedRaster, detectedRotation) : renderedRaster;
                             upsampled = true;
@@ -679,8 +686,8 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                         needsSyriacReread(page)
                     ) {
                         try {
-                            const reduced = {...passPlan, runtime: {...passPlan.runtime, reducedRaster: true as const}};
-                            const reread = await input.runEngine({image: raster.image, passes: [reduced]}, laneSignal);
+                            const reduced = { ...passPlan, runtime: { ...passPlan.runtime, reducedRaster: true as const } };
+                            const reread = await input.runEngine({ image: raster.image, passes: [reduced] }, laneSignal);
                             throwIfAborted(laneSignal);
                             syriacReread = readHocrPages(decodeHocr(reread.passes[0]!.outputs[0]))[0];
                         } catch (error) {
@@ -704,7 +711,7 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                         try {
                             const earlyPrint = await readEarlyPrint(raster, dpi, passLanguages, pages);
                             if (earlyPrint) {
-                                ({pages, edits} = earlyPrint);
+                                ({ pages, edits } = earlyPrint);
                             }
                         } catch (error) {
                             rethrowIfJobFatal(error);
@@ -765,7 +772,7 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                                 const cropPassPages: IHocrPage[][] = [];
                                 for (const cropPassPlan of cropPassPlans) {
                                     throwIfAborted(laneSignal);
-                                    const cropResult = await input.runEngine({image: cropped.image, passes: [cropPassPlan]}, laneSignal);
+                                    const cropResult = await input.runEngine({ image: cropped.image, passes: [cropPassPlan] }, laneSignal);
                                     throwIfAborted(laneSignal);
                                     laneState.lastPassInitKey = cropPassPlan.initKey;
                                     cropPassPages.push(readHocrPages(decodeHocr(cropResult.passes[0]!.outputs[0])));
@@ -862,7 +869,7 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                             const rx2 = Math.max(0, Math.min(1, (wx2 - tx1) / tw));
                             const ry2 = Math.max(0, Math.min(1, (wy2 - ty1) / th));
                             if (rx1 < rx2 && ry1 < ry2) {
-                                tableWords.push({bbox: [rx1, ry1, rx2, ry2]});
+                                tableWords.push({ bbox: [rx1, ry1, rx2, ry2] });
                             }
                         }
                     }
@@ -873,7 +880,7 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                         throwIfAborted(laneSignal);
                         const grid = await input.analyzeTableGrid(pageNumber, raster, tableBox.bbox, tableWords, laneSignal);
                         if (grid !== null) {
-                            assignments.push({tableId: tableIdx + 1, tableBbox: tableBox.bbox, grid});
+                            assignments.push({ tableId: tableIdx + 1, tableBbox: tableBox.bbox, grid });
                         }
                     } catch (error) {
                         rethrowIfJobFatal(error);
@@ -885,7 +892,7 @@ export async function recognizeOcrPages<TImage>(input: IRecognizeOcrPagesInput<T
                 }
             }
             encodeOcrStructuredPageLayer(layer);
-            return {pageNumber, layer, diagnostics: pageDiagnostics};
+            return { pageNumber, layer, diagnostics: pageDiagnostics };
         } catch (error) {
             diagnostics.push(...pageDiagnostics);
             throw error;

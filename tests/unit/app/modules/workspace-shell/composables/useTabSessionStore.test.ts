@@ -1,17 +1,17 @@
-import {describe, expect, it} from 'vitest';
-import {ref} from 'vue';
+import { describe, expect, it } from 'vitest';
+import { ref } from 'vue';
 import {
     resolveHostedDocumentControllers,
     resolveTabLifecycleStates,
     type IDocumentHostRetentionContext,
 } from '@app/modules/workspace-shell/tabs/resolveTabLifecycleStates';
-import type {IEditorPaneState} from '@contracts/editorPanes';
-import type {ITab} from '@app/types/tabs';
-import {requirePaneId} from '@contracts/editorPanes';
-import {requireTabId} from '@contracts/windowTabs';
+import type { IEditorPaneState } from '@contracts/editorPanes';
+import type { ITab } from '@app/types/tabs';
+import { requirePaneId } from '@contracts/editorPanes';
+import { requireTabId } from '@contracts/windowTabs';
 
 function tab(id: string): ITab {
-    return {id};
+    return { id };
 }
 
 function pane(id: string, activeTabId: string, tabIds: string[]): IEditorPaneState {
@@ -70,7 +70,7 @@ describe('tab session memory policy', () => {
             policy: 'aggressive' as const,
             expectedWarmTabIds: [],
         },
-    ])('caps low-tier inactive warm tabs in $policy mode', ({policy, expectedWarmTabIds}) => {
+    ])('caps low-tier inactive warm tabs in $policy mode', ({ policy, expectedWarmTabIds }) => {
         const states = resolveTabLifecycleStates({
             dirtyTabIds: new Set(),
             documentTabIds: new Set(['a', 'b', 'c', 'd']),
@@ -118,8 +118,8 @@ describe('tab session memory policy', () => {
                 targetWarmViewers: 0,
             }).find((state) => state.tabId === 'combine');
 
-        expect(resolve(new Set(['combine']))).toMatchObject({temperature: 'warm', shouldMountHost: true});
-        expect(resolve(new Set())).toMatchObject({temperature: 'cold', shouldMountHost: false});
+        expect(resolve(new Set(['combine']))).toMatchObject({ temperature: 'warm', shouldMountHost: true });
+        expect(resolve(new Set())).toMatchObject({ temperature: 'cold', shouldMountHost: false });
     });
 
     it('retains the document host under aggressive policy while live jobs or pending Optimize results exist, while evicting viewer presentation', () => {
@@ -135,20 +135,20 @@ describe('tab session memory policy', () => {
         });
         const tabLifecycleById = Object.fromEntries(states.map((state) => [state.tabId, state]));
         // Viewer presentation is evicted for the background tab independently of document-host retention.
-        expect(tabLifecycleById.bg).toMatchObject({temperature: 'cold', shouldMountHost: false});
-        expect(tabLifecycleById.active).toMatchObject({temperature: 'hot', shouldMountHost: true});
+        expect(tabLifecycleById.bg).toMatchObject({ temperature: 'cold', shouldMountHost: false });
+        expect(tabLifecycleById.active).toMatchObject({ temperature: 'hot', shouldMountHost: true });
 
-        const bgController = {id: 'bg', operationLease: {isBusy: ref(false)}};
-        const activeController = {id: 'active', operationLease: {isBusy: ref(false)}};
+        const bgController = { id: 'bg', operationLease: { isBusy: ref(false) } };
+        const activeController = { id: 'active', operationLease: { isBusy: ref(false) } };
         const bgActivity = ref<unknown[]>([]);
         const bgConverting = ref(false);
         const documentContexts = new Map<typeof bgController, IDocumentHostRetentionContext>([
-            [bgController, {file: {conversionState: ref({isConverting: bgConverting.value})}, documentActivity: bgActivity}],
-            [activeController, {file: {conversionState: ref({isConverting: false})}, documentActivity: ref([])}],
+            [bgController, { file: { conversionState: ref({ isConverting: bgConverting.value }) }, documentActivity: bgActivity }],
+            [activeController, { file: { conversionState: ref({ isConverting: false }) }, documentActivity: ref([]) }],
         ]);
         const resolveHosted = () =>
             resolveHostedDocumentControllers({
-                documentSessionsByTabId: {bg: bgController, active: activeController},
+                documentSessionsByTabId: { bg: bgController, active: activeController },
                 tabLifecycleById,
                 documentContexts,
             });
@@ -158,10 +158,10 @@ describe('tab session memory policy', () => {
 
         // Non-lease-holding jobs (raster-export after pin, OCR recognition, hidden optimize run) retain the host.
         for (const item of [
-            {id: 'raster-export', kind: 'raster-export'},
-            {id: 'ocr', kind: 'ocr'},
-            {id: 'optimize', kind: 'optimize'},
-            {id: 'optimize', kind: 'optimize', settled: 'success'},
+            { id: 'raster-export', kind: 'raster-export' },
+            { id: 'ocr', kind: 'ocr' },
+            { id: 'optimize', kind: 'optimize' },
+            { id: 'optimize', kind: 'optimize', settled: 'success' },
         ]) {
             bgActivity.value = [item];
             expect(resolveHosted()).toEqual([bgController, activeController]);

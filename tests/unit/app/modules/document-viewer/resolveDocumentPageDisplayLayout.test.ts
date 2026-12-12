@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {resolveDocumentPageDisplayLayouts} from '@app/modules/document-viewer/layout/resolveDocumentPageDisplayLayout';
+import { describe, expect, it } from 'vitest';
+import { resolveDocumentPageDisplayLayouts } from '@app/modules/document-viewer/layout/resolveDocumentPageDisplayLayout';
 
 const variablePageSizes = [
     {

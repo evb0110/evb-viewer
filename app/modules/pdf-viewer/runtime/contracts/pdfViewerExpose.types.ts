@@ -1,5 +1,5 @@
-import type {IPdfViewerRegionCaptureExpose} from '@app/modules/pdf-viewer/engine/pdf-region-capture/pdfRegionCaptureTypes';
-import type {TPageNumber} from '@contracts/pageNumbers';
+import type { IPdfViewerRegionCaptureExpose } from '@app/modules/pdf-viewer/engine/pdf-region-capture/pdfRegionCaptureTypes';
+import type { TPageNumber } from '@contracts/pageNumbers';
 
 import type {
     IAnnotationCommentSummary,
@@ -9,27 +9,27 @@ import type {
     TAnnotationTool,
     TMarkupSubtype,
 } from '@app/types/annotations';
-import type {IPageIdentityDelta} from '@contracts/electronApiPageOps';
-import type {IShapeAnnotationConstructionOptions} from '@app/types/shapeAnnotationConstructionOptions';
-import type {ICropSelectionResult} from '@app/types/crop';
-import type {IPdfPageMetric} from '@app/types/pdfUi';
-import type {IScrollToPageOptions} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScroll';
-import type {IPdfSemanticAnchor, TDocumentSidebarTab} from '@app/modules/document-viewer/public';
-import type {IBrowserPrintDocument} from '@app/utils/pdfPrintShared';
+import type { IPageIdentityDelta } from '@contracts/electronApiPageOps';
+import type { IShapeAnnotationConstructionOptions } from '@app/types/shapeAnnotationConstructionOptions';
+import type { ICropSelectionResult } from '@app/types/crop';
+import type { IPdfPageMetric } from '@app/types/pdfUi';
+import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfScroll';
+import type { IPdfSemanticAnchor, TDocumentSidebarTab } from '@app/modules/document-viewer/public';
+import type { IBrowserPrintDocument } from '@app/utils/pdfPrintShared';
 import type {
     IPdfViewerNativeMaterializationRequest,
     IPdfViewerSaveTransactionResult,
 } from '@app/modules/pdf-viewer/runtime/save/pdfViewerSaveTransaction.types';
-import type {IWorkspaceCommandSink} from '@app/types/workspaceCommand';
-import type {TAnnotationCreationFailureReason} from '@app/modules/pdf-viewer/engine/annotations/annotationCreationOutcome';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {IPdfReloadWaiterViewer} from '@app/modules/pdf-viewer/engine/pdf-reload-waiter/pdfReloadWaiterViewer';
-import type {AnnotationEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type { IWorkspaceCommandSink } from '@app/types/workspaceCommand';
+import type { TAnnotationCreationFailureReason } from '@app/modules/pdf-viewer/engine/annotations/annotationCreationOutcome';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { IPdfReloadWaiterViewer } from '@app/modules/pdf-viewer/engine/pdf-reload-waiter/pdfReloadWaiterViewer';
+import type { AnnotationEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import type {
     ICanonicalAnnotationRecovery,
     TAnnotationRecoveryDraftInput,
 } from '@app/modules/pdf-viewer/annotations/domain/annotationRecovery';
-export type {IPdfViewerRegionCaptureExpose} from '@app/modules/pdf-viewer/engine/pdf-region-capture/pdfRegionCaptureTypes';
+export type { IPdfViewerRegionCaptureExpose } from '@app/modules/pdf-viewer/engine/pdf-region-capture/pdfRegionCaptureTypes';
 
 export type TPdfSidebarTab = TDocumentSidebarTab;
 export type TAgentTextMarkupKind = 'highlight' | 'underline' | 'strikethrough' | 'squiggly';
@@ -117,8 +117,11 @@ export interface IDocumentViewerExpose {
         /** How the mutation renumbers pages: a view keeps reading the page it was on. */
         pageIdentityDelta?: IPageIdentityDelta;
     }) => boolean | Promise<boolean>;
-    beginPageRotationPreview?: (input: {invalidatedPages: readonly number[]; rotationDelta: 90 | 180 | 270}) => boolean | Promise<boolean>;
-    cancelPageRotationPreview?: (input: {invalidatedPages: readonly number[]}) => boolean | Promise<boolean>;
+    beginPageRotationPreview?: (input: {
+        invalidatedPages: readonly number[];
+        rotationDelta: 90 | 180 | 270;
+    }) => boolean | Promise<boolean>;
+    cancelPageRotationPreview?: (input: { invalidatedPages: readonly number[] }) => boolean | Promise<boolean>;
 }
 
 export interface IPdfViewerCropExpose {
@@ -137,7 +140,7 @@ export interface IPdfViewerBrowserPrintExpose {
     renderLoadedPdfPagesForBrowserPrint?: (
         targetDocument: IBrowserPrintDocument,
         pageNumbers: TPageNumber[],
-        options?: {signal?: AbortSignal},
+        options?: { signal?: AbortSignal },
     ) => Promise<void>;
 }
 
@@ -152,10 +155,10 @@ export interface IPdfViewerAnnotationCommandExpose {
     highlightSelection: (tool?: TAnnotationTool) => Promise<boolean>;
     commentSelection: () => Promise<boolean>;
     createTextMarkupFromText: (options: ICreateTextMarkupFromTextOptions) => Promise<ICreateTextMarkupFromTextResult>;
-    commentAtPoint: (pageNumber: TPageNumber, pageX: number, pageY: number, options?: {preferTextAnchor?: boolean}) => Promise<boolean>;
+    commentAtPoint: (pageNumber: TPageNumber, pageX: number, pageY: number, options?: { preferTextAnchor?: boolean }) => Promise<boolean>;
     createPointNoteAnnotation: (options: ICreatePointNoteAnnotationOptions) => Promise<ICreatePointNoteAnnotationResult>;
     createShapeAnnotation: (options: ICreateShapeAnnotationOptions) => Promise<ICreateShapeAnnotationResult>;
-    registerAnnotationHistoryCommand?: (command: {cmd: () => void; undo: () => void}) => void;
+    registerAnnotationHistoryCommand?: (command: { cmd: () => void; undo: () => void }) => void;
     selectedAnnotations?: readonly AnnotationEntity[];
     selectAllAnnotations?: () => boolean;
     selectAnnotationById?: (annotationId: string) => boolean;

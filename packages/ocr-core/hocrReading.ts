@@ -90,7 +90,7 @@ export function readHocrLines(hocr: string): IHocrLine[] {
                 );
             }
             if (chars.length > 0) {
-                words.push({chars});
+                words.push({ chars });
             }
         }
         if (words.length === 0) {
@@ -130,7 +130,7 @@ export function hocrPagesToLines(pages: readonly IHocrPage[]): IHocrLine[] {
                             choices: new Map(),
                         }));
                         if (chars.length > 0) {
-                            words.push({chars});
+                            words.push({ chars });
                         }
                     }
                     if (words.length > 0) {
@@ -164,9 +164,9 @@ export interface IHocrBaseline {
  * whose baseline Tesseract could not fit has neither.
  */
 export type THocrLineGeometry =
-    | {baseline: IHocrBaseline; textAngle?: undefined}
-    | {baseline?: undefined; textAngle: number}
-    | {baseline?: undefined; textAngle?: undefined};
+    | { baseline: IHocrBaseline; textAngle?: undefined }
+    | { baseline?: undefined; textAngle: number }
+    | { baseline?: undefined; textAngle?: undefined };
 
 /** A recognized word with its reading direction and language, its own or its paragraph's. */
 export interface IHocrTextWord {
@@ -224,7 +224,7 @@ export function stripTrailingBidiMarks(text: string) {
     return text.replace(TRAILING_BIDI_MARKS, '');
 }
 
-type THocrToken = {kind: 'text'; text: string} | {kind: 'open' | 'close'; tag: string; source: string};
+type THocrToken = { kind: 'text'; text: string } | { kind: 'open' | 'close'; tag: string; source: string };
 
 const TAG_NAME_START = /[a-zA-Z]/u;
 const TAG_NAME_PART = /[\w:.-]/u;
@@ -244,7 +244,7 @@ function* readHocrTokens(hocr: string): Generator<THocrToken> {
         if (hocr[cursor] !== '<') {
             const next = hocr.indexOf('<', cursor);
             const end = next < 0 ? hocr.length : next;
-            yield {kind: 'text', text: hocr.slice(cursor, end)};
+            yield { kind: 'text', text: hocr.slice(cursor, end) };
             cursor = end;
             continue;
         }
@@ -283,7 +283,7 @@ function* readHocrTokens(hocr: string): Generator<THocrToken> {
         if (end >= hocr.length) {
             return;
         }
-        yield {kind: closes ? 'close' : 'open', tag: hocr.slice(nameStart, nameEnd).toLowerCase(), source: hocr.slice(nameEnd, end)};
+        yield { kind: closes ? 'close' : 'open', tag: hocr.slice(nameStart, nameEnd).toLowerCase(), source: hocr.slice(nameEnd, end) };
         cursor = end + 1;
     }
 }
@@ -410,10 +410,10 @@ function readBox(properties: Map<string, number[]>): THocrBox | null {
 function readLineGeometry(properties: Map<string, number[]>): THocrLineGeometry {
     const textAngle = readNumbers(properties, 'textangle', 1);
     if (textAngle) {
-        return {textAngle: textAngle[0]!};
+        return { textAngle: textAngle[0]! };
     }
     const baseline = readNumbers(properties, 'baseline', 2);
-    return baseline ? {baseline: {slope: baseline[0]!, intercept: baseline[1]!}} : {};
+    return baseline ? { baseline: { slope: baseline[0]!, intercept: baseline[1]! } } : {};
 }
 
 function readDirection(value: string | undefined): THocrTextDirection | undefined {
@@ -482,7 +482,7 @@ export function readHocrPages(hocr: string): IHocrPage[] {
                     box: word.box,
                     confidence: word.confidence,
                     direction: word.direction ?? line!.direction ?? paragraph!.direction,
-                    ...(lang === undefined ? {} : {lang}),
+                    ...(lang === undefined ? {} : { lang }),
                 });
             }
         } else if (level === LINE && line) {
@@ -491,10 +491,10 @@ export function readHocrPages(hocr: string): IHocrPage[] {
                 paragraph!.lines.push({
                     kind: line.kind,
                     box,
-                    ...(line.letterHeight === undefined ? {} : {letterHeight: line.letterHeight}),
+                    ...(line.letterHeight === undefined ? {} : { letterHeight: line.letterHeight }),
                     ...line.geometry,
                     direction: line.direction ?? paragraph!.direction,
-                    ...(paragraph!.lang === undefined ? {} : {lang: paragraph!.lang}),
+                    ...(paragraph!.lang === undefined ? {} : { lang: paragraph!.lang }),
                     words: line.words,
                 });
             }
@@ -504,19 +504,19 @@ export function readHocrPages(hocr: string): IHocrPage[] {
                 block!.paragraphs.push({
                     box,
                     direction: paragraph.direction,
-                    ...(paragraph.lang === undefined ? {} : {lang: paragraph.lang}),
+                    ...(paragraph.lang === undefined ? {} : { lang: paragraph.lang }),
                     lines: paragraph.lines,
                 });
             }
         } else if (level === BLOCK && block) {
             const box = block.box ?? unionBox(block.paragraphs.map((entry) => entry.box));
             if (box && block.paragraphs.length > 0) {
-                page!.blocks.push({box, paragraphs: block.paragraphs});
+                page!.blocks.push({ box, paragraphs: block.paragraphs });
             }
         } else if (level === PAGE && page) {
             const box = page.box ?? unionBox(page.blocks.map((entry) => entry.box));
             if (box && (page.box || page.blocks.length > 0)) {
-                pages.push({box, width: box[2] - box[0], height: box[3] - box[1], blocks: page.blocks});
+                pages.push({ box, width: box[2] - box[0], height: box[3] - box[1], blocks: page.blocks });
             }
         }
         open[level] = null;
@@ -525,16 +525,16 @@ export function readHocrPages(hocr: string): IHocrPage[] {
     // Opens what a level needs above it, for hOCR that leaves a parent out.
     const ensureParents = (level: THocrLevel) => {
         if (level > PAGE && !open[PAGE]) {
-            open[PAGE] = {box: null, blocks: []};
+            open[PAGE] = { box: null, blocks: [] };
         }
         if (level > BLOCK && !open[BLOCK]) {
-            open[BLOCK] = {box: null, paragraphs: []};
+            open[BLOCK] = { box: null, paragraphs: [] };
         }
         if (level > PARAGRAPH && !open[PARAGRAPH]) {
-            open[PARAGRAPH] = {box: null, direction: 'ltr', lines: []};
+            open[PARAGRAPH] = { box: null, direction: 'ltr', lines: [] };
         }
         if (level > LINE && !open[LINE]) {
-            open[LINE] = {box: null, kind: 'line', geometry: {}, words: []};
+            open[LINE] = { box: null, kind: 'line', geometry: {}, words: [] };
         }
     };
 
@@ -546,27 +546,27 @@ export function readHocrPages(hocr: string): IHocrPage[] {
         const direction = readDirection(attributes.get('dir'));
         const lang = readLang(attributes.get('lang'));
         if (level === PAGE) {
-            open[PAGE] = {box, blocks: []};
+            open[PAGE] = { box, blocks: [] };
         } else if (level === BLOCK) {
-            open[BLOCK] = {box, paragraphs: []};
+            open[BLOCK] = { box, paragraphs: [] };
         } else if (level === PARAGRAPH) {
-            open[PARAGRAPH] = {box, direction: direction ?? 'ltr', ...(lang === undefined ? {} : {lang}), lines: []};
+            open[PARAGRAPH] = { box, direction: direction ?? 'ltr', ...(lang === undefined ? {} : { lang }), lines: [] };
         } else if (level === LINE) {
             const letterHeight = readNumbers(title, 'x_size', 1)?.[0];
             open[LINE] = {
                 box,
                 kind: lineKind,
                 geometry: readLineGeometry(title),
-                ...(letterHeight === undefined ? {} : {letterHeight}),
-                ...(direction ? {direction} : {}),
+                ...(letterHeight === undefined ? {} : { letterHeight }),
+                ...(direction ? { direction } : {}),
                 words: [],
             };
         } else {
             open[WORD] = {
                 box,
                 confidence: readNumbers(title, 'x_wconf', 1)?.[0] ?? 0,
-                ...(direction ? {direction} : {}),
-                ...(lang === undefined ? {} : {lang}),
+                ...(direction ? { direction } : {}),
+                ...(lang === undefined ? {} : { lang }),
                 text: [],
             };
         }
@@ -580,7 +580,7 @@ export function readHocrPages(hocr: string): IHocrPage[] {
             }
             continue;
         }
-        const {tag, source} = token;
+        const { tag, source } = token;
         if (token.kind === 'close') {
             const index = stack.findLastIndex((element) => element.tag === tag);
             if (index < 0) {
@@ -614,7 +614,7 @@ export function readHocrPages(hocr: string): IHocrPage[] {
         const ignoresText = parentIgnoresText || classes.includes('ocr_symbol') || (classes.includes('ocrx_cinfo') && attributes.has('id'));
         if (level === undefined) {
             if (!selfClosing) {
-                stack.push({tag, ignoresText});
+                stack.push({ tag, ignoresText });
             }
             continue;
         }
@@ -623,7 +623,7 @@ export function readHocrPages(hocr: string): IHocrPage[] {
             closeFrom(level);
             continue;
         }
-        stack.push({tag, ignoresText, level, builder});
+        stack.push({ tag, ignoresText, level, builder });
     }
     closeFrom(PAGE);
     return pages;

@@ -1,13 +1,13 @@
-import type {IDocumentsBatchProgress, TOpenFileResult} from '@contracts/electronApiDocuments';
-import {hasElectronAPI} from '@app/utils/platform';
-import {getDocumentOpenCapability, getDocumentPickerCapability, getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
-import {getErrorMessage} from '@app/utils/error';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getFailureReceipt, type FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {createRequestId, type TRequestId} from '@contracts/shared';
-import {findSerializableErrorEnvelope} from '@contracts/serializableError';
-import {DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA} from '@contracts/documentOpenErrors';
-import {hasNativeErrorCode, NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
+import type { IDocumentsBatchProgress, TOpenFileResult } from '@contracts/electronApiDocuments';
+import { hasElectronAPI } from '@app/utils/platform';
+import { getDocumentOpenCapability, getDocumentPickerCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
+import { getErrorMessage } from '@app/utils/error';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getFailureReceipt, type FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { createRequestId, type TRequestId } from '@contracts/shared';
+import { findSerializableErrorEnvelope } from '@contracts/serializableError';
+import { DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA } from '@contracts/documentOpenErrors';
+import { hasNativeErrorCode, NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';
 
 export type TCombinePdfErrorCode = 'canceled' | 'invalid-input' | 'limit' | 'unsupported' | 'open-failed';
 
@@ -94,7 +94,7 @@ const COMBINE_PDF_EXTENSIONS = [
 // writer admits the paths it is given, and the browser's combine checks its
 // inputs against the request its engine can take.
 export function getCombinePdfCapabilities(): ICombinePdfCapabilities {
-    return {supportedExtensions: COMBINE_PDF_EXTENSIONS};
+    return { supportedExtensions: COMBINE_PDF_EXTENSIONS };
 }
 
 export function isCombineCancellationSupported() {
@@ -105,7 +105,7 @@ function assertCombineInputsWithinCapabilities(options: ICombinePdfFilesOptions)
     if (options.files.length === 0) {
         throw new CombinePdfError('limit');
     }
-    if (options.files.some(({file}) => file.size <= 0)) {
+    if (options.files.some(({ file }) => file.size <= 0)) {
         throw new CombinePdfError('invalid-input');
     }
 }
@@ -172,12 +172,12 @@ async function combineElectronFiles(options: ICombinePdfFilesOptions): Promise<T
             void cancel(requestId).catch(() => undefined);
         }
     };
-    options.signal?.addEventListener('abort', abort, {once: true});
+    options.signal?.addEventListener('abort', abort, { once: true });
 
     try {
         const result = await documentOpen.openDocumentDirectBatch(inputPaths, requestId, {
             forceCombine: true,
-            ...(options.matchImagePageWidths ? {matchImagePageWidths: true} : {}),
+            ...(options.matchImagePageWidths ? { matchImagePageWidths: true } : {}),
         });
         if (!result) {
             throw new Error(options.openErrorMessage);
@@ -216,8 +216,8 @@ async function combineBrowserFiles(options: ICombinePdfFilesOptions): Promise<TO
                 latestProgress = toMonotonicInProgress(nextProgress, latestProgress);
                 options.onProgress?.(latestProgress);
             },
-            ...(options.signal ? {signal: options.signal} : {}),
-            ...(options.matchImagePageWidths ? {matchImagePageWidths: true} : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
+            ...(options.matchImagePageWidths ? { matchImagePageWidths: true } : {}),
         },
     );
     if (options.signal?.aborted) {
@@ -246,7 +246,7 @@ export async function combinePdfFiles(options: ICombinePdfFilesOptions): Promise
         }
         const code = classifyCombineError(error, options.signal);
         if (code === 'canceled' || code === 'invalid-input' || code === 'limit' || code === 'unsupported') {
-            throw new CombinePdfError(code, {cause: error});
+            throw new CombinePdfError(code, { cause: error });
         }
         const failure =
             getFailureReceipt(error) ??
@@ -257,7 +257,7 @@ export async function combinePdfFiles(options: ICombinePdfFilesOptions): Promise
                     code,
                     detail: getErrorMessage(error),
                 },
-                {code: 'RENDERER_PDF_COMBINE_OPERATION_FAILED'},
+                { code: 'RENDERER_PDF_COMBINE_OPERATION_FAILED' },
             );
         throw new CombinePdfError(code, {
             cause: error,

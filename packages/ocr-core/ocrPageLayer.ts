@@ -1,4 +1,4 @@
-import {isGreekOcrLanguage} from '@contracts/ocrLanguages';
+import { isGreekOcrLanguage } from '@contracts/ocrLanguages';
 import {
     encodeOcrStructuredPageLayer,
     type IOcrStructuredLine,
@@ -6,9 +6,9 @@ import {
     type IOcrStructuredWord,
     type TOcrAffine,
 } from '@contracts/ocrStructuredPageLayer';
-import type {TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
-import type {IHocrPage, THocrBox} from '@ocr-core/hocrReading';
-import {filterOcrLayerPaintedWords} from '@ocr-core/paintedTextBoxes';
+import type { TPdfOcrNormalizedBox } from '@contracts/pdfOcrTextVisibility';
+import type { IHocrPage, THocrBox } from '@ocr-core/hocrReading';
+import { filterOcrLayerPaintedWords } from '@ocr-core/paintedTextBoxes';
 
 const LETTER_RUN = /[\p{L}\p{M}]+/gu;
 const GREEK_LETTER = /^\p{Script=Greek}$/u;
@@ -22,7 +22,7 @@ const CONTROL_CHARACTERS = /\p{Cc}/gu;
  * marks aside, are all Greek, or it has none and a Greek model read the word.
  * A sign beside any other letter, as in "10 µm" or "3Ω/µm", is the micro sign.
  */
-export function normalizeGreekMicroSign(word: {text: string; lang?: string | undefined}) {
+export function normalizeGreekMicroSign(word: { text: string; lang?: string | undefined }) {
     if (!word.text.includes('µ')) {
         return word.text;
     }
@@ -80,12 +80,12 @@ export function buildOcrPageLayer(
                 let emittedInParagraph = 0;
                 for (const line of paragraph.lines) {
                     const words = line.words.flatMap((word): IOcrStructuredWord[] => {
-                        const text = normalizeGreekMicroSign({text: edits.get(ordinal) ?? word.text, lang: word.lang})
+                        const text = normalizeGreekMicroSign({ text: edits.get(ordinal) ?? word.text, lang: word.lang })
                             .replace(CONTROL_CHARACTERS, '')
                             .trim();
                         ordinal += 1;
                         const bbox = clampBox(word.box, raster);
-                        return text && bbox ? [{text, bbox, direction: word.direction, spaceAfter: true}] : [];
+                        return text && bbox ? [{ text, bbox, direction: word.direction, spaceAfter: true }] : [];
                     });
                     if (words.length === 0) {
                         continue;
@@ -96,9 +96,9 @@ export function buildOcrPageLayer(
                     lines.push({
                         bbox,
                         direction: line.direction,
-                        ...(line.baseline ? {baseline: {slope: line.baseline.slope, intercept: line.baseline.intercept}} : {}),
-                        ...(line.textAngle === undefined ? {} : {textAngle: line.textAngle}),
-                        ...(paragraphBreak ? {paragraphBreak} : {}),
+                        ...(line.baseline ? { baseline: { slope: line.baseline.slope, intercept: line.baseline.intercept } } : {}),
+                        ...(line.textAngle === undefined ? {} : { textAngle: line.textAngle }),
+                        ...(paragraphBreak ? { paragraphBreak } : {}),
                         words,
                     });
                     lineKinds.push(line.kind);
@@ -116,7 +116,7 @@ export function buildOcrPageLayer(
                 : lineKinds.every((kind) => kind === 'caption')
                   ? ('caption' as const)
                   : undefined;
-            return [{...(role === undefined ? {} : {role}), lines}];
+            return [{ ...(role === undefined ? {} : { role }), lines }];
         }),
     );
     const last = blocks.at(-1)?.lines.at(-1)?.words.at(-1);
@@ -127,9 +127,9 @@ export function buildOcrPageLayer(
         rasterWidthPx: raster.width,
         rasterHeightPx: raster.height,
         ...(raster.renderedWidthPx !== undefined && raster.renderedHeightPx !== undefined
-            ? {renderedWidthPx: raster.renderedWidthPx, renderedHeightPx: raster.renderedHeightPx}
+            ? { renderedWidthPx: raster.renderedWidthPx, renderedHeightPx: raster.renderedHeightPx }
             : {}),
-        ...(raster.preprocessInverse ? {preprocessInverse: raster.preprocessInverse} : {}),
+        ...(raster.preprocessInverse ? { preprocessInverse: raster.preprocessInverse } : {}),
         blocks,
     };
     return filterOcrLayerPaintedWords(layer, excludeBoxes);

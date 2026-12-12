@@ -1,9 +1,9 @@
-import {isIP} from 'node:net';
-import {dirname, join} from 'path';
-import {fileURLToPath} from 'url';
-import {app} from 'electron';
-import {runtimeConfig} from '@electron/runtimeConfig';
-import {DEFAULT_UPDATES_MIRROR_METADATA_URL, DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL} from '@contracts/updateMirrorDefaults.mjs';
+import { isIP } from 'node:net';
+import { dirname, join } from 'path';
+import { fileURLToPath } from 'url';
+import { app } from 'electron';
+import { runtimeConfig } from '@electron/runtimeConfig';
+import { DEFAULT_UPDATES_MIRROR_METADATA_URL, DEFAULT_UPDATES_MIRROR_RELEASE_BASE_URL } from '@contracts/updateMirrorDefaults.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 type TElectronAppPackagingState = Pick<typeof app, 'isPackaged'>;

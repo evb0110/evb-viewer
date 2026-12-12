@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {decodeAppUpdateStatus, UPDATES_PLATFORM_FEATURE} from '@contracts/updatesPlatformFeature';
+import { describe, expect, it } from 'vitest';
+import { decodeAppUpdateStatus, UPDATES_PLATFORM_FEATURE } from '@contracts/updatesPlatformFeature';
 
 describe('updates platform feature schemas', () => {
     const channels = UPDATES_PLATFORM_FEATURE.invokeChannels;
@@ -14,7 +14,7 @@ describe('updates platform feature schemas', () => {
 
     it('rejects malformed update arguments, results, and events', () => {
         expect(() => codecs[channels.skipVersion]!.decodeArgs([2])).toThrow('expected a string');
-        expect(() => codecs[channels.check]!.decodeResult({started: 'yes'})).toThrow('expected a started result');
+        expect(() => codecs[channels.check]!.decodeResult({ started: 'yes' })).toThrow('expected a started result');
         expect(() =>
             codecs[channels.getState]!.decodeResult({
                 ...validStatus,

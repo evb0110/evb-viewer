@@ -1,5 +1,5 @@
-import {describe, expect, it, vi} from 'vitest';
-import {createDocumentPageMetricPublication} from '@app/modules/document-viewer/page-source-renderer/createDocumentPageMetricPublication';
+import { describe, expect, it, vi } from 'vitest';
+import { createDocumentPageMetricPublication } from '@app/modules/document-viewer/page-source-renderer/createDocumentPageMetricPublication';
 
 const metric = (widthPoints: number) => ({
     widthPoints,
@@ -9,7 +9,7 @@ const metric = (widthPoints: number) => ({
 
 describe('createDocumentPageMetricPublication', () => {
     it('publishes multiple exact metrics in one frame geometry commit', () => {
-        const frame: {callback: FrameRequestCallback | null} = {callback: null};
+        const frame: { callback: FrameRequestCallback | null } = { callback: null };
         const environment = {
             requestAnimationFrame: vi.fn((callback: FrameRequestCallback) => {
                 frame.callback = callback;

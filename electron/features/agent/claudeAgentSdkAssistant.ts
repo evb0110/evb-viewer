@@ -1,8 +1,8 @@
-import {randomUUID} from 'node:crypto';
-import {readdir} from 'node:fs/promises';
-import {homedir} from 'node:os';
-import {join} from 'node:path';
-import {app} from 'electron';
+import { randomUUID } from 'node:crypto';
+import { readdir } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { app } from 'electron';
 import {
     query,
     type AccountInfo,
@@ -23,10 +23,10 @@ import type {
     TAgentAssistantKnownEffort,
     TAgentAssistantSpeedMode,
 } from '@contracts/agent';
-import {ASSISTANT_KNOWN_EFFORTS, createAssistantEffortOptions, normalizeAssistantEffortId} from '@contracts/agentModels';
-import {isOneOf, isRecord} from '@contracts/runtimeGuards';
-import {createClaudeContextUnavailableError} from '@electron/features/agent/createClaudeContextUnavailableError';
-import {waitForBoundedOperation} from '@node-runtime/waitForBoundedOperation';
+import { ASSISTANT_KNOWN_EFFORTS, createAssistantEffortOptions, normalizeAssistantEffortId } from '@contracts/agentModels';
+import { isOneOf, isRecord } from '@contracts/runtimeGuards';
+import { createClaudeContextUnavailableError } from '@electron/features/agent/createClaudeContextUnavailableError';
+import { waitForBoundedOperation } from '@node-runtime/waitForBoundedOperation';
 import {
     ASSISTANT_IMAGE_ONLY_PROMPT,
     ASSISTANT_MCP_TOOLS,
@@ -34,18 +34,18 @@ import {
     ASSISTANT_MCP_TOOL_TIMEOUT_SECONDS,
     ASSISTANT_ROLE_PROMPT,
 } from '@electron/features/agent/codexAssistantConfig';
-import {te} from '@electron/te';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
+import { te } from '@electron/te';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
 import {
     extractClaudeMessageItems,
     extractClaudeTokenUsage,
     type IClaudeAssistantToolActivity,
 } from '@electron/features/agent/claudeAssistantStreamPresentation';
 
-import {resolveClaudeSdkExecutablePath} from '@electron/features/agent/claudeProviderMetadata';
-import {describeManifestModel} from '@electron/features/agent/assistantModelManifest';
-import {sanitizeAssistantProviderText} from '@electron/features/agent/assistantErrorEnvelope';
+import { resolveClaudeSdkExecutablePath } from '@electron/features/agent/claudeProviderMetadata';
+import { describeManifestModel } from '@electron/features/agent/assistantModelManifest';
+import { sanitizeAssistantProviderText } from '@electron/features/agent/assistantErrorEnvelope';
 const logger = createLogger('agent-claude-assistant');
 const CLAUDE_EFFORT_LEVEL_BY_ASSISTANT_EFFORT = {
     low: 'low',
@@ -56,7 +56,7 @@ const CLAUDE_EFFORT_LEVEL_BY_ASSISTANT_EFFORT = {
 } as const satisfies Record<TAgentAssistantKnownEffort, EffortLevel>;
 type TClaudeImageMimeType = 'image/jpeg' | 'image/png' | 'image/gif' | 'image/webp';
 
-export {shouldRefuseClaudeContextContinuation} from '@electron/features/agent/claudeProviderMetadata';
+export { shouldRefuseClaudeContextContinuation } from '@electron/features/agent/claudeProviderMetadata';
 
 export interface IClaudeAgentAssistantInit {
     sessionId: string | null;
@@ -195,12 +195,12 @@ function labelClaudeSdkModel(id: string, resolvedModel: string, displayName: str
     const qualifier = /\s(\([^)]*\))$/u.exec(displayName)?.[1];
     const match = CLAUDE_RESOLVED_MODEL_PATTERN.exec(resolvedModel);
     if (!match) {
-        return {short: displayName || id, full: displayName || id};
+        return { short: displayName || id, full: displayName || id };
     }
     const [, family = '', major = '', minor] = match;
     const name = `${family.slice(0, 1).toUpperCase()}${family.slice(1)} ${minor === undefined ? major : `${major}.${minor}`}`;
     const short = qualifier ? `${name} ${qualifier}` : name;
-    return {short, full: `Claude ${short}`};
+    return { short, full: `Claude ${short}` };
 }
 
 function normalizeClaudeSdkModelInfo(rawModel: unknown): IAgentAssistantModelOption | null {
@@ -233,10 +233,10 @@ function normalizeClaudeSdkModelInfo(rawModel: unknown): IAgentAssistantModelOpt
         // "Claude Opus 5.5", as in T3 Code's catalog; the trigger keeps "Opus 5.5".
         label: label.full,
         shortLabel: label.short,
-        ...(known?.isLegacy ? {isLegacy: true} : {}),
-        ...(resolvedModel ? {resolvedModel} : {}),
-        ...(supportedEfforts ? {reasoningEfforts: supportedEfforts} : {}),
-        ...(rawModel.supportsFastMode === true ? {serviceTiers: [{id: 'fast', label: 'Fast'}]} : {}),
+        ...(known?.isLegacy ? { isLegacy: true } : {}),
+        ...(resolvedModel ? { resolvedModel } : {}),
+        ...(supportedEfforts ? { reasoningEfforts: supportedEfforts } : {}),
+        ...(rawModel.supportsFastMode === true ? { serviceTiers: [{ id: 'fast', label: 'Fast' }] } : {}),
     };
 }
 
@@ -270,7 +270,7 @@ export function normalizeClaudeSdkModelList(rawModels: unknown): IAgentAssistant
         if (target) {
             target.isDefault = true;
         } else {
-            models.unshift({...pointer, isDefault: true});
+            models.unshift({ ...pointer, isDefault: true });
         }
     }
     return models;
@@ -432,12 +432,12 @@ function normalizeClaudeAccount(account: AccountInfo | null): AccountInfo | null
     }
 
     return {
-        ...(account.email ? {email: account.email} : {}),
-        ...(account.organization ? {organization: account.organization} : {}),
-        ...(account.subscriptionType ? {subscriptionType: account.subscriptionType} : {}),
-        ...(account.tokenSource ? {tokenSource: account.tokenSource} : {}),
-        ...(account.apiKeySource ? {apiKeySource: account.apiKeySource} : {}),
-        ...(account.apiProvider ? {apiProvider: account.apiProvider} : {}),
+        ...(account.email ? { email: account.email } : {}),
+        ...(account.organization ? { organization: account.organization } : {}),
+        ...(account.subscriptionType ? { subscriptionType: account.subscriptionType } : {}),
+        ...(account.tokenSource ? { tokenSource: account.tokenSource } : {}),
+        ...(account.apiKeySource ? { apiKeySource: account.apiKeySource } : {}),
+        ...(account.apiProvider ? { apiProvider: account.apiProvider } : {}),
     };
 }
 
@@ -535,7 +535,10 @@ export class ClaudeAgentAssistantSession {
 
     async retire(reason: string) {
         await waitForClaudeInterrupt(this.close()).catch((error: unknown) => {
-            logger.warn('Failed to close Claude assistant session', {reason, error: sanitizeAssistantProviderText(getErrorMessage(error))});
+            logger.warn('Failed to close Claude assistant session', {
+                reason,
+                error: sanitizeAssistantProviderText(getErrorMessage(error)),
+            });
         });
         return !this.isRetiring;
     }
@@ -586,7 +589,7 @@ export class ClaudeAgentAssistantSession {
                 // The SDK's interrupt request has no deadline of its own.
                 await waitForClaudeInterrupt(queryToRetire.interrupt());
             } catch (error) {
-                logger.warn('Failed to interrupt Claude assistant turn', {error: sanitizeAssistantProviderText(getErrorMessage(error))});
+                logger.warn('Failed to interrupt Claude assistant turn', { error: sanitizeAssistantProviderText(getErrorMessage(error)) });
             } finally {
                 try {
                     queryToRetire.close();
@@ -625,7 +628,7 @@ export class ClaudeAgentAssistantSession {
         try {
             this.query?.close();
         } catch (error) {
-            logger.warn('Failed to close Claude assistant session', {error: sanitizeAssistantProviderText(getErrorMessage(error))});
+            logger.warn('Failed to close Claude assistant session', { error: sanitizeAssistantProviderText(getErrorMessage(error)) });
         }
         const retirement = this.consumeStreamPromise ?? Promise.resolve();
         const retirementPromise = retirement.finally(() => {
@@ -661,7 +664,7 @@ export class ClaudeAgentAssistantSession {
         const allowedMcpTools = ASSISTANT_MCP_TOOLS.map((tool) => `mcp__${this.options.mcpServerName}__${tool}`);
         const canUseTool = ((toolName) => {
             if (allowedMcpTools.includes(toolName)) {
-                return Promise.resolve({behavior: 'allow'});
+                return Promise.resolve({ behavior: 'allow' });
             }
             return Promise.resolve({
                 behavior: 'deny',
@@ -680,11 +683,11 @@ export class ClaudeAgentAssistantSession {
             options: {
                 cwd: this.options.cwd,
                 model: this.currentModel,
-                ...(this.currentEffort ? {effort: this.currentEffort} : {}),
-                ...(this.queryFastMode ? {settings: {fastMode: true}} : {}),
+                ...(this.currentEffort ? { effort: this.currentEffort } : {}),
+                ...(this.queryFastMode ? { settings: { fastMode: true } } : {}),
                 pathToClaudeCodeExecutable: resolveClaudeSdkExecutablePath(this.options.executablePath),
-                ...(this.options.extraArgs ? {extraArgs: this.options.extraArgs} : {}),
-                ...(resumeSessionId ? {resume: resumeSessionId} : {}),
+                ...(this.options.extraArgs ? { extraArgs: this.options.extraArgs } : {}),
+                ...(resumeSessionId ? { resume: resumeSessionId } : {}),
                 env: {
                     ...this.options.env,
                     CLAUDE_AGENT_SDK_CLIENT_APP: `evb-viewer/${app.getVersion()}`,
@@ -697,7 +700,7 @@ export class ClaudeAgentAssistantSession {
                     [this.options.mcpServerName]: {
                         type: 'http',
                         url: this.options.mcpServerUrl,
-                        headers: {Authorization: `Bearer ${this.options.mcpToken}`},
+                        headers: { Authorization: `Bearer ${this.options.mcpToken}` },
                         timeout: ASSISTANT_MCP_TOOL_TIMEOUT_SECONDS * 1000,
                     },
                 },
@@ -715,7 +718,7 @@ export class ClaudeAgentAssistantSession {
                 persistSession: true,
                 strictMcpConfig: true,
                 canUseTool,
-                stderr: (message) => logger.info('Claude SDK stderr', {message: sanitizeAssistantProviderText(message)}),
+                stderr: (message) => logger.info('Claude SDK stderr', { message: sanitizeAssistantProviderText(message) }),
             },
         });
         this.promptQueue = promptQueue;
@@ -749,7 +752,7 @@ export class ClaudeAgentAssistantSession {
             await waitForBoundedOperation(this.query.setModel(normalized), {
                 timeoutMs: CLAUDE_CONTROL_TIMEOUT_MS,
                 timeoutError: () =>
-                    new Error(te('dialogs.agentAssistant.claudeModelChangeTimeout', {seconds: CLAUDE_CONTROL_TIMEOUT_MS / 1000})),
+                    new Error(te('dialogs.agentAssistant.claudeModelChangeTimeout', { seconds: CLAUDE_CONTROL_TIMEOUT_MS / 1000 })),
             });
         }
         this.currentModel = normalized;
@@ -764,7 +767,7 @@ export class ClaudeAgentAssistantSession {
             this.account = normalizeClaudeAccount(await this.query.accountInfo());
             this.publishInitialized();
         } catch (error) {
-            logger.warn('Failed to read Claude account info', {error: sanitizeAssistantProviderText(getErrorMessage(error))});
+            logger.warn('Failed to read Claude account info', { error: sanitizeAssistantProviderText(getErrorMessage(error)) });
         }
     }
 
@@ -780,7 +783,7 @@ export class ClaudeAgentAssistantSession {
                 this.publishInitialized();
             }
         } catch (error) {
-            logger.warn('Failed to read Claude model list', {error: sanitizeAssistantProviderText(getErrorMessage(error))});
+            logger.warn('Failed to read Claude model list', { error: sanitizeAssistantProviderText(getErrorMessage(error)) });
         }
     }
 
@@ -846,7 +849,7 @@ export class ClaudeAgentAssistantSession {
                     } else if (!this.activeToolNames.delete(item.toolId)) {
                         continue;
                     }
-                    this.options.callbacks.onToolActivity(this.currentTurnId, {...item, name});
+                    this.options.callbacks.onToolActivity(this.currentTurnId, { ...item, name });
                 }
             }
             return;
@@ -860,7 +863,7 @@ export class ClaudeAgentAssistantSession {
                 const status = 'api_error_status' in message ? message.api_error_status : undefined;
                 this.retireUnexpectedQuery(
                     queryToConsume,
-                    typeof status === 'number' ? {message: error, status, code: `api_error_${status}`} : error,
+                    typeof status === 'number' ? { message: error, status, code: `api_error_${status}` } : error,
                 );
                 return;
             }
@@ -907,7 +910,7 @@ export class ClaudeAgentAssistantSession {
             model: this.currentModel,
             toolCount: this.toolCount,
             account: this.account,
-            ...(this.modelOptions ? {models: this.modelOptions} : {}),
+            ...(this.modelOptions ? { models: this.modelOptions } : {}),
         });
     }
 

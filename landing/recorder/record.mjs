@@ -2,10 +2,10 @@
 // locale/theme pair. Linux only: run it inside a private X server, for example
 //   xvfb-run -a -s '-screen 0 1600x1000x24' node recorder/record.mjs viewer --app '/opt/EVB Viewer/evb-viewer'
 // A hidden window gets no frames, so the recorder shows the window on that private display.
-import {existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import {_electron as electron} from 'playwright-core';
-import {FilmRecorder, LANDING, pruneSharedAssets} from './recorder.mjs';
+import { _electron as electron } from 'playwright-core';
+import { FilmRecorder, LANDING, pruneSharedAssets } from './recorder.mjs';
 
 const REPO = path.resolve(LANDING, '..');
 const FILMS = path.join(REPO, '.devkit/films');
@@ -65,7 +65,7 @@ const variants = (localeFilter ? [localeFilter] : locales).flatMap((locale) =>
     })),
 );
 
-for (const {locale, theme} of variants) {
+for (const { locale, theme } of variants) {
     const variant = `${locale}-${theme}`;
     const profile = path.join(FILMS, 'profile', flowName, variant);
     rmSync(profile, {
@@ -73,7 +73,7 @@ for (const {locale, theme} of variants) {
         force: true,
     });
     const userData = path.join(profile, 'config', 'EVB Viewer');
-    mkdirSync(userData, {recursive: true});
+    mkdirSync(userData, { recursive: true });
     // Missing settings fall back to defaults, so theme and locale are all the profile needs.
     writeFileSync(
         path.join(userData, 'settings.json'),
@@ -113,11 +113,11 @@ for (const {locale, theme} of variants) {
         // Resize once the window has painted: before its first frame, the initial configure can still
         // override the request. A film recorded at another size leaves blank strips, so check first.
         await win.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-        await app.evaluate(({BrowserWindow}, {width, height}) => {
+        await app.evaluate(({ BrowserWindow }, { width, height }) => {
             BrowserWindow.getAllWindows()[0].setContentSize(width, height);
         }, size);
         await win
-            .waitForFunction(({width, height}) => innerWidth === width && innerHeight === height, size, {timeout: 10_000})
+            .waitForFunction(({ width, height }) => innerWidth === width && innerHeight === height, size, { timeout: 10_000 })
             .catch(async () => {
                 const actual = await win.evaluate(() => `${innerWidth}x${innerHeight}`);
                 throw new Error(`The window is ${actual}, not ${size.width}x${size.height}. Use a larger virtual screen.`);
@@ -133,10 +133,10 @@ for (const {locale, theme} of variants) {
             app,
             ...setup,
         });
-        await rec.save({title});
+        await rec.save({ title });
     } finally {
         // Quit without prompts about the edited document.
-        await app.evaluate(({app: electronApp}) => electronApp.exit(0)).catch(() => {});
+        await app.evaluate(({ app: electronApp }) => electronApp.exit(0)).catch(() => {});
         await app.close().catch(() => {});
         rmSync(appTemp, {
             recursive: true,

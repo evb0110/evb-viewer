@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 
-import {BrowserWasmIdentityError, createWasmIdentityObserver, type TObserveWasmIdentity} from '@app/platform/browser/wasmEngineIdentity';
-import {encode as encodePng} from 'fast-png';
+import { BrowserWasmIdentityError, createWasmIdentityObserver, type TObserveWasmIdentity } from '@app/platform/browser/wasmEngineIdentity';
+import { encode as encodePng } from 'fast-png';
 import {
     getBrowserScanCleanupWorkerRequestId,
     parseBrowserScanCleanupWorkerRequest,
@@ -9,8 +9,8 @@ import {
     type IBrowserScanCleanupWorkerResultMap,
     type TBrowserScanCleanupWorkerRequest,
 } from '@contracts/scan-cleanup/browserScanCleanupWorker';
-import type {IScanCleanupWasmSubPageProgress} from '@contracts/scan-cleanup/browserScanCleanupWasm';
-import {assembleBrowserPdfRasterPpm} from '@app/platform/browser-api/assembleBrowserPdfRasterPpm';
+import type { IScanCleanupWasmSubPageProgress } from '@contracts/scan-cleanup/browserScanCleanupWasm';
+import { assembleBrowserPdfRasterPpm } from '@app/platform/browser-api/assembleBrowserPdfRasterPpm';
 import {
     analyzeBrowserScanCleanupPage,
     planBrowserScanCleanupAnalysis,
@@ -19,13 +19,13 @@ import {
     renderBrowserScanCleanupPreview,
     sampleBrowserScanCleanupInk,
 } from '@app/platform/browser-api/browserScanCleanupWasm';
-import {NativeWasmThreadStartError} from '@app/platform/browser/nativeWasmThreadedTool';
-import {handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
-import {registerReadyBrowserRasterIoWasmModule, tryEncodeRgbPngFastWithReadyWasm} from '@app/platform/browser-api/browserRasterIoWasm';
-import {SCAN_CLEANUP_THREADED_ENGINE_UNAVAILABLE} from '@app/platform/browser-api/scanCleanupEngineWorkerName';
-import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
-import {parsePrecompiledWasmModuleMessage} from '@contracts/precompiledWasmModule';
-import {getErrorMessage} from '@app/utils/error';
+import { NativeWasmThreadStartError } from '@app/platform/browser/nativeWasmThreadedTool';
+import { handlePrecompiledWasmModuleMessage } from '@app/platform/browser/loadWasmWithDeadline';
+import { registerReadyBrowserRasterIoWasmModule, tryEncodeRgbPngFastWithReadyWasm } from '@app/platform/browser-api/browserRasterIoWasm';
+import { SCAN_CLEANUP_THREADED_ENGINE_UNAVAILABLE } from '@app/platform/browser-api/scanCleanupEngineWorkerName';
+import { toTransferableUint8Array } from '@app/platform/browser/toTransferableUint8Array';
+import { parsePrecompiledWasmModuleMessage } from '@contracts/precompiledWasmModule';
+import { getErrorMessage } from '@app/utils/error';
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -81,7 +81,7 @@ async function encodeRgbPngWithCanvas(width: number, height: number, rgb: Uint8A
         ) {
             return null;
         }
-        const blob = await canvas.convertToBlob({type: 'image/png'});
+        const blob = await canvas.convertToBlob({ type: 'image/png' });
         return new Uint8Array(await blob.arrayBuffer());
     } finally {
         canvas.width = canvas.height = 0;
@@ -103,9 +103,9 @@ async function handle(
     };
     switch (request.type) {
         case 'assemble-raster':
-            return {ppm: toTransferableUint8Array(assembleBrowserPdfRasterPpm(request.payload.image))};
+            return { ppm: toTransferableUint8Array(assembleBrowserPdfRasterPpm(request.payload.image)) };
         case 'encode-png': {
-            const {width, height, data} = readPpm(request.payload.ppm);
+            const { width, height, data } = readPpm(request.payload.ppm);
             // Use the fast Rust/Wasm RGB PNG encoder synchronously only when it
             // is already compiled and ready; on cache miss, slow network, or
             // load failure, fall back immediately to the browser's encoder, or
@@ -113,11 +113,11 @@ async function handle(
             // Wasm delivery.
             const wasmPng = tryEncodeRgbPngFastWithReadyWasm(width, height, data);
             if (wasmPng !== null) {
-                return {png: wasmPng};
+                return { png: wasmPng };
             }
             const canvasPng = await encodeRgbPngWithCanvas(width, height, data);
             if (canvasPng !== null) {
-                return {png: canvasPng};
+                return { png: canvasPng };
             }
             return {
                 png: toTransferableUint8Array(
@@ -129,7 +129,7 @@ async function handle(
                             channels: 3,
                             depth: 8,
                         },
-                        {zlib: {level: 1}},
+                        { zlib: { level: 1 } },
                     ),
                 ),
             };
@@ -195,7 +195,7 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
         );
         const data = await handle(request, identity.observe);
         const engineSha256 = identity.finish(data);
-        self.postMessage({id: request.id, type: request.type, ok: true, data, ...(engineSha256 ? {engineSha256} : {})}, [
+        self.postMessage({ id: request.id, type: request.type, ok: true, data, ...(engineSha256 ? { engineSha256 } : {}) }, [
             ...transferablesOf(data),
         ]);
     } catch (error) {
@@ -209,7 +209,7 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
                     errorEnvelope: {
                         code: SCAN_CLEANUP_THREADED_ENGINE_UNAVAILABLE,
                         message: error.message,
-                        details: {payload: request.payload},
+                        details: { payload: request.payload },
                     },
                 },
                 [...transferablesOf(request.payload)],
@@ -220,7 +220,7 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
             id: request.id,
             ok: false,
             error: getErrorMessage(error),
-            ...(error instanceof BrowserWasmIdentityError ? {errorEnvelope: error.errorEnvelope} : {}),
+            ...(error instanceof BrowserWasmIdentityError ? { errorEnvelope: error.errorEnvelope } : {}),
         });
     }
 });

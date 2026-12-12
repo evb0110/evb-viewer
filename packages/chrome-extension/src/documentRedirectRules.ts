@@ -26,7 +26,7 @@ function redirectRule(id: number, openPageUrl: string, condition: Partial<chrome
         priority: 1,
         action: {
             type: 'redirect',
-            redirect: {regexSubstitution: `${openPageUrl}?\\0`},
+            redirect: { regexSubstitution: `${openPageUrl}?\\0` },
         },
         condition: {
             regexFilter: '^https?://.*$',
@@ -46,8 +46,8 @@ function redirectRule(id: number, openPageUrl: string, condition: Partial<chrome
  */
 export function createDocumentRedirectRules(openPageUrl: string): TRule[] {
     return [
-        redirectRule(1, openPageUrl, {responseHeaders: contentTypes('application/pdf', 'application/x-pdf')}),
-        redirectRule(2, openPageUrl, {responseHeaders: contentTypes('image/vnd.djvu', 'image/x-djvu', 'image/djvu')}),
+        redirectRule(1, openPageUrl, { responseHeaders: contentTypes('application/pdf', 'application/x-pdf') }),
+        redirectRule(2, openPageUrl, { responseHeaders: contentTypes('image/vnd.djvu', 'image/x-djvu', 'image/djvu') }),
         redirectRule(3, openPageUrl, {
             regexFilter: '^https?://[^?#]*\\.(pdf|djvu?)([?#].*)?$',
             isUrlFilterCaseSensitive: false,
@@ -61,7 +61,7 @@ export function createOpenNativelyRule(tabId: number): TRule {
     return {
         id: tabId,
         priority: 2,
-        action: {type: 'allow'},
+        action: { type: 'allow' },
         condition: {
             tabIds: [tabId],
             resourceTypes: ['main_frame'],

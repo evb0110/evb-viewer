@@ -1,6 +1,6 @@
-import type {TSplitPayload} from '@contracts/windowTabs';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
+import type { TSplitPayload } from '@contracts/windowTabs';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
 
 export async function cleanupSplitPayloadSnapshot(
     payload: TSplitPayload | null | undefined,

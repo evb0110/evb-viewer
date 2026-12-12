@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
-import {describe, expect, it, vi} from 'vitest';
-import {shallowRef} from 'vue';
-import {useAnnotationKeyboardCommands} from '@app/modules/pdf-viewer/annotations/editor/useAnnotationKeyboardCommands';
-import {asAnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { describe, expect, it, vi } from 'vitest';
+import { shallowRef } from 'vue';
+import { useAnnotationKeyboardCommands } from '@app/modules/pdf-viewer/annotations/editor/useAnnotationKeyboardCommands';
+import { asAnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 
 function harness() {
     return {
@@ -48,8 +48,8 @@ describe('useAnnotationKeyboardCommands', () => {
 
         expect(key('Delete').defaultPrevented).toBe(true);
         expect(key('ArrowRight').defaultPrevented).toBe(true);
-        expect(key('ArrowRight', {shiftKey: true}).defaultPrevented).toBe(true);
-        expect(key('z', {ctrlKey: true}).defaultPrevented).toBe(true);
+        expect(key('ArrowRight', { shiftKey: true }).defaultPrevented).toBe(true);
+        expect(key('z', { ctrlKey: true }).defaultPrevented).toBe(true);
         expect(
             key('z', {
                 metaKey: true,

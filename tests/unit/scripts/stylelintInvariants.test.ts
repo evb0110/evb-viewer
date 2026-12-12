@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import stylelint from 'stylelint';
 const stylelintConfigModule = await import(new URL('../../../stylelint.config.mjs', import.meta.url).href);
 const stylelintConfig = stylelintConfigModule.default;
@@ -11,7 +11,7 @@ describe('Stylelint invariants', () => {
             codeFilename,
             config: {
                 plugins: stylelintCustomPlugins,
-                rules: {[ruleName]: stylelintConfig.rules[ruleName]},
+                rules: { [ruleName]: stylelintConfig.rules[ruleName] },
             },
         });
         return result.results[0]?.warnings ?? [];
@@ -30,7 +30,7 @@ describe('Stylelint invariants', () => {
         ).resolves.toHaveLength(0);
         await expect(
             lintStyle('evb/known-custom-properties', '.fixture { color: var(--app-typo); }', 'app/components/fixture.css'),
-        ).resolves.toMatchObject([{rule: 'evb/known-custom-properties'}]);
+        ).resolves.toMatchObject([{ rule: 'evb/known-custom-properties' }]);
     });
 
     const codeFilename = 'app/components/fixture.css';
@@ -41,7 +41,7 @@ describe('Stylelint invariants', () => {
             background-color: #fff;
             border-color: rgb(0 0 0);
         }`;
-        const invalid = await stylelint.lint({code: rawColors, codeFilename, config: stylelintConfig});
+        const invalid = await stylelint.lint({ code: rawColors, codeFilename, config: stylelintConfig });
         expect(invalid.results.flatMap((result) => result.warnings.map((warning) => warning.rule))).toEqual(
             Array<string>(3).fill('declaration-property-value-disallowed-list'),
         );

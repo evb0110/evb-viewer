@@ -1,4 +1,4 @@
-import {BrowserWindow, type IpcMainInvokeEvent} from 'electron';
+import { BrowserWindow, type IpcMainInvokeEvent } from 'electron';
 import {
     AGENT_COMMAND_RESPONSE_SCHEMA,
     AGENT_WORKSPACE_SNAPSHOT_RESPONSE_SCHEMA,
@@ -11,18 +11,18 @@ import {
     type TAgentCommand,
     type TAgentRendererAckReason,
 } from '@contracts/agent';
-import {createAbortError} from '@contracts/isAbortError';
-import {isRecord} from '@contracts/runtimeGuards';
-import {createRequestId, parseRequestId, type TRequestId} from '@contracts/shared';
+import { createAbortError } from '@contracts/isAbortError';
+import { isRecord } from '@contracts/runtimeGuards';
+import { createRequestId, parseRequestId, type TRequestId } from '@contracts/shared';
 import {
     sendAgentCommandCancelRequest,
     sendAgentCommandRequest,
     sendAgentWorkspaceSnapshotRequest,
 } from '@electron/features/agent/main/agentRendererEvents';
-import {getErrorMessage} from '@electron/utils/error';
-import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
-import {onWindowClosed} from '@electron/window/onWindowClosed';
-import {createLogger} from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { onSenderLifetimeEnd } from '@electron/utils/onSenderLifetimeEnd';
+import { onWindowClosed } from '@electron/window/onWindowClosed';
+import { createLogger } from '@electron/utils/createLogger';
 import * as v from 'valibot';
 
 export const DEFAULT_AGENT_REQUEST_TIMEOUT_MS = 10_000;
@@ -127,7 +127,7 @@ function createTargetWindowLifecycleCleanup<TResponse>(
         (end) => {
             rejectForLifecycle(end === 'main-frame-navigation' ? 'navigated' : 'renderer exited');
         },
-        {navigation: true},
+        { navigation: true },
     );
 
     return () => {
@@ -166,7 +166,7 @@ function createWorkspaceSnapshotLifecycle(window: BrowserWindow, generation: num
         (end) => {
             handleInvalidation(end === 'main-frame-navigation' ? 'navigated' : 'renderer exited');
         },
-        {navigation: true},
+        { navigation: true },
     );
     let disposeClosed = () => {};
     const lifecycle: IWorkspaceSnapshotLifecycle = {
@@ -224,14 +224,14 @@ function createPendingRequest<TResponse>(
             rejectPendingRequest(pendingMap, requestId, createAbortError('Agent renderer request was aborted by the caller.'));
         };
         pendingMap.set(requestId, {
-            ...(options.cancelRenderer === undefined ? {} : {cancelRenderer: options.cancelRenderer}),
+            ...(options.cancelRenderer === undefined ? {} : { cancelRenderer: options.cancelRenderer }),
             windowId: window.id,
             timeout,
             cleanupLifecycle: cleanup,
             resolve,
             reject,
         });
-        options.signal?.addEventListener('abort', handleAbortSignal, {once: true});
+        options.signal?.addEventListener('abort', handleAbortSignal, { once: true });
         if (options.signal?.aborted) {
             handleAbortSignal();
         }
@@ -280,7 +280,7 @@ function rejectRendererAck(reason: TAgentRendererAckReason): IAgentRendererAck {
 }
 
 function acceptRendererAck(): IAgentRendererAck {
-    return {accepted: true};
+    return { accepted: true };
 }
 
 function getRejectedAckForUnexpectedResponse<TResponse>(
@@ -301,7 +301,7 @@ function getRejectedAckForUnexpectedResponse<TResponse>(
     return null;
 }
 
-function normalizeResponseError(response: {error?: string | undefined}) {
+function normalizeResponseError(response: { error?: string | undefined }) {
     const message = response.error?.trim();
     return message && message.length > 0 ? message : 'Agent renderer request failed.';
 }
@@ -344,15 +344,15 @@ export function requestAgentWorkspaceSnapshot(
     const request: IAgentWorkspaceSnapshotRequest = {
         requestId,
         windowId: window.id,
-        ...(scope === undefined ? {} : {scope}),
-        ...(cachedSnapshot === undefined ? {} : {lastSeenRevision: cachedSnapshot.revision}),
+        ...(scope === undefined ? {} : { scope }),
+        ...(cachedSnapshot === undefined ? {} : { lastSeenRevision: cachedSnapshot.revision }),
     };
     const pending = createPendingRequest(
         pendingSnapshotRequests,
         requestId,
         window,
         timeoutMs,
-        signal === undefined ? {} : {signal},
+        signal === undefined ? {} : { signal },
         () => {
             const lifecycle = snapshotLifecycleByWindowId.get(window.id);
             if (lifecycle) {
@@ -399,7 +399,7 @@ export function requestAgentCommand(
         requestId,
         windowId: window.id,
         command,
-        ...(scope === undefined ? {} : {scope}),
+        ...(scope === undefined ? {} : { scope }),
     };
     const pending = createPendingRequest(
         pendingCommandRequests,
@@ -408,7 +408,7 @@ export function requestAgentCommand(
         effectiveTimeoutMs,
         {
             cancelRenderer: () => sendAgentCommandCancel(window, requestId),
-            ...(signal === undefined ? {} : {signal}),
+            ...(signal === undefined ? {} : { signal }),
         },
         () => sendAgentCommandCancel(window, requestId),
     );
@@ -535,7 +535,7 @@ export function submitAgentCommandResponse(event: TAgentResponseSender, rawRespo
         try {
             commandSuccessorHandlers.get(response.requestId)?.(response.successor);
         } catch (error) {
-            logger.warn('Agent command successor was not adopted', {error: getErrorMessage(error)});
+            logger.warn('Agent command successor was not adopted', { error: getErrorMessage(error) });
         }
     }
 

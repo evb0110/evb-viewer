@@ -1,10 +1,10 @@
-import type {App} from 'electron';
-import {createRequire} from 'node:module';
-import {execFile} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
-import {chmodSync, closeSync, lstatSync, mkdirSync, openSync, renameSync, unlinkSync, writeSync} from 'fs';
-import {dirname, join, win32} from 'path';
-import {tmpdir} from 'os';
+import type { App } from 'electron';
+import { createRequire } from 'node:module';
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { chmodSync, closeSync, lstatSync, mkdirSync, openSync, renameSync, unlinkSync, writeSync } from 'fs';
+import { dirname, join, win32 } from 'path';
+import { tmpdir } from 'os';
 import {
     APP_TEMP_DIR_NAME,
     createAppTempNamespace as createAppTempNamespaceForProfile,
@@ -13,10 +13,10 @@ import {
     getAppTempNamespacePathForNamespace,
     getAppTempUserId,
 } from '@node-runtime/appTempNamespace';
-import {isErrnoException} from '@contracts/runtimeGuards';
-import {runtimeConfig} from '@electron/runtimeConfig';
-import {fsyncDirectorySync} from '@electron/utils/fsyncPath';
-import {getOwnStartTime} from '@electron/utils/processIdentity';
+import { isErrnoException } from '@contracts/runtimeGuards';
+import { runtimeConfig } from '@electron/runtimeConfig';
+import { fsyncDirectorySync } from '@electron/utils/fsyncPath';
+import { getOwnStartTime } from '@electron/utils/processIdentity';
 
 export const APP_TEMP_NAMESPACE_OWNER_FILE = '.evb-app-temp-owner.json';
 export const SAFE_NAMESPACE_PATTERN = /^[a-z\d][a-z\d-]{0,63}$/u;
@@ -50,7 +50,7 @@ function getAppTempNamespace() {
     // In plain Node, loading the npm package can download the Electron binary.
     const userDataPath =
         process.type === 'browser'
-            ? (electronRequire('electron') as {app?: Pick<App, 'getPath'>}).app?.getPath('userData').trim()
+            ? (electronRequire('electron') as { app?: Pick<App, 'getPath'> }).app?.getPath('userData').trim()
             : undefined;
     if (userDataPath) {
         return createAppTempNamespace(userDataPath);
@@ -159,7 +159,7 @@ export function getAppTempDir() {
             throw error;
         }
     }
-    const created = mkdirSync(tempDir, {recursive: true});
+    const created = mkdirSync(tempDir, { recursive: true });
     // A power cut must not lose the folder that holds the durable journals:
     // every folder this call made gets its entry on disk.
     for (let directory = tempDir; created !== undefined; directory = dirname(directory)) {

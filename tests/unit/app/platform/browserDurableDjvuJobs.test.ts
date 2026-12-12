@@ -1,8 +1,8 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {BrowserDurableDjvuJobs} from '@app/platform/browser-api/browserDurableDjvuJobs';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {requireJobId, requireRequestId} from '@contracts/shared';
-import {requireEpochMs} from '@contracts/timestamps';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { BrowserDurableDjvuJobs } from '@app/platform/browser-api/browserDurableDjvuJobs';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { requireJobId, requireRequestId } from '@contracts/shared';
+import { requireEpochMs } from '@contracts/timestamps';
 
 describe('BrowserDurableDjvuJobs', () => {
     const jobs = new BrowserDurableDjvuJobs(100, 2);
@@ -83,7 +83,7 @@ describe('BrowserDurableDjvuJobs', () => {
     });
 
     it('bounds retained terminal jobs without evicting active work', async () => {
-        let resolveActive!: (result: {success: true; pageCount: number}) => void;
+        let resolveActive!: (result: { success: true; pageCount: number }) => void;
         jobs.startOpen(
             requireJobId('active'),
             requireRequestId('request-active'),
@@ -101,11 +101,11 @@ describe('BrowserDurableDjvuJobs', () => {
         }
 
         expect(jobs.getState(requireJobId('finished-1'))).toBeNull();
-        expect(jobs.getState(requireJobId('active'))).toMatchObject({status: 'running'});
+        expect(jobs.getState(requireJobId('active'))).toMatchObject({ status: 'running' });
         resolveActive({
             success: true,
             pageCount: 2,
         });
-        await expect(jobs.awaitOpen(requireJobId('active'))).resolves.toMatchObject({success: true});
+        await expect(jobs.awaitOpen(requireJobId('active'))).resolves.toMatchObject({ success: true });
     });
 });

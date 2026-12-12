@@ -1,12 +1,12 @@
-import {mkdir, readFile, rm, writeFile} from 'node:fs/promises';
-import {execFileSync} from 'node:child_process';
-import {resolve} from 'node:path';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { resolve } from 'node:path';
 import esbuild from 'esbuild';
-import {fileURLToPath} from 'node:url';
-import {electronNodeBundleOptions, workerBundleBuildOptions} from './lib/electron-worker-build.mjs';
-import {desktopWasmDefines, readDesktopWasmManifest} from './desktopWasmManifest.mjs';
-import {computeNativeBuildIds} from './native-build-id.mjs';
-import {readBuildEnvironment, resolveBuildGitSha} from './lib/build-environment.mjs';
+import { fileURLToPath } from 'node:url';
+import { electronNodeBundleOptions, workerBundleBuildOptions } from './lib/electron-worker-build.mjs';
+import { desktopWasmDefines, readDesktopWasmManifest } from './desktopWasmManifest.mjs';
+import { computeNativeBuildIds } from './native-build-id.mjs';
+import { readBuildEnvironment, resolveBuildGitSha } from './lib/build-environment.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const rootPackageJson = JSON.parse(await readFile(resolve(REPO_ROOT, 'package.json'), 'utf8'));
@@ -24,17 +24,17 @@ const sharedBuildPlugins = [
     {
         name: 'dedupe-valibot',
         setup(build) {
-            build.onResolve({filter: /^valibot$/}, () => ({path: canonicalValibotEntry}));
+            build.onResolve({ filter: /^valibot$/ }, () => ({ path: canonicalValibotEntry }));
         },
     },
     {
         name: 'inline-root-package-version',
         setup(build) {
-            build.onResolve({filter: /^@root-package$/}, () => ({
+            build.onResolve({ filter: /^@root-package$/ }, () => ({
                 path: '@root-package',
                 namespace: 'evb-root-package-version',
             }));
-            build.onLoad({filter: /.*/, namespace: 'evb-root-package-version'}, () => ({
+            build.onLoad({ filter: /.*/, namespace: 'evb-root-package-version' }, () => ({
                 contents: 'export default {version: __EVB_APP_VERSION__};\n',
                 loader: 'js',
             }));
@@ -42,7 +42,7 @@ const sharedBuildPlugins = [
     },
 ];
 
-const {WORKER_BUNDLES} = await import(new URL('../packages/electron-worker-bundles/electronWorkerBundles.js', import.meta.url).href);
+const { WORKER_BUNDLES } = await import(new URL('../packages/electron-worker-bundles/electronWorkerBundles.js', import.meta.url).href);
 
 // Maps are emitted for local debugging or for a release build that uploads
 // them to Sentry (scripts/upload-sentry-sourcemaps.mjs deletes them).
@@ -53,7 +53,7 @@ const buildGitShaDefine = {
     __EVB_BUILD_GIT_SHA__: JSON.stringify(buildGitSha),
     'process.env.EVB_BUILD_GIT_SHA': JSON.stringify(buildGitSha ?? ''),
 };
-const desktopWasmManifest = readDesktopWasmManifest(REPO_ROOT, {allowMissing: true});
+const desktopWasmManifest = readDesktopWasmManifest(REPO_ROOT, { allowMissing: true });
 const buildMetadataDefine = {
     ...buildGitShaDefine,
     __EVB_APP_VERSION__: JSON.stringify(rootAppVersion),
@@ -84,7 +84,7 @@ function qualifyStagedPageOpsRaster() {
             stdio: ['ignore', 'pipe', 'inherit'],
         },
     );
-    const {sha256} = JSON.parse(output);
+    const { sha256 } = JSON.parse(output);
     if (sha256 !== expectedSha256) {
         throw new Error(`PageOps raster qualification printed an invalid digest: ${output.trim()}`);
     }
@@ -104,12 +104,12 @@ const preloadBundleOptions = {
 };
 
 if (process.platform === 'darwin') {
-    execFileSync('bash', ['scripts/build-macos-pdf-print-dialog.sh'], {stdio: 'inherit'});
+    execFileSync('bash', ['scripts/build-macos-pdf-print-dialog.sh'], { stdio: 'inherit' });
 }
 
 const builds = [
     {
-        entryPoints: {main: 'electron/main.ts'},
+        entryPoints: { main: 'electron/main.ts' },
         format: 'esm',
         splitting: true,
         outdir: 'dist-electron',
@@ -139,7 +139,7 @@ const require = __evbCreateRequire(import.meta.url);`,
         ...workerBundleBuildOptions(bundle, 'dist-electron'),
         external: ['electron'],
         ...initialBundleOptions,
-        ...(bundle.id === 'pdf-search' ? {metafileOutput: 'dist-electron/pdf-search-worker.meta.json'} : {}),
+        ...(bundle.id === 'pdf-search' ? { metafileOutput: 'dist-electron/pdf-search-worker.meta.json' } : {}),
     })),
 ];
 
@@ -147,10 +147,10 @@ await rm('dist-electron', {
     recursive: true,
     force: true,
 });
-await mkdir('dist-electron', {recursive: true});
+await mkdir('dist-electron', { recursive: true });
 
 await Promise.all(
-    builds.map(async ({metafileOutput, ...build}) => {
+    builds.map(async ({ metafileOutput, ...build }) => {
         const result = await esbuild.build({
             ...electronNodeBundleOptions,
             ...build,
@@ -164,22 +164,22 @@ await Promise.all(
 // Pin dist-electron/*.js to ESM semantics regardless of loader heuristics.
 // worker_threads resolves module type from the nearest package.json; the
 // asar-unpacked copy of this directory has no other package.json above it.
-await writeFile('dist-electron/package.json', `${JSON.stringify({type: 'module'}, null, 4)}\n`);
+await writeFile('dist-electron/package.json', `${JSON.stringify({ type: 'module' }, null, 4)}\n`);
 
 // Build the isolated hidden-renderer assets for the bounded PDF raster host.
 // Avoid loading the workspace, Vue/Nuxt, or the general Electron preload.
 const pdfRasterOutDir = 'dist-electron/pdf-raster';
-await mkdir(pdfRasterOutDir, {recursive: true});
+await mkdir(pdfRasterOutDir, { recursive: true });
 
 const pdfRasterBrowserPlugins = [
     {
         name: 'pdf-raster-narrow-browser-api-barrel',
         setup(build) {
-            build.onResolve({filter: /^@app\/platform\/browser-api\/public$/}, () => ({
+            build.onResolve({ filter: /^@app\/platform\/browser-api\/public$/ }, () => ({
                 path: 'raster-api',
                 namespace: 'raster-api',
             }));
-            build.onLoad({filter: /.*/, namespace: 'raster-api'}, () => ({
+            build.onLoad({ filter: /.*/, namespace: 'raster-api' }, () => ({
                 resolveDir: resolve(REPO_ROOT, 'app/platform/browser-api'),
                 contents:
                     "export {createBrowserPdfBoxRaster, streamBrowserPdfRasterTiles} from './browserPdfRaster';" +
@@ -194,11 +194,11 @@ const ephemeralSessionEntryPlugins = [
     {
         name: 'ephemeral-entry-project-root',
         setup(build) {
-            build.onResolve({filter: /^@scripts\/electron-run\/projectRoot$|[/\\]projectRoot(?:\.ts)?$/}, () => ({
+            build.onResolve({ filter: /^@scripts\/electron-run\/projectRoot$|[/\\]projectRoot(?:\.ts)?$/ }, () => ({
                 path: '@scripts/electron-run/projectRoot',
                 namespace: 'evb-ephemeral-project-root',
             }));
-            build.onLoad({filter: /.*/, namespace: 'evb-ephemeral-project-root'}, () => ({
+            build.onLoad({ filter: /.*/, namespace: 'evb-ephemeral-project-root' }, () => ({
                 contents: [
                     "import {join} from 'node:path';",
                     "import {fileURLToPath} from 'node:url';",

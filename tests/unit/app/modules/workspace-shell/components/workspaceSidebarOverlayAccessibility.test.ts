@@ -2,13 +2,13 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, ref} from 'vue';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, ref } from 'vue';
 import WorkspaceSidebarHost from '@app/modules/workspace-shell/components/layout/WorkspaceSidebarHost.vue';
 
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
-    useTypedI18n: () => ({t: (key: string) => key}),
+    useTypedI18n: () => ({ t: (key: string) => key }),
 }));
 
 const activeUnmounts: Array<() => void> = [];
@@ -53,9 +53,9 @@ describe('WorkspaceSidebarHost overlay accessibility', () => {
                         {
                             sidebar: () =>
                                 h('div', [
-                                    h('button', {type: 'button', 'data-sidebar-action': ''}, 'Sidebar action'),
-                                    h('div', {style: 'display: none'}, [h('input', {type: 'text', 'data-hidden-search': ''})]),
-                                    h('div', {inert: ''}, [h('button', {type: 'button', 'data-inert-action': ''}, 'Inert action')]),
+                                    h('button', { type: 'button', 'data-sidebar-action': '' }, 'Sidebar action'),
+                                    h('div', { style: 'display: none' }, [h('input', { type: 'text', 'data-hidden-search': '' })]),
+                                    h('div', { inert: '' }, [h('button', { type: 'button', 'data-inert-action': '' }, 'Inert action')]),
                                 ]),
                             default: () => h('div', 'Viewer content'),
                         },
@@ -67,7 +67,7 @@ describe('WorkspaceSidebarHost overlay accessibility', () => {
             defineComponent({
                 inheritAttrs: false,
                 setup:
-                    (_props, {attrs}) =>
+                    (_props, { attrs }) =>
                     () =>
                         h('button', {
                             ...attrs,

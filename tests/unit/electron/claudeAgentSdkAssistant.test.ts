@@ -1,11 +1,11 @@
 import type * as FsPromises from 'node:fs/promises';
-import {mkdtemp, rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import type {IAssistantEvent} from '@contracts/assistant';
-import {requireDocumentInstanceId} from '@contracts/documentInstanceId';
-import {requireTabId} from '@contracts/windowTabs';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { IAssistantEvent } from '@contracts/assistant';
+import { requireDocumentInstanceId } from '@contracts/documentInstanceId';
+import { requireTabId } from '@contracts/windowTabs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     ClaudeAgentAssistantSession,
     normalizeClaudeSdkModelList,
@@ -24,14 +24,14 @@ const sdkMocks = vi.hoisted(() => ({
     query: vi.fn(),
 }));
 
-vi.mock('@anthropic-ai/claude-agent-sdk', () => ({query: sdkMocks.query}));
+vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: sdkMocks.query }));
 
 vi.mock('node:fs/promises', async (importOriginal) => ({
     ...(await importOriginal<typeof FsPromises>()),
     readdir: sdkMocks.readdir,
 }));
 
-vi.mock('electron', () => ({app: {getVersion: () => 'test'}}));
+vi.mock('electron', () => ({ app: { getVersion: () => 'test' } }));
 
 vi.mock('@electron/utils/createLogger', () => ({
     createLogger: () => ({
@@ -47,7 +47,7 @@ class FakeClaudeQuery {
     private closed = false;
 
     readonly accountInfo = vi.fn<() => Promise<unknown>>(async () => null);
-    readonly initializationResult = async () => ({models: await this.supportedModels(), account: await this.accountInfo()});
+    readonly initializationResult = async () => ({ models: await this.supportedModels(), account: await this.accountInfo() });
     readonly supportedModels = vi.fn<() => Promise<unknown[]>>(async () => []);
     readonly setModel = vi.fn(async () => undefined);
     readonly interrupt = vi.fn(async () => undefined);
@@ -104,7 +104,7 @@ async function settleAsyncTicks(count = 3) {
 
 describe('claudeAgentSdkAssistant', () => {
     it('keeps a Windows native wrapper identity and rejects named script wrappers readably', () => {
-        vi.stubGlobal('process', {...process, platform: 'win32'});
+        vi.stubGlobal('process', { ...process, platform: 'win32' });
         try {
             expect(resolveClaudeSdkExecutablePath('claude-proxy.exe')).toBe('claude-proxy.exe');
             for (const extension of ['cmd', 'bat', 'ps1']) {
@@ -172,7 +172,7 @@ describe('claudeAgentSdkAssistant', () => {
 
     it('does not fail setup when SDK package metadata is missing but env CLI exists', async () => {
         const result = await getClaudeAgentSdkInfo({
-            env: {CLAUDE_CODE_PATH: '/opt/claude/bin/claude'},
+            env: { CLAUDE_CODE_PATH: '/opt/claude/bin/claude' },
             resolveSdkPackageDir: () => {
                 throw new Error('Cannot find module @anthropic-ai/claude-agent-sdk');
             },
@@ -195,9 +195,9 @@ describe('claudeAgentSdkAssistant', () => {
             onInitialized: vi.fn(),
             onTurnStarted: vi.fn(),
             onReasoningDelta: vi.fn(),
-            onToolActivity: (turnId: string | null, activity: unknown) => events.push({turnId, activity}),
+            onToolActivity: (turnId: string | null, activity: unknown) => events.push({ turnId, activity }),
             onUsage: vi.fn(),
-            onAssistantMessage: (turnId: string | null, id: string, text: string) => events.push({turnId, id, text}),
+            onAssistantMessage: (turnId: string | null, id: string, text: string) => events.push({ turnId, id, text }),
             onTurnCompleted: vi.fn(),
             onError: vi.fn(),
         };
@@ -274,18 +274,18 @@ describe('claudeAgentSdkAssistant', () => {
             },
         });
         expect(events).toEqual([
-            {turnId, id: 'progress-1', text: 'Inspecting the document.'},
-            {turnId, id: 'progress-2', text: 'Reading the pages.'},
+            { turnId, id: 'progress-1', text: 'Inspecting the document.' },
+            { turnId, id: 'progress-2', text: 'Reading the pages.' },
             tool('tool-1', 'evb_read_resource', 'running'),
             tool('tool-2', 'evb_run_action', 'running'),
         ]);
         const runningEvents = [...events];
-        fakeQuery.push({type: 'tool_use_summary', summary: 'Working', preceding_tool_use_ids: ['tool-1', 'tool-2']});
+        fakeQuery.push({ type: 'tool_use_summary', summary: 'Working', preceding_tool_use_ids: ['tool-1', 'tool-2'] });
         await settleAsyncTicks();
         expect(events).toEqual(runningEvents);
         fakeQuery.push({
             type: 'user',
-            message: {role: 'user', content: [{type: 'tool_result', tool_use_id: 'tool-1', content: 'Page text'}]},
+            message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool-1', content: 'Page text' }] },
         });
         await settleAsyncTicks();
         expect(events.at(-1)).toEqual(tool('tool-1', 'evb_read_resource', 'completed'));
@@ -298,7 +298,7 @@ describe('claudeAgentSdkAssistant', () => {
         });
         fakeQuery.push({
             type: 'user',
-            message: {role: 'user', content: [{type: 'tool_result', tool_use_id: 'tool-2', is_error: true, content: 'Action refused'}]},
+            message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tool-2', is_error: true, content: 'Action refused' }] },
         });
         await settleAsyncTicks();
         expect(events.at(-1)).toEqual(tool('tool-2', 'evb_run_action', 'failed'));
@@ -309,8 +309,8 @@ describe('claudeAgentSdkAssistant', () => {
             uuid: 'last-tool',
             message: {
                 content: [
-                    {type: 'tool_use', id: 'tool-3', name: 'mcp__evb_viewer_embedded__evb_workspace_snapshot', input: {}},
-                    {type: 'tool_result', tool_use_id: 'tool-3', content: 'Verified'},
+                    { type: 'tool_use', id: 'tool-3', name: 'mcp__evb_viewer_embedded__evb_workspace_snapshot', input: {} },
+                    { type: 'tool_result', tool_use_id: 'tool-3', content: 'Verified' },
                 ],
             },
         });
@@ -326,12 +326,12 @@ describe('claudeAgentSdkAssistant', () => {
             preceding_tool_use_ids: ['tool-1', 'tool-2', 'tool-3'],
         });
         // Late progress and duplicate results must not resurrect a settled call.
-        fakeQuery.push({type: 'tool_progress', tool_use_id: 'tool-2', tool_name: 'ignored', elapsed_time_seconds: 2});
-        fakeQuery.push({type: 'user', message: {content: [{type: 'tool_result', tool_use_id: 'tool-2', content: 'Duplicate'}]}});
+        fakeQuery.push({ type: 'tool_progress', tool_use_id: 'tool-2', tool_name: 'ignored', elapsed_time_seconds: 2 });
+        fakeQuery.push({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'tool-2', content: 'Duplicate' }] } });
         fakeQuery.push({
             type: 'assistant',
             uuid: 'final-answer',
-            message: {content: [{type: 'text', text: 'Finished; one action was refused.'}]},
+            message: { content: [{ type: 'text', text: 'Finished; one action was refused.' }] },
         });
         fakeQuery.push({
             type: 'result',
@@ -349,7 +349,7 @@ describe('claudeAgentSdkAssistant', () => {
 
         expect(callbacks.onTurnStarted).toHaveBeenCalledWith(turnId);
         expect(callbacks.onReasoningDelta).toHaveBeenCalledWith(turnId, 'First inspect the document.');
-        expect(events).toEqual([...settledEvents, {turnId, id: 'final-answer', text: 'Finished; one action was refused.'}]);
+        expect(events).toEqual([...settledEvents, { turnId, id: 'final-answer', text: 'Finished; one action was refused.' }]);
         expect(callbacks.onUsage).toHaveBeenCalledWith(turnId, {
             inputTokens: 13,
             outputTokens: 8,
@@ -377,8 +377,8 @@ describe('claudeAgentSdkAssistant', () => {
                 {
                     id: 'opus',
                     label: 'Opus',
-                    reasoningEfforts: [{id: 'medium', label: 'Medium'}],
-                    serviceTiers: [{id: 'fast', label: 'Fast'}],
+                    reasoningEfforts: [{ id: 'medium', label: 'Medium' }],
+                    serviceTiers: [{ id: 'fast', label: 'Fast' }],
                 },
             ],
             resumeSessionId,
@@ -426,7 +426,7 @@ describe('claudeAgentSdkAssistant', () => {
             }),
             persistSession: true,
             effort: 'medium',
-            settings: {fastMode: true},
+            settings: { fastMode: true },
             systemPrompt: {
                 type: 'preset',
                 preset: 'claude_code',
@@ -455,7 +455,7 @@ describe('claudeAgentSdkAssistant', () => {
             },
         });
         // A refreshed setup may withdraw capabilities the live query was created with.
-        expect(await session.prepareForSettings('opus', 'medium', 'fast', [{id: 'opus', label: 'Opus'}])).toBe(false);
+        expect(await session.prepareForSettings('opus', 'medium', 'fast', [{ id: 'opus', label: 'Opus' }])).toBe(false);
         expect(session.isUsable).toBe(false);
     });
 
@@ -611,7 +611,7 @@ describe('claudeAgentSdkAssistant', () => {
             tool_name: 'mcp__evb_viewer_embedded__evb_run_action',
             elapsed_time_seconds: 1,
         });
-        firstQuery.push({type: 'user', message: {content: [{type: 'tool_result', tool_use_id: 'late-tool', is_error: true}]}});
+        firstQuery.push({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'late-tool', is_error: true }] } });
         firstQuery.push({
             type: 'result',
             subtype: 'success',
@@ -630,7 +630,7 @@ describe('claudeAgentSdkAssistant', () => {
         secondQuery.push({
             type: 'assistant',
             uuid: 'current-answer',
-            message: {content: [{type: 'text', text: 'B'}]},
+            message: { content: [{ type: 'text', text: 'B' }] },
         });
         await settleAsyncTicks();
 
@@ -652,7 +652,7 @@ describe('claudeAgentSdkAssistant', () => {
                 resolvedModel: 'claude-opus-5-5',
             },
         ]);
-        metadata.accountInfo.mockResolvedValue({email: 'reader@example.test'});
+        metadata.accountInfo.mockResolvedValue({ email: 'reader@example.test' });
         sdkMocks.query.mockReturnValue(metadata);
         const env = {
             CLAUDE_CONFIG_DIR: '/fixture/claude-home',
@@ -666,7 +666,7 @@ describe('claudeAgentSdkAssistant', () => {
                     shortLabel: 'Opus 5.5',
                 },
             ],
-            account: {email: 'reader@example.test'},
+            account: { email: 'reader@example.test' },
         });
         const request = sdkMocks.query.mock.calls[0]![0];
         expect(request.options).toMatchObject({
@@ -679,7 +679,7 @@ describe('claudeAgentSdkAssistant', () => {
             settingSources: [],
             persistSession: false,
         });
-        expect(await request.prompt[Symbol.asyncIterator]().next()).toMatchObject({done: true});
+        expect(await request.prompt[Symbol.asyncIterator]().next()).toMatchObject({ done: true });
         expect(metadata.close).toHaveBeenCalled();
     });
 
@@ -689,10 +689,10 @@ describe('claudeAgentSdkAssistant', () => {
             vi.resetModules();
             const root = await mkdtemp(join(tmpdir(), 'claude-item-events-'));
             const events: IAssistantEvent[] = [];
-            const app = {getPath: () => root, getVersion: () => 'test', getName: () => 'EVB Viewer', isPackaged: false};
-            const config = {id: 'claude', driver: 'claude', displayName: 'Claude', enabled: true};
-            vi.doMock('electron', () => ({default: {app}, app}));
-            vi.doMock('@electron/settings', () => ({loadSettings: async () => ({assistantPanelEnabled: true})}));
+            const app = { getPath: () => root, getVersion: () => 'test', getName: () => 'EVB Viewer', isPackaged: false };
+            const config = { id: 'claude', driver: 'claude', displayName: 'Claude', enabled: true };
+            vi.doMock('electron', () => ({ default: { app }, app }));
+            vi.doMock('@electron/settings', () => ({ loadSettings: async () => ({ assistantPanelEnabled: true }) }));
             vi.doMock('@electron/features/agent/assistantInstances', () => ({
                 getAssistantInstanceConfigs: async () => [config],
                 getAssistantInstanceFingerprints: async () => new Map([['claude', 'fixture']]),
@@ -705,9 +705,9 @@ describe('claudeAgentSdkAssistant', () => {
                     homePath: null,
                 }),
             }));
-            vi.doMock('@electron/features/agent/assistantLocalSetups', () => ({identifyAssistantExecutable: async () => 'fixture'}));
+            vi.doMock('@electron/features/agent/assistantLocalSetups', () => ({ identifyAssistantExecutable: async () => 'fixture' }));
             vi.doMock('@electron/features/agent/mcpServer', () => ({
-                startEmbeddedMcpServer: async () => ({descriptor: {url: 'http://127.0.0.1:3000'}, token: 'fixture'}),
+                startEmbeddedMcpServer: async () => ({ descriptor: { url: 'http://127.0.0.1:3000' }, token: 'fixture' }),
                 shutdownEmbeddedMcpServer: async () => undefined,
                 abortActiveEmbeddedMcpRequests: () => undefined,
             }));
@@ -732,13 +732,13 @@ describe('claudeAgentSdkAssistant', () => {
             }));
             vi.doMock('@electron/window/registry', () => ({
                 getAllRegisteredAppWindows: () => [{}],
-                getWindowByIdFromRegistry: () => ({id: 1, once: () => undefined}),
+                getWindowByIdFromRegistry: () => ({ id: 1, once: () => undefined }),
             }));
             vi.doMock('@electron/utils/sendPlatformEvent', () => ({
                 sendPlatformEvent: (_window: unknown, _channel: unknown, event: IAssistantEvent) => events.push(structuredClone(event)),
             }));
             const metadata = new FakeClaudeQuery();
-            metadata.supportedModels.mockResolvedValue([{value: 'opus', displayName: 'Opus', resolvedModel: 'claude-opus-5-5'}]);
+            metadata.supportedModels.mockResolvedValue([{ value: 'opus', displayName: 'Opus', resolvedModel: 'claude-opus-5-5' }]);
             const query = new FakeClaudeQuery();
             sdkMocks.query.mockReturnValueOnce(metadata).mockReturnValue(query);
             const service = await import('@electron/features/agent/assistantService');
@@ -746,16 +746,16 @@ describe('claudeAgentSdkAssistant', () => {
                 const sent = await service.sendAgentAssistantMessage(
                     {
                         text: 'Inspect the document',
-                        scope: {kind: 'document', key: 'fixture', title: 'fixture.pdf', tabId: requireTabId('fixture')},
-                        selection: {instanceId: 'claude', model: 'opus', effort: 'low', speedMode: 'standard'},
+                        scope: { kind: 'document', key: 'fixture', title: 'fixture.pdf', tabId: requireTabId('fixture') },
+                        selection: { instanceId: 'claude', model: 'opus', effort: 'low', speedMode: 'standard' },
                     },
-                    {windowId: 1},
+                    { windowId: 1 },
                 );
                 expect(sent.ok).toBe(true);
                 const text = (uuid: string, value: string) => ({
                     type: 'assistant',
                     uuid,
-                    message: {content: [{type: 'text', text: value}]},
+                    message: { content: [{ type: 'text', text: value }] },
                 });
                 query.push(text('progress-one', 'Inspecting.'));
                 query.push({
@@ -763,7 +763,7 @@ describe('claudeAgentSdkAssistant', () => {
                     uuid: 'progress-two',
                     message: {
                         content: [
-                            {type: 'text', text: 'Reading.'},
+                            { type: 'text', text: 'Reading.' },
                             ...['read', 'write', 'unfinished'].map((id) => ({
                                 type: 'tool_use',
                                 id,
@@ -773,23 +773,26 @@ describe('claudeAgentSdkAssistant', () => {
                         ],
                     },
                 });
-                query.push({type: 'user', message: {content: [{type: 'tool_result', tool_use_id: 'read', content: 'Text'}]}});
+                query.push({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'read', content: 'Text' }] } });
                 await settleAsyncTicks();
                 const items = () => events.flatMap((event) => (event.type === 'item' ? [event.item] : []));
                 expect(items().findLast((item) => item.id === 'read')).toMatchObject({
                     status: 'completed',
                     completedAt: expect.any(String),
                 });
-                expect(items().findLast((item) => item.id === 'write')).toMatchObject({status: 'streaming'});
+                expect(items().findLast((item) => item.id === 'write')).toMatchObject({ status: 'streaming' });
                 query.push({
                     type: 'user',
-                    message: {content: [{type: 'tool_result', tool_use_id: 'write', is_error: true, content: 'Refused'}]},
+                    message: { content: [{ type: 'tool_result', tool_use_id: 'write', is_error: true, content: 'Refused' }] },
                 });
-                query.push({type: 'tool_use_summary', preceding_tool_use_ids: ['read', 'write', 'unfinished'], summary: 'Working'});
+                query.push({ type: 'tool_use_summary', preceding_tool_use_ids: ['read', 'write', 'unfinished'], summary: 'Working' });
                 query.push(text('answer', 'Finished.'));
                 await settleAsyncTicks();
-                expect(items().findLast((item) => item.id === 'write')).toMatchObject({status: 'failed', completedAt: expect.any(String)});
-                expect(items().findLast((item) => item.id === 'unfinished')).toMatchObject({status: 'streaming'});
+                expect(items().findLast((item) => item.id === 'write')).toMatchObject({
+                    status: 'failed',
+                    completedAt: expect.any(String),
+                });
+                expect(items().findLast((item) => item.id === 'unfinished')).toMatchObject({ status: 'streaming' });
                 const messages = items().filter((item) => item.kind === 'assistant');
                 expect(messages.map((item) => [item.id, item.text, item.status])).toEqual([
                     ['progress-one', 'Inspecting.', 'completed'],
@@ -820,7 +823,7 @@ describe('claudeAgentSdkAssistant', () => {
                 expect(items().filter((item) => item.kind === 'assistant')).toEqual(messages);
             } finally {
                 await service.shutdownAgentAssistant();
-                await rm(root, {recursive: true, force: true});
+                await rm(root, { recursive: true, force: true });
                 for (const module of [
                     'electron',
                     '@electron/settings',
@@ -847,15 +850,15 @@ describe('claudeAgentSdkAssistant', () => {
             account?: unknown;
             turnQuery?: FakeClaudeQuery;
             recoverSession?: (key: string) => Promise<unknown>;
-            onRecordSnapshot?: (key: string, session: {scope: {key: string}}) => void;
-            onSupportedModels?: () => Promise<Array<{value: string; displayName: string; resolvedModel: string}>>;
+            onRecordSnapshot?: (key: string, session: { scope: { key: string } }) => void;
+            onSupportedModels?: () => Promise<Array<{ value: string; displayName: string; resolvedModel: string }>>;
             isWindowOpen?: (windowId: number) => boolean;
         },
-        run: (context: {service: typeof import('@electron/features/agent/assistantService'); events: IAssistantEvent[]}) => Promise<void>,
+        run: (context: { service: typeof import('@electron/features/agent/assistantService'); events: IAssistantEvent[] }) => Promise<void>,
     ) {
         vi.resetModules();
         const root = await mkdtemp(join(tmpdir(), 'evb-claude-auth-'));
-        const app = {getPath: () => root, getVersion: () => 'unit-test', isPackaged: false};
+        const app = { getPath: () => root, getVersion: () => 'unit-test', isPackaged: false };
         const events: IAssistantEvent[] = [];
         const id = options.id ?? 'claude';
         const displayName = options.displayName ?? 'Claude';
@@ -867,8 +870,8 @@ describe('claudeAgentSdkAssistant', () => {
             binaryPath: options.binaryPath,
             homePath: options.env.CLAUDE_CONFIG_DIR,
         };
-        vi.doMock('electron', () => ({default: {app}, app}));
-        vi.doMock('@electron/settings', () => ({loadSettings: async () => ({assistantPanelEnabled: true})}));
+        vi.doMock('electron', () => ({ default: { app }, app }));
+        vi.doMock('@electron/settings', () => ({ loadSettings: async () => ({ assistantPanelEnabled: true }) }));
         vi.doMock('@electron/features/agent/assistantInstances', () => ({
             getAssistantInstanceConfigs: async () => [config],
             getAssistantInstanceFingerprints: async () => new Map([[id, `fixture-${id}`]]),
@@ -884,9 +887,9 @@ describe('claudeAgentSdkAssistant', () => {
                 claudeExtraArgs: {},
             }),
         }));
-        vi.doMock('@electron/features/agent/assistantLocalSetups', () => ({identifyAssistantExecutable: async () => '2.1.333'}));
+        vi.doMock('@electron/features/agent/assistantLocalSetups', () => ({ identifyAssistantExecutable: async () => '2.1.333' }));
         vi.doMock('@electron/features/agent/mcpServer', () => ({
-            startEmbeddedMcpServer: async () => ({descriptor: {url: 'http://127.0.0.1:3000'}, token: 'fixture'}),
+            startEmbeddedMcpServer: async () => ({ descriptor: { url: 'http://127.0.0.1:3000' }, token: 'fixture' }),
             shutdownEmbeddedMcpServer: async () => undefined,
             abortActiveEmbeddedMcpRequests: () => undefined,
         }));
@@ -901,7 +904,7 @@ describe('claudeAgentSdkAssistant', () => {
                 recoverSession(key: string) {
                     return options.recoverSession ? options.recoverSession(key) : Promise.resolve(null);
                 }
-                recordSessionSnapshot(key: string, session: {scope: {key: string}}) {
+                recordSessionSnapshot(key: string, session: { scope: { key: string } }) {
                     options.onRecordSnapshot?.(key, session);
                 }
                 archiveSession() {
@@ -915,7 +918,7 @@ describe('claudeAgentSdkAssistant', () => {
         vi.doMock('@electron/window/registry', () => ({
             getAllRegisteredAppWindows: () => [{}],
             getWindowByIdFromRegistry: (windowId: number) =>
-                options.isWindowOpen && !options.isWindowOpen(windowId) ? null : {id: windowId, once: () => undefined},
+                options.isWindowOpen && !options.isWindowOpen(windowId) ? null : { id: windowId, once: () => undefined },
         }));
         vi.doMock('@electron/utils/sendPlatformEvent', () => ({
             sendPlatformEvent: (_win: unknown, _channel: unknown, event: IAssistantEvent) => events.push(structuredClone(event)),
@@ -924,7 +927,7 @@ describe('claudeAgentSdkAssistant', () => {
         if (options.onSupportedModels) {
             metadata.supportedModels.mockImplementation(options.onSupportedModels);
         } else {
-            metadata.supportedModels.mockResolvedValue([{value: 'opus', displayName: 'Opus', resolvedModel: 'claude-opus-5-5'}]);
+            metadata.supportedModels.mockResolvedValue([{ value: 'opus', displayName: 'Opus', resolvedModel: 'claude-opus-5-5' }]);
         }
         if (options.account !== undefined) {
             metadata.accountInfo.mockResolvedValue(options.account);
@@ -936,10 +939,10 @@ describe('claudeAgentSdkAssistant', () => {
         }
         const service = await import('@electron/features/agent/assistantService');
         try {
-            await run({service, events});
+            await run({ service, events });
         } finally {
             await service.shutdownAgentAssistant();
-            await rm(root, {recursive: true, force: true});
+            await rm(root, { recursive: true, force: true });
             for (const module of [
                 'electron',
                 '@electron/settings',
@@ -964,11 +967,11 @@ describe('claudeAgentSdkAssistant', () => {
         await withMockedClaudeService(
             {
                 binaryPath: customBinary,
-                env: {CLAUDE_CONFIG_DIR: dottedHome},
+                env: { CLAUDE_CONFIG_DIR: dottedHome },
                 turnQuery: query,
             },
-            async ({service, events}) => {
-                await service.getAgentAssistantState({probe: true});
+            async ({ service, events }) => {
+                await service.getAgentAssistantState({ probe: true });
                 await vi.waitFor(async () => {
                     const state = await service.getAgentAssistantState();
                     expect(state.instances[0]?.state).toBe('ready');
@@ -976,10 +979,10 @@ describe('claudeAgentSdkAssistant', () => {
                 const sent = await service.sendAgentAssistantMessage(
                     {
                         text: 'Inspect',
-                        scope: {kind: 'document', key: 'fixture', title: 'fixture.pdf', tabId: requireTabId('fixture')},
-                        selection: {instanceId: 'claude', model: 'opus', effort: 'low', speedMode: 'standard'},
+                        scope: { kind: 'document', key: 'fixture', title: 'fixture.pdf', tabId: requireTabId('fixture') },
+                        selection: { instanceId: 'claude', model: 'opus', effort: 'low', speedMode: 'standard' },
                     },
-                    {windowId: 1},
+                    { windowId: 1 },
                 );
                 expect(sent.ok).toBe(true);
                 query.push({
@@ -1021,32 +1024,32 @@ describe('claudeAgentSdkAssistant', () => {
     });
 
     it('classifies Claude probe account info like T3 Code instead of treating tokenSource=none as authenticated', () => {
-        expect(resolveClaudeProbeAuth({tokenSource: 'none', apiProvider: 'firstParty'}, false)).toBe('unauthenticated');
-        expect(resolveClaudeProbeAuth({tokenSource: 'none', apiKeySource: 'none', apiProvider: 'firstParty'}, false)).toBe(
+        expect(resolveClaudeProbeAuth({ tokenSource: 'none', apiProvider: 'firstParty' }, false)).toBe('unauthenticated');
+        expect(resolveClaudeProbeAuth({ tokenSource: 'none', apiKeySource: 'none', apiProvider: 'firstParty' }, false)).toBe(
             'unauthenticated',
         );
-        expect(resolveClaudeProbeAuth({tokenSource: 'none', apiProvider: 'firstParty'}, true)).toBe('authenticated');
-        expect(resolveClaudeProbeAuth({tokenSource: 'ANTHROPIC_AUTH_TOKEN', apiProvider: 'firstParty'}, false)).toBe('authenticated');
-        expect(resolveClaudeProbeAuth({tokenSource: 'none', apiKeySource: 'ANTHROPIC_API_KEY', apiProvider: 'firstParty'}, false)).toBe(
+        expect(resolveClaudeProbeAuth({ tokenSource: 'none', apiProvider: 'firstParty' }, true)).toBe('authenticated');
+        expect(resolveClaudeProbeAuth({ tokenSource: 'ANTHROPIC_AUTH_TOKEN', apiProvider: 'firstParty' }, false)).toBe('authenticated');
+        expect(resolveClaudeProbeAuth({ tokenSource: 'none', apiKeySource: 'ANTHROPIC_API_KEY', apiProvider: 'firstParty' }, false)).toBe(
             'authenticated',
         );
-        expect(resolveClaudeProbeAuth({tokenSource: 'none', email: 'reader@example.test', apiProvider: 'firstParty'}, false)).toBe(
+        expect(resolveClaudeProbeAuth({ tokenSource: 'none', email: 'reader@example.test', apiProvider: 'firstParty' }, false)).toBe(
             'authenticated',
         );
-        expect(resolveClaudeProbeAuth({tokenSource: 'none', subscriptionType: 'max', apiProvider: 'firstParty'}, false)).toBe(
+        expect(resolveClaudeProbeAuth({ tokenSource: 'none', subscriptionType: 'max', apiProvider: 'firstParty' }, false)).toBe(
             'authenticated',
         );
-        expect(resolveClaudeProbeAuth({tokenSource: 'none', apiProvider: 'bedrock'}, false)).toBe('authenticated');
+        expect(resolveClaudeProbeAuth({ tokenSource: 'none', apiProvider: 'bedrock' }, false)).toBe('authenticated');
         expect(resolveClaudeProbeAuth(null, false)).toBe('unknown');
         expect(resolveClaudeProbeAuth({}, false)).toBe('unknown');
-        expect(resolveClaudeProbeAuth({apiProvider: 'firstParty'}, false)).toBe('unknown');
+        expect(resolveClaudeProbeAuth({ apiProvider: 'firstParty' }, false)).toBe('unknown');
     });
 
     it.each([
         {
             name: 'signed-out first-party Claude reports unauthenticated on probe without waiting for a turn',
-            env: {CLAUDE_CONFIG_DIR: '/Users/test/.claude-proxy'},
-            account: {tokenSource: 'none', apiProvider: 'firstParty'},
+            env: { CLAUDE_CONFIG_DIR: '/Users/test/.claude-proxy' },
+            account: { tokenSource: 'none', apiProvider: 'firstParty' },
             expectedState: 'error',
             expectedAuth: 'unauthenticated',
             expectedCustomEndpoint: false,
@@ -1059,13 +1062,13 @@ describe('claudeAgentSdkAssistant', () => {
                 ANTHROPIC_BASE_URL: 'http://127.0.0.1:8317',
                 ANTHROPIC_AUTH_TOKEN: 'agent-proxy',
             },
-            account: {tokenSource: 'ANTHROPIC_AUTH_TOKEN', apiProvider: 'firstParty'},
+            account: { tokenSource: 'ANTHROPIC_AUTH_TOKEN', apiProvider: 'firstParty' },
             expectedState: 'ready',
             expectedAuth: 'authenticated',
             expectedCustomEndpoint: true,
             expectSignInGuidance: false,
         },
-    ])('$name', async ({env, account, expectedState, expectedAuth, expectedCustomEndpoint, expectSignInGuidance}) => {
+    ])('$name', async ({ env, account, expectedState, expectedAuth, expectedCustomEndpoint, expectSignInGuidance }) => {
         const customBinary = '/Users/test/bin/t3-claude-yolo';
         const expectedQuotedBinary = process.platform === 'win32' ? `& '${customBinary}'` : `'${customBinary}'`;
         await withMockedClaudeService(
@@ -1076,8 +1079,8 @@ describe('claudeAgentSdkAssistant', () => {
                 env,
                 account,
             },
-            async ({service}) => {
-                await service.getAgentAssistantState({probe: true});
+            async ({ service }) => {
+                await service.getAgentAssistantState({ probe: true });
                 await vi.waitFor(async () => {
                     const state = await service.getAgentAssistantState();
                     expect(state.instances[0]?.checkedAt).not.toBeNull();
@@ -1089,7 +1092,7 @@ describe('claudeAgentSdkAssistant', () => {
                     state: expectedState,
                     auth: expectedAuth,
                     customEndpoint: expectedCustomEndpoint,
-                    models: [expect.objectContaining({id: 'opus'})],
+                    models: [expect.objectContaining({ id: 'opus' })],
                 });
                 if (expectSignInGuidance) {
                     expect(instance?.message).toContain(`${expectedQuotedBinary} auth login`);
@@ -1110,14 +1113,14 @@ describe('claudeAgentSdkAssistant', () => {
                 displayName: 'Claude',
                 binaryPath: '/fixture/claude',
                 env: {},
-                account: {tokenSource: 'ANTHROPIC_AUTH_TOKEN', apiProvider: 'firstParty'},
+                account: { tokenSource: 'ANTHROPIC_AUTH_TOKEN', apiProvider: 'firstParty' },
             },
-            async ({service}) => {
+            async ({ service }) => {
                 const queryA = new FakeClaudeQuery();
                 const queryB = new FakeClaudeQuery();
                 sdkMocks.query.mockReturnValueOnce(queryA).mockReturnValueOnce(queryB);
 
-                const selection = {instanceId: 'claude', model: 'opus', effort: 'low', speedMode: 'standard' as const};
+                const selection = { instanceId: 'claude', model: 'opus', effort: 'low', speedMode: 'standard' as const };
                 const scopeA = {
                     kind: 'document' as const,
                     key: 'document:electron:/tmp/a.pdf',
@@ -1140,24 +1143,24 @@ describe('claudeAgentSdkAssistant', () => {
                     documentInstanceId: requireDocumentInstanceId('inst-c'),
                 };
 
-                const sentA = await service.sendAgentAssistantMessage({text: 'Bookmark A', scope: scopeA, selection}, {windowId: 1});
+                const sentA = await service.sendAgentAssistantMessage({ text: 'Bookmark A', scope: scopeA, selection }, { windowId: 1 });
                 expect(sentA.ok).toBe(true);
 
                 // Tab B starts concurrently while Tab A's turn is still running (no otherDocumentBusy).
-                const sentB = await service.sendAgentAssistantMessage({text: 'Bookmark B', scope: scopeB, selection}, {windowId: 1});
+                const sentB = await service.sendAgentAssistantMessage({ text: 'Bookmark B', scope: scopeB, selection }, { windowId: 1 });
                 expect(sentB.ok).toBe(true);
                 expect(sentB.state.chat?.sessionKey).not.toBe(sentA.state.chat?.sessionKey);
 
                 // Tab C opened the same file as Tab A: gets a distinct empty session key and never shares Tab A's items.
-                const stateCBeforeSend = await service.getAgentAssistantState({scope: scopeSameFileTabC, selection}, {windowId: 1});
+                const stateCBeforeSend = await service.getAgentAssistantState({ scope: scopeSameFileTabC, selection }, { windowId: 1 });
                 expect(stateCBeforeSend.chat?.items).toEqual([]);
                 expect(stateCBeforeSend.chat?.sessionKey).not.toBe(sentA.state.chat?.sessionKey);
 
                 // Disposing Tab A retires only Tab A; Tab B remains active.
-                await service.disposeAgentAssistantTab({tabId: requireTabId('tab-a')}, {windowId: 1});
+                await service.disposeAgentAssistantTab({ tabId: requireTabId('tab-a') }, { windowId: 1 });
                 expect(queryA.close).toHaveBeenCalled();
                 expect(queryB.close).not.toHaveBeenCalled();
-                const stateB = await service.getAgentAssistantState({scope: scopeB, selection}, {windowId: 1});
+                const stateB = await service.getAgentAssistantState({ scope: scopeB, selection }, { windowId: 1 });
                 expect(stateB.chat?.turn?.phase).not.toBe('cancelled');
             },
         );
@@ -1172,7 +1175,7 @@ describe('claudeAgentSdkAssistant', () => {
                 displayName: 'Claude',
                 binaryPath: '/fixture/claude',
                 env: {},
-                account: {tokenSource: 'ANTHROPIC_AUTH_TOKEN', apiProvider: 'firstParty'},
+                account: { tokenSource: 'ANTHROPIC_AUTH_TOKEN', apiProvider: 'firstParty' },
                 recoverSession: async () => {
                     recoverCalls += 1;
                     if (recoverCalls === 1) {
@@ -1183,11 +1186,11 @@ describe('claudeAgentSdkAssistant', () => {
                     return null;
                 },
             },
-            async ({service}) => {
+            async ({ service }) => {
                 const queryA = new FakeClaudeQuery();
                 const queryB = new FakeClaudeQuery();
                 sdkMocks.query.mockReturnValueOnce(queryA).mockReturnValueOnce(queryB);
-                const selection = {instanceId: 'claude', model: 'opus', effort: 'low', speedMode: 'standard' as const};
+                const selection = { instanceId: 'claude', model: 'opus', effort: 'low', speedMode: 'standard' as const };
                 const scopeA = {
                     kind: 'document' as const,
                     key: 'document:electron:/tmp/dup.pdf',
@@ -1203,8 +1206,8 @@ describe('claudeAgentSdkAssistant', () => {
                     documentInstanceId: requireDocumentInstanceId('inst-dup-b'),
                 };
 
-                const sendAPromise = service.sendAgentAssistantMessage({text: 'Hello A', scope: scopeA, selection}, {windowId: 1});
-                const sendBPromise = service.sendAgentAssistantMessage({text: 'Hello B', scope: scopeB, selection}, {windowId: 1});
+                const sendAPromise = service.sendAgentAssistantMessage({ text: 'Hello A', scope: scopeA, selection }, { windowId: 1 });
+                const sendBPromise = service.sendAgentAssistantMessage({ text: 'Hello B', scope: scopeB, selection }, { windowId: 1 });
                 await vi.waitFor(() => expect(releaseRecovery).not.toBeNull());
                 releaseRecovery?.();
                 const [sentA, sentB] = await Promise.all([sendAPromise, sendBPromise]);
@@ -1217,7 +1220,7 @@ describe('claudeAgentSdkAssistant', () => {
     });
 
     it('migrates the persisted session key and scope together on Save As and aborts sends if the window closes during probing', async () => {
-        const recorded: Array<{key: string; scopeKey: string}> = [];
+        const recorded: Array<{ key: string; scopeKey: string }> = [];
         let windowOpen = true;
         let releaseModels: (() => void) | null = null;
         await withMockedClaudeService(
@@ -1226,9 +1229,9 @@ describe('claudeAgentSdkAssistant', () => {
                 displayName: 'Claude',
                 binaryPath: '/fixture/claude',
                 env: {},
-                account: {tokenSource: 'ANTHROPIC_AUTH_TOKEN', apiProvider: 'firstParty'},
+                account: { tokenSource: 'ANTHROPIC_AUTH_TOKEN', apiProvider: 'firstParty' },
                 onRecordSnapshot: (key, session) => {
-                    recorded.push({key, scopeKey: session.scope.key});
+                    recorded.push({ key, scopeKey: session.scope.key });
                 },
                 onSupportedModels: async () => {
                     if (releaseModels === null) {
@@ -1236,12 +1239,12 @@ describe('claudeAgentSdkAssistant', () => {
                             releaseModels = resolve;
                         });
                     }
-                    return [{value: 'opus', displayName: 'Opus', resolvedModel: 'claude-opus-5-5'}];
+                    return [{ value: 'opus', displayName: 'Opus', resolvedModel: 'claude-opus-5-5' }];
                 },
                 isWindowOpen: (windowId) => windowId !== 2 || windowOpen,
             },
-            async ({service}) => {
-                const selection = {instanceId: 'claude', model: 'opus', effort: 'low', speedMode: 'standard' as const};
+            async ({ service }) => {
+                const selection = { instanceId: 'claude', model: 'opus', effort: 'low', speedMode: 'standard' as const };
                 // Trigger send on window 2 while model probe is pending, then close window 2 before probe resolves.
                 const scopeClosed = {
                     kind: 'document' as const,
@@ -1250,7 +1253,7 @@ describe('claudeAgentSdkAssistant', () => {
                     tabId: requireTabId('tab-win-2'),
                     documentInstanceId: requireDocumentInstanceId('inst-win-2'),
                 };
-                const pendingSend = service.sendAgentAssistantMessage({text: 'Hi', scope: scopeClosed, selection}, {windowId: 2});
+                const pendingSend = service.sendAgentAssistantMessage({ text: 'Hi', scope: scopeClosed, selection }, { windowId: 2 });
                 await vi.waitFor(() => expect(releaseModels).not.toBeNull());
                 windowOpen = false;
                 releaseModels?.();
@@ -1270,7 +1273,7 @@ describe('claudeAgentSdkAssistant', () => {
                     tabId: requireTabId('tab-save-as'),
                     documentInstanceId: docInst,
                 };
-                const sent = await service.sendAgentAssistantMessage({text: 'Initial', scope: oldScope, selection}, {windowId: 1});
+                const sent = await service.sendAgentAssistantMessage({ text: 'Initial', scope: oldScope, selection }, { windowId: 1 });
                 expect(sent.ok).toBe(true);
                 querySaveAs.push({
                     type: 'result',
@@ -1285,7 +1288,7 @@ describe('claudeAgentSdkAssistant', () => {
                     },
                 });
                 await vi.waitFor(async () => {
-                    const st = await service.getAgentAssistantState({scope: oldScope, selection}, {windowId: 1});
+                    const st = await service.getAgentAssistantState({ scope: oldScope, selection }, { windowId: 1 });
                     expect(st.chat?.turn?.phase).toBe('done');
                 });
 
@@ -1296,7 +1299,7 @@ describe('claudeAgentSdkAssistant', () => {
                     tabId: requireTabId('tab-save-as'),
                     documentInstanceId: docInst,
                 };
-                const afterSaveAs = await service.getAgentAssistantState({scope: newScope, selection}, {windowId: 1});
+                const afterSaveAs = await service.getAgentAssistantState({ scope: newScope, selection }, { windowId: 1 });
                 expect(afterSaveAs.chat?.sessionKey).toBe('claude:document:electron:/tmp/new.pdf');
                 expect(afterSaveAs.chat?.scope.key).toBe('document:electron:/tmp/new.pdf');
                 expect(recorded.at(-1)).toEqual({
@@ -1307,7 +1310,7 @@ describe('claudeAgentSdkAssistant', () => {
                 // Save As mid-turn defers migration until turn settlement and persists under the newest path.
                 const queryMidTurnSaveAs = new FakeClaudeQuery();
                 sdkMocks.query.mockReturnValueOnce(queryMidTurnSaveAs);
-                const sentMid = await service.sendAgentAssistantMessage({text: 'Mid-turn', scope: newScope, selection}, {windowId: 1});
+                const sentMid = await service.sendAgentAssistantMessage({ text: 'Mid-turn', scope: newScope, selection }, { windowId: 1 });
                 expect(sentMid.ok).toBe(true);
                 const renamedMidScope = {
                     kind: 'document' as const,
@@ -1316,7 +1319,7 @@ describe('claudeAgentSdkAssistant', () => {
                     tabId: requireTabId('tab-save-as'),
                     documentInstanceId: docInst,
                 };
-                await service.getAgentAssistantState({scope: renamedMidScope, selection}, {windowId: 1});
+                await service.getAgentAssistantState({ scope: renamedMidScope, selection }, { windowId: 1 });
                 queryMidTurnSaveAs.push({
                     type: 'result',
                     subtype: 'success',
@@ -1340,8 +1343,8 @@ describe('claudeAgentSdkAssistant', () => {
                 const queryResetMidTurn = new FakeClaudeQuery();
                 sdkMocks.query.mockReturnValueOnce(queryResetMidTurn);
                 const sentReset = await service.sendAgentAssistantMessage(
-                    {text: 'Before reset', scope: renamedMidScope, selection},
-                    {windowId: 1},
+                    { text: 'Before reset', scope: renamedMidScope, selection },
+                    { windowId: 1 },
                 );
                 expect(sentReset.ok).toBe(true);
                 const renamedBeforeResetScope = {
@@ -1351,9 +1354,9 @@ describe('claudeAgentSdkAssistant', () => {
                     tabId: requireTabId('tab-save-as'),
                     documentInstanceId: docInst,
                 };
-                await service.getAgentAssistantState({scope: renamedBeforeResetScope, selection}, {windowId: 1});
-                await service.resetAgentAssistantChat({scope: renamedBeforeResetScope, instanceId: 'claude'}, {windowId: 1});
-                const afterReset = await service.getAgentAssistantState({scope: renamedBeforeResetScope, selection}, {windowId: 1});
+                await service.getAgentAssistantState({ scope: renamedBeforeResetScope, selection }, { windowId: 1 });
+                await service.resetAgentAssistantChat({ scope: renamedBeforeResetScope, instanceId: 'claude' }, { windowId: 1 });
+                const afterReset = await service.getAgentAssistantState({ scope: renamedBeforeResetScope, selection }, { windowId: 1 });
                 expect(afterReset.chat?.items ?? []).toEqual([]);
             },
         );

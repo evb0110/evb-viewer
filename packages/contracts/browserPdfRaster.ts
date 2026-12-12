@@ -22,7 +22,7 @@ export function createBrowserPdfRasterTilesSchema(maxPixels: number, maxDimensio
             height: v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(maxDimensionPx)),
             tiles: v.array(v.custom<ImageBitmap>((value) => typeof ImageBitmap !== 'undefined' && value instanceof ImageBitmap)),
         }),
-        v.check(({width, height, tiles}) => {
+        v.check(({ width, height, tiles }) => {
             const columns = Math.ceil(width / BROWSER_PDF_RENDER_TILE_PX);
             return (
                 width * height <= maxPixels &&

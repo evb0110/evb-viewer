@@ -1,7 +1,7 @@
-import {describe, expect, it} from 'vitest';
-import {createRequire} from 'node:module';
-import {pathToFileURL} from 'node:url';
-import {resolve} from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import { resolve } from 'node:path';
 import type {
     ELECTRON_BUILDER_PLATFORM_KEYS,
     GLOBAL_PACKAGED_RESOURCES,
@@ -9,11 +9,11 @@ import type {
 } from '@scripts/nativeResourceManifest';
 
 const requireScript = createRequire(import.meta.url);
-const {validateReleaseTargetManifest} = requireScript(resolve(process.cwd(), 'scripts/release/generated-release-targets.cjs')) as {
+const { validateReleaseTargetManifest } = requireScript(resolve(process.cwd(), 'scripts/release/generated-release-targets.cjs')) as {
     validateReleaseTargetManifest: (value: unknown) => unknown;
 };
 
-const {assertPackagedToolSmoke, RELEASE_TARGET_MANIFEST} = (await import(
+const { assertPackagedToolSmoke, RELEASE_TARGET_MANIFEST } = (await import(
     pathToFileURL(resolve(process.cwd(), 'scripts/release/native-tool-smoke-policy.mjs')).href
 )) as {
     assertPackagedToolSmoke: (toolName: string, exitCode: number, output: string) => void;
@@ -67,7 +67,7 @@ describe('native tool smoke policy', () => {
             path: ['signing', 'entitlementsPathSegments'],
             value: ['..'],
         },
-    ])('rejects invalid $branch at the disk trust boundary', ({error, path, value}) => {
+    ])('rejects invalid $branch at the disk trust boundary', ({ error, path, value }) => {
         expect(() => validateReleaseTargetManifest(manifestWithMutation(path, value))).toThrow(error);
     });
     it('requires both an allowed exit code and recognizable output', () => {

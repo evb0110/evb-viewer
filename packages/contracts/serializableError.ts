@@ -1,4 +1,4 @@
-import {isRecord, isSuppressedErrorLike} from '@contracts/runtimeGuards';
+import { isRecord, isSuppressedErrorLike } from '@contracts/runtimeGuards';
 import * as v from 'valibot';
 
 export const SERIALIZABLE_ERROR_PREFIX = 'EVB_SERIALIZABLE_ERROR:';
@@ -20,7 +20,7 @@ export type ISerializableErrorEnvelope<TCode extends string = string, TDetails =
 };
 
 export function isSerializableErrorEnvelope(value: unknown): value is ISerializableErrorEnvelope {
-    return v.safeParse(SERIALIZABLE_ERROR_ENVELOPE_SCHEMA, value, {abortEarly: true}).success;
+    return v.safeParse(SERIALIZABLE_ERROR_ENVELOPE_SCHEMA, value, { abortEarly: true }).success;
 }
 
 type TSerializableErrorEnvelopeSchema<TEnvelope extends ISerializableErrorEnvelope> = v.GenericSchema<unknown, TEnvelope>;
@@ -58,7 +58,7 @@ export function decodeSerializableErrorEnvelope<TEnvelope extends ISerializableE
     options: IDecodeSerializableErrorEnvelopeOptions = {},
 ): TEnvelope | null {
     const decoded = decodeSerializableErrorPayload(value, options);
-    const result = v.safeParse(schema, decoded, {abortEarly: true});
+    const result = v.safeParse(schema, decoded, { abortEarly: true });
     return result.success ? result.output : null;
 }
 

@@ -406,26 +406,26 @@ export const pdfRasterPortHandshakeSchema = v.strictObject({
 export type IPdfRasterPortHandshake = v.InferOutput<typeof pdfRasterPortHandshakeSchema>;
 
 export function parsePdfRasterMainToRendererMessage(value: unknown): TPdfRasterMainToRendererMessage | null {
-    const result = v.safeParse(pdfRasterMainToRendererMessageSchema, value, {abortEarly: true});
+    const result = v.safeParse(pdfRasterMainToRendererMessageSchema, value, { abortEarly: true });
     return result.success ? result.output : null;
 }
 
 export function parsePdfRasterRendererToMainMessage(value: unknown): TPdfRasterRendererToMainMessage | null {
-    const result = v.safeParse(pdfRasterRendererToMainMessageSchema, value, {abortEarly: true});
+    const result = v.safeParse(pdfRasterRendererToMainMessageSchema, value, { abortEarly: true });
     return result.success ? result.output : null;
 }
 
 export function parsePdfRasterRendererToSinkMessage(value: unknown): TPdfRasterRendererToSinkMessage | null {
-    const result = v.safeParse(pdfRasterRendererToSinkMessageSchema, value, {abortEarly: true});
+    const result = v.safeParse(pdfRasterRendererToSinkMessageSchema, value, { abortEarly: true });
     return result.success ? result.output : null;
 }
 
 export function parsePdfRasterSinkToRendererMessage(value: unknown): TPdfRasterSinkToRendererMessage | null {
-    const result = v.safeParse(pdfRasterSinkToRendererMessageSchema, value, {abortEarly: true});
+    const result = v.safeParse(pdfRasterSinkToRendererMessageSchema, value, { abortEarly: true });
     return result.success ? result.output : null;
 }
 
 export function parsePdfRasterPortHandshake(value: unknown): IPdfRasterPortHandshake | null {
-    const result = v.safeParse(pdfRasterPortHandshakeSchema, value, {abortEarly: true});
+    const result = v.safeParse(pdfRasterPortHandshakeSchema, value, { abortEarly: true });
     return result.success ? result.output : null;
 }

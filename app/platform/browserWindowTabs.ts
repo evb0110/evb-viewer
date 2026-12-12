@@ -1,8 +1,8 @@
 import * as functionUtils from 'es-toolkit/function';
-import {stripBrowserExtensionOuterQueryParam} from '@contracts/browserExtensionLaunch';
-import type {IWindowTabsCapability} from '@contracts/windowTabsPlatformFeature';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {subscribeBrowserMenuEvent} from '@app/platform/browserMenuBar';
+import { stripBrowserExtensionOuterQueryParam } from '@contracts/browserExtensionLaunch';
+import type { IWindowTabsCapability } from '@contracts/windowTabsPlatformFeature';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { subscribeBrowserMenuEvent } from '@app/platform/browserMenuBar';
 import {
     acknowledgeBrowserWorkspaceCheckpoint,
     browserWindowLockName,
@@ -11,8 +11,8 @@ import {
     saveBrowserWorkspaceCheckpoint,
     setBrowserDocumentDrafts,
 } from '@app/platform/browser/browserWorkspaceRecovery';
-import {browserDocumentStore} from '@app/platform/browser/browserDocumentRepository';
-import {holdBrowserLock, runBrowserLock} from '@app/platform/browser/runBrowserLock';
+import { browserDocumentStore } from '@app/platform/browser/browserDocumentRepository';
+import { holdBrowserLock, runBrowserLock } from '@app/platform/browser/runBrowserLock';
 import * as v from 'valibot';
 const WINDOW_TABS_CHANNEL = 'evb-viewer:browserWindowTabs';
 const WINDOW_ID_QUERY_PARAM = 'evbWindowId';
@@ -29,7 +29,7 @@ interface IBrowserWindowTabsState {
 }
 const positiveWindowIdSchema = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
 function parsePositiveWindowId(value: unknown) {
-    const result = v.safeParse(positiveWindowIdSchema, value, {abortEarly: true});
+    const result = v.safeParse(positiveWindowIdSchema, value, { abortEarly: true });
     return result.success ? result.output : null;
 }
 
@@ -86,13 +86,13 @@ let currentRecoveryInstanceNonce = '';
 let isCurrentWindowReady = false;
 let cleanupRegistered = false;
 // The lock that says this window is alive; a checkpoint whose window lock is free belongs to a window that is gone.
-let windowLock: {windowId: number; held: boolean; granted: Promise<boolean>} | null = null;
+let windowLock: { windowId: number; held: boolean; granted: Promise<boolean> } | null = null;
 
 function holdWindowLock(windowId: number) {
     if (windowLock?.windowId === windowId) {
         return windowLock.granted;
     }
-    const lock = {windowId, held: false, granted: Promise.resolve(false)};
+    const lock = { windowId, held: false, granted: Promise.resolve(false) };
     // A lock manager that refuses the request leaves the id unproven, as another holder would.
     lock.granted = holdBrowserLock(browserWindowLockName(String(windowId))).then(
         (release) => {
@@ -111,7 +111,7 @@ function holdsWindowLock(windowId: number) {
 }
 
 function parseBrowserWindowTabsMessage(data: unknown): TBrowserWindowTabsMessage | null {
-    const result = v.safeParse(browserWindowTabsMessageSchema, data, {abortEarly: true});
+    const result = v.safeParse(browserWindowTabsMessageSchema, data, { abortEarly: true });
     return result.success ? result.output : null;
 }
 
@@ -123,7 +123,7 @@ function getBrowserWindowTabsState() {
         return null;
     }
 
-    const browserWindow = window as Window & {[WINDOW_TABS_STATE_KEY]?: IBrowserWindowTabsState};
+    const browserWindow = window as Window & { [WINDOW_TABS_STATE_KEY]?: IBrowserWindowTabsState };
     browserWindow[WINDOW_TABS_STATE_KEY] ??= {};
     return browserWindow[WINDOW_TABS_STATE_KEY];
 }
@@ -185,7 +185,7 @@ function resolveCurrentWindowId() {
     const state = getBrowserWindowTabsState();
     const stateWindowId = parsePositiveWindowId(state?.windowId);
     try {
-        const {value: rawWindowId, nextUrl} = stripBrowserExtensionOuterQueryParam(window.location.href, WINDOW_ID_QUERY_PARAM);
+        const { value: rawWindowId, nextUrl } = stripBrowserExtensionOuterQueryParam(window.location.href, WINDOW_ID_QUERY_PARAM);
         const fromQuery = rawWindowId === null ? Number.NaN : Number(rawWindowId);
         if (Number.isSafeInteger(fromQuery) && fromQuery > 0) {
             window.history.replaceState(window.history.state, '', nextUrl);
@@ -350,7 +350,7 @@ export function rekeyCurrentWindow() {
     });
 }
 
-function handleWindowAnnouncement(message: Extract<TBrowserWindowTabsMessage, {type: 'announce'}>) {
+function handleWindowAnnouncement(message: Extract<TBrowserWindowTabsMessage, { type: 'announce' }>) {
     if (message.windowId === currentWindowId && message.instanceNonce !== currentRecoveryInstanceNonce) {
         // A duplicated/restored tab can clone window.name. The context that
         // holds the owner's lease lock keeps the owner with its leases and

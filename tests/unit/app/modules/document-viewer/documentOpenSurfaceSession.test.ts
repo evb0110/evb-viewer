@@ -1,11 +1,11 @@
-import {createPageNavigationRequest} from '@app/modules/document-viewer/navigation/documentNavigationRequest';
-import {describe, expect, it} from 'vitest';
+import { createPageNavigationRequest } from '@app/modules/document-viewer/navigation/documentNavigationRequest';
+import { describe, expect, it } from 'vitest';
 import {
     createDocumentOpenSurfaceSession,
     shouldProjectDocumentViewportScroll,
     whenDocumentOpeningPlaced,
 } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
-import type {IDocumentOpenSurfaceRenderFence} from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
+import type { IDocumentOpenSurfaceRenderFence } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
 
 const DEFAULT_LAYOUT_GEOMETRY = {
     width: 612,
@@ -17,7 +17,7 @@ function beginSurface(session: ReturnType<typeof createDocumentOpenSurfaceSessio
     return session.begin({
         documentId,
         documentRevision,
-        ...(documentRevision.startsWith('open-intent:') ? {provisional: true} : {}),
+        ...(documentRevision.startsWith('open-intent:') ? { provisional: true } : {}),
     });
 }
 
@@ -140,7 +140,7 @@ describe('document open surface session', () => {
             generation,
             lifecycle: 'opening',
             requestedPage: 880,
-            viewportIntent: {pageNumber: 880},
+            viewportIntent: { pageNumber: 880 },
         });
         expect(session.snapshot.value.openingPageGeometry).toBeNull();
     });
@@ -178,7 +178,7 @@ describe('document open surface session', () => {
         expect(session.commitViewport(createViewportCommit(targetFence))).toBe(true);
         expect(session.viewportSession.value.stagedViewportFence?.pageNumber).toBe(12);
         expect(session.viewportSession.value.committedViewportFence?.pageNumber).toBe(1);
-        expect(session.observeViewportPage(8, {supersedeNavigation: true})).toBe(8);
+        expect(session.observeViewportPage(8, { supersedeNavigation: true })).toBe(8);
         expect(session.viewportSession.value).toMatchObject({
             lifecycle: 'ready',
             requestedPage: 1,
@@ -208,12 +208,12 @@ describe('document open surface session', () => {
         });
         commitReadySurface(session, pageSevenFence);
         session.requestNavigation(8);
-        expect(session.observeViewportPage(7, {supersedeNavigation: true})).toBe(7);
+        expect(session.observeViewportPage(7, { supersedeNavigation: true })).toBe(7);
         expect(session.viewportSession.value).toMatchObject({
             lifecycle: 'ready',
             requestedPage: 7,
             committedPage: 7,
-            viewportIntent: {pageNumber: 7},
+            viewportIntent: { pageNumber: 7 },
         });
 
         expect(() => session.metadataReady(3)).not.toThrow();
@@ -228,7 +228,7 @@ describe('document open surface session', () => {
             stagedViewportFence: null,
             committedRenderFence: null,
             committedViewportFence: null,
-            viewportIntent: {pageNumber: 3},
+            viewportIntent: { pageNumber: 3 },
             visual: {
                 kind: 'page',
                 pageNumber: 3,
@@ -341,7 +341,7 @@ describe('document open surface session', () => {
         ).toBe(false);
         expect(session.navigationTicket.value?.id).toBe(replacement.id);
         session.reset();
-        await expect(replacement.finished).resolves.toEqual({kind: 'document-ended'});
+        await expect(replacement.finished).resolves.toEqual({ kind: 'document-ended' });
         expect(
             session.reportNavigation(replacement, {
                 kind: 'arrived',
@@ -363,7 +363,7 @@ describe('document open surface session', () => {
                     session.navigate(createPageNavigationRequest(9, 'toolbar'));
                 }
             },
-            {flush: 'sync'},
+            { flush: 'sync' },
         );
         expect(
             session.reportNavigation(first, {
@@ -739,7 +739,7 @@ describe('document open surface session', () => {
             phase: 'ready',
             presentation: 'committed',
             committedRender: navigationFence,
-            committedViewport: {pageNumber: 7},
+            committedViewport: { pageNumber: 7 },
         });
     });
 
@@ -825,7 +825,7 @@ describe('document open surface session', () => {
         const session = createDocumentOpenSurfaceSession();
         const generation = beginSurface(session, 'a.pdf', 'rev-a');
 
-        expect(session.snapshot.value).toMatchObject({presentation: 'idle'});
+        expect(session.snapshot.value).toMatchObject({ presentation: 'idle' });
         expect(session.commitOpeningPageFrame(generation, openingFrame(generation))).toBe(true);
         expect(session.snapshot.value.presentation).toBe('idle');
         expect(
@@ -978,14 +978,14 @@ describe('document open surface session', () => {
             ),
         ).toBe(generation);
 
-        const replacementFence = createRenderFence(session, generation, 'revision-2', {pageNumber: 1});
+        const replacementFence = createRenderFence(session, generation, 'revision-2', { pageNumber: 1 });
         expect(session.commitCanvas(replacementFence)).toBe(true);
         expect(session.commitViewport(createViewportCommit(replacementFence))).toBe(true);
         expect(session.markReady(replacementFence)).toBe(true);
         expect(session.completeRevisionSwap(generation, 'revision-2')).toBe(true);
         expect(session.snapshot.value).toMatchObject({
             generation,
-            identity: {documentRevision: 'revision-2'},
+            identity: { documentRevision: 'revision-2' },
             revisionSwapPending: false,
             phase: 'ready',
         });

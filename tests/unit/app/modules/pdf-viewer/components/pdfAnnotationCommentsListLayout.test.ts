@@ -2,12 +2,12 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {nextTick} from 'vue';
-import type {IAnnotationCommentSummary} from '@app/types/annotations';
-import {resolveAnnotationCommentRowMetrics} from '@app/modules/pdf-viewer/engine/pdfAnnotationCommentRowMetrics';
-import {BASE_ROOT_FONT_SIZE_PX} from '@app/utils/rootFontSize';
-import {requireEpochMs} from '@contracts/timestamps';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { nextTick } from 'vue';
+import type { IAnnotationCommentSummary } from '@app/types/annotations';
+import { resolveAnnotationCommentRowMetrics } from '@app/modules/pdf-viewer/engine/pdfAnnotationCommentRowMetrics';
+import { BASE_ROOT_FONT_SIZE_PX } from '@app/utils/rootFontSize';
+import { requireEpochMs } from '@contracts/timestamps';
 import {
     applyUiScale,
     mountAnnotationCommentsList,
@@ -20,7 +20,7 @@ vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     useTypedI18n: () => ({
         t: (key: string) => key,
-        locale: {value: 'en'},
+        locale: { value: 'en' },
     }),
 }));
 
@@ -154,8 +154,8 @@ afterEach(() => {
 
 describe('annotation comment reply cards', () => {
     it('sizes a long CJK reply card to its measured wrap at narrow and wide sidebars', async () => {
-        const estimate = resolveAnnotationCommentRowMetrics(BASE_ROOT_FONT_SIZE_PX, [{contents: LONG_CJK_REPLY}]);
-        const {container, host} = mountAnnotationCommentsList({comments: [noteWithReply(LONG_CJK_REPLY)]});
+        const estimate = resolveAnnotationCommentRowMetrics(BASE_ROOT_FONT_SIZE_PX, [{ contents: LONG_CJK_REPLY }]);
+        const { container, host } = mountAnnotationCommentsList({ comments: [noteWithReply(LONG_CJK_REPLY)] });
 
         await resizeList(container, 220);
         const narrow = readRows(host)[0]!;
@@ -174,7 +174,7 @@ describe('annotation comment reply cards', () => {
     });
 
     it('measures again when the reply text or the UI scale changes', async () => {
-        const {container, host, setComments} = mountAnnotationCommentsList({comments: [noteWithReply(LONG_CJK_REPLY)]});
+        const { container, host, setComments } = mountAnnotationCommentsList({ comments: [noteWithReply(LONG_CJK_REPLY)] });
         await resizeList(container, 220);
 
         const longer = `${LONG_CJK_REPLY}${LONG_CJK_REPLY}`;
@@ -191,8 +191,8 @@ describe('annotation comment reply cards', () => {
 
 describe('annotation comment search', () => {
     it('opens a new query at its first match instead of the old scroll offset', async () => {
-        const {container, host, scrollTo} = mountAnnotationCommentsList();
-        const {rowStridePx} = resolveAnnotationCommentRowMetrics(BASE_ROOT_FONT_SIZE_PX);
+        const { container, host, scrollTo } = mountAnnotationCommentsList();
+        const { rowStridePx } = resolveAnnotationCommentRowMetrics(BASE_ROOT_FONT_SIZE_PX);
         await scrollTo(9 * rowStridePx);
         expect(readWrapper(host).marginTopPx).toBeGreaterThan(0);
 

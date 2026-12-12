@@ -1,8 +1,8 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import type {IHostRasterBudgetSnapshot, THostMemoryPressureLevel} from '@contracts/hostPlatformFeature';
-import type {IHostResourceProfileSnapshot} from '@contracts/hostResourceProfile';
-import type {ISystemMemoryInfo} from '@contracts/systemPlatformFeature';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { IHostRasterBudgetSnapshot, THostMemoryPressureLevel } from '@contracts/hostPlatformFeature';
+import type { IHostResourceProfileSnapshot } from '@contracts/hostResourceProfile';
+import type { ISystemMemoryInfo } from '@contracts/systemPlatformFeature';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 
 const GIB = 1024 ** 3;
 const MIB = 1024 ** 2;
@@ -28,7 +28,7 @@ const mocks = vi.hoisted(() => ({
     }),
     intervalCallbacks: [] as Array<() => void>,
     intervalPaused: false,
-    useIntervalFn: vi.fn((callback: () => void, _intervalMs?: number, options?: {immediate?: boolean}) => {
+    useIntervalFn: vi.fn((callback: () => void, _intervalMs?: number, options?: { immediate?: boolean }) => {
         mocks.intervalCallbacks.push(callback);
         mocks.intervalPaused = options?.immediate === false;
         return {
@@ -47,9 +47,9 @@ const mocks = vi.hoisted(() => ({
     }),
 }));
 
-vi.mock('@vueuse/core', () => ({useIntervalFn: mocks.useIntervalFn}));
+vi.mock('@vueuse/core', () => ({ useIntervalFn: mocks.useIntervalFn }));
 const platformApi = createElectronPlatformApiFixture({
-    system: {getMemoryInfo: mocks.getMemoryInfo},
+    system: { getMemoryInfo: mocks.getMemoryInfo },
     host: {
         getResourceProfile: mocks.getResourceProfile as never,
         getRasterBudget: mocks.getRasterBudget,
@@ -58,7 +58,7 @@ const platformApi = createElectronPlatformApiFixture({
         onMemoryPressureChange: mocks.onMemoryPressureChange,
     },
 });
-vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => platformApi}));
+vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
 vi.mock('@app/utils/electronPlatformBridge', () => ({
     getRawElectronPlatformApi: () => platformApi,
     hasElectronPlatformBridge: () => true,
@@ -80,7 +80,7 @@ function useHost(totalBytes: number, availableBytes: number, logicalCpus: number
 
 // Each test gets a fresh controller singleton, as each app start does.
 async function loadMonitor() {
-    const [{useWorkspaceMemoryPressureMonitor}, {workspaceSurfaceBudgetController}] = await Promise.all([
+    const [{ useWorkspaceMemoryPressureMonitor }, { workspaceSurfaceBudgetController }] = await Promise.all([
         import('@app/modules/workspace-shell/composables/useWorkspaceMemoryPressureMonitor'),
         import('@app/modules/document-viewer/runtime/workspaceSurfaceBudgetController'),
     ]);
@@ -105,7 +105,7 @@ describe('workspace memory pressure monitor', () => {
     });
 
     it('keeps a nearly full raster ledger resident while host memory is healthy', async () => {
-        const {controller, useWorkspaceMemoryPressureMonitor, runInterval} = await loadMonitor();
+        const { controller, useWorkspaceMemoryPressureMonitor, runInterval } = await loadMonitor();
         useWorkspaceMemoryPressureMonitor();
         const evict = vi.fn();
         const reservedBytes = Math.floor(controller.getSnapshot().maxBytes * 0.95);
@@ -134,7 +134,7 @@ describe('workspace memory pressure monitor', () => {
             totalRamBytes: 32 * GIB,
         });
         mocks.getMemoryInfo.mockReturnValue(null);
-        const {controller, useWorkspaceMemoryPressureMonitor, runInterval} = await loadMonitor();
+        const { controller, useWorkspaceMemoryPressureMonitor, runInterval } = await loadMonitor();
         useWorkspaceMemoryPressureMonitor();
         expect(controller.getSnapshot()).toMatchObject({
             maxBytes: 768 * MIB,
@@ -165,7 +165,7 @@ describe('workspace memory pressure monitor', () => {
     });
 
     it('tightens and relaxes the raster budget as host memory falls and recovers', async () => {
-        const {controller, useWorkspaceMemoryPressureMonitor, runInterval} = await loadMonitor();
+        const { controller, useWorkspaceMemoryPressureMonitor, runInterval } = await loadMonitor();
         useWorkspaceMemoryPressureMonitor();
         const levels = [3 * GIB, 1 * GIB, 8 * GIB].map((availableBytes) => {
             useHost(32 * GIB, availableBytes, 8, 'high');
@@ -187,7 +187,7 @@ describe('workspace memory pressure monitor', () => {
             hostPoolBytes: 1536 * MIB,
             windowCount: 1,
         });
-        const {controller, useWorkspaceMemoryPressureMonitor} = await loadMonitor();
+        const { controller, useWorkspaceMemoryPressureMonitor } = await loadMonitor();
         const budget = useWorkspaceMemoryPressureMonitor();
         await Promise.resolve();
 
@@ -251,7 +251,7 @@ describe('workspace memory pressure monitor', () => {
                 resolveInitial = resolve;
             }),
         );
-        const {controller, useWorkspaceMemoryPressureMonitor} = await loadMonitor();
+        const { controller, useWorkspaceMemoryPressureMonitor } = await loadMonitor();
         const budget = useWorkspaceMemoryPressureMonitor();
 
         for (const listener of mocks.rasterBudgetListeners) {
@@ -282,7 +282,7 @@ describe('workspace memory pressure monitor', () => {
             removeEventListener: vi.fn(),
         });
         try {
-            const {controller, useWorkspaceMemoryPressureMonitor} = await loadMonitor();
+            const { controller, useWorkspaceMemoryPressureMonitor } = await loadMonitor();
             const budget = useWorkspaceMemoryPressureMonitor();
             await Promise.resolve();
 
@@ -315,7 +315,7 @@ describe('workspace memory pressure monitor', () => {
 
     it('does not subscribe to constrained main memory pressure on >4 GiB hosts', async () => {
         useHost(8 * GIB, 4 * GIB, 4, 'low');
-        const {useWorkspaceMemoryPressureMonitor} = await loadMonitor();
+        const { useWorkspaceMemoryPressureMonitor } = await loadMonitor();
         useWorkspaceMemoryPressureMonitor();
         expect(mocks.onMemoryPressureChange).not.toHaveBeenCalled();
         expect(mocks.getMemoryPressure).not.toHaveBeenCalled();

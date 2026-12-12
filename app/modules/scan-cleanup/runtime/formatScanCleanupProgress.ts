@@ -1,7 +1,7 @@
-import type {TScanCleanupProgress} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {SCAN_CLEANUP_SUB_PAGE_STAGES} from '@contracts/scan-cleanup/nativeProtocolV3';
-import type {TTranslateFn} from '@i18n-app';
-import {formatElapsedClock} from '@app/utils/progressFormatting';
+import type { TScanCleanupProgress } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { SCAN_CLEANUP_SUB_PAGE_STAGES } from '@contracts/scan-cleanup/nativeProtocolV3';
+import type { TTranslateFn } from '@i18n-app';
+import { formatElapsedClock } from '@app/utils/progressFormatting';
 import {
     type IScanCleanupActivity,
     type IScanCleanupActivityCount,
@@ -11,7 +11,7 @@ import {
 
 export const formatScanCleanupActivityCount = (count: IScanCleanupActivityCount, t: TTranslateFn) =>
     count.total === undefined
-        ? t('scanCleanup.activity.rechecked', {count: count.completed})
+        ? t('scanCleanup.activity.rechecked', { count: count.completed })
         : t('scanCleanup.runCount', {
               completed: count.completed,
               total: count.total,
@@ -20,8 +20,8 @@ export const formatScanCleanupActivityCount = (count: IScanCleanupActivityCount,
 /** The work left in the current step, as the job itself measured it. */
 export const formatScanCleanupEta = (etaSeconds: number, t: TTranslateFn) =>
     etaSeconds >= 60
-        ? t('scanCleanup.activity.etaMinutes', {minutes: Math.max(1, Math.ceil(etaSeconds / 60))})
-        : t('scanCleanup.activity.etaSeconds', {seconds: Math.max(1, Math.ceil(etaSeconds / 5) * 5)});
+        ? t('scanCleanup.activity.etaMinutes', { minutes: Math.max(1, Math.ceil(etaSeconds / 60)) })
+        : t('scanCleanup.activity.etaSeconds', { seconds: Math.max(1, Math.ceil(etaSeconds / 5) * 5) });
 
 /** A clock reading such as 0:07 or 1:02:30; digits need no translation. */
 export const formatScanCleanupDuration = formatElapsedClock;
@@ -29,9 +29,9 @@ export const formatScanCleanupDuration = formatElapsedClock;
 /** The widest time text, so the time slot can reserve its box. */
 export const resolveScanCleanupTimeWidestText = (t: TTranslateFn) =>
     [
-        `88:88 · ${t('scanCleanup.activity.etaMinutes', {minutes: 999})}`,
-        `88:88 · ${t('scanCleanup.activity.etaSeconds', {seconds: 55})}`,
-        t('scanCleanup.activity.elapsed', {time: '88:88'}),
+        `88:88 · ${t('scanCleanup.activity.etaMinutes', { minutes: 999 })}`,
+        `88:88 · ${t('scanCleanup.activity.etaSeconds', { seconds: 55 })}`,
+        t('scanCleanup.activity.elapsed', { time: '88:88' }),
     ].reduce((widest, candidate) => (candidate.length > widest.length ? candidate : widest));
 
 /** The widest live stage label across activity details and sub-page stages. */
@@ -68,5 +68,5 @@ export const formatScanCleanupProgress = (
         },
         committing: false,
     });
-    return {text: formatScanCleanupActivityStatus(activity, t)};
+    return { text: formatScanCleanupActivityStatus(activity, t) };
 };

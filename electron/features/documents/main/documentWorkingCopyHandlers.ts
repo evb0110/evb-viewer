@@ -1,8 +1,8 @@
-import {createHash} from 'node:crypto';
-import type {BigIntStats} from 'node:fs';
-import {open, stat} from 'node:fs/promises';
-import {extname, isAbsolute} from 'path';
-import {isSupportedOpenPath} from '@electron/image/pdfConversion';
+import { createHash } from 'node:crypto';
+import type { BigIntStats } from 'node:fs';
+import { open, stat } from 'node:fs/promises';
+import { extname, isAbsolute } from 'path';
+import { isSupportedOpenPath } from '@electron/image/pdfConversion';
 import {
     commitDocumentMutation,
     createDocumentFromSource,
@@ -22,25 +22,25 @@ import {
     rewriteOpenDocument,
     type IOpenDocument,
 } from '@electron/file-access/documentStore';
-import {enqueueWorkingCopyMutation} from '@electron/file-access/workingCopyMutationQueue';
-import type {IDocumentMutationRevisionOptions} from '@contracts/electronApiDocuments';
-import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
-import {encodeSerializableErrorEnvelope} from '@contracts/serializableError';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import {isPdfFileEncrypted} from '@electron/file-access/isPdfFileEncrypted';
-import {decryptWorkingCopyWithWriter, encodePdfPasswordBytes, PdfDecryptAttemptError} from '@electron/file-access/workingCopyDecryption';
-import type {TOpenPath} from '@electron/file-access/openPathCapabilities';
-import {normalizePdfAppendBase, probePdfAppendAdmission} from '@electron/pdf/pdfAppendBase';
-import type {TPdfAppendAdmission} from '@contracts/pdfAppendAdmission';
-import {analyzePdfConformancePath} from '@electron/features/documents/main/pdfConformancePathAnalysis';
-import {isAbortError} from '@electron/utils/abort';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import {IPC_FILENAME_MAX_LENGTH} from '@electron/utils/ipcLimits';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import type {IDocumentsSenderIdContext} from '@electron/features/documents/documentsContexts';
-import {isPdfDecryptPassword, PDF_DECRYPT_PASSWORD_MAX_BYTES} from '@contracts/pdfDecryptSchemas';
-import {inheritProtectedSignedOriginal, protectSignedOriginal} from '@electron/features/documents/main/signedOriginalProtection';
+import { enqueueWorkingCopyMutation } from '@electron/file-access/workingCopyMutationQueue';
+import type { IDocumentMutationRevisionOptions } from '@contracts/electronApiDocuments';
+import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
+import { encodeSerializableErrorEnvelope } from '@contracts/serializableError';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import { isPdfFileEncrypted } from '@electron/file-access/isPdfFileEncrypted';
+import { decryptWorkingCopyWithWriter, encodePdfPasswordBytes, PdfDecryptAttemptError } from '@electron/file-access/workingCopyDecryption';
+import type { TOpenPath } from '@electron/file-access/openPathCapabilities';
+import { normalizePdfAppendBase, probePdfAppendAdmission } from '@electron/pdf/pdfAppendBase';
+import type { TPdfAppendAdmission } from '@contracts/pdfAppendAdmission';
+import { analyzePdfConformancePath } from '@electron/features/documents/main/pdfConformancePathAnalysis';
+import { isAbortError } from '@electron/utils/abort';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { IPC_FILENAME_MAX_LENGTH } from '@electron/utils/ipcLimits';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+import type { IDocumentsSenderIdContext } from '@electron/features/documents/documentsContexts';
+import { isPdfDecryptPassword, PDF_DECRYPT_PASSWORD_MAX_BYTES } from '@contracts/pdfDecryptSchemas';
+import { inheritProtectedSignedOriginal, protectSignedOriginal } from '@electron/features/documents/main/signedOriginalProtection';
 
 const logger = createLogger('documents-dialogs');
 const MAX_WORKING_COPY_DATA_BYTES = 16 * 1024 * 1024;
@@ -75,7 +75,7 @@ async function isSourceSignedOrInconclusive(filePath: string, signal?: AbortSign
     try {
         const profile = await analyzePdfConformancePath(filePath, {
             markerEvidence: 'structural-only',
-            ...(signal ? {signal} : {}),
+            ...(signal ? { signal } : {}),
         });
         return profile.isSigned;
     } catch (error) {
@@ -94,7 +94,7 @@ const LARGE_PROBE_HEAD_BYTES = 64 * 1024;
 const LARGE_PROBE_TAIL_BYTES = 128 * 1024;
 
 async function statFileIdentity(filePath: string): Promise<BigIntStats | null> {
-    return stat(filePath, {bigint: true}).catch(() => null);
+    return stat(filePath, { bigint: true }).catch(() => null);
 }
 
 function sameFileIdentity(left: BigIntStats | null, right: BigIntStats | null): boolean {
@@ -122,7 +122,7 @@ async function computeFileProbeDigest(filePath: string, expectedSize: bigint): P
             const buffer = Buffer.allocUnsafe(length);
             let filled = 0;
             while (filled < length) {
-                const {bytesRead} = await handle!.read(buffer, filled, length - filled, offset + filled);
+                const { bytesRead } = await handle!.read(buffer, filled, length - filled, offset + filled);
                 if (bytesRead <= 0) {
                     return false;
                 }
@@ -163,7 +163,7 @@ async function preparePdf(entry: IOpenDocument, readPath: string, options: IPrep
     let requiresSaveAsOnFirstSave = false;
     try {
         const encrypted = await isPdfFileEncrypted(readPath);
-        let verifiedInitialProbe: {admission: TPdfAppendAdmission; stat: BigIntStats; digest: string} | null = null;
+        let verifiedInitialProbe: { admission: TPdfAppendAdmission; stat: BigIntStats; digest: string } | null = null;
         let needsRewrite = false;
         if (!encrypted) {
             const statBeforeProbe = await statFileIdentity(readPath);
@@ -176,12 +176,12 @@ async function preparePdf(entry: IOpenDocument, readPath: string, options: IPrep
                 const canTrustMetadataOnLargeFile =
                     statBeforeProbe!.size <= BigInt(FULL_PROBE_DIGEST_MAX_BYTES) || statBeforeProbe!.ctimeNs !== 0n;
                 if (digest !== null && canTrustMetadataOnLargeFile && sameFileIdentity(statBeforeProbe, statAfterDigest)) {
-                    verifiedInitialProbe = {admission: initialAdmission, stat: statBeforeProbe!, digest};
+                    verifiedInitialProbe = { admission: initialAdmission, stat: statBeforeProbe!, digest };
                 }
             }
         }
         if (!encrypted && !needsRewrite) {
-            return {wasEncrypted: false, requiresSaveAsOnFirstSave: false};
+            return { wasEncrypted: false, requiresSaveAsOnFirstSave: false };
         }
         await rewriteOpenDocument(
             entry,
@@ -215,9 +215,9 @@ async function preparePdf(entry: IOpenDocument, readPath: string, options: IPrep
                     ? await isSourceSignedOrInconclusive(wasEncrypted ? staged : readPath, options.signal)
                     : false;
                 const normalized = await normalizePdfAppendBase(staged, staged, {
-                    ...(options.signal ? {signal: options.signal} : {}),
-                    ...(options.admitRewrite ? {admitRewrite: options.admitRewrite} : {}),
-                    ...(reusableAdmission ? {initialAdmission: reusableAdmission} : {}),
+                    ...(options.signal ? { signal: options.signal } : {}),
+                    ...(options.admitRewrite ? { admitRewrite: options.admitRewrite } : {}),
+                    ...(reusableAdmission ? { initialAdmission: reusableAdmission } : {}),
                 });
                 if (wasEncrypted || normalized) {
                     requiresSaveAsOnFirstSave = sourceSignedOrInconclusive;
@@ -229,25 +229,25 @@ async function preparePdf(entry: IOpenDocument, readPath: string, options: IPrep
         await discardOpenDocument(entry);
         throw error;
     }
-    return {wasEncrypted, requiresSaveAsOnFirstSave};
+    return { wasEncrypted, requiresSaveAsOnFirstSave };
 }
 
 /** Opens the PDF or image at `path` as a document whose Save replaces that file. */
 export async function openFileAsDocument(path: TOpenPath, ownerWebContentsId: number | undefined, options: IPreparePdfOptions = {}) {
-    const entry = await openDocumentFromFile(path, ownerWebContentsId === undefined ? {} : {ownerWebContentsId});
-    const prepared = isPdfPath(path) ? await preparePdf(entry, path, options) : {wasEncrypted: false, requiresSaveAsOnFirstSave: false};
+    const entry = await openDocumentFromFile(path, ownerWebContentsId === undefined ? {} : { ownerWebContentsId });
+    const prepared = isPdfPath(path) ? await preparePdf(entry, path, options) : { wasEncrypted: false, requiresSaveAsOnFirstSave: false };
     if (prepared.requiresSaveAsOnFirstSave) {
         await protectSignedOriginal(entry, path, entry.admission);
     }
-    return {entry, ...prepared};
+    return { entry, ...prepared };
 }
 
 /** A new document holding the bytes of `source` that Save As publishes; `originalPath` only names it. */
 export async function createDocumentFromFile(source: TOpenPath, originalPath: string | undefined, ownerWebContentsId?: number) {
     const entry = await createDocumentFromSource(source, {
         ext: extensionOf(source),
-        ...(originalPath === undefined ? {} : {originalPath}),
-        ...(ownerWebContentsId === undefined ? {} : {ownerWebContentsId}),
+        ...(originalPath === undefined ? {} : { originalPath }),
+        ...(ownerWebContentsId === undefined ? {} : { ownerWebContentsId }),
     });
     if (isPdfPath(source)) {
         await preparePdf(entry, await requireDocumentFile(entry), {});
@@ -298,7 +298,7 @@ function resolveTrustedOriginalDocument(originalPath: string | undefined, warnin
     }
     const ref = normalized ? findWorkingCopyPathByOriginalPath(normalized, senderId) : null;
     if (normalized && !ref) {
-        logger.warn('Ignoring untrusted original path', {warningContext});
+        logger.warn('Ignoring untrusted original path', { warningContext });
     }
     return ref ? requireOpenDocument(ref, senderId) : null;
 }
@@ -325,10 +325,10 @@ export async function handleCreateWorkingCopyFromData(
         }
         const entry = await createDocumentFromSource(data, {
             ext: extensionOf(normalizedName),
-            ...(context.senderId === undefined ? {} : {ownerWebContentsId: context.senderId}),
+            ...(context.senderId === undefined ? {} : { ownerWebContentsId: context.senderId }),
         });
         if (isPdfPath(normalizedName)) {
-            await preparePdf(entry, await requireDocumentFile(entry), {passwordBytes});
+            await preparePdf(entry, await requireDocumentFile(entry), { passwordBytes });
         }
         return entry.ref;
     } finally {
@@ -371,16 +371,16 @@ async function createWorkingCopyFromPath(
         return (await createRevisionOf(document, sourcePath, context.senderId)).ref;
     }
     try {
-        return (await openFileAsDocument(sourcePath, context.senderId, {passwordBytes})).entry.ref;
+        return (await openFileAsDocument(sourcePath, context.senderId, { passwordBytes })).entry.ref;
     } catch (error) {
         if (error instanceof DocumentOpenRefusalError) {
             throw new Error(
                 encodeSerializableErrorEnvelope({
                     code: error.code,
                     message: error.code,
-                    ...(error.fileName === undefined ? {} : {fileName: error.fileName}),
+                    ...(error.fileName === undefined ? {} : { fileName: error.fileName }),
                 }),
-                {cause: error},
+                { cause: error },
             );
         }
         throw error;

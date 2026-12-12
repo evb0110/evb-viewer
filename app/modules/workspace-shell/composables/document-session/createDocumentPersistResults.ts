@@ -1,10 +1,10 @@
-import type {TPdfSaveMode} from '@contracts/pdfConformance';
+import type { TPdfSaveMode } from '@contracts/pdfConformance';
 // The four shapes a persistence attempt can end in. They are kept together so
 // that "nothing was written" always carries why, and callers never have to
 // guess whether a refused result was an error, a cancellation, or a document
 // that moved on.
-import type {IPdfPersistFailure, IPdfPersistResult} from '@app/types/pdfUi';
-import type {TDocumentRef} from '@contracts/documentRef';
+import type { IPdfPersistFailure, IPdfPersistResult } from '@app/types/pdfUi';
+import type { TDocumentRef } from '@contracts/documentRef';
 
 export function createDocumentPersistResults(getOriginalPath: () => TDocumentRef | null) {
     function createPersistResult(
@@ -20,8 +20,8 @@ export function createDocumentPersistResults(getOriginalPath: () => TDocumentRef
             outPath,
             saveMode,
             didSaveAs,
-            ...(abortReason ? {abortReason} : {}),
-            ...(failure === undefined ? {} : {failure}),
+            ...(abortReason ? { abortReason } : {}),
+            ...(failure === undefined ? {} : { failure }),
         };
     }
 

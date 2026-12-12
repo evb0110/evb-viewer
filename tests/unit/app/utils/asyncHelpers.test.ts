@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {awaitWithAbort} from '@app/utils/asyncHelpers';
+import { describe, expect, it } from 'vitest';
+import { awaitWithAbort } from '@app/utils/asyncHelpers';
 
 // A late rejection nobody handled would fail the run: Vitest reports every unhandled rejection.
 describe('awaitWithAbort', () => {

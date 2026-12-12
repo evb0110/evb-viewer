@@ -1,6 +1,6 @@
-import type {Page} from 'puppeteer-core';
-import type {IHostCapability, IHostWindowState} from '@contracts/hostPlatformFeature';
-import {delay} from 'es-toolkit/promise';
+import type { Page } from 'puppeteer-core';
+import type { IHostCapability, IHostWindowState } from '@contracts/hostPlatformFeature';
+import { delay } from 'es-toolkit/promise';
 
 // Viewport emulation changes the numbers the renderer reports and leaves the
 // native window alone, so it cannot reproduce a layout defect that only a real
@@ -64,7 +64,7 @@ export async function resizeElectronWindowContentArea(
 
     const before = await readElectronWindowMetrics(page);
     const windowState = await page.evaluate((requested: IElectronWindowSize) => {
-        const host = (window as Window & {electronAPI?: {host?: IHostCapability}}).electronAPI?.host;
+        const host = (window as Window & { electronAPI?: { host?: IHostCapability } }).electronAPI?.host;
         if (!host) {
             throw new Error('electronAPI.host is unavailable');
         }

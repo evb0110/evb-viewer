@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {resolveCustomReloadZoomMultiplier} from '@app/modules/pdf-viewer/runtime/resolveCustomReloadZoomMultiplier';
+import { describe, expect, it } from 'vitest';
+import { resolveCustomReloadZoomMultiplier } from '@app/modules/pdf-viewer/runtime/resolveCustomReloadZoomMultiplier';
 
 describe('resolveCustomReloadZoomMultiplier', () => {
     it('rejects targets that cannot be a zoom multiplier', () => {

@@ -1,9 +1,9 @@
-import {resolve} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import type {Page} from 'puppeteer-core';
-import {delay} from 'es-toolkit/promise';
-import type {IDiagnosticFrameCaptureResult} from '@scripts/diagnostics/diagnosticFrameCapture';
-import {goToPageViaToolbar} from '@tests/e2e/electron/helpers/viewerCore';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import type { Page } from 'puppeteer-core';
+import { delay } from 'es-toolkit/promise';
+import type { IDiagnosticFrameCaptureResult } from '@scripts/diagnostics/diagnosticFrameCapture';
+import { goToPageViaToolbar } from '@tests/e2e/electron/helpers/viewerCore';
 import {
     callWorkspaceCommand,
     getWorkspaceToolbarSnapshot,
@@ -11,7 +11,7 @@ import {
     type IWorkspaceExposeProbeWindow,
     waitForWorkspaceToolbarSnapshot,
 } from '@tests/e2e/electron/helpers/workspaceExpose';
-import {type IPdfDiagnosticsContext, runPdfDiagnosticScenario} from '@scripts/diagnostics/runPdfDiagnosticScenario';
+import { type IPdfDiagnosticsContext, runPdfDiagnosticScenario } from '@scripts/diagnostics/runPdfDiagnosticScenario';
 import {
     assertPdfNavigationBlinkTraceSummary,
     MAX_ASSERTED_TARGET_FEEDBACK_GEOMETRY_DELTA_PX,
@@ -22,7 +22,7 @@ import {
     resolveVideoDirectory,
 } from '@scripts/diagnostics/pdfNavigationBlinkTraceOptions';
 
-export {readOptions, resolveVideoDirectory} from '@scripts/diagnostics/pdfNavigationBlinkTraceOptions';
+export { readOptions, resolveVideoDirectory } from '@scripts/diagnostics/pdfNavigationBlinkTraceOptions';
 
 const POST_CLICK_INTERMEDIATE_VISUAL_GRACE_MS = 80;
 
@@ -94,7 +94,7 @@ async function installBlinkSampler(page: Page) {
     await installWorkspaceExposeProbe(page);
     await page.evaluate(() => {
         type TBlinkTraceWindow = Window & {
-            __evbFindWorkspaceExpose?: (options?: {requiredMethods?: string[]; requireVisible?: boolean}) => {
+            __evbFindWorkspaceExpose?: (options?: { requiredMethods?: string[]; requireVisible?: boolean }) => {
                 getToolbarSnapshot?: () => {
                     currentPage?: number;
                     totalPages?: number;
@@ -409,7 +409,7 @@ async function installBlinkSampler(page: Page) {
 async function recordTraceEvent(page: Page, kind: string, payload: unknown = {}) {
     await page.evaluate(
         ([eventKind, eventPayload]) => {
-            const traceWindow = window as Window & {__recordPdfBlinkEvent?: (kind: string, payload?: unknown) => void};
+            const traceWindow = window as Window & { __recordPdfBlinkEvent?: (kind: string, payload?: unknown) => void };
             traceWindow.__recordPdfBlinkEvent?.(eventKind as string, eventPayload);
         },
         [kind, payload],
@@ -430,7 +430,7 @@ async function waitForFitHeightMode(page: Page, scrollMode: IPdfNavigationBlinkT
             const snapshot = (window as IWorkspaceExposeProbeWindow).__evbTestApi?.getActiveToolbarSnapshot() ?? null;
             return snapshot?.continuousScroll === continuousScroll && snapshot.fitMode === 'height' && snapshot.viewMode === 'single';
         },
-        {timeout: 10_000},
+        { timeout: 10_000 },
         scrollMode === 'continuous',
     );
 }
@@ -443,29 +443,29 @@ async function configureFitHeightMode(page: Page, scrollMode: IPdfNavigationBlin
     for (let attempt = 0; attempt < 4; attempt += 1) {
         const initialSnapshot = (await getWorkspaceToolbarSnapshot(page, {
             requiredMethods: ['handleFitHeight', 'handleViewModeSingle'],
-        })) as {continuousScroll?: boolean} | null;
+        })) as { continuousScroll?: boolean } | null;
 
         if (!initialSnapshot) {
             throw new Error(`Unable to configure fit-height ${scrollMode} mode`);
         }
 
-        await callWorkspaceCommand(page, 'handleViewModeSingle', [], {requiredMethods: ['getToolbarSnapshot', 'handleFitHeight']});
+        await callWorkspaceCommand(page, 'handleViewModeSingle', [], { requiredMethods: ['getToolbarSnapshot', 'handleFitHeight'] });
         await delay(100);
         const singleModeSnapshot = (await getWorkspaceToolbarSnapshot(page, {
             requiredMethods: ['handleFitHeight', 'handleToggleContinuousScroll'],
-        })) as {continuousScroll?: boolean} | null;
+        })) as { continuousScroll?: boolean } | null;
         if ((singleModeSnapshot?.continuousScroll ?? initialSnapshot.continuousScroll) !== continuousScroll) {
             await callWorkspaceCommand(page, 'handleToggleContinuousScroll', [], {
                 requiredMethods: ['getToolbarSnapshot', 'handleFitHeight', 'handleToggleContinuousScroll'],
             });
         }
-        const fitHeightResult = await callWorkspaceCommand(page, 'handleFitHeight', [], {requiredMethods: ['getToolbarSnapshot']});
+        const fitHeightResult = await callWorkspaceCommand(page, 'handleFitHeight', [], { requiredMethods: ['getToolbarSnapshot'] });
 
         if (!fitHeightResult.called) {
             throw new Error(`Unable to configure fit-height ${scrollMode} mode`);
         }
         await delay(300);
-        lastSnapshot = await getWorkspaceToolbarSnapshot(page, {requiredMethods: ['getToolbarSnapshot']});
+        lastSnapshot = await getWorkspaceToolbarSnapshot(page, { requiredMethods: ['getToolbarSnapshot'] });
         try {
             await waitForFitHeightMode(page, scrollMode);
             await delay(500);
@@ -479,7 +479,7 @@ async function configureFitHeightMode(page: Page, scrollMode: IPdfNavigationBlin
 }
 
 async function goToPageViaWorkspace(page: Page, pageNumber: number) {
-    const navigationResult = await callWorkspaceCommand(page, 'handleGoToPage', [pageNumber], {requiredMethods: ['getToolbarSnapshot']});
+    const navigationResult = await callWorkspaceCommand(page, 'handleGoToPage', [pageNumber], { requiredMethods: ['getToolbarSnapshot'] });
 
     if (!navigationResult.called) {
         throw new Error(`Unable to navigate workspace to page ${pageNumber}`);
@@ -487,7 +487,7 @@ async function goToPageViaWorkspace(page: Page, pageNumber: number) {
 }
 
 async function waitForToolbarPage(page: Page, pageNumber: number) {
-    await waitForWorkspaceToolbarSnapshot(page, {currentPage: pageNumber}, {timeoutMs: 20_000});
+    await waitForWorkspaceToolbarSnapshot(page, { currentPage: pageNumber }, { timeoutMs: 20_000 });
 }
 
 async function goToStartPage(page: Page, pageNumber: number) {
@@ -514,11 +514,11 @@ function readFiniteNumber(value: unknown) {
     return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-function readRenderTraceAtMs(entry: {payload?: Record<string, unknown>}) {
+function readRenderTraceAtMs(entry: { payload?: Record<string, unknown> }) {
     return readFiniteNumber(entry.payload?.traceAtMs);
 }
 
-function readRenderTracePage(entry: {payload?: Record<string, unknown>}, keys: string[]) {
+function readRenderTracePage(entry: { payload?: Record<string, unknown> }, keys: string[]) {
     for (const key of keys) {
         const value = readFiniteNumber(entry.payload?.[key]);
         if (value !== null) {
@@ -544,7 +544,7 @@ function readToolbarPage(sample: Record<string, unknown>) {
         return visibleToolbarPage;
     }
 
-    const snapshot = sample.toolbarSnapshot as {currentPage?: unknown} | null | undefined;
+    const snapshot = sample.toolbarSnapshot as { currentPage?: unknown } | null | undefined;
     return readFiniteNumber(snapshot?.currentPage);
 }
 
@@ -554,14 +554,14 @@ function readVisibleToolbarPage(sample: Record<string, unknown>) {
         if (label === null || typeof label !== 'object') {
             continue;
         }
-        const secondaryText = (label as {secondaryText?: unknown}).secondaryText;
+        const secondaryText = (label as { secondaryText?: unknown }).secondaryText;
         if (typeof secondaryText === 'string') {
             const page = readParenthesizedPositiveInteger(secondaryText) ?? readStrictPositiveInteger(secondaryText);
             if (page !== null) {
                 return page;
             }
         }
-        const text = (label as {text?: unknown}).text;
+        const text = (label as { text?: unknown }).text;
         if (typeof text !== 'string') {
             continue;
         }
@@ -604,7 +604,7 @@ function readBodySignature(sample: Record<string, unknown>) {
 }
 
 function readElementAtCenterPage(sample: Record<string, unknown>) {
-    const elementAtCenter = sample.elementAtCenter as {page?: unknown} | null | undefined;
+    const elementAtCenter = sample.elementAtCenter as { page?: unknown } | null | undefined;
     const page = elementAtCenter?.page;
     if (typeof page === 'number') {
         return Number.isFinite(page) ? page : null;
@@ -739,8 +739,8 @@ function sampleHasNonBufferedFeedbackForPage(sample: Record<string, unknown>, pa
     return pageInfo !== null && pageInfo.buffered !== true && (pageInfo.skeletonVisible === true || pageInfo.visualReady === true);
 }
 
-function getTargetFeedbackGeometrySummary(options: {finalTargetPage: number | null; samples: Array<Record<string, unknown>>}) {
-    const {finalTargetPage, samples} = options;
+function getTargetFeedbackGeometrySummary(options: { finalTargetPage: number | null; samples: Array<Record<string, unknown>> }) {
+    const { finalTargetPage, samples } = options;
     if (finalTargetPage === null) {
         return {
             firstMismatchSample: null,
@@ -1298,7 +1298,7 @@ export function createPdfNavigationBlinkScenario(options = readOptions()) {
             navigation: true,
             render: true,
         },
-        prepare: async ({page}: IPdfDiagnosticsContext) => {
+        prepare: async ({ page }: IPdfDiagnosticsContext) => {
             await page.setViewport({
                 deviceScaleFactor: options.viewportDeviceScaleFactor,
                 height: options.viewportHeight,
@@ -1306,7 +1306,7 @@ export function createPdfNavigationBlinkScenario(options = readOptions()) {
             });
         },
         run: async (context: IPdfDiagnosticsContext) => {
-            const {page} = context;
+            const { page } = context;
             await installBlinkSampler(page);
             await configureFitHeightMode(page, options.scrollMode);
             await goToStartPage(page, options.startPage);
@@ -1328,7 +1328,7 @@ export function createPdfNavigationBlinkScenario(options = readOptions()) {
                   })
                 : null;
             await page.evaluate(() => {
-                const traceWindow = window as Window & {__startPdfBlinkTrace?: () => void};
+                const traceWindow = window as Window & { __startPdfBlinkTrace?: () => void };
                 traceWindow.__startPdfBlinkTrace?.();
             });
             await recordTraceEvent(page, 'scenario-start', {
@@ -1338,7 +1338,7 @@ export function createPdfNavigationBlinkScenario(options = readOptions()) {
             await delay(options.preClickWaitMs);
             const toolbarButtonLabel = options.direction === 'previous' ? 'Previous Page' : 'Next Page';
             for (let index = 0; index < options.clicks; index += 1) {
-                await recordTraceEvent(page, 'before-next-click', {index});
+                await recordTraceEvent(page, 'before-next-click', { index });
                 const clickResult = await context.navigation.clickToolbarButton(toolbarButtonLabel);
                 await recordTraceEvent(page, 'after-next-click', {
                     index,
@@ -1352,7 +1352,7 @@ export function createPdfNavigationBlinkScenario(options = readOptions()) {
             });
             await delay(options.settleMs);
             const trace = await page.evaluate(() => {
-                const traceWindow = window as Window & {__stopPdfBlinkTrace?: () => unknown};
+                const traceWindow = window as Window & { __stopPdfBlinkTrace?: () => unknown };
                 return traceWindow.__stopPdfBlinkTrace?.() ?? null;
             });
             const videoCapture = videoRecorder ? await videoRecorder.stop() : null;

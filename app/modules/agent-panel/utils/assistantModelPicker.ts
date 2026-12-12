@@ -1,5 +1,5 @@
-import type {IAgentAssistantModelOption} from '@contracts/agent';
-import {normalizeAssistantAccentColor, type IAssistantInstanceStatus} from '@contracts/assistant';
+import type { IAgentAssistantModelOption } from '@contracts/agent';
+import { normalizeAssistantAccentColor, type IAssistantInstanceStatus } from '@contracts/assistant';
 
 export interface IModelPickerItem {
     key: string;
@@ -154,14 +154,14 @@ function scoreModelSearch(item: IModelPickerItem, tokens: string[], joined: stri
 export function rankModelSearch(items: readonly IModelPickerItem[], query: string) {
     const tokens = normalize(query).split(/\s+/u).filter(Boolean);
     const joined = tokens.join(' ');
-    const matches: Array<{item: IModelPickerItem; score: number}> = [];
+    const matches: Array<{ item: IModelPickerItem; score: number }> = [];
     for (const item of items) {
         const score = tokens.length ? scoreModelSearch(item, tokens, joined) : 0;
         if (score !== null) {
-            matches.push({item, score});
+            matches.push({ item, score });
         }
     }
-    return matches.sort((a, b) => a.score - b.score || Number(b.item.isFavorite) - Number(a.item.isFavorite)).map(({item}) => item);
+    return matches.sort((a, b) => a.score - b.score || Number(b.item.isFavorite) - Number(a.item.isFavorite)).map(({ item }) => item);
 }
 
 function isApplePlatform() {

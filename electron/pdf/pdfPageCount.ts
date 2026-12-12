@@ -1,18 +1,18 @@
-import {isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
-import {open} from 'node:fs/promises';
-import {dirname, join} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {resolvePdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsHost';
-import {parsePdfPageSizeSidecarHeader} from '@evb/scan-cleanup/core/pdfPageSizes';
-import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import type {IJobBrokerRunContext, TTerminationProofSink} from '@electron/resources/jobBroker';
-import {runtimeConfig} from '@electron/runtimeConfig';
-import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {usingManagedScratchScope} from '@electron/utils/managedScratchTemp';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {parseQpdfPageCount, QPDF_SUCCESS_EXIT_CODES} from '@pdf-core/qpdfCommands';
+import { isWasmIntegrityError } from '@node-runtime/verifiedWasmLoader';
+import { open } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { resolvePdfPageOpsWasmPath } from '@node-runtime/pdfPageOpsHost';
+import { parsePdfPageSizeSidecarHeader } from '@evb/scan-cleanup/core/pdfPageSizes';
+import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
+import type { IJobBrokerRunContext, TTerminationProofSink } from '@electron/resources/jobBroker';
+import { runtimeConfig } from '@electron/runtimeConfig';
+import { abortErrorFromSignal, isAbortError } from '@electron/utils/abort';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { usingManagedScratchScope } from '@electron/utils/managedScratchTemp';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+import { parseQpdfPageCount, QPDF_SUCCESS_EXIT_CODES } from '@pdf-core/qpdfCommands';
 
 export const QPDF_TIMEOUT_MS = 2 * 60 * 1000;
 export const QPDF_OUTPUT_SUCCESS_EXIT_CODES = QPDF_SUCCESS_EXIT_CODES;
@@ -33,7 +33,7 @@ export interface IPdfPageCountOptions {
 function resolvePageOpsWasmPathForPageCount(): string | null {
     return resolvePdfPageOpsWasmPath({
         currentDir: __dirname,
-        ...(runtimeConfig.pdfPageOpsPath === undefined ? {} : {envOverridePath: runtimeConfig.pdfPageOpsPath}),
+        ...(runtimeConfig.pdfPageOpsPath === undefined ? {} : { envOverridePath: runtimeConfig.pdfPageOpsPath }),
         isPackaged,
     });
 }
@@ -42,7 +42,7 @@ async function readPageCountFromSidecarHeader(sidecarPath: string): Promise<numb
     const fileHandle = await open(sidecarPath, 'r');
     try {
         const buffer = Buffer.alloc(PAGE_SIZES_HEADER_READ_BYTES);
-        const {bytesRead} = await fileHandle.read(buffer, 0, buffer.length, 0);
+        const { bytesRead } = await fileHandle.read(buffer, 0, buffer.length, 0);
         if (bytesRead <= 0) {
             return null;
         }
@@ -65,14 +65,14 @@ async function tryGetPdfPageCountWithPageOps(pdfPath: string, options: IPdfPageC
         const sidecarPath = join(scratchDir, 'page-sizes.jsonl');
         await runDesktopPageOpsWasm(
             wasmPath,
-            {kind: 'pageSizes', inputPath: pdfPath, outputPath: sidecarPath, metadataOnly: true},
+            { kind: 'pageSizes', inputPath: pdfPath, outputPath: sidecarPath, metadataOnly: true },
             {
                 timeoutMs: QPDF_TIMEOUT_MS,
                 commandLabel: PAGE_OPS_PAGE_COUNT_COMMAND_LABEL,
-                ...(options.signal ? {signal: options.signal} : {}),
-                ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
-                ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
-                ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
+                ...(options.signal ? { signal: options.signal } : {}),
+                ...(options.cancelGroup ? { cancelGroup: options.cancelGroup } : {}),
+                ...(options.brokerRun ? { brokerRun: options.brokerRun } : {}),
+                ...(options.onTerminationProof ? { onTerminationProof: options.onTerminationProof } : {}),
             },
         );
         return readPageCountFromSidecarHeader(sidecarPath);
@@ -113,15 +113,15 @@ export async function getPdfPageCount(pdfPath: string, options: IPdfPageCountOpt
     }
 
     const result = await runDesktopQpdfWasm(
-        {command: 'page-count', inputPath: pdfPath},
+        { command: 'page-count', inputPath: pdfPath },
         {
             timeoutMs: QPDF_TIMEOUT_MS,
             allowedExitCodes: QPDF_OUTPUT_SUCCESS_EXIT_CODES,
             commandLabel: 'qpdf(page-count)',
-            ...(options.signal ? {signal: options.signal} : {}),
-            ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
-            ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
-            ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
+            ...(options.cancelGroup ? { cancelGroup: options.cancelGroup } : {}),
+            ...(options.brokerRun ? { brokerRun: options.brokerRun } : {}),
+            ...(options.onTerminationProof ? { onTerminationProof: options.onTerminationProof } : {}),
         },
     );
     const pageCount = parseQpdfPageCount(result.stdout);

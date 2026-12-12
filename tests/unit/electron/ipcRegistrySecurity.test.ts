@@ -1,8 +1,8 @@
-import {EventEmitter} from 'node:events';
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import type {IRegisteredEvent, TRegisteredHandler} from '@tests/unit/electron/helpers/ipcRegistryHarness';
-import {ASSISTANT_MAX_IMAGE_ATTACHMENTS, ASSISTANT_MAX_IMAGE_BYTES} from '@contracts/agent';
-import {createRawIpcRegistrationAudit} from '@electron/platform-ipc/rawIpcRegistration';
+import { EventEmitter } from 'node:events';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { IRegisteredEvent, TRegisteredHandler } from '@tests/unit/electron/helpers/ipcRegistryHarness';
+import { ASSISTANT_MAX_IMAGE_ATTACHMENTS, ASSISTANT_MAX_IMAGE_BYTES } from '@contracts/agent';
+import { createRawIpcRegistrationAudit } from '@electron/platform-ipc/rawIpcRegistration';
 
 const ipcRegistrySecurityImportTimeoutMs = 10_000;
 interface IRegisterRendererLogBridgeMock {
@@ -50,14 +50,14 @@ const mocks = vi.hoisted(() => {
         })),
         interruptAssistant: vi.fn(async () => agentState),
         resetAssistantChat: vi.fn(async () => agentState),
-        disposeAssistantTab: vi.fn(async () => ({ok: true})),
-        submitWorkspaceSnapshot: vi.fn(async () => ({accepted: true})),
-        submitCommandResponse: vi.fn(async () => ({accepted: true})),
+        disposeAssistantTab: vi.fn(async () => ({ ok: true })),
+        submitWorkspaceSnapshot: vi.fn(async () => ({ accepted: true })),
+        submitCommandResponse: vi.fn(async () => ({ accepted: true })),
         shutdownAssistant: vi.fn(async () => undefined),
     };
     const scanCleanupDispose = vi.fn(async () => undefined);
     const scanCleanupMainBindings = new Proxy(
-        {pruneGeneratedOutputs: vi.fn(async () => 0)},
+        { pruneGeneratedOutputs: vi.fn(async () => 0) },
         {
             get(target, property, receiver) {
                 if (property === 'then') {
@@ -112,7 +112,7 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock('electron', () => ({
-    BrowserWindow: {fromWebContents: mocks.browserWindowFromWebContents},
+    BrowserWindow: { fromWebContents: mocks.browserWindowFromWebContents },
     ipcMain: {
         on: (channel: string, handler: (event: IRegisteredEvent, ...args: unknown[]) => void) => {
             mocks.events.set(channel, handler);
@@ -121,13 +121,13 @@ vi.mock('electron', () => ({
             mocks.handlers.set(channel, handler);
         },
     },
-    shell: {openExternal: mocks.shellOpenExternal},
-    webContents: {fromId: vi.fn(() => null)},
+    shell: { openExternal: mocks.shellOpenExternal },
+    webContents: { fromId: vi.fn(() => null) },
 }));
 
-vi.mock('@contracts/externalUrl', () => ({sanitizeAllowedExternalUrl: mocks.sanitizeAllowedExternalUrl}));
-vi.mock('@electron/config', () => ({config: {renderer: {trustedUrl: 'http://127.0.0.1:41001/electron'}}}));
-vi.mock('@electron/features/agent/public', () => ({createAgentService: mocks.createAgentService}));
+vi.mock('@contracts/externalUrl', () => ({ sanitizeAllowedExternalUrl: mocks.sanitizeAllowedExternalUrl }));
+vi.mock('@electron/config', () => ({ config: { renderer: { trustedUrl: 'http://127.0.0.1:41001/electron' } } }));
+vi.mock('@electron/features/agent/public', () => ({ createAgentService: mocks.createAgentService }));
 vi.mock('@electron/features/documents/public', () => ({
     attachSerializedPdfPersistencePort: mocks.attachSerializedPdfPersistencePort,
     registerDocumentRevisionEventBridge: mocks.registerDocumentRevisionEventBridge,
@@ -137,17 +137,17 @@ vi.mock('@electron/file-access/openPathCapabilities', () => ({
     allowOpenPath: (...args: unknown[]) => mocks.allowOpenPath(...args),
     requireOpenPath: (...args: unknown[]) => mocks.requireOpenPath(...args),
 }));
-vi.mock('@electron/image/pdfConversion', () => ({isSupportedOpenPath: (path: unknown) => mocks.isSupportedOpenPath(path)}));
+vi.mock('@electron/image/pdfConversion', () => ({ isSupportedOpenPath: (path: unknown) => mocks.isSupportedOpenPath(path) }));
 vi.mock('@electron/file-access/documentStore', async (importOriginal) => ({
     ...(await importOriginal<Record<string, unknown>>()),
     requireManagedWorkingCopyPath: (path: unknown, owner: unknown) => mocks.requireManagedWorkingCopyPath(path, owner),
 }));
-vi.mock('@electron/features/image-export/public', () => ({imageExportMainBindings: new Proxy({}, {get: () => vi.fn()})}));
-vi.mock('@electron/features/ocr/mainBindings', () => ({ocrMainBindings: new Proxy({}, {get: () => vi.fn()})}));
-vi.mock('@electron/features/page-ops/public', () => ({pageOpsMainBindings: new Proxy({}, {get: () => vi.fn()})}));
-vi.mock('@electron/features/scan-cleanup/scanCleanupMainBindings', () => ({scanCleanupMainBindings: mocks.scanCleanupMainBindings}));
-vi.mock('@electron/features/search/public', () => ({prepareSearchMainBindings: () => new Proxy({}, {get: () => vi.fn()})}));
-vi.mock('@electron/menu', () => ({updateRecentFilesMenu: mocks.updateRecentFilesMenu}));
+vi.mock('@electron/features/image-export/public', () => ({ imageExportMainBindings: new Proxy({}, { get: () => vi.fn() }) }));
+vi.mock('@electron/features/ocr/mainBindings', () => ({ ocrMainBindings: new Proxy({}, { get: () => vi.fn() }) }));
+vi.mock('@electron/features/page-ops/public', () => ({ pageOpsMainBindings: new Proxy({}, { get: () => vi.fn() }) }));
+vi.mock('@electron/features/scan-cleanup/scanCleanupMainBindings', () => ({ scanCleanupMainBindings: mocks.scanCleanupMainBindings }));
+vi.mock('@electron/features/search/public', () => ({ prepareSearchMainBindings: () => new Proxy({}, { get: () => vi.fn() }) }));
+vi.mock('@electron/menu', () => ({ updateRecentFilesMenu: mocks.updateRecentFilesMenu }));
 vi.mock('@electron/settings', () => ({
     loadSettings: mocks.loadSettings,
     updateSettings: mocks.updateSettings,
@@ -163,7 +163,7 @@ vi.mock('@electron/window/registry', () => ({
 vi.mock('@electron/updates', () => ({
     deferDownloadedUpdate: vi.fn(),
     downloadAvailableUpdate: vi.fn(),
-    getUpdateStatus: vi.fn(() => ({phase: 'idle'})),
+    getUpdateStatus: vi.fn(() => ({ phase: 'idle' })),
     installDownloadedUpdate: vi.fn(),
     skipUpdateVersion: vi.fn(),
     triggerManualUpdateCheck: vi.fn(),
@@ -172,7 +172,7 @@ vi.mock('@electron/te', () => ({
     setElectronLocale: mocks.setElectronLocale,
     te: (key: string) => key,
 }));
-vi.mock('@electron/utils/createLogger', () => ({createLogger: () => mocks.logger}));
+vi.mock('@electron/utils/createLogger', () => ({ createLogger: () => mocks.logger }));
 vi.mock('@electron/platform-ipc/rendererLogBridge', () => ({
     normalizeRendererLogEntry: vi.fn(),
     registerRendererLogBridge: vi.fn((options: IRegisterRendererLogBridgeMock) =>
@@ -184,7 +184,7 @@ let nextSenderId = 7;
 let rawIpcRegistrationAudit = createRawIpcRegistrationAudit();
 
 function createEvent(url: string): IRegisteredEvent {
-    const mainFrame = {url};
+    const mainFrame = { url };
     const senderId = nextSenderId;
     nextSenderId += 1;
     const sender = Object.assign(new EventEmitter(), {
@@ -220,13 +220,13 @@ function createSubframeEvent(url = 'http://127.0.0.1:41001/electron'): IRegister
     const event = createEvent(url);
     return {
         ...event,
-        senderFrame: {url},
+        senderFrame: { url },
     };
 }
 
 async function getSettingsHandler() {
-    const {registerIpcHandlers} = await import('@electron/platform-ipc/registerIpcHandlers');
-    registerIpcHandlers({rawIpcRegistrationAudit});
+    const { registerIpcHandlers } = await import('@electron/platform-ipc/registerIpcHandlers');
+    registerIpcHandlers({ rawIpcRegistrationAudit });
 
     const handler = mocks.handlers.get('settings:get');
     expect(handler).toBeTypeOf('function');
@@ -243,7 +243,7 @@ describe('IPC registry sender trust', () => {
         nextSenderId = 7;
         rawIpcRegistrationAudit = createRawIpcRegistrationAudit();
         mocks.sanitizeAllowedExternalUrl.mockImplementation((value: unknown) => value);
-        mocks.browserWindowFromWebContents.mockImplementation((sender: {id?: number}) =>
+        mocks.browserWindowFromWebContents.mockImplementation((sender: { id?: number }) =>
             typeof sender.id === 'number'
                 ? (mocks.registeredWindowsById.get(sender.id) ?? {
                       id: sender.id,
@@ -289,10 +289,10 @@ describe('IPC registry sender trust', () => {
         'requires a trusted sender and a valid startup phase on rendererReady',
         async () => {
             const onRendererReady = vi.fn();
-            const shellInteractive = {phase: 'shell-interactive'};
-            const rendererFailure = {phase: 'failed', reason: 'renderer-error'};
-            const {registerIpcHandlers} = await import('@electron/platform-ipc/registerIpcHandlers');
-            registerIpcHandlers({onRendererReady});
+            const shellInteractive = { phase: 'shell-interactive' };
+            const rendererFailure = { phase: 'failed', reason: 'renderer-error' };
+            const { registerIpcHandlers } = await import('@electron/platform-ipc/registerIpcHandlers');
+            registerIpcHandlers({ onRendererReady });
 
             const filePortHandler = mocks.events.get('file:savePdfData:port');
             const rendererReadyHandler = mocks.events.get('app:rendererReady');
@@ -304,7 +304,7 @@ describe('IPC registry sender trust', () => {
             rendererReadyHandler?.(createSubframeEvent(), shellInteractive);
             const trustedReadyEvent = createEvent('http://127.0.0.1:41001/electron/viewer');
             rendererReadyHandler?.(trustedReadyEvent);
-            rendererReadyHandler?.(trustedReadyEvent, {phase: 'failed', reason: 'timed-out'});
+            rendererReadyHandler?.(trustedReadyEvent, { phase: 'failed', reason: 'timed-out' });
 
             expect(mocks.attachSerializedPdfPersistencePort).not.toHaveBeenCalled();
             expect(onRendererReady).not.toHaveBeenCalled();
@@ -325,7 +325,7 @@ describe('IPC registry sender trust', () => {
     it(
         'validates lazy documents-direct invoke channels and rejects untrusted senders before loading',
         async () => {
-            const {registerIpcHandlers} = await import('@electron/platform-ipc/registerIpcHandlers');
+            const { registerIpcHandlers } = await import('@electron/platform-ipc/registerIpcHandlers');
             registerIpcHandlers();
 
             const handler = mocks.handlers.get('dialog:registerRendererFileOpenToken');
@@ -352,7 +352,7 @@ describe('IPC registry sender trust', () => {
                     throw new Error('Invalid external URL');
                 })
                 .mockImplementation((value: unknown) => value);
-            const {registerIpcHandlers} = await import('@electron/platform-ipc/registerIpcHandlers');
+            const { registerIpcHandlers } = await import('@electron/platform-ipc/registerIpcHandlers');
             registerIpcHandlers();
             const handler = mocks.handlers.get('shell:openExternal');
             expect(handler).toBeTypeOf('function');
@@ -370,7 +370,7 @@ describe('IPC registry sender trust', () => {
     it(
         'rejects assistant image payloads that exceed IPC attachment budgets',
         async () => {
-            const {registerIpcHandlers} = await import('@electron/platform-ipc/registerIpcHandlers');
+            const { registerIpcHandlers } = await import('@electron/platform-ipc/registerIpcHandlers');
             registerIpcHandlers();
             const handler = mocks.handlers.get('agent:sendAssistantMessage');
             expect(handler).toBeTypeOf('function');
@@ -402,7 +402,7 @@ describe('IPC registry sender trust', () => {
             await expect(
                 handler?.(event, {
                     ...request,
-                    attachments: Array.from({length: ASSISTANT_MAX_IMAGE_ATTACHMENTS + 1}, (_, index) => ({
+                    attachments: Array.from({ length: ASSISTANT_MAX_IMAGE_ATTACHMENTS + 1 }, (_, index) => ({
                         ...imageAttachment,
                         id: `image-${index}`,
                     })),
@@ -438,7 +438,7 @@ describe('IPC registry sender trust', () => {
                     ...request,
                     attachments: [imageAttachment],
                 }),
-            ).resolves.toMatchObject({ok: true});
+            ).resolves.toMatchObject({ ok: true });
         },
         ipcRegistrySecurityImportTimeoutMs,
     );
@@ -446,7 +446,7 @@ describe('IPC registry sender trust', () => {
     it(
         'rejects malformed tab transfer payloads before calling the transfer broker',
         async () => {
-            const {registerIpcHandlers} = await import('@electron/platform-ipc/registerIpcHandlers');
+            const { registerIpcHandlers } = await import('@electron/platform-ipc/registerIpcHandlers');
             registerIpcHandlers();
             const handler = mocks.handlers.get('tabs:transfer');
             expect(handler).toBeTypeOf('function');
@@ -464,7 +464,7 @@ describe('IPC registry sender trust', () => {
                         kind: 'window',
                         windowId: 42,
                     },
-                    payload: {kind: 'empty'},
+                    payload: { kind: 'empty' },
                 }),
             ).rejects.toThrow('Invalid IPC arguments for tabs:transfer');
 
@@ -475,7 +475,7 @@ describe('IPC registry sender trust', () => {
                         windowId: 42,
                     },
                     tab: validTab,
-                    payload: {kind: 'unsupported'},
+                    payload: { kind: 'unsupported' },
                 }),
             ).rejects.toThrow('Invalid IPC arguments for tabs:transfer');
 

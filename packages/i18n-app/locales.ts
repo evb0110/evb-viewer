@@ -16,7 +16,7 @@ import {
     type TTranslationParamsFromSchema,
 } from '@i18n-core';
 
-export {DEFAULT_LOCALE, type TLocale};
+export { DEFAULT_LOCALE, type TLocale };
 
 type TBaseLocaleSchema = typeof en;
 export type TLocaleSchema = TLocaleSchemaFrom<TBaseLocaleSchema>;
@@ -41,7 +41,7 @@ export type TTranslationParams<TKey extends TTranslationKey> = TTranslationParam
 type TAllowsCountShortcut<TKey extends TTranslationKey> = [TKey] extends [never]
     ? false
     : TKey extends unknown
-      ? TTranslationParams<TKey> extends {count: number}
+      ? TTranslationParams<TKey> extends { count: number }
           ? [Exclude<keyof TTranslationParams<TKey>, 'count'>] extends [never]
               ? true
               : false

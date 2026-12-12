@@ -1,9 +1,9 @@
-import type {TFitMode, TZoomMode} from '@contracts/shared';
-import type {IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
-import type {ComputedRef, Ref, ShallowRef} from 'vue';
-import {usePdfViewerLoadingState} from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerLoadingState';
-import type {IContentInsets, TPdfSource} from '@app/types/pdfUi';
-import type {IDocumentOpenSurfaceSession} from '@app/modules/document-viewer/public';
+import type { TFitMode, TZoomMode } from '@contracts/shared';
+import type { IPdfDocument, IPdfPage } from '@app/types/pdfDocument';
+import type { ComputedRef, Ref, ShallowRef } from 'vue';
+import { usePdfViewerLoadingState } from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerLoadingState';
+import type { IContentInsets, TPdfSource } from '@app/types/pdfUi';
+import type { IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public';
 
 interface IUsePdfRenderViewModelOptions {
     src: ComputedRef<TPdfSource | null>;
@@ -29,7 +29,7 @@ interface IUsePdfRenderViewModelOptions {
 }
 
 export const usePdfRenderViewModel = (options: IUsePdfRenderViewModelOptions) => {
-    const {isViewerLoadingOverlayVisible} = usePdfViewerLoadingState({
+    const { isViewerLoadingOverlayVisible } = usePdfViewerLoadingState({
         src: options.src,
         isLoading: options.isLoading,
         pdfDocument: options.pdfDocument,

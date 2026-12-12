@@ -1,6 +1,6 @@
-import {getErrorMessage} from '@electron/utils/error';
-import {readFile, unlink, writeFile} from 'node:fs/promises';
-import {isErrnoException} from '@contracts/runtimeGuards';
+import { getErrorMessage } from '@electron/utils/error';
+import { readFile, unlink, writeFile } from 'node:fs/promises';
+import { isErrnoException } from '@contracts/runtimeGuards';
 import {
     assertScanCleanupLegacyStorageByteLimit,
     cloneScanCleanupPreferenceValue,
@@ -23,13 +23,13 @@ import {
     type IScanCleanupSettingsReadRequest,
     type IScanCleanupSettingsUpdateRequest,
 } from '@contracts/scan-cleanup/scanCleanupSettings';
-import {createScanCleanupInputBudget, type IScanCleanupInputBudget} from '@contracts/scan-cleanup/inputLimits';
-import {SCAN_CLEANUP_MANUAL_SPLIT_MAX, SCAN_CLEANUP_MANUAL_SPLIT_MIN} from '@contracts/scan-cleanup/geometry';
-import {decodeScanCleanupPageOverrides} from '@contracts/scan-cleanup/ipcRequestCodecs';
-import type {TScanCleanupOutputModeSetting} from '@contracts/scan-cleanup/domain';
-import {atomicReplace, makeSiblingTempPath} from '@electron/utils/atomicReplace';
-import {createLogger, type ILogger} from '@electron/utils/createLogger';
-import {quarantineCorruptFile} from '@electron/utils/quarantineCorruptFile';
+import { createScanCleanupInputBudget, type IScanCleanupInputBudget } from '@contracts/scan-cleanup/inputLimits';
+import { SCAN_CLEANUP_MANUAL_SPLIT_MAX, SCAN_CLEANUP_MANUAL_SPLIT_MIN } from '@contracts/scan-cleanup/geometry';
+import { decodeScanCleanupPageOverrides } from '@contracts/scan-cleanup/ipcRequestCodecs';
+import type { TScanCleanupOutputModeSetting } from '@contracts/scan-cleanup/domain';
+import { atomicReplace, makeSiblingTempPath } from '@electron/utils/atomicReplace';
+import { createLogger, type ILogger } from '@electron/utils/createLogger';
+import { quarantineCorruptFile } from '@electron/utils/quarantineCorruptFile';
 
 interface IScanCleanupSettingsStoreFileSystem {
     readFile: (filePath: string, encoding: 'utf8') => Promise<string>;
@@ -64,9 +64,9 @@ interface IScanCleanupSettingsStore {
 }
 
 const DEFAULT_STORE_FILE_SYSTEM: IScanCleanupSettingsStoreFileSystem = {
-    readFile: async (filePath, encoding) => readFile(filePath, {encoding}),
+    readFile: async (filePath, encoding) => readFile(filePath, { encoding }),
     writeFile: async (filePath, value, encoding) => {
-        await writeFile(filePath, value, {encoding});
+        await writeFile(filePath, value, { encoding });
     },
     unlink: async (filePath) => {
         await unlink(filePath);
@@ -124,9 +124,9 @@ function decodeLegacyDocumentEntry(
         : undefined;
     const marginsMm = stored.marginsMm === undefined ? undefined : decodeScanCleanupMarginsMm(stored.marginsMm);
     return {
-        ...(overrides === undefined ? {} : {overrides}),
-        ...(marginsMm === undefined ? {} : {marginsMm}),
-        ...(outputMode === undefined ? {} : {outputMode}),
+        ...(overrides === undefined ? {} : { overrides }),
+        ...(marginsMm === undefined ? {} : { marginsMm }),
+        ...(outputMode === undefined ? {} : { outputMode }),
         lastUsedAtMs: legacyTimestamp(stored, fallbackTimestamp),
     };
 }
@@ -208,7 +208,7 @@ function readLegacyCandidates(
             recordLegacyMigrationFailure(diagnostics, 'invalidGlobals', new Error('global settings are not an object'));
         } else {
             try {
-                settings = decodeScanCleanupGlobalPreferences(settingsValue, {preInkAlignment: true});
+                settings = decodeScanCleanupGlobalPreferences(settingsValue, { preInkAlignment: true });
                 for (const key of Object.keys(storedSettings)) {
                     if (key === 'marginMm') {
                         settingsPatch.marginsMm = settings.marginsMm;
@@ -216,7 +216,7 @@ function readLegacyCandidates(
                         settingsPatch.despeckleLevel = settings.despeckleLevel;
                     } else if (Object.hasOwn(DEFAULT_SCAN_CLEANUP_PREFERENCES, key)) {
                         const preferenceKey = key as keyof typeof DEFAULT_SCAN_CLEANUP_PREFERENCES;
-                        Object.assign(settingsPatch, {[preferenceKey]: settings[preferenceKey]});
+                        Object.assign(settingsPatch, { [preferenceKey]: settings[preferenceKey] });
                     }
                 }
             } catch (error) {
@@ -356,7 +356,7 @@ export function createScanCleanupSettingsStore(options: IScanCleanupSettingsStor
             const quarantinePath = await quarantineCorruptFile(options.filePath);
             const state = createDefaultScanCleanupSettingsFile();
             await writeState(state);
-            logger.warn('Quarantined corrupt scan-cleanup settings', {path: quarantinePath ?? options.filePath});
+            logger.warn('Quarantined corrupt scan-cleanup settings', { path: quarantinePath ?? options.filePath });
             return {
                 state,
                 exists: true,
@@ -382,7 +382,7 @@ export function createScanCleanupSettingsStore(options: IScanCleanupSettingsStor
         initialRead: boolean,
         timestamp: number,
     ) {
-        const {settings, settingsPatch, documentCandidates, documentCandidatesByLegacyKey, diagnostics} = readLegacyCandidates(
+        const { settings, settingsPatch, documentCandidates, documentCandidatesByLegacyKey, diagnostics } = readLegacyCandidates(
             request.legacyStorage,
             timestamp,
         );
@@ -407,7 +407,7 @@ export function createScanCleanupSettingsStore(options: IScanCleanupSettingsStor
                 const preferenceKey = key as keyof typeof state.settings;
                 const defaultValue = DEFAULT_SCAN_CLEANUP_PREFERENCES[preferenceKey];
                 if (JSON.stringify(state.settings[preferenceKey]) === JSON.stringify(defaultValue)) {
-                    Object.assign(state.settings, {[preferenceKey]: value});
+                    Object.assign(state.settings, { [preferenceKey]: value });
                     changed = true;
                 }
             }
@@ -472,7 +472,7 @@ export function createScanCleanupSettingsStore(options: IScanCleanupSettingsStor
                     ...request.settingsPatch,
                     ...(request.settingsPatch.marginsMm === undefined
                         ? {}
-                        : {marginsMm: cloneScanCleanupPreferenceValue(request.settingsPatch.marginsMm)}),
+                        : { marginsMm: cloneScanCleanupPreferenceValue(request.settingsPatch.marginsMm) }),
                 };
             }
             const document = request.document;
@@ -502,7 +502,7 @@ export function createScanCleanupSettingsStore(options: IScanCleanupSettingsStor
             if (request.settings !== undefined || request.settingsPatch !== undefined) {
                 options.onSettingsChanged?.({
                     settings: result.settings,
-                    ...(request.requestId === undefined ? {} : {requestId: request.requestId}),
+                    ...(request.requestId === undefined ? {} : { requestId: request.requestId }),
                 });
             }
             return result;

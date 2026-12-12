@@ -5,8 +5,8 @@
 </template>
 
 <script setup lang="ts">
-import {useMutationObserver} from '@vueuse/core';
-import {Agentation} from 'agentation-vue3';
+import { useMutationObserver } from '@vueuse/core';
+import { Agentation } from 'agentation-vue3';
 import 'agentation-vue3/dist/style.css';
 
 const agentationRootRef = useTemplateRef<HTMLElement>('agentationRootRef');

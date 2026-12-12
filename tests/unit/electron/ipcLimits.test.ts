@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {normalizeBoundedString} from '@electron/utils/ipcLimits';
+import { describe, expect, it } from 'vitest';
+import { normalizeBoundedString } from '@electron/utils/ipcLimits';
 
 describe('ipcLimits', () => {
     it('rejects missing, empty, and oversized strings', () => {

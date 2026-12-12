@@ -1,5 +1,5 @@
-import type {BrowserWindow, WebContents} from 'electron';
-import {AGENT_PLATFORM_FEATURE, type IAgentEventMap} from '@contracts/agentPlatformFeature';
+import type { BrowserWindow, WebContents } from 'electron';
+import { AGENT_PLATFORM_FEATURE, type IAgentEventMap } from '@contracts/agentPlatformFeature';
 
 type TAgentRendererEventChannel = Extract<keyof IAgentEventMap, string>;
 const eventChannels = AGENT_PLATFORM_FEATURE.eventChannels;

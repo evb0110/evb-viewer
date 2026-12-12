@@ -1,5 +1,5 @@
-import {describe, expect, it, vi} from 'vitest';
-import {measureOperationPhase} from '@contracts/measureOperationPhase';
+import { describe, expect, it, vi } from 'vitest';
+import { measureOperationPhase } from '@contracts/measureOperationPhase';
 
 describe('measureOperationPhase', () => {
     it('does not let measurement reporting replace the operation outcome', async () => {

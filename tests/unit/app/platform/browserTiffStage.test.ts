@@ -1,8 +1,8 @@
-import {readFileSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {createHash} from 'node:crypto';
-import {inflateSync} from 'node:zlib';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { inflateSync } from 'node:zlib';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as UTIF from 'utif';
 import {
     BROWSER_RASTER_IO_WASM_PATH,
@@ -30,13 +30,16 @@ import {
     type IBrowserTiffStageClient,
 } from '@app/platform/browser-api/browserTiffExportWorkerClient';
 import * as browserTiffExportWorkerClient from '@app/platform/browser-api/browserTiffExportWorkerClient';
-import {createBrowserImageExportCapability, exportRenderedPagesAsTiff} from '@app/platform/browser-api/createBrowserImageExportCapability';
+import {
+    createBrowserImageExportCapability,
+    exportRenderedPagesAsTiff,
+} from '@app/platform/browser-api/createBrowserImageExportCapability';
 import * as loadBrowserPdfDocumentModule from '@app/platform/browser-api/loadBrowserPdfDocument';
 import * as createDjvuWorkerFromPathModule from '@app/platform/browser-api/createDjvuWorkerFromPath';
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 import * as browserFilePickerAdapter from '@app/platform/browser-api/browserFilePickerAdapter';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requirePageNumber } from '@contracts/pageNumbers';
 
 const rasterIoWasmBytes = new Uint8Array(readFileSync(resolve(process.cwd(), 'public/wasm/evb-raster-io.wasm')));
 const rasterIoWasmModule = new WebAssembly.Module(rasterIoWasmBytes);
@@ -60,7 +63,7 @@ class InMemoryOpfsDirectory implements ISeekableOpfsDirectoryHandle {
 
     public constructor(
         private readonly options: IInMemoryOpfsOptions = {},
-        private readonly state = {totalWrittenBytes: 0, openHandles: 0},
+        private readonly state = { totalWrittenBytes: 0, openHandles: 0 },
     ) {}
 
     public get openHandleCount() {
@@ -95,14 +98,14 @@ class InMemoryOpfsDirectory implements ISeekableOpfsDirectoryHandle {
 
     public async *entries(): AsyncIterable<[string, ISeekableOpfsDirectoryEntry]> {
         for (const name of this.directories.keys()) {
-            yield [name, {kind: 'directory', name}];
+            yield [name, { kind: 'directory', name }];
         }
         for (const name of this.files.keys()) {
-            yield [name, {kind: 'file', name}];
+            yield [name, { kind: 'file', name }];
         }
     }
 
-    public async getDirectoryHandle(name: string, options?: {create?: boolean}): Promise<InMemoryOpfsDirectory> {
+    public async getDirectoryHandle(name: string, options?: { create?: boolean }): Promise<InMemoryOpfsDirectory> {
         let dir = this.directories.get(name);
         if (!dir) {
             if (!options?.create) {
@@ -114,13 +117,13 @@ class InMemoryOpfsDirectory implements ISeekableOpfsDirectoryHandle {
         return dir;
     }
 
-    public async getFileHandle(name: string, options?: {create?: boolean}): Promise<ISeekableOpfsFileHandle> {
+    public async getFileHandle(name: string, options?: { create?: boolean }): Promise<ISeekableOpfsFileHandle> {
         let entry = this.files.get(name);
         if (!entry) {
             if (!options?.create) {
                 throw new DOMException(`File ${name} not found`, 'NotFoundError');
             }
-            entry = {bytes: new Uint8Array(0), locked: false, pendingLockReleaseAttempts: 0};
+            entry = { bytes: new Uint8Array(0), locked: false, pendingLockReleaseAttempts: 0 };
             this.files.set(name, entry);
         }
         const dirOptions = this.options;
@@ -134,7 +137,7 @@ class InMemoryOpfsDirectory implements ISeekableOpfsDirectoryHandle {
                 }
                 const copy = new Uint8Array(fileEntry.bytes.byteLength);
                 copy.set(fileEntry.bytes);
-                return new File([copy], name, {type: 'image/tiff'});
+                return new File([copy], name, { type: 'image/tiff' });
             },
             async createSyncAccessHandle(): Promise<ISeekableOpfsSyncAccessHandle> {
                 if (fileEntry.locked) {
@@ -144,7 +147,7 @@ class InMemoryOpfsDirectory implements ISeekableOpfsDirectoryHandle {
                 dirState.openHandles += 1;
                 let closed = false;
                 return {
-                    write(buffer: BufferSource, writeOptions?: {at?: number}) {
+                    write(buffer: BufferSource, writeOptions?: { at?: number }) {
                         if (closed) {
                             throw new DOMException('Sync access handle is closed', 'InvalidStateError');
                         }
@@ -200,7 +203,7 @@ class InMemoryOpfsDirectory implements ISeekableOpfsDirectoryHandle {
         };
     }
 
-    public async removeEntry(name: string, options?: {recursive?: boolean}): Promise<void> {
+    public async removeEntry(name: string, options?: { recursive?: boolean }): Promise<void> {
         const file = this.files.get(name);
         if (file) {
             if (file.locked) {
@@ -281,7 +284,7 @@ function decodeClassicDeflateTiffIndependently(bytes: Uint8Array): IDecodedClass
         expect(ifdOffset % 2).toBe(0);
 
         const count = view.getUint16(ifdOffset, false);
-        const tags = new Map<number, {type: number; count: number; valueOffset: number; entryOffset: number}>();
+        const tags = new Map<number, { type: number; count: number; valueOffset: number; entryOffset: number }>();
         let prevTag = -1;
         for (let i = 0; i < count; i += 1) {
             const entryOffset = ifdOffset + 2 + i * 12;
@@ -303,7 +306,7 @@ function decodeClassicDeflateTiffIndependently(bytes: Uint8Array): IDecodedClass
             if (entry.count === 1) {
                 return [entry.valueOffset];
             }
-            return Array.from({length: entry.count}, (_, i) => view.getUint32(entry.valueOffset + i * 4, false));
+            return Array.from({ length: entry.count }, (_, i) => view.getUint32(entry.valueOffset + i * 4, false));
         };
         const readRational = (tag: number) => {
             const offset = tags.get(tag)!.valueOffset;
@@ -313,7 +316,7 @@ function decodeClassicDeflateTiffIndependently(bytes: Uint8Array): IDecodedClass
         const width = readLong(256);
         const height = readLong(257);
         const bpsOffset = tags.get(258)!.valueOffset;
-        const bitsPerSample = Array.from({length: 4}, (_, i) => view.getUint16(bpsOffset + i * 2, false));
+        const bitsPerSample = Array.from({ length: 4 }, (_, i) => view.getUint16(bpsOffset + i * 2, false));
         const compression = readShort(259);
         const stripOffsets = readLongArray(273);
         const samplesPerPixel = readShort(277);
@@ -403,8 +406,8 @@ function createStageClientBackedByOpfs(
         rootDirectory: root,
         sessionId: options.sessionId,
         compressStrip,
-        ...(options.maxPartByteLength === undefined ? {} : {maxPartByteLength: options.maxPartByteLength}),
-        ...(options.maxPageWorkspaceBytes === undefined ? {} : {maxPageWorkspaceBytes: options.maxPageWorkspaceBytes}),
+        ...(options.maxPartByteLength === undefined ? {} : { maxPartByteLength: options.maxPartByteLength }),
+        ...(options.maxPageWorkspaceBytes === undefined ? {} : { maxPageWorkspaceBytes: options.maxPageWorkspaceBytes }),
     });
     let opened = false;
     const ensureOpen = async () => {
@@ -465,7 +468,7 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
     beforeEach(() => {
         resetBrowserRasterIoWasmForTests();
         registerReadyBrowserRasterIoWasmModule(BROWSER_RASTER_IO_WASM_PATH, rasterIoWasmModule);
-        vi.stubGlobal('navigator', {locks: createInProcessLockManager()});
+        vi.stubGlobal('navigator', { locks: createInProcessLockManager() });
     });
 
     afterEach(() => {
@@ -487,9 +490,9 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
         // Page 2: 37x23 (single-strip: inline StripOffsets/StripByteCounts) with fractional DPI 150.5x300.25.
         const page2Rgba = makePatternRgba(37, 23, 2);
 
-        const r1 = await session.appendPage({width: 500, height: 300, dpiX: 240, dpiY: 360, rgba: page1Rgba});
+        const r1 = await session.appendPage({ width: 500, height: 300, dpiX: 240, dpiY: 360, rgba: page1Rgba });
         expect(r1.completedPart).toBeNull();
-        const r2 = await session.appendPage({width: 37, height: 23, dpiX: 150.5, dpiY: 300.25, rgba: page2Rgba});
+        const r2 = await session.appendPage({ width: 37, height: 23, dpiX: 150.5, dpiY: 300.25, rgba: page2Rgba });
         expect(r2.completedPart).toBeNull();
 
         const finished = await session.finish();
@@ -567,14 +570,14 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
                 compressStrip: compress,
             });
             await probeSession.open();
-            await probeSession.appendPage({width: page.width, height: page.height, rgba: page.rgba});
+            await probeSession.appendPage({ width: page.width, height: page.height, rgba: page.rgba });
             const probePart = (await probeSession.finish()).completedPart!;
             await probeSession.cleanup();
             maxSinglePageBytes = Math.max(maxSinglePageBytes, probePart.byteLength);
         }
         const splitLimit = maxSinglePageBytes + 64;
 
-        const capturedFiles: Array<{fileName: string; bytes: Uint8Array; isHandle: boolean}> = [];
+        const capturedFiles: Array<{ fileName: string; bytes: Uint8Array; isHandle: boolean }> = [];
         let refSeq = 0;
         const createSpy = vi.spyOn(browserDocumentStore, 'createStoredDocument').mockImplementation(async (name) => {
             refSeq += 1;
@@ -607,13 +610,13 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
                 pages.slice(0, 2),
                 async (pageNumber) => {
                     const p = pages.find((x) => x.pageNumber === pageNumber)!;
-                    return {width: p.width, height: p.height, rgba: p.rgba};
+                    return { width: p.width, height: p.height, rgba: p.rgba };
                 },
-                {kind: 'download'},
+                { kind: 'download' },
                 'book.tif',
                 undefined,
                 {
-                    openStageClient: async () => createStageClientBackedByOpfs(onePartRoot, compress, {sessionId: 'one-part'}),
+                    openStageClient: async () => createStageClientBackedByOpfs(onePartRoot, compress, { sessionId: 'one-part' }),
                 },
             );
             expect(onePartResult.success).toBe(true);
@@ -629,7 +632,7 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
             const splitRoot = new InMemoryOpfsDirectory();
             const directoryEntries = new Map<string, FileSystemFileHandle>();
             const mockDirectory = {
-                getFileHandle: vi.fn(async (name: string, opts?: {create?: boolean}) => {
+                getFileHandle: vi.fn(async (name: string, opts?: { create?: boolean }) => {
                     let existing = directoryEntries.get(name);
                     if (!existing) {
                         if (!opts?.create) {
@@ -653,9 +656,9 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
                 pages,
                 async (pageNumber) => {
                     const p = pages.find((x) => x.pageNumber === pageNumber)!;
-                    return {width: p.width, height: p.height, rgba: p.rgba};
+                    return { width: p.width, height: p.height, rgba: p.rgba };
                 },
-                {kind: 'directory', directory: mockDirectory},
+                { kind: 'directory', directory: mockDirectory },
                 'book.tif',
                 undefined,
                 {
@@ -693,9 +696,9 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
                 pages,
                 async (pageNumber) => {
                     const p = pages.find((x) => x.pageNumber === pageNumber)!;
-                    return {width: p.width, height: p.height, rgba: p.rgba};
+                    return { width: p.width, height: p.height, rgba: p.rgba };
                 },
-                {kind: 'download'},
+                { kind: 'download' },
                 'book.tif',
                 undefined,
                 {
@@ -740,7 +743,7 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
             maxPartByteLength: 64,
         });
         await limitSession.open();
-        await expect(limitSession.appendPage({width: 64, height: 64, rgba})).rejects.toBeInstanceOf(BrowserTiffSinglePageLimitError);
+        await expect(limitSession.appendPage({ width: 64, height: 64, rgba })).rejects.toBeInstanceOf(BrowserTiffSinglePageLimitError);
         await limitSession.cleanup();
         expect(limitRoot.openHandleCount).toBe(0);
         expect(limitRoot.hasAnyFiles()).toBe(false);
@@ -754,7 +757,7 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
             maxPageWorkspaceBytes: 1024,
         });
         await budgetSession.open();
-        await expect(budgetSession.appendPage({width: 64, height: 64, rgba})).rejects.toBeInstanceOf(BrowserTiffPageBudgetError);
+        await expect(budgetSession.appendPage({ width: 64, height: 64, rgba })).rejects.toBeInstanceOf(BrowserTiffPageBudgetError);
         await budgetSession.cleanup();
         expect(budgetRoot.openHandleCount).toBe(0);
         expect(budgetRoot.hasAnyFiles()).toBe(false);
@@ -766,31 +769,31 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
         const rgba = makePatternRgba(128, 128, 3);
 
         // 1. QuotaExceededError during write.
-        const quotaRoot = new InMemoryOpfsDirectory({quotaBytes: 256});
+        const quotaRoot = new InMemoryOpfsDirectory({ quotaBytes: 256 });
         const quotaSession = new BrowserTiffStageSession({
             rootDirectory: quotaRoot,
             sessionId: 'quota-hit',
             compressStrip: compress,
         });
         await quotaSession.open();
-        await expect(quotaSession.appendPage({width: 128, height: 128, rgba})).rejects.toMatchObject({name: 'QuotaExceededError'});
+        await expect(quotaSession.appendPage({ width: 128, height: 128, rgba })).rejects.toMatchObject({ name: 'QuotaExceededError' });
         await quotaSession.cleanup();
         expect(quotaRoot.openHandleCount).toBe(0);
         expect(quotaRoot.hasAnyFiles()).toBe(false);
 
         // 2. Failed syncHandle.close() -> surfaces BrowserTiffStageCloseError, then K1 retry confirms lock release & deletion.
-        const closeFailRoot = new InMemoryOpfsDirectory({failClose: true, releaseLockedAfterRemoveAttempts: 3});
+        const closeFailRoot = new InMemoryOpfsDirectory({ failClose: true, releaseLockedAfterRemoveAttempts: 3 });
         const closeFailSession = new BrowserTiffStageSession({
             rootDirectory: closeFailRoot,
             sessionId: 'close-fail',
             compressStrip: compress,
         });
         await closeFailSession.open();
-        await closeFailSession.appendPage({width: 128, height: 128, rgba});
+        await closeFailSession.appendPage({ width: 128, height: 128, rgba });
         await expect(closeFailSession.finish()).rejects.toBeInstanceOf(BrowserTiffStageCloseError);
         await expect(closeFailSession.cleanup()).rejects.toBeInstanceOf(BrowserTiffStageCloseError);
         // Simulate K1 host retry after worker termination releases the exclusive locks.
-        await removeOpfsTiffStageSession(closeFailRoot, 'close-fail', {maxAttempts: 5, baseDelayMs: 1});
+        await removeOpfsTiffStageSession(closeFailRoot, 'close-fail', { maxAttempts: 5, baseDelayMs: 1 });
         expect(closeFailRoot.hasAnyLockedEntries()).toBe(false);
         expect(closeFailRoot.hasAnyFiles()).toBe(false);
 
@@ -812,9 +815,9 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
                     if (pageNumber === 2) {
                         controller.abort(new DOMException('User canceled', 'AbortError'));
                     }
-                    return {width: 32, height: 32, rgba: makePatternRgba(32, 32, pageNumber)};
+                    return { width: 32, height: 32, rgba: makePatternRgba(32, 32, pageNumber) };
                 },
-                {kind: 'download'},
+                { kind: 'download' },
                 'cancel.tif',
                 undefined,
                 {
@@ -826,7 +829,7 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
                         }),
                 },
             ),
-        ).rejects.toMatchObject({name: 'AbortError'});
+        ).rejects.toMatchObject({ name: 'AbortError' });
         expect(cancelRoot.openHandleCount).toBe(0);
         expect(cancelRoot.hasAnyFiles()).toBe(false);
 
@@ -846,12 +849,13 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
             await expect(
                 exportRenderedPagesAsTiff(
                     descriptors.slice(0, 1),
-                    async () => ({width: 32, height: 32, rgba: makePatternRgba(32, 32, 5)}),
-                    {kind: 'download'},
+                    async () => ({ width: 32, height: 32, rgba: makePatternRgba(32, 32, 5) }),
+                    { kind: 'download' },
                     'fail-close.tif',
                     undefined,
                     {
-                        openStageClient: async () => createStageClientBackedByOpfs(sinkCloseRoot, compress, {sessionId: 'sink-close-fail'}),
+                        openStageClient: async () =>
+                            createStageClientBackedByOpfs(sinkCloseRoot, compress, { sessionId: 'sink-close-fail' }),
                     },
                 ),
             ).rejects.toThrow('Simulated destination close failure');
@@ -862,9 +866,9 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
             // Handle destination failed close also removes empty directory entry and OPFS stage.
             const handleCloseRoot = new InMemoryOpfsDirectory();
             const entries = new Map<string, FileSystemFileHandle>();
-            const emptyFile = new File([], 'fail-handle.tif', {lastModified: 12345});
+            const emptyFile = new File([], 'fail-handle.tif', { lastModified: 12345 });
             const mockDir = {
-                getFileHandle: vi.fn(async (name: string, opts?: {create?: boolean}) => {
+                getFileHandle: vi.fn(async (name: string, opts?: { create?: boolean }) => {
                     let existing = entries.get(name);
                     if (!existing) {
                         if (!opts?.create) {
@@ -887,13 +891,13 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
             await expect(
                 exportRenderedPagesAsTiff(
                     descriptors.slice(0, 1),
-                    async () => ({width: 32, height: 32, rgba: makePatternRgba(32, 32, 6)}),
-                    {kind: 'directory', directory: mockDir},
+                    async () => ({ width: 32, height: 32, rgba: makePatternRgba(32, 32, 6) }),
+                    { kind: 'directory', directory: mockDir },
                     'fail-handle.tif',
                     undefined,
                     {
                         openStageClient: async () =>
-                            createStageClientBackedByOpfs(handleCloseRoot, compress, {sessionId: 'handle-close-fail'}),
+                            createStageClientBackedByOpfs(handleCloseRoot, compress, { sessionId: 'handle-close-fail' }),
                     },
                 ),
             ).rejects.toThrow('Simulated destination close failure');
@@ -939,11 +943,11 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
         try {
             const result = await exportRenderedPagesAsTiff(
                 descriptors,
-                async (pageNumber) => ({width: 16, height: 12, rgba: pages.get(pageNumber)!}),
-                {kind: 'download'},
+                async (pageNumber) => ({ width: 16, height: 12, rgba: pages.get(pageNumber)! }),
+                { kind: 'download' },
                 'fallback.tif',
                 undefined,
-                {openStageClient: async () => null},
+                { openStageClient: async () => null },
             );
             expect(result.success).toBe(true);
             const frames = UTIF.decode(outputBytes);
@@ -974,13 +978,13 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
             compressStrip: compress,
         });
         await activeSession.open();
-        await activeSession.appendPage({width: 32, height: 24, rgba: makePatternRgba(32, 24, 1)});
+        await activeSession.appendPage({ width: 32, height: 24, rgba: makePatternRgba(32, 24, 1) });
 
         // 2. Plant an unlocked abandoned session directory (simulating a crashed tab).
-        const stageRoot = await root.getDirectoryHandle(BROWSER_TIFF_STAGE_ROOT_DIR, {create: true});
-        const abandonedDir = await stageRoot.getDirectoryHandle('session-abandoned', {create: true});
-        await abandonedDir.getFileHandle(BROWSER_TIFF_STAGE_LOCK_FILE, {create: true});
-        await abandonedDir.getFileHandle('part-001.tif', {create: true});
+        const stageRoot = await root.getDirectoryHandle(BROWSER_TIFF_STAGE_ROOT_DIR, { create: true });
+        const abandonedDir = await stageRoot.getDirectoryHandle('session-abandoned', { create: true });
+        await abandonedDir.getFileHandle(BROWSER_TIFF_STAGE_LOCK_FILE, { create: true });
+        await abandonedDir.getFileHandle('part-001.tif', { create: true });
 
         // 3. Opening a second session reclaims the abandoned directory without touching the active sibling.
         const nextSession = new BrowserTiffStageSession({
@@ -1013,11 +1017,12 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
 
     it('falls back only on positive unavailability (available: false) and propagates quota/staging and post-scratch cleanup failures (S5)', async () => {
         type TStartReply =
-            {ok: true; available: boolean; createdScratch?: boolean} | {ok: false; error: string; errorName?: string; errorCode?: string};
+            | { ok: true; available: boolean; createdScratch?: boolean }
+            | { ok: false; error: string; errorName?: string; errorCode?: string };
 
         const runWithMockWorker = async (
             startReply: TStartReply,
-            storageOptions: {failRemove?: boolean; failGetDirectory?: boolean} = {},
+            storageOptions: { failRemove?: boolean; failGetDirectory?: boolean } = {},
         ) => {
             let terminateCalls = 0;
             let removeEntryCalls = 0;
@@ -1027,15 +1032,15 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
                 public onmessageerror: ((this: Worker, event: MessageEvent) => unknown) | null = null;
 
                 public postMessage(message: unknown) {
-                    const req = message as {id?: number; type?: string};
+                    const req = message as { id?: number; type?: string };
                     if (typeof req?.id !== 'number') {
                         return;
                     }
                     queueMicrotask(() => {
                         if (req.type === 'start') {
-                            this.dispatchEvent(new MessageEvent('message', {data: {id: req.id, ...startReply}}));
+                            this.dispatchEvent(new MessageEvent('message', { data: { id: req.id, ...startReply } }));
                         } else if (req.type === 'cleanup') {
-                            this.dispatchEvent(new MessageEvent('message', {data: {id: req.id, ok: true}}));
+                            this.dispatchEvent(new MessageEvent('message', { data: { id: req.id, ok: true } }));
                         }
                     });
                 }
@@ -1079,36 +1084,43 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
             });
             try {
                 const client = await openBrowserTiffStageClient();
-                return {client, terminateCalls, removeEntryCalls};
+                return { client, terminateCalls, removeEntryCalls };
             } finally {
                 vi.unstubAllGlobals();
             }
         };
 
         // 1. Positive unavailability with no scratch created -> returns null cleanly even if OPFS getDirectory is blocked.
-        const unavailableNoScratch = await runWithMockWorker({ok: true, available: false, createdScratch: false}, {failGetDirectory: true});
+        const unavailableNoScratch = await runWithMockWorker(
+            { ok: true, available: false, createdScratch: false },
+            { failGetDirectory: true },
+        );
         expect(unavailableNoScratch.client).toBeNull();
         expect(unavailableNoScratch.terminateCalls).toBe(1);
         expect(unavailableNoScratch.removeEntryCalls).toBe(0);
 
         // 2. Positive unavailability after creating scratch -> verifies host cleanup, returns null if clean.
-        const unavailableWithScratchClean = await runWithMockWorker({ok: true, available: false, createdScratch: true});
+        const unavailableWithScratchClean = await runWithMockWorker({ ok: true, available: false, createdScratch: true });
         expect(unavailableWithScratchClean.client).toBeNull();
         expect(unavailableWithScratchClean.removeEntryCalls).toBe(1);
 
         // 3. Positive unavailability after creating scratch when host cleanup fails -> preserves cleanup error!
-        await expect(runWithMockWorker({ok: true, available: false, createdScratch: true}, {failRemove: true})).rejects.toThrow(
+        await expect(runWithMockWorker({ ok: true, available: false, createdScratch: true }, { failRemove: true })).rejects.toThrow(
             'Host OPFS cleanup failed',
         );
 
         // 4. QuotaExceededError on start -> propagates QuotaExceededError instead of falling back to null!
-        await expect(runWithMockWorker({ok: false, error: 'OPFS quota exceeded', errorName: 'QuotaExceededError'})).rejects.toMatchObject({
-            name: 'QuotaExceededError',
-            message: 'OPFS quota exceeded',
-        });
+        await expect(runWithMockWorker({ ok: false, error: 'OPFS quota exceeded', errorName: 'QuotaExceededError' })).rejects.toMatchObject(
+            {
+                name: 'QuotaExceededError',
+                message: 'OPFS quota exceeded',
+            },
+        );
 
         // 5. Unexpected staging error on start -> propagates instead of falling back to null!
-        await expect(runWithMockWorker({ok: false, error: 'Short OPFS write at offset 0'})).rejects.toThrow('Short OPFS write at offset 0');
+        await expect(runWithMockWorker({ ok: false, error: 'Short OPFS write at offset 0' })).rejects.toThrow(
+            'Short OPFS write at offset 0',
+        );
     });
 
     it('propagates AbortSignal cancellation through production PDF and DjVu exportPdfToMultiPageTiff entry points without publishing (S3)', async () => {
@@ -1129,11 +1141,11 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
                 sessionId: 'prod-cancel-session',
                 appendPage: async () => {
                     opts?.signal?.throwIfAborted();
-                    return {completedPart: null};
+                    return { completedPart: null };
                 },
                 finish: async () => {
                     opts?.signal?.throwIfAborted();
-                    return {completedPart: null};
+                    return { completedPart: null };
                 },
                 copyStagedPartToSink: async () => 0,
                 removePart: async () => undefined,
@@ -1150,17 +1162,17 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
         const loadPdfSpy = vi.spyOn(loadBrowserPdfDocumentModule, 'loadBrowserPdfDocument').mockResolvedValue({
             numPages: 2,
             getPage: vi.fn(async (pageNumber: number) => ({
-                getViewport: ({scale}: {scale: number}) => ({width: 16 * scale, height: 16 * scale}),
+                getViewport: ({ scale }: { scale: number }) => ({ width: 16 * scale, height: 16 * scale }),
                 getSourceDpi: async () => null,
                 render: () => {
                     if (pageNumber === 2) {
                         pdfController.abort(new DOMException('Workspace disposed', 'AbortError'));
                     }
-                    return {promise: Promise.resolve()};
+                    return { promise: Promise.resolve() };
                 },
                 cleanup: () => undefined,
             })),
-            loadingTask: {destroy: vi.fn(async () => undefined)},
+            loadingTask: { destroy: vi.fn(async () => undefined) },
         } as unknown as Awaited<ReturnType<typeof loadBrowserPdfDocumentModule.loadBrowserPdfDocument>>);
 
         const createDjvuSpy = vi.spyOn(createDjvuWorkerFromPathModule, 'createDjvuWorkerFromPath').mockResolvedValue({
@@ -1168,17 +1180,17 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
                 if (pageNumber === 2) {
                     djvuController.abort(new DOMException('Workspace disposed', 'AbortError'));
                 }
-                return {width: 16, height: 16, bytes: new Uint8Array(16 * 16 * 4)};
+                return { width: 16, height: 16, bytes: new Uint8Array(16 * 16 * 4) };
             }),
             terminate: djvuTerminate,
         } as unknown as Awaited<ReturnType<typeof createDjvuWorkerFromPathModule.createDjvuWorkerFromPath>>);
         const djvuSizesSpy = vi.spyOn(createDjvuWorkerFromPathModule, 'getDjvuWorkerPageSizes').mockResolvedValue([
-            {width: 16, height: 16, dpi: 150},
-            {width: 16, height: 16, dpi: 150},
+            { width: 16, height: 16, dpi: 150 },
+            { width: 16, height: 16, dpi: 150 },
         ]);
 
         const fakeContext = {
-            getImageData: (_x: number, _y: number, w: number, h: number) => ({data: new Uint8ClampedArray(w * h * 4)}),
+            getImageData: (_x: number, _y: number, w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) }),
         };
         vi.stubGlobal('document', {
             createElement: () => ({
@@ -1196,7 +1208,7 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
                 capability.exportPdfToMultiPageTiff(docRef, [requirePageNumber(1), requirePageNumber(2)], undefined, 'pdf', {
                     signal: pdfController.signal,
                 }),
-            ).rejects.toMatchObject({name: 'AbortError'});
+            ).rejects.toMatchObject({ name: 'AbortError' });
             expect(observedSignals[0]).toBe(pdfController.signal);
             expect(disposeCalls).toBe(1);
             expect(sinkSpy).not.toHaveBeenCalled();
@@ -1207,7 +1219,7 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
                 capability.exportPdfToMultiPageTiff(docRef, [requirePageNumber(1), requirePageNumber(2)], undefined, 'djvu', {
                     signal: djvuController.signal,
                 }),
-            ).rejects.toMatchObject({name: 'AbortError'});
+            ).rejects.toMatchObject({ name: 'AbortError' });
             expect(observedSignals[1]).toBe(djvuController.signal);
             expect(disposeCalls).toBe(2);
             expect(djvuTerminate).toHaveBeenCalled();
@@ -1233,7 +1245,7 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
             sessionId: 'session-no-locks',
             compressStrip: () => new Uint8Array(1),
         });
-        await expect(session.open()).rejects.toMatchObject({name: 'NotSupportedError'});
+        await expect(session.open()).rejects.toMatchObject({ name: 'NotSupportedError' });
         expect(session.hasCreatedScratch).toBe(false);
         expect(root.hasAnyFiles()).toBe(false);
     });
@@ -1268,24 +1280,24 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
         const loadPdfSpy = vi.spyOn(loadBrowserPdfDocumentModule, 'loadBrowserPdfDocument').mockResolvedValue({
             numPages: 1,
             getPage: vi.fn(async () => ({
-                getViewport: ({scale}: {scale: number}) => ({width: 2 * scale, height: 2 * scale}),
+                getViewport: ({ scale }: { scale: number }) => ({ width: 2 * scale, height: 2 * scale }),
                 getSourceDpi: async () => null,
-                render: () => ({promise: Promise.resolve()}),
+                render: () => ({ promise: Promise.resolve() }),
                 cleanup: vi.fn(),
             })),
-            loadingTask: {destroy: vi.fn(async () => undefined)},
+            loadingTask: { destroy: vi.fn(async () => undefined) },
         } as unknown as Awaited<ReturnType<typeof loadBrowserPdfDocumentModule.loadBrowserPdfDocument>>);
         const fakeContext = {
             fillStyle: '#ffffff',
             fillRect: vi.fn(),
-            getImageData: () => ({data: new Uint8ClampedArray(2 * 2 * 4)}),
+            getImageData: () => ({ data: new Uint8ClampedArray(2 * 2 * 4) }),
         };
         vi.stubGlobal('document', {
             createElement: () => ({
                 width: 2,
                 height: 2,
                 getContext: () => fakeContext,
-                toBlob: (cb: (blob: Blob | null) => void) => cb(new Blob([Uint8Array.of(137, 80, 78, 71)], {type: 'image/png'})),
+                toBlob: (cb: (blob: Blob | null) => void) => cb(new Blob([Uint8Array.of(137, 80, 78, 71)], { type: 'image/png' })),
             }),
         });
         const onCommitStarted = vi.fn();
@@ -1300,7 +1312,7 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
             controller.abort(new DOMException('Canceled during write', 'AbortError'));
             allowWrite.resolve();
 
-            await expect(exporting).rejects.toMatchObject({name: 'AbortError'});
+            await expect(exporting).rejects.toMatchObject({ name: 'AbortError' });
             expect(writableAbort).toHaveBeenCalled();
             expect(writableClose).not.toHaveBeenCalled();
             expect(onCommitStarted).not.toHaveBeenCalled();
@@ -1326,7 +1338,7 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
             callOrder.push('loadPdf');
             throw new Error('should not load PDF when picker was dismissed');
         });
-        vi.stubGlobal('window', {showDirectoryPicker});
+        vi.stubGlobal('window', { showDirectoryPicker });
 
         try {
             const capability = createBrowserImageExportCapability();
@@ -1334,7 +1346,7 @@ describe('browser multi-page Deflate TIFF OPFS staging (W06-3)', () => {
                 totalPages: 500,
                 pinSource,
             });
-            expect(result).toEqual({success: false, canceled: true});
+            expect(result).toEqual({ success: false, canceled: true });
             expect(callOrder).toEqual(['picker']);
             expect(pinSource).not.toHaveBeenCalled();
             expect(loadPdfSpy).not.toHaveBeenCalled();

@@ -1,4 +1,4 @@
-import type {TBrand} from '@contracts/brand';
+import type { TBrand } from '@contracts/brand';
 
 export type TEpochMs = TBrand<number, 'EpochMs'>;
 export type TIsoTimestamp = TBrand<string, 'IsoTimestamp'>;

@@ -1,4 +1,4 @@
-import {useBrowserToolPanelPrewarm} from '@app/composables/useBrowserToolPanelPrewarm';
+import { useBrowserToolPanelPrewarm } from '@app/composables/useBrowserToolPanelPrewarm';
 import type {
     IPdfOptimizeCandidateResult,
     IPdfOptimizeDraftSample,
@@ -7,19 +7,19 @@ import type {
     IPdfOptimizeProgress,
     IPdfOptimizeResult,
 } from '@contracts/electronApiDocuments';
-import {PDF_OPTIMIZE_PREVIEW_MAX_BYTES} from '@contracts/electronApiDocuments';
-import {isStaleRevisionError} from '@contracts/documentMutationErrors';
-import type {IPdfOptimizeDraft, TPdfOptimizeDraftOptions} from '@app/types/pdfOptimizeDraft';
-import {createPdfOptimizeDraftEncoder} from './pdfOptimizeDraftEncoder';
-import {createRequestId} from '@contracts/shared';
-import type {TRequestId} from '@contracts/shared';
-import {resolvePdfOptimizeSettings} from '@pdf-core/pdfOptimization';
-import {getDocumentMenuCapability} from '@app/utils/platformDocuments';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getDocumentRefBaseName} from '@app/utils/documentRef';
-import {createRevealInFolderToastAction, REVEAL_TOAST_DURATION_MS} from '@app/utils/revealSavedFileInFolder';
-import {getErrorMessage} from '@app/utils/error';
-import {formatBytes} from '@app/utils/formatters';
+import { PDF_OPTIMIZE_PREVIEW_MAX_BYTES } from '@contracts/electronApiDocuments';
+import { isStaleRevisionError } from '@contracts/documentMutationErrors';
+import type { IPdfOptimizeDraft, TPdfOptimizeDraftOptions } from '@app/types/pdfOptimizeDraft';
+import { createPdfOptimizeDraftEncoder } from './pdfOptimizeDraftEncoder';
+import { createRequestId } from '@contracts/shared';
+import type { TRequestId } from '@contracts/shared';
+import { resolvePdfOptimizeSettings } from '@pdf-core/pdfOptimization';
+import { getDocumentMenuCapability } from '@app/utils/platformDocuments';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getDocumentRefBaseName } from '@app/utils/documentRef';
+import { createRevealInFolderToastAction, REVEAL_TOAST_DURATION_MS } from '@app/utils/revealSavedFileInFolder';
+import { getErrorMessage } from '@app/utils/error';
+import { formatBytes } from '@app/utils/formatters';
 import type {
     IOptimizedPdfCandidateSession,
     useWorkspaceSaveService,
@@ -109,7 +109,7 @@ export function readPdfOptimizeIneligibleReason(error: unknown): TPdfOptimizeIne
 }
 
 function imageByteShare(inspection: IPdfOptimizeInspection) {
-    const {bytesBreakdown} = inspection;
+    const { bytesBreakdown } = inspection;
     const images =
         bytesBreakdown.jpegImages + bytesBreakdown.flateOrRawImages + bytesBreakdown.monochromeImages + bytesBreakdown.otherImages;
     const total = images + bytesBreakdown.fonts + bytesBreakdown.contentStreams + bytesBreakdown.thumbnails + bytesBreakdown.other;
@@ -117,7 +117,7 @@ function imageByteShare(inspection: IPdfOptimizeInspection) {
 }
 
 type TDraftSource = NonNullable<TOptimizeSaveService['optimizeDraftSource']['value']>;
-type TDraftIntent = {id: number; options: TPdfOptimizeDraftOptions};
+type TDraftIntent = { id: number; options: TPdfOptimizeDraftOptions };
 interface IDraftWork {
     generation: number;
     source: TDraftSource;
@@ -134,7 +134,7 @@ interface IDraftWork {
 }
 
 export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveService, readEditState: () => string | null) => {
-    const {t, locale} = useTypedI18n();
+    const { t, locale } = useTypedI18n();
     const toast = useToast();
     const optimizeDialogOpen = ref(false);
     const presentedDialogCount = ref(0);
@@ -235,8 +235,8 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
             optimizeNotice.value = documentChangedNotice();
             return;
         }
-        BrowserLogger.warn('workspace', 'Could not render an Optimize PDF draft', {error});
-        optimizeDraft.value = {pageNumber: work.pageNumber, status: 'unavailable', frame: null};
+        BrowserLogger.warn('workspace', 'Could not render an Optimize PDF draft', { error });
+        optimizeDraft.value = { pageNumber: work.pageNumber, status: 'unavailable', frame: null };
     }
 
     async function runDraft(work: IDraftWork) {
@@ -253,9 +253,9 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
                     }
                     const frame =
                         sample && jpeg && sample.original.png.byteLength + jpeg.byteLength <= PDF_OPTIMIZE_PREVIEW_MAX_BYTES
-                            ? {sample: sample.original, jpeg}
+                            ? { sample: sample.original, jpeg }
                             : null;
-                    optimizeDraft.value = {pageNumber: work.pageNumber, status: frame ? 'ready' : 'unavailable', frame};
+                    optimizeDraft.value = { pageNumber: work.pageNumber, status: frame ? 'ready' : 'unavailable', frame };
                 } catch (error) {
                     publishDraftFailure(work, intent, error);
                 }
@@ -294,7 +294,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
         const pageNumber = samplePage && samplePage >= 1 && samplePage <= inspection.pageCount ? samplePage : 1;
         if (!draftWork) {
             const controller = new AbortController();
-            const {signal} = controller;
+            const { signal } = controller;
             draftWork = {
                 generation: optimizeSession.value,
                 source,
@@ -305,16 +305,16 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
                 sample: saveService
                     .capturePdfOptimizeDraftSample(source, pageNumber, signal)
                     .then((original) =>
-                        original && !signal.aborted ? {original, encode: createPdfOptimizeDraftEncoder(original, signal)} : null,
+                        original && !signal.aborted ? { original, encode: createPdfOptimizeDraftEncoder(original, signal) } : null,
                     ),
                 pending: null,
                 running: false,
             };
         }
-        draftWork.pending = {id: ++draftIntent, options};
+        draftWork.pending = { id: ++draftIntent, options };
         // The last frame of this page stays under the loading indicator until the new quality replaces it.
         const shown = optimizeDraft.value;
-        optimizeDraft.value = {pageNumber, status: 'loading', frame: shown?.pageNumber === pageNumber ? shown.frame : null};
+        optimizeDraft.value = { pageNumber, status: 'loading', frame: shown?.pageNumber === pageNumber ? shown.frame : null };
         if (optimizeNotice.value?.kind === 'documentChanged') {
             optimizeNotice.value = null;
         }
@@ -331,7 +331,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
                 optimizeNotice.value = documentChangedNotice();
             }
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
 
     async function loadInspection(generation: number) {
@@ -364,7 +364,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
             }
             const ineligibleReason = readPdfOptimizeIneligibleReason(error);
             if (!ineligibleReason) {
-                BrowserLogger.warn('workspace', 'Optimize PDF could not inspect the document', {error});
+                BrowserLogger.warn('workspace', 'Optimize PDF could not inspect the document', { error });
             }
             optimizeInspection.value = {
                 status: ineligibleReason ? 'ineligible' : 'error',
@@ -446,7 +446,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
     }
 
     /** Why a run made no candidate, and what to try instead. */
-    function describeDeclined(result: Exclude<IPdfOptimizeCandidateResult, {outcome: 'ready'}>, options: IPdfOptimizeOptions) {
+    function describeDeclined(result: Exclude<IPdfOptimizeCandidateResult, { outcome: 'ready' }>, options: IPdfOptimizeOptions) {
         if (result.outcome === 'invalid') {
             return {
                 kind: 'invalid',
@@ -479,7 +479,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
         }
         const maxImageDpi = inspection?.imageSummary.maxDpi ?? null;
         if (maxImageDpi !== null && settings.maxDpi !== null && maxImageDpi <= settings.maxDpi) {
-            return notice(t('optimizePdf.notice.imagesAlreadyLow', {dpi: settings.maxDpi}), 'openCustom');
+            return notice(t('optimizePdf.notice.imagesAlreadyLow', { dpi: settings.maxDpi }), 'openCustom');
         }
         // With no page re-encoded, the candidate is a structural rewrite of the
         // same content; its size says nothing useful.
@@ -551,7 +551,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
                 };
                 return;
             }
-            BrowserLogger.warn('workspace', 'Optimize PDF could not prepare an optimized copy', {error});
+            BrowserLogger.warn('workspace', 'Optimize PDF could not prepare an optimized copy', { error });
             optimizeNotice.value = {
                 kind: 'failed',
                 title: t('optimizePdf.notice.failedTitle'),
@@ -603,16 +603,16 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
             toast.add({
                 color: 'warning',
                 title: t('optimizePdf.adoptionFailedTitle'),
-                description: t('optimizePdf.adoptionFailedDescription', {name: getDocumentRefBaseName(result.path) ?? ''}),
-                ...(revealAction ? {duration: REVEAL_TOAST_DURATION_MS, actions: [revealAction]} : {}),
+                description: t('optimizePdf.adoptionFailedDescription', { name: getDocumentRefBaseName(result.path) ?? '' }),
+                ...(revealAction ? { duration: REVEAL_TOAST_DURATION_MS, actions: [revealAction] } : {}),
             });
             return;
         }
         toast.add({
             color: 'success',
             title: t('optimizePdf.successTitle'),
-            ...(sizes ? {description: t('optimizePdf.savedSizes', sizes)} : {}),
-            ...(revealAction ? {duration: REVEAL_TOAST_DURATION_MS, actions: [revealAction]} : {}),
+            ...(sizes ? { description: t('optimizePdf.savedSizes', sizes) } : {}),
+            ...(revealAction ? { duration: REVEAL_TOAST_DURATION_MS, actions: [revealAction] } : {}),
         });
     }
 
@@ -657,7 +657,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
                         break;
                 }
             } catch (error) {
-                BrowserLogger.warn('workspace', 'Saving the optimized PDF copy failed', {error});
+                BrowserLogger.warn('workspace', 'Saving the optimized PDF copy failed', { error });
                 if (generation === optimizeSession.value) {
                     optimizeNotice.value = {
                         kind: 'failed',

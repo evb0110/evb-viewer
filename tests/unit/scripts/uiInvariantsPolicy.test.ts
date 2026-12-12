@@ -1,11 +1,11 @@
-import {globSync, readFileSync} from 'node:fs';
-import {basename, join} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {NodeTypes, type ElementNode, type RootNode, type TemplateChildNode} from '@vue/compiler-dom';
+import { globSync, readFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { NodeTypes, type ElementNode, type RootNode, type TemplateChildNode } from '@vue/compiler-dom';
 import ts from 'typescript';
-import {beforeAll, describe, expect, it} from 'vitest';
-import {parse, type SFCDescriptor} from 'vue/compiler-sfc';
-import {READER_COMMAND_DESCRIPTORS} from '@contracts/readerCommands';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { parse, type SFCDescriptor } from 'vue/compiler-sfc';
+import { READER_COMMAND_DESCRIPTORS } from '@contracts/readerCommands';
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const ICON_TOKEN = /(?<![\w:$/-])(?:i-(?:ph|circle-flags)-|(?:ph|circle-flags|evb):)[a-z0-9-]+(?![\w:$/{.-])/gu;
@@ -22,7 +22,7 @@ const PRIMARY_LITERAL = /(['"`])primary\1/u;
 function readTemplateProp(element: ElementNode, name: string) {
     for (const prop of element.props) {
         if (prop.type === NodeTypes.ATTRIBUTE && prop.name === name) {
-            return {bound: false, text: prop.value?.content ?? ''};
+            return { bound: false, text: prop.value?.content ?? '' };
         }
         if (
             prop.type === NodeTypes.DIRECTIVE &&
@@ -31,7 +31,7 @@ function readTemplateProp(element: ElementNode, name: string) {
             prop.arg.isStatic &&
             prop.arg.content === name
         ) {
-            return {bound: true, text: prop.exp?.loc.source ?? ''};
+            return { bound: true, text: prop.exp?.loc.source ?? '' };
         }
     }
     return undefined;
@@ -96,7 +96,7 @@ function readRegisteredIcons() {
 describe('App UI policy', () => {
     let registeredIcons: ReturnType<typeof readRegisteredIcons>;
     let appSources: Array<[file: string, source: string]>;
-    let appSfcs: Array<{file: string; descriptor: SFCDescriptor; errors: ReturnType<typeof parse>['errors']}>;
+    let appSfcs: Array<{ file: string; descriptor: SFCDescriptor; errors: ReturnType<typeof parse>['errors'] }>;
 
     beforeAll(() => {
         registeredIcons = readRegisteredIcons();
@@ -108,18 +108,18 @@ describe('App UI policy', () => {
             .map((file) => [file, readFileSync(join(repoRoot, file), 'utf8')]);
         appSfcs = appSources
             .filter(([file]) => file.endsWith('.vue'))
-            .map(([file, source]) => ({file, ...parse(source, {filename: file, sourceMap: false})}));
+            .map(([file, source]) => ({ file, ...parse(source, { filename: file, sourceMap: false }) }));
     });
 
     it('registers every custom icon SVG and provides an SVG for every custom icon', () => {
-        const {custom} = registeredIcons;
-        const svgIcons = globSync('app/assets/icons/*.svg', {cwd: repoRoot}).map((file) => `evb:${basename(file, '.svg')}`);
+        const { custom } = registeredIcons;
+        const svgIcons = globSync('app/assets/icons/*.svg', { cwd: repoRoot }).map((file) => `evb:${basename(file, '.svg')}`);
 
         expect([...custom].sort()).toEqual(svgIcons.sort());
     });
 
     it('registers static app icons and the icons used by reader commands', () => {
-        const {bundled, custom} = registeredIcons;
+        const { bundled, custom } = registeredIcons;
         const registered = new Set([...bundled, ...custom]);
         const missing = new Set<string>();
         for (const [file, source] of appSources) {
@@ -131,7 +131,7 @@ describe('App UI policy', () => {
             }
         }
         // Reader menus derive i-ph-* classes from the same descriptor names used by the toolbar.
-        for (const [command, {icon}] of Object.entries(READER_COMMAND_DESCRIPTORS)) {
+        for (const [command, { icon }] of Object.entries(READER_COMMAND_DESCRIPTORS)) {
             if (!registered.has(icon)) {
                 missing.add(`packages/contracts/readerCommands.ts: ${command} uses ${icon}`);
             }
@@ -142,9 +142,9 @@ describe('App UI policy', () => {
 
     it('orders top-level Vue blocks as template, script, then style', () => {
         const outOfOrder: string[] = [];
-        for (const {file, descriptor, errors} of appSfcs) {
+        for (const { file, descriptor, errors } of appSfcs) {
             expect(errors, file).toEqual([]);
-            const {template, script, scriptSetup, styles} = descriptor;
+            const { template, script, scriptSetup, styles } = descriptor;
             const scripts = [script, scriptSetup].filter((block) => block !== null).sort((a, b) => a.loc.start.offset - b.loc.start.offset);
             const blocks = [template, ...scripts, ...styles].filter((block) => block !== null);
             const starts = blocks.map((block) => block.loc.start.offset);
@@ -158,7 +158,7 @@ describe('App UI policy', () => {
 
     it('keeps the accent off pressed toggles and checked switches', () => {
         expect(
-            appSfcs.flatMap(({file, descriptor}) => collectAccentedToggles(file, descriptor.template?.ast)),
+            appSfcs.flatMap(({ file, descriptor }) => collectAccentedToggles(file, descriptor.template?.ast)),
             ACCENT_TOGGLE_FIX,
         ).toEqual([]);
     });
@@ -180,7 +180,7 @@ describe('App UI policy', () => {
             '    <UButton role="radio" :aria-checked="on" color="primary" />',
             '</template>',
         ].join('\n');
-        const {descriptor} = parse(fixture, {filename: 'fixture.vue', sourceMap: false});
+        const { descriptor } = parse(fixture, { filename: 'fixture.vue', sourceMap: false });
 
         expect(collectAccentedToggles('fixture.vue', descriptor.template?.ast)).toEqual([
             'fixture.vue:2 <UButton> color=primary',

@@ -1,7 +1,7 @@
-import {vi} from 'vitest';
-import {createApp, defineComponent, nextTick, ref} from 'vue';
-import type {App, VNode} from 'vue';
-import type {IDocumentSearchSession} from '@app/modules/document-viewer/search/documentSearch';
+import { vi } from 'vitest';
+import { createApp, defineComponent, nextTick, ref } from 'vue';
+import type { App, VNode } from 'vue';
+import type { IDocumentSearchSession } from '@app/modules/document-viewer/search/documentSearch';
 
 /**
  * Shared mounting machinery for the source sidebar: an inert search session,
@@ -67,7 +67,7 @@ export async function mountDocumentSidebarHost(
 ): Promise<IMountedDocumentSidebarHost> {
     const host = document.createElement('div');
     document.body.append(host);
-    const app = createApp(defineComponent({setup: () => render}));
+    const app = createApp(defineComponent({ setup: () => render }));
     configureApp?.(app);
     app.mount(host);
     await nextTick();

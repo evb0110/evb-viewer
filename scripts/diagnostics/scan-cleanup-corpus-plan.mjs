@@ -16,7 +16,7 @@ export function resolveFixturePages(fixture) {
     ) {
         throw new Error(`Invalid pageRange for fixture "${String(fixture.id)}"`);
     }
-    return Array.from({length: range.to - range.from + 1}, (_, index) => range.from + index);
+    return Array.from({ length: range.to - range.from + 1 }, (_, index) => range.from + index);
 }
 
 function normalizedSpan(start, end, total) {
@@ -99,10 +99,10 @@ export function reusablePagePlan(analysis, previewOutputs, analysisDimensions) {
                 ? 'page-with-offcut'
                 : 'auto';
     return {
-        ...(automaticSplit === undefined ? {} : {automaticSplit}),
-        ...(Object.keys(automaticContentBoxes).length === 0 ? {} : {automaticContentBoxes}),
-        ...(Object.keys(automaticSkewDegrees).length === 0 ? {} : {automaticSkewDegrees}),
-        ...(Object.keys(resolvedTextToneDiagnostics).length === 0 ? {} : {resolvedTextToneDiagnostics}),
+        ...(automaticSplit === undefined ? {} : { automaticSplit }),
+        ...(Object.keys(automaticContentBoxes).length === 0 ? {} : { automaticContentBoxes }),
+        ...(Object.keys(automaticSkewDegrees).length === 0 ? {} : { automaticSkewDegrees }),
+        ...(Object.keys(resolvedTextToneDiagnostics).length === 0 ? {} : { resolvedTextToneDiagnostics }),
         layout,
     };
 }

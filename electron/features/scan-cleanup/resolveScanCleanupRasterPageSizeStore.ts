@@ -1,7 +1,10 @@
-import type {IPdfPageSizeCallerContext, IPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
-import type {IRetainedDocument, IScanCleanupRasterDependencies} from '@electron/features/scan-cleanup/scanCleanupRasterRetentionContracts';
-import {logScanCleanupMessage} from '@electron/features/scan-cleanup/scanCleanupRasterRetentionIo';
-import type {IJobBrokerRunContext} from '@electron/resources/jobBroker';
+import type { IPdfPageSizeCallerContext, IPdfPageSizeStore } from '@electron/pdf/pdfPageSizes';
+import type {
+    IRetainedDocument,
+    IScanCleanupRasterDependencies,
+} from '@electron/features/scan-cleanup/scanCleanupRasterRetentionContracts';
+import { logScanCleanupMessage } from '@electron/features/scan-cleanup/scanCleanupRasterRetentionIo';
+import type { IJobBrokerRunContext } from '@electron/resources/jobBroker';
 
 export async function resolveScanCleanupRasterPageSizeStore(input: {
     dependencies: IScanCleanupRasterDependencies;
@@ -15,7 +18,7 @@ export async function resolveScanCleanupRasterPageSizeStore(input: {
     currentGeneration: () => number;
     observePageSizeStore: (document: IRetainedDocument, store: IPdfPageSizeStore) => IPdfPageSizeStore;
 }): Promise<IPdfPageSizeStore> {
-    const {dependencies, document, signal} = input;
+    const { dependencies, document, signal } = input;
     signal.throwIfAborted();
     const effectiveSignal = input.probeSignal ?? document.lifetime.signal;
     effectiveSignal.throwIfAborted();
@@ -37,8 +40,8 @@ export async function resolveScanCleanupRasterPageSizeStore(input: {
         pdfPageOpsBinary,
         tempDir,
         signal: effectiveSignal,
-        ...(input.brokerRun === undefined ? {} : {brokerRun: input.brokerRun}),
-        ...(input.resolveCallerContext === undefined ? {} : {resolveCallerContext: input.resolveCallerContext}),
+        ...(input.brokerRun === undefined ? {} : { brokerRun: input.brokerRun }),
+        ...(input.resolveCallerContext === undefined ? {} : { resolveCallerContext: input.resolveCallerContext }),
         log: logScanCleanupMessage,
     });
     if (effectiveSignal.aborted || isStale()) {

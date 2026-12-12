@@ -1,11 +1,11 @@
-import {execFile} from 'node:child_process';
-import {promisify} from 'node:util';
-import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {dirname, join, resolve} from 'node:path';
-import {tmpdir} from 'node:os';
-import {fileURLToPath} from 'node:url';
-import {describe, expect, it} from 'vitest';
-import {rotateBitmapValues} from '@scripts/diagnostics/scan-cleanup-word-loss-audit.mjs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { rotateBitmapValues } from '@scripts/diagnostics/scan-cleanup-word-loss-audit.mjs';
 
 const execFileAsync = promisify(execFile);
 const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -350,7 +350,7 @@ function buildNonlinearMapping(variant: 'folded' | 'loss' | 'noninvertible' | 'o
             y: 80,
         };
     } else if (variant === 'noninvertible') {
-        mapping.sourceToOutput[1] = {...mapping.sourceToOutput[0]!};
+        mapping.sourceToOutput[1] = { ...mapping.sourceToOutput[0]! };
     }
     return mapping;
 }
@@ -366,8 +366,8 @@ interface ISplitOutputAudit {
 }
 
 interface ISplitAuditReport {
-    pages: Array<{outputAudits?: ISplitOutputAudit[]}>;
-    summary?: {suppressedCount?: number};
+    pages: Array<{ outputAudits?: ISplitOutputAudit[] }>;
+    summary?: { suppressedCount?: number };
 }
 
 interface IRunAuditOptions {
@@ -380,7 +380,7 @@ async function runAudit(
     source: string,
     cleaned: string,
     output: string,
-    {failOn = 'none', pdfimagesPath, verifyStamp = true}: IRunAuditOptions = {},
+    { failOn = 'none', pdfimagesPath, verifyStamp = true }: IRunAuditOptions = {},
 ) {
     try {
         const args = [
@@ -410,7 +410,7 @@ async function runAudit(
         });
         return 0;
     } catch (error) {
-        return (error as {code?: number}).code ?? 1;
+        return (error as { code?: number }).code ?? 1;
     }
 }
 
@@ -509,7 +509,7 @@ describe('scan-cleanup nonlinear split audit', () => {
                             sourcePageNumber: 1,
                         },
                     ],
-                    sourcePageToOutputPages: {'1': [1, 2]},
+                    sourcePageToOutputPages: { '1': [1, 2] },
                 }),
             );
             const exitCode = await runAudit(source, cleaned, reportPath, {
@@ -528,7 +528,7 @@ describe('scan-cleanup nonlinear split audit', () => {
                     status: 'analyzed',
                 });
             }
-            expect(report.summary).toMatchObject({suppressedCount: 0});
+            expect(report.summary).toMatchObject({ suppressedCount: 0 });
         } finally {
             await rm(temporaryDirectory, {
                 force: true,
@@ -636,7 +636,7 @@ describe('scan-cleanup invented-ink audit', () => {
                               nonlinear === 'loss' ||
                               nonlinear === 'noninvertible' ||
                               nonlinear === 'out-of-bounds'
-                                  ? {dewarpMapping: buildNonlinearMapping(nonlinear)}
+                                  ? { dewarpMapping: buildNonlinearMapping(nonlinear) }
                                   : {}),
                               forwardTransform: {
                                   matrix: [
@@ -656,7 +656,7 @@ describe('scan-cleanup invented-ink audit', () => {
                           }
                         : null;
             const mapping = {
-                sourcePageToOutputPages: {'1': [1]},
+                sourcePageToOutputPages: { '1': [1] },
                 ...(renderGeometry === null
                     ? {}
                     : {
@@ -732,7 +732,7 @@ describe('scan-cleanup invented-ink audit', () => {
     }
 
     it.concurrent('detects loss through a declared nonlinear grid', async () => {
-        const result = await runSyntheticCase('equal', {nonlinear: 'loss'});
+        const result = await runSyntheticCase('equal', { nonlinear: 'loss' });
 
         expect(result.exitCode).toBe(1);
         expect(result.page).toMatchObject({
@@ -747,7 +747,7 @@ describe('scan-cleanup invented-ink audit', () => {
     });
 
     it.concurrent('fails closed when a dewarped page omits its mapping', async () => {
-        const result = await runSyntheticCase('equal', {nonlinear: 'missing'});
+        const result = await runSyntheticCase('equal', { nonlinear: 'missing' });
 
         expect(result.exitCode).toBe(1);
         expect(result.page).toMatchObject({
@@ -764,7 +764,7 @@ describe('scan-cleanup invented-ink audit', () => {
         const result = await runSyntheticCase('invented');
 
         expect(result.exitCode).toBe(1);
-        expect(result.page.alignment).toMatchObject({reliable: true});
+        expect(result.page.alignment).toMatchObject({ reliable: true });
         expect(result.page).toMatchObject({
             flagged: true,
             inventedCount: 1,
@@ -813,7 +813,7 @@ describe('scan-cleanup invented-ink audit', () => {
 
         expect(result.exitCode).toBe(1);
         expect(result.page).toMatchObject({
-            alignment: {reliable: false},
+            alignment: { reliable: false },
             comparisonSuppressed: 'alignment overlap below reliable threshold',
         });
         expect(result.summary).toMatchObject({

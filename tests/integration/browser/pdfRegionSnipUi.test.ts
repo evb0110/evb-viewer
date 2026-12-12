@@ -1,6 +1,6 @@
-import {PDFArray, PDFDict, PDFDocument, PDFName, PDFString, PDFHexString, StandardFonts} from 'pdf-lib';
-import {describe, expect, it} from 'vitest';
-import type {IBrowserLifecycleTestApi} from './documentLifecycleTestHelpers';
+import { PDFArray, PDFDict, PDFDocument, PDFName, PDFString, PDFHexString, StandardFonts } from 'pdf-lib';
+import { describe, expect, it } from 'vitest';
+import type { IBrowserLifecycleTestApi } from './documentLifecycleTestHelpers';
 import {
     keepFileChooserInterceptionEnabled,
     lifecycle,
@@ -23,7 +23,7 @@ describe('browser PDF region screenshot', () => {
                 Reflect.set(window, 'showSaveFilePicker', undefined);
                 sessionStorage.setItem('evb-viewer:browser:open-picker-mode', 'input');
             });
-            await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+            await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
             await waitForOpenFileReady(page);
             const fixture = await PDFDocument.create();
             const font = await fixture.embedFont(StandardFonts.Helvetica);
@@ -67,14 +67,14 @@ describe('browser PDF region screenshot', () => {
                 state: 'visible',
                 timeout: 30000,
             });
-            await renderedPage.locator('.text-layer span').first().waitFor({state: 'visible'});
+            await renderedPage.locator('.text-layer span').first().waitFor({ state: 'visible' });
             await page
                 .getByRole('button', {
                     name: 'Toggle Sidebar',
                     exact: true,
                 })
                 .click();
-            await page.getByRole('tab', {name: /Annotations/u}).click();
+            await page.getByRole('tab', { name: /Annotations/u }).click();
             await page.locator('.notes-panel [data-tool="select"]').click();
             await renderedPage.locator('[data-annotation-kind="text-markup"] [data-annotation-hit-target]').click();
             await page.locator('[data-annotation-inspector][data-target="selection"] .swatch[aria-label="#ef4444"]').click();
@@ -101,10 +101,10 @@ describe('browser PDF region screenshot', () => {
                             .asArray()
                             .map((value) => Math.round(Number(value.toString()) * 255));
                     },
-                    {timeout: 15000},
+                    { timeout: 15000 },
                 )
                 .toEqual([239, 68, 68]);
-            await page.getByRole('tab', {name: /Annotations/u}).click();
+            await page.getByRole('tab', { name: /Annotations/u }).click();
             await page.locator('.notes-panel [data-tool="highlight"]').click();
             await page.locator('.notes-panel [data-tool="highlight"][aria-pressed="true"]').waitFor();
             await page.locator('#pdf-viewer').hover();
@@ -117,7 +117,7 @@ describe('browser PDF region screenshot', () => {
             const y = bounds.y + (46 * bounds.height) / 792;
             await page.mouse.move(bounds.x + (42 * bounds.width) / 612, y);
             await page.mouse.down();
-            await page.mouse.move(bounds.x + (300 * bounds.width) / 612, y, {steps: 15});
+            await page.mouse.move(bounds.x + (300 * bounds.width) / 612, y, { steps: 15 });
             await page.mouse.up();
             await expect.poll(() => renderedPage.locator('[data-annotation-kind="text-markup"]').count()).toBe(2);
             const sourceBefore = await page.evaluate(
@@ -152,14 +152,14 @@ describe('browser PDF region screenshot', () => {
                     name: 'Capture and copy',
                     exact: true,
                 })
-                .waitFor({state: 'visible'});
+                .waitFor({ state: 'visible' });
             await page
                 .getByRole('button', {
                     name: 'Cancel',
                     exact: true,
                 })
                 .click();
-            await page.locator('.snip-overlay.is-active').waitFor({state: 'hidden'});
+            await page.locator('.snip-overlay.is-active').waitFor({ state: 'hidden' });
             expect(await readPersistedDocumentBytes(page, sourceBefore!)).toEqual(bytesBefore);
             expect(
                 await page
@@ -178,7 +178,7 @@ describe('browser PDF region screenshot', () => {
             }
             const sourceRef = await page.evaluate(() => {
                 const api = Reflect.get(window, '__evbTestApi') as IBrowserLifecycleTestApi;
-                return api.readActiveWorkspaceStateValues?.<{originalPath: string}>(['originalPath']).originalPath;
+                return api.readActiveWorkspaceStateValues?.<{ originalPath: string }>(['originalPath']).originalPath;
             });
             await expect
                 .poll(
@@ -196,7 +196,7 @@ describe('browser PDF region screenshot', () => {
                             distinct: new Set(names).size,
                         };
                     },
-                    {timeout: 15000},
+                    { timeout: 15000 },
                 )
                 .toEqual({
                     names: expect.arrayContaining([expect.any(String), expect.stringMatching(/^anno_/u)]),

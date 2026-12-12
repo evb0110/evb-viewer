@@ -1,5 +1,5 @@
-import {mkdirSync, unlinkSync, writeFileSync} from 'node:fs';
-import {delay} from 'es-toolkit/promise';
+import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { delay } from 'es-toolkit/promise';
 import {
     cleanupOrphanedProjectNuxtRoots,
     hasOtherAliveSessionUsingNuxt,
@@ -7,7 +7,7 @@ import {
     readNuxtOwnerCheck,
     readNuxtSessionShareMetadata,
 } from '@scripts/electron-run/electronRunNuxtServer';
-import {isProcessAlive, waitForProcessExit} from '@scripts/electron-run/electronRunProcessTree';
+import { isProcessAlive, waitForProcessExit } from '@scripts/electron-run/electronRunProcessTree';
 import {
     findSessionOwnedElectronPids,
     isVerifiedSessionProcess,
@@ -29,10 +29,10 @@ import {
     sessionKeepNuxtMarkerPath,
     sessionPreserveWorkspaceCheckpointMarkerPath,
 } from '@scripts/electron-run/electronRunSessionPaths';
-import {cleanupSessionAppTempIfUnowned} from '@scripts/electron-run/electronRunSessionCleanup';
-import type {ISessionInfo} from '@scripts/electron-run/electronRunSessionTypes';
-import {sendCommandToSession} from '@scripts/electron-run/sendCommand';
-import {clearAutomationWorkspaceCrashCheckpoint} from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
+import { cleanupSessionAppTempIfUnowned } from '@scripts/electron-run/electronRunSessionCleanup';
+import type { ISessionInfo } from '@scripts/electron-run/electronRunSessionTypes';
+import { sendCommandToSession } from '@scripts/electron-run/sendCommand';
+import { clearAutomationWorkspaceCrashCheckpoint } from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
 
 const SESSION_CONTROLLER_SHUTDOWN_TIMEOUT_MS = 9_000;
 const SESSION_SHUTDOWN_COMMAND_TIMEOUT_MS = 2_000;
@@ -237,7 +237,7 @@ async function killOrphanedSessionElectron(name: string) {
 }
 
 function retainSessionStopArtifacts(name: string, info: ISessionInfo) {
-    mkdirSync(sessionDir(name), {recursive: true});
+    mkdirSync(sessionDir(name), { recursive: true });
     writeFileSync(sessionFilePath(name), JSON.stringify(info));
 }
 
@@ -276,11 +276,11 @@ export async function stopSingleSession(
     }
     if (info) {
         if (preserveWorkspaceCheckpoint) {
-            mkdirSync(sessionDir(name), {recursive: true});
+            mkdirSync(sessionDir(name), { recursive: true });
             writeFileSync(sessionPreserveWorkspaceCheckpointMarkerPath(name), String(Date.now()));
         }
         if (options.keepNuxt && info.nuxtPid && isProcessAlive(info.nuxtPid)) {
-            mkdirSync(sessionDir(name), {recursive: true});
+            mkdirSync(sessionDir(name), { recursive: true });
             writeFileSync(sessionKeepNuxtMarkerPath(name), String(Date.now()));
         }
         const electronStoppedByCrash = options.crashElectronBeforeStop === true ? await stopSessionElectron(info, name, true) : null;
@@ -378,6 +378,6 @@ export async function stopSession(
     if (options.stopAll) {
         await stopAllSessions();
     } else {
-        await stopSingleSession(getCurrentSessionName(), options.keepNuxt === undefined ? {} : {keepNuxt: options.keepNuxt});
+        await stopSingleSession(getCurrentSessionName(), options.keepNuxt === undefined ? {} : { keepNuxt: options.keepNuxt });
     }
 }

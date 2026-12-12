@@ -4,7 +4,7 @@ const MAX_OLD_SPACE_OPTION_PATTERN = /(?:^|\s)--max-old-space-size(?:=|\s+)\d+(?
 export function withNodeHeap(env = process.env, heapMb = DEFAULT_NODE_HEAP_MB) {
     const nodeOptions = env.NODE_OPTIONS?.trim() ?? '';
     if (MAX_OLD_SPACE_OPTION_PATTERN.test(nodeOptions)) {
-        return {...env};
+        return { ...env };
     }
 
     return {

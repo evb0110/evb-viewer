@@ -1,4 +1,4 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     JobBroker,
     JobBrokerLowMemoryAdmissionError,
@@ -14,8 +14,8 @@ import {
     resolveBatchLeaseCeiling,
     resolveMainJobBrokerCapacity,
 } from '@electron/resources/jobBroker';
-import {decodeSystemMemoryInfo} from '@electron/resources/systemMemoryInfo';
-import type {IHostResourceProfileSnapshot, THostResourceTier} from '@contracts/hostResourceProfile';
+import { decodeSystemMemoryInfo } from '@electron/resources/systemMemoryInfo';
+import type { IHostResourceProfileSnapshot, THostResourceTier } from '@contracts/hostResourceProfile';
 
 const CAPACITY = {
     cpuTokens: 2,
@@ -71,8 +71,8 @@ describe('JobBroker', () => {
             maxInteractiveJobResources: MAIN_JOB_BROKER_MAX_INTERACTIVE_JOB_RESOURCES,
             interactiveReserve: MAIN_JOB_BROKER_INTERACTIVE_RESERVE,
         });
-        const page = await broker.acquire(createRequest({resources: capacity}));
-        const queuedPage = broker.acquire(createRequest({ownerId: 'second-page'}));
+        const page = await broker.acquire(createRequest({ resources: capacity }));
+        const queuedPage = broker.acquire(createRequest({ ownerId: 'second-page' }));
         const interactive = await broker.acquire(
             createRequest({
                 ownerId: 'visible-page',
@@ -149,7 +149,7 @@ describe('JobBroker', () => {
         ramGiB: number;
         tier: THostResourceTier;
         expected: IJobResourceVector;
-    }>)('scales the main budget on a $host host', ({cpus, ramGiB, tier, expected}) => {
+    }>)('scales the main budget on a $host host', ({ cpus, ramGiB, tier, expected }) => {
         expect(resolveMainJobBrokerCapacity(createResourceProfile(cpus, ramGiB * GIB, tier))).toEqual(expected);
     });
 
@@ -367,7 +367,7 @@ describe('JobBroker', () => {
             secondGranted = true;
             return lease;
         });
-        const bulk = broker.acquire(createRequest({ownerId: 'bulk'}));
+        const bulk = broker.acquire(createRequest({ ownerId: 'bulk' }));
         await Promise.resolve();
         expect(secondGranted).toBe(false);
         expect(broker.getSnapshot()).toMatchObject({
@@ -396,7 +396,7 @@ describe('JobBroker', () => {
                 nativeProcesses: 1,
                 ioWeight: 1,
             },
-            ...(signal ? {signal} : {}),
+            ...(signal ? { signal } : {}),
         });
     }
 
@@ -408,7 +408,7 @@ describe('JobBroker', () => {
 
     // Sol's probe: each leaf's child is never proven gone, so each stays charged.
     async function runLeavesWithUnprovenChildren(broker: JobBroker, attempts: number) {
-        const {markUnprovenNativeTermination} = await import('@electron/utils/nativeTerminationProof');
+        const { markUnprovenNativeTermination } = await import('@electron/utils/nativeTerminationProof');
         const proofs: Array<PromiseWithResolvers<boolean>> = [];
         const queued: AbortController[] = [];
         for (let attempt = 0; attempt < attempts; attempt += 1) {
@@ -416,7 +416,7 @@ describe('JobBroker', () => {
             const proof = Promise.withResolvers<boolean>();
             let admitted = false;
             const run = broker
-                .run(createLeafRequest(controller.signal), async ({onTerminationProof}) => {
+                .run(createLeafRequest(controller.signal), async ({ onTerminationProof }) => {
                     admitted = true;
                     proofs.push(proof);
                     onTerminationProof(proof.promise);
@@ -440,7 +440,7 @@ describe('JobBroker', () => {
     it('stops admitting leaves at the process budget when no child is ever proven gone', async () => {
         const broker = new JobBroker(CAPACITY);
 
-        const {proofs, queued} = await runLeavesWithUnprovenChildren(broker, 12);
+        const { proofs, queued } = await runLeavesWithUnprovenChildren(broker, 12);
         proofs.forEach((proof) => proof.resolve(false));
         await flushMicrotasks();
 
@@ -448,13 +448,13 @@ describe('JobBroker', () => {
         expect(broker.getSnapshot()).toMatchObject({
             active: CAPACITY.nativeProcesses,
             queued: 1,
-            used: {nativeProcesses: CAPACITY.nativeProcesses},
+            used: { nativeProcesses: CAPACITY.nativeProcesses },
         });
         queued.forEach((controller) => controller.abort());
     });
 
     it('releases a lease granted as its signal aborts with an unproven reason, before its work starts', async () => {
-        const {markUnprovenNativeTermination} = await import('@electron/utils/nativeTerminationProof');
+        const { markUnprovenNativeTermination } = await import('@electron/utils/nativeTerminationProof');
         const broker = new JobBroker(CAPACITY);
         const controller = new AbortController();
         const reason = markUnprovenNativeTermination(new Error('sibling not proven dead'), 'sibling alive');
@@ -475,12 +475,12 @@ describe('JobBroker', () => {
         expect(entered).toBe(false);
         expect(broker.getSnapshot()).toMatchObject({
             active: 0,
-            used: {nativeProcesses: 0},
+            used: { nativeProcesses: 0 },
         });
     });
 
     it('keeps only the lease whose own child is unproven when a shared job signal stops a sibling', async () => {
-        const {markUnprovenNativeTermination} = await import('@electron/utils/nativeTerminationProof');
+        const { markUnprovenNativeTermination } = await import('@electron/utils/nativeTerminationProof');
         const broker = new JobBroker(CAPACITY);
         const jobAbort = new AbortController();
         const renderResources = {
@@ -506,7 +506,7 @@ describe('JobBroker', () => {
             async () => {
                 engineStarted.resolve();
                 await new Promise((_resolve, reject) => {
-                    jobAbort.signal.addEventListener('abort', () => reject(jobAbort.signal.reason), {once: true});
+                    jobAbort.signal.addEventListener('abort', () => reject(jobAbort.signal.reason), { once: true });
                 });
             },
         );
@@ -518,7 +518,7 @@ describe('JobBroker', () => {
                 kind: 'ocr-render',
                 resources: renderResources,
             }),
-            async ({onTerminationProof}) => {
+            async ({ onTerminationProof }) => {
                 onTerminationProof(Promise.resolve(false));
                 const failure = markUnprovenNativeTermination(new Error('node child timed out'), 'node child alive');
                 jobAbort.abort(failure);
@@ -537,7 +537,7 @@ describe('JobBroker', () => {
 
     it.each(['abort', 'cancelOwner'] as const)('runs work a blocked head held back once that head leaves by %s', async (leave) => {
         let now = 0;
-        const broker = new JobBroker(CAPACITY, {now: () => now});
+        const broker = new JobBroker(CAPACITY, { now: () => now });
         const small = {
             cpuTokens: 1,
             estimatedResidentBytes: 100,
@@ -662,7 +662,7 @@ describe('JobBroker', () => {
 
     it('holds work until the full resource vector is available', async () => {
         const broker = new JobBroker(CAPACITY);
-        const first = await broker.acquire(createRequest({resources: CAPACITY}));
+        const first = await broker.acquire(createRequest({ resources: CAPACITY }));
         let secondGranted = false;
         const secondPromise = broker.acquire(createRequest()).then((lease) => {
             secondGranted = true;
@@ -953,9 +953,9 @@ describe('JobBroker', () => {
 
     it('enforces per-owner feature caps while allowing another renderer through', async () => {
         const broker = new JobBroker(CAPACITY);
-        const first = await broker.acquire(createRequest({perOwnerLimit: 1}));
+        const first = await broker.acquire(createRequest({ perOwnerLimit: 1 }));
         let sameOwnerGranted = false;
-        const sameOwner = broker.acquire(createRequest({perOwnerLimit: 1})).then((lease) => {
+        const sameOwner = broker.acquire(createRequest({ perOwnerLimit: 1 })).then((lease) => {
             sameOwnerGranted = true;
             return lease;
         });
@@ -978,10 +978,10 @@ describe('JobBroker', () => {
             ...CAPACITY,
             cpuTokens: 1,
         });
-        const active = await broker.acquire(createRequest({ownerId: 'closing-owner'}));
-        const ownerQueued = broker.acquire(createRequest({ownerId: 'closing-owner'}));
+        const active = await broker.acquire(createRequest({ ownerId: 'closing-owner' }));
+        const ownerQueued = broker.acquire(createRequest({ ownerId: 'closing-owner' }));
         let competitorGranted = false;
-        const competitorQueued = broker.acquire(createRequest({ownerId: 'next-owner'})).then((lease) => {
+        const competitorQueued = broker.acquire(createRequest({ ownerId: 'next-owner' })).then((lease) => {
             competitorGranted = true;
             return lease;
         });
@@ -1016,7 +1016,7 @@ describe('JobBroker', () => {
         });
         const blocker = await broker.acquire(createRequest());
         const controller = new AbortController();
-        const queued = broker.acquire(createRequest({signal: controller.signal}));
+        const queued = broker.acquire(createRequest({ signal: controller.signal }));
 
         controller.abort(new Error('navigation ended'));
         await expect(queued).rejects.toThrow('navigation ended');
@@ -1055,10 +1055,10 @@ describe('JobBroker', () => {
             },
         );
         const blocker = await broker.acquire(createRequest());
-        const firstQueued = broker.acquire(createRequest({ownerId: 'owner-1'}));
-        const secondQueued = broker.acquire(createRequest({ownerId: 'owner-2'}));
+        const firstQueued = broker.acquire(createRequest({ ownerId: 'owner-1' }));
+        const secondQueued = broker.acquire(createRequest({ ownerId: 'owner-2' }));
 
-        await expect(broker.acquire(createRequest({ownerId: 'owner-3'}))).rejects.toThrow('queue is full (2 jobs)');
+        await expect(broker.acquire(createRequest({ ownerId: 'owner-3' }))).rejects.toThrow('queue is full (2 jobs)');
         expect(broker.getSnapshot().queued).toBe(2);
 
         blocker.release();
@@ -1071,11 +1071,11 @@ describe('JobBroker', () => {
     it.each(['success', 'ordinary-failure'] as const)('holds the scoped vector until work settles: %s', async (outcome) => {
         const broker = new JobBroker(CAPACITY);
         const work = Promise.withResolvers<number>();
-        const request = createRequest({resources: CAPACITY});
+        const request = createRequest({ resources: CAPACITY });
         const error = new Error('confirmed ordinary failure');
         const scoped = broker.run(request, () => work.promise);
         const observed = scoped.catch((failure: unknown) => failure);
-        const competitor = broker.acquire(createRequest({ownerId: 'competitor'}));
+        const competitor = broker.acquire(createRequest({ ownerId: 'competitor' }));
         expect(broker.getSnapshot()).toMatchObject({
             active: 1,
             queued: 1,
@@ -1099,10 +1099,10 @@ describe('JobBroker', () => {
 
     it('does not invoke queued scoped work after its caller aborts', async () => {
         const broker = new JobBroker(CAPACITY);
-        const blocker = await broker.acquire(createRequest({resources: CAPACITY}));
+        const blocker = await broker.acquire(createRequest({ resources: CAPACITY }));
         const controller = new AbortController();
         let entered = false;
-        const scoped = broker.run(createRequest({signal: controller.signal}), async () => {
+        const scoped = broker.run(createRequest({ signal: controller.signal }), async () => {
             entered = true;
         });
         controller.abort(new Error('queued operation closed'));
@@ -1131,12 +1131,12 @@ describe('JobBroker', () => {
         controller.abort(new Error('aborted just after grant'));
         await expect(scoped).rejects.toThrow('aborted just after grant');
         expect(entered).toBe(false);
-        const next = await broker.acquire(createRequest({resources: CAPACITY}));
+        const next = await broker.acquire(createRequest({ resources: CAPACITY }));
         expect(next.release()).toBe(true);
     });
 
     it('retains the exact paid vector after a marked failure even if cancelOwner is called', async () => {
-        const {markUnprovenNativeTermination} = await import('@electron/utils/nativeTerminationProof');
+        const { markUnprovenNativeTermination } = await import('@electron/utils/nativeTerminationProof');
         const broker = new JobBroker(CAPACITY);
         const error = markUnprovenNativeTermination(new Error('native timeout'), 'native descendant still alive');
         await expect(
@@ -1145,13 +1145,13 @@ describe('JobBroker', () => {
                     ownerId: 'unproven-owner',
                     resources: CAPACITY,
                 }),
-                async ({onTerminationProof}) => {
+                async ({ onTerminationProof }) => {
                     onTerminationProof(new Promise<boolean>(() => {}));
                     throw error;
                 },
             ),
         ).rejects.toBe(error);
-        const ownerQueued = broker.acquire(createRequest({ownerId: 'unproven-owner'}));
+        const ownerQueued = broker.acquire(createRequest({ ownerId: 'unproven-owner' }));
         const controller = new AbortController();
         let competitorGranted = false;
         const competitor = broker
@@ -1186,7 +1186,7 @@ describe('JobBroker', () => {
     });
 
     it('releases a retained lease when delayed termination proof resolves true and keeps it on false', async () => {
-        const {markUnprovenNativeTermination} = await import('@electron/utils/nativeTerminationProof');
+        const { markUnprovenNativeTermination } = await import('@electron/utils/nativeTerminationProof');
         const broker = new JobBroker(CAPACITY);
 
         const positiveProof = Promise.withResolvers<boolean>();
@@ -1197,7 +1197,7 @@ describe('JobBroker', () => {
                     ownerId: 'delayed-proof-owner',
                     resources: CAPACITY,
                 }),
-                async ({onTerminationProof}) => {
+                async ({ onTerminationProof }) => {
                     onTerminationProof(positiveProof.promise);
                     throw timeoutError;
                 },
@@ -1205,7 +1205,7 @@ describe('JobBroker', () => {
         ).rejects.toBe(timeoutError);
 
         let competitorGranted = false;
-        const competitor = broker.acquire(createRequest({ownerId: 'competitor'})).then((lease) => {
+        const competitor = broker.acquire(createRequest({ ownerId: 'competitor' })).then((lease) => {
             competitorGranted = true;
             return lease;
         });
@@ -1233,7 +1233,7 @@ describe('JobBroker', () => {
                     ownerId: 'unproven-survivor',
                     resources: CAPACITY,
                 }),
-                async ({onTerminationProof}) => {
+                async ({ onTerminationProof }) => {
                     onTerminationProof(negativeProof.promise);
                     throw timeoutError;
                 },
@@ -1437,7 +1437,7 @@ describe('JobBroker', () => {
             readSystemMemoryInfo: () => macSnapshot,
         });
         const leases = await Promise.all(
-            Array.from({length: 8}, (_, index) =>
+            Array.from({ length: 8 }, (_, index) =>
                 broker.acquire(
                     createRequest({
                         ownerId: `mac-worker-${index}`,
@@ -1635,12 +1635,12 @@ describe('JobBroker', () => {
                     kind: 'djvu-engine',
                     memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
                     signal: abortController.signal,
-                    resources: {cpuTokens: 1, estimatedResidentBytes: 256 * MIB, nativeProcesses: 0, ioWeight: 1},
+                    resources: { cpuTokens: 1, estimatedResidentBytes: 256 * MIB, nativeProcesses: 0, ioWeight: 1 },
                 }),
             );
             await vi.advanceTimersByTimeAsync(5_000);
             abortController.abort(new DOMException('User canceled', 'AbortError'));
-            await expect(aborted).rejects.toMatchObject({name: 'AbortError'});
+            await expect(aborted).rejects.toMatchObject({ name: 'AbortError' });
 
             // 2) Recovering memory before 20s grants cleanly and clears the timer.
             const grantedPromise = broker.acquire(
@@ -1648,7 +1648,7 @@ describe('JobBroker', () => {
                     ownerId: 'recover-owner',
                     kind: 'djvu-engine',
                     memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
-                    resources: {cpuTokens: 1, estimatedResidentBytes: 256 * MIB, nativeProcesses: 0, ioWeight: 1},
+                    resources: { cpuTokens: 1, estimatedResidentBytes: 256 * MIB, nativeProcesses: 0, ioWeight: 1 },
                 }),
             );
             await vi.advanceTimersByTimeAsync(5_000);
@@ -1662,7 +1662,7 @@ describe('JobBroker', () => {
                     ownerId: 'cpu-only-owner',
                     kind: 'djvu-engine',
                     memoryAdmissionTimeoutMs: JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS,
-                    resources: {cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1},
+                    resources: { cpuTokens: 1, estimatedResidentBytes: 64 * MIB, nativeProcesses: 0, ioWeight: 1 },
                 }),
             );
             await vi.advanceTimersByTimeAsync(JOB_BROKER_LOW_MEMORY_ADMISSION_TIMEOUT_MS + 5_000);
@@ -1749,7 +1749,7 @@ describe('JobBroker', () => {
                             ownerId: 'invalid-timeout-owner',
                             kind: 'djvu-engine',
                             memoryAdmissionTimeoutMs: invalidTimeout,
-                            resources: {cpuTokens: 1, estimatedResidentBytes: 256 * MIB, nativeProcesses: 0, ioWeight: 1},
+                            resources: { cpuTokens: 1, estimatedResidentBytes: 256 * MIB, nativeProcesses: 0, ioWeight: 1 },
                         }),
                     ),
                 ).rejects.toThrow(TypeError);
@@ -1759,13 +1759,13 @@ describe('JobBroker', () => {
                 ownerId: 'batch-owner',
                 kind: 'djvu-batch',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 1, estimatedResidentBytes: 256 * MIB, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 1, estimatedResidentBytes: 256 * MIB, nativeProcesses: 0, ioWeight: 1 },
             });
             const boundedRequest = createRequest({
                 ownerId: 'interactive-owner',
                 kind: 'djvu-interactive',
                 memoryAdmissionTimeoutMs: 5_000,
-                resources: {cpuTokens: 1, estimatedResidentBytes: 256 * MIB, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 1, estimatedResidentBytes: 256 * MIB, nativeProcesses: 0, ioWeight: 1 },
             });
 
             const unboundedPending = broker.acquire(unboundedRequest);

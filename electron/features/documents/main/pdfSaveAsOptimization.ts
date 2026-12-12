@@ -1,25 +1,25 @@
-import {isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
-import {PDF_SAVE_AS_OPTIONS_SCHEMA} from '@contracts/documentsPersistenceSchemas';
-import {chmod, rm, stat} from 'fs/promises';
-import type {IPdfValidationResult} from '@contracts/pdfConformance';
-import type {IPdfSaveAsOptions} from '@contracts/electronApiDocuments';
-import {resolveDocumentSavePerformanceTier, type TDocumentSavePerformanceTier} from '@contracts/hostResourceProfile';
-import {isRecord} from '@contracts/runtimeGuards';
-import {atomicReplace, makeSiblingTempPath} from '@electron/utils/atomicReplace';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import {hasNativeErrorCode} from '@contracts/nativeErrors';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {QPDF_SUCCESS_EXIT_CODES, QPDF_LOSSLESS_REWRITE_TIMEOUT_MS, shouldKeepPdfOptimizationCandidate} from '@pdf-core/qpdfCommands';
-import {PDF_OPTIMIZE_PASS_TIMEOUT_MS} from '@pdf-core/pdfOptimization';
-import {analyzePdfConformanceFile, validatePdfFile} from '@electron/features/documents/main/pdfConformance';
-import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
-import {getHostResourceProfileSnapshot} from '@electron/resources/hostResourceProfile';
+import { isWasmIntegrityError } from '@node-runtime/verifiedWasmLoader';
+import { PDF_SAVE_AS_OPTIONS_SCHEMA } from '@contracts/documentsPersistenceSchemas';
+import { chmod, rm, stat } from 'fs/promises';
+import type { IPdfValidationResult } from '@contracts/pdfConformance';
+import type { IPdfSaveAsOptions } from '@contracts/electronApiDocuments';
+import { resolveDocumentSavePerformanceTier, type TDocumentSavePerformanceTier } from '@contracts/hostResourceProfile';
+import { isRecord } from '@contracts/runtimeGuards';
+import { atomicReplace, makeSiblingTempPath } from '@electron/utils/atomicReplace';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { hasNativeErrorCode } from '@contracts/nativeErrors';
+import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { QPDF_SUCCESS_EXIT_CODES, QPDF_LOSSLESS_REWRITE_TIMEOUT_MS, shouldKeepPdfOptimizationCandidate } from '@pdf-core/qpdfCommands';
+import { PDF_OPTIMIZE_PASS_TIMEOUT_MS } from '@pdf-core/pdfOptimization';
+import { analyzePdfConformanceFile, validatePdfFile } from '@electron/features/documents/main/pdfConformance';
+import { abortErrorFromSignal, isAbortError } from '@electron/utils/abort';
+import { getHostResourceProfileSnapshot } from '@electron/resources/hostResourceProfile';
 import * as v from 'valibot';
-import {getPdfLosslessOptimizationSkipReason} from '@pdf-core/pdfConformanceHelpers';
-import {runtimeConfig} from '@electron/runtimeConfig';
-import {captureManagedScratchTerminationProofSink} from '@electron/utils/managedScratchTemp';
-import type {IAppendExtentManifest} from '@node-runtime/pdfAppendExtents';
+import { getPdfLosslessOptimizationSkipReason } from '@pdf-core/pdfConformanceHelpers';
+import { runtimeConfig } from '@electron/runtimeConfig';
+import { captureManagedScratchTerminationProofSink } from '@electron/utils/managedScratchTemp';
+import type { IAppendExtentManifest } from '@node-runtime/pdfAppendExtents';
 
 const logger = createLogger('documents-pdfSaveAsOptimization');
 
@@ -53,7 +53,7 @@ export function normalizePdfSaveAsOptions(value: unknown): IPdfSaveAsOptions | u
         return undefined;
     }
 
-    const decoded = v.parse(PDF_SAVE_AS_OPTIONS_SCHEMA, value, {abortEarly: true});
+    const decoded = v.parse(PDF_SAVE_AS_OPTIONS_SCHEMA, value, { abortEarly: true });
     return decoded?.optimizeLossless === true || decoded?.stagedOutput || decoded?.forbidOverwriteOriginal === true ? decoded : undefined;
 }
 
@@ -72,13 +72,13 @@ function throwIfAborted(signal?: AbortSignal) {
 
 async function rewritePdfLosslessly(inputPath: string, outputPath: string, label: string, signal?: AbortSignal, cancelGroup?: string) {
     await runDesktopQpdfWasm(
-        {command: 'lossless-rewrite', inputPath, outputPath},
+        { command: 'lossless-rewrite', inputPath, outputPath },
         {
             allowedExitCodes: QPDF_SUCCESS_EXIT_CODES,
             commandLabel: label,
             timeoutMs: QPDF_LOSSLESS_REWRITE_TIMEOUT_MS,
-            ...(signal ? {signal} : {}),
-            ...(cancelGroup ? {cancelGroup} : {}),
+            ...(signal ? { signal } : {}),
+            ...(cancelGroup ? { cancelGroup } : {}),
         },
     );
 }
@@ -108,16 +108,16 @@ export async function rewritePdfForOptimize(
             command: 'optimize-rewrite',
             inputPath: sourcePath,
             outputPath,
-            optimize: {compressStreams: options.compressStreams, linearize: options.linearize},
+            optimize: { compressStreams: options.compressStreams, linearize: options.linearize },
         },
         {
             allowedExitCodes: QPDF_SUCCESS_EXIT_CODES,
             commandLabel: 'qpdf(pdf-optimize-final)',
             timeoutMs: PDF_OPTIMIZE_PASS_TIMEOUT_MS,
-            ...(options.signal ? {signal: options.signal} : {}),
-            ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
-            ...(options.appendInput ? {appendExtentInput: options.appendInput} : {}),
-            ...(scratchProofSink ? {onTerminationProof: scratchProofSink} : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
+            ...(options.cancelGroup ? { cancelGroup: options.cancelGroup } : {}),
+            ...(options.appendInput ? { appendExtentInput: options.appendInput } : {}),
+            ...(scratchProofSink ? { onTerminationProof: scratchProofSink } : {}),
         },
     );
     throwIfAborted(options.signal);
@@ -134,7 +134,7 @@ async function optimizePdf(sourcePath: string, options: IPdfSaveOptimizationOpti
     try {
         originalStats = await stat(sourcePath);
     } catch (error) {
-        logger.warn('Skipping PDF save optimization', {sourcePath, error: getErrorMessage(error)});
+        logger.warn('Skipping PDF save optimization', { sourcePath, error: getErrorMessage(error) });
         return null;
     }
 
@@ -147,14 +147,14 @@ async function optimizePdf(sourcePath: string, options: IPdfSaveOptimizationOpti
         try {
             const skipReason = getPdfLosslessOptimizationSkipReason(await analyzePdfConformanceFile(sourcePath));
             if (skipReason) {
-                logger.debug('Skipping PDF save optimization', {sourcePath, reason: skipReason});
+                logger.debug('Skipping PDF save optimization', { sourcePath, reason: skipReason });
                 return null;
             }
         } catch (error) {
             if (isWasmIntegrityError(error)) {
                 throw error;
             }
-            logger.warn('Skipping PDF save optimization', {sourcePath, error: getErrorMessage(error)});
+            logger.warn('Skipping PDF save optimization', { sourcePath, error: getErrorMessage(error) });
             return null;
         }
     }
@@ -176,12 +176,12 @@ async function optimizePdf(sourcePath: string, options: IPdfSaveOptimizationOpti
         }
 
         const validation = await validatePdfFile(optimizedPath, {
-            ...(options.signal ? {signal: options.signal} : {}),
-            ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
+            ...(options.cancelGroup ? { cancelGroup: options.cancelGroup } : {}),
         });
         throwIfAborted(options.signal);
         if (!shouldKeepPdfOptimizationCandidate(originalStats.size, optimizedStats.size, validation)) {
-            logger.warn('Discarding PDF save optimization because the optimized file failed validation', {sourcePath});
+            logger.warn('Discarding PDF save optimization because the optimized file failed validation', { sourcePath });
             return null;
         }
 
@@ -191,7 +191,11 @@ async function optimizePdf(sourcePath: string, options: IPdfSaveOptimizationOpti
         }
         await atomicReplace(optimizedPath, targetPath);
         consumedOptimizedPath = true;
-        logger.debug('Applied PDF save optimization', {targetPath, originalBytes: originalStats.size, optimizedBytes: optimizedStats.size});
+        logger.debug('Applied PDF save optimization', {
+            targetPath,
+            originalBytes: originalStats.size,
+            optimizedBytes: optimizedStats.size,
+        });
         return validation;
     } catch (error) {
         if (isWasmIntegrityError(error)) {
@@ -203,11 +207,11 @@ async function optimizePdf(sourcePath: string, options: IPdfSaveOptimizationOpti
         if (options.force === true && options.failOnTooLarge !== false && hasNativeErrorCode(error) && error.code === 'too-large') {
             throw error;
         }
-        logger.warn('PDF save optimization failed', {sourcePath, error: getErrorMessage(error)});
+        logger.warn('PDF save optimization failed', { sourcePath, error: getErrorMessage(error) });
         return null;
     } finally {
         if (!consumedOptimizedPath) {
-            await rm(optimizedPath, {force: true}).catch(() => undefined);
+            await rm(optimizedPath, { force: true }).catch(() => undefined);
         }
     }
 }
@@ -221,16 +225,16 @@ export function optimizeLargePdfForOrdinarySave(tempPath: string, options: IOrdi
     if (deviceTier === 'low') {
         return Promise.resolve(null);
     }
-    return optimizePdf(tempPath, {label: 'qpdf(save-optimize-large)'});
+    return optimizePdf(tempPath, { label: 'qpdf(save-optimize-large)' });
 }
 
-export function optimizeGeneratedPdfForInteraction(tempPath: string, options: {signal?: AbortSignal} = {}) {
+export function optimizeGeneratedPdfForInteraction(tempPath: string, options: { signal?: AbortSignal } = {}) {
     return optimizePdf(tempPath, {
         force: true,
         failOnTooLarge: false,
         skipSemanticPreflight: true,
         label: 'qpdf(generated-pdf-optimize)',
-        ...(options.signal ? {signal: options.signal} : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
     });
 }
 
@@ -239,7 +243,7 @@ export async function optimizePdfForSaveAs(
     options?: IPdfSaveAsOptions,
     executionOptions: ISaveAsPdfOptimizationExecutionOptions = {},
 ): Promise<IPdfValidationResult | null> {
-    const outputOption = executionOptions.outputPath === undefined ? {} : {outputPath: executionOptions.outputPath};
+    const outputOption = executionOptions.outputPath === undefined ? {} : { outputPath: executionOptions.outputPath };
     if (options?.optimizeLossless !== true) {
         const deviceTier = executionOptions.deviceTier ?? resolveDocumentSavePerformanceTier(getHostResourceProfileSnapshot().tier);
         if (deviceTier === 'low') {

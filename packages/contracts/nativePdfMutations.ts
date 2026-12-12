@@ -1,4 +1,4 @@
-import {normalizeTextBoxes} from '@contracts/nativePdfTextBoxAppearance';
+import { normalizeTextBoxes } from '@contracts/nativePdfTextBoxAppearance';
 import {
     PDF_NATIVE_MUTATION_LIMITS,
     fail,
@@ -7,8 +7,8 @@ import {
     normalizeOptionalTimestamp,
     type IPdfNativeValidationOptions,
 } from '@contracts/nativePdfMutationAdmission';
-import {decodeBookmarkSourceIntent} from '@contracts/pdfBookmarkEntry';
-import type {Merge, SetRequired, Simplify} from 'type-fest';
+import { decodeBookmarkSourceIntent } from '@contracts/pdfBookmarkEntry';
+import type { Merge, SetRequired, Simplify } from 'type-fest';
 import type {
     IManagedTempFileHandle,
     IPdfNativeAnnotationDelete,
@@ -30,23 +30,23 @@ import type {
     IPdfNoteGeometryUpdate,
     IPdfNoteTextUpdate,
 } from '@contracts/electronApiDocuments';
-import {MANAGED_TEMP_FILE_HANDLE_SCHEMA} from '@contracts/electronApiDocuments';
-import {PDF_NATIVE_IDENTITY_BINDING_LIMITS} from '@contracts/nativePdfIdentityBindings';
-import {isPdfDateString} from '@contracts/pdfDateString';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
+import { MANAGED_TEMP_FILE_HANDLE_SCHEMA } from '@contracts/electronApiDocuments';
+import { PDF_NATIVE_IDENTITY_BINDING_LIMITS } from '@contracts/nativePdfIdentityBindings';
+import { isPdfDateString } from '@contracts/pdfDateString';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
 import {
     PDF_ANNOTATION_LINE_END_STYLES,
     PDF_ANNOTATION_MARKUP_SUBTYPES,
     PDF_ANNOTATION_SHAPE_PDF_SUBTYPES,
     PDF_ANNOTATION_SHAPE_TYPES,
 } from '@contracts/annotations';
-import {isPdfNativeNormalizedBoxInsidePageBounds, isPdfNativeNormalizedRectInsidePageBounds} from '@contracts/nativePdfPageBounds';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {MAX_PDF_OBJECT_GENERATION} from '@contracts/pdfAnnotationRefs';
-import {PAGE_LABEL_MAX_NATIVE_START_NUMBER, PDF_PAGE_LABEL_STYLE_VALUES} from '@contracts/pdfPageLabels';
-import {isOneOf, isRecord} from '@contracts/runtimeGuards';
-import {requireEpochMs} from '@contracts/timestamps';
-import {parseDocumentRef} from '@contracts/documentRef';
+import { isPdfNativeNormalizedBoxInsidePageBounds, isPdfNativeNormalizedRectInsidePageBounds } from '@contracts/nativePdfPageBounds';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { MAX_PDF_OBJECT_GENERATION } from '@contracts/pdfAnnotationRefs';
+import { PAGE_LABEL_MAX_NATIVE_START_NUMBER, PDF_PAGE_LABEL_STYLE_VALUES } from '@contracts/pdfPageLabels';
+import { isOneOf, isRecord } from '@contracts/runtimeGuards';
+import { requireEpochMs } from '@contracts/timestamps';
+import { parseDocumentRef } from '@contracts/documentRef';
 import * as v from 'valibot';
 
 export const PDF_NATIVE_MUTATION_ENUM_VALUES = {
@@ -196,7 +196,7 @@ function normalizePlacedImageGeometryUpdates(
         if (stableKey !== undefined && (stableKey === null || stableKey.trim().length === 0)) {
             fail(`${label}[${index}].stableKey must be a non-empty string`, options);
         }
-        const {x, y, width, height} = normalizePlacedImageBox(item, `${label}[${index}]`, options);
+        const { x, y, width, height } = normalizePlacedImageBox(item, `${label}[${index}]`, options);
         const rotationDegrees = item.rotationDegrees;
         if (
             rotationDegrees !== undefined &&
@@ -224,7 +224,7 @@ function normalizePlacedImageGeometryUpdates(
         }
         return {
             pageIndex: requirePageIndex(pageIndex),
-            ...(item.author === undefined ? {} : {author: normalizeOptionalString(item.author, `${label}[${index}].author`, options)}),
+            ...(item.author === undefined ? {} : { author: normalizeOptionalString(item.author, `${label}[${index}].author`, options) }),
             ...(sourceImage === undefined
                 ? {}
                 : {
@@ -235,13 +235,13 @@ function normalizePlacedImageGeometryUpdates(
                           sha256: String(sourceImage.sha256),
                       },
                   }),
-            ...(stableKey === undefined ? {} : {stableKey: stableKey.trim()}),
-            ...(annotationId === undefined ? {} : {annotationId}),
+            ...(stableKey === undefined ? {} : { stableKey: stableKey.trim() }),
+            ...(annotationId === undefined ? {} : { annotationId }),
             x,
             y,
             width,
             height,
-            ...(rotationDegrees === undefined ? {} : {rotationDegrees}),
+            ...(rotationDegrees === undefined ? {} : { rotationDegrees }),
         };
     });
 }
@@ -374,7 +374,7 @@ function normalizeFreeTextNotes(value: unknown, label: string, options: IPdfNati
         return {
             pageIndex: requirePageIndex(note.pageIndex),
             stableKey,
-            ...(note.recoveryData === undefined ? {} : {recoveryData: note.recoveryData}),
+            ...(note.recoveryData === undefined ? {} : { recoveryData: note.recoveryData }),
             text: note.text,
             markerRect: normalizeNativeMarkerRect(note.markerRect, `${label}[${index}].markerRect`, options),
             author: normalizeOptionalString(note.author, `${label}[${index}].author`, options),
@@ -386,7 +386,7 @@ function normalizeFreeTextNotes(value: unknown, label: string, options: IPdfNati
                       if (typeof note.open !== 'boolean') {
                           fail(`${label}[${index}].open must be a boolean`, options);
                       }
-                      return {open: note.open};
+                      return { open: note.open };
                   })()),
         };
     });
@@ -427,8 +427,8 @@ function normalizeAnnotationDeletes(value: unknown, label: string, options: IPdf
         }
         const normalizedDelete = {
             pageIndex: requirePageIndex(item.pageIndex),
-            ...(stableKey ? {stableKey} : {}),
-            ...(createdAt !== null ? {createdAt: requireEpochMs(Math.trunc(createdAt))} : {}),
+            ...(stableKey ? { stableKey } : {}),
+            ...(createdAt !== null ? { createdAt: requireEpochMs(Math.trunc(createdAt)) } : {}),
         };
         if (!hasValidRef) {
             return normalizedDelete;
@@ -481,14 +481,14 @@ function normalizePdfNativeNoteGeometryUpdates(
             generationNumber,
             pageIndex: requirePageIndex(pageIndex),
             markerRect: normalizeNativeMarkerRect(update.markerRect, `${label}[${index}].markerRect`, options),
-            ...(update.color === undefined ? {} : {color: normalizeOptionalString(update.color, `${label}[${index}].color`, options)}),
+            ...(update.color === undefined ? {} : { color: normalizeOptionalString(update.color, `${label}[${index}].color`, options) }),
             ...(update.open === undefined
                 ? {}
                 : (() => {
                       if (typeof update.open !== 'boolean') {
                           fail(`${label}[${index}].open must be a boolean`, options);
                       }
-                      return {open: update.open};
+                      return { open: update.open };
                   })()),
         };
     });
@@ -708,13 +708,13 @@ function normalizeShapeEnum<T extends string>(
     value: unknown,
     label: string,
     allowed: readonly T[],
-    options: IPdfNativeValidationOptions & {optional: true},
+    options: IPdfNativeValidationOptions & { optional: true },
 ): T | null;
 function normalizeShapeEnum<T extends string>(
     value: unknown,
     label: string,
     allowed: readonly T[],
-    options: IPdfNativeValidationOptions & {optional?: boolean},
+    options: IPdfNativeValidationOptions & { optional?: boolean },
 ): T | null {
     if (value === undefined || value === null) {
         if (options.optional) {
@@ -751,12 +751,12 @@ function normalizeShapeAnnotation(
         fail(`${label}.opacity must be a finite number from 0 to 1`, options);
     }
     const id = normalizeOptionalString(value.id, `${label}.id`, options, PDF_NATIVE_IDENTITY_BINDING_LIMITS.annotationIdBytes);
-    const shapeState = {count: 0};
+    const shapeState = { count: 0 };
     const points = normalizeShapePoints(value.points, `${label}.points`, state, options, shapeState);
     const strokes = normalizeShapeStrokes(value.strokes, `${label}.strokes`, state, options, shapeState);
     const shape: IPdfNativeShapeAnnotation = {
         type,
-        ...(value.author === undefined ? {} : {author: normalizeOptionalString(value.author, `${label}.author`, options)}),
+        ...(value.author === undefined ? {} : { author: normalizeOptionalString(value.author, `${label}.author`, options) }),
         pageIndex: requirePageIndex(pageIndex),
         x: normalizeFiniteUnitNumber(value.x, `${label}.x`, options),
         y: normalizeFiniteUnitNumber(value.y, `${label}.y`, options),
@@ -850,7 +850,7 @@ function normalizeMarkupOptionalIndex(value: unknown, label: string, options: IP
     }
     return value;
 }
-export {normalizePdfNativeAnnotationIdentityBindings} from '@contracts/nativePdfIdentityBindings';
+export { normalizePdfNativeAnnotationIdentityBindings } from '@contracts/nativePdfIdentityBindings';
 
 function normalizeMarkupHint(value: unknown, label: string, options: IPdfNativeValidationOptions): IPdfNativeMarkupSubtypeHint {
     if (!isRecord(value)) {
@@ -875,14 +875,14 @@ function normalizeMarkupHint(value: unknown, label: string, options: IPdfNativeV
         pageIndex: requirePageIndex(pageIndex),
         markerRect: normalizeNativeMarkerRect(value.markerRect, `${label}.markerRect`, options),
         markupGeometry: normalizeMarkupGeometry(value.markupGeometry, `${label}.markupGeometry`, options),
-        ...(value.appAnnotationId === undefined ? {} : {appAnnotationId: canonicalAppAnnotationId}),
+        ...(value.appAnnotationId === undefined ? {} : { appAnnotationId: canonicalAppAnnotationId }),
         annotationId: normalizeOptionalString(
             value.annotationId,
             `${label}.annotationId`,
             options,
             PDF_NATIVE_IDENTITY_BINDING_LIMITS.annotationIdBytes,
         ),
-        ...(value.author === undefined ? {} : {author: normalizeMarkupOptionalString(value.author, `${label}.author`, options)}),
+        ...(value.author === undefined ? {} : { author: normalizeMarkupOptionalString(value.author, `${label}.author`, options) }),
         color: normalizeMarkupOptionalString(value.color, `${label}.color`, options),
         ...(value.contents === undefined
             ? {}
@@ -894,10 +894,10 @@ function normalizeMarkupHint(value: unknown, label: string, options: IPdfNativeV
                       3 * PDF_NATIVE_MUTATION_LIMITS.noteTextLength,
                   ),
               }),
-        ...(value.createdAt === undefined ? {} : {createdAt: normalizeOptionalTimestamp(value.createdAt, `${label}.createdAt`, options)}),
+        ...(value.createdAt === undefined ? {} : { createdAt: normalizeOptionalTimestamp(value.createdAt, `${label}.createdAt`, options) }),
         ...(value.modifiedAt === undefined
             ? {}
-            : {modifiedAt: normalizeOptionalTimestamp(value.modifiedAt, `${label}.modifiedAt`, options)}),
+            : { modifiedAt: normalizeOptionalTimestamp(value.modifiedAt, `${label}.modifiedAt`, options) }),
         id: normalizeOptionalString(value.id, `${label}.id`, options, PDF_NATIVE_IDENTITY_BINDING_LIMITS.annotationIdBytes),
         pageMarkupIndex: normalizeMarkupOptionalIndex(value.pageMarkupIndex, `${label}.pageMarkupIndex`, options),
         source: normalizeMarkupOptionalString(value.source, `${label}.source`, options),
@@ -932,7 +932,7 @@ function normalizeMarkupMutation(
     if (hints.length === 0) {
         fail(`${label} must include at least one text-markup rewrite`, options);
     }
-    return {hints};
+    return { hints };
 }
 
 function normalizePlacedImageSource(
@@ -943,7 +943,7 @@ function normalizePlacedImageSource(
     source: IManagedTempFileHandle;
     byteLength: number;
 } {
-    const parsed = v.safeParse(MANAGED_TEMP_FILE_HANDLE_SCHEMA, value, {abortEarly: true});
+    const parsed = v.safeParse(MANAGED_TEMP_FILE_HANDLE_SCHEMA, value, { abortEarly: true });
     if (!parsed.success) {
         fail(`${label} must be a valid managed binary handle`, options);
     }
@@ -972,7 +972,7 @@ function normalizePlacedImage(
     if (typeof pageIndex !== 'number' || !Number.isSafeInteger(pageIndex) || pageIndex < 0) {
         fail(`${label}.pageIndex must be a non-negative safe integer`, options);
     }
-    const {x, y, width, height} = normalizePlacedImageBox(value, label, options);
+    const { x, y, width, height } = normalizePlacedImageBox(value, label, options);
     const rotationDegrees = value.rotationDegrees ?? null;
     if (rotationDegrees !== null && (typeof rotationDegrees !== 'number' || !isNativeF32(rotationDegrees))) {
         fail(`${label}.rotationDegrees must be a finite number or null`, options);
@@ -995,10 +995,10 @@ function normalizePlacedImage(
         PDF_NATIVE_IDENTITY_BINDING_LIMITS.annotationIdBytes,
     );
     const normalized: SetRequired<IPdfNativePlacedImage, 'rotationDegrees'> = {
-        ...(value.author === undefined ? {} : {author: normalizeOptionalString(value.author, `${label}.author`, options)}),
+        ...(value.author === undefined ? {} : { author: normalizeOptionalString(value.author, `${label}.author`, options) }),
         pageIndex: requirePageIndex(pageIndex),
-        ...(normalizedStableKey === undefined ? {} : {stableKey: normalizedStableKey}),
-        ...(value.annotationId === undefined ? {} : {annotationId}),
+        ...(normalizedStableKey === undefined ? {} : { stableKey: normalizedStableKey }),
+        ...(value.annotationId === undefined ? {} : { annotationId }),
         x,
         y,
         width,
@@ -1008,7 +1008,7 @@ function normalizePlacedImage(
     };
 
     if (value.bytesBase64 !== undefined) {
-        const {bytesBase64, byteLength, sha256} = value;
+        const { bytesBase64, byteLength, sha256 } = value;
         if (
             value.source !== undefined ||
             typeof byteLength !== 'number' ||
@@ -1053,7 +1053,7 @@ function normalizePlacedImages(value: unknown, label: string, options: IPdfNativ
     if (!Array.isArray(value) || value.length > PDF_NATIVE_MUTATION_LIMITS.collectionItems) {
         fail(`${label} must be an array with at most ${PDF_NATIVE_MUTATION_LIMITS.collectionItems} images`, options);
     }
-    const byteState = {totalBytes: 0};
+    const byteState = { totalBytes: 0 };
     return Array.from(value, (image, index) => normalizePlacedImage(image, `${label}[${index}]`, byteState, options));
 }
 
@@ -1197,7 +1197,7 @@ function normalizePageCrops(value: unknown, label: string, options: IPdfNativeVa
             bottom,
             left,
             right,
-            ...(item.physical === true ? {physical: true} : {}),
+            ...(item.physical === true ? { physical: true } : {}),
         };
     });
 }
@@ -1285,21 +1285,21 @@ export function normalizePdfNativeMutationSet(
         fail(`${label}.originalAppearanceSource must be a document reference`, options);
     }
     const normalized: IPdfNativeMutationSet = {
-        ...(originalAppearanceSource === undefined ? {} : {originalAppearanceSource}),
-        ...(updates.length > 0 ? {updates} : {}),
-        ...(geometryUpdates.length > 0 ? {geometryUpdates} : {}),
-        ...(freeTextNotes.length > 0 ? {freeTextNotes} : {}),
-        ...(textBoxes.length > 0 ? {textBoxes} : {}),
-        ...(deletes.length > 0 ? {deletes} : {}),
-        ...(pageRotations.length > 0 ? {pageRotations} : {}),
-        ...(pageCrops.length > 0 ? {pageCrops} : {}),
-        ...(pageCropRemovals.length > 0 ? {pageCropRemovals} : {}),
-        ...(pageLabels ? {pageLabels} : {}),
-        ...(bookmarks ? {bookmarks} : {}),
-        ...(shapes ? {shapes} : {}),
-        ...(markup ? {markup} : {}),
-        ...(placedImages.length > 0 ? {placedImages} : {}),
-        ...(placedImageGeometryUpdates.length > 0 ? {placedImageGeometryUpdates} : {}),
+        ...(originalAppearanceSource === undefined ? {} : { originalAppearanceSource }),
+        ...(updates.length > 0 ? { updates } : {}),
+        ...(geometryUpdates.length > 0 ? { geometryUpdates } : {}),
+        ...(freeTextNotes.length > 0 ? { freeTextNotes } : {}),
+        ...(textBoxes.length > 0 ? { textBoxes } : {}),
+        ...(deletes.length > 0 ? { deletes } : {}),
+        ...(pageRotations.length > 0 ? { pageRotations } : {}),
+        ...(pageCrops.length > 0 ? { pageCrops } : {}),
+        ...(pageCropRemovals.length > 0 ? { pageCropRemovals } : {}),
+        ...(pageLabels ? { pageLabels } : {}),
+        ...(bookmarks ? { bookmarks } : {}),
+        ...(shapes ? { shapes } : {}),
+        ...(markup ? { markup } : {}),
+        ...(placedImages.length > 0 ? { placedImages } : {}),
+        ...(placedImageGeometryUpdates.length > 0 ? { placedImageGeometryUpdates } : {}),
     };
     validateNativeMutationCollectionBudget(normalized, label, options);
     return normalized;
@@ -1355,5 +1355,5 @@ export {
     normalizePdfNativeTextBoxAppearanceRequest,
     normalizePdfNativeTextBoxAppearanceMetadata,
 } from '@contracts/nativePdfTextBoxAppearance';
-export {PDF_NATIVE_MUTATION_LIMITS} from '@contracts/nativePdfMutationAdmission';
-export type {IPdfNativeValidationOptions} from '@contracts/nativePdfMutationAdmission';
+export { PDF_NATIVE_MUTATION_LIMITS } from '@contracts/nativePdfMutationAdmission';
+export type { IPdfNativeValidationOptions } from '@contracts/nativePdfMutationAdmission';

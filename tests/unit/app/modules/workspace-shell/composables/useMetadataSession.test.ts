@@ -1,13 +1,13 @@
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import {describe, expect, it, vi} from 'vitest';
-import {ref, shallowRef} from 'vue';
-import {useMetadataSession} from '@app/modules/workspace-shell/composables/useMetadataSession';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {requireDocumentRef} from '@contracts/documentRef';
-import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
-import {getDocumentFilesCapability} from '@app/utils/platformDocuments';
-import {cast} from '@tests/helpers/cast';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import { describe, expect, it, vi } from 'vitest';
+import { ref, shallowRef } from 'vue';
+import { useMetadataSession } from '@app/modules/workspace-shell/composables/useMetadataSession';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { requireDocumentRef } from '@contracts/documentRef';
+import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
+import { getDocumentFilesCapability } from '@app/utils/platformDocuments';
+import { cast } from '@tests/helpers/cast';
 function createBookmark(title: string): IPdfBookmarkEntry {
     return {
         title,
@@ -165,7 +165,7 @@ describe('useMetadataSession', () => {
             const recovery = source.captureRecovery();
             const labels = Promise.withResolvers<IPdfPageLabelRange[]>();
             vi.spyOn(getDocumentFilesCapability(), 'readPdfPageLabelRanges').mockReturnValue(labels.promise);
-            const pdfDocument = shallowRef<IPdfDocument | null>(cast<IPdfDocument>({numPages: 1}));
+            const pdfDocument = shallowRef<IPdfDocument | null>(cast<IPdfDocument>({ numPages: 1 }));
             const restored = createSession(pdfDocument);
             restored.bookmarkState.handleBookmarksChange({
                 bookmarks: [createBookmark('Base')],

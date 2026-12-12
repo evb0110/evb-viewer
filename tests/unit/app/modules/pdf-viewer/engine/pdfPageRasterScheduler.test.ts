@@ -1,5 +1,5 @@
-import type {IPdfPage, IPdfRenderTask} from '@app/types/pdfDocument';
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import type { IPdfPage, IPdfRenderTask } from '@app/types/pdfDocument';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     createPdfPageRasterScheduler,
     type IPdfRasterDemand,
@@ -11,9 +11,9 @@ import {
     resetCoordinatedPdfPageRendersForTest,
     runCoordinatedPdfPageOperation,
 } from '@app/modules/pdf-viewer/engine/pdf-page-render-coordinator/coordinatedPdfPageRender';
-import {createWorkspaceSurfaceBudgetController} from '@app/modules/document-viewer/runtime/workspaceSurfaceBudgetController';
-import {cast} from '@tests/helpers/cast';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { createWorkspaceSurfaceBudgetController } from '@app/modules/document-viewer/runtime/workspaceSurfaceBudgetController';
+import { cast } from '@tests/helpers/cast';
+import { requirePageNumber } from '@contracts/pageNumbers';
 
 const documentFence = {
     documentRevision: null,
@@ -44,7 +44,7 @@ function createDemand(pageNumber: number, lane: TPdfRasterLane, generation = 1):
 function createHarness(
     options: {
         maxConcurrency?: number;
-        prepare?: IPdfRasterRenderTarget<{pageNumber: number}>['prepare'];
+        prepare?: IPdfRasterRenderTarget<{ pageNumber: number }>['prepare'];
         surfaceBudgetBytes?: number;
     } = {},
 ) {
@@ -53,9 +53,9 @@ function createHarness(
     const committed: number[] = [];
     const discarded: number[] = [];
     const started: number[] = [];
-    const target: IPdfRasterRenderTarget<{pageNumber: number}> = {
+    const target: IPdfRasterRenderTarget<{ pageNumber: number }> = {
         id: 'target',
-        prepare: options.prepare ?? (async (demand) => ({pageNumber: demand.pageNumber})),
+        prepare: options.prepare ?? (async (demand) => ({ pageNumber: demand.pageNumber })),
         start: (prepared) => {
             started.push(prepared.pageNumber);
             return createTask();
@@ -70,7 +70,7 @@ function createHarness(
     const scheduler = createPdfPageRasterScheduler({
         documentFence,
         leasePage: async (pageNumber) => ({
-            page: pages.get(pageNumber) ?? cast<IPdfPage>({pageNumber}),
+            page: pages.get(pageNumber) ?? cast<IPdfPage>({ pageNumber }),
             release: vi.fn(),
         }),
         maxConcurrency: options.maxConcurrency ?? 1,
@@ -156,11 +156,11 @@ describe('PdfPageRasterScheduler', () => {
     });
 
     it('preempts lower-priority same-page work, waits for its PDF.js task to settle and then renders it again', async () => {
-        const page = cast<IPdfPage>({pageNumber: 7});
+        const page = cast<IPdfPage>({ pageNumber: 7 });
         const lowTask = Promise.withResolvers<undefined>();
         const highTask = Promise.withResolvers<undefined>();
         // PDF.js rejects a cancelled render task with this error.
-        const cancelLow = vi.fn(() => lowTask.reject(Object.assign(new Error('cancelled'), {name: 'RenderingCancelledException'})));
+        const cancelLow = vi.fn(() => lowTask.reject(Object.assign(new Error('cancelled'), { name: 'RenderingCancelledException' })));
         const lowCommits = vi.fn(() => true);
         const starts: string[] = [];
         const scheduler = createPdfPageRasterScheduler({
@@ -172,9 +172,9 @@ describe('PdfPageRasterScheduler', () => {
             maxConcurrency: 2,
             surfaceBudget: createWorkspaceSurfaceBudgetController(1_000),
         });
-        const lowTarget: IPdfRasterRenderTarget<{kind: string}> = {
+        const lowTarget: IPdfRasterRenderTarget<{ kind: string }> = {
             id: 'low',
-            prepare: async () => ({kind: 'low'}),
+            prepare: async () => ({ kind: 'low' }),
             start: () => {
                 starts.push('low');
                 return starts.length === 1
@@ -188,9 +188,9 @@ describe('PdfPageRasterScheduler', () => {
             discard: vi.fn(),
             release: vi.fn(),
         };
-        const highTarget: IPdfRasterRenderTarget<{kind: string}> = {
+        const highTarget: IPdfRasterRenderTarget<{ kind: string }> = {
             id: 'high',
-            prepare: async () => ({kind: 'high'}),
+            prepare: async () => ({ kind: 'high' }),
             start: () => {
                 starts.push('high');
                 return createTask(highTask.promise);
@@ -223,7 +223,7 @@ describe('PdfPageRasterScheduler', () => {
         await vi.waitFor(() => expect(starts).toEqual(['low', 'high']));
         expect(lowCommits).not.toHaveBeenCalled();
         highTask.resolve(undefined);
-        await expect(highRun).resolves.toMatchObject({status: 'committed'});
+        await expect(highRun).resolves.toMatchObject({ status: 'committed' });
         // The pre-empted page is still wanted, so it renders once the page is free.
         await vi.waitFor(() => expect(lowCommits).toHaveBeenCalledOnce());
         expect(starts).toEqual(['low', 'high', 'low']);
@@ -236,7 +236,7 @@ describe('PdfPageRasterScheduler', () => {
         const scheduler = createPdfPageRasterScheduler({
             documentFence,
             leasePage: async (pageNumber) => ({
-                page: cast<IPdfPage>({pageNumber}),
+                page: cast<IPdfPage>({ pageNumber }),
                 release,
             }),
             surfaceBudget: createWorkspaceSurfaceBudgetController(1_000),
@@ -329,7 +329,7 @@ describe('PdfPageRasterScheduler', () => {
     });
 
     it('cancels source A without waiting for an active same-page successor from source B', async () => {
-        const page = cast<IPdfPage>({pageNumber: 1});
+        const page = cast<IPdfPage>({ pageNumber: 1 });
         const operationA = Promise.withResolvers<string>();
         const operationB = Promise.withResolvers<string>();
         const operationAStarted = vi.fn();
@@ -422,7 +422,7 @@ describe('PdfPageRasterScheduler', () => {
         const scheduler = createPdfPageRasterScheduler({
             documentFence,
             leasePage: async (pageNumber) => ({
-                page: cast<IPdfPage>({pageNumber}),
+                page: cast<IPdfPage>({ pageNumber }),
                 release: vi.fn(),
             }),
             maxConcurrency: 2,
@@ -443,7 +443,7 @@ describe('PdfPageRasterScheduler', () => {
                 policy,
                 target: {
                     id: `viewport:${view}`,
-                    prepare: async (demand) => ({pageNumber: demand.pageNumber}),
+                    prepare: async (demand) => ({ pageNumber: demand.pageNumber }),
                     start: () => createTask(),
                     commit: () => true,
                     discard: vi.fn(),
@@ -460,7 +460,7 @@ describe('PdfPageRasterScheduler', () => {
                 // Still preparing when its view leaves; it gives up on abort.
                 prepare: (_demand, _page, signal) =>
                     new Promise<null>((resolve) => {
-                        signal.addEventListener('abort', () => resolve(null), {once: true});
+                        signal.addEventListener('abort', () => resolve(null), { once: true });
                     }),
                 start: () => createTask(),
                 commit: () => true,
@@ -483,7 +483,7 @@ describe('PdfPageRasterScheduler', () => {
 
         await scheduler.releaseSource('viewport:left');
 
-        await expect(leftWaiting).resolves.toMatchObject({status: 'cancelled'});
+        await expect(leftWaiting).resolves.toMatchObject({ status: 'cancelled' });
         expect(released).toEqual({
             left: [1, 2],
             right: [],
@@ -505,8 +505,8 @@ describe('PdfPageRasterScheduler', () => {
     });
 
     it('discards a stale consumer generation without committing it', async () => {
-        const prepareGate = Promise.withResolvers<{pageNumber: number} | null>();
-        const harness = createHarness({prepare: () => prepareGate.promise});
+        const prepareGate = Promise.withResolvers<{ pageNumber: number } | null>();
+        const harness = createHarness({ prepare: () => prepareGate.promise });
         harness.scheduler.setDemand({
             sourceId: 'viewport',
             input: [createDemand(1, 'viewport-visible', 1)],
@@ -526,7 +526,7 @@ describe('PdfPageRasterScheduler', () => {
             },
             target: harness.target,
         });
-        prepareGate.resolve({pageNumber: 1});
+        prepareGate.resolve({ pageNumber: 1 });
         await flush();
 
         expect(harness.committed).toEqual([]);
@@ -543,13 +543,13 @@ describe('PdfPageRasterScheduler', () => {
                 if (attempts === 1) {
                     throw new Error('prepare failed');
                 }
-                return {pageNumber: demand.pageNumber};
+                return { pageNumber: demand.pageNumber };
             },
         });
         const scheduler = createPdfPageRasterScheduler({
             documentFence,
             leasePage: async (pageNumber) => ({
-                page: cast<IPdfPage>({pageNumber}),
+                page: cast<IPdfPage>({ pageNumber }),
                 release: vi.fn(),
             }),
             maxConcurrency: 1,
@@ -581,10 +581,10 @@ describe('PdfPageRasterScheduler', () => {
         'settles a current page whose %s attempt ends without a raster, once',
         async (stage) => {
             vi.useFakeTimers();
-            const harness = createHarness(stage === 'prepare' ? {prepare: async () => null} : {});
+            const harness = createHarness(stage === 'prepare' ? { prepare: async () => null } : {});
             const failure = new Error('page render failed');
             const onRenderUncommitted = vi.fn();
-            const target: IPdfRasterRenderTarget<{pageNumber: number}> = {
+            const target: IPdfRasterRenderTarget<{ pageNumber: number }> = {
                 ...harness.target,
                 start: (prepared) => {
                     harness.started.push(prepared.pageNumber);
@@ -663,7 +663,7 @@ describe('PdfPageRasterScheduler', () => {
         const scheduler = createPdfPageRasterScheduler({
             documentFence,
             leasePage: async (pageNumber) => ({
-                page: cast<IPdfPage>({pageNumber}),
+                page: cast<IPdfPage>({ pageNumber }),
                 release,
             }),
             surfaceBudget: budget,
@@ -677,7 +677,7 @@ describe('PdfPageRasterScheduler', () => {
             },
             target: {
                 id: 'commit-reject',
-                prepare: async () => ({pageNumber: 1}),
+                prepare: async () => ({ pageNumber: 1 }),
                 start: () => createTask(),
                 commit: () => {
                     commitAttempts += 1;
@@ -701,15 +701,15 @@ describe('PdfPageRasterScheduler', () => {
         const scheduler = createPdfPageRasterScheduler({
             documentFence,
             leasePage: async (pageNumber) => ({
-                page: cast<IPdfPage>({pageNumber}),
+                page: cast<IPdfPage>({ pageNumber }),
                 release: vi.fn(),
             }),
             maxConcurrency: 1,
             surfaceBudget: budget,
         });
-        const target: IPdfRasterRenderTarget<{pageNumber: number}> = {
+        const target: IPdfRasterRenderTarget<{ pageNumber: number }> = {
             id: 'budget-order',
-            prepare: async (demand) => ({pageNumber: demand.pageNumber}),
+            prepare: async (demand) => ({ pageNumber: demand.pageNumber }),
             start: () => createTask(),
             commit: () => true,
             discard: vi.fn(),
@@ -752,7 +752,7 @@ describe('PdfPageRasterScheduler', () => {
             maxConcurrency: 3,
             surfaceBudget: budget,
             leasePage: async (pageNumber) => ({
-                page: cast<IPdfPage>({pageNumber}),
+                page: cast<IPdfPage>({ pageNumber }),
                 release() {},
             }),
         });
@@ -809,7 +809,7 @@ describe('PdfPageRasterScheduler', () => {
     }
 
     it('keeps a replaced visible raster charged until its replacement commits', async () => {
-        const {budget, painted, publish, replacement, scheduler, sized} = createReplacementHarness();
+        const { budget, painted, publish, replacement, scheduler, sized } = createReplacementHarness();
         try {
             publish([sized(createDemand(1, 'viewport-visible', 1), 100)]);
             await vi.waitFor(() => expect(painted.get(1)).toBe(1));
@@ -837,15 +837,15 @@ describe('PdfPageRasterScheduler', () => {
         const scheduler = createPdfPageRasterScheduler({
             documentFence,
             leasePage: async (pageNumber) => ({
-                page: cast<IPdfPage>({pageNumber}),
+                page: cast<IPdfPage>({ pageNumber }),
                 release: vi.fn(),
             }),
             maxConcurrency: 1,
             surfaceBudget: budget,
         });
-        const target: IPdfRasterRenderTarget<{pageNumber: number}> = {
+        const target: IPdfRasterRenderTarget<{ pageNumber: number }> = {
             id: 'required-overflow',
-            prepare: async (demand) => ({pageNumber: demand.pageNumber}),
+            prepare: async (demand) => ({ pageNumber: demand.pageNumber }),
             start: () => createTask(),
             commit: () => true,
             discard: vi.fn(),
@@ -890,7 +890,7 @@ describe('PdfPageRasterScheduler', () => {
         const scheduler = createPdfPageRasterScheduler({
             documentFence,
             leasePage: async (pageNumber) => ({
-                page: cast<IPdfPage>({pageNumber}),
+                page: cast<IPdfPage>({ pageNumber }),
                 release,
             }),
             maxConcurrency: 1,
@@ -905,8 +905,8 @@ describe('PdfPageRasterScheduler', () => {
             },
             target: {
                 id: 'wedged-render',
-                prepare: async (demand) => ({pageNumber: demand.pageNumber}),
-                start: ({pageNumber}) => {
+                prepare: async (demand) => ({ pageNumber: demand.pageNumber }),
+                start: ({ pageNumber }) => {
                     started.push(pageNumber);
                     return cast<IPdfRenderTask>({
                         cancel,
@@ -952,18 +952,18 @@ describe('PdfPageRasterScheduler', () => {
 
     it('reclaims a cancelled preparation budget without releasing its page lease', async () => {
         const budget = createWorkspaceSurfaceBudgetController(800);
-        const wedgedPrepare = Promise.withResolvers<{pageNumber: number} | null>();
+        const wedgedPrepare = Promise.withResolvers<{ pageNumber: number } | null>();
         const releaseA = vi.fn();
         const schedulerA = createPdfPageRasterScheduler({
             documentFence,
             leasePage: async (pageNumber) => ({
-                page: cast<IPdfPage>({pageNumber}),
+                page: cast<IPdfPage>({ pageNumber }),
                 release: releaseA,
             }),
             maxConcurrency: 1,
             surfaceBudget: budget,
         });
-        const targetA: IPdfRasterRenderTarget<{pageNumber: number}> = {
+        const targetA: IPdfRasterRenderTarget<{ pageNumber: number }> = {
             id: 'a',
             prepare: () => wedgedPrepare.promise,
             start: () => createTask(),
@@ -999,7 +999,7 @@ describe('PdfPageRasterScheduler', () => {
         const schedulerB = createPdfPageRasterScheduler({
             documentFence: fenceB,
             leasePage: async (pageNumber) => ({
-                page: cast<IPdfPage>({pageNumber}),
+                page: cast<IPdfPage>({ pageNumber }),
                 release: vi.fn(),
             }),
             maxConcurrency: 1,
@@ -1019,7 +1019,7 @@ describe('PdfPageRasterScheduler', () => {
             target: {
                 ...targetA,
                 id: 'b',
-                prepare: async () => ({pageNumber: 2}),
+                prepare: async () => ({ pageNumber: 2 }),
                 commit: committedB,
             },
         });
@@ -1051,13 +1051,13 @@ describe('PdfPageRasterScheduler', () => {
             documentFence,
             surfaceBudget: budget,
             leasePage: async (pageNumber) => ({
-                page: cast<IPdfPage>({pageNumber}),
+                page: cast<IPdfPage>({ pageNumber }),
                 release() {},
             }),
         });
-        const target: IPdfRasterRenderTarget<{pageNumber: number}> = {
+        const target: IPdfRasterRenderTarget<{ pageNumber: number }> = {
             id: 'atomic-annotation',
-            prepare: async (demand) => ({pageNumber: demand.pageNumber}),
+            prepare: async (demand) => ({ pageNumber: demand.pageNumber }),
             start: () => createTask(),
             async commit(prepared, _demand, commitRaster) {
                 painted.add(prepared.pageNumber);
@@ -1104,20 +1104,20 @@ describe('PdfPageRasterScheduler', () => {
     it('demotes cancelled sources so a shared surface budget evicts warm visible canvases under pressure', async () => {
         const budget = createWorkspaceSurfaceBudgetController(400);
         const makeScheduler = (targetId: string) => {
-            const released: Array<{pageNumber: number; reason: string}> = [];
+            const released: Array<{ pageNumber: number; reason: string }> = [];
             const committedKeys: string[] = [];
             const scheduler = createPdfPageRasterScheduler({
                 documentFence,
                 maxConcurrency: 1,
                 surfaceBudget: budget,
                 leasePage: async (pageNumber) => ({
-                    page: cast<IPdfPage>({pageNumber}),
+                    page: cast<IPdfPage>({ pageNumber }),
                     release() {},
                 }),
             });
-            const target: IPdfRasterRenderTarget<{pageNumber: number}> = {
+            const target: IPdfRasterRenderTarget<{ pageNumber: number }> = {
                 id: targetId,
-                prepare: async (demand) => ({pageNumber: demand.pageNumber}),
+                prepare: async (demand) => ({ pageNumber: demand.pageNumber }),
                 start: () => ({
                     cancel() {},
                     promise: Promise.resolve(),
@@ -1131,10 +1131,10 @@ describe('PdfPageRasterScheduler', () => {
                 },
                 discard() {},
                 release(pageNumber, reason) {
-                    released.push({pageNumber, reason});
+                    released.push({ pageNumber, reason });
                 },
             };
-            return {scheduler, target, released, committedKeys};
+            return { scheduler, target, released, committedKeys };
         };
 
         const warm = makeScheduler('warm-view');
@@ -1170,7 +1170,7 @@ describe('PdfPageRasterScheduler', () => {
             ).toBeNull();
 
             // Explicit demotion on deactivation lets an active view evict the warm resident.
-            await warm.scheduler.cancelSource('warm-source', {demoteResidents: true});
+            await warm.scheduler.cancelSource('warm-source', { demoteResidents: true });
             expect(warm.scheduler.snapshot().residentPages).toEqual([
                 expect.objectContaining({
                     lane: 'prefetch',
@@ -1211,7 +1211,7 @@ describe('PdfPageRasterScheduler', () => {
             ).toBeNull();
 
             // Demoting again when deactivated lets another active view evict it.
-            await warm.scheduler.cancelSource('warm-source', {demoteResidents: true});
+            await warm.scheduler.cancelSource('warm-source', { demoteResidents: true });
             expect(warm.scheduler.snapshot().residentPages).toEqual([
                 expect.objectContaining({
                     lane: 'prefetch',
@@ -1231,7 +1231,7 @@ describe('PdfPageRasterScheduler', () => {
             await vi.waitFor(() => expect(active.scheduler.snapshot().residentPages).toHaveLength(1));
 
             expect(warm.scheduler.snapshot().residentPages).toEqual([]);
-            expect(warm.released).toEqual([{pageNumber: 1, reason: 'surface-budget-eviction'}]);
+            expect(warm.released).toEqual([{ pageNumber: 1, reason: 'surface-budget-eviction' }]);
             expect(budget.getSnapshot().reservedBytes).toBe(400);
         } finally {
             await Promise.all([warm.scheduler.dispose(), active.scheduler.dispose()]);
@@ -1240,20 +1240,20 @@ describe('PdfPageRasterScheduler', () => {
 
     it('reclaims in-flight speculative work first and bounds mandatory navigation without dropping committed pixels', async () => {
         const budget = createWorkspaceSurfaceBudgetController(1_000);
-        const speculativePrepare = Promise.withResolvers<{pageNumber: number; pixels: number} | null>();
-        const replacementPrepare = Promise.withResolvers<{pageNumber: number; pixels: number} | null>();
-        const receivedMaxGrantedPixels: Array<{pageNumber: number; maxGrantedPixels: number | undefined}> = [];
-        const released: Array<{pageNumber: number; reason: string}> = [];
+        const speculativePrepare = Promise.withResolvers<{ pageNumber: number; pixels: number } | null>();
+        const replacementPrepare = Promise.withResolvers<{ pageNumber: number; pixels: number } | null>();
+        const receivedMaxGrantedPixels: Array<{ pageNumber: number; maxGrantedPixels: number | undefined }> = [];
+        const released: Array<{ pageNumber: number; reason: string }> = [];
         const scheduler = createPdfPageRasterScheduler({
             documentFence,
             maxConcurrency: 3,
             surfaceBudget: budget,
             leasePage: async (pageNumber) => ({
-                page: cast<IPdfPage>({pageNumber}),
+                page: cast<IPdfPage>({ pageNumber }),
                 release() {},
             }),
         });
-        const target: IPdfRasterRenderTarget<{pageNumber: number; pixels: number}> = {
+        const target: IPdfRasterRenderTarget<{ pageNumber: number; pixels: number }> = {
             id: 'bounded-overlap',
             acceptsBoundedGrant: true,
             async prepare(demand, _page, signal, _capture, _reserveAdditional, prepareContext) {
@@ -1263,23 +1263,23 @@ describe('PdfPageRasterScheduler', () => {
                 });
                 if (demand.lane === 'prefetch') {
                     return new Promise((resolve) => {
-                        signal.addEventListener('abort', () => resolve(null), {once: true});
+                        signal.addEventListener('abort', () => resolve(null), { once: true });
                         void speculativePrepare.promise.then(resolve);
                     });
                 }
                 if (demand.pageNumber === 3) {
                     const granted = prepareContext?.maxGrantedPixels ?? demand.estimatedPixels;
                     await replacementPrepare.promise;
-                    return {pageNumber: demand.pageNumber, pixels: Math.min(demand.estimatedPixels, granted)};
+                    return { pageNumber: demand.pageNumber, pixels: Math.min(demand.estimatedPixels, granted) };
                 }
-                return {pageNumber: demand.pageNumber, pixels: demand.estimatedPixels};
+                return { pageNumber: demand.pageNumber, pixels: demand.estimatedPixels };
             },
             start: () => createTask(),
             commit: () => true,
             grantedPixels: (prepared) => prepared.pixels,
             discard() {},
             release(pageNumber, reason) {
-                released.push({pageNumber, reason});
+                released.push({ pageNumber, reason });
             },
         };
         const sized = (pageNumber: number, lane: TPdfRasterLane, estimatedPixels: number, generation = 1): IPdfRasterDemand => ({
@@ -1292,7 +1292,7 @@ describe('PdfPageRasterScheduler', () => {
             scheduler.setDemand({
                 sourceId: 'viewport',
                 input: [sized(1, 'viewport-visible', 90), sized(2, 'viewport-visible', 90)],
-                policy: {expand: (input) => input, compareWithinLane: (left, right) => left.pageNumber - right.pageNumber},
+                policy: { expand: (input) => input, compareWithinLane: (left, right) => left.pageNumber - right.pageNumber },
                 target,
             });
             await vi.waitFor(() => expect(scheduler.snapshot().residentPages).toHaveLength(2));
@@ -1302,7 +1302,7 @@ describe('PdfPageRasterScheduler', () => {
             scheduler.setDemand({
                 sourceId: 'prefetch-source',
                 input: [sized(4, 'prefetch', 50)],
-                policy: {expand: (input) => input, compareWithinLane: () => 0},
+                policy: { expand: (input) => input, compareWithinLane: () => 0 },
                 target,
             });
             await vi.waitFor(() => expect(budget.getSnapshot().reservedBytes).toBe(920));
@@ -1325,8 +1325,8 @@ describe('PdfPageRasterScheduler', () => {
             expect(released.filter((entry) => entry.pageNumber === 1 || entry.pageNumber === 2)).toEqual([]);
             expect(budget.getSnapshot().reservedBytes).toBe(1_000);
 
-            replacementPrepare.resolve({pageNumber: 3, pixels: 70});
-            await expect(navRequest).resolves.toMatchObject({status: 'committed'});
+            replacementPrepare.resolve({ pageNumber: 3, pixels: 70 });
+            await expect(navRequest).resolves.toMatchObject({ status: 'committed' });
             expect(budget.getSnapshot().reservedBytes).toBe(1_000);
         } finally {
             speculativePrepare.resolve(null);
@@ -1340,14 +1340,14 @@ describe('PdfPageRasterScheduler', () => {
         const scheduler = createPdfPageRasterScheduler({
             documentFence,
             leasePage: async (pageNumber) => ({
-                page: cast<IPdfPage>({pageNumber}),
+                page: cast<IPdfPage>({ pageNumber }),
                 release() {},
             }),
             maxConcurrency: 2,
             surfaceBudget: budget,
         });
         let observedGrantBytes: number | undefined;
-        const target: IPdfRasterRenderTarget<{pageNumber: number; pixels: number; additionalBytes: number}> = {
+        const target: IPdfRasterRenderTarget<{ pageNumber: number; pixels: number; additionalBytes: number }> = {
             id: 'bounded-appearance',
             acceptsBoundedGrant: true,
             async prepare(demand, _page, _signal, _capture, reserveAdditional, prepareContext) {
@@ -1358,9 +1358,9 @@ describe('PdfPageRasterScheduler', () => {
                     reserveAdditional(20);
                     observedGrantBytes = prepareContext?.readReplacementGrantBytes?.() ?? prepareContext?.replacementGrantBytes;
                     const shrunkBasePixels = Math.floor(((observedGrantBytes ?? 320) - 20) / 4);
-                    return {pageNumber: 2, pixels: shrunkBasePixels, additionalBytes: 20};
+                    return { pageNumber: 2, pixels: shrunkBasePixels, additionalBytes: 20 };
                 }
-                return {pageNumber: demand.pageNumber, pixels: demand.estimatedPixels, additionalBytes: 0};
+                return { pageNumber: demand.pageNumber, pixels: demand.estimatedPixels, additionalBytes: 0 };
             },
             start: () => createTask(),
             commit: () => true,
@@ -1379,7 +1379,7 @@ describe('PdfPageRasterScheduler', () => {
             scheduler.setDemand({
                 sourceId: 'viewport',
                 input: [sized(1, 'viewport-visible', 18)],
-                policy: {expand: (input) => input, compareWithinLane: () => 0},
+                policy: { expand: (input) => input, compareWithinLane: () => 0 },
                 target,
             });
             await vi.waitFor(() => expect(budget.getSnapshot().reservedBytes).toBe(72));

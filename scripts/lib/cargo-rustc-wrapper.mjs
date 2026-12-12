@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import {spawnSync} from 'node:child_process';
-import {fstatSync} from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { fstatSync } from 'node:fs';
 
 const [rustc, ...args] = process.argv.slice(2);
 if (!rustc) {
@@ -42,7 +42,7 @@ const result = batch
           stdio,
           windowsVerbatimArguments: true,
       })
-    : spawnSync(command, commandArgs, {stdio});
+    : spawnSync(command, commandArgs, { stdio });
 if (result.error) {
     console.error(result.error);
 }

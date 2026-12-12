@@ -1,19 +1,19 @@
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import {uniq} from 'es-toolkit/array';
-import {isAbortError} from '@contracts/isAbortError';
-import {createRequestId} from '@contracts/shared';
-import type {IOcrLanguage, TRequestId} from '@contracts/shared';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IOcrCancelResult, IOcrErrorEnvelope, IOcrSearchablePdfOptions, TOcrSearchablePdfPages} from '@contracts/electronApiOcr';
-import {validateOcrLanguageSelection} from '@contracts/ocrLanguages';
-import {DEFAULT_OCR_RECOGNITION_OPTIONS} from '@contracts/electronApiOcr';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {IOcrCapability} from '@contracts/ocrPlatformFeature';
-import {createDocxFromTextChunks} from '@app/utils/docxStreaming';
-import {OCR_TIMEOUT_MS} from '@app/constants/timeouts';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {isAutomationSession} from '@app/utils/isAutomationSession';
-import {waitForVisualFrames} from '@app/utils/asyncHelpers';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import { uniq } from 'es-toolkit/array';
+import { isAbortError } from '@contracts/isAbortError';
+import { createRequestId } from '@contracts/shared';
+import type { IOcrLanguage, TRequestId } from '@contracts/shared';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IOcrCancelResult, IOcrErrorEnvelope, IOcrSearchablePdfOptions, TOcrSearchablePdfPages } from '@contracts/electronApiOcr';
+import { validateOcrLanguageSelection } from '@contracts/ocrLanguages';
+import { DEFAULT_OCR_RECOGNITION_OPTIONS } from '@contracts/electronApiOcr';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { IOcrCapability } from '@contracts/ocrPlatformFeature';
+import { createDocxFromTextChunks } from '@app/utils/docxStreaming';
+import { OCR_TIMEOUT_MS } from '@app/constants/timeouts';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { isAutomationSession } from '@app/utils/isAutomationSession';
+import { waitForVisualFrames } from '@app/utils/asyncHelpers';
 import {
     MAX_OCR_RUN_REPORT_ITEMS,
     type IOcrRunReport,
@@ -21,16 +21,16 @@ import {
     type IOcrResults,
     type IOcrSettings,
 } from '@app/utils/ocr/ocrTypes';
-import {parseOcrPageSelection, type TOcrPageSelectionScope} from '@app/utils/ocr/parsePageRange';
-import {hasRtlOcrLanguage} from '@app/utils/ocr/hasRtlOcrLanguage';
-import {countKeptExistingTextPages, formatOcrNoPagesToProcessDescription, localizeOcrDiagnostic} from '@app/utils/ocr/ocrDiagnostics';
-import {resolveOcrExportLanguages} from '@app/utils/ocr/resolveOcrExportLanguages';
-import {JobCanceledError, JobTimeoutError, runJob, type IJobRun} from '@app/utils/jobs/runJob';
-import {useOcrErrorLocalizer} from '@app/composables/useOcrErrorLocalizer';
-import {getOcrCapability} from '@app/utils/getOcrCapability';
-import {getErrorMessage} from '@app/utils/error';
-import {exportTextAsDocx} from '@app/utils/exportTextAsDocx';
-import {getDocumentFilesCapability} from '@app/utils/platformDocuments';
+import { parseOcrPageSelection, type TOcrPageSelectionScope } from '@app/utils/ocr/parsePageRange';
+import { hasRtlOcrLanguage } from '@app/utils/ocr/hasRtlOcrLanguage';
+import { countKeptExistingTextPages, formatOcrNoPagesToProcessDescription, localizeOcrDiagnostic } from '@app/utils/ocr/ocrDiagnostics';
+import { resolveOcrExportLanguages } from '@app/utils/ocr/resolveOcrExportLanguages';
+import { JobCanceledError, JobTimeoutError, runJob, type IJobRun } from '@app/utils/jobs/runJob';
+import { useOcrErrorLocalizer } from '@app/composables/useOcrErrorLocalizer';
+import { getOcrCapability } from '@app/utils/getOcrCapability';
+import { getErrorMessage } from '@app/utils/error';
+import { exportTextAsDocx } from '@app/utils/exportTextAsDocx';
+import { getDocumentFilesCapability } from '@app/utils/platformDocuments';
 
 class OcrJobStartError extends Error {
     readonly errorEnvelope: IOcrErrorEnvelope | undefined;
@@ -45,9 +45,9 @@ class OcrJobStartError extends Error {
 type TOcrCompleteResult = Parameters<IOcrCapability['onComplete']>[0] extends (result: infer TResult) => void ? TResult : never;
 
 export const useOcr = () => {
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
     const toast = useToast();
-    const {localizeOcrError} = useOcrErrorLocalizer();
+    const { localizeOcrError } = useOcrErrorLocalizer();
 
     const availableLanguages = ref<IOcrLanguage[]>([]);
     const languageLoadState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle');
@@ -187,7 +187,7 @@ export const useOcr = () => {
         }
         return {
             kind: 'ranges',
-            ranges: selection.ranges.map((pageRange) => ({...pageRange})),
+            ranges: selection.ranges.map((pageRange) => ({ ...pageRange })),
             languages,
         };
     }
@@ -248,7 +248,7 @@ export const useOcr = () => {
             preprocessingMode: runSettings.preprocessingMode,
             supersessionPolicy: runSettings.supersessionPolicy,
             // Choosing replace-all in the popup is the user's acknowledgement.
-            ...(runSettings.supersessionPolicy === 'replace-all' ? {replaceAllAcknowledged: true} : {}),
+            ...(runSettings.supersessionPolicy === 'replace-all' ? { replaceAllAcknowledged: true } : {}),
         };
         if (runSettings.pageSegmentationMode !== null) {
             options.pageSegmentationMode = runSettings.pageSegmentationMode;
@@ -266,7 +266,7 @@ export const useOcr = () => {
             toast.add({
                 color: 'info',
                 title: t('ocr.noPagesToProcess'),
-                ...(description ? {description} : {}),
+                ...(description ? { description } : {}),
             });
             return;
         }
@@ -276,7 +276,7 @@ export const useOcr = () => {
         if (response.success && keptPages > 0) {
             toast.add({
                 color: 'info',
-                title: t('ocr.existingTextKept', {count: keptPages}),
+                title: t('ocr.existingTextKept', { count: keptPages }),
             });
         }
 
@@ -293,7 +293,7 @@ export const useOcr = () => {
         };
         // Warnings alone, such as pages read without words, are an expected outcome.
         if (response.errorEnvelope?.code === 'OCR_INTERNAL_ERROR' || (response.errorEnvelope === undefined && response.errors.length > 0)) {
-            BrowserLogger.error('ocr', 'OCR backend reported page failures', details, {code: 'RENDERER_OCR_BACKEND_FAILED'});
+            BrowserLogger.error('ocr', 'OCR backend reported page failures', details, { code: 'RENDERER_OCR_BACKEND_FAILED' });
         } else {
             BrowserLogger.warn('ocr', 'OCR backend reported an expected outcome', details);
         }
@@ -369,7 +369,7 @@ export const useOcr = () => {
             BrowserLogger.warn('ocr', 'OCR run was not started', details);
             return;
         }
-        BrowserLogger.error('ocr', 'OCR run failed', details, {code: 'RENDERER_OCR_RUN_FAILED'});
+        BrowserLogger.error('ocr', 'OCR run failed', details, { code: 'RENDERER_OCR_RUN_FAILED' });
     }
 
     function validateOcrRunRequest(
@@ -492,7 +492,7 @@ export const useOcr = () => {
         pendingRunToken = runToken;
         beginRunProgress(selection, runSettings);
         await nextTick();
-        await waitForVisualFrames({frames: 2});
+        await waitForVisualFrames({ frames: 2 });
         if (pendingRunToken !== runToken) {
             return;
         }

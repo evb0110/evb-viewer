@@ -1,11 +1,11 @@
-import {spawnSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import {removeTemporaryDirectorySync} from '@tests/helpers/removeTemporaryDirectory';
-import {describe, expect, it} from 'vitest';
-import {getStaticYAMLValue, parseYAML} from 'yaml-eslint-parser';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { removeTemporaryDirectorySync } from '@tests/helpers/removeTemporaryDirectory';
+import { describe, expect, it } from 'vitest';
+import { getStaticYAMLValue, parseYAML } from 'yaml-eslint-parser';
 
 const repoRoot = process.cwd();
 const aptInstallPath = resolve(repoRoot, 'scripts/ci/apt-install.sh');
@@ -27,7 +27,7 @@ function runAptInstall(args: string[], env: Record<string, string> = {}) {
     return spawnSync('bash', [aptInstallPath, ...args], {
         cwd: repoRoot,
         encoding: 'utf8',
-        env: {...process.env, ...env},
+        env: { ...process.env, ...env },
     });
 }
 
@@ -36,10 +36,10 @@ function createFakeAptHarness(root: string) {
     const stateDir = join(root, 'state');
     const aptEtcDir = join(root, 'etc-apt');
     const logFile = join(stateDir, 'apt.log');
-    mkdirSync(binDir, {recursive: true});
-    mkdirSync(stateDir, {recursive: true});
-    mkdirSync(join(aptEtcDir, 'sources.list.d'), {recursive: true});
-    mkdirSync(join(aptEtcDir, 'apt.conf.d'), {recursive: true});
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(stateDir, { recursive: true });
+    mkdirSync(join(aptEtcDir, 'sources.list.d'), { recursive: true });
+    mkdirSync(join(aptEtcDir, 'apt.conf.d'), { recursive: true });
     writeFileSync(
         join(aptEtcDir, 'sources.list.d', 'ubuntu.sources'),
         ['Types: deb', 'URIs: http://archive.ubuntu.com/ubuntu/', 'Suites: resolute', 'Components: main', ''].join('\n'),
@@ -230,11 +230,11 @@ describe('Ubuntu APT package group manifest and cache stability', () => {
         const canonicalGroupSet = new Set(groups);
 
         const setupAction = getStaticYAMLValue(parseYAML(readFileSync(setupCiEnvPath, 'utf8'))) as unknown as {
-            runs: {steps: IWorkflowStep[]};
+            runs: { steps: IWorkflowStep[] };
         };
-        const keyStep = setupAction.runs.steps.find(({id}) => id === 'apt_cache_key');
-        const cacheStep = setupAction.runs.steps.find(({id}) => id === 'apt-debs');
-        const installStep = setupAction.runs.steps.find(({name}) => name === 'Install Ubuntu package group');
+        const keyStep = setupAction.runs.steps.find(({ id }) => id === 'apt_cache_key');
+        const cacheStep = setupAction.runs.steps.find(({ id }) => id === 'apt-debs');
+        const installStep = setupAction.runs.steps.find(({ name }) => name === 'Install Ubuntu package group');
 
         expect(keyStep?.run).toContain('scripts/ci/apt-install.sh --print-group-manifest "$APT_GROUP"');
         expect(installStep?.run).toContain('scripts/ci/apt-install.sh --cache-dir .cache/apt-debs --package-group "$APT_GROUP"');
@@ -250,7 +250,7 @@ describe('Ubuntu APT package group manifest and cache stability', () => {
         expect(cacheKey).toContain("hashFiles('scripts/ci/apt-install.sh')");
 
         const ciWorkflow = getStaticYAMLValue(parseYAML(readFileSync(ciWorkflowPath, 'utf8'))) as unknown as {
-            jobs: Record<string, {steps?: IWorkflowStep[]}>;
+            jobs: Record<string, { steps?: IWorkflowStep[] }>;
         };
         const ciGroups = new Set<string>();
         for (const job of Object.values(ciWorkflow.jobs)) {
@@ -279,13 +279,13 @@ describe('Ubuntu APT package group manifest and cache stability', () => {
                 {
                     if?: string;
                     needs?: string | string[];
-                    strategy?: {matrix?: {group?: string[] | string}};
+                    strategy?: { matrix?: { group?: string[] | string } };
                     steps?: IWorkflowStep[];
                 }
             >;
         };
         const checkCachesJob = nightlyWorkflow.jobs.check_ubuntu_dependency_caches;
-        const checkCachesRun = checkCachesJob?.steps?.find(({id}) => id === 'check')?.run ?? '';
+        const checkCachesRun = checkCachesJob?.steps?.find(({ id }) => id === 'check')?.run ?? '';
         expect(checkCachesRun).toContain('scripts/ci/apt-install.sh --list-groups');
         expect(checkCachesRun).toContain('if [ "$WARM_CACHES_ONLY" != "true" ] && [ "$group" = "pdf-poppler" ]; then');
         expect(checkCachesRun).toContain('pnpm-store-v2-');
@@ -295,10 +295,10 @@ describe('Ubuntu APT package group manifest and cache stability', () => {
         expect(warmerJob?.needs).toBe('check_ubuntu_dependency_caches');
         expect(warmerJob?.strategy?.matrix?.group).toBe('${{ fromJSON(needs.check_ubuntu_dependency_caches.outputs.missing_groups) }}');
         const scanHeavySetupStep = nightlyWorkflow.jobs.nightly_scan_cleanup_heavy?.steps?.find(
-            ({uses}) => uses === './.github/actions/setup-ci-env',
+            ({ uses }) => uses === './.github/actions/setup-ci-env',
         );
         expect(scanHeavySetupStep?.with?.['ubuntu-package-group']).toBe('pdf-poppler');
-        const warmerSetupStep = warmerJob?.steps?.find(({uses}) => uses === './.github/actions/setup-ci-env');
+        const warmerSetupStep = warmerJob?.steps?.find(({ uses }) => uses === './.github/actions/setup-ci-env');
         expect(warmerSetupStep?.with?.['ubuntu-package-group']).toBe('${{ matrix.group }}');
         expect(warmerSetupStep?.with?.['warm-ubuntu-package-cache']).toBe('true');
 

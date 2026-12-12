@@ -1,5 +1,5 @@
-import {spawn} from 'node:child_process';
-import {setTimeout as delay} from 'node:timers/promises';
+import { spawn } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const MAX_ATTEMPTS = 3;
 const RETRY_DELAYS_MS = [15_000, 45_000];

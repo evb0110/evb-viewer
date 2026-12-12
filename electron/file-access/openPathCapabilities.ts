@@ -1,11 +1,11 @@
-import type {WebContents} from 'electron';
-import {sep} from 'path';
-import {createLogger} from '@electron/utils/createLogger';
-import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
-import {normalizeExistingPath} from '@electron/utils/normalizeExistingPath';
-import {isReservedTempPath} from '@electron/utils/pathValidator';
-import {normalizePathForLookup} from '@electron/file-access/normalizePathForLookup';
-import type {TBrand} from '@contracts/brand';
+import type { WebContents } from 'electron';
+import { sep } from 'path';
+import { createLogger } from '@electron/utils/createLogger';
+import { onSenderLifetimeEnd } from '@electron/utils/onSenderLifetimeEnd';
+import { normalizeExistingPath } from '@electron/utils/normalizeExistingPath';
+import { isReservedTempPath } from '@electron/utils/pathValidator';
+import { normalizePathForLookup } from '@electron/file-access/normalizePathForLookup';
+import type { TBrand } from '@contracts/brand';
 
 export type TOpenPath = TBrand<string, 'OpenPath'>;
 
@@ -91,7 +91,7 @@ function registerOwnerCleanup(owner: number | WebContents, ownerId: number) {
             stop();
             removeAllowedPathsForOwner(ownerId);
         },
-        {navigation: true},
+        { navigation: true },
     );
 }
 
@@ -132,7 +132,7 @@ function allowPathsForWebContents(
         if (normalizedPath !== null) {
             const identity = normalizePathForLookup(normalizedPath);
             allowedOpenPaths.delete(identity);
-            allowedOpenPaths.set(identity, {expiresAtMs});
+            allowedOpenPaths.set(identity, { expiresAtMs });
         }
     }
     pruneAllowedPaths();
@@ -282,5 +282,5 @@ export function removeAllowedRevealPath(filePath: string) {
 export function logRejectedOpenPath(filePath: string) {
     const normalizedPath = normalizeExistingPath(filePath);
     const displayPath = normalizedPath ? normalizedPath.split(sep).slice(-3).join(sep) : '<invalid>';
-    logger.warn('Rejected renderer direct-open request without a main-issued capability', {displayPath});
+    logger.warn('Rejected renderer direct-open request without a main-issued capability', { displayPath });
 }

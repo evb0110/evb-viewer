@@ -1,11 +1,11 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {ref} from 'vue';
-import type {IPdfViewerExpose} from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
-import type {ICropSelectionResult} from '@app/types/crop';
-import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {marginsToDisplayNormalizedRect} from '@app/utils/pdfCropCoordinates';
-import {TEST_PDF_SAVE_BYTE_ROUTE_DECISION} from '@tests/unit/app/modules/pdf-viewer/runtime/save/testPdfSaveByteRouteDecision';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ref } from 'vue';
+import type { IPdfViewerExpose } from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
+import type { ICropSelectionResult } from '@app/types/crop';
+import { requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { marginsToDisplayNormalizedRect } from '@app/utils/pdfCropCoordinates';
+import { TEST_PDF_SAVE_BYTE_ROUTE_DECISION } from '@tests/unit/app/modules/pdf-viewer/runtime/save/testPdfSaveByteRouteDecision';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 
 type TCreateTextMarkupOptions = Parameters<IPdfViewerExpose['createTextMarkupFromText']>[0];
 type TCreatePointNoteOptions = Parameters<IPdfViewerExpose['createPointNoteAnnotation']>[0];
@@ -18,8 +18,8 @@ const mocks = vi.hoisted(() => ({
     warn: vi.fn(),
 }));
 
-const platformApi = createElectronPlatformApiFixture({pageOps: {getPageGeometry: mocks.getPageGeometry}});
-vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => platformApi}));
+const platformApi = createElectronPlatformApiFixture({ pageOps: { getPageGeometry: mocks.getPageGeometry } });
+vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
 vi.mock('@app/utils/browserLogger', () => ({
     BrowserLogger: {
         diagnostic: (...args: unknown[]) => mocks.diagnostic(...args),
@@ -137,7 +137,7 @@ describe('useWorkspaceCrop', () => {
                 },
             })),
         });
-        const {useWorkspaceCrop} = await import('@app/modules/workspace-shell/composables/useWorkspaceCrop');
+        const { useWorkspaceCrop } = await import('@app/modules/workspace-shell/composables/useWorkspaceCrop');
         const crop = useWorkspaceCrop({
             pdfViewerRef: ref<IPdfViewerExpose | null>(viewer),
             workingCopyPath: ref<TDocumentRef | null>(requireDocumentRef('/tmp/work.pdf')),
@@ -176,7 +176,7 @@ describe('useWorkspaceCrop', () => {
             }),
         });
 
-        const {useWorkspaceCrop} = await import('@app/modules/workspace-shell/composables/useWorkspaceCrop');
+        const { useWorkspaceCrop } = await import('@app/modules/workspace-shell/composables/useWorkspaceCrop');
         const crop = useWorkspaceCrop({
             pdfViewerRef: ref<IPdfViewerExpose | null>(viewer),
             workingCopyPath,

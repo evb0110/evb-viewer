@@ -1,5 +1,5 @@
-import {lstat, stat} from 'fs/promises';
-import {isErrnoException} from '@contracts/runtimeGuards';
+import { lstat, stat } from 'fs/promises';
+import { isErrnoException } from '@contracts/runtimeGuards';
 import * as v from 'valibot';
 
 // A bigint stat's fields as exact decimal strings: NTFS file IDs exceed 2^53, where a Number joins two files.
@@ -19,7 +19,7 @@ export const fileIdentitySchema = v.union([
         mtimeNs: v.string(),
     }),
     v.pipe(
-        v.object({mtimeMs: v.number()}),
+        v.object({ mtimeMs: v.number() }),
         v.transform(() => null),
     ),
 ]);
@@ -29,7 +29,7 @@ export const fileIdentitySchema = v.union([
 // itself is read, since a rename replaces the entry at the path.
 export async function readFileIdentity(filePath: string): Promise<IFileIdentity | null> {
     try {
-        const fileStat = await lstat(filePath, {bigint: true});
+        const fileStat = await lstat(filePath, { bigint: true });
         return {
             dev: fileStat.dev.toString(),
             ino: fileStat.ino.toString(),
@@ -47,8 +47,8 @@ export async function readFileIdentity(filePath: string): Promise<IFileIdentity 
 // Whether two paths name one file, as a hard link or a crash-interrupted move leaves them. File IDs are compared as
 // bigints: NTFS IDs exceed 2^53, so a Number can join two different files.
 export async function isSameFile(path: string, otherPath: string) {
-    const first = await stat(path, {bigint: true}).catch(() => null);
-    const second = first && (await stat(otherPath, {bigint: true}).catch(() => null));
+    const first = await stat(path, { bigint: true }).catch(() => null);
+    const second = first && (await stat(otherPath, { bigint: true }).catch(() => null));
     return first !== null && first.dev === second?.dev && first.ino === second.ino;
 }
 

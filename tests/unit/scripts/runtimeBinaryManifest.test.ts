@@ -1,7 +1,7 @@
-import {describe, expect, it} from 'vitest';
-import {TESSDATA_RUNTIME_DATA_ENTRY} from '@scripts/runtimeBinaryManifest';
-import {assertAllowedRuntimeBinaryDownloadRedirect} from '@scripts/fetchRuntimeBinaries';
-import {validateRuntimeBinaryArchivePaths} from '@scripts/validateRuntimeBinaryArchivePaths';
+import { describe, expect, it } from 'vitest';
+import { TESSDATA_RUNTIME_DATA_ENTRY } from '@scripts/runtimeBinaryManifest';
+import { assertAllowedRuntimeBinaryDownloadRedirect } from '@scripts/fetchRuntimeBinaries';
+import { validateRuntimeBinaryArchivePaths } from '@scripts/validateRuntimeBinaryArchivePaths';
 
 describe('runtime binary manifest', () => {
     it('rejects unsafe archive paths before extraction', () => {

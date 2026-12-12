@@ -1,15 +1,15 @@
-import {computed, effectScope, nextTick, ref} from 'vue';
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {TDocumentSidebarTab} from '@app/modules/document-viewer/sidebar/documentSidebarTabs';
-import {useDocumentSidebarCapabilitySession} from '@app/modules/document-viewer/sidebar/useDocumentSidebarCapabilitySession';
-import {usePageSearch} from '@app/modules/workspace-shell/composables/usePageSearch';
+import { computed, effectScope, nextTick, ref } from 'vue';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken, type TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { TDocumentSidebarTab } from '@app/modules/document-viewer/sidebar/documentSidebarTabs';
+import { useDocumentSidebarCapabilitySession } from '@app/modules/document-viewer/sidebar/useDocumentSidebarCapabilitySession';
+import { usePageSearch } from '@app/modules/workspace-shell/composables/usePageSearch';
 import * as performanceProfileModule from '@app/utils/performanceProfile';
 
 const mocks = vi.hoisted(() => ({
     isDesktop: true,
-    warmIndex: vi.fn<(path: TDocumentRef, options?: {pageCount?: number; documentRevision?: TDocumentRevisionToken}) => Promise<boolean>>(
+    warmIndex: vi.fn<(path: TDocumentRef, options?: { pageCount?: number; documentRevision?: TDocumentRevisionToken }) => Promise<boolean>>(
         async () => true,
     ),
     getSearchCapability: vi.fn(),
@@ -42,7 +42,7 @@ interface ICreatePageSearchOptions {
     sidebarTab?: TDocumentSidebarTab;
     workingCopyPath?: TDocumentRef | null;
     documentRevisionToken?: TDocumentRevisionToken | null;
-    documentRevisionInfo?: {documentRef: TDocumentRef; token: TDocumentRevisionToken} | null;
+    documentRevisionInfo?: { documentRef: TDocumentRef; token: TDocumentRevisionToken } | null;
     totalPages?: number;
 }
 
@@ -58,7 +58,7 @@ function createPageSearch(options: ICreatePageSearchOptions = {}) {
         options.documentRevisionInfo !== undefined
             ? options.documentRevisionInfo
             : initialPath !== null && initialToken !== null
-              ? {documentRef: initialPath, token: initialToken}
+              ? { documentRef: initialPath, token: initialToken }
               : null;
     const state = {
         isPdfDocument: ref(options.isPdfDocument ?? true),
@@ -67,7 +67,7 @@ function createPageSearch(options: ICreatePageSearchOptions = {}) {
         dragMode: ref(false),
         workingCopyPath: ref<TDocumentRef | null>(initialPath),
         documentRevisionToken: ref<TDocumentRevisionToken | null>(initialToken),
-        documentRevisionInfo: ref<{documentRef: TDocumentRef; token: TDocumentRevisionToken} | null>(initialRevisionInfo),
+        documentRevisionInfo: ref<{ documentRef: TDocumentRef; token: TDocumentRevisionToken } | null>(initialRevisionInfo),
         totalPages: ref(options.totalPages ?? 0),
         searchQuery: ref(''),
         searchOptions: ref({
@@ -141,7 +141,7 @@ describe('usePageSearch sidebar tab selection', () => {
     });
 
     it('opens and focuses the search tab when the format supports search', () => {
-        const harness = createPageSearch({tabs: ['thumbnails', 'search']});
+        const harness = createPageSearch({ tabs: ['thumbnails', 'search'] });
 
         harness.pageSearch.openSearch();
 
@@ -185,11 +185,11 @@ describe('usePageSearch desktop PDF search-index warmup', () => {
         await nextTick();
         expect(mocks.warmIndex).not.toHaveBeenCalled();
 
-        harness.documentRevisionInfo.value = {documentRef: PDF_A, token: REV_1};
+        harness.documentRevisionInfo.value = { documentRef: PDF_A, token: REV_1 };
         await nextTick();
 
         expect(mocks.warmIndex).toHaveBeenCalledTimes(1);
-        expect(mocks.warmIndex).toHaveBeenCalledWith(PDF_A, {documentRevision: REV_1});
+        expect(mocks.warmIndex).toHaveBeenCalledWith(PDF_A, { documentRevision: REV_1 });
         harness.stop();
     });
 
@@ -204,10 +204,10 @@ describe('usePageSearch desktop PDF search-index warmup', () => {
         });
         await nextTick();
         expect(mocks.warmIndex).toHaveBeenCalledTimes(1);
-        expect(mocks.warmIndex).toHaveBeenLastCalledWith(PDF_A, {pageCount: 20, documentRevision: REV_1});
+        expect(mocks.warmIndex).toHaveBeenLastCalledWith(PDF_A, { pageCount: 20, documentRevision: REV_1 });
 
         // Order 1 (document open flow): B's revision publishes before workingCopyPath switches from A to B.
-        harness.documentRevisionInfo.value = {documentRef: PDF_B, token: REV_2};
+        harness.documentRevisionInfo.value = { documentRef: PDF_B, token: REV_2 };
         harness.documentRevisionToken.value = REV_2;
         await nextTick();
         expect(mocks.warmIndex).toHaveBeenCalledTimes(1);
@@ -216,7 +216,7 @@ describe('usePageSearch desktop PDF search-index warmup', () => {
         harness.totalPages.value = 30;
         await nextTick();
         expect(mocks.warmIndex).toHaveBeenCalledTimes(2);
-        expect(mocks.warmIndex).toHaveBeenLastCalledWith(PDF_B, {pageCount: 30, documentRevision: REV_2});
+        expect(mocks.warmIndex).toHaveBeenLastCalledWith(PDF_B, { pageCount: 30, documentRevision: REV_2 });
 
         // Order 2 (optimized save flow): workingCopyPath switches back to A before A's new revision arrives.
         harness.workingCopyPath.value = PDF_A;
@@ -224,11 +224,11 @@ describe('usePageSearch desktop PDF search-index warmup', () => {
         await nextTick();
         expect(mocks.warmIndex).toHaveBeenCalledTimes(2);
 
-        harness.documentRevisionInfo.value = {documentRef: PDF_A, token: REV_1};
+        harness.documentRevisionInfo.value = { documentRef: PDF_A, token: REV_1 };
         harness.documentRevisionToken.value = REV_1;
         await nextTick();
         expect(mocks.warmIndex).toHaveBeenCalledTimes(3);
-        expect(mocks.warmIndex).toHaveBeenLastCalledWith(PDF_A, {pageCount: 15, documentRevision: REV_1});
+        expect(mocks.warmIndex).toHaveBeenLastCalledWith(PDF_A, { pageCount: 15, documentRevision: REV_1 });
         harness.stop();
     });
 
@@ -350,7 +350,7 @@ describe('usePageSearch desktop PDF search-index warmup', () => {
 
         // Changing revision while search is open warms the new revision once.
         harness.documentRevisionToken.value = REV_2;
-        harness.documentRevisionInfo.value = {documentRef: PDF_A, token: REV_2};
+        harness.documentRevisionInfo.value = { documentRef: PDF_A, token: REV_2 };
         await nextTick();
         expect(mocks.warmIndex).toHaveBeenCalledTimes(2);
         expect(mocks.warmIndex).toHaveBeenLastCalledWith(PDF_A, {
@@ -363,7 +363,7 @@ describe('usePageSearch desktop PDF search-index warmup', () => {
         await nextTick();
         harness.workingCopyPath.value = PDF_B;
         harness.documentRevisionToken.value = REV_1;
-        harness.documentRevisionInfo.value = {documentRef: PDF_B, token: REV_1};
+        harness.documentRevisionInfo.value = { documentRef: PDF_B, token: REV_1 };
         harness.totalPages.value = 9;
         await nextTick();
         expect(mocks.warmIndex).toHaveBeenCalledTimes(2);

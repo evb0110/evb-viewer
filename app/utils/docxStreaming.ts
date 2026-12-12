@@ -1,6 +1,6 @@
-import type {IDocumentTextPageLayout, IDocumentTextRegion, IDocumentTextTable} from '@contracts/documentTextCatalog';
-import {LTR_STRONG_CHARACTER_RE, RTL_STRONG_CHARACTER_RE, strongTextDirection} from '@ocr-core/readOcrLayerLayout';
-import {yieldToBrowser} from '@app/utils/yieldToBrowser';
+import type { IDocumentTextPageLayout, IDocumentTextRegion, IDocumentTextTable } from '@contracts/documentTextCatalog';
+import { LTR_STRONG_CHARACTER_RE, RTL_STRONG_CHARACTER_RE, strongTextDirection } from '@ocr-core/readOcrLayerLayout';
+import { yieldToBrowser } from '@app/utils/yieldToBrowser';
 
 function throwIfAborted(signal?: AbortSignal) {
     signal?.throwIfAborted();
@@ -487,7 +487,7 @@ export class DocxBodyWriter {
 
     private endsWithTable = false;
 
-    private pendingTail: {text: string; rtl: boolean} | null = null;
+    private pendingTail: { text: string; rtl: boolean } | null = null;
 
     private readonly seenRunningHeaders = new Set<string>();
 
@@ -503,7 +503,7 @@ export class DocxBodyWriter {
                 kind: 'paragraph',
                 text,
                 rtl: this.isRtl(text),
-                ...(style === undefined ? {} : {style}),
+                ...(style === undefined ? {} : { style }),
             };
             this.endsWithTable = false;
         }
@@ -537,12 +537,12 @@ export class DocxBodyWriter {
     }
 
     private *emitStructuredTable(table: IDocumentTextTable, rtl: boolean): Generator<TDocxBodyPart> {
-        const {rows, cols, cells} = table;
+        const { rows, cols, cells } = table;
         type TSlot =
-            | {kind: 'start'; cell: IDocumentTextTable['cells'][number]; colSpan: number; rowSpan: number}
-            | {kind: 'vcont'; colSpan: number}
-            | {kind: 'covered'};
-        const grid: Array<Array<TSlot | null>> = Array.from({length: rows}, () => Array.from({length: cols}, () => null));
+            | { kind: 'start'; cell: IDocumentTextTable['cells'][number]; colSpan: number; rowSpan: number }
+            | { kind: 'vcont'; colSpan: number }
+            | { kind: 'covered' };
+        const grid: Array<Array<TSlot | null>> = Array.from({ length: rows }, () => Array.from({ length: cols }, () => null));
         const sortedCells = [...cells].sort((a, b) => a.row - b.row || a.col - b.col);
         for (const cell of sortedCells) {
             if (cell.row < 0 || cell.row >= rows || cell.col < 0 || cell.col >= cols) {
@@ -571,22 +571,22 @@ export class DocxBodyWriter {
                 }
                 rowSpan += 1;
             }
-            grid[cell.row]![cell.col] = {kind: 'start', cell, colSpan, rowSpan};
+            grid[cell.row]![cell.col] = { kind: 'start', cell, colSpan, rowSpan };
             for (let dc = 1; dc < colSpan; dc += 1) {
-                grid[cell.row]![cell.col + dc] = {kind: 'covered'};
+                grid[cell.row]![cell.col + dc] = { kind: 'covered' };
             }
             for (let dr = 1; dr < rowSpan; dr += 1) {
-                grid[cell.row + dr]![cell.col] = {kind: 'vcont', colSpan};
+                grid[cell.row + dr]![cell.col] = { kind: 'vcont', colSpan };
                 for (let dc = 1; dc < colSpan; dc += 1) {
-                    grid[cell.row + dr]![cell.col + dc] = {kind: 'covered'};
+                    grid[cell.row + dr]![cell.col + dc] = { kind: 'covered' };
                 }
             }
         }
 
         const unitWidth = Math.floor(FULL_WIDTH_PERCENT_FIFTIETHS / cols);
-        yield {kind: 'markup', xml: structuredTableStart(cols, rtl)};
+        yield { kind: 'markup', xml: structuredTableStart(cols, rtl) };
         for (let r = 0; r < rows; r += 1) {
-            yield {kind: 'markup', xml: '<w:tr>'};
+            yield { kind: 'markup', xml: '<w:tr>' };
             for (let c = 0; c < cols; c += 1) {
                 const slot = grid[r]![c];
                 if (slot?.kind === 'covered') {
@@ -602,7 +602,7 @@ export class DocxBodyWriter {
                     };
                     const texts = slot.cell.paragraphs.length > 0 ? slot.cell.paragraphs : [''];
                     yield* this.paragraphs(texts);
-                    yield {kind: 'markup', xml: '</w:tc>'};
+                    yield { kind: 'markup', xml: '</w:tc>' };
                 } else if (slot?.kind === 'vcont') {
                     const width = unitWidth * slot.colSpan;
                     const gridSpanXml = slot.colSpan > 1 ? `<w:gridSpan w:val="${slot.colSpan}"/>` : '';
@@ -617,9 +617,9 @@ export class DocxBodyWriter {
                     };
                 }
             }
-            yield {kind: 'markup', xml: '</w:tr>'};
+            yield { kind: 'markup', xml: '</w:tr>' };
         }
-        yield {kind: 'markup', xml: '</w:tbl>'};
+        yield { kind: 'markup', xml: '</w:tbl>' };
         this.endsWithTable = true;
     }
 
@@ -643,7 +643,7 @@ export class DocxBodyWriter {
         if (!rawRegions) {
             yield* this.flushPendingTail();
             if (this.hasContent) {
-                yield {kind: 'markup', xml: DOCUMENT_PAGE_BREAK};
+                yield { kind: 'markup', xml: DOCUMENT_PAGE_BREAK };
             }
             this.hasContent = true;
             yield* this.paragraphs(iterateLines(text));
@@ -671,7 +671,7 @@ export class DocxBodyWriter {
             // keep it pending for the following page.
             const isSoleParagraphOnPage = regions.length === 1 && firstRegion.columns[0]!.length === 1;
             if (isSoleParagraphOnPage && looksOpenParagraph(joined)) {
-                this.pendingTail = {text: joined, rtl: this.isRtl(joined)};
+                this.pendingTail = { text: joined, rtl: this.isRtl(joined) };
                 return;
             }
             yield {
@@ -683,7 +683,7 @@ export class DocxBodyWriter {
         } else {
             yield* this.flushPendingTail();
             if (this.hasContent) {
-                yield {kind: 'markup', xml: DOCUMENT_PAGE_BREAK};
+                yield { kind: 'markup', xml: DOCUMENT_PAGE_BREAK };
             }
         }
         this.hasContent = true;
@@ -711,13 +711,13 @@ export class DocxBodyWriter {
                         kind: 'paragraph',
                         text: paragraphText,
                         rtl: this.isRtl(paragraphText),
-                        ...(style === undefined ? {} : {style}),
+                        ...(style === undefined ? {} : { style }),
                     };
                     this.endsWithTable = false;
                 }
                 if (holdTail) {
                     const tailText = column[column.length - 1]!;
-                    this.pendingTail = {text: tailText, rtl: this.isRtl(tailText)};
+                    this.pendingTail = { text: tailText, rtl: this.isRtl(tailText) };
                 }
                 continue;
             }
@@ -1025,7 +1025,7 @@ export async function* createDocxFromTextChunks(
         let start = 0;
         while (start < line.length) {
             throwIfAborted(signal);
-            const {end, rtl} = takeTextRun(line, start, isRtl);
+            const { end, rtl } = takeTextRun(line, start, isRtl);
             yield* emitDocumentText(runPrefix(rtl));
             yield* emitDocumentText(escapeXml(line.slice(start, end)));
             yield* emitDocumentText('</w:t></w:r>');

@@ -1,5 +1,5 @@
-import {existsSync} from 'fs';
-import {join} from 'path';
+import { existsSync } from 'fs';
+import { join } from 'path';
 
 const DEFAULT_NATIVE_RESOURCE_ROOTS = ['tesseract', 'pdf-image-combine', 'pdf-page-ops'] as const;
 

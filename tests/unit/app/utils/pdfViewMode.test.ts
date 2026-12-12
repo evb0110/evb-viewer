@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {getSpreadStartForPage, isStandaloneSpreadPage, stepBySpread} from '@app/utils/pdfViewMode';
+import { describe, expect, it } from 'vitest';
+import { getSpreadStartForPage, isStandaloneSpreadPage, stepBySpread } from '@app/utils/pdfViewMode';
 
 describe('pdf view mode helpers', () => {
     it('computes spread start for facing mode', () => {

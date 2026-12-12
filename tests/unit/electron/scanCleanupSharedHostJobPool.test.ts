@@ -1,17 +1,17 @@
-import {mkdtemp, rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {describe, expect, it, vi} from 'vitest';
-import {PdfRasterHostError, type IPdfRasterJob} from '@electron/pdf/pdfRasterHost';
-import {createScanCleanupSharedHostJobPool} from '@electron/features/scan-cleanup/scanCleanupSharedHostJobPool';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { PdfRasterHostError, type IPdfRasterJob } from '@electron/pdf/pdfRasterHost';
+import { createScanCleanupSharedHostJobPool } from '@electron/features/scan-cleanup/scanCleanupSharedHostJobPool';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
 
 function createFakeRasterJob(
     stagedDir: string,
     options: {
         terminationProven?: boolean;
         uniqueReadBytesPerPage?: number;
-        failOnPage?: {page: number; error: Error; markClosed?: boolean};
+        failOnPage?: { page: number; error: Error; markClosed?: boolean };
     } = {},
 ) {
     let closed = false;
@@ -67,7 +67,7 @@ function createFakeRasterJob(
         rendererStartTime: '2026-12-10T00:00:00Z',
         engineIdentity: 'fake-engine',
         stagedDir,
-        sourceWitness: {dev: '1', ino: '2', size: '100', mtimeNs: '3'},
+        sourceWitness: { dev: '1', ino: '2', size: '100', mtimeNs: '3' },
         get isClosed() {
             return closed;
         },
@@ -101,7 +101,7 @@ function createFakeRasterJob(
     };
 }
 
-const witness = {dev: '1', ino: '2', size: '100', mtimeNs: '3'};
+const witness = { dev: '1', ino: '2', size: '100', mtimeNs: '3' };
 
 function makeOpenOpts(stagedDir: string, page: number, signal?: AbortSignal) {
     return {
@@ -109,15 +109,15 @@ function makeOpenOpts(stagedDir: string, page: number, signal?: AbortSignal) {
         revisionId: 'rev-1',
         expectedSourceWitness: witness,
         limitPreset: 'scanCleanupBasePreview' as const,
-        limits: {maxPixels: 1_000_000 + page, maxDimensionPx: 4_000},
-        ...(signal === undefined ? {} : {signal}),
+        limits: { maxPixels: 1_000_000 + page, maxDimensionPx: 4_000 },
+        ...(signal === undefined ? {} : { signal }),
     };
 }
 
 function makeRenderRequest(page: number) {
     return {
         page,
-        box: {xPoints: 0, yPoints: 0, widthPoints: 100, heightPoints: 100},
+        box: { xPoints: 0, yPoints: 0, widthPoints: 100, heightPoints: 100 },
         rotation: 0 as const,
         userUnit: 1,
         dpi: 150,
@@ -130,12 +130,12 @@ describe('createScanCleanupSharedHostJobPool', () => {
         try {
             const fake = createFakeRasterJob(tempDir);
             const openSpy = vi.fn(async () => fake.job);
-            const pool = createScanCleanupSharedHostJobPool({openRasterJob: openSpy});
+            const pool = createScanCleanupSharedHostJobPool({ openRasterJob: openSpy });
 
             const renderOne = async (page: number) => {
                 const job = await pool.openRasterJob(makeOpenOpts(tempDir, page));
                 await job.renderPage(makeRenderRequest(page));
-                const closeRes = await job.close({keepStagedOutputs: true});
+                const closeRes = await job.close({ keepStagedOutputs: true });
                 expect(closeRes.terminationProven).toBe(true);
                 await job.cleanupStagedOutputs();
             };
@@ -150,7 +150,7 @@ describe('createScanCleanupSharedHostJobPool', () => {
             await pool.dispose('done');
             expect(fake.closeSpy).toHaveBeenCalledTimes(1);
         } finally {
-            await rm(tempDir, {recursive: true, force: true});
+            await rm(tempDir, { recursive: true, force: true });
         }
     });
 
@@ -164,8 +164,8 @@ describe('createScanCleanupSharedHostJobPool', () => {
                     error: new PdfRasterHostError('range', 'RANGE_LIMIT_EXCEEDED', 'budget exceeded'),
                 },
             });
-            const second = createFakeRasterJob(tempDir, {uniqueReadBytesPerPage: 120});
-            const third = createFakeRasterJob(tempDir, {uniqueReadBytesPerPage: 10});
+            const second = createFakeRasterJob(tempDir, { uniqueReadBytesPerPage: 120 });
+            const third = createFakeRasterJob(tempDir, { uniqueReadBytesPerPage: 10 });
             const jobs = [first.job, second.job, third.job];
             const openSpy = vi.fn(async () => jobs.shift()!);
             const pool = createScanCleanupSharedHostJobPool({
@@ -197,7 +197,7 @@ describe('createScanCleanupSharedHostJobPool', () => {
             await pool.dispose('done');
             expect(third.closeSpy).toHaveBeenCalledTimes(1);
         } finally {
-            await rm(tempDir, {recursive: true, force: true});
+            await rm(tempDir, { recursive: true, force: true });
         }
     });
 
@@ -237,7 +237,7 @@ describe('createScanCleanupSharedHostJobPool', () => {
             expect(fake.closeSpy).toHaveBeenCalledTimes(1);
             expect(getUnprovenNativeTerminationDetail(disposeError)).toBeDefined();
         } finally {
-            await rm(tempDir, {recursive: true, force: true});
+            await rm(tempDir, { recursive: true, force: true });
         }
     });
 
@@ -246,11 +246,11 @@ describe('createScanCleanupSharedHostJobPool', () => {
         try {
             const fake = createFakeRasterJob(tempDir);
             let receivedSignal: AbortSignal | undefined;
-            const openSpy = vi.fn(async (opts: Parameters<IPdfRasterJob['close']>[0] & {signal?: AbortSignal}) => {
+            const openSpy = vi.fn(async (opts: Parameters<IPdfRasterJob['close']>[0] & { signal?: AbortSignal }) => {
                 receivedSignal = opts.signal;
                 return fake.job;
             });
-            const pool = createScanCleanupSharedHostJobPool({openRasterJob: openSpy as never});
+            const pool = createScanCleanupSharedHostJobPool({ openRasterJob: openSpy as never });
 
             const page1Abort = new AbortController();
             const j1 = await pool.openRasterJob(makeOpenOpts(tempDir, 1, page1Abort.signal));
@@ -264,7 +264,7 @@ describe('createScanCleanupSharedHostJobPool', () => {
             await pool.dispose('done');
             expect(fake.closeSpy).toHaveBeenCalledTimes(1);
         } finally {
-            await rm(tempDir, {recursive: true, force: true});
+            await rm(tempDir, { recursive: true, force: true });
         }
     });
 });

@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {effectScope, ref} from 'vue';
-import {usePageAnnotationActions} from '@app/modules/workspace-shell/composables/usePageAnnotationActions';
-import {cast} from '@tests/helpers/cast';
-import {LOCALE_MESSAGES, type TLocale} from '@i18n-app';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { effectScope, ref } from 'vue';
+import { usePageAnnotationActions } from '@app/modules/workspace-shell/composables/usePageAnnotationActions';
+import { cast } from '@tests/helpers/cast';
+import { LOCALE_MESSAGES, type TLocale } from '@i18n-app';
 import {
     resolveContextMenuDeleteActionLabel,
     type IContextMenuDeleteLabels,
@@ -130,7 +130,7 @@ describe('annotation context menu delete labels', () => {
     });
 });
 
-const clipboard = vi.hoisted(() => ({copy: vi.fn()}));
+const clipboard = vi.hoisted(() => ({ copy: vi.fn() }));
 vi.mock('@vueuse/core', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@vueuse/core')>()),
     useClipboard: () => clipboard,
@@ -144,7 +144,7 @@ describe('#1608 annotation action feedback', () => {
     it.each(['create note', 'copy selection'])('reports %s failure through the existing toast', async (action) => {
         const messages: string[] = [];
         vi.stubGlobal('useToast', () => ({
-            add: (notice: {title: string; description?: string}) => {
+            add: (notice: { title: string; description?: string }) => {
                 messages.push([notice.title, notice.description].filter(Boolean).join(' '));
             },
         }));

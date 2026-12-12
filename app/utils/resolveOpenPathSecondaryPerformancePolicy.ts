@@ -1,4 +1,4 @@
-import type {IPerformanceProfile} from '@app/utils/performanceProfile';
+import type { IPerformanceProfile } from '@app/utils/performanceProfile';
 
 export type TInactiveDjvuLeasePolicy = 'warm-grace' | 'release-immediately';
 

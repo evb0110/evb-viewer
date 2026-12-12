@@ -1,4 +1,4 @@
-import type {IDebugLogEntry} from '@contracts/electronApiCommon';
+import type { IDebugLogEntry } from '@contracts/electronApiCommon';
 
 const MAX_DEBUG_LOG_ENTRIES = 2000;
 const debugLogBuffer: IDebugLogEntry[] = [];
