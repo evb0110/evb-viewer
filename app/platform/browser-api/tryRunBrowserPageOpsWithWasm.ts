@@ -433,6 +433,7 @@ interface IBoundedSinkFileRequest {
     operation: number;
     source: Blob;
     sessionId?: number | undefined;
+    viewerSourceId?: number | undefined;
     tail: Uint8Array;
     /** The most the engine may write; a request whose file would be larger fails instead. */
     maxBytes: number;
@@ -503,6 +504,7 @@ async function runBoundedSinkFileRequest(
             sourceCount: 1,
             ...(request.sessionId === undefined ? {} : { afterPage: request.sessionId }),
             payload: request.tail,
+            viewerSourceId: request.viewerSourceId,
         });
         if (!isBrowserPageOpsWasmFailure(answered)) {
             await files.copy(open.copies);
@@ -638,6 +640,7 @@ async function runRenderPageTileFile(
     source: Blob,
     request: TPdfPageTileRequest,
     render?: ITileRender,
+    viewerSourceId?: number,
 ): Promise<IBrowserPageOpsWasmResultMap['decodePageImage'] | IBrowserPageOpsWasmFailure> {
     const { FileReaderSync } = globalThis as { FileReaderSync?: new () => { readAsArrayBuffer(blob: Blob): ArrayBuffer } };
     if (!FileReaderSync) {
@@ -658,7 +661,7 @@ async function runRenderPageTileFile(
         runFileRequest(tool, {
             operation: OPERATION_CODES.readViewerSlice,
             sourceCount: 1,
-            afterPage: 0,
+            viewerSourceId,
             pages: [request.pageNumber],
             payload: tail,
         }),
@@ -730,6 +733,7 @@ async function runDecodePageImageFile(
     beforeRun?: () => Promise<void>,
     observeIdentity?: TObserveWasmIdentity,
     renderId?: number,
+    viewerSourceId?: number,
 ): Promise<IBrowserPageOpsWasmResultMap['decodePageImage'] | IBrowserPageOpsWasmFailure> {
     const parsedRequest = v.safeParse(PDF_PAGE_IMAGE_REQUEST_SCHEMA, payload.request, { abortEarly: true });
     if (!parsedRequest.success) {
@@ -755,7 +759,7 @@ async function runDecodePageImageFile(
     }
     await beforeRun?.();
     if (!('resource' in request)) {
-        const result = await runRenderPageTileFile(tool, payload.source, request, render);
+        const result = await runRenderPageTileFile(tool, payload.source, request, render, viewerSourceId);
         if (isBrowserPageOpsWasmFailure(result) && render === activeTileRender) {
             releaseTileRender();
         }
@@ -766,6 +770,7 @@ async function runDecodePageImageFile(
     const expectedBytes = maxPixels * 4;
     const result = await runBoundedSinkFileRequest(tool, {
         operation: OPERATION_CODES.decodePageImageFile,
+        viewerSourceId,
         source: payload.source,
         tail: new TextEncoder().encode(JSON.stringify({ pageNumber, resource, maxPixels })),
         maxBytes: expectedBytes,
@@ -807,6 +812,7 @@ const NO_SINK = { write: rejectReadSink, read: rejectReadSink };
 async function runReadViewerData(
     tool: IPdfPageOpsWasmExports,
     payload: IBrowserPageOpsWasmRequestMap['readViewerData'],
+    viewerSourceId?: number,
 ): Promise<IBrowserPageOpsWasmResultMap['readViewerData'] | IBrowserPageOpsWasmFailure> {
     const parsedQuery = v.safeParse(PDF_VIEWER_QUERY_SCHEMA, payload.query, { abortEarly: true });
     if (!parsedQuery.success) {
@@ -824,6 +830,7 @@ async function runReadViewerData(
     const output = await withOpenFiles(files, async () =>
         runFileRequest(tool, {
             operation: OPERATION_CODES.readViewerData,
+            viewerSourceId,
             sourceCount: 1,
             payload: new TextEncoder().encode(JSON.stringify(parsedQuery.output)),
         }),
@@ -851,7 +858,12 @@ async function runReadViewerData(
 }
 
 /** A read of one document the engine takes by range from `payload.source`, answered as the byte request was. */
-async function runFileRead<K extends TFileReadType>(tool: IPdfPageOpsWasmExports, type: K, payload: IBrowserPageOpsWasmRequestMap[K]) {
+async function runFileRead<K extends TFileReadType>(
+    tool: IPdfPageOpsWasmExports,
+    type: K,
+    payload: IBrowserPageOpsWasmRequestMap[K],
+    viewerSourceId?: number,
+) {
     const files: IPageStructureFiles = {
         sources: [await blobSource(payload.source)],
         sink: NO_SINK,
@@ -861,6 +873,7 @@ async function runFileRead<K extends TFileReadType>(tool: IPdfPageOpsWasmExports
     const output = await withOpenFiles(files, async () =>
         runFileRequest(tool, {
             operation: OPERATION_CODES[type],
+            viewerSourceId,
             sourceCount: 1,
             ...('pages' in payload ? { pages: payload.pages } : {}),
             ...('pageNumber' in payload ? { pages: [payload.pageNumber] } : {}),
@@ -1055,6 +1068,7 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
     beforeRun?: () => Promise<void>,
     observeIdentity?: TObserveWasmIdentity,
     tileRenderId?: number,
+    viewerSourceId?: number,
 ): Promise<IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure> {
     if (type === 'decodePageImage') {
         return runDecodePageImageFile(
@@ -1062,6 +1076,7 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
             beforeRun,
             observeIdentity,
             tileRenderId,
+            viewerSourceId,
         ) as Promise<IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure>;
     }
     let tool: IPdfPageOpsWasmExports;
@@ -1085,7 +1100,7 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
         type === 'inspectPdfOptimize' ||
         type === 'sha256SourceFile'
     ) {
-        return runFileRead(tool, type as TFileReadType, payload as IBrowserPageOpsWasmRequestMap[TFileReadType]) as Promise<
+        return runFileRead(tool, type as TFileReadType, payload as IBrowserPageOpsWasmRequestMap[TFileReadType], viewerSourceId) as Promise<
             IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
         >;
     }
@@ -1120,7 +1135,7 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
         >;
     }
     if (type === 'readViewerData') {
-        return runReadViewerData(tool, payload as IBrowserPageOpsWasmRequestMap['readViewerData']) as Promise<
+        return runReadViewerData(tool, payload as IBrowserPageOpsWasmRequestMap['readViewerData'], viewerSourceId) as Promise<
             IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
         >;
     }

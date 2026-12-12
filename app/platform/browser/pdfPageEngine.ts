@@ -243,6 +243,7 @@ export async function withOpenFiles<T>(files: IPageStructureFiles, task: (open: 
 export const VIEWER_SOURCE_SESSION = 1;
 
 export interface IFileRequest {
+    viewerSourceId?: number | undefined;
     operation: number;
     sourceCount: number;
     afterPage?: number;
@@ -269,7 +270,30 @@ export function buildFileRequestFrame(file: IFileRequest) {
     return request;
 }
 
+// The engine checks only length. Close its sole viewer slot before binding a
+// different Blob, without evicting unrelated scan-cleanup sessions on the tool.
+const viewerSources = new WeakMap<IPdfPageOpsWasmExports, number>();
+
 export function runFileRequest(tool: IPdfPageOpsWasmExports, file: IFileRequest, options?: { skipHighWaterRelease?: boolean }) {
+    if (file.viewerSourceId !== undefined) {
+        const previous = viewerSources.get(tool);
+        if (previous !== undefined && previous !== file.viewerSourceId) {
+            const closed = callPdfPageOpsWasm(
+                tool,
+                buildFileRequestFrame({
+                    operation: OPERATION_CODES.readViewerData,
+                    sourceCount: 0,
+                    afterPage: VIEWER_SOURCE_SESSION,
+                    payload: new TextEncoder().encode('close'),
+                }),
+            );
+            if (closed.status === 'failed') {
+                return closed;
+            }
+        }
+        viewerSources.set(tool, file.viewerSourceId);
+        file = { ...file, afterPage: VIEWER_SOURCE_SESSION };
+    }
     const result = callPdfPageOpsWasm(tool, buildFileRequestFrame(file), {
         afterRun: () => {
             if (openFiles?.error !== undefined) {

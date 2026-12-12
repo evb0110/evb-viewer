@@ -49,6 +49,10 @@ interface IBuildWorkerRequestWithTransfersOptions {
     signal?: AbortSignal;
 }
 
+// Structured clone gives each request a new Blob in the worker. Only the sender
+// can identify the exact immutable source. The pool's request IDs never repeat.
+const viewerSourceIds = new WeakMap<Blob, number>();
+
 async function buildWorkerRequestWithTransfers(
     request: TBrowserPageOpsWorkerRequest,
     options: IBuildWorkerRequestWithTransfersOptions = {},
@@ -68,6 +72,12 @@ async function buildWorkerRequestWithTransfers(
         return copy;
     };
     const transfer: Transferable[] = [];
+    if (request.type === 'readViewerData' || request.type === 'readPageDisplayList' || request.type === 'decodePageImage') {
+        const { source } = request.payload;
+        const viewerSourceId = viewerSourceIds.get(source) ?? request.id;
+        viewerSourceIds.set(source, viewerSourceId);
+        return { request: { ...request, viewerSourceId }, transfer };
+    }
     // Blobs are posted by reference; the engine reads them by range.
     if (
         request.type === 'textBoxAppearance' ||
