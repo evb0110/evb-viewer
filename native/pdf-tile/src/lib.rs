@@ -84,7 +84,7 @@ pub const MAX_STREAM_FILTERS: usize = 4;
 /// transform, independent of tile translation `[e, f]`) and have no internal eviction.
 /// Translated tiles at the same zoom/rotation share one linear key without clears;
 /// multi-scale sweeps clear them at this ceiling so retained cache memory stays bounded.
-/// Parsed fonts and objects do not depend on the zoom and survive the clear.
+/// Parsed fonts and objects and the image cache (with its own byte budget) survive the clear.
 const MAX_CACHED_LINEAR_TRANSFORMS: usize = 4;
 
 /// Tile backdrop mode.
@@ -183,12 +183,12 @@ impl SinglePageSlice {
             )));
         }
 
-        let max_image_pixels = validate::validate_page_resources(&pdf.pages()[0])?;
+        let resources = validate::validate_page_resources(&pdf.pages()[0])?;
 
         Ok(Self {
-            pdf: CachedPdf::new(pdf, |_| RenderCache::new()),
+            pdf: CachedPdf::new(pdf, |_| RenderCache::new(resources.sets_transfer_functions)),
             // Avoid pinning source pixmaps larger than four output tiles.
-            reuse_context: max_image_pixels <= 4 * u64::from(MAX_TILE_PIXELS),
+            reuse_context: resources.max_image_pixels <= 4 * u64::from(MAX_TILE_PIXELS),
             cached_linear_transforms: Vec::with_capacity(MAX_CACHED_LINEAR_TRANSFORMS),
             ctx: None,
             resources: Resources::new(),
@@ -269,6 +269,23 @@ impl SinglePageSlice {
     #[cfg(test)]
     pub(crate) fn cached_linear_transform_count(&self) -> usize {
         self.cached_linear_transforms.len()
+    }
+
+    /// Shrink the image budget so tests reach the tile-region path with small images.
+    #[cfg(test)]
+    pub(crate) fn set_image_budget(&mut self, max_bytes: usize) {
+        self.pdf
+            .with_dependent(|_, cache| cache.image_cache.borrow_mut().set_budget(max_bytes));
+    }
+
+    /// Retained image bytes and the number of decoded and drawn entries.
+    #[cfg(test)]
+    pub(crate) fn image_cache_stats(&self) -> (usize, usize, usize) {
+        self.pdf.with_dependent(|_, cache| {
+            let images = cache.image_cache.borrow();
+            let (decoded, drawn) = images.entry_counts();
+            (images.retained_bytes(), decoded, drawn)
+        })
     }
 }
 
@@ -458,6 +475,9 @@ fn rasterizer_settings(background: TileBackground) -> RasterizerSettings {
         ..RasterizerSettings::default()
     }
 }
+
+#[cfg(test)]
+mod image_cache_tests;
 
 #[cfg(test)]
 mod cache_tests {

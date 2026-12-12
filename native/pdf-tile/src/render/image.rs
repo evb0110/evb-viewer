@@ -1,3 +1,4 @@
+use super::image_cache::{DecodedRaster, DrawnImage, DrawnKey};
 use super::Renderer;
 use fearless_simd::{mask8x32, u16x16, u8x32, Level, Select, Simd, SimdBase, SimdInto};
 use hayro_interpret::util::x_y_advances;
@@ -6,6 +7,7 @@ use kurbo::{Affine, Rect};
 use pic_scale::{
     ImageSize, ImageStore, ImageStoreMut, PicScaleError, Resampling, ResamplingFunction, Scaler,
 };
+use std::rc::Rc;
 use std::sync::Arc;
 use vello_cpu::peniko::{Compose, Fill, ImageQuality, ImageSampler, Mix};
 use vello_cpu::{peniko, Image, ImageSource, Mask, PixelMetadata, Pixmap};
@@ -27,14 +29,16 @@ struct SolidColorImage {
     interpolate: bool,
 }
 
-enum RenderImageData {
-    Rgb(RgbData),
-    Luma(LumaData),
+// EVB: image data is borrowed, so a decoded image cached by the slice is drawn
+// without copying it.
+enum RenderImageData<'d> {
+    Rgb(&'d RgbData),
+    Luma(&'d LumaData),
     Solid(SolidColorImage),
 }
 
-impl From<ImageData> for RenderImageData {
-    fn from(value: ImageData) -> Self {
+impl<'d> From<&'d ImageData> for RenderImageData<'d> {
+    fn from(value: &'d ImageData) -> Self {
         match value {
             ImageData::Rgb(rgb) => Self::Rgb(rgb),
             ImageData::Luma(luma) => Self::Luma(luma),
@@ -42,13 +46,7 @@ impl From<ImageData> for RenderImageData {
     }
 }
 
-impl From<RgbData> for RenderImageData {
-    fn from(value: RgbData) -> Self {
-        Self::Rgb(value)
-    }
-}
-
-impl RenderImageData {
+impl RenderImageData<'_> {
     fn width(&self) -> u32 {
         match self {
             Self::Rgb(d) => d.width,
@@ -74,8 +72,133 @@ impl RenderImageData {
     }
 }
 
+/// EVB: image pixels at their drawn size, before expansion to premultiplied RGBA8.
+/// Upstream builds the RGBA8 buffer for the whole image right away; here the
+/// expansion waits until the region the target shows is known.
+enum ImagePlanes<'p> {
+    Luma(&'p [u8]),
+    Rgb(&'p [u8]),
+    /// Straight alpha, premultiplied on expansion.
+    LumaAlpha(&'p [u8], &'p [u8]),
+    /// Straight alpha, premultiplied on expansion.
+    RgbAlpha(&'p [u8], &'p [u8]),
+    /// One color under straight alpha, premultiplied on expansion.
+    SolidAlpha([u8; 3], &'p [u8]),
+    PremultipliedRgba(&'p [u8]),
+}
+
+/// EVB: upstream's size and quality decisions for one image draw.
+struct ImagePlan {
+    cur_transform: Affine,
+    additional_transform: Affine,
+    quality: ImageQuality,
+    may_have_transparency: bool,
+    needs_resize: bool,
+    source_size: (u32, u32),
+    size: (u32, u32),
+    padded: bool,
+    whole: bool,
+}
+
+/// EVB: the owned planes of a resampled image.
+enum Planes {
+    Luma(Vec<u8>),
+    Rgb(Vec<u8>),
+    SolidAlpha([u8; 3], Vec<u8>),
+    PremultipliedRgba(Vec<u8>),
+}
+
+impl<'p> From<&'p Planes> for ImagePlanes<'p> {
+    fn from(planes: &'p Planes) -> Self {
+        match planes {
+            Planes::Luma(data) => Self::Luma(data),
+            Planes::Rgb(data) => Self::Rgb(data),
+            Planes::SolidAlpha(color, alpha) => Self::SolidAlpha(*color, alpha),
+            Planes::PremultipliedRgba(data) => Self::PremultipliedRgba(data),
+        }
+    }
+}
+
+impl ImagePlanes<'_> {
+    /// Premultiplied RGBA8 for the pixel columns `x0..x1` of rows `y0..y1`.
+    /// Each pixel gets exactly the value upstream computes for the whole image.
+    fn expand(&self, level: Level, width: u32, x0: u32, y0: u32, x1: u32, y1: u32) -> Vec<u8> {
+        let width = width as usize;
+        let (x0, y0, x1, y1) = (x0 as usize, y0 as usize, x1 as usize, y1 as usize);
+        let mut out = Vec::with_capacity((x1 - x0) * (y1 - y0) * 4);
+        fn row(
+            data: &[u8],
+            width: usize,
+            x0: usize,
+            x1: usize,
+            y: usize,
+            channels: usize,
+        ) -> &[u8] {
+            &data[(y * width + x0) * channels..(y * width + x1) * channels]
+        }
+        let mut premultiply = false;
+        for y in y0..y1 {
+            match self {
+                Self::Luma(luma) => {
+                    out.extend(
+                        row(luma, width, x0, x1, y, 1)
+                            .iter()
+                            .flat_map(|g| [*g, *g, *g, 255]),
+                    );
+                }
+                Self::Rgb(rgb) => out.extend(
+                    row(rgb, width, x0, x1, y, 3)
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 255]),
+                ),
+                Self::LumaAlpha(luma, alpha) => {
+                    premultiply = true;
+                    out.extend(
+                        row(luma, width, x0, x1, y, 1)
+                            .iter()
+                            .zip(row(alpha, width, x0, x1, y, 1))
+                            .flat_map(|(g, a)| [*g, *g, *g, *a]),
+                    );
+                }
+                Self::RgbAlpha(rgb, alpha) => {
+                    premultiply = true;
+                    out.extend(
+                        row(rgb, width, x0, x1, y, 3)
+                            .as_chunks::<3>()
+                            .0
+                            .iter()
+                            .zip(row(alpha, width, x0, x1, y, 1))
+                            .flat_map(|(rgb, a)| [rgb[0], rgb[1], rgb[2], *a]),
+                    );
+                }
+                Self::SolidAlpha([r, g, b], alpha) => {
+                    premultiply = true;
+                    out.extend(
+                        row(alpha, width, x0, x1, y, 1)
+                            .iter()
+                            .flat_map(|a| [*r, *g, *b, *a]),
+                    );
+                }
+                Self::PremultipliedRgba(rgba) => {
+                    out.extend_from_slice(row(rgba, width, x0, x1, y, 4))
+                }
+            }
+        }
+        if premultiply {
+            premultiply_rgba(level, &mut out);
+        }
+        out
+    }
+}
+
 impl Renderer<'_> {
-    fn draw_image_with_alpha_mask(&mut self, image_data: RenderImageData, alpha_data: LumaData) {
+    fn draw_image_with_alpha_mask(
+        &mut self,
+        image_data: RenderImageData<'_>,
+        alpha_data: &LumaData,
+    ) {
         let img_width = image_data.width();
         let img_height = image_data.height();
         let image_transform = *self.ctx.transform();
@@ -110,8 +233,64 @@ impl Renderer<'_> {
         self.ctx.set_transform(image_transform);
     }
 
-    fn draw_image(&mut self, image_data: impl Into<RenderImageData>, alpha_data: Option<LumaData>) {
-        let image_data = image_data.into();
+    // EVB: upstream's `draw_image`, split into planning, plane selection and
+    // drawing so a cached decoded image can be reused or released.
+    fn draw_image(&mut self, image_data: RenderImageData<'_>, alpha_data: Option<&LumaData>) {
+        let Some(plan) = self.plan_image(&image_data, alpha_data) else {
+            let alpha = alpha_data.expect("only a mismatched alpha plane skips the plan");
+            return self.draw_image_with_alpha_mask(image_data, alpha);
+        };
+        let owned_planes: Planes;
+        let planes = if plan.needs_resize {
+            owned_planes = self.resize_planes(&image_data, alpha_data, &plan);
+            ImagePlanes::from(&owned_planes)
+        } else if let Some(planes) = unscaled_planes(&image_data, alpha_data) {
+            planes
+        } else {
+            let RenderImageData::Solid(solid) = &image_data else {
+                unreachable!("only a solid image without alpha has no planes of its own");
+            };
+            owned_planes = Planes::Rgb(
+                solid
+                    .color
+                    .repeat(solid.width as usize * solid.height as usize),
+            );
+            ImagePlanes::from(&owned_planes)
+        };
+        self.draw_planes(&plan, planes, None);
+    }
+
+    /// EVB: draw an image the slice decoded. Its whole pixmap is kept for later
+    /// tiles at this zoom and replaces the decoded pixels in the cache. When
+    /// resampled, the decoded pixels are released before expansion, as upstream
+    /// releases them.
+    fn draw_decoded(&mut self, decoded: Rc<DecodedRaster>, drawn_key: Option<(DrawnKey, Affine)>) {
+        let image_data = RenderImageData::from(&decoded.image);
+        let alpha_data = decoded.alpha.as_ref();
+        let plan = match self.plan_image(&image_data, alpha_data) {
+            Some(plan) if plan.whole => plan,
+            _ => return self.draw_image(image_data, alpha_data),
+        };
+        if !plan.needs_resize {
+            let planes = unscaled_planes(&image_data, alpha_data)
+                .expect("a decoded image has its own planes");
+            return self.draw_planes(&plan, planes, drawn_key);
+        }
+        let planes = self.resize_planes(&image_data, alpha_data, &plan);
+        if let Some((key, _)) = drawn_key {
+            self.global.image_cache.borrow_mut().release_decoded(key);
+        }
+        drop(decoded);
+        self.draw_planes(&plan, ImagePlanes::from(&planes), drawn_key);
+    }
+
+    /// EVB: upstream's size and quality decisions for one image draw, or `None`
+    /// when the alpha plane needs the separate mask path.
+    fn plan_image(
+        &self,
+        image_data: &RenderImageData<'_>,
+        alpha_data: Option<&LumaData>,
+    ) -> Option<ImagePlan> {
         let cur_transform = *self.ctx.transform();
         let mut additional_transform = Affine::IDENTITY;
 
@@ -119,17 +298,16 @@ impl Renderer<'_> {
             let (x, y) = x_y_advances(&cur_transform);
             (x.length() as f32, y.length() as f32)
         };
-        let mut img_width = image_data.width();
-        let mut img_height = image_data.height();
+        let img_width = image_data.width();
+        let img_height = image_data.height();
         let interpolate = image_data.interpolate() || self.global.force_image_interpolation;
 
-        // EVB: edition 2021 form of upstream's `if let ... && ...` chain.
-        if alpha_data.as_ref().is_some_and(|a| {
+        if alpha_data.is_some_and(|a| {
             a.width != img_width
                 || a.height != img_height
                 || (a.interpolate || self.global.force_image_interpolation) != interpolate
         }) {
-            return self.draw_image_with_alpha_mask(image_data, alpha_data.unwrap());
+            return None;
         }
 
         let mut quality = if interpolate {
@@ -138,8 +316,7 @@ impl Renderer<'_> {
             ImageQuality::Low
         };
 
-        let has_alpha = alpha_data.is_some();
-        let mut may_have_transparency = has_alpha;
+        let mut may_have_transparency = alpha_data.is_some();
         let needs_resize = x_scale < 1.0 || y_scale < 1.0;
         let (new_width, new_height) = if needs_resize {
             let w = (img_width as f32 * x_scale)
@@ -158,241 +335,201 @@ impl Renderer<'_> {
             (img_width, img_height)
         };
 
-        let mut needs_premultiplication = has_alpha;
-        let mut rgba_data = if matches!(&image_data, RenderImageData::Solid(_)) && has_alpha {
-            let RenderImageData::Solid(solid) = image_data else {
-                unreachable!()
-            };
-            let alpha = alpha_data.unwrap();
-
-            let alpha_data = if !needs_resize {
-                alpha.data
-            } else {
-                let resized_alpha = resize_image_data(
-                    &self.global.scaler,
-                    alpha.data,
-                    img_width,
-                    img_height,
-                    new_width,
-                    new_height,
-                    ImagePixelFormat::Luma,
-                );
-                additional_transform = Affine::scale_non_uniform(
-                    img_width as f64 / new_width as f64,
-                    img_height as f64 / new_height as f64,
-                );
-                img_width = new_width;
-                img_height = new_height;
-                resized_alpha
-            };
-
-            let [r, g, b] = solid.color;
-            alpha_data
-                .iter()
-                .flat_map(|a| [r, g, b, *a])
-                .collect::<Vec<_>>()
-        } else if matches!(&image_data, RenderImageData::Luma(_)) && !has_alpha {
-            let RenderImageData::Luma(luma) = image_data else {
-                unreachable!()
-            };
-
-            let luma_data = if !needs_resize {
-                luma.data
-            } else {
-                let resized = resize_image_data(
-                    &self.global.scaler,
-                    luma.data,
-                    img_width,
-                    img_height,
-                    new_width,
-                    new_height,
-                    ImagePixelFormat::Luma,
-                );
-                additional_transform = Affine::scale_non_uniform(
-                    img_width as f64 / new_width as f64,
-                    img_height as f64 / new_height as f64,
-                );
-                img_width = new_width;
-                img_height = new_height;
-                resized
-            };
-
-            let mut out = vec![0; luma_data.len() * 4];
-            for (out, g) in out.as_chunks_mut::<4>().0.iter_mut().zip(&luma_data) {
-                *out = [*g, *g, *g, 255];
-            }
-            out
-        } else if matches!(&image_data, RenderImageData::Luma(_)) && has_alpha {
-            let RenderImageData::Luma(luma) = image_data else {
-                unreachable!()
-            };
-            let alpha = alpha_data.unwrap();
-
-            if !needs_resize {
-                luma.data
-                    .iter()
-                    .zip(&alpha.data)
-                    .flat_map(|(g, a)| [*g, *g, *g, *a])
-                    .collect::<Vec<_>>()
-            } else {
-                let resized = downscale_with_alpha::<1>(
-                    self.global.level,
-                    &self.global.scaler,
-                    luma.data,
-                    alpha.data,
-                    img_width,
-                    img_height,
-                    new_width,
-                    new_height,
-                );
-                additional_transform = Affine::scale_non_uniform(
-                    img_width as f64 / new_width as f64,
-                    img_height as f64 / new_height as f64,
-                );
-                img_width = new_width;
-                img_height = new_height;
-                needs_premultiplication = false;
-                resized
-            }
-        } else if matches!(&image_data, RenderImageData::Rgb(_)) && needs_resize {
-            let RenderImageData::Rgb(rgb) = image_data else {
-                unreachable!()
-            };
-
-            let resized = if let Some(alpha) = alpha_data {
-                needs_premultiplication = false;
-                downscale_with_alpha::<3>(
-                    self.global.level,
-                    &self.global.scaler,
-                    rgb.data,
-                    alpha.data,
-                    img_width,
-                    img_height,
-                    new_width,
-                    new_height,
-                )
-            } else {
-                let resized = resize_image_data(
-                    &self.global.scaler,
-                    rgb.data,
-                    img_width,
-                    img_height,
-                    new_width,
-                    new_height,
-                    ImagePixelFormat::Rgb,
-                );
-                resized
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 255])
-                    .collect::<Vec<_>>()
-            };
+        if needs_resize {
             additional_transform = Affine::scale_non_uniform(
                 img_width as f64 / new_width as f64,
                 img_height as f64 / new_height as f64,
             );
-            img_width = new_width;
-            img_height = new_height;
-            resized
-        } else {
-            let (rgb_data, alpha_data) = match image_data {
-                RenderImageData::Rgb(rgb) => (rgb.data, alpha_data.map(|a| a.data)),
-                RenderImageData::Luma(luma) => {
-                    let mut rgb = vec![0; luma.data.len() * 3];
-                    for (rgb, g) in rgb.as_chunks_mut::<3>().0.iter_mut().zip(&luma.data) {
-                        *rgb = [*g, *g, *g];
-                    }
-                    (rgb, alpha_data.map(|a| a.data))
-                }
-                RenderImageData::Solid(solid) => {
-                    let rgb = solid
-                        .color
-                        .repeat(solid.width as usize * solid.height as usize);
-                    (rgb, alpha_data.map(|a| a.data))
-                }
-            };
-
-            let mut rgba_data = match alpha_data {
-                None => rgb_data
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 255])
-                    .collect::<Vec<_>>(),
-                Some(alpha) => rgb_data
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .zip(alpha)
-                    .flat_map(|(rgb, a)| [rgb[0], rgb[1], rgb[2], a])
-                    .collect::<Vec<_>>(),
-            };
-
-            if !needs_resize {
-                rgba_data
-            } else {
-                premultiply_rgba(self.global.level, &mut rgba_data);
-
-                needs_premultiplication = false;
-                let resized = resize_image_data(
-                    &self.global.scaler,
-                    rgba_data,
-                    img_width,
-                    img_height,
-                    new_width,
-                    new_height,
-                    ImagePixelFormat::PremultipliedRgba,
-                );
-                additional_transform = Affine::scale_non_uniform(
-                    img_width as f64 / new_width as f64,
-                    img_height as f64 / new_height as f64,
-                );
-                img_width = new_width;
-                img_height = new_height;
-                resized
-            }
-        };
-
-        if needs_premultiplication {
-            premultiply_rgba(self.global.level, &mut rgba_data);
+        }
+        // Pad Type3 glyph images with transparent pixels so edge sampling doesn't make them look bold.
+        let padded = self.in_type3_glyph;
+        if padded {
+            additional_transform *= Affine::translate((-2.0, -2.0));
+            may_have_transparency = true;
         }
 
-        // Pad Type3 glyph images with transparent pixels so edge sampling doesn't make them look bold.
-        if self.in_type3_glyph {
-            let mut padded_image = vec![];
-            padded_image.extend(vec![0; (4 * img_width as usize + 16) * 2]);
+        // EVB: build the whole pixmap, as upstream does, unless it would exceed
+        // the slice's image budget. Then expand only the pixels the target can
+        // sample. Type 3 glyph images are always whole for their transparent border.
+        let pixmap_bytes = (new_width as usize + 4) * (new_height as usize + 4) * 4;
+        let whole = padded || self.global.image_cache.borrow().fits(pixmap_bytes);
 
-            for row in rgba_data.chunks_exact(img_width as usize * 4) {
+        Some(ImagePlan {
+            cur_transform,
+            additional_transform,
+            quality,
+            may_have_transparency,
+            needs_resize,
+            source_size: (img_width, img_height),
+            size: (new_width, new_height),
+            padded,
+            whole,
+        })
+    }
+
+    /// EVB: expand `planes` (at the plan's drawn size) and draw them; a whole
+    /// pixmap is retained under `drawn_key`.
+    fn draw_planes(
+        &mut self,
+        plan: &ImagePlan,
+        planes: ImagePlanes<'_>,
+        drawn_key: Option<(DrawnKey, Affine)>,
+    ) {
+        let (img_width, img_height) = plan.size;
+        let image_transform = plan.cur_transform * plan.additional_transform;
+        let (x0, y0, x1, y1) = if plan.whole {
+            (0, 0, img_width, img_height)
+        } else {
+            match self.visible_image_region(image_transform, img_width, img_height) {
+                Some(region) => region,
+                None => return,
+            }
+        };
+        let mut rgba_data = planes.expand(self.global.level, img_width, x0, y0, x1, y1);
+        let (mut pixmap_width, mut pixmap_height) = (x1 - x0, y1 - y0);
+
+        if plan.padded {
+            let mut padded_image = vec![];
+            padded_image.extend(vec![0; (4 * pixmap_width as usize + 16) * 2]);
+
+            for row in rgba_data.chunks_exact(pixmap_width as usize * 4) {
                 padded_image.extend([0; 8]);
                 padded_image.extend(row);
                 padded_image.extend([0; 8]);
             }
 
-            padded_image.extend(vec![0; (4 * img_width as usize + 16) * 2]);
-            img_width += 4;
-            img_height += 4;
-            additional_transform *= Affine::translate((-2.0, -2.0));
-            may_have_transparency = true;
+            padded_image.extend(vec![0; (4 * pixmap_width as usize + 16) * 2]);
+            pixmap_width += 4;
+            pixmap_height += 4;
 
             rgba_data = padded_image;
         }
 
-        let pixmap = Pixmap::from_parts(
+        let pixmap = Arc::new(Pixmap::from_parts(
             rgba_data,
-            img_width as u16,
-            img_height as u16,
+            pixmap_width as u16,
+            pixmap_height as u16,
             PixelMetadata {
-                may_have_transparency,
+                may_have_transparency: plan.may_have_transparency,
                 ..Default::default()
             },
-        );
-
+        ));
+        if !plan.whole {
+            // EVB: a partial pixmap starts at the crop corner.
+            let crop = Affine::translate((f64::from(x0), f64::from(y0)));
+            self.draw_pixmap(pixmap, plan.quality, image_transform * crop);
+            return;
+        }
+        if let Some((key, scale)) = drawn_key {
+            self.global.image_cache.borrow_mut().insert_drawn(
+                key,
+                DrawnImage {
+                    pixmap: pixmap.clone(),
+                    quality: plan.quality,
+                    scale,
+                    additional: plan.additional_transform,
+                },
+            );
+        }
         self.draw_pixmap(
-            Arc::new(pixmap),
-            quality,
-            cur_transform * additional_transform,
+            pixmap,
+            plan.quality,
+            plan.cur_transform * plan.additional_transform,
         );
+    }
+
+    /// EVB: upstream's resampling branches, kept apart so the decoded source
+    /// can be released before expansion.
+    fn resize_planes(
+        &self,
+        image_data: &RenderImageData<'_>,
+        alpha_data: Option<&LumaData>,
+        plan: &ImagePlan,
+    ) -> Planes {
+        let (img_width, img_height) = plan.source_size;
+        let (new_width, new_height) = plan.size;
+        let scaler = &self.global.scaler;
+        let resize = |data: &[u8], format| {
+            resize_image_data(
+                scaler, data, img_width, img_height, new_width, new_height, format,
+            )
+        };
+        match (image_data, alpha_data) {
+            (RenderImageData::Solid(solid), Some(alpha)) => {
+                Planes::SolidAlpha(solid.color, resize(&alpha.data, ImagePixelFormat::Luma))
+            }
+            (RenderImageData::Luma(luma), None) => {
+                Planes::Luma(resize(&luma.data, ImagePixelFormat::Luma))
+            }
+            (RenderImageData::Luma(luma), Some(alpha)) => {
+                Planes::PremultipliedRgba(downscale_with_alpha::<1>(
+                    self.global.level,
+                    scaler,
+                    &luma.data,
+                    &alpha.data,
+                    img_width,
+                    img_height,
+                    new_width,
+                    new_height,
+                ))
+            }
+            (RenderImageData::Rgb(rgb), Some(alpha)) => {
+                Planes::PremultipliedRgba(downscale_with_alpha::<3>(
+                    self.global.level,
+                    scaler,
+                    &rgb.data,
+                    &alpha.data,
+                    img_width,
+                    img_height,
+                    new_width,
+                    new_height,
+                ))
+            }
+            (RenderImageData::Rgb(rgb), None) => {
+                Planes::Rgb(resize(&rgb.data, ImagePixelFormat::Rgb))
+            }
+            (RenderImageData::Solid(solid), None) => {
+                // Upstream premultiplies this opaque RGBA8 (a no-op) and resamples it.
+                let rgba = solid
+                    .color
+                    .repeat(solid.width as usize * solid.height as usize)
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .flat_map(|rgb| [rgb[0], rgb[1], rgb[2], 255])
+                    .collect::<Vec<_>>();
+                Planes::PremultipliedRgba(resize(&rgba, ImagePixelFormat::PremultipliedRgba))
+            }
+        }
+    }
+
+    /// EVB: the image pixels `x0..x1, y0..y1` that can reach the target, padded
+    /// by two pixels so neither the drawn rectangle's edge nor the sampler's
+    /// edge extension falls inside the target. `None` when nothing is visible.
+    fn visible_image_region(
+        &self,
+        image_transform: Affine,
+        width: u32,
+        height: u32,
+    ) -> Option<(u32, u32, u32, u32)> {
+        const PAD: f64 = 2.0;
+        let target = Rect::new(
+            0.0,
+            0.0,
+            f64::from(self.ctx.width()),
+            f64::from(self.ctx.height()),
+        );
+        let inverse = image_transform.inverse();
+        if !inverse.is_finite() {
+            return None;
+        }
+        let visible = inverse.transform_rect_bbox(target);
+        let clamp = |value: f64, max: u32| value.clamp(0.0, f64::from(max)) as u32;
+        let x0 = clamp((visible.x0 - PAD).floor(), width);
+        let y0 = clamp((visible.y0 - PAD).floor(), height);
+        let x1 = clamp((visible.x1 + PAD).ceil(), width);
+        let y1 = clamp((visible.y1 + PAD).ceil(), height);
+        (x0 < x1 && y0 < y1).then_some((x0, y0, x1, y1))
     }
 
     fn draw_pixmap(&mut self, pixmap: Arc<Pixmap>, quality: ImageQuality, transform: Affine) {
@@ -469,7 +606,7 @@ impl Renderer<'_> {
                                         height: stencil.height,
                                         interpolate: stencil.interpolate,
                                     }),
-                                    Some(stencil),
+                                    Some(&stencil),
                                 );
 
                                 if push_layer {
@@ -503,7 +640,10 @@ impl Renderer<'_> {
                                     let mut sub_renderer = Renderer::new(&mut ctx, self.global);
                                     let mut sub_pix = Pixmap::new(width, height);
                                     sub_renderer.ctx.set_transform(transform);
-                                    sub_renderer.draw_image(rgb_bytes, Some(stencil));
+                                    sub_renderer.draw_image(
+                                        RenderImageData::from(&rgb_bytes),
+                                        Some(&stencil),
+                                    );
                                     sub_renderer.ctx.flush();
                                     let mut resources = vello_cpu::Resources::default();
                                     sub_renderer.ctx.render(&mut sub_pix, &mut resources);
@@ -536,21 +676,80 @@ impl Renderer<'_> {
                 );
             }
             hayro_interpret::Image::Raster(r) => {
-                r.with_rgba(
-                    |image, alpha| {
-                        let (sx, sy) = image.scale_factors();
-                        transform *= Affine::scale_non_uniform(sx as f64, sy as f64);
-                        self.ctx.set_transform(transform);
-                        self.draw_image(image, alpha);
-                    },
-                    Some((target_width, target_height)),
-                );
+                // EVB: when the image's pixels cannot depend on the draw site,
+                // draw the pixmap an earlier tile built at this zoom, or reuse
+                // the decoded image. Otherwise decode as upstream does.
+                let target = (target_width, target_height);
+                let key = self.global.image_cache.borrow().key(&r, target);
+                let drawn_key = key.map(|key| DrawnKey::new(key, transform, self.in_type3_glyph));
+                let drawn =
+                    drawn_key.and_then(|key| self.global.image_cache.borrow_mut().drawn(key));
+                if let Some(drawn) = drawn {
+                    let image_transform = transform * drawn.scale;
+                    self.draw_pixmap(
+                        drawn.pixmap.clone(),
+                        drawn.quality,
+                        image_transform * drawn.additional,
+                    );
+                    self.ctx
+                        .set_aliasing_threshold(self.global.aliasing_threshold);
+                    return;
+                }
+                let cached = key.and_then(|key| self.global.image_cache.borrow_mut().decoded(key));
+                let decoded = match cached {
+                    Some(decoded) => decoded,
+                    None => {
+                        let mut decoded = None;
+                        r.with_rgba(
+                            |image, alpha| decoded = Some(DecodedRaster { image, alpha }),
+                            Some(target),
+                        );
+                        let Some(decoded) = decoded else {
+                            self.ctx
+                                .set_aliasing_threshold(self.global.aliasing_threshold);
+                            return;
+                        };
+                        match key {
+                            Some(key) => self
+                                .global
+                                .image_cache
+                                .borrow_mut()
+                                .insert_decoded(key, decoded),
+                            None => Rc::new(decoded),
+                        }
+                    }
+                };
+                let (sx, sy) = decoded.image.scale_factors();
+                let scale = Affine::scale_non_uniform(sx as f64, sy as f64);
+                transform *= scale;
+                self.ctx.set_transform(transform);
+                self.draw_decoded(decoded, drawn_key.map(|key| (key, scale)));
             }
         }
 
         self.ctx
             .set_aliasing_threshold(self.global.aliasing_threshold);
     }
+}
+
+/// EVB: an unresampled image's own planes, borrowed; `None` for a solid
+/// color without alpha, which upstream expands from the color alone.
+fn unscaled_planes<'p>(
+    image_data: &RenderImageData<'p>,
+    alpha_data: Option<&'p LumaData>,
+) -> Option<ImagePlanes<'p>> {
+    Some(match (image_data, alpha_data) {
+        (RenderImageData::Solid(solid), Some(alpha)) => {
+            ImagePlanes::SolidAlpha(solid.color, &alpha.data)
+        }
+        (RenderImageData::Luma(luma), None) => ImagePlanes::Luma(&luma.data),
+        (RenderImageData::Luma(luma), Some(alpha)) => {
+            ImagePlanes::LumaAlpha(&luma.data, &alpha.data)
+        }
+        (RenderImageData::Rgb(rgb), None) => ImagePlanes::Rgb(&rgb.data),
+        (RenderImageData::Rgb(rgb), Some(alpha)) => ImagePlanes::RgbAlpha(&rgb.data, &alpha.data),
+        (RenderImageData::Solid(_), None) => return None,
+    })
 }
 
 trait Splat4thExt {
@@ -570,9 +769,10 @@ impl<S: Simd> Splat4thExt for u8x32<S> {
     }
 }
 
+// EVB: the resampling helpers borrow their input.
 fn resize_image_data(
     scaler: &Scaler,
-    data: Vec<u8>,
+    data: &[u8],
     src_width: u32,
     src_height: u32,
     new_width: u32,
@@ -616,7 +816,7 @@ fn resize_image_data(
 
 fn resize_image_data_impl<const N: usize>(
     scaler: &Scaler,
-    data: Vec<u8>,
+    data: &[u8],
     src_width: u32,
     src_height: u32,
     new_width: u32,
@@ -626,7 +826,7 @@ fn resize_image_data_impl<const N: usize>(
     let source_size = ImageSize::new(src_width as usize, src_height as usize);
     let target_size = ImageSize::new(new_width as usize, new_height as usize);
     let src =
-        ImageStore::<u8, N>::from_slice(&data, src_width as usize, src_height as usize).unwrap();
+        ImageStore::<u8, N>::from_slice(data, src_width as usize, src_height as usize).unwrap();
     let mut out = vec![0; new_width as usize * new_height as usize * N];
     let mut dst =
         ImageStoreMut::<u8, N>::from_slice(&mut out, new_width as usize, new_height as usize)
@@ -639,14 +839,15 @@ fn resize_image_data_impl<const N: usize>(
 fn downscale_with_alpha<const N: usize>(
     level: Level,
     scaler: &Scaler,
-    mut color: Vec<u8>,
-    alpha: Vec<u8>,
+    color: &[u8],
+    alpha: &[u8],
     src_width: u32,
     src_height: u32,
     new_width: u32,
     new_height: u32,
 ) -> Vec<u8> {
-    premultiply_with_alpha::<N>(level, &mut color, &alpha);
+    let mut color = color.to_vec();
+    premultiply_with_alpha::<N>(level, &mut color, alpha);
 
     let color_format = if N == 1 {
         ImagePixelFormat::Luma
@@ -655,7 +856,7 @@ fn downscale_with_alpha<const N: usize>(
     };
     let color = resize_image_data(
         scaler,
-        color,
+        &color,
         src_width,
         src_height,
         new_width,

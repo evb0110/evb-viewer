@@ -71,6 +71,7 @@ struct ResourceBudget {
     total_image_decoded_bytes: usize,
     max_image_pixels: u64,
     large_flate_scan: Option<ObjectIdentifier>,
+    sets_transfer_functions: bool,
 }
 
 impl ResourceBudget {
@@ -82,6 +83,7 @@ impl ResourceBudget {
             total_decoded_bytes: 0,
             total_image_decoded_bytes: 0,
             max_image_pixels: 0,
+            sets_transfer_functions: false,
             large_flate_scan: None,
         }
     }
@@ -154,8 +156,16 @@ impl ResourceBudget {
     }
 }
 
-/// Returns the largest image area to guide rasterizer scratch reuse.
-pub(crate) fn validate_page_resources(page: &Page<'_>) -> Result<u64, NativeError> {
+/// What the renderer needs to know about a validated page.
+pub(crate) struct PageResources {
+    /// The largest image area, to guide rasterizer scratch reuse.
+    pub(crate) max_image_pixels: u64,
+    /// Whether any graphics state names a transfer function. Transfer
+    /// functions apply to images per draw, which rules out reusing decoded images.
+    pub(crate) sets_transfer_functions: bool,
+}
+
+pub(crate) fn validate_page_resources(page: &Page<'_>) -> Result<PageResources, NativeError> {
     let mut budget = ResourceBudget::new();
     validate_page_contents(page.raw(), &mut budget)?;
     validate_resources(page.resources(), 0, &mut budget)?;
@@ -166,7 +176,10 @@ pub(crate) fn validate_page_resources(page: &Page<'_>) -> Result<u64, NativeErro
             "High-resolution scan requires one direct image draw on a bounded page",
         ));
     }
-    Ok(budget.max_image_pixels)
+    Ok(PageResources {
+        max_image_pixels: budget.max_image_pixels,
+        sets_transfer_functions: budget.sets_transfer_functions,
+    })
 }
 
 // Only simple graphics state can accompany a large scan. In particular,
@@ -525,6 +538,12 @@ fn scan_ext_g_states(
     ResourceBudget::enter_depth(depth)?;
     for name in ext_g_states.keys() {
         if let Some(gs) = ext_g_states.get::<Dict<'_>>(name) {
+            // As in hayro, TR2 wins over TR, and a name (`/Identity`, `/Default`) resets.
+            let transfer = gs
+                .get::<Object<'_>>(b"TR2")
+                .or_else(|| gs.get::<Object<'_>>(b"TR"));
+            budget.sets_transfer_functions |=
+                transfer.is_some_and(|value| !matches!(value, Object::Name(_)));
             if !budget.enter_dict(&gs)? {
                 continue;
             }

@@ -17,6 +17,7 @@ use hayro_interpret::InterpreterCache;
 use hayro_interpret::InterpreterSettings;
 use hayro_interpret::{interpret_page, ClipPath};
 use hayro_interpret::{BlendMode, Context, DrawMode, DrawProps, ImageDrawProps, SoftMask};
+use image_cache::ImageCache;
 use kurbo::{Affine, BezPath, Rect};
 use pic_scale::Scaler;
 use rustc_hash::FxHashMap;
@@ -30,6 +31,7 @@ mod clip;
 mod glyph;
 mod glyph_cache;
 mod image;
+mod image_cache;
 mod mask;
 mod paint;
 mod path;
@@ -41,6 +43,8 @@ pub(crate) struct GlobalState {
     level: Level,
     outline_cache: Rc<RefCell<OutlineCache>>,
     glyph_cache: Rc<RefCell<GlyphCache>>,
+    // EVB: decoded and drawn images shared by every render of the slice.
+    image_cache: Rc<RefCell<ImageCache>>,
     hinting_cache: HintingCache,
     scaler: Scaler,
     force_image_interpolation: bool,
@@ -55,6 +59,7 @@ impl GlobalState {
             level: Level::new(),
             outline_cache: cache.outline_cache.clone(),
             glyph_cache: cache.glyph_cache.clone(),
+            image_cache: cache.image_cache.clone(),
             hinting_cache: cache.hinting_cache.clone(),
             scaler: Scaler::new(image::RESAMPLING_FUNCTION),
             force_image_interpolation: settings.force_image_interpolation,
@@ -167,22 +172,26 @@ pub(crate) struct RenderCache<'a> {
     pub(crate) outline_cache: Rc<RefCell<OutlineCache>>,
     pub(crate) glyph_cache: Rc<RefCell<GlyphCache>>,
     pub(crate) hinting_cache: HintingCache,
+    pub(crate) image_cache: Rc<RefCell<ImageCache>>,
 }
 
 impl<'a> RenderCache<'a> {
     /// Create a new render cache.
-    pub(crate) fn new() -> Self {
+    // EVB: whether the page sets transfer functions decides if images may be cached.
+    pub(crate) fn new(page_sets_transfer_functions: bool) -> Self {
         Self {
             interpreter_cache: InterpreterCache::new(),
             outline_cache: Rc::new(RefCell::new(FxHashMap::default())),
             glyph_cache: Rc::new(RefCell::new(GlyphCache::default())),
             hinting_cache: HintingCache::new(),
+            image_cache: Rc::new(RefCell::new(ImageCache::new(page_sets_transfer_functions))),
         }
     }
 
     /// EVB: drop the caches keyed by text size (glyph outlines, rasterized
     /// glyphs, hinting instances), which have no eviction of their own, and keep
-    /// the parsed fonts and objects, which do not depend on the zoom.
+    /// the parsed fonts and objects and the image cache, which has its own
+    /// byte budget.
     pub(crate) fn clear_scale_caches(&mut self) {
         self.outline_cache.borrow_mut().clear();
         self.glyph_cache.borrow_mut().clear();
