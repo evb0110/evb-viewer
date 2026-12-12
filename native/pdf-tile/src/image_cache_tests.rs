@@ -253,6 +253,28 @@ fn a_new_source_in_the_session_is_never_served_the_previous_pixels() {
 }
 
 #[test]
+fn jpx_soft_mask_is_decoded_at_each_draw_size() {
+    // A 128x128 grayscale checkerboard with 2x2 squares, encoded losslessly
+    // with opj_compress -n 5. At 16x16 it decodes to a flat gray mask.
+    let mask = include_bytes!("../tests/fixtures/checkerboard-mask.jp2");
+    let image = "/Type /XObject /Subtype /Image /Width 128 /Height 128 /BitsPerComponent 8 /ColorSpace /DeviceGray";
+    let pdf = page_pdf(
+        vec![
+            stream(&format!("{image} /SMask 2 0 R"), &[0; 128 * 128]),
+            stream(&format!("{image} /Filter /JPXDecode"), mask),
+        ],
+        (144.0, 128.0),
+        "/XObject << /Im 1 0 R >>",
+        "q 16 0 0 16 128 0 cm /Im Do Q q 128 0 0 128 0 0 cm /Im Do Q",
+    );
+    let mut slice = SinglePageSlice::open(pdf.clone()).unwrap();
+    let matrix = [1.0, 0.0, 0.0, -1.0, 0.0, 128.0];
+    let bg = TileBackground::OpaqueWhite;
+    let ours = slice.render_tile(144, 128, bg, matrix).unwrap();
+    assert!(ours == stock_render(&pdf, 144, 128, bg, matrix));
+}
+
+#[test]
 fn draw_dependent_decodes_are_not_reused() {
     // One gray image drawn plainly, then under an inverting transfer function,
     // then through two forms whose /CS0 names different color spaces.

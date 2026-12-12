@@ -9,8 +9,8 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use hayro_interpret::hayro_syntax::object::dict::keys::{COLORSPACE, CS};
-use hayro_interpret::hayro_syntax::object::{Name, Object};
+use hayro_interpret::hayro_syntax::object::dict::keys::{COLORSPACE, CS, MASK, SMASK};
+use hayro_interpret::hayro_syntax::object::{Name, Object, Stream};
 use hayro_interpret::hayro_syntax::Filter;
 use hayro_interpret::{CacheKey, ImageData, LumaData, RasterImage};
 use kurbo::Affine;
@@ -32,10 +32,10 @@ pub(crate) struct DecodedRaster {
 impl DecodedRaster {
     pub(crate) fn byte_len(&self) -> usize {
         let image = match &self.image {
-            ImageData::Rgb(rgb) => rgb.data.len(),
-            ImageData::Luma(luma) => luma.data.len(),
+            ImageData::Rgb(rgb) => rgb.data.capacity(),
+            ImageData::Luma(luma) => luma.data.capacity(),
         };
-        image + self.alpha.as_ref().map_or(0, |alpha| alpha.data.len())
+        image + self.alpha.as_ref().map_or(0, |alpha| alpha.data.capacity())
     }
 }
 
@@ -130,10 +130,14 @@ impl ImageCache {
                 return None;
             }
         }
-        let jpx_target = stream
-            .filters()
-            .contains(&Filter::JpxDecode)
-            .then_some(target);
+        // Hayro selects a JPX resolution for the color and mask streams
+        // independently, using the same target dimensions for both.
+        let uses_jpx = stream.filters().contains(&Filter::JpxDecode)
+            || dict
+                .get::<Stream<'_>>(SMASK)
+                .or_else(|| dict.get::<Stream<'_>>(MASK))
+                .is_some_and(|mask| mask.filters().contains(&Filter::JpxDecode));
+        let jpx_target = uses_jpx.then_some(target);
         Some(ImageKey {
             stream: raster.cache_key(),
             jpx_target,
@@ -294,6 +298,23 @@ mod tests {
             scale: Affine::IDENTITY,
             additional: Affine::IDENTITY,
         }
+    }
+
+    #[test]
+    fn decoded_image_and_alpha_charge_their_allocations() {
+        let mut cache = ImageCache::new(false);
+        let mut raster = decoded(400);
+        let ImageData::Luma(gray) = &mut raster.image else {
+            unreachable!()
+        };
+        gray.data.reserve_exact(200);
+        let mut alpha = gray.clone();
+        alpha.data.reserve_exact(200);
+        raster.alpha = Some(alpha);
+        // 800 visible bytes, but at least 1200 bytes retained.
+        cache.set_budget(1100);
+        cache.insert_decoded(key(1), raster);
+        assert!(cache.decoded(key(1)).is_none());
     }
 
     #[test]
