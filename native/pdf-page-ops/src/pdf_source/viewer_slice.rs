@@ -11,6 +11,8 @@ use super::*;
 
 #[path = "viewer_jpx.rs"]
 mod jpx;
+#[path = "viewer_knockout.rs"]
+mod knockout;
 #[path = "viewer_packed_scan.rs"]
 mod packed_scan;
 #[cfg(test)]
@@ -468,6 +470,8 @@ pub(super) fn read_selected_page_slice<S: crate::ByteSource>(
         options.print(),
     )?;
 
+    knockout::clip_isolated_fills(&source, &mut slice_doc, &mut output_streams);
+
     write_slice(
         &source,
         &slice_doc,
@@ -476,6 +480,68 @@ pub(super) fn read_selected_page_slice<S: crate::ByteSource>(
         prefix_len,
         slice_too_large,
     )
+}
+
+fn decoded_stream<S: ByteSource>(
+    source: &S,
+    doc: &Document,
+    streams: &HashMap<ObjectId, (u64, u64)>,
+    id: ObjectId,
+    limit: usize,
+) -> Option<Vec<u8>> {
+    let raw = read_stream_raw(source, doc, streams, id, limit).ok()?;
+    let dict = &doc.get_object(id).ok()?.as_stream().ok()?.dict;
+    if !dict.has(b"Filter") {
+        return Some(raw);
+    }
+    crate::load_policy::decompressed_stream_with_limit_in_document(
+        doc,
+        &Stream::new(dict.clone(), raw),
+        limit,
+    )
+    .ok()
+}
+
+fn read_stream_raw<S: ByteSource>(
+    source: &S,
+    doc: &Document,
+    streams: &HashMap<ObjectId, (u64, u64)>,
+    id: ObjectId,
+    max_bytes: usize,
+) -> Result<Vec<u8>> {
+    let stream = doc.get_object(id)?.as_stream()?;
+    if !stream.content.is_empty() {
+        return (stream.content.len() <= max_bytes)
+            .then(|| stream.content.clone())
+            .ok_or_else(|| {
+                domain_error(
+                    NativeErrorCode::TooLarge,
+                    "PDF stream exceeds slice ceiling",
+                )
+            });
+    }
+    let Some(&(offset, len)) = streams.get(&id) else {
+        return Ok(Vec::new());
+    };
+    if len > max_bytes as u64 {
+        return Err(domain_error(
+            NativeErrorCode::TooLarge,
+            "PDF stream exceeds slice ceiling",
+        ));
+    }
+    let mut buf = vec![0u8; len as usize];
+    source.read_at(offset, &mut buf)?;
+    Ok(buf)
+}
+
+fn resolved_entry<'a>(doc: &'a Document, dict: &'a Dictionary, key: &[u8]) -> Option<&'a Object> {
+    doc.resolved(dict.get(key).ok()?).ok()
+}
+fn entry_name<'a>(doc: &'a Document, dict: &'a Dictionary, key: &[u8]) -> Option<&'a [u8]> {
+    resolved_entry(doc, dict, key)?.as_name().ok()
+}
+fn entry_bool(doc: &Document, dict: &Dictionary, key: &[u8]) -> Option<bool> {
+    resolved_entry(doc, dict, key)?.as_bool().ok()
 }
 
 /// Page and stamp slices use the same frame, stream ranges, and size accounting.

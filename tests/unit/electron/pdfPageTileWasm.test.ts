@@ -228,6 +228,16 @@ describe('desktop single-page PDF rendering using the shipped WASM pair', () => 
         expect(Buffer.compare(actual, reference)).toBe(0);
     });
 
+    it('knocks out the earlier red object only in the isolated knockout group', async () => {
+        const read = await tileReader(300, 390, 0.5);
+        const pixels = read(inputPath, 3, 'display');
+        // Both groups paint blue with Multiply. Only the right one replaces its siblings.
+        const blue = rgbaAt(pixels, 300, 230, 205);
+        expect(blue[2]).toBeGreaterThan(200);
+        expect(rgbaAt(pixels, 300, 70, 205)[2]).toBeLessThan(50);
+        expect(rgbaAt(pixels, 300, 205, 205)).toEqual(blue);
+    });
+
     it('matches a separate translated render across both internal tile seams, including a blend boundary', async () => {
         const runner = createPdfPageOpsWasmRunner(await loadPdfPageOpsWasmModule());
         const host = {tileWasmModule: await loadPdfTileWasmModule()};

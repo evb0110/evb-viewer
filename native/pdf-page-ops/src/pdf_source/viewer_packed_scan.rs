@@ -140,7 +140,7 @@ pub(super) fn tile_oversized_bilevel_scan<S: ByteSource>(
         return Ok(());
     };
     let page = doc.get_dictionary(page_id)?;
-    let content = match dres(doc, page, b"Contents") {
+    let content = match resolved_entry(doc, page, b"Contents") {
         Some(Object::Array(entries)) if entries.len() == 1 => &entries[0],
         Some(Object::Stream(_)) => page.get(b"Contents")?,
         _ => return Ok(()),
@@ -192,28 +192,29 @@ pub(super) fn tile_oversized_bilevel_scan<S: ByteSource>(
 
 fn find_candidate_scan(doc: &Document, page_id: ObjectId) -> Result<Option<CandidateScan>> {
     let page = doc.get_dictionary(page_id)?;
-    let Some(Object::Dictionary(res)) = dres(doc, page, b"Resources") else {
+    let Some(Object::Dictionary(res)) = resolved_entry(doc, page, b"Resources") else {
         return Ok(None);
     };
-    let has_dict = |k| matches!(dres(doc, res, k), Some(Object::Dictionary(d)) if !d.is_empty());
-    let has_def_gray = matches!(dres(doc, res, b"ColorSpace"), Some(Object::Dictionary(d)) if d.has(b"DefaultGray"));
+    let has_dict =
+        |k| matches!(resolved_entry(doc, res, k), Some(Object::Dictionary(d)) if !d.is_empty());
+    let has_def_gray = matches!(resolved_entry(doc, res, b"ColorSpace"), Some(Object::Dictionary(d)) if d.has(b"DefaultGray"));
     if has_dict(b"ExtGState") || has_dict(b"Pattern") || has_def_gray {
         return Ok(None);
     }
-    if let Some(Object::Dictionary(fonts)) = dres(doc, res, b"Font") {
+    if let Some(Object::Dictionary(fonts)) = resolved_entry(doc, res, b"Font") {
         let bad = fonts.iter().any(|(_, f)| {
             let sub = doc
                 .resolved(f)
                 .ok()
                 .and_then(|v| v.as_dict().ok())
-                .and_then(|d| dname(doc, d, b"Subtype"));
+                .and_then(|d| entry_name(doc, d, b"Subtype"));
             !matches!(sub, Some(b"Type0" | b"Type1" | b"TrueType"))
         });
         if bad {
             return Ok(None);
         }
     }
-    let Some(Object::Dictionary(xobjs)) = dres(doc, res, b"XObject") else {
+    let Some(Object::Dictionary(xobjs)) = resolved_entry(doc, res, b"XObject") else {
         return Ok(None);
     };
     if xobjs.len() != 1 {
@@ -239,9 +240,9 @@ fn find_candidate_scan(doc: &Document, page_id: ObjectId) -> Result<Option<Candi
         b"W",
         b"H",
     ];
-    if dname(doc, dict, b"Subtype") != Some(b"Image")
+    if entry_name(doc, dict, b"Subtype") != Some(b"Image")
         || di64(doc, dict, b"BitsPerComponent") != Some(1)
-        || dbool(doc, dict, b"ImageMask") == Some(true)
+        || entry_bool(doc, dict, b"ImageMask") == Some(true)
         || banned.iter().any(|k| dict.has(k))
     {
         return Ok(None);
@@ -308,7 +309,7 @@ fn find_candidate_scan(doc: &Document, page_id: ObjectId) -> Result<Option<Candi
         parms,
         color_space: raw_cs.clone(),
         decode,
-        interpolate: dbool(doc, dict, b"Interpolate").unwrap_or(false),
+        interpolate: entry_bool(doc, dict, b"Interpolate").unwrap_or(false),
         intent: dict.get(b"Intent").ok().cloned(),
         oc: dict.get(b"OC").ok().cloned(),
     }))
@@ -320,14 +321,14 @@ fn parse_bilevel_filter(doc: &Document, dict: &Dictionary) -> Option<(ScanCodec,
         b"JBIG2Decode" => Some(ScanCodec::Jbig2),
         _ => None,
     };
-    let (codec, is_arr) = match dres(doc, dict, b"Filter")? {
+    let (codec, is_arr) = match resolved_entry(doc, dict, b"Filter")? {
         Object::Name(n) => (codec_of(n)?, false),
         Object::Array(a) if a.len() == 1 => {
             (codec_of(doc.resolved(&a[0]).ok()?.as_name().ok()?)?, true)
         }
         _ => return None,
     };
-    let parms = match dres(doc, dict, b"DecodeParms") {
+    let parms = match resolved_entry(doc, dict, b"DecodeParms") {
         None | Some(Object::Null) => Dictionary::new(),
         Some(Object::Dictionary(d)) if !is_arr => d.clone(),
         Some(Object::Array(a)) if is_arr && a.len() == 1 => match doc.resolved(&a[0]).ok()? {
@@ -353,9 +354,9 @@ fn decode_ccitt(raw: &[u8], scan: &CandidateScan, doc: &Document) -> Option<Vec<
     let settings = hayro_ccitt::DecodeSettings {
         columns: cols,
         rows: scan.height,
-        end_of_block: dbool(doc, p, b"EndOfBlock").unwrap_or(true),
-        end_of_line: dbool(doc, p, b"EndOfLine").unwrap_or(false),
-        rows_are_byte_aligned: dbool(doc, p, b"EncodedByteAlign").unwrap_or(false),
+        end_of_block: entry_bool(doc, p, b"EndOfBlock").unwrap_or(true),
+        end_of_line: entry_bool(doc, p, b"EndOfLine").unwrap_or(false),
+        rows_are_byte_aligned: entry_bool(doc, p, b"EncodedByteAlign").unwrap_or(false),
         encoding: match k.cmp(&0) {
             std::cmp::Ordering::Less => hayro_ccitt::EncodingMode::Group4,
             std::cmp::Ordering::Equal => hayro_ccitt::EncodingMode::Group3_1D,
@@ -387,7 +388,7 @@ fn decode_ccitt(raw: &[u8], scan: &CandidateScan, doc: &Document) -> Option<Vec<
     }
     // The same packed black runs serve either PDF sample polarity. The
     // tile writer clears the unused bits at the right edge of every row.
-    if !dbool(doc, p, b"BlackIs1").unwrap_or(false) {
+    if !entry_bool(doc, p, b"BlackIs1").unwrap_or(false) {
         for byte in &mut data {
             *byte = !*byte;
         }
@@ -472,70 +473,9 @@ fn tail_mask(width: usize) -> u8 {
     !0u8 << ((8 - (width % 8)) % 8)
 }
 
-fn decoded_stream<S: ByteSource>(
-    source: &S,
-    doc: &Document,
-    streams: &HashMap<ObjectId, (u64, u64)>,
-    id: ObjectId,
-    limit: usize,
-) -> Option<Vec<u8>> {
-    let raw = read_stream_raw(source, doc, streams, id, limit).ok()?;
-    let dict = &doc.get_object(id).ok()?.as_stream().ok()?.dict;
-    if !dict.has(b"Filter") {
-        return Some(raw);
-    }
-    crate::load_policy::decompressed_stream_with_limit_in_document(
-        doc,
-        &Stream::new(dict.clone(), raw),
-        limit,
-    )
-    .ok()
-}
-
-fn read_stream_raw<S: ByteSource>(
-    source: &S,
-    doc: &Document,
-    streams: &HashMap<ObjectId, (u64, u64)>,
-    id: ObjectId,
-    max_bytes: usize,
-) -> Result<Vec<u8>> {
-    let stream = doc.get_object(id)?.as_stream()?;
-    if !stream.content.is_empty() {
-        return (stream.content.len() <= max_bytes)
-            .then(|| stream.content.clone())
-            .ok_or_else(|| {
-                domain_error(
-                    NativeErrorCode::TooLarge,
-                    "PDF stream exceeds slice ceiling",
-                )
-            });
-    }
-    let Some(&(offset, len)) = streams.get(&id) else {
-        return Ok(Vec::new());
-    };
-    if len > max_bytes as u64 {
-        return Err(domain_error(
-            NativeErrorCode::TooLarge,
-            "PDF stream exceeds slice ceiling",
-        ));
-    }
-    let mut buf = vec![0u8; len as usize];
-    source.read_at(offset, &mut buf)?;
-    Ok(buf)
-}
-
-fn dres<'a>(doc: &'a Document, dict: &'a Dictionary, key: &[u8]) -> Option<&'a Object> {
-    doc.resolved(dict.get(key).ok()?).ok()
-}
-fn dname<'a>(doc: &'a Document, dict: &'a Dictionary, key: &[u8]) -> Option<&'a [u8]> {
-    dres(doc, dict, key)?.as_name().ok()
-}
 fn di64(doc: &Document, dict: &Dictionary, key: &[u8]) -> Option<i64> {
-    dres(doc, dict, key)?.as_i64().ok()
+    resolved_entry(doc, dict, key)?.as_i64().ok()
 }
 fn du32(doc: &Document, dict: &Dictionary, key: &[u8]) -> Option<u32> {
     u32::try_from(di64(doc, dict, key)?).ok()
-}
-fn dbool(doc: &Document, dict: &Dictionary, key: &[u8]) -> Option<bool> {
-    dres(doc, dict, key)?.as_bool().ok()
 }
