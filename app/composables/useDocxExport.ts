@@ -1,3 +1,4 @@
+import type { ITextExportOptions } from '@app/utils/ocr/loadOcrText';
 import type { IPdfDocument } from '@app/types/pdfDocument';
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { TDocumentRevisionToken } from '@contracts/documentRevision';
@@ -24,6 +25,7 @@ export const useDocxExport = () => {
         documentRevisionToken: TDocumentRevisionToken | null;
         pdfDocument: IPdfDocument | null;
         selectedLanguages?: string[];
+        textOptions?: ITextExportOptions;
     }) {
         if (isExportingDocx.value) {
             return false;
@@ -43,6 +45,7 @@ export const useDocxExport = () => {
                 pdfDocument: params.pdfDocument,
                 signal: abortController.signal,
                 hasRtl,
+                ...(params.textOptions ? { textOptions: params.textOptions } : {}),
                 buildDocxChunks: createDocxFromTextChunks,
                 t,
                 toast,

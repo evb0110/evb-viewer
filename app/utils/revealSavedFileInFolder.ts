@@ -30,12 +30,17 @@ export function resolveRevealableSavedFilePath(path: TDocumentRef | string | nul
     return parsed !== null && !isBrowserDocumentRef(parsed) ? parsed : null;
 }
 
-export async function revealSavedFileInFolder(path: TDocumentRef, options: IRevealSavedFileOptions) {
+export function revealSavedFileInFolder(path: TDocumentRef, options: IRevealSavedFileOptions) {
+    return performSavedFileAction(path, options, false);
+}
+
+async function performSavedFileAction(path: TDocumentRef, options: IRevealSavedFileOptions, open: boolean) {
     const logScope = options.logScope ?? 'workspace';
-    const logMessage = options.logMessage ?? 'Saved-file reveal failed';
+    const logMessage = open ? 'Opening saved file failed' : (options.logMessage ?? 'Saved-file reveal failed');
     try {
-        if (!(await getDocumentWindowCapability().showItemInFolder(path))) {
-            throw new Error('File manager did not reveal the file');
+        const windowCapability = getDocumentWindowCapability();
+        if (!(await (open ? windowCapability.openExport(path) : windowCapability.showItemInFolder(path)))) {
+            throw new Error(logMessage);
         }
         return true;
     } catch (error) {
@@ -47,27 +52,38 @@ export async function revealSavedFileInFolder(path: TDocumentRef, options: IReve
                 code: 'RENDERER_WORKSPACE_OPERATION_FAILED',
                 local: { source: logScope, message: logMessage, cause: error },
             }),
-            title: options.t('errors.workspace.revealInFolderFailed'),
+            title: options.t(open ? 'errors.file.open' : 'errors.workspace.revealInFolderFailed'),
         });
         return false;
     }
 }
 
-export function createRevealInFolderToastAction(
+export function createSavedFileActions(
     path: TDocumentRef | string | null | undefined,
     options: IRevealSavedFileOptions,
-): IFailureToastAction | null {
+): IFailureToastAction[] | null {
     const revealPath = resolveRevealableSavedFilePath(path);
     if (!revealPath) {
         return null;
     }
-    return {
-        label: options.t('status.showInFolder'),
-        icon: 'i-ph-folder-open',
-        color: 'neutral',
-        variant: 'outline',
-        onClick: () => {
-            void revealSavedFileInFolder(revealPath, options);
+    return [
+        {
+            label: options.t('textReview.open'),
+            color: 'primary',
+            variant: 'soft',
+            icon: 'i-ph-arrow-square-out',
+            onClick: () => {
+                void performSavedFileAction(revealPath, options, true);
+            },
         },
-    };
+        {
+            label: options.t('status.showInFolder'),
+            icon: 'i-ph-folder-open',
+            color: 'neutral',
+            variant: 'outline',
+            onClick: () => {
+                void revealSavedFileInFolder(revealPath, options);
+            },
+        },
+    ];
 }

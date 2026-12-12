@@ -23,7 +23,7 @@ function createCapabilityFailure(detail: string): NativePdfSaveRequiredError {
 export interface IConsumeNativePdfMutationProjectionOptions {
     workingPath: TDocumentRef;
     expectedDocumentRevisionToken: TDocumentRevisionToken | null | undefined;
-    projection: INativePdfMutationProjection;
+    projection: Pick<INativePdfMutationProjection, 'mutations'>;
     operation: 'clone' | 'replace';
     originalPath?: TDocumentRef | null;
     verifyPathBeforeExpose?: (path: TDocumentRef, knownSize: number) => Promise<void>;

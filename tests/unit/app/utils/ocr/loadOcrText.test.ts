@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createExplicitPageSelection } from '@pdf-core/pdfPageSelection';
 import { requireDocumentRef } from '@contracts/documentRef';
 import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 
@@ -66,6 +67,30 @@ describe('loadOcrText', () => {
             contentDigest: 'empty',
         });
         await expect(loadOcrText(requireDocumentRef('/tmp/work.pdf'), TEST_DOCUMENT_REVISION)).resolves.toBeNull();
+    });
+
+    it('requests only selected page runs and projects reviewed text before writing', async () => {
+        const result = await prepareDocumentTextCatalogTextPages(
+            requireDocumentRef('/tmp/work.pdf'),
+            TEST_DOCUMENT_REVISION,
+            300,
+            undefined,
+            undefined,
+            {
+                selection: createExplicitPageSelection(300, [2, 101, 237]),
+                reviewPage: (page) => (page.pageNumber === 101 ? { text: 'corrected' } : page),
+            },
+        );
+        const texts = [];
+        for await (const page of result!) {
+            texts.push(page.text);
+        }
+        expect(texts).toEqual(['Page 2', 'corrected', 'Page 237']);
+        expect(resolveDocumentTextCatalogWindowMock.mock.calls.map((call) => call.slice(2, 4))).toEqual([
+            [2, 2],
+            [101, 101],
+            [237, 237],
+        ]);
     });
 
     it('reports unreadable pages before and after the first readable window once each', async () => {

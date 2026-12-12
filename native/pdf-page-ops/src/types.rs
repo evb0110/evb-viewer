@@ -1036,6 +1036,22 @@ pub(crate) struct SplitCropRect {
     pub(crate) height: f64,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct OcrCorrection {
+    pub(crate) page_index: u32,
+    #[serde(deserialize_with = "deserialize_collection")]
+    pub(crate) words: Vec<OcrWordCorrection>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OcrWordCorrection {
+    pub(crate) index: usize,
+    pub(crate) before: String,
+    pub(crate) after: String,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct NativeMutationsFile {
@@ -1067,6 +1083,7 @@ pub(crate) struct NativeMutationsFile {
     #[serde(default)]
     #[serde(deserialize_with = "deserialize_collection")]
     pub(crate) page_crop_removals: Vec<u32>,
+    pub(crate) ocr_correction: Option<OcrCorrection>,
     pub(crate) page_labels: Option<PageLabelsMutation>,
     pub(crate) bookmarks: Option<BookmarksMutation>,
     pub(crate) shapes: Option<ShapesMutation>,

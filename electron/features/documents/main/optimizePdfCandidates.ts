@@ -44,7 +44,7 @@ import {
     getProtectedSignedOriginal,
     isSameProtectedSignedOriginalPath,
 } from '@electron/features/documents/main/signedOriginalProtection';
-import { allowOpenPath } from '@electron/file-access/openPathCapabilities';
+import { allowExportPath, allowOpenPath } from '@electron/file-access/openPathCapabilities';
 import { assertDestinationWritable } from '@electron/file-access/documentPublication';
 import { addRecentFile } from '@electron/recentFiles';
 import { updateRecentFilesMenu } from '@electron/menu';
@@ -504,6 +504,7 @@ export async function saveOptimizedPdfCandidate(
         };
         await dropCandidate(candidate);
         allowOpenPath(savedPath, context.sender);
+        allowExportPath(savedPath, context.sender);
         try {
             await addRecentFile(savedPath);
             updateRecentFilesMenu();

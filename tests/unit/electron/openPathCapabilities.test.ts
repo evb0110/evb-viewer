@@ -42,6 +42,20 @@ function triggerMainFrameNavigation(owner: ITestOwner) {
 }
 
 describe('open path capabilities', () => {
+    it('only opens completed exports for their exporting window and revokes them on navigation', async () => {
+        const { allowExportPath, resolveExportPath, allowRevealPath } = await import('@electron/file-access/openPathCapabilities');
+        const owner = createOwner(18);
+        const file = join(tempRoot, 'page.docx');
+        writeFileSync(file, 'document');
+        allowRevealPath(file, owner as never);
+        expect(resolveExportPath(file, owner as never)).toBeNull();
+        allowExportPath(file, owner as never);
+        expect(resolveExportPath(file, owner as never)).toBe(realpathSync(file));
+        expect(resolveExportPath(file, createOwner(19) as never)).toBeNull();
+        triggerMainFrameNavigation(owner);
+        expect(resolveExportPath(file, owner as never)).toBeNull();
+    });
+
     const originalAppStateDir = process.env.EVB_APP_STATE_DIR;
     let tempRoot = '';
 

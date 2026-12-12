@@ -1,3 +1,4 @@
+import type { TDocumentSidebarTab } from '@app/modules/document-viewer/public';
 import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
 import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
 import type { Ref } from 'vue';
@@ -23,7 +24,7 @@ import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public';
 export type { IAgentOcrRunOptions } from '@contracts/agentOcr';
 export type { IOcrPopupAgentExpose } from '@app/types/ocrPopupAgentExpose';
 
-export type TWorkspaceAgentSidebarTab = 'annotations' | 'bookmarks' | 'thumbnails' | 'search';
+export type TWorkspaceAgentSidebarTab = TDocumentSidebarTab;
 export type TWorkspaceAgentFitMode = 'width' | 'height';
 export type TWorkspaceAgentRotateAngle = 90 | 180 | 270;
 export type TWorkspaceAgentTranslate = (key: 'bookmarks.untitled') => string;

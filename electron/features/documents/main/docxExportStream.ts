@@ -8,7 +8,7 @@ import {
     type IDocxExportStreamBeginResult,
 } from '@contracts/docxExport';
 import { consumeAllowedDocxWritePath } from '@electron/file-access/docxExportPaths';
-import { allowRevealPath } from '@electron/file-access/openPathCapabilities';
+import { allowExportPath } from '@electron/file-access/openPathCapabilities';
 import { assertNoSymlinkPathSegments } from '@electron/file-access/assertNoSymlinkPathSegments';
 import { normalizeNonEmptyPath } from '@electron/features/documents/main/documentFilePathResolution';
 import { atomicReplace, makeSiblingTempPath } from '@electron/utils/atomicReplace';
@@ -233,7 +233,7 @@ export async function commitDocxExportStream(context: IDocumentsSenderIdContext,
             await atomicReplace(session.tempPath, session.targetPath);
             session.committed = true;
             if (!session.senderLifetimeEnded) {
-                allowRevealPath(session.targetPath, session.sender);
+                allowExportPath(session.targetPath, session.sender);
             }
             return true;
         } catch (error) {

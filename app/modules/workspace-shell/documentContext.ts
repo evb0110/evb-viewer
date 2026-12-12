@@ -1,3 +1,5 @@
+import { useTextReview } from '@app/modules/workspace-shell/composables/useTextReview';
+import type { TPageSelection } from '@pdf-core/pdfPageSelection';
 import type { InjectionKey } from 'vue';
 import { createWorkspaceDocumentRecovery } from '@app/modules/workspace-shell/checkpoint/createWorkspaceDocumentRecovery';
 import { BrowserLogger } from '@app/utils/browserLogger';
@@ -414,6 +416,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         optimizeDialog: useDocumentWorkspaceOptimizeDialog(saveService, controller.readMutationFrontier),
     };
 
+    const textReview = useTextReview(file.workingCopyPath);
     const docx = useDocxExport();
     let docxExportCancellationVersion = 0;
     function cancelDocxExport() {
@@ -421,7 +424,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         docx.cancelDocxExport();
     }
     // A failed export opens the OCR panel of the view that started it.
-    async function handleExportDocx(selectedLanguages?: string[], onFailed?: () => void) {
+    async function handleExportDocx(selectedLanguages?: string[], onFailed?: () => void, selection?: TPageSelection) {
         if (docx.isExportingDocx.value) {
             cancelDocxExport();
             return;
@@ -432,6 +435,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
                 workingCopyPath: file.workingCopyPath.value,
                 documentRevisionToken: file.documentRevisionToken.value,
                 pdfDocument: pdfDocument.value,
+                textOptions: { reviewPage: textReview.snapshot(), ...(selection ? { selection } : {}) },
                 ...(selectedLanguages === undefined ? {} : { selectedLanguages }),
             }),
         );
@@ -574,7 +578,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         runWithDocumentOperationLease: runExclusive,
     });
 
-    const { ocr, resetDocumentPresentation } = useWorkspaceDocumentLifecycleEffects({
+    const { ocr, applyCorrection, resetDocumentPresentation } = useWorkspaceDocumentLifecycleEffects({
         documentAnnotations: pdfDocumentAnnotations,
         totalPages,
         // The OCR panel opens in the toolbar of the active tab.
@@ -719,6 +723,7 @@ export const createDocumentContext = ({ controller }: { controller: IWorkspaceDo
         save,
         exportWorkflow,
         docx,
+        textReview: { ...textReview, applyCorrection: applyCorrection.bind(null, preparePageOperationWorkingCopy) },
         docxExport: {
             error: docx.docxExportError,
             isExporting: docx.isExportingDocx,

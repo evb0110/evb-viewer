@@ -773,6 +773,7 @@ export function createBrowserDocumentsFileCapability(
             syncBrowserWindowTitle();
             return Promise.resolve();
         },
+        openExport: async () => false,
         showItemInFolder: showBrowserDocumentInDownloads,
         getPathForFile(file) {
             return browserDocumentStore.getRefForFile(file);

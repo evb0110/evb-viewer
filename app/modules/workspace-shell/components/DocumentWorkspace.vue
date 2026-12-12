@@ -22,6 +22,7 @@
             >
                 <template #sidebar>
                     <WorkspaceDocumentSidebar
+                        :viewer-host="viewerHost"
                         :is-open="isSidebarPresented"
                         :is-active="isDocumentSidebarActive"
                         :is-source-resizing="isSourceSidebarResizing"

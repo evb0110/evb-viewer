@@ -12,6 +12,8 @@ export type TDocxTextPage =
     | {
           readonly text: string;
           readonly layout?: IDocumentTextPageLayout;
+          readonly pageNumber?: number;
+          readonly directions?: ReadonlyMap<readonly string[], ReadonlyMap<number, boolean>>;
       };
 
 /** Text pages are kept separate so callers do not need to merge a catalog first. */
@@ -27,7 +29,21 @@ export type TDocxParagraphDirection = boolean | ((text: string) => boolean);
 
 /** Resolve each paragraph independently so one RTL paragraph does not relabel a mixed document. */
 export function resolveDocxParagraphDirection(text: string, fallbackRtl = false) {
+    // Short Latin sigla at the start of a Semitic paragraph are inline labels.
+    // Count letters, not marks or digits. Keep ordinary prose and citations
+    // in their initial direction when the evidence is mixed.
     const direction = strongTextDirection(text);
+    if (direction === 'ltr' && RTL_STRONG_CHARACTER_RE.test(text) && /^\s*\p{Lu}{1,4}[.)\]:]?\s+/u.test(text)) {
+        let balance = 0;
+        for (const letter of text) {
+            if (RTL_STRONG_CHARACTER_RE.test(letter)) {
+                balance++;
+            } else if (LTR_STRONG_CHARACTER_RE.test(letter)) {
+                balance--;
+            }
+        }
+        return balance > 0;
+    }
     return direction === null ? fallbackRtl && /\p{L}/u.test(text) : direction === 'rtl';
 }
 
@@ -484,6 +500,8 @@ export type TDocxBodyPart =
  */
 export class DocxBodyWriter {
     private hasContent = false;
+    private previousPage: number | undefined;
+    private directions: ReadonlyMap<readonly string[], ReadonlyMap<number, boolean>> | undefined;
 
     private endsWithTable = false;
 
@@ -497,12 +515,17 @@ export class DocxBodyWriter {
         return typeof this.direction === 'function' ? this.direction(text) : resolveDocxParagraphDirection(text, this.direction);
     }
 
-    private *paragraphs(texts: Iterable<string>, style?: TDocxParagraphStyle): Generator<TDocxBodyPart> {
+    private *paragraphs(
+        texts: Iterable<string>,
+        style?: TDocxParagraphStyle,
+        overrides?: ReadonlyMap<number, boolean>,
+    ): Generator<TDocxBodyPart> {
+        let index = 0;
         for (const text of texts) {
             yield {
                 kind: 'paragraph',
                 text,
-                rtl: this.isRtl(text),
+                rtl: overrides?.get(index++) ?? this.isRtl(text),
                 ...(style === undefined ? {} : { style }),
             };
             this.endsWithTable = false;
@@ -601,7 +624,7 @@ export class DocxBodyWriter {
                         xml: `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="pct"/>${gridSpanXml}${vMergeXml}</w:tcPr>`,
                     };
                     const texts = slot.cell.paragraphs.length > 0 ? slot.cell.paragraphs : [''];
-                    yield* this.paragraphs(texts);
+                    yield* this.paragraphs(texts, undefined, this.directions?.get(texts));
                     yield { kind: 'markup', xml: '</w:tc>' };
                 } else if (slot?.kind === 'vcont') {
                     const width = unitWidth * slot.colSpan;
@@ -638,6 +661,12 @@ export class DocxBodyWriter {
     }
 
     *page(page: TDocxTextPage): Generator<TDocxBodyPart> {
+        const number = typeof page === 'string' ? undefined : page.pageNumber;
+        if (number !== undefined && this.previousPage !== undefined && number !== this.previousPage + 1) {
+            yield* this.flushPendingTail();
+        }
+        this.previousPage = number;
+        this.directions = typeof page === 'string' ? undefined : page.directions;
         const text = typeof page === 'string' ? page : page.text;
         const rawRegions = typeof page === 'string' || !page.layout || page.layout.regions.length === 0 ? null : page.layout.regions;
         if (!rawRegions) {
@@ -662,6 +691,7 @@ export class DocxBodyWriter {
         if (
             this.pendingTail !== null &&
             firstParagraph !== undefined &&
+            !this.directions?.get(firstRegion.columns[0]!)?.has(0) &&
             (/\p{L}-$/u.test(this.pendingTail.text.trimEnd()) || /^\p{Ll}/u.test(firstParagraph.trimStart()))
         ) {
             const joined = joinCrossPageParagraphs(this.pendingTail.text, firstParagraph);
@@ -699,7 +729,9 @@ export class DocxBodyWriter {
                 const style = styleForRegion(region);
                 const column = region.columns[0]!;
                 const startIndex = mergedLead && regionIndex === 0 ? 1 : 0;
+                const overrides = this.directions?.get(column);
                 const holdTail =
+                    !overrides?.has(column.length - 1) &&
                     isLastRegion &&
                     isPlainProseRegion(region) &&
                     column.length > startIndex &&
@@ -710,7 +742,7 @@ export class DocxBodyWriter {
                     yield {
                         kind: 'paragraph',
                         text: paragraphText,
-                        rtl: this.isRtl(paragraphText),
+                        rtl: overrides?.get(index) ?? this.isRtl(paragraphText),
                         ...(style === undefined ? {} : { style }),
                     };
                     this.endsWithTable = false;
@@ -734,7 +766,7 @@ export class DocxBodyWriter {
                     xml: `<w:tc><w:tcPr><w:tcW w:w="${cellWidth}" w:type="pct"/></w:tcPr>`,
                 };
                 // A cell holds at least one paragraph.
-                yield* this.paragraphs(column.length > 0 ? column : ['']);
+                yield* this.paragraphs(column.length > 0 ? column : [''], undefined, this.directions?.get(column));
                 yield {
                     kind: 'markup',
                     xml: '</w:tc>',

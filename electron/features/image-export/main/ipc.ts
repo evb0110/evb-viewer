@@ -4,7 +4,7 @@ import { normalizeImageExportFileName, resolveImageExportFormat } from '@pdf-cor
 import { BrowserWindow, dialog, screen, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import { extname } from 'path';
 import { getAutomationSaveDialogPath } from '@electron/utils/dialogDefaultPaths';
-import { allowRevealPath, requireOpenPath } from '@electron/file-access/openPathCapabilities';
+import { allowExportPath, requireOpenPath } from '@electron/file-access/openPathCapabilities';
 import { getAdmittedDjvuViewingSource, isAllowedDjvuViewingPath } from '@electron/features/djvu/public';
 import {
     getWorkingCopyBackingEntry,
@@ -370,7 +370,7 @@ async function runImageExportJob(
         if (terminal.status === 'completed') {
             const firstOutputPath = terminal.result.outputPath ?? terminal.result.outputPaths?.[0];
             if (!senderLifetimeEnded && terminal.result.success && firstOutputPath) {
-                allowRevealPath(firstOutputPath, context.sender);
+                allowExportPath(firstOutputPath, context.sender);
             }
             return terminal.result;
         }

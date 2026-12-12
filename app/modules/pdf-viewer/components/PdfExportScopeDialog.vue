@@ -52,19 +52,20 @@
 
 <script setup lang="ts">
 import { whenever } from '@vueuse/core';
-import { parsePageRangeInput } from '@app/modules/document-viewer/public';
+import { parsePageRangeInput, type TDocumentPageLabelLookup, getVisiblePageLabel } from '@app/modules/document-viewer/public';
 import { createPageSelectionFromRange } from '@app/utils/pdfPageSelection';
 import PdfPageScopeRadioGroup from '@app/modules/pdf-viewer/components/PdfPageScopeRadioGroup.vue';
 import { usePdfPageScopeSelection, type TPdfPageScope } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfPageScopeSelection';
 import type { TPageSelection } from '@pdf-core/pdfPageSelection';
 import { pageSelectionCount } from '@pdf-core/pdfPageSelection';
 
-type TExportMode = 'images' | 'multipage-tiff';
+type TExportMode = 'images' | 'multipage-tiff' | 'docx';
 
 const open = defineModel<boolean>('open', { required: true });
 
 const {
     currentPage,
+    pageLabels = null,
     mode,
     selectedPageSelection = null,
     selectedPages,
@@ -73,6 +74,7 @@ const {
     mode: TExportMode;
     totalPages: number;
     currentPage: number;
+    pageLabels?: TDocumentPageLabelLookup;
     selectedPages: number[];
     selectedPageSelection?: TPageSelection | null | undefined;
 }>();
@@ -83,9 +85,13 @@ const { t } = useTypedI18n();
 
 const summaryId = useId();
 
-const dialogTitle = computed(() => (mode === 'images' ? t('dialogs.exportImages') : t('dialogs.exportMultiPageTiff')));
+const dialogTitle = computed(() =>
+    mode === 'docx' ? t('toolbar.exportDocx') : mode === 'images' ? t('dialogs.exportImages') : t('dialogs.exportMultiPageTiff'),
+);
 
-const dialogActionLabel = computed(() => (mode === 'images' ? t('export.exportImagesAction') : t('export.exportTiffAction')));
+const dialogActionLabel = computed(() =>
+    mode === 'docx' ? t('toolbar.exportDocx') : mode === 'images' ? t('export.exportImagesAction') : t('export.exportTiffAction'),
+);
 
 const rangeSelection = computed(() => createPageSelectionFromRange(parsePageRangeInput(rangeInput.value, totalPages), totalPages));
 
@@ -98,6 +104,11 @@ const { scope, rangeInput, rangeTouched, normalizedSelectedPageSelection, resetS
         resolveRangeSelection: () => rangeSelection.value,
     });
 
+const pageCaption = computed(() => {
+    const label = getVisiblePageLabel(currentPage, pageLabels);
+    return label && label !== String(currentPage) ? [label, t('common.pdfPage', { page: currentPage })].join(' · ') : currentPage;
+});
+
 const scopeOptions = computed(() => {
     const options: Array<{
         value: TPdfPageScope;
@@ -109,7 +120,7 @@ const scopeOptions = computed(() => {
         },
         {
             value: 'current',
-            label: t('export.scopeCurrent', { page: currentPage }),
+            label: t('export.scopeCurrent', { page: pageCaption.value }),
         },
     ];
 
@@ -140,7 +151,7 @@ const exportSummary = computed(() => {
         return t('export.summaryAll', { count: totalPages });
     }
     if (scope.value === 'current') {
-        return t('export.summaryCurrent', { page: currentPage });
+        return t('export.summaryCurrent', { page: pageCaption.value });
     }
     if (scope.value === 'selected') {
         return t('export.summarySelected', { count: pageSelectionCount(normalizedSelectedPageSelection.value) });

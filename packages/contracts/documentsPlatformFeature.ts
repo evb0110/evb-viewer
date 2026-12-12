@@ -620,6 +620,7 @@ export const DOCUMENT_WINDOW_PLATFORM_FEATURE = definePlatformFeature({
     required: requiredEverywhere,
     methods: {
         setWindowTitle: defineIpcMethod('setWindowTitle', v.strictTuple([v.string()]), voidResult, 'setWindowTitle', 'sender'),
+        openExport: defineIpcMethod('openExport', v.strictTuple([documentRefResult]), v.boolean(), 'openExport', 'sender'),
         showItemInFolder: defineIpcMethod(
             'showItemInFolder',
             v.strictTuple([documentRefResult]),

@@ -44,6 +44,7 @@ const mocks = vi.hoisted(() => ({
     addRecentFile: vi.fn(async () => undefined),
     updateRecentFilesMenu: vi.fn(),
     allowOpenPath: vi.fn(),
+    allowExportPath: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
@@ -55,7 +56,10 @@ vi.mock('@electron/utils/appTempDir', () => ({ getAppTempDir: () => state.tempRo
 vi.mock('@electron/te', () => ({ te: (key: string) => key }));
 vi.mock('@electron/recentFiles', () => ({ addRecentFile: mocks.addRecentFile }));
 vi.mock('@electron/menu', () => ({ updateRecentFilesMenu: mocks.updateRecentFilesMenu }));
-vi.mock('@electron/file-access/openPathCapabilities', () => ({ allowOpenPath: mocks.allowOpenPath }));
+vi.mock('@electron/file-access/openPathCapabilities', () => ({
+    allowOpenPath: mocks.allowOpenPath,
+    allowExportPath: mocks.allowExportPath,
+}));
 vi.mock('@electron/utils/pathValidator', () => ({ isReservedTempPath: () => false }));
 vi.mock('@electron/file-access/documentPublication', () => ({ assertDestinationWritable: async () => undefined }));
 vi.mock('@electron/features/documents/main/documentDialogCommon', () => ({
@@ -398,6 +402,7 @@ describe('desktop Optimize candidates', () => {
         expect(state.releasedPins).toContain(candidate!.pinnedRef);
         expect(mocks.addRecentFile).toHaveBeenCalledWith(targetPath);
         expect(mocks.allowOpenPath).toHaveBeenCalledWith(targetPath, expect.anything());
+        expect(mocks.allowExportPath).toHaveBeenCalledWith(targetPath, expect.anything());
         expect(await readdir(targetDir)).toEqual(['document-optimized.pdf']);
         await expect(discardOptimizedPdfCandidate(context(), ready.candidateId)).resolves.toBe(false);
     });

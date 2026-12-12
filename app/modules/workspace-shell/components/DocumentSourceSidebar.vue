@@ -130,6 +130,7 @@ const availableShellTabs = computed(() =>
             thumbnails: 'i-ph-file',
             bookmarks: 'i-ph-bookmark',
             search: 'i-ph-magnifying-glass',
+            text: 'i-ph-text-t',
         }[tab],
     })),
 );
