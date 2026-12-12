@@ -102,8 +102,8 @@ const emit = defineEmits<{
 const { t } = useTypedI18n();
 const editing = computed(() => editingProp);
 const paintsOriginal = computed(() => entity.readOnly === true || originalAppearance === true);
-const rootRef = ref<HTMLElement | null>(null);
-const draftRect = ref<IAnnotationMarkerRect | null>(null);
+const rootRef = useTemplateRef<HTMLElement>('rootRef');
+const draftRect = shallowRef<IAnnotationMarkerRect | null>(null);
 const inlineEdit = useTextBoxInlineEdit({
     entity: computed(() => entity),
     editing,
@@ -273,7 +273,9 @@ function draftRectForContent(): IAnnotationMarkerRect | undefined {
         root.style.cssText = rootStyle;
         editor.style.cssText = editorStyle;
     }
-    draftRect.value = next;
+    if (!draftRect.value || !annotationRectsEqual(next, draftRect.value)) {
+        draftRect.value = next;
+    }
     emit('draft-change', inlineEdit.draftText.value);
     return annotationRectsEqual(next, entity.rect) ? undefined : next;
 }

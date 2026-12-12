@@ -92,7 +92,7 @@ function createAssistantPanelBindings(panelInputs: IAssistantPanelProvided | nul
 export const provideAssistantPanel = (inputs: IAssistantPanelInputs) => {
     const provided: IAssistantPanelProvided = {
         ...inputs,
-        openByTabId: ref<Record<string, boolean>>({}),
+        openByTabId: shallowRef<Record<string, boolean>>({}),
     };
     provide(assistantPanelInputsKey, provided);
     return createAssistantPanelBindings(provided);

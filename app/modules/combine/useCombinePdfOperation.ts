@@ -33,11 +33,11 @@ export const useCombinePdfOperation = <
     // cannot be canceled from here.
     const phase = ref<'idle' | 'combining' | 'opening'>('idle');
     const isCombining = computed(() => phase.value !== 'idle');
-    const progress = ref<IDocumentsBatchProgress | null>(null);
+    const progress = shallowRef<IDocumentsBatchProgress | null>(null);
     const combineError = ref<string | null>(null);
-    const combineFailure = ref<FailureReceipt | null>(null);
+    const combineFailure = shallowRef<FailureReceipt | null>(null);
     const combineErrorIsExpected = ref(false);
-    const pendingCombinedResult = ref<IOpenPdfResult | null>(null);
+    const pendingCombinedResult = shallowRef<IOpenPdfResult | null>(null);
     const activeSaveResults = new Set<IOpenPdfResult>();
     const deferredCleanupResults = new Set<IOpenPdfResult>();
     let abortController: AbortController | null = null;

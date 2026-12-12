@@ -131,7 +131,7 @@ const reducedMotion = usePreferredReducedMotion();
 const mounted = ref(false);
 const playing = ref(false);
 const showPoster = ref(true);
-const visible = ref(false);
+let visible = false;
 const time = ref(0);
 const duration = ref(0);
 
@@ -211,7 +211,7 @@ function onMetadata() {
   duration.value = element.duration;
   element.currentTime = (still.value ? info.still : film.intro) / film.fps;
   time.value = element.currentTime;
-  if (visible.value && !still.value) {
+  if (visible && !still.value) {
     play();
   }
 }
@@ -266,9 +266,20 @@ function endScrub() {
 }
 
 // timeupdate fires only a few times a second; follow the playhead every frame instead.
-useRafFn(() => {
-  if (video.value && playing.value) {
-    time.value = video.value.currentTime;
+const { pause: pausePlayhead, resume: resumePlayhead } = useRafFn(
+  () => {
+    if (video.value && playing.value) {
+      time.value = video.value.currentTime;
+    }
+  },
+  { immediate: false },
+);
+
+watch(playing, (isPlaying) => {
+  if (isPlaying) {
+    resumePlayhead();
+  } else {
+    pausePlayhead();
   }
 });
 
@@ -281,12 +292,12 @@ watch(variant, () => {
 
 // Plays only while on screen.
 useIntersectionObserver(video, ([entry]) => {
-  visible.value = Boolean(entry?.isIntersecting);
+  visible = Boolean(entry?.isIntersecting);
   const element = video.value;
   if (!element || still.value || element.readyState < 1) {
     return;
   }
-  if (visible.value) {
+  if (visible) {
     play();
   } else {
     element.pause();

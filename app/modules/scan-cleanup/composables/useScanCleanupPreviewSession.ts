@@ -141,7 +141,7 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
     const detailLoading = ref(false);
     // The failed detail demand for the viewport on screen; the base stays
     // usable. Any newer demand, viewport or base clears it.
-    const detailError = ref<IScanCleanupPreviewFailure | null>(null);
+    const detailError = shallowRef<IScanCleanupPreviewFailure | null>(null);
     const loading = ref(false);
     const error = ref('');
     const errorCode = ref<TScanCleanupErrorCode | null>(null);
@@ -159,7 +159,7 @@ export const useScanCleanupPreviewSession = (options: IUseScanCleanupPreviewSess
         }
     >();
     // Map order is retention order.
-    const metadataByPage = reactive(new Map<number, IScanCleanupPreviewResult['pageMetadata']>());
+    const metadataByPage = shallowReactive(new Map<number, IScanCleanupPreviewResult['pageMetadata']>());
     let sequence = 0;
     let detailSequence = 0;
     // The base key a `staleBase` answer already rebuilt once. It outlives the

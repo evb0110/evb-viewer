@@ -53,7 +53,7 @@ export const usePageDragDrop = (deps: IPageDragDropDeps) => {
         containerRef,
         totalPages,
         getDocumentSource,
-        selectedPages = ref([]),
+        selectedPages = shallowRef<number[]>([]),
         selectedPageSelection,
         onReorder,
         onMove,
@@ -64,7 +64,7 @@ export const usePageDragDrop = (deps: IPageDragDropDeps) => {
 
     const isDragging = ref(false);
     const isExternalDragOver = ref(false);
-    const draggedPages = ref<number[]>([]);
+    const draggedPages = shallowRef<number[]>([]);
     const dropInsertIndex = ref<number | null>(null);
 
     let startX = 0;

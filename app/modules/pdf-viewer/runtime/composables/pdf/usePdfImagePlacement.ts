@@ -112,7 +112,7 @@ export const usePdfImagePlacement = (options: IUsePdfImagePlacementOptions) => {
         createPreview = createStaticBrowserImagePreview,
     } = options;
 
-    const pendingImagePlacement = ref<IPdfImagePlacementDraft | null>(null);
+    const pendingImagePlacement = shallowRef<IPdfImagePlacementDraft | null>(null);
     const isPendingImagePlacementFinalizing = ref(false);
     let latestImagePlacementRequestId = 0;
     let imagePlacementAbortController: AbortController | null = null;

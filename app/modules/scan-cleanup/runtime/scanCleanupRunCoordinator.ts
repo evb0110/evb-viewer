@@ -96,7 +96,7 @@ interface IScanCleanupRunError {
 
 const workspaceOwners = new Map<string, () => boolean>();
 
-export const scanCleanupRun = reactive({
+export const scanCleanupRun = shallowReactive({
     activeJobId: null as TJobId | null,
     inFlight: false,
     /** The owners whose cleanup workspace is visible now. */

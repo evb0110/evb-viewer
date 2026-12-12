@@ -14,10 +14,10 @@ interface IPreviewPan {
 interface IUseScanCleanupPreviewOverlayGeometryOptions {
     activeDrag: Readonly<Ref<boolean>>;
     clampPan: () => void;
-    cutterStage: Ref<HTMLElement | null>;
+    cutterStage: Readonly<Ref<HTMLElement | null>>;
     dragOverlayBounds: IScanCleanupDragRect;
     previewPan: IPreviewPan;
-    previewSurface: Ref<HTMLElement | null>;
+    previewSurface: Readonly<Ref<HTMLElement | null>>;
     result: () => IScanCleanupPreviewResult | null;
     transformScale: ComputedRef<number>;
 }
@@ -25,7 +25,7 @@ interface IUseScanCleanupPreviewOverlayGeometryOptions {
 export const useScanCleanupPreviewOverlayGeometry = (options: IUseScanCleanupPreviewOverlayGeometryOptions) => {
     const outputFitAreas = new Map<TScanCleanupOutputHalf, HTMLElement>();
     const outputCanvases = new Map<TScanCleanupOutputHalf, HTMLElement>();
-    const outputFitAreaSizes = reactive<
+    const outputFitAreaSizes = shallowReactive<
         Partial<
             Record<
                 TScanCleanupOutputHalf,
@@ -38,7 +38,7 @@ export const useScanCleanupPreviewOverlayGeometry = (options: IUseScanCleanupPre
             >
         >
     >({});
-    const outputCanvasRects = reactive<Partial<Record<TScanCleanupOutputHalf, IScanCleanupDragRect>>>({});
+    const outputCanvasRects = shallowReactive<Partial<Record<TScanCleanupOutputHalf, IScanCleanupDragRect>>>({});
     const placementAnchors: Array<{
         alignment: TScanCleanupPageAlignment;
         style: CSSProperties;
@@ -215,12 +215,15 @@ export const useScanCleanupPreviewOverlayGeometry = (options: IUseScanCleanupPre
         options.clampPan();
         for (const [half, canvas] of outputCanvases) {
             const rect = canvas.getBoundingClientRect();
-            outputCanvasRects[half] = {
-                x: rect.left,
-                y: rect.top,
-                width: rect.width,
-                height: rect.height,
-            };
+            const current = outputCanvasRects[half];
+            if (current?.x !== rect.left || current.y !== rect.top || current.width !== rect.width || current.height !== rect.height) {
+                outputCanvasRects[half] = {
+                    x: rect.left,
+                    y: rect.top,
+                    width: rect.width,
+                    height: rect.height,
+                };
+            }
         }
     }
 

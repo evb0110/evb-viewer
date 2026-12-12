@@ -37,7 +37,7 @@ export const useListDragReorder = (
     let targetIndex = -1;
     let pointerStartY = 0;
     let rowElements: HTMLElement[] = [];
-    const activePointerTarget = ref<HTMLElement | null>(null);
+    const activePointerTarget = shallowRef<HTMLElement | null>(null);
 
     function captureSlots() {
         const el = containerRef.value;

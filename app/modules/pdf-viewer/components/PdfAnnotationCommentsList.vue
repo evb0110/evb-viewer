@@ -64,13 +64,13 @@
                     class="note-item"
                     :data-annotation-id="row.id"
                     :data-annotation-kind="row.comment.annotationKind"
-                    :class="{ 'is-active': row.active }"
+                    :class="{ 'is-active': activeCommentStableKey === row.id }"
                     :style="row.style"
                 >
                     <button
                         type="button"
                         class="note-item-content"
-                        :aria-pressed="row.active"
+                        :aria-pressed="activeCommentStableKey === row.id"
                         @click="focusComment(row.comment)"
                         @dblclick.prevent.stop="openComment(row.comment)"
                         @keydown.enter.stop.prevent="openComment(row.comment)"
@@ -426,7 +426,6 @@ const mountedCommentRows = computed(() =>
         return {
             comment,
             id,
-            active: activeCommentStableKey.value === id,
             style: noteItemStyle(comment),
             pageParts: highlightTextParts(pageLabel(comment)),
             isStamp: isStampSubtype(normalizedSubtype(comment)),

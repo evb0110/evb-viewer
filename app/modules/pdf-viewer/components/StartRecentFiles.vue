@@ -491,7 +491,7 @@ const renderedRecentFiles = computed<IRenderedRecentFile[]>(() =>
     }),
 );
 
-const pendingRecentOpenPath = ref<string | null>(null);
+let pendingRecentOpenPath: string | null = null;
 
 // A click opens on release; the press lets the host start work for that open
 // sooner. A keyboard activation has no press, and its click's detail is 0.
@@ -507,15 +507,15 @@ function pressRecent(file: IRecentFile, event: PointerEvent) {
 function openRecent(file: IRecentFile, event: MouseEvent) {
     // Until the open of this row ends, a second click on it opens nothing and
     // the list keeps the order it had when clicked.
-    if (pendingRecentOpenPath.value === file.originalPath) {
+    if (pendingRecentOpenPath === file.originalPath) {
         return;
     }
-    pendingRecentOpenPath.value = file.originalPath;
+    pendingRecentOpenPath = file.originalPath;
     recentFilesBeforeOpen.value ??= recentFiles.slice();
     const release = () => {
-        if (pendingRecentOpenPath.value === file.originalPath) {
+        if (pendingRecentOpenPath === file.originalPath) {
             recentFilesBeforeOpen.value = null;
-            pendingRecentOpenPath.value = null;
+            pendingRecentOpenPath = null;
         }
     };
     emit('open-recent', file, event.detail > 0, (opening) => void opening.then(release, release));
