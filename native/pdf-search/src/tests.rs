@@ -1342,3 +1342,471 @@ fn incomplete_pages_retain_verified_hits_and_coverage_across_all_index_paths() {
     verify(&[hit, hit, hit, hit, missing], 3, false, &[1, 2, 3], &[]);
     verify(&[mixed, hit, hit, hit], 3, true, &[1, 2, 3], &[]);
 }
+
+#[test]
+fn greek_letter_ranges_match_the_greek_script_class() {
+    let greek = Regex::new(r"\A\p{Script=Greek}\z").unwrap();
+    let mismatches: Vec<_> = (0..=0x10ffff)
+        .filter_map(char::from_u32)
+        .filter(|&character| {
+            let expected =
+                character.is_alphabetic() && greek.is_match(character.encode_utf8(&mut [0; 4]));
+            is_greek_letter(character) != expected
+        })
+        .map(|character| format!("{:04X}", u32::from(character)))
+        .collect();
+    assert!(mismatches.is_empty(), "{mismatches:?}");
+}
+
+/// The normalizer before the streaming rewrite, kept as the equivalence oracle.
+fn fold_search_marks(value: &str, folds: MarkScripts) -> String {
+    let mut base = None;
+    let folded: String = value
+        .nfd()
+        .filter(|&character| {
+            if !is_combining_mark(character) {
+                base = Some(character);
+                return true;
+            }
+            !(base.is_some()
+                && search_mark_script(character, base).is_some_and(|script| folds.contains(script)))
+        })
+        .collect();
+    folded.nfc().collect()
+}
+
+type TLegacySpans = Vec<(std::ops::Range<usize>, std::ops::Range<usize>)>;
+
+fn legacy_normalized_text(value: &str, folds: MarkScripts) -> (String, TLegacySpans) {
+    let mut text_out = String::with_capacity(value.len());
+    let mut spans = Vec::new();
+    static GROUPS: OnceLock<Regex> = OnceLock::new();
+    let groups = GROUPS.get_or_init(|| {
+        Regex::new(
+            r"(?:[\u{1100}-\u{1112}][\u{1161}-\u{1175}][\u{11a8}-\u{11c2}]?|[\u{ac00}-\u{d7a3}][\u{11a8}-\u{11c2}]|\P{M})\p{M}*|\p{M}+",
+        )
+        .unwrap()
+    });
+    let bytes = value.as_bytes();
+    let mut copied = 0;
+    while let Some(first) = bytes[copied..].iter().position(|byte| !byte.is_ascii()) {
+        let first = copied + first;
+        let start = first.saturating_sub(1).max(copied);
+        let end = bytes[first..]
+            .iter()
+            .position(u8::is_ascii)
+            .map_or(bytes.len(), |offset| first + offset);
+        if is_search_normalized(&value[start..end], folds) {
+            text_out.push_str(&value[copied..end]);
+            copied = end;
+            continue;
+        }
+        text_out.push_str(&value[copied..start]);
+        for group in groups.find_iter(&value[start..end]) {
+            let original = group.as_str();
+            if is_search_normalized(original, folds) {
+                text_out.push_str(original);
+                continue;
+            }
+            let mut text = normalize_search_fragment(original);
+            if folds != MarkScripts::NONE {
+                text = fold_search_marks(&text, folds);
+            }
+            let normalized_start = text_out.len();
+            text_out.push_str(&text);
+            if text != original {
+                spans.push((
+                    normalized_start..text_out.len(),
+                    start + group.start()..start + group.end(),
+                ));
+            }
+        }
+        copied = end;
+    }
+    text_out.push_str(&value[copied..]);
+    (text_out, spans)
+}
+
+const ALL_MARK_FOLDS: [MarkScripts; 16] = [
+    MarkScripts(0),
+    MarkScripts(1),
+    MarkScripts(2),
+    MarkScripts(3),
+    MarkScripts(4),
+    MarkScripts(5),
+    MarkScripts(6),
+    MarkScripts(7),
+    MarkScripts(8),
+    MarkScripts(9),
+    MarkScripts(10),
+    MarkScripts(11),
+    MarkScripts(12),
+    MarkScripts(13),
+    MarkScripts(14),
+    MarkScripts(15),
+];
+
+fn assert_normalizer_matches_legacy(text: &str, folds: MarkScripts, scratch: &mut String) {
+    let (expected_text, expected_spans) = legacy_normalized_text(text, folds);
+    let actual = NormalizedText::new(text, folds, scratch);
+    assert_eq!(actual.text, expected_text, "{text:?} {folds:?}");
+    assert_eq!(actual.spans, expected_spans, "{text:?} {folds:?}");
+}
+
+/// Vocalized and accented running text in the scripts whose marks fold,
+/// as printed editions write them, plus scripts that only compose.
+const MULTILINGUAL_SAMPLES: &[&str] = &[
+    // Genesis 1:1-2 with points and cantillation, maqaf and sof pasuq.
+    "בְּרֵאשִׁ֖ית בָּרָ֣א אֱלֹהִ֑ים אֵ֥ת הַשָּׁמַ֖יִם וְאֵ֥ת הָאָֽרֶץ׃ וְהָאָ֗רֶץ הָיְתָ֥ה תֹ֙הוּ֙ וָבֹ֔הוּ וְחֹ֖שֶׁךְ עַל־פְּנֵ֣י תְה֑וֹם",
+    // Hebrew presentation forms with dagesh and shin dot, nun hafukha, paseq.
+    "\u{fb2a}\u{fb2b}\u{fb2c}\u{fb35}\u{fb4b} ׆ ׀ \u{5c6} \u{5be}",
+    // Al-Fatiha with harakat, shadda, superscript alef and hamza forms.
+    "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ ٱلْحَمْدُ لِلَّهِ رَبِّ ٱلْعَٰلَمِينَ أَإِآؤئ \u{627}\u{653}\u{627}\u{654}\u{648}\u{654}\u{6d5}\u{654}",
+    // Arabic presentation forms and tatweel.
+    "\u{fefb}\u{fef5}\u{fe8d}\u{fc5e}\u{fdf2} ـــ",
+    // Peshitta John 1:1 with Eastern and Western vowels, qushshaya and rukkakha.
+    "ܒ݁ܪܺܫܺܝܬ݂ ܐܺܝܬ݂ܰܘܗ݈ܝ ܗ݈ܘܳܐ ܡܶܠܬ݂ܳܐ ܘܗܽܘ ܡܶܠܬ݂ܳܐ ܐܺܝܬ݂ܰܘܗ݈ܝ ܗ݈ܘܳܐ ܠܘܳܬ݂ ܐܰܠܳܗܳܐ ܒܼܲܪܵܐ ܐܲܠܵܗܵܐ",
+    // Polytonic Greek, precomposed and decomposed, with iota subscript and diaeresis.
+    "Ἐν ἀρχῇ ἦν ὁ λόγος, καὶ ὁ λόγος ἦν πρὸς τὸν θεόν. Ἐ\u{301}ν α\u{313}\u{342}\u{345} ϊ\u{301} ΐ ῒ ᾯ ῼ \u{344} ΅ ῭ ῍",
+    // Latin and Cyrillic with combining accents that never fold.
+    "cafe\u{301} naïve Æsop ŉ ǅ ﬁnal ﬂour ﬀ ﬃ ﬄ ﬅ ﬆ ſtate ’tis ‘q ё й и\u{306} Ё",
+    // Hangul syllables, conjoining jamo and compatibility jamo.
+    "한국어 \u{1112}\u{1161}\u{11ab} \u{1100}\u{1173} \u{ac00}\u{11a8} \u{3131}\u{314f} \u{1100}\u{1161}\u{11a8}\u{302}",
+    // Kana with combining voicing marks, Devanagari nukta, Tibetan vowels.
+    "か\u{3099}ハ\u{309a} क\u{93c} \u{f71}\u{f72} \u{f73} \u{f40}\u{f75}",
+    // Marks out of canonical order and orphan marks after ASCII and spaces.
+    "a\u{301}\u{316} a\u{316}\u{301} \u{5b8}\u{5bc} x\u{5b8} \u{64e}\u{651}\u{301}\u{5b0} α\u{345}\u{301}\u{313}",
+];
+
+/// Scalars that exercise every branch of clustering, composition and
+/// folding when strung together.
+const NORMALIZER_ALPHABET: &[char] = &[
+    'a',
+    'e',
+    'S',
+    ' ',
+    '-',
+    '\u{5d0}',
+    '\u{5e9}',
+    '\u{5d1}',
+    '\u{5b0}',
+    '\u{5b8}',
+    '\u{5bc}',
+    '\u{5c1}',
+    '\u{5c2}',
+    '\u{591}',
+    '\u{5a5}',
+    '\u{5be}',
+    '\u{5c0}',
+    '\u{5c3}',
+    '\u{5c6}',
+    '\u{fb2a}',
+    '\u{fb35}',
+    '\u{627}',
+    '\u{644}',
+    '\u{648}',
+    '\u{64a}',
+    '\u{622}',
+    '\u{623}',
+    '\u{6c0}',
+    '\u{64b}',
+    '\u{64e}',
+    '\u{651}',
+    '\u{653}',
+    '\u{654}',
+    '\u{655}',
+    '\u{670}',
+    '\u{640}',
+    '\u{fefb}',
+    '\u{710}',
+    '\u{712}',
+    '\u{72c}',
+    '\u{730}',
+    '\u{733}',
+    '\u{741}',
+    '\u{742}',
+    '\u{748}',
+    '\u{74a}',
+    '\u{3b1}',
+    '\u{3bf}',
+    '\u{3a9}',
+    '\u{1f00}',
+    '\u{1fb3}',
+    '\u{390}',
+    '\u{313}',
+    '\u{314}',
+    '\u{342}',
+    '\u{345}',
+    '\u{308}',
+    '\u{301}',
+    '\u{300}',
+    '\u{316}',
+    '\u{344}',
+    '\u{385}',
+    '\u{1fcd}',
+    '\u{2126}',
+    '\u{e9}',
+    '\u{438}',
+    '\u{306}',
+    '\u{17f}',
+    '\u{fb01}',
+    '\u{fb03}',
+    '\u{fb06}',
+    '\u{2019}',
+    '\u{2018}',
+    '\u{1100}',
+    '\u{1161}',
+    '\u{11a8}',
+    '\u{ac00}',
+    '\u{d7a3}',
+    '\u{304b}',
+    '\u{3099}',
+    '\u{915}',
+    '\u{93c}',
+    '\u{f71}',
+    '\u{f72}',
+    '\u{4e00}',
+    '\u{20dd}',
+    '\u{1d165}',
+    '\u{1d16d}',
+];
+
+#[test]
+fn streaming_normalizer_matches_the_legacy_regex_grouping_on_multilingual_text() {
+    let mut scratch = String::new();
+    let corpus: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../packages/contracts/searchConformanceCorpus.json"
+    ))
+    .unwrap();
+    let corpus_texts = corpus["cases"].as_array().unwrap().iter().flat_map(|case| {
+        [
+            case["text"].as_str().unwrap(),
+            case["query"].as_str().unwrap(),
+        ]
+    });
+    for text in MULTILINGUAL_SAMPLES.iter().copied().chain(corpus_texts) {
+        for folds in ALL_MARK_FOLDS {
+            assert_normalizer_matches_legacy(text, folds, &mut scratch);
+        }
+    }
+    // A page of mixed vocalized scripts, as one long text with ASCII runs.
+    let page = MULTILINGUAL_SAMPLES.join(" line\n").repeat(4);
+    for folds in ALL_MARK_FOLDS {
+        assert_normalizer_matches_legacy(&page, folds, &mut scratch);
+    }
+}
+
+#[test]
+fn streaming_normalizer_matches_the_legacy_regex_grouping_on_generated_strings() {
+    let mut scratch = String::new();
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut text = String::new();
+    for _ in 0..20_000 {
+        text.clear();
+        let len = 1 + next() % 12;
+        for _ in 0..len {
+            text.push(NORMALIZER_ALPHABET[(next() % NORMALIZER_ALPHABET.len() as u64) as usize]);
+        }
+        let folds = ALL_MARK_FOLDS[(next() % 16) as usize];
+        assert_normalizer_matches_legacy(&text, folds, &mut scratch);
+    }
+}
+
+/// Marks newer than the regex crate's Unicode tables: the legacy grouping
+/// split them from their base while the fold treated them as marks.
+fn marks_unknown_to_the_regex_tables() -> Vec<char> {
+    let mark = Regex::new(r"\A\p{M}\z").unwrap();
+    (0..=0x10ffff)
+        .filter_map(char::from_u32)
+        .filter(|&character| {
+            is_combining_mark(character) != mark.is_match(character.encode_utf8(&mut [0; 4]))
+        })
+        .collect()
+}
+
+#[test]
+fn streaming_normalizer_matches_the_legacy_regex_grouping_for_every_scalar() {
+    let mut scratch = String::new();
+    let skewed = marks_unknown_to_the_regex_tables();
+    for character in (0x80..=0x10ffff)
+        .filter_map(char::from_u32)
+        .filter(|character| !skewed.contains(character))
+    {
+        for text in [
+            character.to_string(),
+            format!("a{character}\u{301}"),
+            format!("\u{3b1}{character}"),
+            format!("\u{5d0}{character}\u{5b8}"),
+        ] {
+            for folds in [MarkScripts::NONE, MarkScripts::ALL] {
+                assert_normalizer_matches_legacy(&text, folds, &mut scratch);
+            }
+        }
+    }
+}
+
+#[test]
+fn marks_newer_than_the_regex_tables_cluster_with_their_base() {
+    // Unicode 17 marks: one mark table now decides both clustering and the
+    // fold, so a mark on a Greek letter folds whatever its Unicode version.
+    let skewed = marks_unknown_to_the_regex_tables();
+    assert!(skewed.iter().all(|&character| is_combining_mark(character)));
+    assert!(skewed.len() <= 42, "{skewed:?}");
+    for character in skewed {
+        let text = format!("\u{3b1}{character}");
+        let normalized = NormalizedText::new(&text, MarkScripts::ALL, &mut String::new());
+        assert_eq!(normalized.text, "\u{3b1}", "{character:?}");
+        assert_eq!(normalized.spans, [(0..2, 0..text.len())]);
+    }
+}
+
+fn serialized_index(revision: &str, pages: &[(u32, &str)]) -> Vec<u8> {
+    let request = encode_request(
+        &serde_json::json!({ "op": "index", "documentRevision": revision }),
+        &encode_pages(pages),
+    );
+    let output = handle_wasm_request(&request).unwrap();
+    let coverage_len = u32::from_le_bytes(output[0..4].try_into().unwrap()) as usize;
+    output[4 + coverage_len..].to_vec()
+}
+
+fn wasm_search(revision: &str, index: &[u8], query: serde_json::Value) -> serde_json::Value {
+    let mut header = serde_json::json!({ "op": "search", "documentRevision": revision });
+    header
+        .as_object_mut()
+        .unwrap()
+        .extend(query.as_object().unwrap().clone());
+    serde_json::from_slice(&handle_wasm_request(&encode_request(&header, index)).unwrap()).unwrap()
+}
+
+fn uncached_search(revision: &str, index: &[u8], options: &SearchOptions) -> SearchResponse {
+    search_index_borrowed(
+        &load_index_bytes(index, revision).unwrap().unwrap(),
+        options,
+        None,
+    )
+    .unwrap()
+}
+
+const VOCALIZED_PAGES: &[(u32, &str)] = &[
+    (1, "בְּרֵאשִׁית בָּרָא אֱלֹהִים אֵת הַשָּׁמַיִם"),
+    (2, "plain ascii page with a needle"),
+    (3, "بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ needle"),
+    (4, "ܒ݁ܪܺܫܺܝܬ݂ ܐܺܝܬ݂ܰܘܗ݈ܝ ܗ݈ܘܳܐ ܡܶܠܬ݂ܳܐ"),
+    (5, "Ἐν ἀρχῇ ἦν ὁ λόγος ﬁnal ſtate"),
+];
+
+#[test]
+fn resident_page_folds_answer_repeated_queries_like_a_fresh_search() {
+    let index = serialized_index(REVISION, VOCALIZED_PAGES);
+    let mut resident = None;
+    let queries = [
+        ("ברא", false, false, false),
+        ("בָּרָא", false, false, false),
+        ("الرحمن", false, true, false),
+        ("ܡܠܬܐ", false, false, false),
+        ("λογος", false, false, false),
+        ("Λόγος", true, false, false),
+        ("final state", false, false, false),
+        ("needle|ברא", false, false, true),
+        ("missing", false, false, false),
+    ];
+    for _round in 0..2 {
+        for (query, match_case, whole_word, use_regex) in queries {
+            let mut search_options = options(query);
+            search_options.match_case = match_case;
+            search_options.whole_word = whole_word;
+            search_options.use_regex = use_regex;
+            let expected = uncached_search(REVISION, &index, &search_options);
+            let actual = search_resident(
+                &mut resident,
+                &index,
+                REVISION,
+                &search_options,
+                RESIDENT_INDEX_MAX_BYTES,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(actual, expected, "{query:?}");
+        }
+    }
+    let folds = &resident.as_ref().unwrap().folds;
+    // The literal queries without marks folded every page once; the ASCII
+    // page needs no fold.
+    assert!(folds.pages.iter().all(Option::is_some));
+    assert!(folds.pages[1].as_ref().unwrap().is_none());
+    assert!(folds.pages[0].as_ref().unwrap().is_some());
+}
+
+#[test]
+fn a_replaced_index_is_never_answered_from_the_resident_folds() {
+    let first = serialized_index(REVISION, &[(1, "שָׁלוֹם עוֹלָם"), (2, "other")]);
+    // The same revision with different text, as a rebuilt index file holds.
+    let rebuilt = serialized_index(REVISION, &[(1, "other"), (2, "שָׁלוֹם עוֹלָם")]);
+    let next_revision = serialized_index("rev-2", &[(1, "nothing here")]);
+    let pages = |response: serde_json::Value| {
+        response["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|result| result["pageNumber"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let query = || serde_json::json!({ "query": "שלום" });
+    assert_eq!(pages(wasm_search(REVISION, &first, query())), [1]);
+    assert_eq!(pages(wasm_search(REVISION, &first, query())), [1]);
+    assert_eq!(pages(wasm_search(REVISION, &rebuilt, query())), [2]);
+    assert_eq!(
+        pages(wasm_search("rev-2", &next_revision, query())),
+        Vec::<u64>::new()
+    );
+    assert_eq!(pages(wasm_search(REVISION, &first, query())), [1]);
+    // A request for another revision of the resident bytes is stale.
+    assert_eq!(
+        wasm_search("rev-2", &first, query()),
+        serde_json::json!({ "stale": true })
+    );
+    assert_eq!(pages(wasm_search(REVISION, &first, query())), [1]);
+}
+
+#[test]
+fn resident_folds_stay_within_their_byte_budget() {
+    let page = "בְּרֵאשִׁית בָּרָא אֱלֹהִים ".repeat(200);
+    let pages: Vec<(u32, &str)> = (1..=8).map(|number| (number, page.as_str())).collect();
+    let index = serialized_index(REVISION, &pages);
+    let search_options = options("אלהים");
+    let expected = uncached_search(REVISION, &index, &search_options);
+
+    // An index larger than the budget is searched without a resident copy.
+    let mut resident = None;
+    let response = search_resident(
+        &mut resident,
+        &index,
+        REVISION,
+        &search_options,
+        index.len(),
+    )
+    .unwrap();
+    assert_eq!(response.unwrap(), expected);
+    assert!(resident.is_none());
+
+    // Room for the bytes and about three folded pages: the rest fold per search.
+    let slot_bytes = pages.len() * std::mem::size_of::<Option<Option<NormalizedText>>>();
+    let one_fold =
+        NormalizedText::new(&page, MarkScripts::ALL, &mut String::new()).shrink_to_heap_bytes();
+    let budget = index.len() + slot_bytes + one_fold * 3 + one_fold / 2;
+    for _ in 0..2 {
+        let response =
+            search_resident(&mut resident, &index, REVISION, &search_options, budget).unwrap();
+        assert_eq!(response.unwrap(), expected);
+    }
+    let folds = &resident.as_ref().unwrap().folds;
+    assert_eq!(folds.pages.iter().filter(|page| page.is_some()).count(), 3);
+    assert_eq!(folds.remaining_bytes, one_fold / 2);
+}
