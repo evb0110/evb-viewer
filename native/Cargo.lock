@@ -419,11 +419,19 @@ dependencies = [
 name = "evb-pdf-tile"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph_rasterizer",
+ "bytemuck",
  "evb-native-support",
+ "fearless_simd",
  "hayro",
+ "hayro-interpret",
  "hayro-jbig2",
+ "kurbo",
  "miniz_oxide 0.9.1",
+ "pic-scale",
+ "rustc-hash",
  "self_cell",
+ "vello_cpu",
 ]
 
 [[package]]
