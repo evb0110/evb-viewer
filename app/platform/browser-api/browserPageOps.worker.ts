@@ -279,9 +279,23 @@ async function handleRequest(request: TBrowserPageOpsWorkerRequest, observeIdent
         case 'readPageCropStatuses':
             return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity);
         case 'readPageDisplayList':
-            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity);
+            return tryRunBrowserPageOpsWithWasm(
+                request.type,
+                request.payload,
+                undefined,
+                observeIdentity,
+                undefined,
+                request.viewerSourceId,
+            );
         case 'readViewerData':
-            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity);
+            return tryRunBrowserPageOpsWithWasm(
+                request.type,
+                request.payload,
+                undefined,
+                observeIdentity,
+                undefined,
+                request.viewerSourceId,
+            );
         case 'appendAdmission':
             return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity);
         case 'ocrTextVisibility':
@@ -293,7 +307,14 @@ async function handleRequest(request: TBrowserPageOpsWorkerRequest, observeIdent
         case 'sha256SourceFile':
             return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity);
         case 'decodePageImage':
-            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity, request.tileRenderId);
+            return tryRunBrowserPageOpsWithWasm(
+                request.type,
+                request.payload,
+                undefined,
+                observeIdentity,
+                request.tileRenderId,
+                request.viewerSourceId,
+            );
         case 'inspectScanCleanupPdf':
             if (request.payload.source !== undefined || request.payload.closeSession !== undefined) {
                 return inspectScanCleanupPdfFile(

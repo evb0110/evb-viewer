@@ -443,6 +443,7 @@ const workerRequestSchema = v.variant(
             id: workerRequestIdSchema,
             type: v.literal(type),
             requireEngineIdentity: v.optional(v.boolean()),
+            viewerSourceId: v.optional(workerRequestIdSchema),
             tileRenderId: v.optional(positiveIntegerSchema),
             payload: workerRequestPayloadSchemas[type],
         }),
@@ -702,6 +703,7 @@ type TBrowserPageOpsWorkerRequest = {
         type: K;
         payload: IBrowserPageOpsWorkerRequestMap[K];
         requireEngineIdentity?: boolean | undefined;
+        viewerSourceId?: number | undefined;
         tileRenderId?: number | undefined;
     };
 }[TBrowserPageOpsWorkerRequestType];

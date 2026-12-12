@@ -835,6 +835,18 @@ const largeScenarios = {
 };
 Reflect.set(globalThis, '__evbLargePageOps', largeScenarios);
 
+Reflect.set(globalThis, '__evbReadViewerSession', async (source: Blob) => {
+    wasmJobTelemetryRing.clear();
+    const readPage = () => runBrowserPageOpsWorkerRequest('readViewerData', { source, query: { kind: 'page', pageNumber: 1 } });
+    const first = await readPage();
+    const second = await readPage();
+    return {
+        first,
+        second,
+        reads: wasmJobTelemetryRing.snapshot().map((record) => record.io?.physicalReadCalls ?? 0),
+    };
+});
+
 Reflect.set(globalThis, '__evbReadPageOpsTelemetry', async () => {
     wasmJobTelemetryRing.clear();
     const { bytes } = await createFixture();
