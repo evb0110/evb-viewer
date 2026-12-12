@@ -107,9 +107,6 @@ import {
     shouldShowPdfViewportPageSkeleton,
 } from '@app/modules/pdf-viewer/runtime/navigation/shouldShowPdfViewportPageSkeleton';
 
-import '@app/assets/css/pdf-layers.scss';
-import '@app/assets/css/pdf-viewer.scss';
-
 const props = defineProps<IPdfViewerProps>();
 const injectedChassisAuthority = injectDocumentViewerRuntime();
 const overlayTeleportTarget = computed(() => injectedChassisAuthority?.viewportElement.value?.parentElement ?? null);

@@ -1,13 +1,17 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { markUnprovenNativeTermination } from '@contracts/nativeErrors';
 import {
     PDF_PAGE_SIZE_SIDECAR_FORMAT,
     PDF_PAGE_SIZE_SIDECAR_MAX_CHUNK_BYTES,
     PDF_PAGE_SIZE_SIDECAR_SCHEMA_VERSION,
+    createPdfPageSizeStore,
     PdfPageSizeStore,
     parsePdfPageSizeSidecarHeader,
+    type IPdfPageSize,
+    type IPdfPageSizeChunk,
     readPdfPageSizeChunks,
     readPdfPageSizeSidecarChunks,
 } from '@evb/scan-cleanup/core/pdfPageSizes';
@@ -191,49 +195,213 @@ describe('page-size sidecar reader', () => {
         await iterator.return(undefined);
     });
 
-    it('keeps concurrent sparse windows independent', async () => {
+    it('answers concurrent sparse reads from one source parse', async () => {
         const pageCount = 4_097;
-        let secondChunkReaders = 0;
-        let releaseSecondChunk: () => void = () => undefined;
-        let signalSecondChunkReaders: () => void = () => undefined;
-        const secondChunkBarrier = new Promise<void>((resolve) => {
-            releaseSecondChunk = resolve;
-        });
-        const bothReadersReachedSecondChunk = new Promise<void>((resolve) => {
-            signalSecondChunkReaders = resolve;
-        });
-        const store = new PdfPageSizeStore(async function* () {
-            for (let firstPageNumber = 1, chunkIndex = 0; firstPageNumber <= pageCount; firstPageNumber += 1_024, chunkIndex += 1) {
-                if (chunkIndex === 1) {
-                    secondChunkReaders += 1;
-                    if (secondChunkReaders === 2) {
-                        signalSecondChunkReaders();
-                    }
-                    await secondChunkBarrier;
-                }
-                yield {
-                    pageCount,
-                    chunkIndex,
-                    firstPageNumber,
-                    offset: 0,
-                    byteLength: 0,
-                    pages: Array.from({ length: Math.min(1_024, pageCount - firstPageNumber + 1) }, (_, index) =>
-                        page(firstPageNumber + index),
-                    ),
-                };
-            }
-        });
+        let readers = 0;
+        const store = new PdfPageSizeStore(() => chunkedSource(pageCount, 1_024, () => (readers += 1)));
 
-        const firstPage = store.getPage(1);
-        const lastPage = store.getPage(pageCount);
-        const rangePages = store.readRange(2_047, 2_050);
-        await bothReadersReachedSecondChunk;
-        releaseSecondChunk();
-        const [first, last, range] = await Promise.all([firstPage, lastPage, rangePages]);
+        const [first, last, range] = await Promise.all([store.getPage(1), store.getPage(pageCount), store.readRange(2_047, 2_050)]);
 
         expect(first.pageNumber).toBe(1);
         expect(last.pageNumber).toBe(pageCount);
         expect(range.map((value) => value.pageNumber)).toEqual([2_047, 2_048, 2_049]);
+        expect(readers).toBe(1);
         await store.close();
     });
 });
+
+async function* chunkedSource(
+    pageCount: number,
+    pagesPerChunk: number,
+    onOpen: () => void = () => undefined,
+): AsyncGenerator<IPdfPageSizeChunk> {
+    onOpen();
+    for (let firstPageNumber = 1, chunkIndex = 0; firstPageNumber <= pageCount; firstPageNumber += pagesPerChunk, chunkIndex += 1) {
+        await Promise.resolve();
+        yield {
+            pageCount,
+            chunkIndex,
+            firstPageNumber,
+            offset: 0,
+            byteLength: 0,
+            pages: Array.from({ length: Math.min(pagesPerChunk, pageCount - firstPageNumber + 1) }, (_, index) =>
+                page(firstPageNumber + index),
+            ),
+        };
+    }
+}
+
+/** Writes a native-shaped sidecar whose page width encodes the source file's current bytes. */
+function sidecarRunPageOps(calls: string[], pagesPerChunk = 3): TPageOpsTestDouble {
+    return async (_wasmPath, request) => {
+        if (request.kind !== 'pageSizes') {
+            throw new Error(`unexpected PageOps request ${request.kind}`);
+        }
+        calls.push(request.outputPath);
+        const source = await readFile(request.inputPath, 'utf8');
+        const [pageCountText = '', widthText = ''] = source.split(' ');
+        const pageCount = Number(pageCountText);
+        const lines = [
+            JSON.stringify({
+                format: PDF_PAGE_SIZE_SIDECAR_FORMAT,
+                schemaVersion: PDF_PAGE_SIZE_SIDECAR_SCHEMA_VERSION,
+                pageCount,
+                chunkBytes: PDF_PAGE_SIZE_SIDECAR_MAX_CHUNK_BYTES,
+            }),
+        ];
+        for (let firstPageNumber = 1, chunkIndex = 0; firstPageNumber <= pageCount; firstPageNumber += pagesPerChunk, chunkIndex += 1) {
+            lines.push(
+                JSON.stringify({
+                    chunkIndex,
+                    firstPageNumber,
+                    pages: Array.from({ length: Math.min(pagesPerChunk, pageCount - firstPageNumber + 1) }, (_, index) => ({
+                        ...page(firstPageNumber + index),
+                        widthPoints: Number(widthText),
+                    })),
+                }),
+            );
+        }
+        await writeFile(request.outputPath, `${lines.join('\n')}\n`);
+        return { written: true };
+    };
+}
+
+describe('page-size store snapshot', () => {
+    async function nativeStore(sourceText: string, calls: string[]) {
+        tempDir = await mkdtemp(join(tmpdir(), 'evb-page-size-store-'));
+        const sourcePath = join(tempDir, 'source.pdf');
+        await writeFile(sourcePath, sourceText);
+        const store = createPdfPageSizeStore(sourcePath, {
+            pdfPageOpsBinary: '/tmp/evb-pdf-page-ops',
+            tempDir,
+            log: () => undefined,
+            runPageOps: pageOpsPort(sidecarRunPageOps(calls)),
+        });
+        return { sourcePath, store, sidecarDir: tempDir };
+    }
+
+    it('reads a document in many range windows with one native run, matching one full read', async () => {
+        const calls: string[] = [];
+        const { store, sidecarDir } = await nativeStore('50 612', calls);
+        const fullRead: IPdfPageSize[] = [];
+        for await (const chunk of readPdfPageSizeSidecarChunks(await writeReferenceSidecar(sidecarDir, '50 612'))) {
+            fullRead.push(...chunk.pages);
+        }
+
+        const windows: IPdfPageSize[] = [];
+        for (let firstPageNumber = 1; firstPageNumber <= 50; firstPageNumber += 5) {
+            windows.push(...(await store.readRange(firstPageNumber, Math.min(51, firstPageNumber + 5))));
+        }
+        const chunked: IPdfPageSize[] = [];
+        await store.forEachChunk((chunk) => {
+            chunked.push(...chunk.pages);
+        });
+
+        expect(fullRead).toHaveLength(50);
+        expect(windows).toEqual(fullRead);
+        expect(chunked).toEqual(fullRead);
+        expect(await store.getPage(17)).toEqual(fullRead[16]);
+        expect(store.pageCount).toBe(50);
+        expect(calls).toHaveLength(1);
+        await store.close();
+        expect((await readdir(sidecarDir)).filter((name) => name.startsWith('page-sizes-'))).toEqual([]);
+    });
+
+    it('parses the source again after the file changes and never serves the old geometry', async () => {
+        const calls: string[] = [];
+        const { sourcePath, store } = await nativeStore('4 612', calls);
+        expect((await store.getPage(2)).widthPoints).toBe(612);
+        expect((await store.readRange(1, 5)).map((value) => value.widthPoints)).toEqual([612, 612, 612, 612]);
+        expect(calls).toHaveLength(1);
+
+        await writeFile(sourcePath, '6 595.25');
+
+        expect((await store.getPage(2)).widthPoints).toBe(595.25);
+        expect((await store.readRange(1, 7)).map((value) => value.widthPoints)).toEqual([595.25, 595.25, 595.25, 595.25, 595.25, 595.25]);
+        expect(store.pageCount).toBe(6);
+        expect(calls).toHaveLength(2);
+        await store.close();
+    });
+
+    it('shares one parse with forks until the last handle closes', async () => {
+        const calls: string[] = [];
+        const { store } = await nativeStore('8 612', calls);
+        const fork = store.fork();
+        await expect(fork.getPage(8)).resolves.toMatchObject({ pageNumber: 8 });
+        await store.close();
+
+        await expect(store.getPage(1)).rejects.toThrow('Page-size store is closed');
+        await expect(fork.readRange(3, 5)).resolves.toHaveLength(2);
+        expect(calls).toHaveLength(1);
+        await fork.close();
+        await expect(fork.getPage(1)).rejects.toThrow('Page-size store is closed');
+    });
+
+    it('lets a caller that joined a canceled parse retry with its own', async () => {
+        let readers = 0;
+        const store = new PdfPageSizeStore(async function* () {
+            readers += 1;
+            if (readers === 1) {
+                await Promise.resolve();
+                throw new Error('first caller canceled');
+            }
+            yield* chunkedSource(3, 2);
+        });
+
+        const [first, second] = await Promise.allSettled([store.getPage(1), store.getPage(3)]);
+
+        expect(first).toMatchObject({ status: 'rejected', reason: new Error('first caller canceled') });
+        expect(second).toMatchObject({ status: 'fulfilled', value: { pageNumber: 3 } });
+        expect(readers).toBe(2);
+        await store.close();
+    });
+
+    it('does not retry a parse whose native worker termination is unproven', async () => {
+        let readers = 0;
+        const unproven = markUnprovenNativeTermination(new Error('page-ops worker refused termination'), 'worker still running');
+        const store = new PdfPageSizeStore(async function* () {
+            readers += 1;
+            if (readers === 1) {
+                await Promise.resolve();
+                throw unproven;
+            }
+            yield* chunkedSource(2, 2);
+        });
+
+        const results = await Promise.allSettled([store.getPage(1), store.getPage(2)]);
+
+        expect(results).toEqual([
+            { status: 'rejected', reason: unproven },
+            { status: 'rejected', reason: unproven },
+        ]);
+        expect(readers).toBe(1);
+        await store.close();
+    });
+
+    it('rejects a source whose chunks skip pages', async () => {
+        const store = new PdfPageSizeStore(async function* () {
+            await Promise.resolve();
+            yield { pageCount: 3, chunkIndex: 0, firstPageNumber: 1, offset: 0, byteLength: 0, pages: [page(1), page(3)] };
+        });
+
+        await expect(store.getPage(1)).rejects.toThrow('Page-size source returned no geometry for page 2');
+        await store.close();
+    });
+
+    it('rejects ranges past the last page', async () => {
+        const store = new PdfPageSizeStore(() => chunkedSource(3, 2));
+
+        await expect(store.readRange(2, 5)).rejects.toThrow(new RangeError('Page-size source has no geometry for page 4'));
+        await expect(store.getPage(4)).rejects.toThrow(RangeError);
+        await expect(store.readRange(1, 4)).resolves.toHaveLength(3);
+        await store.close();
+    });
+});
+
+async function writeReferenceSidecar(dir: string, sourceText: string) {
+    const sourcePath = join(dir, 'reference-source.pdf');
+    const outputPath = join(dir, 'reference.jsonl');
+    await writeFile(sourcePath, sourceText);
+    await sidecarRunPageOps([])('/tmp/evb-pdf-page-ops', { kind: 'pageSizes', inputPath: sourcePath, outputPath });
+    return outputPath;
+}

@@ -17,6 +17,59 @@ import {
 import { readReadingView, openReadingBook } from './documentReadingTestHelpers';
 
 describe('browser document lifecycle UI', () => {
+    it('fits a high-DPI page without overlapping loading bars after a viewer stylesheet fails to load', async () => {
+        const page = await lifecycle.browser.newPage({ viewport: { width: 1150, height: 1002 }, deviceScaleFactor: 2 });
+        try {
+            const pdf = await PDFDocument.create();
+            for (let i = 0; i < 12; i += 1) {
+                pdf.addPage([793, 566]).drawText(`Spread ${i + 1}`, { x: 50, y: 450 });
+            }
+            await openPdfFromChooser(page, { name: 'spreads.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await pdf.save()) });
+            const first = page.locator('.page_container--rendered[data-page="1"]').first();
+            await first.waitFor();
+            await settleActiveOpen(page);
+            await page.getByRole('button', { name: 'Close Tab' }).click();
+            const recent = page.locator('[data-recent-open-actionable="true"] .recent-open').filter({ hasText: 'spreads.pdf' });
+            await recent.waitFor();
+
+            // Production splits the viewer's styles into a lazy asset. Nuxt can mount
+            // its JS after this request fails, so a rendered canvas alone proves too little.
+            let interrupted = false;
+            await page.route(
+                '**/pdfViewer.*.css',
+                async (route) => {
+                    interrupted = true;
+                    await route.abort('aborted');
+                },
+                { times: 1 },
+            );
+            await page.reload({ waitUntil: 'domcontentloaded' });
+            await waitForOpenFileReady(page);
+            await recent.click();
+            await first.waitFor();
+            await settleActiveOpen(page);
+            if (process.env.EVB_BROWSER_INTEGRATION_USE_PREBUILT === '1') {
+                expect(interrupted).toBe(true);
+            }
+            const layout = await first.evaluate((sheet) => {
+                const paper = sheet.getBoundingClientRect();
+                const canvas = sheet.querySelector('.page_canvas__render-layer canvas')!.getBoundingClientRect();
+                const placeholders = sheet.closest('[data-pdf-page-track]')!.querySelectorAll('.document-page-skeleton');
+                return {
+                    width: canvas.width / paper.width,
+                    height: canvas.height / paper.height,
+                    covered: Array.from(placeholders).some((placeholder) => {
+                        const rect = placeholder.getBoundingClientRect();
+                        return rect.top < paper.bottom && rect.bottom > paper.top && rect.left < paper.right && rect.right > paper.left;
+                    }),
+                };
+            });
+            expect(layout).toEqual({ width: 1, height: 1, covered: false });
+        } finally {
+            await page.context().close();
+        }
+    });
+
     it('paints only the scan used by each page of a book with shared image resources', async () => {
         const pdf = await PDFDocument.create();
         const images = pdf.context.obj({});
