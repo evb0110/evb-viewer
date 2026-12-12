@@ -3,6 +3,7 @@ import type {IPdfSourceJob, TPdfDocumentAnnotations} from '@app/modules/pdf-view
 import type {IOcrSearchablePdfResult} from '@app/utils/ocr/ocrTypes';
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {effectScope, ref} from 'vue';
+import {createStaleRevisionError} from '@contracts/documentMutationErrors';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requireDocumentRevisionToken, type IDocumentRevisionInfo} from '@contracts/documentRevision';
 import {requireRequestId} from '@contracts/shared';
@@ -16,6 +17,7 @@ const OCR_REVISION = requireDocumentRevisionToken('revision-ocr');
 
 const mocks = vi.hoisted(() => ({
     applyResult: null as null | ((payload: unknown) => Promise<boolean>),
+    acknowledgeResultFile: vi.fn(async () => ({cleaned: true})),
     replaceWorkingCopyFromPath: vi.fn(async () => undefined),
 }));
 
@@ -37,6 +39,7 @@ vi.mock('@app/utils/platformDocuments', () => ({
         replaceWorkingCopyFromPath: mocks.replaceWorkingCopyFromPath,
     }),
 }));
+vi.mock('@app/utils/getOcrCapability', () => ({getOcrCapability: () => ({acknowledgeResultFile: mocks.acknowledgeResultFile})}));
 vi.mock('@app/utils/getSearchCapability', () => ({getSearchCapability: () => ({warmIndex: async () => undefined})}));
 // The presenter hands the document's apply to the run; this test applies a result as it would.
 vi.mock('@app/modules/ocr-panel/public/runtime', () => ({
@@ -59,7 +62,7 @@ afterEach(() => {
 });
 
 describe('OCR apply and the edits made during the run', () => {
-    it('keeps a bookmark and page-label edit made while OCR ran through applying the searchable PDF', async () => {
+    function setup(commitDrafts = async () => {}) {
         const scope = effectScope();
         const workingCopyPath = ref<typeof SOURCE | null>(SOURCE);
         const metadata = useMetadataSession({
@@ -108,25 +111,54 @@ describe('OCR apply and the edits made during the run', () => {
                 reloadWorkingCopyIntoHistory,
                 runWithDocumentOperationLease: async (kind, operation) => {
                     leaseKinds.push(kind);
+                    await commitDrafts();
                     return operation();
                 },
             }),
         );
 
+        const result: IOcrSearchablePdfResult = {
+            requestId: requireRequestId('req-during-run'),
+            pdfPath: requireDocumentRef('/tmp/ocr-result.pdf'),
+            sourceDocumentRevisionToken: requireDocumentRevisionToken('revision-before-ocr'),
+            requiresCleanupAck: true,
+        };
+        const apply = () => mocks.applyResult!({...result, sourceWorkingCopyPath: SOURCE, sourcePageToRestore: 1});
+        return {scope, metadata, leaseKinds, reloadWorkingCopyIntoHistory, result, apply};
+    }
+
+    it.each(['draft write', 'stale revision'])('releases the staged OCR result once after a failed %s', async (failure) => {
+        const {scope, result, apply} = setup(async () => {
+            if (failure === 'draft write') {
+                throw new Error('Document drafts could not be stored for the current revision');
+            }
+        });
+        if (failure === 'stale revision') {
+            mocks.replaceWorkingCopyFromPath.mockRejectedValueOnce(createStaleRevisionError({documentRef: SOURCE}));
+        }
+        try {
+            await expect(apply()).resolves.toBe(false);
+            expect(mocks.acknowledgeResultFile).toHaveBeenCalledExactlyOnceWith(
+                result.requestId,
+                result.pdfPath,
+                SOURCE,
+                result.sourceDocumentRevisionToken,
+            );
+        } finally {
+            scope.stop();
+        }
+    });
+
+    it('keeps a bookmark and page-label edit made while OCR ran through applying the searchable PDF', async () => {
+        const {scope, metadata, leaseKinds, reloadWorkingCopyIntoHistory, result, apply} = setup();
         try {
             // Edits the reader made while recognition ran: the lock leaves drafts open, only commits wait.
             const bookmark = createBookmark('Added during OCR');
             metadata.bookmarkState.handleBookmarksChange({bookmarks: [bookmark], dirty: true});
             metadata.pageLabelState.handlePageLabelRangesUpdate([{startPage: 1, style: 'r', prefix: '', startNumber: 1}]);
 
-            const result: IOcrSearchablePdfResult = {
-                requestId: requireRequestId('req-during-run'),
-                pdfPath: requireDocumentRef('/tmp/ocr-result.pdf'),
-                sourceDocumentRevisionToken: requireDocumentRevisionToken('revision-before-ocr'),
-                requiresCleanupAck: false,
-            };
-            await expect(mocks.applyResult!({...result, sourceWorkingCopyPath: SOURCE, sourcePageToRestore: 1})).resolves.toBe(true);
-
+            await expect(apply()).resolves.toBe(true);
+            expect(mocks.acknowledgeResultFile).toHaveBeenCalledOnce();
             expect(leaseKinds).toEqual(['ocr-apply']);
             expect(mocks.replaceWorkingCopyFromPath).toHaveBeenCalledWith(SOURCE, result.pdfPath, {
                 expectedDocumentRevisionToken: result.sourceDocumentRevisionToken,

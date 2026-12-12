@@ -137,17 +137,10 @@ async function underRepairLock<T>(code: TOcrModelCode, signal: AbortSignal | und
         if (!previous) {
             break;
         }
-        try {
-            await awaitWithAbort(
-                previous.catch(() => undefined),
-                signal,
-            );
-        } catch (error) {
-            if (signal?.aborted) {
-                throw abortError(signal);
-            }
-            throw error;
-        }
+        await awaitWithAbort(
+            previous.catch(() => undefined),
+            signal,
+        );
     }
     const run =
         typeof navigator !== 'undefined' && navigator.locks
@@ -172,21 +165,25 @@ async function underRepairLock<T>(code: TOcrModelCode, signal: AbortSignal | und
  * downloaded. Only a model still missing or damaged after that fails the read.
  */
 export async function readCachedOcrModel(code: TOcrModelCode, signal?: AbortSignal) {
-    const cache = await openModelCache(code);
+    const cache = await awaitWithAbort(openModelCache(code), signal);
     const url = getOcrModelDownloadUrl(code);
+    // Read-only work can outlive a canceled repair. Keep mutations inside the lock until they settle.
     const read = async () => {
-        const response = await cache.match(url);
-        return response ? new Uint8Array(await response.arrayBuffer()) : null;
+        const response = await awaitWithAbort(cache.match(url), signal);
+        if (!response) {
+            return null;
+        }
+        const bytes = new Uint8Array(await awaitWithAbort(response.arrayBuffer(), signal));
+        return {bytes, valid: await awaitWithAbort(isPinnedModel(code, bytes), signal)};
     };
-    const notDownloaded = () => new BrowserOcrModelError(`OCR model ${code} is not downloaded`, true);
-    const bytes = await read();
-    if (bytes && (await isPinnedModel(code, bytes))) {
-        return bytes;
+    const cached = await read();
+    if (cached?.valid) {
+        return cached.bytes;
     }
     return underRepairLock(code, signal, async () => {
         const current = await read();
-        if (current && (await isPinnedModel(code, current))) {
-            return current;
+        if (current?.valid) {
+            return current.bytes;
         }
         if (current) {
             await cache.delete(url);
@@ -196,10 +193,10 @@ export async function readCachedOcrModel(code: TOcrModelCode, signal?: AbortSign
         }
         const healed = await read();
         if (!healed) {
-            throw notDownloaded();
+            throw new BrowserOcrModelError(`OCR model ${code} is not downloaded`, true);
         }
-        if (await isPinnedModel(code, healed)) {
-            return healed;
+        if (healed.valid) {
+            return healed.bytes;
         }
         await cache.delete(url);
         throw new BrowserOcrModelError(`The stored OCR model ${code} is damaged; it will be downloaded again`, true);
@@ -327,7 +324,7 @@ async function downloadAndStore(code: TOcrModelCode, signal: AbortSignal, report
         if (signal.aborted) {
             throw abortError(signal);
         }
-        if (await waitOrAbort(hasCachedOcrModel(code), signal)) {
+        if (await awaitWithAbort(hasCachedOcrModel(code), signal)) {
             return;
         }
         if (signal.aborted) {
@@ -369,21 +366,6 @@ async function downloadAndStore(code: TOcrModelCode, signal: AbortSignal, report
     } else {
         await run();
     }
-}
-
-function waitOrAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
-    if (!signal) {
-        return promise;
-    }
-    if (signal.aborted) {
-        promise.catch(() => {});
-        return Promise.reject(abortError(signal));
-    }
-    return new Promise<T>((resolve, reject) => {
-        const onAbort = () => reject(abortError(signal));
-        signal.addEventListener('abort', onAbort, {once: true});
-        promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
-    });
 }
 
 /**
@@ -431,7 +413,7 @@ export async function ensureBrowserOcrModel(
     }
     download.waiters += 1;
     try {
-        await waitOrAbort(download.promise, options.signal);
+        await awaitWithAbort(download.promise, options.signal);
     } finally {
         download.waiters -= 1;
         if (listener) {

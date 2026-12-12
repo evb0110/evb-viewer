@@ -314,45 +314,41 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
     }
 
     async function replaceOcrWorkingCopy(payload: IOcrCompletePayload, onCommitted?: (revision: TDocumentRevisionToken) => void) {
-        try {
-            if (workingCopyPath.value !== payload.sourceWorkingCopyPath) {
-                return null;
-            }
-            clearOcrCache(payload.sourceWorkingCopyPath);
-            resetSearchCache();
-            if (!(await ensureHistoryBaselineForMutation())) {
-                throw new Error('Failed to prime OCR history before applying searchable PDF result');
-            }
-            if (workingCopyPath.value !== payload.sourceWorkingCopyPath) {
-                return null;
-            }
-            await documentFiles.replaceWorkingCopyFromPath(payload.sourceWorkingCopyPath, payload.pdfPath, {
-                expectedDocumentRevisionToken: payload.sourceDocumentRevisionToken,
-            });
-            if (workingCopyPath.value !== payload.sourceWorkingCopyPath) {
-                return null;
-            }
-            if (!(await refreshDocumentRevision(payload.sourceWorkingCopyPath))) {
-                throw new Error('Failed to refresh the working-copy revision after OCR apply');
-            }
-            if (documentRevisionToken.value !== null) {
-                onCommitted?.(documentRevisionToken.value);
-            }
-            // The searchable PDF keeps every page's geometry: each view keeps
-            // its picture and reading point while the text layers are rebuilt.
-            if (documentRevisionToken.value !== null) {
-                await prepareDocumentViewsForRevisionSwap(views, {
-                    documentRevision: documentRevisionToken.value,
-                    invalidatedPages: Array.from({length: totalPages.value}, (_, index) => index + 1),
-                }).catch((error: unknown) => {
-                    // The reload still opens the searchable PDF, only as a fresh open.
-                    BrowserLogger.warn('ocr', 'Could not preserve the viewer surface for the OCR reload', {error});
-                });
-            }
-            return await reloadWorkingCopyIntoHistory();
-        } finally {
-            await acknowledgeOcrResultFile(payload);
+        if (workingCopyPath.value !== payload.sourceWorkingCopyPath) {
+            return null;
         }
+        clearOcrCache(payload.sourceWorkingCopyPath);
+        resetSearchCache();
+        if (!(await ensureHistoryBaselineForMutation())) {
+            throw new Error('Failed to prime OCR history before applying searchable PDF result');
+        }
+        if (workingCopyPath.value !== payload.sourceWorkingCopyPath) {
+            return null;
+        }
+        await documentFiles.replaceWorkingCopyFromPath(payload.sourceWorkingCopyPath, payload.pdfPath, {
+            expectedDocumentRevisionToken: payload.sourceDocumentRevisionToken,
+        });
+        if (workingCopyPath.value !== payload.sourceWorkingCopyPath) {
+            return null;
+        }
+        if (!(await refreshDocumentRevision(payload.sourceWorkingCopyPath))) {
+            throw new Error('Failed to refresh the working-copy revision after OCR apply');
+        }
+        if (documentRevisionToken.value !== null) {
+            onCommitted?.(documentRevisionToken.value);
+        }
+        // The searchable PDF keeps every page's geometry: each view keeps
+        // its picture and reading point while the text layers are rebuilt.
+        if (documentRevisionToken.value !== null) {
+            await prepareDocumentViewsForRevisionSwap(views, {
+                documentRevision: documentRevisionToken.value,
+                invalidatedPages: Array.from({length: totalPages.value}, (_, index) => index + 1),
+            }).catch((error: unknown) => {
+                // The reload still opens the searchable PDF, only as a fresh open.
+                BrowserLogger.warn('ocr', 'Could not preserve the viewer surface for the OCR reload', {error});
+            });
+        }
+        return reloadWorkingCopyIntoHistory();
     }
 
     async function applyOcrCompleteResult(
@@ -409,7 +405,6 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
             return await applyOcrCompleteResult(payload, onCommitted);
         } catch (error) {
             if (isStaleRevisionError(error)) {
-                await acknowledgeOcrResultFile(payload);
                 const failure = BrowserLogger.error(
                     'ocr',
                     'OCR result could not be applied because the document changed',
@@ -438,6 +433,9 @@ export const useWorkspaceDocumentLifecycleEffects = (options: IWorkspaceDocument
                 title: t('errors.ocr.createSearchablePdf'),
             });
             return false;
+        } finally {
+            // The draft commit can reject before the working copy is replaced.
+            await acknowledgeOcrResultFile(payload);
         }
     }
 
