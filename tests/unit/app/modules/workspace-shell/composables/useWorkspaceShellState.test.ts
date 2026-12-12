@@ -1,8 +1,8 @@
-import {describe, expect, it} from 'vitest';
-import {ref, shallowRef} from 'vue';
-import {useWorkspaceShellState} from '@app/modules/workspace-shell/composables/useWorkspaceShellState';
-import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {createDefaultWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
+import { describe, expect, it } from 'vitest';
+import { ref, shallowRef } from 'vue';
+import { useWorkspaceShellState } from '@app/modules/workspace-shell/composables/useWorkspaceShellState';
+import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { createDefaultWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
 
 function createAssignedSession() {
     return createWorkspaceDocumentController({
@@ -27,7 +27,7 @@ describe('useWorkspaceShellState', () => {
     it('treats an assigned document as the active document before the workspace loads it', () => {
         const shellState = useWorkspaceShellState({
             ...activeDocumentOf(createAssignedSession()),
-            tabs: ref([{id: 'tab-1'}]),
+            tabs: ref([{ id: 'tab-1' }]),
         });
 
         expect(shellState.activeWorkspaceHasDocument.value).toBe(false);
@@ -40,7 +40,7 @@ describe('useWorkspaceShellState', () => {
         const session = createAssignedSession();
         const shellState = useWorkspaceShellState({
             ...activeDocumentOf(session),
-            tabs: ref([{id: 'tab-1'}]),
+            tabs: ref([{ id: 'tab-1' }]),
         });
         const view = session.getView('tab-1')!;
         view.publishToolbarSnapshot({

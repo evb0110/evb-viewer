@@ -1,4 +1,4 @@
-import {spawn} from 'node:child_process';
+import { spawn } from 'node:child_process';
 import {
     existsSync,
     lstatSync,
@@ -11,25 +11,25 @@ import {
     utimesSync,
     writeFileSync,
 } from 'node:fs';
-import {createServer} from 'node:net';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => {
-    const paths: Record<string, string> = {userData: '/profiles/default'};
-    return {paths};
+    const paths: Record<string, string> = { userData: '/profiles/default' };
+    return { paths };
 });
 
-vi.mock('electron', () => ({app: {getPath: (name: string) => mocks.paths[name]}}));
+vi.mock('electron', () => ({ app: { getPath: (name: string) => mocks.paths[name] } }));
 
-const {cleanupStaleAppTempNamespaces} = await import('@electron/utils/cleanupStaleAppTempNamespaces');
-const {createAppTempNamespace, getAppTempDir, getAppTempDirPath, getAppTempDirPathForUserData, initializeAppTempNamespace} =
+const { cleanupStaleAppTempNamespaces } = await import('@electron/utils/cleanupStaleAppTempNamespaces');
+const { createAppTempNamespace, getAppTempDir, getAppTempDirPath, getAppTempDirPathForUserData, initializeAppTempNamespace } =
     await import('@electron/utils/appTempDir');
-const {createManagedScratchTempDir, recordManagedScratchBackup, recordManagedScratchPublish} =
+const { createManagedScratchTempDir, recordManagedScratchBackup, recordManagedScratchPublish } =
     await import('@electron/utils/managedScratchTemp');
-const {readFileIdentity} = await import('@electron/utils/fileIdentity');
-const {getOwnStartTime} = await import('@electron/utils/processIdentity');
+const { readFileIdentity } = await import('@electron/utils/fileIdentity');
+const { getOwnStartTime } = await import('@electron/utils/processIdentity');
 
 describe('app temp directory namespace', () => {
     afterEach(() => {
@@ -50,7 +50,7 @@ describe('app temp directory namespace', () => {
             vi.stubEnv('EVB_APP_STATE_DIR', tempRoot);
             mocks.paths.userData = userDataPath;
             initializeAppTempNamespace(userDataPath);
-            mkdirSync(namespacePath, {recursive: true});
+            mkdirSync(namespacePath, { recursive: true });
             writeFileSync(markerTarget, 'do not overwrite\n');
             symlinkSync(markerTarget, markerPath);
 
@@ -90,7 +90,7 @@ describe('app temp directory namespace', () => {
         const legacyOwner = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000);', '--', `--user-data-dir=${legacyUserDataPath}`], {
             stdio: 'ignore',
         });
-        const deadOwner = spawn(process.execPath, ['-e', 'process.exit(0);'], {stdio: 'ignore'});
+        const deadOwner = spawn(process.execPath, ['-e', 'process.exit(0);'], { stdio: 'ignore' });
         const deadOwnerPid = deadOwner.pid;
 
         try {
@@ -118,13 +118,13 @@ describe('app temp directory namespace', () => {
                 startTime: ownStartTime,
             });
 
-            mkdirSync(deadPath, {recursive: true});
-            mkdirSync(activePath, {recursive: true});
-            mkdirSync(join(legacyPath, 'pdf-work-live'), {recursive: true});
-            mkdirSync(malformedPath, {recursive: true});
-            mkdirSync(freshPath, {recursive: true});
-            mkdirSync(recoveryPath, {recursive: true});
-            mkdirSync(recoveryUserDataPath, {recursive: true});
+            mkdirSync(deadPath, { recursive: true });
+            mkdirSync(activePath, { recursive: true });
+            mkdirSync(join(legacyPath, 'pdf-work-live'), { recursive: true });
+            mkdirSync(malformedPath, { recursive: true });
+            mkdirSync(freshPath, { recursive: true });
+            mkdirSync(recoveryPath, { recursive: true });
+            mkdirSync(recoveryUserDataPath, { recursive: true });
             writeFileSync(
                 join(deadPath, '.evb-app-temp-owner.json'),
                 `${JSON.stringify({
@@ -159,8 +159,8 @@ describe('app temp directory namespace', () => {
                 const profile = join(tempRoot, name);
                 const namespacePath = getAppTempDirPathForUserData(profile, tempRoot);
                 const workingCopy = join(namespacePath, 'pdf-work-dirty', 'document.pdf');
-                mkdirSync(join(namespacePath, 'pdf-work-dirty'), {recursive: true});
-                mkdirSync(profile, {recursive: true});
+                mkdirSync(join(namespacePath, 'pdf-work-dirty'), { recursive: true });
+                mkdirSync(profile, { recursive: true });
                 writeFileSync(workingCopy, 'accepted unsaved bytes');
                 writeFileSync(join(profile, 'original.pdf'), 'last saved bytes');
                 const records = join(profile, 'workspace-recovery');
@@ -203,9 +203,9 @@ describe('app temp directory namespace', () => {
             const recentDate = new Date();
             utimesSync(recentNestedFile, recentDate, recentDate);
 
-            const removed = await cleanupStaleAppTempNamespaces({maxAgeMs: 60_000});
+            const removed = await cleanupStaleAppTempNamespaces({ maxAgeMs: 60_000 });
 
-            for (const {profile, workingCopy} of recoveryCopies) {
+            for (const { profile, workingCopy } of recoveryCopies) {
                 expect(existsSync(workingCopy), 'recovery-directory inspection cannot discard unsaved bytes').toBe(true);
                 expect(readFileSync(workingCopy, 'utf8')).toBe('accepted unsaved bytes');
                 expect(readFileSync(join(profile, 'original.pdf'), 'utf8')).toBe('last saved bytes');
@@ -247,7 +247,7 @@ describe('app temp directory namespace', () => {
     it('keeps a dead namespace whose document store holds documents', async () => {
         const tempRoot = mkdtempSync(join(tmpdir(), 'evb-app-temp-journal-'));
         const staleDate = new Date(Date.now() - 48 * 60 * 60 * 1000);
-        const deadOwner = spawn(process.execPath, ['-e', 'process.exit(0);'], {stdio: 'ignore'});
+        const deadOwner = spawn(process.execPath, ['-e', 'process.exit(0);'], { stdio: 'ignore' });
         try {
             await new Promise<void>((resolve) => deadOwner.once('exit', () => resolve()));
             vi.stubEnv('EVB_APP_STATE_DIR', join(tempRoot, 'state'));
@@ -258,10 +258,10 @@ describe('app temp directory namespace', () => {
             initializeAppTempNamespace('/profiles/current');
             const deadNamespace = (profile: string, documents: boolean) => {
                 const namespacePath = getAppTempDirPathForUserData(profile, tempRoot);
-                mkdirSync(join(namespacePath, 'scratch'), {recursive: true});
+                mkdirSync(join(namespacePath, 'scratch'), { recursive: true });
                 if (documents) {
                     // Unsaved work of that profile: only its own next start may collect it.
-                    mkdirSync(join(namespacePath, 'document-store', 'documents', 'held'), {recursive: true});
+                    mkdirSync(join(namespacePath, 'document-store', 'documents', 'held'), { recursive: true });
                     writeFileSync(join(namespacePath, 'document-store', 'documents', 'held', 'manifest.json'), '{"version":1}\n');
                 }
                 writeFileSync(
@@ -279,7 +279,7 @@ describe('app temp directory namespace', () => {
             const journaled = deadNamespace('/profiles/with-documents', true);
             const finished = deadNamespace('/profiles/finished', false);
 
-            await expect(cleanupStaleAppTempNamespaces({maxAgeMs: 60_000})).resolves.toBe(1);
+            await expect(cleanupStaleAppTempNamespaces({ maxAgeMs: 60_000 })).resolves.toBe(1);
 
             expect(existsSync(join(journaled, 'document-store', 'documents', 'held', 'manifest.json')), 'its own profile collects it').toBe(
                 true,
@@ -298,8 +298,8 @@ describe('app temp directory namespace', () => {
         const tempRoot = mkdtempSync(join(tmpdir(), 'evb-app-temp-export-'));
         const staleDate = new Date(Date.now() - 48 * 60 * 60 * 1000);
         const outDir = join(tempRoot, 'out');
-        const deadOwner = spawn(process.execPath, ['-e', 'process.exit(0);'], {stdio: 'ignore'});
-        const unrelated = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000);'], {stdio: 'ignore'});
+        const deadOwner = spawn(process.execPath, ['-e', 'process.exit(0);'], { stdio: 'ignore' });
+        const unrelated = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000);'], { stdio: 'ignore' });
         const lock = createServer();
         // A socket path must fit sun_path (104 bytes on macOS), which a deep task temp root does not.
         const socketRoot = mkdtempSync(join(process.platform === 'win32' ? tmpdir() : '/tmp', 'evb-sock-'));
@@ -312,7 +312,7 @@ describe('app temp directory namespace', () => {
             mocks.paths.userData = '/profiles/current';
             initializeAppTempNamespace('/profiles/current');
             mkdirSync(outDir);
-            const exportInto = async (profile: string, name: string, owner: Record<string, unknown> = {pid: deadOwner.pid}) => {
+            const exportInto = async (profile: string, name: string, owner: Record<string, unknown> = { pid: deadOwner.pid }) => {
                 const namespacePath = getAppTempDirPathForUserData(profile, tempRoot);
                 const target = join(outDir, name);
                 const backup = join(outDir, `.${name.length.toString(16).padStart(16, '0')}.tmp`);
@@ -358,16 +358,16 @@ describe('app temp directory namespace', () => {
             // An older version recorded no start time, and a live process now has
             // its pid: the profile's single-instance lock decides. A free one
             // ends the run; a held one (a listening SingletonSocket) keeps it.
-            const olderEnded = await exportInto(join(tempRoot, 'older-ended'), 'page 4444.png', {pid: unrelated.pid});
+            const olderEnded = await exportInto(join(tempRoot, 'older-ended'), 'page 4444.png', { pid: unrelated.pid });
             const heldProfile = join(tempRoot, 'older-held');
-            const olderHeld = process.platform === 'win32' ? null : await exportInto(heldProfile, 'page 55555.png', {pid: unrelated.pid});
+            const olderHeld = process.platform === 'win32' ? null : await exportInto(heldProfile, 'page 55555.png', { pid: unrelated.pid });
             if (olderHeld) {
                 await new Promise<void>((resolve, reject) => lock.once('error', reject).listen(join(socketRoot, 'l'), resolve));
-                mkdirSync(heldProfile, {recursive: true});
+                mkdirSync(heldProfile, { recursive: true });
                 symlinkSync(join(socketRoot, 'l'), join(heldProfile, 'SingletonSocket'));
             }
 
-            await expect(cleanupStaleAppTempNamespaces({maxAgeMs: 60_000})).resolves.toBe(2);
+            await expect(cleanupStaleAppTempNamespaces({ maxAgeMs: 60_000 })).resolves.toBe(2);
 
             expect(readFileSync(settled.target, 'utf8')).toBe('original');
             expect(existsSync(settled.backup)).toBe(false);

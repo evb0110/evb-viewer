@@ -14,7 +14,7 @@
         <DocumentPanelEmptyState
             v-else-if="isQueryTooShort"
             icon="i-ph-text-t"
-            :title="t('searchResults.typeMinChars', {count: minQueryLength})"
+            :title="t('searchResults.typeMinChars', { count: minQueryLength })"
             :description="t('searchResults.enterSearchHint')"
         />
         <DocumentPanelEmptyState
@@ -65,7 +65,7 @@
             <!-- Kept in place when idle so finishing a search does not lift the list. -->
             <AppProgressBar
                 :value="isSearching ? searchProgressPercent : 0"
-                :class="['document-search-results-progress-bar', {'is-idle': !isSearching}]"
+                :class="['document-search-results-progress-bar', { 'is-idle': !isSearching }]"
                 :aria-hidden="!isSearching || undefined"
             />
             <div
@@ -88,7 +88,7 @@
                             <UIcon
                                 name="i-ph-caret-right"
                                 class="document-search-results-group-chevron"
-                                :class="{'is-open': row.expanded}"
+                                :class="{ 'is-open': row.expanded }"
                             />
                             <span class="document-search-results-group-label">
                                 {{ row.label }}
@@ -115,9 +115,9 @@
 </template>
 
 <script setup lang="ts">
-import type {IPdfSearchProgress} from '@contracts/search';
-import {useMutationObserver, useVirtualList} from '@vueuse/core';
-import {groupBy} from 'es-toolkit/array';
+import type { IPdfSearchProgress } from '@contracts/search';
+import { useMutationObserver, useVirtualList } from '@vueuse/core';
+import { groupBy } from 'es-toolkit/array';
 import {
     formatPageIndicatorWithOptions,
     type IDocumentSearchMatch,
@@ -127,7 +127,7 @@ import AppProgressBar from '@app/components/AppProgressBar.vue';
 import AppSpinner from '@app/components/AppSpinner.vue';
 import DocumentPanelEmptyState from '@app/components/document-viewer/DocumentPanelEmptyState.vue';
 import DocumentSearchResultItem from '@app/components/document-viewer/DocumentSearchResultItem.vue';
-import {formatDocumentSearchResultsSummary, resolveVirtualRowRevealScrollTop} from '@app/modules/document-viewer/public';
+import { formatDocumentSearchResultsSummary, resolveVirtualRowRevealScrollTop } from '@app/modules/document-viewer/public';
 
 const searchVirtualRowHeightsPx = reactive({
     group: 36,
@@ -147,7 +147,7 @@ useMutationObserver(() => globalThis.document?.documentElement, updateVirtualRow
     attributeFilter: ['style', 'class'],
 });
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 
 interface IProps {
     results: IDocumentSearchMatch[];
@@ -175,7 +175,7 @@ const {
     searchQuery,
 } = defineProps<IProps>();
 
-const emit = defineEmits<{goToResult: [index: number]}>();
+const emit = defineEmits<{ goToResult: [index: number] }>();
 
 const submittedQuery = computed(() => searchQuery);
 const minQueryLength = computed(() => minQueryLengthProp ?? 0);
@@ -186,8 +186,8 @@ const incompleteCoverageText = computed(() => {
     if (!coverage?.truncated) {
         return warning;
     }
-    const limit = t('searchResults.incompleteCoverage', {processed: coverage.pagesScanned, total: coverage.pageCount});
-    const hint = t('searchResults.incompleteCoverageHint', {nextPage: coverage.pagesScanned + 1, total: coverage.pageCount});
+    const limit = t('searchResults.incompleteCoverage', { processed: coverage.pagesScanned, total: coverage.pageCount });
+    const hint = t('searchResults.incompleteCoverageHint', { nextPage: coverage.pagesScanned + 1, total: coverage.pageCount });
     return [limit, hint, warning].filter(Boolean).join(' ');
 });
 const isIncompleteCoverage = computed(() => Boolean(incompleteCoverageText.value));
@@ -280,7 +280,7 @@ const flattenedRows = computed<TSearchVirtualRow[]>(() =>
         }
         return [
             header,
-            ...group.matches.map(({match, resultIndex}): TSearchVirtualRow => ({
+            ...group.matches.map(({ match, resultIndex }): TSearchVirtualRow => ({
                 kind: 'match',
                 key: `match-${resultIndex}`,
                 pageIndex: group.pageIndex,
@@ -302,7 +302,7 @@ const {
 });
 const searchResultsList = containerProps.ref;
 const renderedRows = computed<TRenderedSearchRow[]>(() =>
-    virtualRows.value.map(({data}) => {
+    virtualRows.value.map(({ data }) => {
         if (data.kind === 'group') {
             const pageNumber = data.pageIndex + 1;
             return {
@@ -434,7 +434,7 @@ watch(
         knownGroupPages.value = nextGroupPages;
         expandedPages.value = nextExpandedPages;
     },
-    {immediate: true},
+    { immediate: true },
 );
 
 watch(
@@ -471,7 +471,7 @@ watch(
             revealVirtualRowSpan(virtualIndex, virtualIndex);
         }
     },
-    {flush: 'post'},
+    { flush: 'post' },
 );
 </script>
 

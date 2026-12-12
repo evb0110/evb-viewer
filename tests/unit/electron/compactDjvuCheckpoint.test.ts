@@ -1,11 +1,11 @@
-import {existsSync} from 'node:fs';
-import {appendFile, cp, mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {loadOrBuildCompactDjvuPage, openCompactDjvuCheckpointJob} from '@electron/features/djvu/main/compactDjvuCheckpoint';
-import {assertDjvuSourceIdentity} from '@electron/features/djvu/main/djvuArtifactManifest';
-import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
+import { existsSync } from 'node:fs';
+import { appendFile, cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { loadOrBuildCompactDjvuPage, openCompactDjvuCheckpointJob } from '@electron/features/djvu/main/compactDjvuCheckpoint';
+import { assertDjvuSourceIdentity } from '@electron/features/djvu/main/djvuArtifactManifest';
+import { getUnprovenNativeTerminationDetail, markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
 
 const mocks = vi.hoisted(() => ({
     runDjvuEngine: vi.fn(async (_request?: unknown, _options?: unknown): Promise<unknown> => ({
@@ -33,7 +33,7 @@ const mocks = vi.hoisted(() => ({
     tryResolvePdfImageCombineHostWasmPath: vi.fn(),
 }));
 const runDjvuEngine = mocks.runDjvuEngine;
-vi.mock('@electron/features/djvu/main/djvuEnginePool', () => ({runDjvuEngine: mocks.runDjvuEngine}));
+vi.mock('@electron/features/djvu/main/djvuEnginePool', () => ({ runDjvuEngine: mocks.runDjvuEngine }));
 vi.mock('@electron/native-tools/pdfImageCombineHostClient', () => ({
     runPdfImageCombineHostInWorker: mocks.runPdfImageCombineHostInWorker,
 }));
@@ -61,7 +61,7 @@ describe('compact DjVu checkpoints', () => {
         let maskPath = '';
         await writeFile(sourcePath, 'fixture');
         const build = vi.fn(async () => {
-            await mkdir(join(maskPath, '..'), {recursive: true});
+            await mkdir(join(maskPath, '..'), { recursive: true });
             await writeFile(maskPath, 'P4\n1 1\n\0');
             return {
                 pageNumber: 1,
@@ -81,17 +81,17 @@ describe('compact DjVu checkpoints', () => {
 
         expect(resumedSpec).toEqual(expectedSpec);
         expect(build).toHaveBeenCalledTimes(1);
-        expect(reopened.manifest.ranges[0]).toMatchObject({status: 'verified'});
+        expect(reopened.manifest.ranges[0]).toMatchObject({ status: 'verified' });
         await reopened.cleanup?.();
     });
 
     it('resumes an unchanged indirect document and rebuilds once one of its page files changes', async () => {
         tempDir = await mkdtemp(join(tmpdir(), 'compact-checkpoint-indirect-test-'));
-        await cp(join(process.cwd(), 'tests/fixtures/djvu/sources/indirect'), tempDir, {recursive: true});
+        await cp(join(process.cwd(), 'tests/fixtures/djvu/sources/indirect'), tempDir, { recursive: true });
         const sourcePath = join(tempDir, 'index.djvu');
         let maskPath = '';
         const build = vi.fn(async () => {
-            await mkdir(join(maskPath, '..'), {recursive: true});
+            await mkdir(join(maskPath, '..'), { recursive: true });
             await writeFile(maskPath, 'P4\n1 1\n\0');
             return {
                 pageNumber: 2,
@@ -142,7 +142,7 @@ describe('compact DjVu checkpoints', () => {
         let maskPath = '';
         await writeFile(sourcePath, 'fixture');
         const build = vi.fn(async () => {
-            await mkdir(join(maskPath, '..'), {recursive: true});
+            await mkdir(join(maskPath, '..'), { recursive: true });
             await writeFile(maskPath, 'AAAA');
             return {
                 pageNumber: 1,
@@ -166,7 +166,7 @@ describe('compact DjVu checkpoints', () => {
     });
 
     it('refuses an indirect document whose index names a component outside its folder, and lists thousands', async () => {
-        const {getDjvuIndirectComponentPaths} = await import('@electron/features/djvu/main/metadata');
+        const { getDjvuIndirectComponentPaths } = await import('@electron/features/djvu/main/metadata');
         const index = join(process.cwd(), 'tests', 'fixtures', 'djvu', 'sources', 'indirect', 'index.djvu');
         runDjvuEngine.mockResolvedValueOnce({
             pageCount: 1,
@@ -188,7 +188,7 @@ describe('compact DjVu checkpoints', () => {
             pageCount: 10_000,
             sourceDpi: 300,
             isIndirect: true,
-            files: Array.from({length: 10_000}, (_, page) => {
+            files: Array.from({ length: 10_000 }, (_, page) => {
                 const name = `page-${String(page + 1).padStart(5, '0')}.djvu`;
                 return {
                     id: name,
@@ -219,13 +219,13 @@ describe('compact DjVu checkpoints', () => {
             })),
         ).rejects.toThrow('escapes its job directory');
 
-        expect(job.manifest.ranges[0]).toMatchObject({status: 'failed'});
+        expect(job.manifest.ranges[0]).toMatchObject({ status: 'failed' });
         await job.cleanup?.();
     });
 
     it('S4: retains the checkpoint consumer on unproven termination so a retry cannot delete the directory until exit proof resolves', async () => {
-        const {mainJobBroker} = await import('@electron/resources/jobBroker');
-        const {buildCompactDjvuAwarePdfFromDjvu} = await import('@electron/features/djvu/main/buildCompactDjvuAwarePdfFromDjvu');
+        const { mainJobBroker } = await import('@electron/resources/jobBroker');
+        const { buildCompactDjvuAwarePdfFromDjvu } = await import('@electron/features/djvu/main/buildCompactDjvuAwarePdfFromDjvu');
 
         tempDir = await mkdtemp(join(tmpdir(), 'compact-checkpoint-s4-test-'));
         const sourcePath = join(tempDir, 'source.djvu');
@@ -235,8 +235,8 @@ describe('compact DjVu checkpoints', () => {
         const output2 = join(tempDir, 'out-2.pdf');
         await Promise.all([
             writeFile(sourcePath, Buffer.from('AT&TFORM\x00\x00\x00\x04DJVU', 'latin1')),
-            mkdir(exportTemp1, {recursive: true}),
-            mkdir(exportTemp2, {recursive: true}),
+            mkdir(exportTemp1, { recursive: true }),
+            mkdir(exportTemp2, { recursive: true }),
         ]);
 
         const previousCapacity = mainJobBroker.getSnapshot().capacity;
@@ -253,7 +253,7 @@ describe('compact DjVu checkpoints', () => {
         let renderAttempts = 0;
 
         mocks.tryResolvePdfImageCombineHostWasmPath.mockReturnValue('/wasm/evb-pdf-image-combine-host.wasm');
-        mocks.runPdfImageCombineHostInWorker.mockImplementation(async (options: {outputPath: string}) => {
+        mocks.runPdfImageCombineHostInWorker.mockImplementation(async (options: { outputPath: string }) => {
             await writeFile(options.outputPath, '%PDF-1.4\n%%EOF\n', 'utf8');
             return {
                 outputPath: options.outputPath,
@@ -264,14 +264,14 @@ describe('compact DjVu checkpoints', () => {
             };
         });
         runDjvuEngine.mockImplementation(async (request: unknown, options?: unknown) => {
-            const req = request as {type?: string; outputPath?: string};
-            const opts = options as {onTerminationProof?: (proof: Promise<boolean>) => void} | undefined;
+            const req = request as { type?: string; outputPath?: string };
+            const opts = options as { onTerminationProof?: (proof: Promise<boolean>) => void } | undefined;
             if (req.type === 'getPageStructures') {
                 return [
                     {
                         pageNumber: 1,
                         pageBytes: 100,
-                        info: {width: 100, height: 100, dpi: 300},
+                        info: { width: 100, height: 100, dpi: 300 },
                         hasMask: false,
                         maskBytes: null,
                         background: null,
@@ -289,7 +289,7 @@ describe('compact DjVu checkpoints', () => {
                     throw markUnprovenNativeTermination(new Error('djvu worker stuck'), 'djvu worker termination not confirmed');
                 }
                 await writeFile(req.outputPath, Buffer.from('P6\n2 2\n255\n0123456789ab', 'binary'));
-                return {width: 2, height: 2, present: true};
+                return { width: 2, height: 2, present: true };
             }
             throw new Error(`Unexpected DjVu request: ${String(req.type)}`);
         });
@@ -303,7 +303,7 @@ describe('compact DjVu checkpoints', () => {
                 tempDir: exportTemp1,
                 pageCount: 1,
                 sourceDpi: 300,
-                pageSizes: [{width: 100, height: 100, dpi: 300}],
+                pageSizes: [{ width: 100, height: 100, dpi: 300 }],
                 pages: [1],
                 qualityPreset: 'balanced',
             }).then(
@@ -326,7 +326,7 @@ describe('compact DjVu checkpoints', () => {
                 tempDir: exportTemp2,
                 pageCount: 1,
                 sourceDpi: 300,
-                pageSizes: [{width: 100, height: 100, dpi: 300}],
+                pageSizes: [{ width: 100, height: 100, dpi: 300 }],
                 pages: [1],
                 qualityPreset: 'balanced',
             });

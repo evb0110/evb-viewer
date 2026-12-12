@@ -1,13 +1,13 @@
-import {randomUUID} from 'node:crypto';
-import {discardWorkspaceCheckpoint} from '@electron/workspaceCheckpointStore';
-import {cleanupWorkingCopy, openDocuments} from '@electron/file-access/documentStore';
-import type {BrowserWindow, IpcMain, IpcMainEvent} from 'electron';
-import {CORE_IPC_EVENT_CHANNELS, CORE_IPC_SEND_CHANNELS, decodeWindowCloseResponse} from '@electron/platform-ipc/coreContract';
-import {shouldResetRendererReadyOnNavigation} from '@electron/bootstrap/rendererReady';
-import type {ILogger} from '@electron/utils/createLogger';
-import type {IRawIpcRegistrationAudit} from '@electron/platform-ipc/rawIpcRegistration';
-import {onWindowClosed} from '@electron/window/onWindowClosed';
-import {runtimeConfig} from '@electron/runtimeConfig';
+import { randomUUID } from 'node:crypto';
+import { discardWorkspaceCheckpoint } from '@electron/workspaceCheckpointStore';
+import { cleanupWorkingCopy, openDocuments } from '@electron/file-access/documentStore';
+import type { BrowserWindow, IpcMain, IpcMainEvent } from 'electron';
+import { CORE_IPC_EVENT_CHANNELS, CORE_IPC_SEND_CHANNELS, decodeWindowCloseResponse } from '@electron/platform-ipc/coreContract';
+import { shouldResetRendererReadyOnNavigation } from '@electron/bootstrap/rendererReady';
+import type { ILogger } from '@electron/utils/createLogger';
+import type { IRawIpcRegistrationAudit } from '@electron/platform-ipc/rawIpcRegistration';
+import { onWindowClosed } from '@electron/window/onWindowClosed';
+import { runtimeConfig } from '@electron/runtimeConfig';
 
 // Bounds only how long the renderer may take to acknowledge a request. Once
 // acknowledged, the person's choice and its save take as long as they take;
@@ -145,16 +145,16 @@ export function attachNativeWindowCloseHandshake(window: BrowserWindow, options:
         }
 
         if (window.isDestroyed() || webContents.isDestroyed()) {
-            options.logger.warn('[window-close] Renderer approved close after the window was destroyed', {windowId: window.id});
+            options.logger.warn('[window-close] Renderer approved close after the window was destroyed', { windowId: window.id });
             return;
         }
 
-        approvedClose = {event: null};
+        approvedClose = { event: null };
         try {
             window.close();
         } catch (error) {
             approvedClose = null;
-            options.logger.warn('[window-close] Approved close failed', {windowId: window.id, errorMessage: String(error)});
+            options.logger.warn('[window-close] Approved close failed', { windowId: window.id, errorMessage: String(error) });
         }
     }
 
@@ -187,7 +187,7 @@ export function attachNativeWindowCloseHandshake(window: BrowserWindow, options:
             return;
         }
         if (window.isDestroyed() || webContents.isDestroyed()) {
-            options.logger.warn('[window-close] Renderer cannot answer a close request; keeping the window open', {windowId: window.id});
+            options.logger.warn('[window-close] Renderer cannot answer a close request; keeping the window open', { windowId: window.id });
             return;
         }
 
@@ -206,7 +206,7 @@ export function attachNativeWindowCloseHandshake(window: BrowserWindow, options:
         pendingTimeout.unref();
 
         try {
-            webContents.send(CORE_IPC_EVENT_CHANNELS.windowCloseRequest, {requestId});
+            webContents.send(CORE_IPC_EVENT_CHANNELS.windowCloseRequest, { requestId });
         } catch (error) {
             clearPendingRequest();
             options.logger.warn('[window-close] Failed to send close request; keeping the window open', {
@@ -249,7 +249,7 @@ export function attachNativeWindowCloseHandshake(window: BrowserWindow, options:
             })
             .catch((error: unknown) => {
                 // Failed discard keeps its recovery evidence and forbids byte cleanup.
-                options.logger.warn('[window-close] Could not retire window resources', {windowId, errorMessage: String(error)});
+                options.logger.warn('[window-close] Could not retire window resources', { windowId, errorMessage: String(error) });
             });
     }
 

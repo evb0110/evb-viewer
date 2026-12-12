@@ -1,7 +1,7 @@
-import {effectScope, isReactive, ref} from 'vue';
-import {describe, expect, it, vi} from 'vitest';
-import {DOCUMENT_SOURCE_SEARCH_MIN_QUERY_LENGTH} from '@contracts/search';
-import {useDocumentSearchSession} from '@app/modules/workspace-shell/composables/useDocumentSearchSession';
+import { effectScope, isReactive, ref } from 'vue';
+import { describe, expect, it, vi } from 'vitest';
+import { DOCUMENT_SOURCE_SEARCH_MIN_QUERY_LENGTH } from '@contracts/search';
+import { useDocumentSearchSession } from '@app/modules/workspace-shell/composables/useDocumentSearchSession';
 import type {
     IDocumentSearchBackend,
     IDocumentSearchRequest,
@@ -74,7 +74,7 @@ describe('useDocumentSearchSession', () => {
             {
                 startOffset: 6,
                 endOffset: 13,
-                excerpt: {match: ' hello '},
+                excerpt: { match: ' hello ' },
             },
         ]);
         expect(isReactive(harness.session.results.value[0])).toBe(false);
@@ -91,7 +91,7 @@ describe('useDocumentSearchSession', () => {
                         if (pending) {
                             return pending.promise;
                         }
-                        const allResults = Array.from({length: 561}, (_, index) => ({
+                        const allResults = Array.from({ length: 561 }, (_, index) => ({
                             ...createMatch(index === 560 ? 1 : 0, index),
                             pageMatchIndex: index === 560 ? 0 : index,
                         }));
@@ -157,7 +157,7 @@ describe('useDocumentSearchSession', () => {
                 return response.promise;
             }),
         };
-        const harness = withSession(() => useDocumentSearchSession({backend}));
+        const harness = withSession(() => useDocumentSearchSession({ backend }));
 
         harness.session.setQuery('first');
         const firstRun = harness.session.run();
@@ -183,7 +183,7 @@ describe('useDocumentSearchSession', () => {
 
     it('clears state and fences results when the document revision changes', async () => {
         const staleResponse = createDeferred<IDocumentSearchResponse>();
-        const staleRequest = {current: null as IDocumentSearchRequest | null};
+        const staleRequest = { current: null as IDocumentSearchRequest | null };
         const backend: IDocumentSearchBackend = {
             minQueryLength: 1,
             search: (request) => {
@@ -218,7 +218,7 @@ describe('useDocumentSearchSession', () => {
 
     it('reports the document-source contract minimum while no backend is attached', async () => {
         const backend = ref<IDocumentSearchBackend | null>(null);
-        const harness = withSession(() => useDocumentSearchSession({backend}));
+        const harness = withSession(() => useDocumentSearchSession({ backend }));
 
         expect(harness.session.minQueryLength.value).toBe(DOCUMENT_SOURCE_SEARCH_MIN_QUERY_LENGTH);
 

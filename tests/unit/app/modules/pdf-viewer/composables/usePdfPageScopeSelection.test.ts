@@ -1,6 +1,6 @@
-import {describe, expect, it} from 'vitest';
-import {effectScope} from 'vue';
-import {usePdfPageScopeSelection} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfPageScopeSelection';
+import { describe, expect, it } from 'vitest';
+import { effectScope } from 'vue';
+import { usePdfPageScopeSelection } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfPageScopeSelection';
 
 describe('usePdfPageScopeSelection', () => {
     it('reserves undefined for all pages and null for invalid scoped selections', () => {
@@ -64,7 +64,7 @@ describe('usePdfPageScopeSelection', () => {
 
             selection.scope.value = 'all';
             expect(selection.resolveScopedPageNumbers()).toBeUndefined();
-            expect(selection.resolveScopedPageNumbers({includeAllPages: true})).toEqual([1, 2, 3, 4, 5]);
+            expect(selection.resolveScopedPageNumbers({ includeAllPages: true })).toEqual([1, 2, 3, 4, 5]);
 
             selection.scope.value = 'even';
             expect(selection.resolveScopedPageNumbers()).toEqual([2, 4]);

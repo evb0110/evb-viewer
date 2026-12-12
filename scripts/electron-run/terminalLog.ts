@@ -1,4 +1,4 @@
-import {stripVTControlCharacters} from 'node:util';
+import { stripVTControlCharacters } from 'node:util';
 import {
     decodeLogRecord,
     formatLogRecordLine,
@@ -58,11 +58,11 @@ function colorize(part: 'time' | 'level' | 'origin' | 'data', text: string, leve
     return level === 'debug' ? `${ANSI.dim}${text}${ANSI.reset}` : text;
 }
 
-export function formatTerminalLogRecord(record: ILogRecord, options: {color?: boolean} = {}) {
+export function formatTerminalLogRecord(record: ILogRecord, options: { color?: boolean } = {}) {
     return formatLogRecordLine(record, {
         time: 'clock',
         maxDataChars: TERMINAL_MAX_DATA_CHARS,
-        ...(options.color ? {decorate: colorize} : {}),
+        ...(options.color ? { decorate: colorize } : {}),
     });
 }
 
@@ -71,7 +71,7 @@ export function printTerminalLogRecord(record: ILogRecord, minimumLevel = resolv
         return;
     }
     const stream = process.stdout;
-    stream.write(`${formatTerminalLogRecord(record, {color: shouldUseColor(stream)})}\n`);
+    stream.write(`${formatTerminalLogRecord(record, { color: shouldUseColor(stream) })}\n`);
 }
 
 export function createLogRecord(level: TLogLevel, proc: TLogProcess, scope: string, msg: string, data?: unknown): ILogRecord {
@@ -82,7 +82,7 @@ export function createLogRecord(level: TLogLevel, proc: TLogProcess, scope: stri
         proc,
         scope,
         msg,
-        ...(normalized ? {data: normalized} : {}),
+        ...(normalized ? { data: normalized } : {}),
     };
 }
 
@@ -133,7 +133,7 @@ export function consoleMessageToLogRecord(type: string, args: readonly unknown[]
     if (extra.length === 1 && isPlainObject(extra[0])) {
         data = extra[0];
     } else if (extra.length > 0) {
-        data = {args: extra};
+        data = { args: extra };
     }
 
     let scope = 'console';
@@ -214,7 +214,7 @@ export function classifyElectronStderrBlock(block: IStderrBlock): ILogRecord | n
         }
         const noisy = CHROMIUM_NOISE.some((pattern) => pattern.test(message));
         const level: TLogLevel = noisy || severity === 'INFO' || severity.startsWith('VERBOSE') ? 'debug' : 'warn';
-        return createLogRecord(level, 'electron', 'chromium', message, {source: source.replace(/\(\d+\)$/u, '')});
+        return createLogRecord(level, 'electron', 'chromium', message, { source: source.replace(/\(\d+\)$/u, '') });
     }
 
     const ipc = IPC_HANDLER_ERROR_PATTERN.exec(header);
@@ -227,8 +227,8 @@ export function classifyElectronStderrBlock(block: IStderrBlock): ILogRecord | n
         return createLogRecord('debug', 'electron', 'ipc', 'Electron reported IPC handler rejection', {
             channel: ipc[1],
             error,
-            ...(frame ? {at: frame.slice(3)} : {}),
-            ...(properties.length > 0 ? {detail: properties.map((line) => line.trim()).join(' ')} : {}),
+            ...(frame ? { at: frame.slice(3) } : {}),
+            ...(properties.length > 0 ? { detail: properties.map((line) => line.trim()).join(' ') } : {}),
         });
     }
 
@@ -240,7 +240,7 @@ export function classifyElectronStderrBlock(block: IStderrBlock): ILogRecord | n
         const frame = firstAppFrame(detail);
         return createLogRecord('debug', 'main', 'node', message, {
             warning: nodeWarning[1],
-            ...(frame ? {at: frame.slice(3)} : {}),
+            ...(frame ? { at: frame.slice(3) } : {}),
         });
     }
 
@@ -255,7 +255,7 @@ export function classifyElectronStderrBlock(block: IStderrBlock): ILogRecord | n
 
     if (header.startsWith('Error sending from webFrameMain:')) {
         return createLogRecord('warn', 'main', 'electron', header, {
-            ...(firstAppFrame(detail) ? {at: firstAppFrame(detail)!.slice(3)} : {}),
+            ...(firstAppFrame(detail) ? { at: firstAppFrame(detail)!.slice(3) } : {}),
         });
     }
 
@@ -301,7 +301,7 @@ export function createElectronOutputRecordStream(onRecord: (record: ILogRecord) 
         if (!lines) {
             return;
         }
-        const record = classifyElectronStderrBlock({lines});
+        const record = classifyElectronStderrBlock({ lines });
         if (record) {
             onRecord(record);
         }
@@ -400,7 +400,7 @@ function classifyNuxtOutputBlock(lines: readonly string[]): ILogRecord | null {
         return null;
     }
     const detail = detailLines.map((line) => line.trim()).filter((line) => line.length > 0);
-    const data = detail.length > 0 ? {detail: detail.slice(0, 8).join(' ⏎ ')} : undefined;
+    const data = detail.length > 0 ? { detail: detail.slice(0, 8).join(' ⏎ ') } : undefined;
     const levelMatch = NUXT_LEVEL_PATTERN.exec(header);
     if (/^ℹ page reload /u.test(header)) {
         return createLogRecord('info', 'launcher', 'nuxt', header.replace(/^ℹ /u, ''));

@@ -5,9 +5,9 @@ import {
     type IBrowserOcrEngineResult,
     type IOcrPassPlan,
 } from '@contracts/browserOcrEngine';
-import type {TOcrModelCode} from '@contracts/ocrLanguages';
-import {isBilevelPnm, reducePnmForReread} from '@ocr-core/ppmRaster';
-import {buildTesseractPassArgv, tesseractPassOutputPath} from '@ocr-core/tesseractRecipe';
+import type { TOcrModelCode } from '@contracts/ocrLanguages';
+import { isBilevelPnm, reducePnmForReread } from '@ocr-core/ppmRaster';
+import { buildTesseractPassArgv, tesseractPassOutputPath } from '@ocr-core/tesseractRecipe';
 
 /**
  * The exact sorted union of models a request's passes mount, keeping worker
@@ -25,7 +25,7 @@ interface ITesseractModule {
     stackRestore(pointer: number): void;
     FS: {
         mkdirTree(path: string): void;
-        writeFile(path: string, data: Uint8Array, options?: {canOwn: boolean}): void;
+        writeFile(path: string, data: Uint8Array, options?: { canOwn: boolean }): void;
         readFile(path: string): Uint8Array;
         unlink(path: string): void;
     };
@@ -116,7 +116,7 @@ export function createTesseractEngine(source: ITesseractEngineSource): ITesserac
         key: string;
         module: ITesseractModule;
         memory: WebAssembly.Memory | null;
-        log: {stderr: string};
+        log: { stderr: string };
     } | null = null;
 
     const loadEngine = () => {
@@ -158,7 +158,7 @@ export function createTesseractEngine(source: ITesseractEngineSource): ITesserac
     ) => {
         if (activeInstance?.key !== pass.initKey) {
             activeInstance = null;
-            const log = {stderr: ''};
+            const log = { stderr: '' };
             let memory: WebAssembly.Memory | null = null;
             // The factory waits for `receive` and never learns that instantiation
             // failed, so its failure settles this promise instead of stalling it.
@@ -189,7 +189,7 @@ export function createTesseractEngine(source: ITesseractEngineSource): ITesserac
             });
             module.FS.mkdirTree('/work');
             for (const code of pass.models) {
-                module.FS.writeFile(`${BROWSER_OCR_ENGINE_TESSDATA_PATH}/${code}.traineddata`, modelBytes.get(code)!, {canOwn: true});
+                module.FS.writeFile(`${BROWSER_OCR_ENGINE_TESSDATA_PATH}/${code}.traineddata`, modelBytes.get(code)!, { canOwn: true });
             }
             activeInstance = {
                 key: pass.initKey,
@@ -198,12 +198,12 @@ export function createTesseractEngine(source: ITesseractEngineSource): ITesserac
                 log,
             };
         }
-        const {module: instance, log} = activeInstance;
+        const { module: instance, log } = activeInstance;
         log.stderr = '';
         const outputPath = tesseractPassOutputPath(pass);
         // This input can serve several early-print passes, so MEMFS borrows it.
-        instance.FS.writeFile(BROWSER_OCR_ENGINE_IMAGE_PATH, image, {canOwn: true});
-        const exitCode = callTesseractMain(instance, buildTesseractPassArgv(pass, {bilevel}));
+        instance.FS.writeFile(BROWSER_OCR_ENGINE_IMAGE_PATH, image, { canOwn: true });
+        const exitCode = callTesseractMain(instance, buildTesseractPassArgv(pass, { bilevel }));
         if (exitCode !== 0) {
             throw new Error(`Tesseract exited with code ${exitCode}: ${log.stderr.trim()}`);
         }
@@ -244,13 +244,13 @@ export function createTesseractEngine(source: ITesseractEngineSource): ITesserac
                         source.observeWasmMemoryBytes?.(readActiveMemoryBytes());
                     }
                 }
-                return {passes};
+                return { passes };
             } catch (error) {
                 activeInstance = null;
                 throw error;
             }
         },
-        {getWasmMemoryBytes: readActiveMemoryBytes},
+        { getWasmMemoryBytes: readActiveMemoryBytes },
     );
     return recognize;
 }

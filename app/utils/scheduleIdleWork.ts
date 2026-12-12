@@ -15,7 +15,10 @@ export function scheduleIdleWork(work: () => void | Promise<void>, options: ISch
     };
 
     if (typeof window.requestIdleCallback === 'function') {
-        const callbackId = window.requestIdleCallback(run, options.timeoutMs === null ? undefined : {timeout: options.timeoutMs ?? 1_000});
+        const callbackId = window.requestIdleCallback(
+            run,
+            options.timeoutMs === null ? undefined : { timeout: options.timeoutMs ?? 1_000 },
+        );
         return () => {
             if (!started) {
                 window.cancelIdleCallback(callbackId);

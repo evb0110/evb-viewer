@@ -1,5 +1,5 @@
-import {parsePageNumber} from '@contracts/pageNumbers';
-import type {TPageNumber} from '@contracts/pageNumbers';
+import { parsePageNumber } from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
 
 /** Applies canonical placeholder styles resolved by the virtualization view model. */
 export function applyPagePlaceholderStyles(

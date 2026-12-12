@@ -3,9 +3,9 @@ import type {
     IScanCleanupPixelRect,
     TScanCleanupPageAlignment,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {CSSProperties} from 'vue';
-import type {IScanCleanupDragRect} from '@app/modules/scan-cleanup/composables/useScanCleanupDragTransaction';
-import type {IScanCleanupPreviewPlacement} from '@app/modules/scan-cleanup/geometry/placement';
+import type { CSSProperties } from 'vue';
+import type { IScanCleanupDragRect } from '@app/modules/scan-cleanup/composables/useScanCleanupDragTransaction';
+import type { IScanCleanupPreviewPlacement } from '@app/modules/scan-cleanup/geometry/placement';
 
 export type TScanCleanupContentHandle = 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'nw';
 

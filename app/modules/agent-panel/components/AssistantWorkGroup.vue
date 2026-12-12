@@ -7,7 +7,7 @@
             <UIcon
                 :name="ASSISTANT_WORK_ICONS[summary.state]"
                 class="work-icon"
-                :class="{'animate-spin motion-reduce:animate-none': summary.state === 'running'}"
+                :class="{ 'animate-spin motion-reduce:animate-none': summary.state === 'running' }"
             />
             <span class="work-label">{{ t(summary.labelKey) }}</span>
             <span
@@ -18,7 +18,7 @@
             <span
                 v-if="items.length > 1"
                 class="work-steps"
-                >{{ t('assistant.work.steps', {count: items.length}) }}</span
+                >{{ t('assistant.work.steps', { count: items.length }) }}</span
             >
             <UIcon
                 name="i-ph-caret-right"
@@ -35,7 +35,7 @@
                         <UIcon
                             :name="ASSISTANT_WORK_ICONS[entry.state]"
                             class="work-icon"
-                            :class="{'animate-spin motion-reduce:animate-none': entry.state === 'running'}"
+                            :class="{ 'animate-spin motion-reduce:animate-none': entry.state === 'running' }"
                         />
                         <span class="work-label">{{ t(entry.labelKey) }}</span>
                         <span
@@ -69,17 +69,17 @@
 </template>
 
 <script setup lang="ts">
-import type {IAssistantItem} from '@contracts/assistant';
+import type { IAssistantItem } from '@contracts/assistant';
 import AssistantMarkdown from '@app/modules/agent-panel/components/AssistantMarkdown.vue';
 import {
     ASSISTANT_WORK_ICONS,
     describeAssistantWorkItem,
     summarizeAssistantWork,
 } from '@app/modules/agent-panel/utils/assistantWorkPresentation';
-import {useTypedI18n} from '@app/composables/useTypedI18n';
-const {items, copiedId} = defineProps<{items: IAssistantItem[]; copiedId: string | null}>();
-const emit = defineEmits<{copy: [id: string, text: string]}>();
-const {t} = useTypedI18n();
+import { useTypedI18n } from '@app/composables/useTypedI18n';
+const { items, copiedId } = defineProps<{ items: IAssistantItem[]; copiedId: string | null }>();
+const emit = defineEmits<{ copy: [id: string, text: string] }>();
+const { t } = useTypedI18n();
 const summary = computed(() => summarizeAssistantWork(items));
 const entries = computed(() =>
     items.map((item) => ({

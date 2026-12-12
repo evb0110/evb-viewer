@@ -1,5 +1,5 @@
-import type {IWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
-import type {ITabViewSessionState} from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
+import type { IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
+import type { ITabViewSessionState } from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
 
 export function createTabViewSessionState(
     snapshot: IWorkspaceToolbarSnapshot,
@@ -7,7 +7,7 @@ export function createTabViewSessionState(
 ): ITabViewSessionState {
     return {
         surfaceMode: previousState?.surfaceMode ?? 'reader',
-        ...(previousState?.scanCleanup ? {scanCleanup: previousState.scanCleanup} : {}),
+        ...(previousState?.scanCleanup ? { scanCleanup: previousState.scanCleanup } : {}),
         currentPage: Math.max(1, Math.trunc(snapshot.currentPage)),
         zoom: snapshot.zoom,
         zoomMode: snapshot.zoomMode,

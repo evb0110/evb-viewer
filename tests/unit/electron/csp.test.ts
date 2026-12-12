@@ -1,8 +1,8 @@
-import {mkdtempSync, rmSync, writeFileSync, mkdirSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {createHash} from 'node:crypto';
-import {describe, expect, it, vi} from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     onHeadersReceived: vi.fn(),
@@ -23,11 +23,11 @@ vi.mock('electron', () => ({
         defaultSession: {
             setPermissionCheckHandler: mocks.setPermissionCheckHandler,
             setPermissionRequestHandler: mocks.setPermissionRequestHandler,
-            webRequest: {onHeadersReceived: mocks.onHeadersReceived},
+            webRequest: { onHeadersReceived: mocks.onHeadersReceived },
         },
     },
 }));
-vi.mock('@electron/config', () => ({config: mocks.config}));
+vi.mock('@electron/config', () => ({ config: mocks.config }));
 
 const {
     buildContentSecurityPolicy,
@@ -47,7 +47,7 @@ it('retries the policy installation after header registration fails in developme
     vi.resetModules();
     mocks.config.isDev = true;
     try {
-        const {setupContentSecurityPolicy: installPolicy} = await import('@electron/security/csp');
+        const { setupContentSecurityPolicy: installPolicy } = await import('@electron/security/csp');
         mocks.onHeadersReceived.mockImplementationOnce(() => {
             throw new Error('Header registration failed');
         });
@@ -71,7 +71,7 @@ function parseCsp(csp: string) {
 describe('buildContentSecurityPolicy', () => {
     it('allows only hashed inline script elements and WASM eval in production', () => {
         const bootstrapHash = createInlineScriptCspHash('window.__NUXT__={};');
-        const directives = parseCsp(buildContentSecurityPolicy(false, {inlineScriptHashes: [bootstrapHash, 'not-a-csp-hash']}));
+        const directives = parseCsp(buildContentSecurityPolicy(false, { inlineScriptHashes: [bootstrapHash, 'not-a-csp-hash'] }));
 
         // 'wasm-unsafe-eval' stays enabled in production because renderer
         // workers compile the bundled Rust PDF and image WebAssembly modules on
@@ -111,7 +111,7 @@ describe('buildContentSecurityPolicy', () => {
             const expectedHash = createInlineScriptCspHash('globalThis.__NUXT__={retry:true};');
             expect(firstPolicy).not.toContain(expectedHash);
 
-            mkdirSync(join(tempRoot, 'electron'), {recursive: true});
+            mkdirSync(join(tempRoot, 'electron'), { recursive: true });
             writeFileSync(join(tempRoot, 'electron', 'index.html'), '<script>globalThis.__NUXT__={retry:true};</script>');
 
             const secondPolicy = await resolveProductionContentSecurityPolicy(tempRoot);
@@ -129,40 +129,40 @@ describe('buildContentSecurityPolicy', () => {
         expect(requestHandler).toBeTypeOf('function');
 
         expect(
-            checkHandler?.({getURL: () => 'evb-viewer://app/electron'}, 'clipboard-read', 'evb-viewer://app', {
+            checkHandler?.({ getURL: () => 'evb-viewer://app/electron' }, 'clipboard-read', 'evb-viewer://app', {
                 isMainFrame: true,
                 requestingUrl: 'evb-viewer://app/electron',
             }),
         ).toBe(true);
         expect(
-            checkHandler?.({getURL: () => 'evb-viewer://app/electron'}, 'clipboard-sanitized-write', 'evb-viewer://app', {
+            checkHandler?.({ getURL: () => 'evb-viewer://app/electron' }, 'clipboard-sanitized-write', 'evb-viewer://app', {
                 isMainFrame: false,
                 requestingUrl: 'evb-viewer://app/electron',
             }),
         ).toBe(false);
         expect(
-            checkHandler?.({getURL: () => 'https://untrusted.example/'}, 'clipboard-read', 'https://untrusted.example', {
+            checkHandler?.({ getURL: () => 'https://untrusted.example/' }, 'clipboard-read', 'https://untrusted.example', {
                 isMainFrame: true,
                 requestingUrl: 'https://untrusted.example/',
             }),
         ).toBe(false);
 
         const trustedClipboardCallback = vi.fn();
-        requestHandler?.({getURL: () => 'evb-viewer://app/electron'}, 'clipboard-sanitized-write', trustedClipboardCallback, {
+        requestHandler?.({ getURL: () => 'evb-viewer://app/electron' }, 'clipboard-sanitized-write', trustedClipboardCallback, {
             isMainFrame: true,
             requestingUrl: 'evb-viewer://app/electron',
         });
         expect(trustedClipboardCallback).toHaveBeenCalledWith(true);
 
         const trustedClipboardReadCallback = vi.fn();
-        requestHandler?.({getURL: () => 'evb-viewer://app/electron'}, 'clipboard-read', trustedClipboardReadCallback, {
+        requestHandler?.({ getURL: () => 'evb-viewer://app/electron' }, 'clipboard-read', trustedClipboardReadCallback, {
             isMainFrame: true,
             requestingUrl: 'evb-viewer://app/electron',
         });
         expect(trustedClipboardReadCallback).toHaveBeenCalledWith(true);
 
         const deniedMediaCallback = vi.fn();
-        requestHandler?.({getURL: () => 'evb-viewer://app/electron'}, 'media', deniedMediaCallback, {
+        requestHandler?.({ getURL: () => 'evb-viewer://app/electron' }, 'media', deniedMediaCallback, {
             isMainFrame: true,
             requestingUrl: 'evb-viewer://app/electron',
         });
@@ -182,16 +182,16 @@ describe('buildContentSecurityPolicy', () => {
         vi.resetModules();
         mocks.config.isDev = true;
         try {
-            const {setupContentSecurityPolicy: installDevPolicy} = await import('@electron/security/csp');
+            const { setupContentSecurityPolicy: installDevPolicy } = await import('@electron/security/csp');
             installDevPolicy();
             const devHeadersListener = mocks.onHeadersReceived.mock.calls.at(-1)?.[0];
             expect(devHeadersListener).toBeTypeOf('function');
 
             const trustedCallback = vi.fn();
-            devHeadersListener?.({url: 'evb-viewer://app/electron'}, trustedCallback);
+            devHeadersListener?.({ url: 'evb-viewer://app/electron' }, trustedCallback);
             expect(trustedCallback.mock.calls[0]?.[0]?.responseHeaders?.['Content-Security-Policy']?.[0]).toContain("'unsafe-inline'");
 
-            const pdfHeaders = {'Content-Type': ['application/pdf']};
+            const pdfHeaders = { 'Content-Type': ['application/pdf'] };
             const pdfCallback = vi.fn();
             devHeadersListener?.(
                 {
@@ -200,13 +200,13 @@ describe('buildContentSecurityPolicy', () => {
                 },
                 pdfCallback,
             );
-            expect(pdfCallback).toHaveBeenCalledWith({responseHeaders: pdfHeaders});
+            expect(pdfCallback).toHaveBeenCalledWith({ responseHeaders: pdfHeaders });
 
             const noHeadersCallback = vi.fn();
-            devHeadersListener?.({url: 'file:///tmp/document-without-headers.pdf'}, noHeadersCallback);
+            devHeadersListener?.({ url: 'file:///tmp/document-without-headers.pdf' }, noHeadersCallback);
             expect(noHeadersCallback).toHaveBeenCalledWith({});
 
-            const extensionHeaders = {'Content-Security-Policy': ["script-src 'self'; object-src *"]};
+            const extensionHeaders = { 'Content-Security-Policy': ["script-src 'self'; object-src *"] };
             const extensionCallback = vi.fn();
             devHeadersListener?.(
                 {
@@ -215,7 +215,7 @@ describe('buildContentSecurityPolicy', () => {
                 },
                 extensionCallback,
             );
-            expect(extensionCallback).toHaveBeenCalledWith({responseHeaders: extensionHeaders});
+            expect(extensionCallback).toHaveBeenCalledWith({ responseHeaders: extensionHeaders });
         } finally {
             mocks.config.isDev = false;
         }

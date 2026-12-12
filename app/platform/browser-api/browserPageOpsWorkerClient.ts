@@ -1,4 +1,4 @@
-import {createWasmIdentityObserver} from '@app/platform/browser/wasmEngineIdentity';
+import { createWasmIdentityObserver } from '@app/platform/browser/wasmEngineIdentity';
 import type {
     IBrowserPageOpsWorkerRequest,
     IBrowserPageOpsWorkerRequestMap,
@@ -6,13 +6,13 @@ import type {
     TBrowserPageOpsWorkerRequest,
     TBrowserPageOpsWorkerRequestType,
 } from '@contracts/browserPageOpsWorker';
-import {BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS, isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
-import {isMatchingPdfViewerDataResult, type TPdfViewerData} from '@contracts/pdfViewerData';
-import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
-import {PDF_PAGE_OPS_WASM_PATH} from '@app/platform/browser/pdfPageEngine';
-import {stopPrefetchingBrowserPdfOpenEngines} from '@app/platform/browser-api/warmBrowserPdfOpenEngines';
-import {settleBrowserWorkerResult} from '@app/platform/browser-api/settleBrowserWorkerResult';
-import type {IPendingBrowserWorkerRequest} from '@app/platform/browser-api/settleBrowserWorkerResult';
+import { BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS, isBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
+import { isMatchingPdfViewerDataResult, type TPdfViewerData } from '@contracts/pdfViewerData';
+import { toTransferableUint8Array } from '@app/platform/browser/toTransferableUint8Array';
+import { PDF_PAGE_OPS_WASM_PATH } from '@app/platform/browser/pdfPageEngine';
+import { stopPrefetchingBrowserPdfOpenEngines } from '@app/platform/browser-api/warmBrowserPdfOpenEngines';
+import { settleBrowserWorkerResult } from '@app/platform/browser-api/settleBrowserWorkerResult';
+import type { IPendingBrowserWorkerRequest } from '@app/platform/browser-api/settleBrowserWorkerResult';
 import {
     attachBrowserWorkerFailureReceipt,
     BrowserWorkerClient,
@@ -20,13 +20,13 @@ import {
     BrowserWorkerResetError,
     canUseBrowserWorker,
 } from '@app/platform/browser-api/browserWorkerClient';
-import {runWithBrowserWorkerAdmission, type TBrowserHeavyWorkerPriority} from '@app/platform/browser-api/browserWorkerAdmission';
-import {BrowserPageOpsWorkerUnavailableError} from '@app/platform/browser-api/browserPageOpsWorkerUnavailableError';
-import {getErrorMessage} from '@app/utils/error';
-import {yieldToBrowser} from '@app/utils/yieldToBrowser';
-import {tryRunBrowserPageOpsWithWasm, type THostFileWriterType} from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
-import {isAbortError} from '@contracts/isAbortError';
-import {WasmJob} from '@wasm-runtime/wasmJobTelemetry';
+import { runWithBrowserWorkerAdmission, type TBrowserHeavyWorkerPriority } from '@app/platform/browser-api/browserWorkerAdmission';
+import { BrowserPageOpsWorkerUnavailableError } from '@app/platform/browser-api/browserPageOpsWorkerUnavailableError';
+import { getErrorMessage } from '@app/utils/error';
+import { yieldToBrowser } from '@app/utils/yieldToBrowser';
+import { tryRunBrowserPageOpsWithWasm, type THostFileWriterType } from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
+import { isAbortError } from '@contracts/isAbortError';
+import { WasmJob } from '@wasm-runtime/wasmJobTelemetry';
 import * as v from 'valibot';
 
 const BROWSER_PAGE_OPS_WORKER_IDLE_TTL_MS = 15_000;
@@ -38,7 +38,7 @@ const DESKTOP_NATIVE_PAGE_OP_TIMEOUT_MS = 2 * 60 * 1000;
 const ENGINE_DEADLINE_MS_PER_MIB = 1000;
 const WORKER_INPUT_COPY_CHUNK_BYTES = 512 * 1024;
 
-export {BrowserPageOpsWorkerUnavailableError} from '@app/platform/browser-api/browserPageOpsWorkerUnavailableError';
+export { BrowserPageOpsWorkerUnavailableError } from '@app/platform/browser-api/browserPageOpsWorkerUnavailableError';
 
 function reportWorkerFailure(error: Error) {
     return attachBrowserWorkerFailureReceipt(error, 'RENDERER_PDF_PAGE_OPERATION_FAILED', 'browser-page-ops-worker-parent');
@@ -87,7 +87,7 @@ async function buildWorkerRequestWithTransfers(
             return {
                 request: {
                     ...request,
-                    payload: {source: transferableSource},
+                    payload: { source: transferableSource },
                 },
                 transfer,
             };
@@ -184,7 +184,7 @@ function createBrowserPageOpsWorkerClient() {
             try {
                 // The worker downloads the engine itself, so a download started ahead of an open gives it the network.
                 stopPrefetchingBrowserPdfOpenEngines();
-                return new Worker(new URL('./browserPageOps.worker.ts', import.meta.url), {type: 'module'});
+                return new Worker(new URL('./browserPageOps.worker.ts', import.meta.url), { type: 'module' });
             } catch (error) {
                 throw reportWorkerFailure(new BrowserPageOpsWorkerUnavailableError(getErrorMessage(error)));
             }
@@ -228,7 +228,7 @@ async function runAdmittedPageOperation<TResult>(
         async () => {
             const requestId = pageOpsWorkerOwner.createRequestId();
             const abort = () => pageOpsWorkerOwner.cancel(requestId, abortErrorFromSignal(signal!));
-            signal?.addEventListener('abort', abort, {once: true});
+            signal?.addEventListener('abort', abort, { once: true });
             try {
                 // An operation aborted or reset during a yield starts no more work.
                 return await pageOpsWorkerOwner.run(
@@ -244,8 +244,8 @@ async function runAdmittedPageOperation<TResult>(
                             }
                         }),
                     {
-                        ...(affinityKey === undefined ? {} : {affinityKey}),
-                        ...(preferWorker === undefined ? {} : {preferWorker}),
+                        ...(affinityKey === undefined ? {} : { affinityKey }),
+                        ...(preferWorker === undefined ? {} : { preferWorker }),
                     },
                 );
             } finally {
@@ -298,14 +298,14 @@ async function runBrowserPageOpsWorkerRequestWithClient<K extends TBrowserPageOp
         id: requestId,
         type,
         payload,
-        ...(options.tileRenderId ? {tileRenderId: options.tileRenderId} : {}),
-        ...(options.onEngineIdentity ? {requireEngineIdentity: true} : {}),
+        ...(options.tileRenderId ? { tileRenderId: options.tileRenderId } : {}),
+        ...(options.onEngineIdentity ? { requireEngineIdentity: true } : {}),
     } as IBrowserPageOpsWorkerRequest<K>;
 
     if (options.signal?.aborted) {
         throw abortErrorFromSignal(options.signal);
     }
-    const {job} = options;
+    const { job } = options;
     job?.end('queueMs');
     const worker = client.getWorker();
 
@@ -336,7 +336,7 @@ async function runBrowserPageOpsWorkerRequestWithClient<K extends TBrowserPageOp
                     if (settled) {
                         return false;
                     }
-                    const decoded = v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS[type], value, {abortEarly: true});
+                    const decoded = v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS[type], value, { abortEarly: true });
                     if (!decoded.success) {
                         return false;
                     }
@@ -368,8 +368,8 @@ async function runBrowserPageOpsWorkerRequestWithClient<K extends TBrowserPageOp
         );
 
         if (options.signal) {
-            const handleAbort = () => client.cancelPendingRequest(request.id, abortErrorFromSignal(options.signal!), {resetWorker: true});
-            options.signal.addEventListener('abort', handleAbort, {once: true});
+            const handleAbort = () => client.cancelPendingRequest(request.id, abortErrorFromSignal(options.signal!), { resetWorker: true });
+            options.signal.addEventListener('abort', handleAbort, { once: true });
             removeAbortListener = () => options.signal?.removeEventListener('abort', handleAbort);
             if (options.signal.aborted) {
                 handleAbort();
@@ -426,7 +426,7 @@ async function runBrowserPageOpsWithoutWorker<K extends TBrowserPageOpsWorkerReq
     type: K,
     payload: IBrowserPageOpsWorkerRequestMap[K],
     yieldAdmitted: () => Promise<void>,
-    {requireWorker = false, onEngineIdentity}: Pick<IRunBrowserPageOpsWorkerRequestOptions, 'requireWorker' | 'onEngineIdentity'>,
+    { requireWorker = false, onEngineIdentity }: Pick<IRunBrowserPageOpsWorkerRequestOptions, 'requireWorker' | 'onEngineIdentity'>,
 ): Promise<IBrowserPageOpsWorkerResultMap[K]> {
     if (type === 'textBoxAppearance') {
         throw new BrowserPageOpsWorkerUnavailableError('Text appearance generation requires a worker');
@@ -469,7 +469,7 @@ function closeScanCleanupSessionHolders(
     payload: IBrowserPageOpsWorkerRequestMap['inspectScanCleanupPdf'],
     options: IPageOpsJobOptions,
 ): Promise<IBrowserPageOpsWorkerResultMap['inspectScanCleanupPdf']> {
-    const {signal} = options;
+    const { signal } = options;
     if (signal?.aborted) {
         return Promise.reject(abortErrorFromSignal(signal));
     }
@@ -477,7 +477,7 @@ function closeScanCleanupSessionHolders(
     scanCleanupSessionHolders.delete(closeSessionKey);
     const targetWorkers = holders ? [...holders] : [];
     if (targetWorkers.length === 0) {
-        return Promise.resolve({pageCount: 0, pages: []});
+        return Promise.resolve({ pageCount: 0, pages: [] });
     }
     // Close already-idle holders first so we do not stall behind a busy unrelated operation.
     targetWorkers.sort((left, right) => {
@@ -496,7 +496,7 @@ function closeScanCleanupSessionHolders(
         async () => {
             let firstError: unknown;
             let hasError = false;
-            let lastResult: IBrowserPageOpsWorkerResultMap['inspectScanCleanupPdf'] = {pageCount: 0, pages: []};
+            let lastResult: IBrowserPageOpsWorkerResultMap['inspectScanCleanupPdf'] = { pageCount: 0, pages: [] };
             for (const targetWorker of targetWorkers) {
                 if (signal?.aborted) {
                     throw abortErrorFromSignal(signal);
@@ -507,7 +507,7 @@ function closeScanCleanupSessionHolders(
                 }
                 const requestId = pageOpsWorkerOwner.createRequestId();
                 const abort = () => pageOpsWorkerOwner.cancel(requestId, abortErrorFromSignal(signal!));
-                signal?.addEventListener('abort', abort, {once: true});
+                signal?.addEventListener('abort', abort, { once: true });
                 try {
                     lastResult = await pageOpsWorkerOwner.run(
                         requestId,
@@ -520,7 +520,7 @@ function closeScanCleanupSessionHolders(
                                 throw new BrowserWorkerResetError();
                             }
                             if (client.getCurrentWorker() !== targetWorker) {
-                                return {pageCount: 0, pages: []};
+                                return { pageCount: 0, pages: [] };
                             }
                             if (client.affinityKey === closeSessionKey) {
                                 client.affinityKey = null;
@@ -530,7 +530,7 @@ function closeScanCleanupSessionHolders(
                                 preserveInputOwnership: !options.transferInput,
                             });
                         },
-                        {targetClient},
+                        { targetClient },
                     );
                 } catch (error) {
                     if (signal?.aborted) {
@@ -554,7 +554,7 @@ function closeScanCleanupSessionHolders(
 
 // Blob identity survives only on this side of structured clone. Reuse the
 // first request's id for the same source on the same worker during this render.
-const tileRenders = new WeakMap<AbortSignal, {source: Blob; worker: Worker; id: number; release: () => void}>();
+const tileRenders = new WeakMap<AbortSignal, { source: Blob; worker: Worker; id: number; release: () => void }>();
 
 function bindTileRender(signal: AbortSignal, source: Blob, client: BrowserWorkerClient<IPendingBrowserWorkerRequest>, requestId: number) {
     const current = tileRenders.get(signal);
@@ -567,11 +567,11 @@ function bindTileRender(signal: AbortSignal, source: Blob, client: BrowserWorker
         signal.removeEventListener('abort', release);
         tileRenders.delete(signal);
         if (client.getCurrentWorker() === worker) {
-            client.postControlMessage({type: 'releaseTileRender', id: requestId});
+            client.postControlMessage({ type: 'releaseTileRender', id: requestId });
         }
     };
-    tileRenders.set(signal, {source, worker, id: requestId, release});
-    signal.addEventListener('abort', release, {once: true});
+    tileRenders.set(signal, { source, worker, id: requestId, release });
+    signal.addEventListener('abort', release, { once: true });
     return requestId;
 }
 
@@ -580,7 +580,7 @@ function runAdmittedBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerR
     payload: IBrowserPageOpsWorkerRequestMap[K],
     options: IPageOpsJobOptions,
 ): Promise<IBrowserPageOpsWorkerResultMap[K]> {
-    const {signal} = options;
+    const { signal } = options;
     const inspectPayload =
         type === 'inspectScanCleanupPdf' ? (payload as IBrowserPageOpsWorkerRequestMap['inspectScanCleanupPdf']) : undefined;
     if (inspectPayload?.closeSession !== undefined) {
@@ -625,7 +625,7 @@ function runAdmittedBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerR
                 recordScanCleanupSessionHolder(openSessionKey, client, client.getWorker());
             }
             if (tileSignal) {
-                const {source, request} = payload as IBrowserPageOpsWorkerRequestMap['decodePageImage'];
+                const { source, request } = payload as IBrowserPageOpsWorkerRequestMap['decodePageImage'];
                 if (!('resource' in request)) {
                     options.tileRenderId = bindTileRender(tileSignal, source, client, requestId);
                 }
@@ -648,7 +648,7 @@ export function runBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerRe
 ): Promise<IBrowserPageOpsWorkerResultMap[K]> {
     const job = new WasmJob('page-ops', 'browser');
     job.begin('queueMs');
-    const pending = runBrowserPageOpsJob(type, payload, {...options, job});
+    const pending = runBrowserPageOpsJob(type, payload, { ...options, job });
     void pending.then(
         (data) => job.finish(job.didTrap ? 'trap' : isBrowserPageOpsWasmFailure(data) ? 'native-error' : 'ok'),
         (error: unknown) => job.finish(job.failureOutcome(options.signal?.aborted || isAbortError(error) ? 'canceled' : 'worker-exit')),

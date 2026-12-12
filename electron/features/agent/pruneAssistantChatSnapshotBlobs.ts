@@ -1,7 +1,7 @@
-import type {Dirent} from 'fs';
-import {readFile, readdir, rm} from 'fs/promises';
-import {join} from 'path';
-import {isErrnoException} from '@contracts/runtimeGuards';
+import type { Dirent } from 'fs';
+import { readFile, readdir, rm } from 'fs/promises';
+import { join } from 'path';
+import { isErrnoException } from '@contracts/runtimeGuards';
 
 interface IAssistantChatSnapshotReference {
     type: 'session-snapshot-ref';
@@ -12,8 +12,8 @@ function isSnapshotReference(value: unknown): value is IAssistantChatSnapshotRef
     return (
         typeof value === 'object' &&
         value !== null &&
-        (value as {type?: unknown}).type === 'session-snapshot-ref' &&
-        typeof (value as {blobFile?: unknown}).blobFile === 'string'
+        (value as { type?: unknown }).type === 'session-snapshot-ref' &&
+        typeof (value as { blobFile?: unknown }).blobFile === 'string'
     );
 }
 
@@ -51,7 +51,7 @@ async function collectAssistantChatSnapshotBlobReferences(directories: readonly 
     for (const directory of directories) {
         let entries;
         try {
-            entries = await readdir(directory, {withFileTypes: true});
+            entries = await readdir(directory, { withFileTypes: true });
         } catch (error) {
             if (isMissingPathError(error)) {
                 continue;
@@ -85,7 +85,7 @@ export default async function pruneAssistantChatSnapshotBlobs(
     const referencedBlobFiles = await collectAssistantChatSnapshotBlobReferences(directories, parseRecord);
     let entries;
     try {
-        entries = await readdir(blobsDir, {withFileTypes: true});
+        entries = await readdir(blobsDir, { withFileTypes: true });
     } catch (error) {
         if (isMissingPathError(error)) {
             return;
@@ -98,7 +98,7 @@ export default async function pruneAssistantChatSnapshotBlobs(
         }
         const filePath = join(blobsDir, entry.name);
         try {
-            await rm(filePath, {force: true});
+            await rm(filePath, { force: true });
         } catch (error) {
             if (!isMissingPathError(error)) {
                 reportSnapshotBlobPruneError(filePath, error, onError);

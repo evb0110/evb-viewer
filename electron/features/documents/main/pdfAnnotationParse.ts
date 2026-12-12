@@ -1,21 +1,25 @@
-import {createReadStream} from 'node:fs';
-import {lstat, mkdtemp, readdir, rm, stat} from 'node:fs/promises';
-import {join} from 'node:path';
-import type {IPdfAnnotationParseOptions, IPdfAnnotationParseResult} from '@contracts/pdfAnnotationParseTypes';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {PDF_ANNOTATION_PARSE_MAX_ENTRIES, PDF_ANNOTATION_PARSE_MAX_LINE_BYTES} from '@contracts/pdfAnnotationParseTypes';
-import {createStaleRevisionError} from '@contracts/documentMutationErrors';
-import {parseDocumentRevisionToken} from '@contracts/documentRevision';
-import {PDF_ANNOTATION_PARSE_ENTRY_SCHEMA, PDF_ANNOTATION_PARSE_SIDECAR_HEADER_SCHEMA} from '@contracts/pdfAnnotationParseSchemas';
+import { createReadStream } from 'node:fs';
+import { lstat, mkdtemp, readdir, rm, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { IPdfAnnotationParseOptions, IPdfAnnotationParseResult } from '@contracts/pdfAnnotationParseTypes';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { PDF_ANNOTATION_PARSE_MAX_ENTRIES, PDF_ANNOTATION_PARSE_MAX_LINE_BYTES } from '@contracts/pdfAnnotationParseTypes';
+import { createStaleRevisionError } from '@contracts/documentMutationErrors';
+import { parseDocumentRevisionToken } from '@contracts/documentRevision';
+import { PDF_ANNOTATION_PARSE_ENTRY_SCHEMA, PDF_ANNOTATION_PARSE_SIDECAR_HEADER_SCHEMA } from '@contracts/pdfAnnotationParseSchemas';
 import * as v from 'valibot';
-import type {IDocumentsSenderIdContext} from '@electron/features/documents/documentsContexts';
-import {resolveExistingReadablePdfPath} from '@electron/features/documents/main/documentFilePathResolution';
-import {assertWorkingCopyRevisionCurrent, getWorkingCopyRevision, runWithWorkingCopyReadBacking} from '@electron/file-access/documentStore';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {runNativePdfRead} from '@electron/features/documents/main/nativePdfMetadata';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {createLogger} from '@electron/utils/createLogger';
+import type { IDocumentsSenderIdContext } from '@electron/features/documents/documentsContexts';
+import { resolveExistingReadablePdfPath } from '@electron/features/documents/main/documentFilePathResolution';
+import {
+    assertWorkingCopyRevisionCurrent,
+    getWorkingCopyRevision,
+    runWithWorkingCopyReadBacking,
+} from '@electron/file-access/documentStore';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
+import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { runNativePdfRead } from '@electron/features/documents/main/nativePdfMetadata';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { createLogger } from '@electron/utils/createLogger';
 
 const PARSE_DIRECTORY_PREFIX = 'pdf-annotation-parse-';
 const PARSE_FILE_NAME = 'annotations.jsonl';
@@ -26,7 +30,7 @@ const PARSE_MODIFIED_AT = 'D:19700101000000Z';
 const logger = createLogger('pdf-annotation-parse');
 
 function decodeHeader(value: unknown, pageIndices: readonly number[] | undefined) {
-    const header = v.safeParse(PDF_ANNOTATION_PARSE_SIDECAR_HEADER_SCHEMA, value, {abortEarly: true});
+    const header = v.safeParse(PDF_ANNOTATION_PARSE_SIDECAR_HEADER_SCHEMA, value, { abortEarly: true });
     if (!header.success) {
         throw new Error(`PDF annotation parse sidecar has an unsupported header: ${v.summarize(header.issues)}`);
     }
@@ -45,11 +49,11 @@ const chunkSchema = v.strictObject({
 
 // Frame by bytes before decoding UTF-8. A line can span many stream reads.
 async function* readAnnotationLines(path: string, signal: AbortSignal) {
-    const {size} = await stat(path, {bigint: true});
+    const { size } = await stat(path, { bigint: true });
     if (size > BigInt(Number.MAX_SAFE_INTEGER)) {
         throw new Error('PDF annotation parse sidecar exceeds the safe offset range');
     }
-    const stream = createReadStream(path, {signal});
+    const stream = createReadStream(path, { signal });
     let parts: Buffer[] = [];
     let length = 0;
     for await (const chunk of stream) {
@@ -93,13 +97,13 @@ async function readAnnotations(path: string, pageIndices: readonly number[] | un
         try {
             value = JSON.parse(line.toString('utf8'));
         } catch (error) {
-            throw new Error('PDF annotation parse sidecar contains invalid JSON', {cause: error});
+            throw new Error('PDF annotation parse sidecar contains invalid JSON', { cause: error });
         }
         if (pageCount === undefined) {
             pageCount = decodeHeader(value, pageIndices);
             continue;
         }
-        const {chunkIndex, entries} = v.parse(chunkSchema, value, {abortEarly: true});
+        const { chunkIndex, entries } = v.parse(chunkSchema, value, { abortEarly: true });
         if (chunkIndex !== expectedChunkIndex++) {
             throw new Error('PDF annotation parse sidecar chunks are out of order');
         }
@@ -117,7 +121,7 @@ async function readAnnotations(path: string, pageIndices: readonly number[] | un
     if (pageCount === undefined) {
         throw new Error('PDF annotation parse sidecar is empty');
     }
-    return {pageCount, entities, foreign};
+    return { pageCount, entities, foreign };
 }
 
 /** Streams the parsed annotations of `inputPath` (only `pages` when given) into the sidecar at `outputPath`. */
@@ -128,7 +132,7 @@ async function runParseNative(inputPath: string, outputPath: string, signal: Abo
     }
     await runDesktopPageOpsWasm(
         nativePath,
-        {kind: 'parseAnnotations', inputPath, outputPath, modifiedAt: PARSE_MODIFIED_AT, ...(pages === undefined ? {} : {pages})},
+        { kind: 'parseAnnotations', inputPath, outputPath, modifiedAt: PARSE_MODIFIED_AT, ...(pages === undefined ? {} : { pages }) },
         {
             timeoutMs: PARSE_NATIVE_TIMEOUT_MS,
             commandLabel: 'evb-pdf-page-ops(parse-annotations)',
@@ -171,13 +175,13 @@ export async function parsePdfAnnotations(
             try {
                 signal.throwIfAborted();
                 const sidecarPath = join(directory, PARSE_FILE_NAME);
-                const {pageIndices} = options;
+                const { pageIndices } = options;
                 // The page tool reads one-based page numbers.
                 const pages = pageIndices?.map((index) => index + 1);
                 await runWithWorkingCopyReadBacking(
                     resolvedPath,
                     (physicalPath) => runParseNative(physicalPath, sidecarPath, signal, cancelGroup, pages),
-                    context.senderId === undefined ? {} : {ownerWebContentsId: context.senderId},
+                    context.senderId === undefined ? {} : { ownerWebContentsId: context.senderId },
                 );
                 signal.throwIfAborted();
                 await assertWorkingCopyRevisionCurrent(resolvedPath, expectedRevisionToken);
@@ -186,12 +190,12 @@ export async function parsePdfAnnotations(
                 signal.throwIfAborted();
                 return {
                     documentRevisionToken: expectedRevisionToken,
-                    ...(pageIndices === undefined ? {} : {pageIndices: [...pageIndices]}),
+                    ...(pageIndices === undefined ? {} : { pageIndices: [...pageIndices] }),
                     ...parsed,
                 };
             } finally {
-                await rm(directory, {force: true, recursive: true}).catch((error: unknown) => {
-                    logger.warn('Failed to remove PDF annotation parse sidecar', {error: String(error)});
+                await rm(directory, { force: true, recursive: true }).catch((error: unknown) => {
+                    logger.warn('Failed to remove PDF annotation parse sidecar', { error: String(error) });
                 });
                 activeDirectories.delete(directory);
             }
@@ -228,7 +232,7 @@ export async function sweepStalePdfAnnotationParseArtifacts(maxAgeMs = PARSE_DEF
             });
             deletedCount += 1;
         } catch (error) {
-            logger.warn('Failed to sweep stale PDF annotation parse artifact', {directoryPath, error: String(error)});
+            logger.warn('Failed to sweep stale PDF annotation parse artifact', { directoryPath, error: String(error) });
         }
     }
     return deletedCount;

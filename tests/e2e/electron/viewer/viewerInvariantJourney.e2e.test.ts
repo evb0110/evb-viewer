@@ -1,11 +1,11 @@
-import {describe, expect, it} from 'vitest';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {createMultiPageTextFixturePdf} from '@tests/e2e/electron/helpers/fixtures';
-import {clickVisibleToolbarButton, openPdfInApp, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
-import {createStickyNoteWithPointer, createTextMarkupWithPointer} from '@tests/e2e/electron/helpers/viewerAnnotations';
-import {evaluateInPage, waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {wheelPdfViewportAndWaitForSettlement} from '@tests/e2e/electron/helpers/viewerVirtualizationContract';
-import {assertViewerInvariants} from '@tests/e2e/electron/helpers/viewerInvariants';
+import { describe, expect, it } from 'vitest';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { createMultiPageTextFixturePdf } from '@tests/e2e/electron/helpers/fixtures';
+import { clickVisibleToolbarButton, openPdfInApp, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
+import { createStickyNoteWithPointer, createTextMarkupWithPointer } from '@tests/e2e/electron/helpers/viewerAnnotations';
+import { evaluateInPage, waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import { wheelPdfViewportAndWaitForSettlement } from '@tests/e2e/electron/helpers/viewerVirtualizationContract';
+import { assertViewerInvariants } from '@tests/e2e/electron/helpers/viewerInvariants';
 
 /**
  * One composed reading session, driven by trusted input for every action under
@@ -22,7 +22,7 @@ const WHEEL_DOWN_DELTA_PX = 2_400;
 const RESIZED_WIDTH_PX = 1_180;
 const RESIZED_HEIGHT_PX = 820;
 
-const sessionFixture = createElectronE2ESessionFixture({sessionName: 'e2e-viewer-invariants'});
+const sessionFixture = createElectronE2ESessionFixture({ sessionName: 'e2e-viewer-invariants' });
 
 async function readToolbarPageFromScreen(page: Parameters<typeof evaluateInPage>[0]) {
     return evaluateInPage(page, () => {
@@ -76,7 +76,7 @@ async function clickFirstTabOnScreen(page: Parameters<typeof evaluateInPage>[0])
 describe('viewer invariant journey', () => {
     it('holds the user-level viewer invariants through a composed reading session', async () => {
         const session = sessionFixture.getSession();
-        const {page} = session;
+        const { page } = session;
 
         const firstPdf = await createMultiPageTextFixturePdf('invariant-journey.pdf', JOURNEY_PAGE_COUNT);
         await openPdfInApp(page, firstPdf, OPEN_TIMEOUT_MS);
@@ -84,7 +84,7 @@ describe('viewer invariant journey', () => {
         await assertViewerInvariants(page, {
             checkpoint: 'document open and laid out',
             documentWellFormed: true,
-            requirePresent: {pageIndicator: true},
+            requirePresent: { pageIndicator: true },
             requireRan: ['R1-toolbar-page-visible', 'C2-renderer-diagnostics-clean'],
         });
 
@@ -96,13 +96,13 @@ describe('viewer invariant journey', () => {
         await waitForFunctionInPage(
             page,
             (expectedWidth: number) => Math.abs(window.innerWidth - expectedWidth) < 2,
-            {timeout: 20_000},
+            { timeout: 20_000 },
             RESIZED_WIDTH_PX,
         );
         await assertViewerInvariants(page, {
             checkpoint: 'after a real window resize',
             documentWellFormed: true,
-            requirePresent: {pageIndicator: true},
+            requirePresent: { pageIndicator: true },
             requireRan: ['R1-toolbar-page-visible'],
         });
         expect(Date.now() - resizeStartedAt, 'a real window resize keeps the viewer unquiet for 500 ms').toBeGreaterThanOrEqual(500);
@@ -136,7 +136,7 @@ describe('viewer invariant journey', () => {
             },
             1,
         );
-        await waitForFunctionInPage(page, () => document.querySelector('.note-window') !== null, {timeout: 30_000});
+        await waitForFunctionInPage(page, () => document.querySelector('.note-window') !== null, { timeout: 30_000 });
         const noteAnnotationId = await evaluateInPage(
             page,
             () => document.querySelector('.note-window')?.getAttribute('data-annotation-id') ?? null,
@@ -170,7 +170,7 @@ describe('viewer invariant journey', () => {
             checkpoint: 'after a real wheel scroll down',
             documentWellFormed: true,
             requireNavigationIdle: true,
-            requirePresent: {pageIndicator: true},
+            requirePresent: { pageIndicator: true },
             requireRan: ['R1-toolbar-page-visible', 'A2-note-window-over-chrome'],
         });
         expect(scrolled.unresolved).toEqual([]);
@@ -241,7 +241,7 @@ describe('viewer invariant journey', () => {
         await assertViewerInvariants(page, {
             checkpoint: 'on the second tab',
             documentWellFormed: true,
-            requirePresent: {pageIndicator: true},
+            requirePresent: { pageIndicator: true },
             requireRan: ['R1-toolbar-page-visible'],
         });
 

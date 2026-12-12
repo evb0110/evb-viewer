@@ -1,17 +1,17 @@
-import {beforeAll, beforeEach, describe, expect, it} from 'vitest';
-import {mkdirSync, writeFileSync} from 'node:fs';
-import {dirname, resolve} from 'node:path';
-import {delay} from 'es-toolkit/promise';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {createLargeScannedFixturePdf, resolvePathFixtureAvailability} from '@tests/e2e/electron/helpers/fixtures';
-import type {IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import type {IE2EWindow} from '@tests/e2e/electron/helpers/e2EWindow';
-import {openPdfInApp} from '@tests/e2e/electron/helpers/viewerCore';
-import {callWorkspaceCommand, getWorkspaceToolbarSnapshot, requireWorkspaceCommand} from '@tests/e2e/electron/helpers/workspaceExpose';
-import type {IPdfRenderTraceEntry} from '@contracts/pdfDiagnostics';
-import type {IEvbTestApi} from '@app/types/evbTestApi';
-import {enablePdfDiagnosticSession} from '@tests/e2e/electron/helpers/pdfDiagnosticSession';
-import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { delay } from 'es-toolkit/promise';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { createLargeScannedFixturePdf, resolvePathFixtureAvailability } from '@tests/e2e/electron/helpers/fixtures';
+import type { IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import type { IE2EWindow } from '@tests/e2e/electron/helpers/e2EWindow';
+import { openPdfInApp } from '@tests/e2e/electron/helpers/viewerCore';
+import { callWorkspaceCommand, getWorkspaceToolbarSnapshot, requireWorkspaceCommand } from '@tests/e2e/electron/helpers/workspaceExpose';
+import type { IPdfRenderTraceEntry } from '@contracts/pdfDiagnostics';
+import type { IEvbTestApi } from '@app/types/evbTestApi';
+import { enablePdfDiagnosticSession } from '@tests/e2e/electron/helpers/pdfDiagnosticSession';
+import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
 
 const PAGE_JUMP_PDF_ENV_VAR = 'EVB_E2E_PAGE_JUMP_PDF_PATH';
 const PAGE_JUMP_PDF_OVERRIDE = process.env[PAGE_JUMP_PDF_ENV_VAR]?.trim() ?? null;
@@ -47,7 +47,7 @@ interface IRapidNavigationProbeWindow {
 }
 
 function writeTraceArtifact(payload: unknown, outputPath = TRACE_OUTPUT_PATH) {
-    mkdirSync(dirname(outputPath), {recursive: true});
+    mkdirSync(dirname(outputPath), { recursive: true });
     writeFileSync(outputPath, `${JSON.stringify(payload, null, 2)}\n`);
 }
 
@@ -68,7 +68,7 @@ async function resolvePageJumpPdfPath() {
 }
 
 async function enableBufferedPdfTrace(session: IElectronE2ESession) {
-    await enablePdfDiagnosticSession(session.page, {render: true});
+    await enablePdfDiagnosticSession(session.page, { render: true });
 }
 
 async function collectNavigationControlState(session: IElectronE2ESession) {
@@ -152,7 +152,7 @@ async function collectVisiblePageState(session: IElectronE2ESession) {
 
 async function collectTrace(session: IElectronE2ESession) {
     return session.page.evaluate(() => {
-        const traceWindow = window as IE2EWindow & {__getPdfRenderTrace?: () => IPdfRenderTraceEntry[]};
+        const traceWindow = window as IE2EWindow & { __getPdfRenderTrace?: () => IPdfRenderTraceEntry[] };
         return traceWindow.__getPdfRenderTrace?.() ?? [];
     });
 }
@@ -201,7 +201,7 @@ async function waitForToolbarCurrentPage(session: IElectronE2ESession, pageNumbe
                 return element.textContent?.trim() === String(targetPageNumber) && isVisibleElement(controls ?? element);
             });
         },
-        {timeout: 10_000},
+        { timeout: 10_000 },
         pageNumber,
     );
 }
@@ -275,7 +275,7 @@ async function waitForVisiblePageOutcome(
                     canvas.height > 0 &&
                     !container.classList.contains('page_container--buffered')
                 ) {
-                    return {feedback: 'rendered'};
+                    return { feedback: 'rendered' };
                 }
                 if (!acceptFeedback) {
                     return false;
@@ -289,7 +289,7 @@ async function waitForVisiblePageOutcome(
                 }
                 return false;
             },
-            {timeout},
+            { timeout },
             pageNumber,
             orFeedback,
         )
@@ -309,7 +309,7 @@ async function waitForVisiblePageCanvas(session: IElectronE2ESession, pageNumber
 }
 
 async function jumpToPageAndWaitForCanvas(session: IElectronE2ESession, pageNumber: number) {
-    await session.page.waitForFunction(() => Boolean(document.querySelector('#pdf-viewer')), {timeout: 15_000});
+    await session.page.waitForFunction(() => Boolean(document.querySelector('#pdf-viewer')), { timeout: 15_000 });
 
     const workspaceJump = await callWorkspaceCommand(session.page, 'handleGoToPage', [pageNumber]);
 
@@ -329,7 +329,7 @@ async function jumpToPageAndWaitForCanvas(session: IElectronE2ESession, pageNumb
     }
 
     await clickAsUser(session.page, '.page-controls-display');
-    await clickAsUser(session.page, '.page-controls-inline-input', {count: 3});
+    await clickAsUser(session.page, '.page-controls-inline-input', { count: 3 });
     await session.page.keyboard.type(String(pageNumber));
     await session.page.keyboard.press('Enter');
 
@@ -365,7 +365,7 @@ describe('Electron E2E - PDF Page Jump Rendering', () => {
             await requireWorkspaceCommand(session.page, 'handleToggleContinuousScroll');
             await session.page.waitForFunction(
                 () => (window as IRapidNavigationProbeWindow).__evbTestApi?.getActiveToolbarSnapshot?.()?.continuousScroll === true,
-                {timeout: 15_000},
+                { timeout: 15_000 },
             );
         }
     });

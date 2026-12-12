@@ -1,15 +1,15 @@
-import type {IScanCleanupOptions} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {createArrayBackedPdfPageSizeStore} from '@evb/scan-cleanup/core/createArrayBackedPdfPageSizeStore';
-import {coordinateScanCleanupConversion, type IScanCleanupConversionBatch} from '@evb/scan-cleanup/core/coordinateScanCleanupConversion';
+import type { IScanCleanupOptions } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { createArrayBackedPdfPageSizeStore } from '@evb/scan-cleanup/core/createArrayBackedPdfPageSizeStore';
+import { coordinateScanCleanupConversion, type IScanCleanupConversionBatch } from '@evb/scan-cleanup/core/coordinateScanCleanupConversion';
 import {
     iterateScanCleanupPageBatches,
     SCAN_CLEANUP_NATIVE_MANIFEST_MAX_PAGES,
     SCAN_CLEANUP_STREAMING_BATCH_PAGES,
 } from '@evb/scan-cleanup/core/pageBatches';
-import {resolveScanCleanupPageScopeLazy} from '@evb/scan-cleanup/core/pageScope';
-import {createEmptyPageRasterSource} from '@evb/scan-cleanup/core/scanCleanupConversionPlan';
-import type {IPdfPageSize, IScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/types';
-import {describe, expect, it} from 'vitest';
+import { resolveScanCleanupPageScopeLazy } from '@evb/scan-cleanup/core/pageScope';
+import { createEmptyPageRasterSource } from '@evb/scan-cleanup/core/scanCleanupConversionPlan';
+import type { IPdfPageSize, IScanCleanupDetectionResultStore } from '@evb/scan-cleanup/core/types';
+import { describe, expect, it } from 'vitest';
 
 const options: IScanCleanupOptions = {
     preserveOriginalQuality: false,
@@ -34,7 +34,7 @@ const options: IScanCleanupOptions = {
 const DOCUMENT_PAGES = SCAN_CLEANUP_STREAMING_BATCH_PAGES + 1;
 
 function pageGeometry(pageNumber: number): IPdfPageSize {
-    return {pageNumber, xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792, rotation: 0};
+    return { pageNumber, xPoints: 0, yPoints: 0, widthPoints: 612, heightPoints: 792, rotation: 0 };
 }
 
 /** A store that answers nothing and records the ranges it was asked for, in order with the batches. */
@@ -61,15 +61,15 @@ function runBatches(
     signal = new AbortController().signal,
 ) {
     return coordinateScanCleanupConversion({
-        request: {sourcePdfPath: '/source.pdf', outputPdfPath: '/output.pdf', options, ...request},
+        request: { sourcePdfPath: '/source.pdf', outputPdfPath: '/output.pdf', options, ...request },
         signal,
         onProgress: () => undefined,
         host: {
-            prepareSource: () => Promise.resolve({documentPageCount: DOCUMENT_PAGES, preparedWarnings: [], prepared: undefined}),
+            prepareSource: () => Promise.resolve({ documentPageCount: DOCUMENT_PAGES, preparedWarnings: [], prepared: undefined }),
             openGeometryAndProbe: () =>
                 Promise.resolve({
                     pageSizeStore: createArrayBackedPdfPageSizeStore(
-                        Array.from({length: DOCUMENT_PAGES}, (_, index) => pageGeometry(index + 1)),
+                        Array.from({ length: DOCUMENT_PAGES }, (_, index) => pageGeometry(index + 1)),
                     ),
                     rasterSource: createEmptyPageRasterSource(),
                     rasterDetectionAvailable: false,
@@ -123,7 +123,7 @@ describe('scan-cleanup page batching', () => {
         await runBatches(
             {
                 detectionResultStore: recordingDetectionStore(events),
-                layoutByPage: {'1': 'single-uncut-page', [String(DOCUMENT_PAGES)]: 'two-page-spread'},
+                layoutByPage: { '1': 'single-uncut-page', [String(DOCUMENT_PAGES)]: 'two-page-spread' },
             },
             (batch) => {
                 events.push(`batch ${String(batch.batchIndex)}`);
@@ -143,21 +143,21 @@ describe('scan-cleanup page batching', () => {
             expect(batch.request.detectionResultStore).toBeUndefined();
         }
         expect(batches.map((batch) => batch.request.layoutByPage)).toEqual([
-            {'1': 'single-uncut-page'},
-            {[String(DOCUMENT_PAGES)]: 'two-page-spread'},
+            { '1': 'single-uncut-page' },
+            { [String(DOCUMENT_PAGES)]: 'two-page-spread' },
         ]);
     });
 
     it('keeps a request without a store whole while slicing its evidence per batch', async () => {
         const batches: IScanCleanupConversionBatch[] = [];
-        const layoutByPage = {'1': 'single-uncut-page', [String(DOCUMENT_PAGES)]: 'two-page-spread'} as const;
+        const layoutByPage = { '1': 'single-uncut-page', [String(DOCUMENT_PAGES)]: 'two-page-spread' } as const;
 
-        await runBatches({layoutByPage}, (batch) => batches.push(batch));
+        await runBatches({ layoutByPage }, (batch) => batches.push(batch));
 
         expect(batches.map((batch) => batch.request.layoutByPage)).toEqual([layoutByPage, layoutByPage]);
         expect(batches.map((batch) => batch.boundedDetectionFields.layoutByPage)).toEqual([
-            {'1': 'single-uncut-page'},
-            {[String(DOCUMENT_PAGES)]: 'two-page-spread'},
+            { '1': 'single-uncut-page' },
+            { [String(DOCUMENT_PAGES)]: 'two-page-spread' },
         ]);
     });
 
@@ -174,7 +174,7 @@ describe('scan-cleanup page batching', () => {
                 },
                 controller.signal,
             ),
-        ).rejects.toMatchObject({name: 'AbortError'});
+        ).rejects.toMatchObject({ name: 'AbortError' });
         expect(batches).toEqual([0]);
     });
 });

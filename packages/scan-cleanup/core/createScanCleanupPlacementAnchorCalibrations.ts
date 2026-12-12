@@ -6,7 +6,7 @@ import {
     createScanCleanupDetectionSignature,
     createScanCleanupPlacementAnchorCalibrationSignature,
 } from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
-import type {IScanCleanupDetectionResultStore} from '@evb/scan-cleanup/core/types';
+import type { IScanCleanupDetectionResultStore } from '@evb/scan-cleanup/core/types';
 import {
     buildScanCleanupPlacementAnchorSummary,
     resolveScanCleanupPlacementAnchorsFromResult,

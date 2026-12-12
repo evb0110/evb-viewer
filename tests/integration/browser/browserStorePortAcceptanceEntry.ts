@@ -1,9 +1,9 @@
 // fallow-ignore-file unused-file -- bundled by browserStorePortAcceptance.test.ts for every browser engine.
 
-import {createWorkerStorePort, openBrowserStorePort, writeWithCombineScratch} from '@app/platform/browser/browserStorePort';
-import {opfsFileHandle} from '@app/platform/browser/opfsFileHandle';
-import {contentWitness} from '@document-store/contentWitness';
-import {createDocument, forkDocument, type IDocumentStore, openDocument} from '@document-store/documentDirectory';
+import { createWorkerStorePort, openBrowserStorePort, writeWithCombineScratch } from '@app/platform/browser/browserStorePort';
+import { opfsFileHandle } from '@app/platform/browser/opfsFileHandle';
+import { contentWitness } from '@document-store/contentWitness';
+import { createDocument, forkDocument, type IDocumentStore, openDocument } from '@document-store/documentDirectory';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -12,11 +12,11 @@ const publication: IDocumentStore['publication'] = {
     source: async () => {
         throw new Error('No destination in this acceptance');
     },
-    publish: async () => ({status: 'published', witness: 'unused'}),
+    publish: async () => ({ status: 'published', witness: 'unused' }),
 };
 
 function openPort() {
-    return createWorkerStorePort(new Worker('/opfs-store-worker.js', {type: 'module'}));
+    return createWorkerStorePort(new Worker('/opfs-store-worker.js', { type: 'module' }));
 }
 
 const probePaused = Promise.withResolvers<void>();
@@ -24,9 +24,9 @@ let pausedWorker: Worker | undefined;
 
 async function probePort(mode: 'normal' | 'pause' | 'denied' | 'crash') {
     const faults: string[] = [];
-    const {port, durable} = await openBrowserStorePort(
+    const { port, durable } = await openBrowserStorePort(
         () => {
-            const worker = new Worker(`/opfs-store-worker.js?${mode}`, {type: 'module'});
+            const worker = new Worker(`/opfs-store-worker.js?${mode}`, { type: 'module' });
             if (mode === 'pause') {
                 pausedWorker = worker;
                 worker.addEventListener('message', (event) => {
@@ -43,12 +43,12 @@ async function probePort(mode: 'normal' | 'pause' | 'denied' | 'crash') {
     if (mode === 'normal' || !durable) {
         await port.writeAtomic(path, Uint8Array.of(57));
     }
-    return {durable, marker: Array.from(await port.read(path)), faults};
+    return { durable, marker: Array.from(await port.read(path)), faults };
 }
 
 function settle<T>(promise: Promise<T>) {
     return promise.then(
-        (value) => ({ok: true as const, value}),
+        (value) => ({ ok: true as const, value }),
         (error: unknown) => ({
             ok: false as const,
             name: error instanceof Error ? error.name : 'unknown',
@@ -68,7 +68,7 @@ async function portBasics() {
     const file = await port.open('acceptance/doc/r1.bin');
     await file.writeAt(
         0,
-        Uint8Array.from({length: 10}, (_, index) => index),
+        Uint8Array.from({ length: 10 }, (_, index) => index),
     );
     await file.writeAt(10, Uint8Array.of(10, 11, 12));
     const grown = await file.size();
@@ -111,12 +111,12 @@ async function portBasics() {
 /** The core's recovery over the port: an unfinished append is cut and unnamed files go; drafts stay. */
 async function coreRecovery() {
     const port = openPort();
-    const store: IDocumentStore = {port, publication};
-    const original = Uint8Array.from({length: 200_000}, (_, index) => index % 251);
+    const store: IDocumentStore = { port, publication };
+    const original = Uint8Array.from({ length: 200_000 }, (_, index) => index % 251);
     const tail = encoder.encode('%appended edit\n');
-    const doc = await createDocument(store, {ext: 'pdf', source: new Blob([original]), imported: true});
-    const appended = await doc.mutate(1, {kind: 'append', bytes: tail, drafts: 'keep'});
-    const drafts = await doc.setDrafts(appended.status === 'committed' ? appended.revision.id : null, {note: 'unsaved note'});
+    const doc = await createDocument(store, { ext: 'pdf', source: new Blob([original]), imported: true });
+    const appended = await doc.mutate(1, { kind: 'append', bytes: tail, drafts: 'keep' });
+    const drafts = await doc.setDrafts(appended.status === 'committed' ? appended.revision.id : null, { note: 'unsaved note' });
     await doc.close();
     // What a crash leaves: bytes past the committed length, and files no manifest names.
     const dir = `documents/${doc.id}`;
@@ -167,21 +167,21 @@ async function exclusive() {
 }
 
 async function forkPrefix(fault: string) {
-    const worker = new Worker('/opfs-store-worker.js?fork', {type: 'module'});
+    const worker = new Worker('/opfs-store-worker.js?fork', { type: 'module' });
     const port = createWorkerStorePort(worker);
-    const store: IDocumentStore = {port, publication};
+    const store: IDocumentStore = { port, publication };
     const reads: number[][] = [];
-    worker.addEventListener('message', ({data}) => {
+    worker.addEventListener('message', ({ data }) => {
         if (Array.isArray(data.copyRead)) {
             reads.push(data.copyRead);
         }
     });
-    const bytes = Uint8Array.from({length: 4 * 1024 * 1024 + 17}, (_, index) => index % 251);
+    const bytes = Uint8Array.from({ length: 4 * 1024 * 1024 + 17 }, (_, index) => index % 251);
     const tail = encoder.encode('the redo tail must stay in the source');
-    const source = await createDocument(store, {ext: 'pdf', source: new Blob([bytes]), imported: true});
-    await source.mutate(1, {kind: 'append', bytes: tail, drafts: 'keep'});
+    const source = await createDocument(store, { ext: 'pdf', source: new Blob([bytes]), imported: true });
+    await source.mutate(1, { kind: 'append', bytes: tail, drafts: 'keep' });
     await source.restore(2, 1);
-    await source.setDrafts(1, {note: 'keep this draft'});
+    await source.setDrafts(1, { note: 'keep this draft' });
     const revision = source.state().current!;
     const original = await opfsFileHandle(source.path(revision.file));
     const id = 'fork-prefix';
@@ -195,7 +195,7 @@ async function forkPrefix(fault: string) {
     const reopened = await openDocument(store, id);
     const copied = await reopened.read(0, bytes.length);
     const drafts = reopened.state().drafts;
-    await reopened.mutate(revision.id, {kind: 'append', bytes: Uint8Array.of(0), drafts: 'keep'});
+    await reopened.mutate(revision.id, { kind: 'append', bytes: Uint8Array.of(0), drafts: 'keep' });
     await reopened.close();
     const originalBlob = await original.getFile();
     const sourceBytes = await source.read(0, bytes.length);
@@ -234,7 +234,7 @@ async function promoteScratch() {
     await port.writeAtomic('acceptance-promotion/marker', Uint8Array.of(53));
     const output = 'acceptance-promotion/result.pdf';
     await writeWithCombineScratch(port, output, (scratch) => port.copyIn(new Blob(['scratch content']), scratch));
-    return {content: decoder.decode(await port.read(output)), scratch: await port.list('combine-scratch')};
+    return { content: decoder.decode(await port.read(output)), scratch: await port.list('combine-scratch') };
 }
 
 /** A large document read the way the viewer reads it: page-sized ranges, in order and at random. */
@@ -285,15 +285,15 @@ async function largeRead(mib: number) {
  * reads it while the store worker holds it open, as `readableBlob` hands it over.
  */
 async function witnessInWorker() {
-    const worker = new Worker('/opfs-store-worker.js', {type: 'module'});
+    const worker = new Worker('/opfs-store-worker.js', { type: 'module' });
     const operations: string[] = [];
     const post = worker.postMessage.bind(worker) as (message: unknown, options?: StructuredSerializeOptions) => void;
-    worker.postMessage = ((message: {op: string}, options?: StructuredSerializeOptions) => {
+    worker.postMessage = ((message: { op: string }, options?: StructuredSerializeOptions) => {
         operations.push(message.op);
         post(message, options);
     }) as Worker['postMessage'];
     const port = createWorkerStorePort(worker);
-    const bytes = Uint8Array.from({length: 5 * 1024 * 1024 + 17}, (_, index) => (index * 7) % 251);
+    const bytes = Uint8Array.from({ length: 5 * 1024 * 1024 + 17 }, (_, index) => (index * 7) % 251);
     await port.remove('acceptance-witness');
     const file = await port.open('acceptance-witness/r1.pdf');
     await file.writeAt(0, bytes);

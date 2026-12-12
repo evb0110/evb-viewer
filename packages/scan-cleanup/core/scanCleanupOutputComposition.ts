@@ -13,9 +13,9 @@ import type {
     IScanCleanupSourceCleanupGeometry,
     TScanCleanupOutputMode,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {getScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {decodeScanCleanupOwnershipRibbon} from '@contracts/scan-cleanup/sourceCleanupGeometryCodecs';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { getScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import { decodeScanCleanupOwnershipRibbon } from '@contracts/scan-cleanup/sourceCleanupGeometryCodecs';
+import { requirePageNumber } from '@contracts/pageNumbers';
 import type {
     IDetectedPageRaster,
     IPdfPageSize,
@@ -24,8 +24,8 @@ import type {
     IScanCleanupOutputPageForSummary,
     IScanCleanupRepresentationReport,
 } from '@evb/scan-cleanup/core/types';
-import {reportScanCleanupSummaryWarningEvent} from '@evb/scan-cleanup/core/createScanCleanupProgressReporter';
-import {buildScanCleanupSourceMrcForegroundPdfMatrix} from '@evb/scan-cleanup/core/buildScanCleanupSourceMrcForegroundPdfMatrix';
+import { reportScanCleanupSummaryWarningEvent } from '@evb/scan-cleanup/core/createScanCleanupProgressReporter';
+import { buildScanCleanupSourceMrcForegroundPdfMatrix } from '@evb/scan-cleanup/core/buildScanCleanupSourceMrcForegroundPdfMatrix';
 import {
     resolveTonalJpegQuality,
     SCAN_CLEANUP_COLOR_JPEG_QUALITY,
@@ -188,7 +188,7 @@ export function resolveCompactSourcePreservation<TPlane>(
         rotationQuarterTurns: 0,
         cropRect: output.metadata.sourcePdfPlacement.cropRect,
         contentTransform: output.metadata.sourcePdfPlacement.contentTransform,
-        ...(output.metadata.sourcePdfPlacement.sourceClipRect ? {sourceClipRect: output.metadata.sourcePdfPlacement.sourceClipRect} : {}),
+        ...(output.metadata.sourcePdfPlacement.sourceClipRect ? { sourceClipRect: output.metadata.sourcePdfPlacement.sourceClipRect } : {}),
     };
 }
 
@@ -213,7 +213,7 @@ export function resolveFullSourcePagePreservation(
     ) {
         return undefined;
     }
-    const cropRect = {x: pageSize.xPoints, y: pageSize.yPoints, width: pageSize.widthPoints, height: pageSize.heightPoints};
+    const cropRect = { x: pageSize.xPoints, y: pageSize.yPoints, width: pageSize.widthPoints, height: pageSize.heightPoints };
     if (retainedSourceKeepsOwnedMark(pageMetadata.sourceCleanupGeometry ?? plannedGeometry ?? undefined, pageSize, cropRect)) {
         return undefined;
     }
@@ -315,7 +315,7 @@ export function resolveBlankOutputHalves<TPlane>(
         return [];
     }
     if (pageMetadata.layoutClassification !== 'two-page-spread') {
-        return Array.from({length: missingOutputCount}, () => 'full');
+        return Array.from({ length: missingOutputCount }, () => 'full');
     }
     const producedHalves = new Set(
         pageOutputPages
@@ -323,7 +323,7 @@ export function resolveBlankOutputHalves<TPlane>(
             .filter((half): half is 'left' | 'right' => half === 'left' || half === 'right'),
     );
     const unproducedHalves = (['left', 'right'] as const).filter((half) => !producedHalves.has(half));
-    return Array.from({length: missingOutputCount}, (_, index) => unproducedHalves[index] ?? 'full');
+    return Array.from({ length: missingOutputCount }, (_, index) => unproducedHalves[index] ?? 'full');
 }
 
 /**
@@ -504,14 +504,14 @@ export function planScanCleanupCombinePage<TPlane>(
               kind: 'image',
               pageSize,
               composite: output.path,
-              ...(placement === undefined ? {} : {placement}),
+              ...(placement === undefined ? {} : { placement }),
           }
         : {
               kind: 'image-jpeg',
               pageSize,
               quality: jpegQuality,
               composite: output.path,
-              ...(placement === undefined ? {} : {placement}),
+              ...(placement === undefined ? {} : { placement }),
           };
 }
 
@@ -605,32 +605,32 @@ export function buildScanCleanupRepresentationPage<TPlane>(
             canvasWidthPx: metadata.canvasWidthPx,
             cropRect: metadata.cropRect,
             dewarpMapping: metadata.dewarpMapping,
-            ...(metadata.foldClipLeftPx === undefined ? {} : {foldClipLeftPx: metadata.foldClipLeftPx}),
-            ...(metadata.foldClipRightPx === undefined ? {} : {foldClipRightPx: metadata.foldClipRightPx}),
+            ...(metadata.foldClipLeftPx === undefined ? {} : { foldClipLeftPx: metadata.foldClipLeftPx }),
+            ...(metadata.foldClipRightPx === undefined ? {} : { foldClipRightPx: metadata.foldClipRightPx }),
             dewarped: metadata.dewarpMapping != null,
             forwardTransform: metadata.forwardTransform,
             inputHeightPx: metadata.inputHeightPx,
             inputWidthPx: metadata.inputWidthPx,
-            ...(metadata.intrinsicRasterHeightPx === undefined ? {} : {intrinsicRasterHeightPx: metadata.intrinsicRasterHeightPx}),
-            ...(metadata.intrinsicRasterWidthPx === undefined ? {} : {intrinsicRasterWidthPx: metadata.intrinsicRasterWidthPx}),
+            ...(metadata.intrinsicRasterHeightPx === undefined ? {} : { intrinsicRasterHeightPx: metadata.intrinsicRasterHeightPx }),
+            ...(metadata.intrinsicRasterWidthPx === undefined ? {} : { intrinsicRasterWidthPx: metadata.intrinsicRasterWidthPx }),
             matchedCanvasContentHeightPx: metadata.matchedCanvasContentHeightPx,
             matchedCanvasContentWidthPx: metadata.matchedCanvasContentWidthPx,
             ...(metadata.matchedCanvasIntrinsicOverflowLeftPx === undefined
                 ? {}
-                : {matchedCanvasIntrinsicOverflowLeftPx: metadata.matchedCanvasIntrinsicOverflowLeftPx}),
+                : { matchedCanvasIntrinsicOverflowLeftPx: metadata.matchedCanvasIntrinsicOverflowLeftPx }),
             ...(metadata.matchedCanvasIntrinsicOverflowRightPx === undefined
                 ? {}
-                : {matchedCanvasIntrinsicOverflowRightPx: metadata.matchedCanvasIntrinsicOverflowRightPx}),
+                : { matchedCanvasIntrinsicOverflowRightPx: metadata.matchedCanvasIntrinsicOverflowRightPx }),
             ...(metadata.matchedCanvasIntrinsicOverflowTopPx === undefined
                 ? {}
-                : {matchedCanvasIntrinsicOverflowTopPx: metadata.matchedCanvasIntrinsicOverflowTopPx}),
+                : { matchedCanvasIntrinsicOverflowTopPx: metadata.matchedCanvasIntrinsicOverflowTopPx }),
             outputHeightPx: metadata.outputHeightPx,
             outputWidthPx: metadata.outputWidthPx,
             placementOffsetXPx: metadata.placementOffsetXPx,
             placementOffsetYPx: metadata.placementOffsetYPx,
             sourceRegion: metadata.sourceRegion,
         },
-        ...(streamBytes === undefined ? {} : {streamBytes}),
+        ...(streamBytes === undefined ? {} : { streamBytes }),
     };
 }
 
@@ -654,7 +654,7 @@ export function reportScanCleanupNativeWarnings(
             {
                 event,
                 pageNumber: requirePageNumber(pageNumber),
-                ...(metadata.half === undefined ? {} : {half: metadata.half}),
+                ...(metadata.half === undefined ? {} : { half: metadata.half }),
             },
             report,
         );

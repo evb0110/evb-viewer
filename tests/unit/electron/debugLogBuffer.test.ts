@@ -1,6 +1,6 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import type {IDebugLogEntry} from '@contracts/electronApiCommon';
-import {requireIsoTimestamp} from '@contracts/timestamps';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { IDebugLogEntry } from '@contracts/electronApiCommon';
+import { requireIsoTimestamp } from '@contracts/timestamps';
 
 describe('preload debug log buffer', () => {
     beforeEach(() => {
@@ -8,7 +8,7 @@ describe('preload debug log buffer', () => {
     });
 
     it('preserves failure references while retaining only the newest 2000 entries', async () => {
-        const {getDebugLogMessages, pushDebugLogMessage} = await import('@electron/preload/debugLogBuffer');
+        const { getDebugLogMessages, pushDebugLogMessage } = await import('@electron/preload/debugLogBuffer');
         const eventId = 'b'.repeat(32);
 
         for (let index = 0; index < 2_000; index += 1) {
@@ -38,7 +38,7 @@ describe('preload debug log buffer', () => {
         const buffered = getDebugLogMessages();
         expect(buffered).toHaveLength(2_000);
         expect(buffered.find((entry) => entry.failureRef?.eventId === eventId)).toEqual(
-            expect.objectContaining({failureRef: expect.objectContaining({eventId})}),
+            expect.objectContaining({ failureRef: expect.objectContaining({ eventId }) }),
         );
 
         pushDebugLogMessage({

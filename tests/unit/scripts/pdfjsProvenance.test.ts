@@ -1,14 +1,14 @@
-import {createHash} from 'node:crypto';
-import {execFileSync} from 'node:child_process';
-import {copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {pathToFileURL} from 'node:url';
-import {basename, join, resolve} from 'node:path';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
+import { basename, join, resolve } from 'node:path';
 
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 
-const {isPdfjsPackagePath} = await import(pathToFileURL(resolve(process.cwd(), 'scripts/lib/pdfjs-package-path.mjs')).href);
-const {absoluteSourceMapPath, inspectArchive, parseArchiveListing, parseManifest, verify} = await import(
+const { isPdfjsPackagePath } = await import(pathToFileURL(resolve(process.cwd(), 'scripts/lib/pdfjs-package-path.mjs')).href);
+const { absoluteSourceMapPath, inspectArchive, parseArchiveListing, parseManifest, verify } = await import(
     pathToFileURL(resolve(process.cwd(), 'scripts/verify-pdfjs-provenance.mjs')).href
 );
 
@@ -30,7 +30,7 @@ describe('PDF.js provenance attack fixtures', () => {
 
     async function fixtureRoot() {
         const root = await mkdtemp(join(tmpdir(), 'evb-pdfjs-fixture-'));
-        await mkdir(join(root, 'package'), {recursive: true});
+        await mkdir(join(root, 'package'), { recursive: true });
         await writeFile(join(root, 'package', 'file.js'), 'fixture');
         return root;
     }
@@ -90,7 +90,7 @@ describe('PDF.js provenance attack fixtures', () => {
         const root = await fixtureRoot();
         const archive = join(root, 'regular.tgz');
         try {
-            execFileSync('tar', ['-czf', basename(archive), 'package/file.js'], {cwd: root});
+            execFileSync('tar', ['-czf', basename(archive), 'package/file.js'], { cwd: root });
             expect(inspectArchive(archive)).toEqual([
                 {
                     type: 'file',
@@ -121,7 +121,7 @@ describe('PDF.js provenance attack fixtures', () => {
                     kind === 'duplicate'
                         ? ['-czf', basename(archive), 'package/file.js', 'package/file.js']
                         : ['-czf', basename(archive), 'package/file.js', `package/${kind === 'symlink' ? 'link' : kind}`];
-                execFileSync('tar', args, {cwd: root});
+                execFileSync('tar', args, { cwd: root });
                 expect(() => inspectArchive(archive)).toThrow(/unsupported entry type|duplicate/u);
             } finally {
                 await rm(root, {
@@ -158,7 +158,7 @@ describe('PDF.js provenance attack fixtures', () => {
     it('rejects archive, manifest, and receipt mismatches before accepting the fixture', async () => {
         const root = await fixtureRoot();
         const vendor = join(root, 'vendor', 'pdfjs-dist');
-        await mkdir(vendor, {recursive: true});
+        await mkdir(vendor, { recursive: true });
         const sourceVendor = resolve(process.cwd(), 'vendor/pdfjs-dist');
         try {
             const receiptPath = join(vendor, 'provenance.json');

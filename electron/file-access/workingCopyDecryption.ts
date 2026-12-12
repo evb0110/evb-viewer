@@ -1,14 +1,14 @@
-import {stat} from 'fs/promises';
-import {join} from 'path';
-import {PDF_DECRYPT_PASSWORD_MAX_BYTES, type TPdfDecryptFailureOutcome} from '@contracts/pdfDecryptSchemas';
-import {hasNativeErrorCode} from '@contracts/nativeErrors';
-import {atomicReplace} from '@electron/utils/atomicReplace';
-import {captureManagedScratchTerminationProofSink, usingManagedScratchScope} from '@electron/utils/managedScratchTemp';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {getErrorMessage} from '@electron/utils/error';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
+import { stat } from 'fs/promises';
+import { join } from 'path';
+import { PDF_DECRYPT_PASSWORD_MAX_BYTES, type TPdfDecryptFailureOutcome } from '@contracts/pdfDecryptSchemas';
+import { hasNativeErrorCode } from '@contracts/nativeErrors';
+import { atomicReplace } from '@electron/utils/atomicReplace';
+import { captureManagedScratchTerminationProofSink, usingManagedScratchScope } from '@electron/utils/managedScratchTemp';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
+import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { getErrorMessage } from '@electron/utils/error';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
 
 const DECRYPT_TIMEOUT_MS = 2 * 60 * 1000;
 const utf8Encoder = new TextEncoder();
@@ -50,7 +50,7 @@ export class PdfDecryptTooLargeError extends Error {
     readonly outcome = 'too-large' as const;
 
     constructor(cause: unknown) {
-        super(getErrorMessage(cause), {cause});
+        super(getErrorMessage(cause), { cause });
         this.name = 'PdfDecryptTooLargeError';
     }
 }
@@ -125,24 +125,24 @@ export async function decryptWorkingCopyWithWriter(
                 const scratchProofSink = captureManagedScratchTerminationProofSink();
                 const receipt = await runDesktopPageOpsWasm(
                     binaryPath,
-                    {kind: 'decrypt', inputPath: workingPath, outputPath, ...(passwordBytes === undefined ? {} : {passwordBytes})},
+                    { kind: 'decrypt', inputPath: workingPath, outputPath, ...(passwordBytes === undefined ? {} : { passwordBytes }) },
                     {
                         timeoutMs: DECRYPT_TIMEOUT_MS,
                         commandLabel: 'evb-pdf-page-ops(decrypt)',
-                        ...(signal === undefined ? {} : {signal}),
-                        ...(scratchProofSink === undefined ? {} : {onTerminationProof: scratchProofSink}),
+                        ...(signal === undefined ? {} : { signal }),
+                        ...(scratchProofSink === undefined ? {} : { onTerminationProof: scratchProofSink }),
                     },
                 );
                 signal?.throwIfAborted();
                 if (receipt.outcome === 'opened') {
-                    return {outcome: 'plain', wasEncrypted: false, revision: null};
+                    return { outcome: 'plain', wasEncrypted: false, revision: null };
                 }
                 await stat(outputPath);
                 await atomicReplace(outputPath, workingPath, {
                     markMutationCommitStarted: false,
                     assertDestinationCurrent: async () => signal?.throwIfAborted(),
                 });
-                return {outcome: 'decrypted', wasEncrypted: true, revision: receipt.revision};
+                return { outcome: 'decrypted', wasEncrypted: true, revision: receipt.revision };
             },
         );
     } catch (error) {

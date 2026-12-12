@@ -1,7 +1,7 @@
-import {describe, expect, it} from 'vitest';
-import {DOMMatrix, ImageData, Path2D, createCanvas} from '@napi-rs/canvas';
-import {PDFDocument, PDFName, PDFNumber} from 'pdf-lib';
-import {isRecord} from '@contracts/runtimeGuards';
+import { describe, expect, it } from 'vitest';
+import { DOMMatrix, ImageData, Path2D, createCanvas } from '@napi-rs/canvas';
+import { PDFDocument, PDFName, PDFNumber } from 'pdf-lib';
+import { isRecord } from '@contracts/runtimeGuards';
 
 const SQUARES = {
     // Drawn by the EVB editor layer, so the renderer must leave it out.
@@ -27,7 +27,7 @@ async function createTwoSquarePdf() {
                 Subtype: PDFName.of('Square'),
                 F: PDFNumber.of(4),
                 Rect: [x1, y1, x2, y2],
-                AP: pdf.context.obj({N: appearance}),
+                AP: pdf.context.obj({ N: appearance }),
             }),
         );
     });
@@ -47,12 +47,12 @@ function isPdfjsCanvasRenderingContext(value: unknown): value is CanvasRendering
 // about 255 where a blue square was painted.
 function blueInk(
     context: CanvasRenderingContext2D,
-    viewport: {convertToViewportPoint(x: number, y: number): number[]},
+    viewport: { convertToViewportPoint(x: number, y: number): number[] },
     [x1, y1, x2, y2]: readonly number[],
 ) {
     const [left = 0, top = 0] = viewport.convertToViewportPoint(x1!, y2!);
     const [right = 0, bottom = 0] = viewport.convertToViewportPoint(x2!, y1!);
-    const {data} = context.getImageData(left + 10, top + 10, right - left - 20, bottom - top - 20);
+    const { data } = context.getImageData(left + 10, top + 10, right - left - 20, bottom - top - 20);
     let excess = 0;
     for (let offset = 0; offset < data.length; offset += 4) {
         excess += data[offset + 2]! - data[offset]!;
@@ -79,7 +79,7 @@ describe('PDF canvas annotation suppression', () => {
             const annotations = await page.getAnnotations();
             const editableId = annotations.find((annotation) => annotation.rect[0] === SQUARES.editable[0])?.id;
             expect(editableId).toEqual(expect.any(String));
-            const viewport = page.getViewport({scale: 1});
+            const viewport = page.getViewport({ scale: 1 });
 
             async function render(hiddenAnnotationIds?: Set<string>) {
                 const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
@@ -92,7 +92,7 @@ describe('PDF canvas annotation suppression', () => {
                     canvasContext: context,
                     viewport,
                     annotationMode: pdfjs.AnnotationMode.ENABLE_FORMS,
-                    ...(hiddenAnnotationIds ? {hiddenAnnotationIds} : {}),
+                    ...(hiddenAnnotationIds ? { hiddenAnnotationIds } : {}),
                 }).promise;
                 return {
                     editable: blueInk(context, viewport, SQUARES.editable),

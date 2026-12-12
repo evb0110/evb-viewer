@@ -1,7 +1,7 @@
-import {scanCleanupSourceGeometry} from '@tests/helpers/scanCleanupGeometryFixture';
-import {describe, expect, it} from 'vitest';
-import type {IScanCleanupOptions} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {createScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import { scanCleanupSourceGeometry } from '@tests/helpers/scanCleanupGeometryFixture';
+import { describe, expect, it } from 'vitest';
+import type { IScanCleanupOptions } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { createScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import {
     resolveEffectiveScanCleanupOptions,
     resolveScanCleanupDocumentGuardrail,
@@ -124,7 +124,7 @@ describe('effective scan cleanup options', () => {
         expect(
             resolveEffectiveScanCleanupOptions({
                 options,
-                pageOverride: createScanCleanupPageOverride({layoutOverride: 'spread'}),
+                pageOverride: createScanCleanupPageOverride({ layoutOverride: 'spread' }),
                 dpi: 300,
                 observedLayout: 'single-uncut-page',
                 qualityPath: 'raster',
@@ -135,13 +135,13 @@ describe('effective scan cleanup options', () => {
         // otherwise native cut certification treats the forced layout as an
         // automatic cut and can withdraw it on full-bleed photo spreads.
         const forcedEffective = resolveEffectiveScanCleanupOptions({
-            options: {...options, layoutMode: 'force-two-page'},
+            options: { ...options, layoutMode: 'force-two-page' },
             pageOverride: createScanCleanupPageOverride(),
             dpi: 300,
             observedLayout: 'two-page-spread',
-            automaticSplit: {xNormalized: 0.485, rotationDegrees: 0},
+            automaticSplit: { xNormalized: 0.485, rotationDegrees: 0 },
             sourceCleanupGeometry: scanCleanupSourceGeometry({
-                leafBoundaries: {leftEndXNormalized: 0.48, rightStartXNormalized: 0.49, certification: 'kept'},
+                leafBoundaries: { leftEndXNormalized: 0.48, rightStartXNormalized: 0.49, certification: 'kept' },
             }),
             qualityPath: 'raster',
         });
@@ -208,9 +208,9 @@ describe('effective scan cleanup options', () => {
 
     it('replays sealed source geometry only under its cutter, rotation and automatic crop', () => {
         const sourceCleanupGeometry = scanCleanupSourceGeometry({
-            leafBoundaries: {leftEndXNormalized: 0.48, rightStartXNormalized: 0.51, certification: 'kept'},
+            leafBoundaries: { leftEndXNormalized: 0.48, rightStartXNormalized: 0.51, certification: 'kept' },
         });
-        const automaticSplit = {xNormalized: 0.5, rotationDegrees: 0 as const};
+        const automaticSplit = { xNormalized: 0.5, rotationDegrees: 0 as const };
         const input = {
             options,
             pageOverride: createScanCleanupPageOverride(),
@@ -222,10 +222,11 @@ describe('effective scan cleanup options', () => {
         };
         expect(resolveEffectiveScanCleanupOptions(input).sourceCleanupGeometry).toEqual(sourceCleanupGeometry);
         expect(
-            resolveEffectiveScanCleanupOptions({...input, automaticSplit: {...automaticSplit, xNormalized: 0.52}}).sourceCleanupGeometry,
+            resolveEffectiveScanCleanupOptions({ ...input, automaticSplit: { ...automaticSplit, xNormalized: 0.52 } })
+                .sourceCleanupGeometry,
         ).toBeUndefined();
         expect(
-            resolveEffectiveScanCleanupOptions({...input, pageOverride: createScanCleanupPageOverride({rotationDegrees: 90})})
+            resolveEffectiveScanCleanupOptions({ ...input, pageOverride: createScanCleanupPageOverride({ rotationDegrees: 90 }) })
                 .sourceCleanupGeometry,
         ).toBeUndefined();
         expect(
@@ -233,7 +234,7 @@ describe('effective scan cleanup options', () => {
                 ...input,
                 pageOverride: createScanCleanupPageOverride({
                     manualContentBoxes: {
-                        left: {xNormalized: 0.1, yNormalized: 0.1, widthNormalized: 0.35, heightNormalized: 0.8, rotationDegrees: 0},
+                        left: { xNormalized: 0.1, yNormalized: 0.1, widthNormalized: 0.35, heightNormalized: 0.8, rotationDegrees: 0 },
                     },
                 }),
             }).sourceCleanupGeometry,
@@ -259,7 +260,7 @@ describe('effective scan cleanup options', () => {
                     ...options,
                     outputMode: 'auto',
                 },
-                pageOverride: createScanCleanupPageOverride({outputModeOverride: 'grayscale'}),
+                pageOverride: createScanCleanupPageOverride({ outputModeOverride: 'grayscale' }),
                 dpi: 300,
                 qualityPath: 'raster',
             }).outputMode,
@@ -290,7 +291,7 @@ describe('effective scan cleanup options', () => {
                 outputMode: 'auto',
                 despeckleLevel: 'aggressive',
             },
-            pageOverride: createScanCleanupPageOverride({layoutOverride: 'spread'}),
+            pageOverride: createScanCleanupPageOverride({ layoutOverride: 'spread' }),
             resolvedOutputMode: 'grayscale',
             lockResolvedOutputMode: true,
             dpi: 300,
@@ -306,7 +307,7 @@ describe('effective scan cleanup options', () => {
                 outputMode: 'auto',
                 despeckleLevel: 'aggressive',
             },
-            pageOverride: createScanCleanupPageOverride({layoutOverride: 'spread'}),
+            pageOverride: createScanCleanupPageOverride({ layoutOverride: 'spread' }),
             resolvedOutputMode: 'bw',
             lockResolvedOutputMode: true,
             dpi: 300,
@@ -323,7 +324,7 @@ describe('effective scan cleanup options', () => {
             pageOverride: createScanCleanupPageOverride(),
             dpi: 300,
             qualityPath: 'lossless',
-            experimental: {autoDewarp: true},
+            experimental: { autoDewarp: true },
         });
 
         expect(effective.normalizeIllumination).toBe(false);

@@ -1,5 +1,5 @@
-import type {FileHandle} from 'node:fs/promises';
-import {abortErrorFromSignal} from '@electron/utils/abort';
+import type { FileHandle } from 'node:fs/promises';
+import { abortErrorFromSignal } from '@electron/utils/abort';
 
 /**
  * Writes all of `bytes`, at `position` or, when it is null, at the handle's
@@ -14,7 +14,7 @@ export async function writeFileHandleFully(handle: FileHandle, bytes: Uint8Array
             throw abortErrorFromSignal(signal);
         }
         const remaining = bytes.byteLength - written;
-        const {bytesWritten} = await handle.write(bytes, written, remaining, position === null ? null : position + written);
+        const { bytesWritten } = await handle.write(bytes, written, remaining, position === null ? null : position + written);
         if (!Number.isInteger(bytesWritten) || bytesWritten < 1 || bytesWritten > remaining) {
             throw new Error(`File write made no progress (wrote ${String(bytesWritten)} of ${String(remaining)} bytes)`);
         }

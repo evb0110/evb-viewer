@@ -1,14 +1,14 @@
-import {describe, expect, it} from 'vitest';
-import {computed, effectScope, nextTick, ref} from 'vue';
-import type {Ref} from 'vue';
-import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
-import {createDocumentOpenSurfaceSession} from '@app/modules/document-viewer/public';
-import {useWorkspaceViewerShellState} from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {useWorkspaceViewerDefaults} from '@app/modules/workspace-shell/composables/useWorkspaceViewerDefaults';
-import type {TPdfSource} from '@app/types/pdfUi';
-import type {ISettingsData, TPdfViewRotation} from '@contracts/shared';
-import {DEFAULT_SETTINGS, sanitizeSettings} from '@contracts/settings';
+import { describe, expect, it } from 'vitest';
+import { computed, effectScope, nextTick, ref } from 'vue';
+import type { Ref } from 'vue';
+import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
+import { createDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public';
+import { useWorkspaceViewerShellState } from '@app/modules/workspace-shell/composables/useWorkspaceViewerShellState';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { useWorkspaceViewerDefaults } from '@app/modules/workspace-shell/composables/useWorkspaceViewerDefaults';
+import type { TPdfSource } from '@app/types/pdfUi';
+import type { ISettingsData, TPdfViewRotation } from '@contracts/shared';
+import { DEFAULT_SETTINGS, sanitizeSettings } from '@contracts/settings';
 
 function createDefaultsSetup(
     settings: Partial<ISettingsData> = {},
@@ -53,7 +53,7 @@ function createDefaultsSetup(
             createDocumentOpenSurfaceSession(),
         ),
     )!;
-    const {fitMode, zoom, zoomMode, zoomState, setZoomState} = owner;
+    const { fitMode, zoom, zoomMode, zoomState, setZoomState } = owner;
     const runtimeZoom = ref(2);
     const effectiveZoom = computed(() => runtimeZoom.value);
     const pdfSrc = ref<TPdfSource | null>(null);
@@ -101,13 +101,13 @@ function createDefaultsSetup(
 }
 
 async function openPdf(pdfSrc: Ref<TPdfSource | null>) {
-    pdfSrc.value = new Blob([], {type: 'application/pdf'});
+    pdfSrc.value = new Blob([], { type: 'application/pdf' });
     await nextTick();
 }
 
 describe('useWorkspaceViewerDefaults', () => {
     it('keeps a view seeded for its admitted source when that source is shown, and defaults any other', async () => {
-        const setup = createDefaultsSetup({defaultZoomPreset: 'fit-width'}, {initialDocumentSourceKey: '/tmp/previous-working.pdf'});
+        const setup = createDefaultsSetup({ defaultZoomPreset: 'fit-width' }, { initialDocumentSourceKey: '/tmp/previous-working.pdf' });
         const seed = (source: string) =>
             setup.defaults.seedViewForSource(
                 {
@@ -146,7 +146,7 @@ describe('useWorkspaceViewerDefaults', () => {
     });
 
     it("shows a seed at once when nothing is shown, and keeps the reader's later zoom when the source arrives", async () => {
-        const setup = createDefaultsSetup({defaultZoomPreset: 'fit-width'});
+        const setup = createDefaultsSetup({ defaultZoomPreset: 'fit-width' });
 
         try {
             // A normal open's reading view, before its source exists.
@@ -176,7 +176,7 @@ describe('useWorkspaceViewerDefaults', () => {
     });
 
     it("leaves the shown document's view as it is while a seed for the next source waits, and after it is withdrawn", async () => {
-        const setup = createDefaultsSetup({defaultZoomPreset: 'fit-width'}, {initialDocumentSourceKey: '/tmp/shown-working.pdf'});
+        const setup = createDefaultsSetup({ defaultZoomPreset: 'fit-width' }, { initialDocumentSourceKey: '/tmp/shown-working.pdf' });
 
         try {
             const shown = [setup.zoomMode.value, setup.zoom.value, setup.viewMode.value];
@@ -201,22 +201,22 @@ describe('useWorkspaceViewerDefaults', () => {
         }
     });
 
-    const letter = {width: 612, height: 792};
-    const foldOut = {width: 1224, height: 792};
+    const letter = { width: 612, height: 792 };
+    const foldOut = { width: 1224, height: 792 };
     it.each([
         // Two facing leaves at fit-height would be 1170 px wide in a 1000 px viewport.
-        {preset: 'fit-height', viewMode: 'facing', pages: [letter, letter], viewport: {width: 1000, height: 800}, fit: 'fit-width'},
+        { preset: 'fit-height', viewMode: 'facing', pages: [letter, letter], viewport: { width: 1000, height: 800 }, fit: 'fit-width' },
         // A mixed-size spread is as wide as its own pages: twice the first
         // page's width would fit the height here, and the other way below.
-        {preset: 'fit-height', viewMode: 'facing', pages: [letter, foldOut], viewport: {width: 1400, height: 800}, fit: 'fit-width'},
+        { preset: 'fit-height', viewMode: 'facing', pages: [letter, foldOut], viewport: { width: 1400, height: 800 }, fit: 'fit-width' },
         // A row with a page not yet measured has no fit to choose.
-        {preset: 'fit-height', viewMode: 'facing', pages: [letter, null], viewport: {width: 1000, height: 800}, fit: null},
+        { preset: 'fit-height', viewMode: 'facing', pages: [letter, null], viewport: { width: 1000, height: 800 }, fit: null },
         // Without an opening (no preflight shape, as in Browser) the height fits.
-        {preset: 'fit-width', viewMode: 'facing', pages: null, viewport: {width: 1000, height: 800}, fit: 'fit-height'},
+        { preset: 'fit-width', viewMode: 'facing', pages: null, viewport: { width: 1000, height: 800 }, fit: 'fit-height' },
     ] as const)(
         'fits the whole opening $viewMode row of $pages in $viewport.width x $viewport.height under the $preset default as $fit',
-        ({preset, viewMode, pages, viewport, fit}) => {
-            const setup = createDefaultsSetup({defaultZoomPreset: preset, defaultViewMode: viewMode});
+        ({ preset, viewMode, pages, viewport, fit }) => {
+            const setup = createDefaultsSetup({ defaultZoomPreset: preset, defaultViewMode: viewMode });
             const opening = pages && {
                 pageNumber: requirePageNumber(1),
                 pageCount: pages.length,
@@ -233,12 +233,12 @@ describe('useWorkspaceViewerDefaults', () => {
     it('steps out from a 13% fit and back through small manual scales without jumping to 25%', () => {
         const setup = createDefaultsSetup();
         try {
-            setup.setZoomState({kind: 'fit', axis: 'height'});
+            setup.setZoomState({ kind: 'fit', axis: 'height' });
             setup.runtimeZoom.value = 0.13;
             setup.defaults.handleZoomOut();
-            expect(setup.zoomState.value).toEqual({kind: 'custom', scale: 0.1});
+            expect(setup.zoomState.value).toEqual({ kind: 'custom', scale: 0.1 });
 
-            setup.setZoomState({kind: 'fit', axis: 'height'});
+            setup.setZoomState({ kind: 'fit', axis: 'height' });
             setup.defaults.handleZoomIn();
             expect(setup.zoom.value).toBeGreaterThan(0.13);
             expect(setup.zoom.value).toBeLessThan(0.2);
@@ -250,7 +250,7 @@ describe('useWorkspaceViewerDefaults', () => {
     });
 
     it('zooms from the renderer scale after requesting a fit mode', () => {
-        const setup = createDefaultsSetup({defaultZoomPreset: '150'});
+        const setup = createDefaultsSetup({ defaultZoomPreset: '150' });
 
         try {
             setup.defaults.handleZoomIn();
@@ -269,7 +269,7 @@ describe('useWorkspaceViewerDefaults', () => {
     });
 
     it('applies fit-width when settings sanitization rejects the stored preset', async () => {
-        const setup = createDefaultsSetup({defaultZoomPreset: 'unsupported' as ISettingsData['defaultZoomPreset']});
+        const setup = createDefaultsSetup({ defaultZoomPreset: 'unsupported' as ISettingsData['defaultZoomPreset'] });
 
         try {
             await openPdf(setup.pdfSrc);
@@ -291,9 +291,9 @@ describe('useWorkspaceViewerDefaults', () => {
 
         try {
             await openPdf(setup.pdfSrc);
-            setup.setZoomState({kind: 'custom', scale: 1.44});
+            setup.setZoomState({ kind: 'custom', scale: 1.44 });
             setup.runtimeZoom.value = 1.44;
-            setup.setZoomState({kind: 'fit', axis: 'height'});
+            setup.setZoomState({ kind: 'fit', axis: 'height' });
             setup.viewMode.value = 'facing';
             setup.continuousScroll.value = false;
             setup.viewRotation.value = 90;
@@ -313,14 +313,14 @@ describe('useWorkspaceViewerDefaults', () => {
     });
 
     it('preserves viewer state across a source refresh for the same document identity', async () => {
-        const setup = createDefaultsSetup({defaultZoomPreset: '125'});
+        const setup = createDefaultsSetup({ defaultZoomPreset: '125' });
 
         try {
             setup.documentSourceKey.value = 'pdf:/docs/a.pdf';
             await nextTick();
-            setup.setZoomState({kind: 'custom', scale: 1.44});
+            setup.setZoomState({ kind: 'custom', scale: 1.44 });
             setup.runtimeZoom.value = 1.44;
-            setup.pdfSrc.value = new Blob(['refreshed'], {type: 'application/pdf'});
+            setup.pdfSrc.value = new Blob(['refreshed'], { type: 'application/pdf' });
             await nextTick();
 
             expect(setup.zoom.value).toBe(1.44);
@@ -331,7 +331,7 @@ describe('useWorkspaceViewerDefaults', () => {
     });
 
     it('preserves restored viewer state when the first source is reacquired', async () => {
-        const setup = createDefaultsSetup({defaultZoomPreset: 'fit-width'}, {preserveInitialStateForFirstSource: true});
+        const setup = createDefaultsSetup({ defaultZoomPreset: 'fit-width' }, { preserveInitialStateForFirstSource: true });
 
         try {
             expect(setup.viewMode.value).toBe('facing');

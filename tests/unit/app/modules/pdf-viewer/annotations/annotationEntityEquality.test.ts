@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import type {IAnnotationReply, INoteEntity, ITextMarkupEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { describe, expect, it } from 'vitest';
+import type { IAnnotationReply, INoteEntity, ITextMarkupEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import {
     asAnnotationId,
     buildTextMarkupSelectionPlan,
@@ -7,12 +7,12 @@ import {
     semanticSnapshot,
     semanticSnapshotsEqual,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {requireEpochMs} from '@contracts/timestamps';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { requireEpochMs } from '@contracts/timestamps';
 
 const identity = (id: string, pdfRef?: string) => ({
     id: asAnnotationId(id),
-    ...(pdfRef === undefined ? {} : {pdfRef}),
+    ...(pdfRef === undefined ? {} : { pdfRef }),
 });
 
 const rect = {
@@ -73,7 +73,7 @@ describe('annotation entity semantic equality', () => {
                 modifiedAt: requireEpochMs(11),
             },
         ];
-        const baseline = note({replies});
+        const baseline = note({ replies });
         const reopened = note({
             identity: identity('reopened-note', '18R'),
             revision: 19,
@@ -89,14 +89,14 @@ describe('annotation entity semantic equality', () => {
         });
         expect(semanticEntityFingerprint(reopened)).toBe(semanticEntityFingerprint(baseline));
 
-        const markup = textMarkup({selectedText: 'selected document text'});
-        expect(semanticEntityFingerprint(textMarkup({selectedText: null}))).toBe(semanticEntityFingerprint(markup));
+        const markup = textMarkup({ selectedText: 'selected document text' });
+        expect(semanticEntityFingerprint(textMarkup({ selectedText: null }))).toBe(semanticEntityFingerprint(markup));
     });
 
     it('keeps page and deletion state in the in-app snapshot oracle', () => {
         const baseline = semanticSnapshot([note()]);
-        expect(semanticSnapshotsEqual(baseline, semanticSnapshot([note({pageIndex: requirePageIndex(3)})]))).toBe(false);
-        expect(semanticSnapshotsEqual(baseline, semanticSnapshot([note({deleted: true})]))).toBe(false);
+        expect(semanticSnapshotsEqual(baseline, semanticSnapshot([note({ pageIndex: requirePageIndex(3) })]))).toBe(false);
+        expect(semanticSnapshotsEqual(baseline, semanticSnapshot([note({ deleted: true })]))).toBe(false);
         expect(
             semanticSnapshotsEqual(
                 baseline,

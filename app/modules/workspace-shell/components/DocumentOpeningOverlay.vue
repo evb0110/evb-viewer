@@ -34,7 +34,7 @@ defineProps<{
     indicatorLabel: string;
 }>();
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 </script>
 
 <style scoped>

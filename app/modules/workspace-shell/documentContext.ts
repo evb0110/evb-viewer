@@ -1,8 +1,8 @@
-import type {InjectionKey} from 'vue';
-import {createWorkspaceDocumentRecovery} from '@app/modules/workspace-shell/checkpoint/createWorkspaceDocumentRecovery';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getErrorMessage} from '@app/utils/error';
-import {getFailureReceipt} from '@contracts/diagnostics/failureReceipt';
+import type { InjectionKey } from 'vue';
+import { createWorkspaceDocumentRecovery } from '@app/modules/workspace-shell/checkpoint/createWorkspaceDocumentRecovery';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getErrorMessage } from '@app/utils/error';
+import { getFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import {
     createPdfDocumentAnnotations,
     createPdfSourceDataReader,
@@ -10,43 +10,46 @@ import {
     useOcrTextContent,
     usePdfHistory,
 } from '@app/modules/pdf-viewer/public';
-import {useWorkspaceSaveService} from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
-import {hasViewerShapeChanges} from '@app/modules/workspace-shell/annotations/hasViewerShapeChanges';
-import {useUnencryptedSaveNotice} from '@app/modules/workspace-shell/composables/useUnencryptedSaveNotice';
-import {useShutdownSaveFlushReporting} from '@app/modules/workspace-shell/composables/useShutdownSaveFlushReporting';
-import {useWorkspaceDocumentLifecycleEffects} from '@app/modules/workspace-shell/composables/useWorkspaceDocumentLifecycleEffects';
-import {useDocumentWorkspaceOptimizeDialog} from '@app/modules/workspace-shell/composables/useDocumentWorkspaceOptimizeDialog';
-import {useWorkspaceExport} from '@app/modules/workspace-shell/composables/useWorkspaceExport';
-import {useWorkspaceFailureSurface} from '@app/modules/workspace-shell/composables/useWorkspaceFailureSurface';
-import {useWorkspaceFileLifecycleController} from '@app/modules/workspace-shell/composables/useWorkspaceFileLifecycleController';
-import {useWorkspaceAnnotationSession} from '@app/modules/workspace-shell/composables/useWorkspaceAnnotationSession';
-import {prepareDocumentViewsForHistorySwap} from '@app/modules/workspace-shell/document-sessions/prepareDocumentViewsForRevisionSwap';
-import {usePageOpsHandlers} from '@app/modules/workspace-shell/composables/usePageOpsHandlers';
-import {useWorkspaceSplitPayload} from '@app/modules/workspace-shell/composables/useWorkspaceSplitPayload';
-import {getDocumentFilesCapability, getDocumentPdfCapability} from '@app/utils/platformDocuments';
-import {useDocxExport} from '@app/composables/useDocxExport';
-import {useWorkspacePrint} from '@app/modules/workspace-shell/composables/useWorkspacePrint';
-import {useMetadataSession} from '@app/modules/workspace-shell/composables/useMetadataSession';
-import type {IWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {createPrintableSourceDataResolver} from '@app/modules/workspace-shell/composables/createPrintableSourceDataResolver';
-import {useWorkspaceDocumentDriver, type IWorkspaceDriverPrintRequest} from '@app/modules/workspace-shell/viewers/workspaceDocumentDriver';
-import type {IDocumentSourceCapabilities} from '@app/modules/document-viewer/public';
-import {EMPTY_SOURCE_CAPABILITIES} from '@app/modules/workspace-shell/document-sessions/useDocumentSourceSession';
+import { useWorkspaceSaveService } from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
+import { hasViewerShapeChanges } from '@app/modules/workspace-shell/annotations/hasViewerShapeChanges';
+import { useUnencryptedSaveNotice } from '@app/modules/workspace-shell/composables/useUnencryptedSaveNotice';
+import { useShutdownSaveFlushReporting } from '@app/modules/workspace-shell/composables/useShutdownSaveFlushReporting';
+import { useWorkspaceDocumentLifecycleEffects } from '@app/modules/workspace-shell/composables/useWorkspaceDocumentLifecycleEffects';
+import { useDocumentWorkspaceOptimizeDialog } from '@app/modules/workspace-shell/composables/useDocumentWorkspaceOptimizeDialog';
+import { useWorkspaceExport } from '@app/modules/workspace-shell/composables/useWorkspaceExport';
+import { useWorkspaceFailureSurface } from '@app/modules/workspace-shell/composables/useWorkspaceFailureSurface';
+import { useWorkspaceFileLifecycleController } from '@app/modules/workspace-shell/composables/useWorkspaceFileLifecycleController';
+import { useWorkspaceAnnotationSession } from '@app/modules/workspace-shell/composables/useWorkspaceAnnotationSession';
+import { prepareDocumentViewsForHistorySwap } from '@app/modules/workspace-shell/document-sessions/prepareDocumentViewsForRevisionSwap';
+import { usePageOpsHandlers } from '@app/modules/workspace-shell/composables/usePageOpsHandlers';
+import { useWorkspaceSplitPayload } from '@app/modules/workspace-shell/composables/useWorkspaceSplitPayload';
+import { getDocumentFilesCapability, getDocumentPdfCapability } from '@app/utils/platformDocuments';
+import { useDocxExport } from '@app/composables/useDocxExport';
+import { useWorkspacePrint } from '@app/modules/workspace-shell/composables/useWorkspacePrint';
+import { useMetadataSession } from '@app/modules/workspace-shell/composables/useMetadataSession';
+import type { IWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { createPrintableSourceDataResolver } from '@app/modules/workspace-shell/composables/createPrintableSourceDataResolver';
+import {
+    useWorkspaceDocumentDriver,
+    type IWorkspaceDriverPrintRequest,
+} from '@app/modules/workspace-shell/viewers/workspaceDocumentDriver';
+import type { IDocumentSourceCapabilities } from '@app/modules/document-viewer/public';
+import { EMPTY_SOURCE_CAPABILITIES } from '@app/modules/workspace-shell/document-sessions/useDocumentSourceSession';
 import {
     discardScanCleanupDocumentState,
     flushScanCleanupDocumentPreferencesStore,
     flushScanCleanupPreferencesStore,
 } from '@app/modules/scan-cleanup/public/runtime';
-import {useScanCleanupSourceSha256} from '@app/modules/scan-cleanup/public/sourceIdentity';
-import {captureFailureForPresentation} from '@app/utils/failureReporter';
-import {useFailureToast} from '@app/composables/useFailureToast';
-import {createDocumentViews} from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
-import type {TDocumentEditState} from '@app/modules/workspace-shell/document-sessions/createWorkspaceDocumentView';
-import {createReadingViewLifecycleHooks} from '@app/modules/workspace-shell/document-sessions/recentReadingView';
-import {createDocumentJobReleaser} from '@app/modules/workspace-shell/document-sessions/documentJobRelease';
-import {beginOpenSurfaceWithPageShape} from '@app/modules/workspace-shell/composables/document-session/resolvePdfOpeningGeometry';
-import type {TDocumentOperationKind} from '@app/types/documentOperationKind';
-import {isNotNil} from 'es-toolkit/predicate';
+import { useScanCleanupSourceSha256 } from '@app/modules/scan-cleanup/public/sourceIdentity';
+import { captureFailureForPresentation } from '@app/utils/failureReporter';
+import { useFailureToast } from '@app/composables/useFailureToast';
+import { createDocumentViews } from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
+import type { TDocumentEditState } from '@app/modules/workspace-shell/document-sessions/createWorkspaceDocumentView';
+import { createReadingViewLifecycleHooks } from '@app/modules/workspace-shell/document-sessions/recentReadingView';
+import { createDocumentJobReleaser } from '@app/modules/workspace-shell/document-sessions/documentJobRelease';
+import { beginOpenSurfaceWithPageShape } from '@app/modules/workspace-shell/composables/document-session/resolvePdfOpeningGeometry';
+import type { TDocumentOperationKind } from '@app/types/documentOperationKind';
+import { isNotNil } from 'es-toolkit/predicate';
 import {
     describeDjvuConversionActivity,
     describeDocxExportActivity,
@@ -74,8 +77,8 @@ const LONG_LEASE_KINDS: ReadonlySet<TDocumentOperationKind> = new Set<TDocumentO
  * selection takes it from the view that starts it, and every view keeps its
  * own place through what the document does.
  */
-export const createDocumentContext = ({controller}: {controller: IWorkspaceDocumentController}) => {
-    const {t} = useTypedI18n();
+export const createDocumentContext = ({ controller }: { controller: IWorkspaceDocumentController }) => {
+    const { t } = useTypedI18n();
     const openingTransaction = computed(() => {
         const transaction = controller.snapshot.value.activeTransaction;
         return transaction && transaction.kind !== 'close' ? transaction : null;
@@ -147,11 +150,11 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
         // The controller keeps it with the file it was read from, through an evicted tab's remount.
         sha256: computed({
             get: () => controller.file.value.sourceSha256,
-            set: (sourceSha256) => controller.commitFile({sourceSha256}),
+            set: (sourceSha256) => controller.commitFile({ sourceSha256 }),
         }),
     });
-    const {presentFailureToast} = useFailureToast();
-    const {settings: appSettings, save: saveSettings, updateSetting} = useSettings();
+    const { presentFailureToast } = useFailureToast();
+    const { settings: appSettings, save: saveSettings, updateSetting } = useSettings();
     const sourceCapabilitiesReceipt = shallowRef<{
         sourceKey: string;
         capabilities: IDocumentSourceCapabilities;
@@ -182,7 +185,7 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
         const presentation = {
             failure:
                 getFailureReceipt(cause) ??
-                BrowserLogger.error('annotations', 'Failed to store unsaved work', cause, {code: 'RENDERER_WORKSPACE_OPERATION_FAILED'}),
+                BrowserLogger.error('annotations', 'Failed to store unsaved work', cause, { code: 'RENDERER_WORKSPACE_OPERATION_FAILED' }),
             title: t('errors.workspace.recoveryProtectionTitle'),
             description: t('errors.workspace.recoveryProtectionDescription', {
                 fileName: file.fileName.value ?? controller.snapshot.value.identity.workingCopyPath ?? '',
@@ -207,7 +210,7 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
         documentSession: computed(() => controller.snapshot.value.identity.documentSessionKey),
         isSaving: isAnySaving,
     });
-    const {clearCache: clearOcrCache} = useOcrTextContent();
+    const { clearCache: clearOcrCache } = useOcrTextContent();
 
     const annotations = useWorkspaceAnnotationSession({
         views,
@@ -321,12 +324,12 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
                 getSourceData: getSourcePdfData,
             },
             persistence: {
-                validatePdfPath: (path) => getDocumentPdfCapability().validatePdfPath(path, {purpose: 'save'}),
+                validatePdfPath: (path) => getDocumentPdfCapability().validatePdfPath(path, { purpose: 'save' }),
                 saveWorkingCopy: file.saveWorkingCopy,
                 saveAs: file.saveWorkingCopyAs,
-                ...(file.repairWorkingCopy ? {repairWorkingCopy: file.repairWorkingCopy} : {}),
-                ...(file.optimizeWorkingCopy ? {optimizeWorkingCopy: file.optimizeWorkingCopy} : {}),
-                ...(file.optimizeWorkingCopyAsCopy ? {optimizeWorkingCopyAsCopy: file.optimizeWorkingCopyAsCopy} : {}),
+                ...(file.repairWorkingCopy ? { repairWorkingCopy: file.repairWorkingCopy } : {}),
+                ...(file.optimizeWorkingCopy ? { optimizeWorkingCopy: file.optimizeWorkingCopy } : {}),
+                ...(file.optimizeWorkingCopyAsCopy ? { optimizeWorkingCopyAsCopy: file.optimizeWorkingCopyAsCopy } : {}),
                 trySavePdfNativeMutations: file.trySavePdfNativeMutations,
                 getWorkingCopySize: async (path) => (await getDocumentFilesCapability().statFile(path)).size,
             },
@@ -429,7 +432,7 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
                 workingCopyPath: file.workingCopyPath.value,
                 documentRevisionToken: file.documentRevisionToken.value,
                 pdfDocument: pdfDocument.value,
-                ...(selectedLanguages === undefined ? {} : {selectedLanguages}),
+                ...(selectedLanguages === undefined ? {} : { selectedLanguages }),
             }),
         );
         if (!exported && docx.docxExportError.value !== null && cancellationVersion === docxExportCancellationVersion) {
@@ -571,7 +574,7 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
         runWithDocumentOperationLease: runExclusive,
     });
 
-    const {ocr, resetDocumentPresentation} = useWorkspaceDocumentLifecycleEffects({
+    const { ocr, resetDocumentPresentation } = useWorkspaceDocumentLifecycleEffects({
         documentAnnotations: pdfDocumentAnnotations,
         totalPages,
         // The OCR panel opens in the toolbar of the active tab.
@@ -683,7 +686,7 @@ export const createDocumentContext = ({controller}: {controller: IWorkspaceDocum
                 presentFailureToast({
                     ...captureFailureForPresentation({
                         code: 'RENDERER_WORKSPACE_OPERATION_FAILED',
-                        local: {source: 'scan-cleanup', message: 'Failed to discard saved cleanup settings', cause: error},
+                        local: { source: 'scan-cleanup', message: 'Failed to discard saved cleanup settings', cause: error },
                     }),
                     title: t('errors.settings.save'),
                 });

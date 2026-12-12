@@ -1,8 +1,8 @@
-import type {IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
-import {range} from 'es-toolkit/math';
-import {awaitWithAbort} from '@app/utils/asyncHelpers';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {resolvePerformanceProfile, type IPerformanceProfile} from '@app/utils/performanceProfile';
+import type { IPdfDocument, IPdfPage } from '@app/types/pdfDocument';
+import { range } from 'es-toolkit/math';
+import { awaitWithAbort } from '@app/utils/asyncHelpers';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { resolvePerformanceProfile, type IPerformanceProfile } from '@app/utils/performanceProfile';
 import {
     BROWSER_PRINT_ROOT_SELECTOR,
     normalizePrintPageNumbers,
@@ -12,7 +12,7 @@ import {
     type IBrowserPrintRoot,
     type IBrowserPrintStyleElement,
 } from '@app/utils/pdfPrintShared';
-export {shouldPrintPageMetricsDirectly} from '@pdf-core';
+export { shouldPrintPageMetricsDirectly } from '@pdf-core';
 
 export interface IBrowserPrintDpiAdjustment {
     baseDpi: number;
@@ -168,13 +168,13 @@ function releaseBrowserPrintCanvas(canvas: IBrowserPrintCanvas) {
 
 function allocateBrowserPrintCanvas(targetDocument: IBrowserPrintDocument, page: IPdfPage, initialScale = BROWSER_PRINT_RENDER_SCALE) {
     for (let scale = initialScale; ; scale *= BROWSER_PRINT_CANVAS_RETRY_SCALE) {
-        const viewport = page.getViewport({scale});
+        const viewport = page.getViewport({ scale });
         const width = Math.max(1, Math.ceil(viewport.width));
         const height = Math.max(1, Math.ceil(viewport.height));
         const canvas = createBrowserPrintCanvas(targetDocument);
         canvas.width = width;
         canvas.height = height;
-        const context = canvas.getContext('2d', {alpha: false});
+        const context = canvas.getContext('2d', { alpha: false });
         if (context && browserPrintCanvasHoldsPixels(context, width, height)) {
             return {
                 canvas,
@@ -204,7 +204,7 @@ function encodeBrowserPrintCanvas(canvas: IBrowserPrintCanvas) {
 }
 
 function revokeBrowserPrintObjectUrls(targetDocument: IBrowserPrintDocument, objectUrls: string[]) {
-    const frameUrl = targetDocument.defaultView?.URL as {revokeObjectURL?: (url: string) => void} | undefined;
+    const frameUrl = targetDocument.defaultView?.URL as { revokeObjectURL?: (url: string) => void } | undefined;
     if (typeof frameUrl?.revokeObjectURL !== 'function') {
         objectUrls.length = 0;
         return;
@@ -252,7 +252,7 @@ function loadBrowserPrintImage(
             cleanup();
             reject(new Error('Failed to load a browser print page'));
         };
-        signal?.addEventListener('abort', onAbort, {once: true});
+        signal?.addEventListener('abort', onAbort, { once: true });
         image.src = objectUrl;
     });
 }
@@ -267,8 +267,9 @@ function formatPdfPointSizeAsCssPoints(sizeInPoints: number) {
 }
 
 function setBrowserPrintPageSize(targetDocument: IBrowserPrintDocument, pageNumber: number, width: number, height: number) {
-    const head = (targetDocument as IBrowserPrintDocument & {head?: {appendChild?: (node: IBrowserPrintStyleElement) => unknown} | null})
-        .head;
+    const head = (
+        targetDocument as IBrowserPrintDocument & { head?: { appendChild?: (node: IBrowserPrintStyleElement) => unknown } | null }
+    ).head;
     if (!head || typeof head.appendChild !== 'function') {
         return;
     }
@@ -297,10 +298,10 @@ export async function renderPdfPagesForBrowserPrint(
     root.replaceChildren();
 
     throwIfBrowserPrintAborted(options.signal);
-    const {loadBrowserPdfDocument} = await import('@app/platform/browser-api/public');
+    const { loadBrowserPdfDocument } = await import('@app/platform/browser-api/public');
     throwIfBrowserPrintAborted(options.signal);
-    const source = printablePdf instanceof Blob ? printablePdf : new Blob([new Uint8Array(printablePdf)], {type: 'application/pdf'});
-    const pdfDocument = await loadBrowserPdfDocument(source, options.signal ? {signal: options.signal} : {});
+    const source = printablePdf instanceof Blob ? printablePdf : new Blob([new Uint8Array(printablePdf)], { type: 'application/pdf' });
+    const pdfDocument = await loadBrowserPdfDocument(source, options.signal ? { signal: options.signal } : {});
     try {
         throwIfBrowserPrintAborted(options.signal);
         const pageNumbers =
@@ -364,7 +365,7 @@ async function renderPdfPageNumbersForBrowserPrint(
 
             try {
                 throwIfBrowserPrintAborted(options.signal);
-                const displayViewport = page.getViewport({scale: 1});
+                const displayViewport = page.getViewport({ scale: 1 });
                 setBrowserPrintPageSize(targetDocument, pageNumber, displayViewport.width, displayViewport.height);
 
                 const pageContainer = createBrowserPrintPageContainer(targetDocument);
@@ -400,7 +401,7 @@ async function renderPdfPageNumbersForBrowserPrint(
                     intent: 'print',
                 });
                 const abortRender = () => renderTask.cancel();
-                options.signal?.addEventListener('abort', abortRender, {once: true});
+                options.signal?.addEventListener('abort', abortRender, { once: true });
                 try {
                     throwIfBrowserPrintAborted(options.signal);
                     await renderTask.promise;

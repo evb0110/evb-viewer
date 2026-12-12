@@ -1,18 +1,18 @@
-import {createHash} from 'node:crypto';
-import {existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {basename, join, resolve} from 'node:path';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import type {Page} from 'puppeteer-core';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join, resolve } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { Page } from 'puppeteer-core';
 import * as UTIF from 'utif';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {createRequestId} from '@contracts/shared';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {readPdfAnnotationIndex} from '@tests/e2e/electron/helpers/readPdfAnnotationIndex';
-import type {IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {readToolbarPageIndicator} from '@tests/e2e/electron/helpers/toolbarPageIndicator';
-import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { createRequestId } from '@contracts/shared';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import { readPdfAnnotationIndex } from '@tests/e2e/electron/helpers/readPdfAnnotationIndex';
+import type { IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { readToolbarPageIndicator } from '@tests/e2e/electron/helpers/toolbarPageIndicator';
+import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
 import {
     openDjvuInApp,
     setTabMemoryPolicyForE2E,
@@ -20,7 +20,7 @@ import {
     waitForDjvuLoaded,
     waitForPdfLoaded,
 } from '@tests/e2e/electron/helpers/viewerCore';
-import {activateWorkspaceTab, createNewWorkspaceTab} from '@tests/e2e/electron/helpers/workspaceTabs';
+import { activateWorkspaceTab, createNewWorkspaceTab } from '@tests/e2e/electron/helpers/workspaceTabs';
 
 // Eighty 500 dpi JB2 pages of a real Syriac edition (Wright, 1898) keep the
 // conversion running for seconds after the tab goes cold.
@@ -76,7 +76,7 @@ async function startConversion(session: IElectronE2ESession, tempRoot: string) {
                 const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
                 return rect.height > 0 && hit !== null && overlay.contains(hit);
             }),
-        {timeout: 30_000},
+        { timeout: 30_000 },
     );
 }
 
@@ -93,7 +93,7 @@ describe('DjVu conversion lifecycle', () => {
         EVB_PDF_IMAGE_COMBINE_ENABLE: '1',
     });
     beforeAll(() => {
-        mkdirSync(switchRoot, {recursive: true});
+        mkdirSync(switchRoot, { recursive: true });
     });
     const sessions = createElectronE2ESessionFixture({
         sessionName: () => `e2e-djvu-lifecycle-switch-${Date.now()}`,
@@ -129,7 +129,7 @@ describe('DjVu conversion lifecycle', () => {
         await waitForFunctionInPage(
             session.page,
             (tabId: string) => document.querySelector(`.workspace-host[data-workspace-tab-id="${CSS.escape(tabId)}"]`) === null,
-            {timeout: 30_000},
+            { timeout: 30_000 },
             djvuTabId,
         );
         expect(listExportScratch(switchRoot), 'the conversion is still running when its tab goes cold').not.toEqual([]);
@@ -149,7 +149,7 @@ describe('DjVu conversion lifecycle', () => {
         // The cold tab adopts the saved PDF, its title naming it, while the new tab stays selected.
         await waitForFunctionInPage(
             session.page,
-            (args: {tabId: string; newTabId: string; fileName: string}) => {
+            (args: { tabId: string; newTabId: string; fileName: string }) => {
                 const tab = document.querySelector<HTMLElement>(`.tab-list .tab[data-tab-id="${CSS.escape(args.tabId)}"]`);
                 const newTab = document.querySelector<HTMLElement>(`.tab-list .tab[data-tab-id="${CSS.escape(args.newTabId)}"]`);
                 return (
@@ -158,7 +158,7 @@ describe('DjVu conversion lifecycle', () => {
                     newTab?.getAttribute('aria-selected') === 'true'
                 );
             },
-            {timeout: 30_000},
+            { timeout: 30_000 },
             {
                 tabId: djvuTabId,
                 newTabId,
@@ -183,7 +183,7 @@ describe('DjVu conversion lifecycle', () => {
         const tempRoot = mkdtempSync(join('/dev/shm', 'evb-tiff-'));
         const destinationRoot = join(suiteRoot, 'cross-device-destination');
         const savePath = join(destinationRoot, 'pencil-export.tif');
-        mkdirSync(destinationRoot, {recursive: true});
+        mkdirSync(destinationRoot, { recursive: true });
         try {
             expect(statSync(destinationRoot).dev, 'the destination must be on another device than the app temp folder').not.toBe(
                 statSync(tempRoot).dev,

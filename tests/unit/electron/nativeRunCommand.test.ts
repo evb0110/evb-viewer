@@ -1,10 +1,10 @@
-import {EventEmitter} from 'node:events';
-import {existsSync} from 'node:fs';
-import {mkdtemp, rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {afterEach, beforeEach, describe, expect, it, onTestFinished, vi} from 'vitest';
-import {join} from 'node:path';
-import type {IHostResourceProfileSnapshot} from '@contracts/hostResourceProfile';
+import { EventEmitter } from 'node:events';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { join } from 'node:path';
+import type { IHostResourceProfileSnapshot } from '@contracts/hostResourceProfile';
 
 const mocks = vi.hoisted(() => ({
     spawn: vi.fn(),
@@ -40,19 +40,19 @@ class MockNativeProcess extends EventEmitter {
     readonly kill = vi.fn();
 }
 
-vi.mock('child_process', () => ({spawn: mocks.spawn}));
+vi.mock('child_process', () => ({ spawn: mocks.spawn }));
 vi.mock('@electron/utils/nativeChildProcess', () => ({
     spawnNativeChildProcess: mocks.spawn,
     getNativeChildProcessTerminationProof: mocks.jobProof,
-    getNativeChildProcessPid: (proc: {pid?: number}) => Promise.resolve(proc.pid ?? null),
+    getNativeChildProcessPid: (proc: { pid?: number }) => Promise.resolve(proc.pid ?? null),
     terminateDetachedChildProcess: mocks.terminateDetachedChildProcess,
 }));
 vi.mock('@electron/utils/managedScratchTemp', () => ({
     createManagedScratchTempDir: mocks.createManagedScratchTempDir,
     removeManagedScratchTempDir: mocks.removeManagedScratchTempDir,
 }));
-vi.mock('@electron/native-tools/managedProcessRegistry', () => ({registerManagedProcess: mocks.registerManagedProcess}));
-vi.mock('@electron/utils/processTree', () => ({isProcessTreeAlive: mocks.isProcessTreeAlive}));
+vi.mock('@electron/native-tools/managedProcessRegistry', () => ({ registerManagedProcess: mocks.registerManagedProcess }));
+vi.mock('@electron/utils/processTree', () => ({ isProcessTreeAlive: mocks.isProcessTreeAlive }));
 vi.mock('@electron/utils/createLogger', () => ({
     createLogger: () => ({
         debug: mocks.telemetryDebug,
@@ -103,12 +103,12 @@ describe('runNativeCommand', () => {
         vi.stubEnv('EVB_APP_TEMP_NAMESPACE', 'profile-one');
         const proc = new MockNativeProcess();
         mocks.spawn.mockReturnValue(proc);
-        const {runNativeCommand} = await import('@electron/native-tools/runNativeCommand');
+        const { runNativeCommand } = await import('@electron/native-tools/runNativeCommand');
 
-        const resultPromise = runNativeCommand('/bin/tool', [], {env: {EXTRA: 'preserved'}});
+        const resultPromise = runNativeCommand('/bin/tool', [], { env: { EXTRA: 'preserved' } });
         await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledOnce());
         const scratchPath = await mocks.createManagedScratchTempDir.mock.results[0]!.value;
-        const spawnOptions = mocks.spawn.mock.calls[0]?.[2] as {env: NodeJS.ProcessEnv};
+        const spawnOptions = mocks.spawn.mock.calls[0]?.[2] as { env: NodeJS.ProcessEnv };
         expect(spawnOptions.env).toMatchObject({
             EXTRA: 'preserved',
             TMPDIR: scratchPath,
@@ -117,7 +117,7 @@ describe('runNativeCommand', () => {
         });
 
         proc.emit('close', 0, null);
-        await expect(resultPromise).resolves.toMatchObject({exitCode: 0});
+        await expect(resultPromise).resolves.toMatchObject({ exitCode: 0 });
         expect(mocks.registerManagedProcess).toHaveBeenCalledWith(
             expect.any(String),
             expect.objectContaining({
@@ -151,11 +151,11 @@ describe('runNativeCommand', () => {
         });
         const processes = [new MockNativeProcess(), new MockNativeProcess(42_425)];
         mocks.spawn.mockReturnValueOnce(processes[0]).mockReturnValueOnce(processes[1]);
-        const {runNativeCommand} = await import('@electron/native-tools/runNativeCommand');
+        const { runNativeCommand } = await import('@electron/native-tools/runNativeCommand');
 
         const firstSpawned = Promise.withResolvers<number>();
-        const firstResult = runNativeCommand('/bin/tool', [], {onSpawn: firstSpawned.resolve});
-        const secondResult = runNativeCommand('/bin/tool', [], {onSpawn: secondSpawned.resolve});
+        const firstResult = runNativeCommand('/bin/tool', [], { onSpawn: firstSpawned.resolve });
+        const secondResult = runNativeCommand('/bin/tool', [], { onSpawn: secondSpawned.resolve });
         const [firstPid, secondPid] = await Promise.all([firstSpawned.promise, secondSpawned.promise]);
         const firstProcess = processes.find((proc) => proc.pid === firstPid)!;
         const secondProcess = processes.find((proc) => proc.pid === secondPid)!;
@@ -167,12 +167,12 @@ describe('runNativeCommand', () => {
         expect(existsSync(secondScratch)).toBe(true);
 
         firstProcess.emit('close', 0, null);
-        await expect(firstResult).resolves.toMatchObject({exitCode: 0});
+        await expect(firstResult).resolves.toMatchObject({ exitCode: 0 });
         expect(existsSync(firstScratch)).toBe(false);
         expect(existsSync(secondScratch)).toBe(true);
 
         secondProcess.emit('close', 0, null);
-        await expect(secondResult).resolves.toMatchObject({exitCode: 0});
+        await expect(secondResult).resolves.toMatchObject({ exitCode: 0 });
         expect(existsSync(secondScratch)).toBe(false);
         await rm(scratchRoot, {
             force: true,
@@ -181,18 +181,18 @@ describe('runNativeCommand', () => {
     });
 
     it('cleans an ordinary native error only when its process tree is proven stopped', async () => {
-        const {getUnprovenNativeTerminationDetail} = await import('@electron/utils/nativeTerminationProof');
+        const { getUnprovenNativeTerminationDetail } = await import('@electron/utils/nativeTerminationProof');
         vi.stubEnv('EVB_APP_TEMP_NAMESPACE', 'profile-one');
         const proc = new MockNativeProcess();
         mocks.spawn.mockReturnValue(proc);
-        const {runNativeCommand} = await import('@electron/native-tools/runNativeCommand');
+        const { runNativeCommand } = await import('@electron/native-tools/runNativeCommand');
 
         const resultPromise = runNativeCommand('/bin/tool', []);
         await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledOnce());
         proc.emit('close', 2, null);
 
         const failure: unknown = await resultPromise.catch((error: unknown) => error);
-        expect(failure).toMatchObject({kind: 'exit-code'});
+        expect(failure).toMatchObject({ kind: 'exit-code' });
         if (process.platform === 'win32') {
             expect(getUnprovenNativeTerminationDetail(failure)).toBeDefined();
             expect(mocks.removeManagedScratchTempDir).not.toHaveBeenCalled();
@@ -210,13 +210,13 @@ describe('runNativeCommand', () => {
         mocks.spawn.mockReturnValue(proc);
         mocks.terminateDetachedChildProcess.mockResolvedValueOnce(false);
         const controller = new AbortController();
-        const {runNativeCommand} = await import('@electron/native-tools/runNativeCommand');
+        const { runNativeCommand } = await import('@electron/native-tools/runNativeCommand');
 
-        const resultPromise = runNativeCommand('/bin/tool', [], {signal: controller.signal});
+        const resultPromise = runNativeCommand('/bin/tool', [], { signal: controller.signal });
         await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledOnce());
         controller.abort();
 
-        await expect(resultPromise).rejects.toMatchObject({message: /(?:This|The) operation was aborted/u});
+        await expect(resultPromise).rejects.toMatchObject({ message: /(?:This|The) operation was aborted/u });
         expect(mocks.removeManagedScratchTempDir).not.toHaveBeenCalled();
         expect(mocks.unregisterManagedProcess).not.toHaveBeenCalled();
     });
@@ -224,9 +224,9 @@ describe('runNativeCommand', () => {
     it('resolves allowed exit codes and captures bounded stdout/stderr', async () => {
         const proc = new MockNativeProcess();
         mocks.spawn.mockReturnValue(proc);
-        const {runNativeCommand} = await import('@electron/native-tools/runNativeCommand');
+        const { runNativeCommand } = await import('@electron/native-tools/runNativeCommand');
 
-        const resultPromise = runNativeCommand('/bin/tool', ['--version'], {allowedExitCodes: [0, 3]});
+        const resultPromise = runNativeCommand('/bin/tool', ['--version'], { allowedExitCodes: [0, 3] });
         proc.stdout.emit('data', Buffer.from('ok'));
         proc.stderr.emit('data', Buffer.from('warn'));
         proc.emit('close', 3, null);
@@ -243,7 +243,7 @@ describe('runNativeCommand', () => {
         const chunks: string[] = [];
         const onClose = vi.fn();
         mocks.spawn.mockReturnValue(proc);
-        const {runNativeCommand} = await import('@electron/native-tools/runNativeCommand');
+        const { runNativeCommand } = await import('@electron/native-tools/runNativeCommand');
 
         const resultPromise = runNativeCommand('/bin/tool', [], {
             longLived: true,
@@ -267,7 +267,7 @@ describe('runNativeCommand', () => {
         const proc = new MockNativeProcess();
         mocks.spawn.mockReturnValue(proc);
         mocks.terminateDetachedChildProcess.mockResolvedValueOnce(true);
-        const {runNativeCommand} = await import('@electron/native-tools/runNativeCommand');
+        const { runNativeCommand } = await import('@electron/native-tools/runNativeCommand');
 
         const resultPromise = runNativeCommand('/bin/tool', [], {
             onSpawn: () => {
@@ -286,7 +286,7 @@ describe('runNativeCommand', () => {
     ])('contains throwing %s callbacks and terminates the helper', async (stream, callbackName) => {
         const proc = new MockNativeProcess();
         mocks.spawn.mockReturnValue(proc);
-        const {runNativeCommand} = await import('@electron/native-tools/runNativeCommand');
+        const { runNativeCommand } = await import('@electron/native-tools/runNativeCommand');
         const resultPromise = runNativeCommand('/bin/tool', [], {
             [callbackName]: () => {
                 throw new Error('callback exploded');
@@ -304,7 +304,7 @@ describe('runNativeCommand', () => {
         const onStdout = vi.fn();
         const onStderr = vi.fn();
         mocks.spawn.mockReturnValue(proc);
-        const {runNativeCommand} = await import('@electron/native-tools/runNativeCommand');
+        const { runNativeCommand } = await import('@electron/native-tools/runNativeCommand');
 
         const resultPromise = runNativeCommand('/bin/tool', [], {
             onStderr,
@@ -334,7 +334,7 @@ describe('runNativeCommand', () => {
         const proc = new MockNativeProcess();
         const log = vi.fn();
         mocks.spawn.mockReturnValue(proc);
-        const {runNativeCommand} = await import('@electron/native-tools/runNativeCommand');
+        const { runNativeCommand } = await import('@electron/native-tools/runNativeCommand');
 
         const resultPromise = runNativeCommand('/bin/tool', ['--bad'], {
             commandLabel: 'fixture-tool',
@@ -357,7 +357,7 @@ describe('runNativeCommand', () => {
         expect(error.message).toContain('[stderr truncated to 4 bytes]');
         expect(error.message).toContain('signal=SIGTERM');
         expect(error.name).toBe('NativeProcessError');
-        const {stdout, stderr} = error as Error & {stdout: string; stderr: string};
+        const { stdout, stderr } = error as Error & { stdout: string; stderr: string };
         expect(stdout).toMatch(/^.{1,4}$/u);
         expect('abcdef'.endsWith(stdout)).toBe(true);
         expect(stderr).toMatch(/^.{1,4}$/u);
@@ -369,7 +369,7 @@ describe('runNativeCommand', () => {
     it('classifies native failures from a structured error code instead of message text', async () => {
         const proc = new MockNativeProcess();
         mocks.spawn.mockReturnValue(proc);
-        const {runNativeCommand} = await import('@electron/native-tools/runNativeCommand');
+        const { runNativeCommand } = await import('@electron/native-tools/runNativeCommand');
 
         const resultPromise = runNativeCommand('/bin/tool', []);
         proc.stderr.emit('data', Buffer.from('{"code":"corrupt-xref","message":"localized detail"}\n'));
@@ -385,7 +385,7 @@ describe('runNativeCommand', () => {
     it('does not classify an earlier third-party diagnostic as the native error envelope', async () => {
         const proc = new MockNativeProcess();
         mocks.spawn.mockReturnValue(proc);
-        const {runNativeCommand} = await import('@electron/native-tools/runNativeCommand');
+        const { runNativeCommand } = await import('@electron/native-tools/runNativeCommand');
 
         const resultPromise = runNativeCommand('/bin/tool', []);
         proc.stderr.emit('data', Buffer.from('{"code":"too-large","message":"diagnostic"}\n'));
@@ -401,7 +401,7 @@ describe('runNativeCommand', () => {
     it('rejects stdout truncation by default even for successful exits', async () => {
         const proc = new MockNativeProcess();
         mocks.spawn.mockReturnValue(proc);
-        const {runNativeCommand} = await import('@electron/native-tools/runNativeCommand');
+        const { runNativeCommand } = await import('@electron/native-tools/runNativeCommand');
 
         const resultPromise = runNativeCommand('/bin/tool', [], {
             commandLabel: 'fixture-tool',
@@ -416,7 +416,7 @@ describe('runNativeCommand', () => {
         proc.stdout.emit('data', Buffer.from('abcdef'));
         proc.emit('close', 0, null);
 
-        await expect(rejection).resolves.toMatchObject({message: 'fixture-tool stdout exceeded 3 bytes'});
+        await expect(rejection).resolves.toMatchObject({ message: 'fixture-tool stdout exceeded 3 bytes' });
     });
 
     // Whether the child's process tree actually died decides whether the caller
@@ -431,8 +431,8 @@ describe('runNativeCommand', () => {
         const proc = new MockNativeProcess();
         mocks.spawn.mockReturnValue(proc);
         const log = vi.fn();
-        const {runNativeCommand} = await import('@electron/native-tools/runNativeCommand');
-        const {getUnprovenNativeTerminationDetail} = await import('@electron/utils/nativeTerminationProof');
+        const { runNativeCommand } = await import('@electron/native-tools/runNativeCommand');
+        const { getUnprovenNativeTerminationDetail } = await import('@electron/utils/nativeTerminationProof');
 
         const rejection = runNativeCommand('/bin/tool', [], {
             log,
@@ -457,10 +457,10 @@ describe('runNativeCommand', () => {
                 }),
         );
         const controller = new AbortController();
-        const {runNativeCommand} = await import('@electron/native-tools/runNativeCommand');
-        const {getUnprovenNativeTerminationDetail} = await import('@electron/utils/nativeTerminationProof');
+        const { runNativeCommand } = await import('@electron/native-tools/runNativeCommand');
+        const { getUnprovenNativeTerminationDetail } = await import('@electron/utils/nativeTerminationProof');
 
-        const rejection = runNativeCommand('/bin/tool', [], {signal: controller.signal}).catch((error: unknown) => error);
+        const rejection = runNativeCommand('/bin/tool', [], { signal: controller.signal }).catch((error: unknown) => error);
         controller.abort();
         await Promise.resolve();
         proc.emit('close', null, 'SIGTERM');
@@ -474,13 +474,13 @@ describe('runNativeCommand', () => {
         const proc = new MockNativeProcess();
         mocks.spawn.mockReturnValue(proc);
         mocks.terminateDetachedChildProcess.mockResolvedValueOnce(true);
-        const {cancelNativeCommandGroupAndWait, runNativeCommand} = await import('@electron/native-tools/runNativeCommand');
+        const { cancelNativeCommandGroupAndWait, runNativeCommand } = await import('@electron/native-tools/runNativeCommand');
 
-        const resultPromise = runNativeCommand('/bin/tool', ['--watch'], {cancelGroup: 'job-ack'});
+        const resultPromise = runNativeCommand('/bin/tool', ['--watch'], { cancelGroup: 'job-ack' });
         const rejection = resultPromise.catch((error: unknown) => error as Error);
 
         await expect(cancelNativeCommandGroupAndWait('job-ack')).resolves.toBe(true);
-        await expect(rejection).resolves.toMatchObject({message: 'The operation was aborted'});
+        await expect(rejection).resolves.toMatchObject({ message: 'The operation was aborted' });
         expect(mocks.terminateDetachedChildProcess).toHaveBeenCalledWith(proc, 1_000);
     });
 
@@ -513,12 +513,12 @@ describe('runNativeCommand', () => {
         if (mode === 'job-close') {
             mocks.jobProof.mockReturnValue(Promise.resolve(false));
         }
-        const {configureMainJobBroker, mainJobBroker} = await import('@electron/resources/jobBroker');
+        const { configureMainJobBroker, mainJobBroker } = await import('@electron/resources/jobBroker');
         configureMainJobBroker(createHostProfile(8, 16 * GIB));
-        const {runNativeCommand} = await import('@electron/native-tools/runNativeCommand');
-        const {getUnprovenNativeTerminationDetail} = await import('@electron/utils/nativeTerminationProof');
+        const { runNativeCommand } = await import('@electron/native-tools/runNativeCommand');
+        const { getUnprovenNativeTerminationDetail } = await import('@electron/utils/nativeTerminationProof');
         const controller = new AbortController();
-        const result = runNativeCommand('/native/qpdf.exe', [], {signal: controller.signal});
+        const result = runNativeCommand('/native/qpdf.exe', [], { signal: controller.signal });
         const rejection = result.catch((error: unknown) => error);
         await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledOnce());
         const scratch = await mocks.createManagedScratchTempDir.mock.results[0]!.value;
@@ -532,7 +532,7 @@ describe('runNativeCommand', () => {
         // A child not proven gone keeps its native-process charge on the broker.
         expect(mainJobBroker.getSnapshot()).toMatchObject({
             active: 1,
-            used: {nativeProcesses: 1},
+            used: { nativeProcesses: 1 },
         });
     });
 });

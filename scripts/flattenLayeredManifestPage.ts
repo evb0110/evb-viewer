@@ -1,6 +1,6 @@
-import {join} from 'node:path';
-import type {IScanCleanupRunCommandOptions} from '@evb/scan-cleanup/core/types';
-import {runCliNativeToolCommand} from '@scripts/scanCleanupCliAdapters';
+import { join } from 'node:path';
+import type { IScanCleanupRunCommandOptions } from '@evb/scan-cleanup/core/types';
+import { runCliNativeToolCommand } from '@scripts/scanCleanupCliAdapters';
 
 async function identifyDimensions(magickBinary: string, inputPath: string, options: IScanCleanupRunCommandOptions) {
     const result = await runCliNativeToolCommand(magickBinary, ['identify', '-format', '%wx%h', inputPath], options);

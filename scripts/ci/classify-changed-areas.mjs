@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 
-import {appendFileSync, statSync} from 'node:fs';
-import {execFileSync, spawnSync} from 'node:child_process';
+import { appendFileSync, statSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
 import path from 'node:path';
 import process from 'node:process';
-import {fileURLToPath} from 'node:url';
-import {isDeepStrictEqual} from 'node:util';
-import {expandElectronE2ELaneMatrix, listRequiredElectronE2ELanes} from '../electron-e2e-lanes.mjs';
+import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
+import { expandElectronE2ELaneMatrix, listRequiredElectronE2ELanes } from '../electron-e2e-lanes.mjs';
 import {
     BROWSER_SPECS_PATTERN,
     expandBrowserIntegrationShardMatrix,
@@ -14,9 +14,9 @@ import {
     listBrowserSpecs,
     planBrowserIntegrationShards,
 } from '../lib/browser-integration-shards.mjs';
-import {expandUnitAppShardMatrix} from '../lib/unit-app-shards.mjs';
+import { expandUnitAppShardMatrix } from '../lib/unit-app-shards.mjs';
 
-export {expandBrowserIntegrationShardMatrix, expandUnitAppShardMatrix};
+export { expandBrowserIntegrationShardMatrix, expandUnitAppShardMatrix };
 
 /**
  * @typedef {{
@@ -39,7 +39,7 @@ export {expandBrowserIntegrationShardMatrix, expandUnitAppShardMatrix};
  */
 export function expandSplitBrowserIntegrationShards(browserSpecs) {
     const planned = planBrowserIntegrationShards(browserSpecs).map(
-        ({id, mode, shard, shardCount, maxWorkers, needsAppServer, needsTessdata, needsDjvu}) => ({
+        ({ id, mode, shard, shardCount, maxWorkers, needsAppServer, needsTessdata, needsDjvu }) => ({
             id,
             mode,
             shard,
@@ -585,11 +585,11 @@ export function isValidRustShard(value) {
 /** @param {unknown} value @returns {IProvedRust} */
 function normalizeProvedRust(value) {
     if (!value || typeof value !== 'object') {
-        return {rustShards: [], catastrophe: false};
+        return { rustShards: [], catastrophe: false };
     }
     const candidate = /** @type {Record<string, unknown>} */ (value);
     if (!Array.isArray(candidate.rustShards) || !candidate.rustShards.every(isValidRustShard)) {
-        return {rustShards: [], catastrophe: false};
+        return { rustShards: [], catastrophe: false };
     }
     return {
         rustShards: candidate.rustShards,
@@ -743,7 +743,7 @@ function validateRequiredMatrices(
     if (
         !isUniqueSubset(
             laneNames,
-            availableLanes.map(({name}) => name),
+            availableLanes.map(({ name }) => name),
         ) ||
         !isDeepStrictEqual(lanes, expandElectronE2ELaneMatrix(laneNames)) ||
         Boolean(laneNames.length) !== jobs.has('electron_e2e')
@@ -916,7 +916,7 @@ export function requireWorkflowGates(needs, event) {
 }
 
 /** @type {IRustTestSelection} An empty crate list selects the entire workspace. */
-const fullRustTests = {rust_crates: [], rust_catastrophe: true};
+const fullRustTests = { rust_crates: [], rust_catastrophe: true };
 
 /** @typedef {{name: string, manifest_path: string, dependencies: {path?: string | null}[]}} ICargoWorkspacePackage */
 
@@ -925,7 +925,7 @@ function readCargoWorkspace() {
     const metadata = execFileSync(
         'cargo',
         ['metadata', '--manifest-path', 'native/Cargo.toml', '--locked', '--offline', '--no-deps', '--format-version', '1'],
-        {encoding: 'utf8'},
+        { encoding: 'utf8' },
     );
     return JSON.parse(metadata).packages;
 }
@@ -952,7 +952,7 @@ function selectRustTests(files, loadWorkspace) {
         return fullRustTests;
     }
 
-    const dependencyPaths = new Set(packages.flatMap(({dependencies}) => dependencies.map((dependency) => dependency.path)));
+    const dependencyPaths = new Set(packages.flatMap(({ dependencies }) => dependencies.map((dependency) => dependency.path)));
     const members = new Map(
         packages.map((member) => [normalizePath(path.relative(process.cwd(), path.dirname(member.manifest_path))), member]),
     );
@@ -965,7 +965,7 @@ function selectRustTests(files, loadWorkspace) {
         crates.add(member.name);
     }
 
-    return {rust_crates: [...crates].sort(), rust_catastrophe: crates.has('evb-scan-cleanup')};
+    return { rust_crates: [...crates].sort(), rust_catastrophe: crates.has('evb-scan-cleanup') };
 }
 
 /** @param {string[] | null} files @param {IClassifyOptions} [options] @returns {IChangedAreaSelection} */
@@ -1037,11 +1037,11 @@ export function classifyChangedFiles(files, options = {}) {
         // the Rust shards (and catastrophe oracle) not identically proved by the
         // PR run, and always run the full matrix when workspace or dependency
         // files changed so main's Rust dependency caches stay warm.
-        if (classifyChangedFiles(files, {lanes: availableLanes}).selected.includes('rust')) {
+        if (classifyChangedFiles(files, { lanes: availableLanes }).selected.includes('rust')) {
             const required = expandRustShardMatrix(true, []);
             const reuseAllowed =
                 Array.isArray(normalizedFiles) && !normalizedFiles.some((file) => matchesAny(file, RUST_WORKSPACE_PATTERNS));
-            const proof = reuseAllowed ? normalizeProvedRust(options.provedRust) : {rustShards: [], catastrophe: false};
+            const proof = reuseAllowed ? normalizeProvedRust(options.provedRust) : { rustShards: [], catastrophe: false };
             /** @type {IRustShard[]} */
             const remaining = [];
             /** @type {string[]} */
@@ -1101,7 +1101,7 @@ export function classifyChangedFiles(files, options = {}) {
     const fallbackReasons = [];
     /** @param {string | null} file @param {string} pattern @param {string} selectedLabel */
     const recordFallback = (file, pattern, selectedLabel) => {
-        fallbackReasons.push({file, pattern, selected: selectedLabel});
+        fallbackReasons.push({ file, pattern, selected: selectedLabel });
     };
 
     /** @param {string | null} [file] @param {string} [pattern] @returns {IChangedAreaSelection} */
@@ -1117,7 +1117,7 @@ export function classifyChangedFiles(files, options = {}) {
                 rust_shards: expandRustShardMatrix(true, []),
                 browser_specs: listBrowserSpecs(),
                 docsOnly,
-                fallback_reasons: [...fallbackReasons, {file, pattern, selected: 'all_gated_jobs'}],
+                fallback_reasons: [...fallbackReasons, { file, pattern, selected: 'all_gated_jobs' }],
                 lanes: allLaneNames,
                 packaged_smoke: packagedSmoke,
                 reusedBaseline: null,
@@ -1136,7 +1136,7 @@ export function classifyChangedFiles(files, options = {}) {
     }
 
     const testsOnly = normalizedFiles.every((file) => isDocsPath(file) || (file.startsWith('tests/') && file.endsWith('.test.ts')));
-    const fileExists = options.fileExists ?? ((file) => statSync(file, {throwIfNoEntry: false})?.isFile() ?? false);
+    const fileExists = options.fileExists ?? ((file) => statSync(file, { throwIfNoEntry: false })?.isFile() ?? false);
     const selected = new Set(['lint', 'typecheck', 'unit_app', 'unit']);
     if (includePublicationPolicy) {
         selected.add('publication_policy');
@@ -1442,7 +1442,7 @@ export function classifyChangedFiles(files, options = {}) {
 /** @param {string[] | null} files @param {IClassifyOptions} [options] @returns {ILocalPrelandPlan} */
 export function selectLocalPrelandChecks(files, options = {}) {
     const lanes = options.lanes ?? listRequiredElectronE2ELanes();
-    const ciSelection = classifyChangedFiles(files, {...options, lanes, event: 'pull_request', fastGateOnly: false, verifiedTree: false});
+    const ciSelection = classifyChangedFiles(files, { ...options, lanes, event: 'pull_request', fastGateOnly: false, verifiedTree: false });
     const jobs = new Set(ciSelection.selected);
     const sortedBrowserSpecs = ciSelection.browser_specs;
     const sortedElectronLanes = ciSelection.lanes;
@@ -1546,21 +1546,21 @@ export function selectLocalPrelandChecks(files, options = {}) {
     /** @type {{host: string, gates: string[]}[]} */
     const requiredHostGates = [];
     if (jobs.has('windows_atomic_pdf_replacement')) {
-        requiredHostGates.push({host: 'windows', gates: ['windows_atomic_pdf_replacement']});
+        requiredHostGates.push({ host: 'windows', gates: ['windows_atomic_pdf_replacement'] });
     }
     const allRequiredElectronLanes = jobs.has('electron_e2e') && sortedElectronLanes.length === lanes.length;
     if (allRequiredElectronLanes) {
-        requiredHostGates.push({host: 'macos', gates: ['e2e-smoke', 'e2e-large-pdf', 'e2e-visible-window', 'e2e-exact-pdf']});
+        requiredHostGates.push({ host: 'macos', gates: ['e2e-smoke', 'e2e-large-pdf', 'e2e-visible-window', 'e2e-exact-pdf'] });
     } else {
         const macOsNightlyLanes = ['large-pdf', 'visible-window', 'exact-pdf'].filter((lane) =>
             normalizedFiles.some((file) => file.startsWith(`tests/e2e/electron/nightly/${lane}/`)),
         );
         if (macOsNightlyLanes.length > 0) {
-            requiredHostGates.push({host: 'macos', gates: macOsNightlyLanes.map((lane) => `e2e-${lane}`)});
+            requiredHostGates.push({ host: 'macos', gates: macOsNightlyLanes.map((lane) => `e2e-${lane}`) });
         }
     }
     if (allRequiredElectronLanes || normalizedFiles.some((file) => file.startsWith('tests/e2e/electron/nightly/search/'))) {
-        requiredHostGates.push({host: 'linux', gates: ['e2e-search']});
+        requiredHostGates.push({ host: 'linux', gates: ['e2e-search'] });
     }
 
     validateRequiredMatrices(jobs, expandElectronE2ELaneMatrix(sortedElectronLanes), sortedBrowserSpecs, lanes);
@@ -1642,11 +1642,11 @@ function readSingleArg(argv, name) {
 
 /** @param {string[]} arguments_ @returns {string[]} */
 function readNullDelimitedGitOutput(arguments_) {
-    return execFileSync('git', arguments_, {encoding: 'utf8'}).split('\0').filter(Boolean);
+    return execFileSync('git', arguments_, { encoding: 'utf8' }).split('\0').filter(Boolean);
 }
 
 /** @param {{base?: string | undefined, head?: string | undefined, includeWorktree?: boolean}} options @returns {string[] | null} */
-export function getChangedFiles({base, head, includeWorktree = false}) {
+export function getChangedFiles({ base, head, includeWorktree = false }) {
     if (!base || !head) {
         throw new Error('Both --base=<sha> and --head=<sha> are required when --file is not provided.');
     }
@@ -1679,7 +1679,7 @@ export function runLocalPrelandPlan(plan, options = {}) {
             return true;
         }
         const gitBash = 'C:\\Program Files\\Git\\bin\\bash.exe';
-        return statSync(gitBash, {throwIfNoEntry: false})?.isFile() ? gitBash : 'bash';
+        return statSync(gitBash, { throwIfNoEntry: false })?.isFile() ? gitBash : 'bash';
     };
     const runCommand =
         options.runCommand ??
@@ -1695,7 +1695,7 @@ export function runLocalPrelandPlan(plan, options = {}) {
     const completed = [];
     if (plan.commands.length === 0) {
         stdout('Local preland: no commands to run.\n');
-        return {ok: true, exitCode: 0, completed, failedCommand: null};
+        return { ok: true, exitCode: 0, completed, failedCommand: null };
     }
 
     for (let index = 0; index < plan.commands.length; index += 1) {
@@ -1704,17 +1704,17 @@ export function runLocalPrelandPlan(plan, options = {}) {
         const exitCode = runCommand(command);
         if (exitCode !== 0) {
             stderr(`[local-preland failed] (${exitCode}) ${command}\n`);
-            return {ok: false, exitCode, completed, failedCommand: command};
+            return { ok: false, exitCode, completed, failedCommand: command };
         }
         completed.push(command);
     }
 
     stdout(`Local preland: ${completed.length}/${plan.commands.length} command(s) passed.\n`);
-    return {ok: true, exitCode: 0, completed, failedCommand: null};
+    return { ok: true, exitCode: 0, completed, failedCommand: null };
 }
 
 /** @param {{argv?: string[], outputFile?: string | undefined}} options @returns {IChangedAreaSelection | ILocalPrelandPlan} */
-export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFile = process.env.GITHUB_OUTPUT} = {}) {
+export function runChangedAreaClassifier({ argv = process.argv.slice(2), outputFile = process.env.GITHUB_OUTPUT } = {}) {
     const localPreland = argv.includes('--local-preland');
     const event = readSingleArg(argv, 'event') ?? '';
     const base = readSingleArg(argv, 'base') ?? (localPreland ? 'origin/main' : undefined);
@@ -1779,7 +1779,7 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
     const reusedCommit = readSingleArg(argv, 'reused-baseline-commit') ?? '';
     const reusedBaselineCandidate =
         reusedRunId && reusedAttempt && reusedCommit
-            ? {runId: reusedRunId, attempt: reusedAttempt, wasmAttempt: reusedWasmAttempt, commit: reusedCommit}
+            ? { runId: reusedRunId, attempt: reusedAttempt, wasmAttempt: reusedWasmAttempt, commit: reusedCommit }
             : null;
     const wasmCacheHit = readSingleArg(argv, 'wasm-cache-hit') === 'true';
 
@@ -1793,7 +1793,7 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
         verifiedTree: isVerifiedTree,
         wasmCacheHit,
     });
-    const {docsOnly, reusedBaseline, ...selectionSummary} = selection;
+    const { docsOnly, reusedBaseline, ...selectionSummary } = selection;
     const splitBrowserShards = expandSplitBrowserIntegrationShards(selection.browser_specs);
     const outputLines = [
         `selected=${JSON.stringify(selection.selected)}`,
@@ -1827,8 +1827,8 @@ export function runChangedAreaClassifier({argv = process.argv.slice(2), outputFi
                 event: event || undefined,
                 files,
                 ...selectionSummary,
-                ...(docsOnly ? {docsOnly} : {}),
-                ...(reusedBaseline ? {reusedBaseline} : {}),
+                ...(docsOnly ? { docsOnly } : {}),
+                ...(reusedBaseline ? { reusedBaseline } : {}),
             },
             null,
             2,

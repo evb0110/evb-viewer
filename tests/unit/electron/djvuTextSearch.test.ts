@@ -1,16 +1,16 @@
-import {readFile} from 'node:fs/promises';
-import {resolve} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {createDjvuLibreEngine, type TDjvuLibreModuleFactory} from '@djvu-core/djvuLibreEngine';
-import {mainJobBroker} from '@electron/resources/jobBroker';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { createDjvuLibreEngine, type TDjvuLibreModuleFactory } from '@djvu-core/djvuLibreEngine';
+import { mainJobBroker } from '@electron/resources/jobBroker';
 
-const mocks = vi.hoisted(() => ({runDjvuEngine: vi.fn()}));
+const mocks = vi.hoisted(() => ({ runDjvuEngine: vi.fn() }));
 
-vi.mock('@electron/features/djvu/main/djvuEnginePool', () => ({runDjvuEngine: mocks.runDjvuEngine}));
+vi.mock('@electron/features/djvu/main/djvuEnginePool', () => ({ runDjvuEngine: mocks.runDjvuEngine }));
 
-const {addDjvuMatchGeometry, detectDjvuHasText, djvuSearchDocument, readDjvuPageText} =
+const { addDjvuMatchGeometry, detectDjvuHasText, djvuSearchDocument, readDjvuPageText } =
     await import('@electron/features/djvu/main/textSearch');
 
 describe('DjVu text search (DjVuLibre WASM)', () => {
@@ -109,13 +109,15 @@ describe('DjVu text search (DjVuLibre WASM)', () => {
 
     it('detects source text and propagates errors instead of treating unreadable text as empty', async () => {
         mocks.runDjvuEngine.mockResolvedValueOnce(true);
-        await expect(detectDjvuHasText('/library/book.djvu', undefined, undefined, {memoryAdmissionTimeoutMs: null})).resolves.toBe(true);
+        await expect(detectDjvuHasText('/library/book.djvu', undefined, undefined, { memoryAdmissionTimeoutMs: null })).resolves.toBe(true);
 
         mocks.runDjvuEngine.mockResolvedValueOnce(false);
-        await expect(detectDjvuHasText('/library/empty.djvu', undefined, undefined, {memoryAdmissionTimeoutMs: null})).resolves.toBe(false);
+        await expect(detectDjvuHasText('/library/empty.djvu', undefined, undefined, { memoryAdmissionTimeoutMs: null })).resolves.toBe(
+            false,
+        );
 
         mocks.runDjvuEngine.mockRejectedValueOnce(new Error('DjVuText.corrupt_chunk'));
-        await expect(detectDjvuHasText('/library/corrupt.djvu', undefined, undefined, {memoryAdmissionTimeoutMs: null})).rejects.toThrow(
+        await expect(detectDjvuHasText('/library/corrupt.djvu', undefined, undefined, { memoryAdmissionTimeoutMs: null })).rejects.toThrow(
             'DjVuText.corrupt_chunk',
         );
     });
@@ -191,7 +193,7 @@ describe('DjVu text search (DjVuLibre WASM)', () => {
 
         const controller = new AbortController();
         controller.abort();
-        await expect(readDjvuPageText('/library/book.djvu', 1, controller.signal)).rejects.toMatchObject({name: 'AbortError'});
+        await expect(readDjvuPageText('/library/book.djvu', 1, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
     });
 
     it('matches full-stream djvuSearchDocument output on a real multi-page DjVu fixture via WASM', async () => {
@@ -211,10 +213,10 @@ describe('DjVu text search (DjVuLibre WASM)', () => {
         });
         const fixturePath = resolve('tests/fixtures/djvu/sources/searchable-mixed-dpi.djvu');
         const fixtureBytes = new Uint8Array(await readFile(fixturePath));
-        const docHandle = await engine.openDocument({initBytes: fixtureBytes});
+        const docHandle = await engine.openDocument({ initBytes: fixtureBytes });
 
         try {
-            mocks.runDjvuEngine.mockImplementation(async (request: {type: string; pageNumber?: number; includeZones?: boolean}) => {
+            mocks.runDjvuEngine.mockImplementation(async (request: { type: string; pageNumber?: number; includeZones?: boolean }) => {
                 if (request.type === 'getDocInfo') {
                     return {
                         ...(await docHandle.getDocInfo()),
@@ -222,7 +224,7 @@ describe('DjVu text search (DjVuLibre WASM)', () => {
                     };
                 }
                 if (request.type === 'getPageText') {
-                    return docHandle.getPageText(request.pageNumber!, {includeZones: Boolean(request.includeZones)});
+                    return docHandle.getPageText(request.pageNumber!, { includeZones: Boolean(request.includeZones) });
                 }
                 if (request.type === 'hasText') {
                     return docHandle.hasText();
@@ -245,14 +247,14 @@ describe('DjVu text search (DjVuLibre WASM)', () => {
             expect(page2).toBe(streamedPages.get(2));
             expect(page2).toBe('');
             expect(page3OutOfRange).toBe('');
-            expect(await detectDjvuHasText(fixturePath, undefined, undefined, {memoryAdmissionTimeoutMs: null})).toBe(true);
+            expect(await detectDjvuHasText(fixturePath, undefined, undefined, { memoryAdmissionTimeoutMs: null })).toBe(true);
         } finally {
             docHandle.close();
         }
     });
 
     it('handles mixed-orientation pages, empty/reversed boxes, plain-text fallback, non-cancel info errors, and abort', async () => {
-        mocks.runDjvuEngine.mockImplementation(async (request: {type: string; pageNumber?: number}) => {
+        mocks.runDjvuEngine.mockImplementation(async (request: { type: string; pageNumber?: number }) => {
             if (request.type === 'getPageText' && request.pageNumber === 1) {
                 return {
                     text: 'bad MARKER tail',
@@ -412,7 +414,7 @@ describe('DjVu text search (DjVuLibre WASM)', () => {
 
         // Abort during getPageInfo propagates instead of falling back to geometry-less hits.
         const controller = new AbortController();
-        mocks.runDjvuEngine.mockImplementation(async (request: {type: string}) => {
+        mocks.runDjvuEngine.mockImplementation(async (request: { type: string }) => {
             if (request.type === 'getPageText') {
                 return {
                     text: 'MARKER',
@@ -440,7 +442,7 @@ describe('DjVu text search (DjVuLibre WASM)', () => {
 
         // Pages whose only zones are wholly left of the image keep textual hits and skip getPageInfo.
         const offPageRequests: string[] = [];
-        mocks.runDjvuEngine.mockImplementation(async (request: {type: string}) => {
+        mocks.runDjvuEngine.mockImplementation(async (request: { type: string }) => {
             offPageRequests.push(request.type);
             if (request.type === 'getPageText') {
                 return {

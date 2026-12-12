@@ -1,23 +1,23 @@
-import {existsSync, readFileSync} from 'node:fs';
-import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import {deflateSync} from 'node:zlib';
-import {PDFDocument, PDFName, PDFNumber, PDFRawStream, StandardFonts, degrees} from 'pdf-lib';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
-import {PdfPageOpsNativeError} from '@node-runtime/pdfPageOpsHost';
-import {createPdfPageOpsWasmRunner, executeDesktopPageOpsRequest} from '@node-runtime/pdfPageOpsWasmRunner';
-import {computePnmByteLength, encodePnm, parsePnmHeader} from '@ocr-core/ppmRaster';
+import { existsSync, readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { deflateSync } from 'node:zlib';
+import { PDFDocument, PDFName, PDFNumber, PDFRawStream, StandardFonts, degrees } from 'pdf-lib';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
+import { PdfPageOpsNativeError } from '@node-runtime/pdfPageOpsHost';
+import { createPdfPageOpsWasmRunner, executeDesktopPageOpsRequest } from '@node-runtime/pdfPageOpsWasmRunner';
+import { computePnmByteLength, encodePnm, parsePnmHeader } from '@ocr-core/ppmRaster';
 import {
     planOcrPageRaster,
     renderOcrPagesWithPdfRasterHost,
     type IOcrPdfRasterHostPagePlan,
     type TOcrHostRasterTarget,
 } from '@electron/features/ocr/pipeline/popplerStage';
-import type {IOcrPageSizeInches} from '@electron/features/ocr/pipeline/pdfPageSizeProbe';
-import type {TRunDesktopPageOps} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {PdfDerivedViewError, type IPdfDerivedView} from '@electron/pdf/pdfDerivedView';
+import type { IOcrPageSizeInches } from '@electron/features/ocr/pipeline/pdfPageSizeProbe';
+import type { TRunDesktopPageOps } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { PdfDerivedViewError, type IPdfDerivedView } from '@electron/pdf/pdfDerivedView';
 import {
     estimatePdfRasterScratchBytes,
     PdfRasterHostError,
@@ -27,10 +27,10 @@ import {
     type IPdfRasterPageRequest,
     type IPdfRasterPageResult,
 } from '@electron/pdf/pdfRasterHost';
-import type {IPdfPageSize} from '@electron/pdf/pdfPageSizes';
-import {JobBroker} from '@electron/resources/jobBroker';
-import {readFileIdentity} from '@electron/utils/fileIdentity';
-import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
+import type { IPdfPageSize } from '@electron/pdf/pdfPageSizes';
+import { JobBroker } from '@electron/resources/jobBroker';
+import { readFileIdentity } from '@electron/utils/fileIdentity';
+import { getUnprovenNativeTerminationDetail, markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
 
 const FAKE_WASM_PATH = '/mock/evb-pdf-page-ops.wasm';
 const REAL_WASM_PATH = resolve(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm');
@@ -55,7 +55,7 @@ function makePageSize(pageNumber: number, overrides: Partial<IPdfPageSize> = {})
     return {
         width: ((swaps ? geometry.heightPoints : geometry.widthPoints) * userUnit) / 72,
         height: ((swaps ? geometry.widthPoints : geometry.heightPoints) * userUnit) / 72,
-        ...(userUnit === 1 ? {} : {userUnit}),
+        ...(userUnit === 1 ? {} : { userUnit }),
         geometry,
     };
 }
@@ -64,12 +64,12 @@ function makeRenderTarget(
     pageNumber: number,
     dpi = 72,
     overrides: Partial<IPdfPageSize> = {},
-): Extract<TOcrHostRasterTarget, {kind: 'render'}> {
+): Extract<TOcrHostRasterTarget, { kind: 'render' }> {
     const plan = planOcrPageRaster(makePageSize(pageNumber, overrides), dpi);
     if (!plan.hostPlan) {
         throw new Error(`Expected render hostPlan for page ${pageNumber}`);
     }
-    return {kind: 'render', pageNumber, hostPlan: plan.hostPlan};
+    return { kind: 'render', pageNumber, hostPlan: plan.hostPlan };
 }
 
 function makeP6Bytes(width: number, height: number, fillByte = 200): Uint8Array {
@@ -102,7 +102,7 @@ function createMockHostOpener(
         await hooks?.onOpen?.(options);
         const jobDir = join(tempDir, `mock-host-job-${openCalls.length}`);
         const stagedDir = join(jobDir, 'staged');
-        await mkdir(stagedDir, {recursive: true});
+        await mkdir(stagedDir, { recursive: true });
         hostStagedDirs.push(stagedDir);
         let closed = false;
         return {
@@ -113,7 +113,7 @@ function createMockHostOpener(
             rendererStartTime: '1000',
             engineIdentity: 'pdfjs-test',
             stagedDir,
-            sourceWitness: options.expectedSourceWitness ?? {dev: '1', ino: '1', size: '16', mtimeNs: '1'},
+            sourceWitness: options.expectedSourceWitness ?? { dev: '1', ino: '1', size: '16', mtimeNs: '1' },
             get isClosed() {
                 return closed;
             },
@@ -122,7 +122,7 @@ function createMockHostOpener(
                 if (hooks?.onProbe) {
                     return hooks.onProbe(request);
                 }
-                return {seq: ++seq, page: request.page, view: [0, 0, 72, 144], userUnit: 1, rotate: 0};
+                return { seq: ++seq, page: request.page, view: [0, 0, 72, 144], userUnit: 1, rotate: 0 };
             },
             renderPage: async (request) => {
                 renderCalls.push(request);
@@ -185,7 +185,7 @@ function createMockHostOpener(
             close: async (closeOptions) => {
                 closed = true;
                 if (!closeOptions?.keepStagedOutputs) {
-                    await rm(jobDir, {recursive: true, force: true});
+                    await rm(jobDir, { recursive: true, force: true });
                 }
                 return {
                     terminationProven: true,
@@ -196,7 +196,7 @@ function createMockHostOpener(
             },
             cleanupStagedOutputs: async () => {
                 cleanupCount += 1;
-                await rm(jobDir, {recursive: true, force: true});
+                await rm(jobDir, { recursive: true, force: true });
             },
         };
     });
@@ -236,12 +236,12 @@ describe('OCR raster admission before rendering (SRCH-006)', () => {
             hostProbeReason: 'missing-geometry',
             rasterBytes: 2550 * 3300 * 3 + 64,
         });
-        expect(planOcrPageRaster({width: 140, height: 1}, 300).hostRefusal).toMatchObject({
+        expect(planOcrPageRaster({ width: 140, height: 1 }, 300).hostRefusal).toMatchObject({
             reason: 'raster-too-large',
             widthPx: 42000,
             heightPx: 300,
         });
-        expect(planOcrPageRaster({width: 24, height: 36}, 300).hostRefusal).toMatchObject({
+        expect(planOcrPageRaster({ width: 24, height: 36 }, 300).hostRefusal).toMatchObject({
             reason: 'raster-too-large',
             widthPx: 7200,
             heightPx: 10800,
@@ -261,7 +261,7 @@ describe('Desktop OCR Rust Op 48 raster pre-pass before hidden PDF.js', () => {
 
     afterEach(async () => {
         if (tempDir) {
-            await rm(tempDir, {recursive: true, force: true});
+            await rm(tempDir, { recursive: true, force: true });
         }
     });
 
@@ -272,7 +272,7 @@ describe('Desktop OCR Rust Op 48 raster pre-pass before hidden PDF.js', () => {
         const runPageOps: TRunDesktopPageOps = vi.fn(async (_wasmPath, request) => {
             pageOpsCalls.push(request);
             if (request.kind === 'closeScanCleanupSession') {
-                return {closed: true} as never;
+                return { closed: true } as never;
             }
             if (request.kind !== 'renderScanCleanupRaster') {
                 throw new Error(`Unexpected request kind: ${request.kind}`);
@@ -321,9 +321,9 @@ describe('Desktop OCR Rust Op 48 raster pre-pass before hidden PDF.js', () => {
 
         expect(host.openRasterJob).not.toHaveBeenCalled();
         expect(result.failedPages).toEqual([]);
-        expect(result.renderedPages.map(({pageNumber, width, height}) => ({pageNumber, width, height}))).toEqual([
-            {pageNumber: 1, width: 72, height: 144},
-            {pageNumber: 2, width: 108, height: 72},
+        expect(result.renderedPages.map(({ pageNumber, width, height }) => ({ pageNumber, width, height }))).toEqual([
+            { pageNumber: 1, width: 72, height: 144 },
+            { pageNumber: 2, width: 108, height: 72 },
         ]);
         expect(result.stagedDir).toBeDefined();
         expect(existsSync(result.stagedDir!)).toBe(true);
@@ -368,7 +368,7 @@ describe('Desktop OCR Rust Op 48 raster pre-pass before hidden PDF.js', () => {
         const nearTempPaths: string[] = [];
         const runPageOps: TRunDesktopPageOps = vi.fn(async (_wasmPath, request) => {
             if (request.kind === 'closeScanCleanupSession') {
-                return {closed: true} as never;
+                return { closed: true } as never;
             }
             if (request.kind !== 'renderScanCleanupRaster') {
                 throw new Error(`Unexpected request: ${request.kind}`);
@@ -419,8 +419,8 @@ describe('Desktop OCR Rust Op 48 raster pre-pass before hidden PDF.js', () => {
             makeRenderTarget(1, 72),
             makeRenderTarget(2, 72),
             makeRenderTarget(3, 72),
-            {kind: 'probe', pageNumber: 4, dpi: 72, probeReason: 'missing-geometry'},
-            makeRenderTarget(5, 72, {userUnit: 2}),
+            { kind: 'probe', pageNumber: 4, dpi: 72, probeReason: 'missing-geometry' },
+            makeRenderTarget(5, 72, { userUnit: 2 }),
         ];
 
         const result = await renderOcrPagesWithPdfRasterHost({
@@ -487,7 +487,7 @@ describe('Desktop OCR Rust Op 48 raster pre-pass before hidden PDF.js', () => {
             trackConsumerTerminationProof: (proof) => {
                 trackedProofs.push(proof);
             },
-            dispose: async () => ({removed: true, terminationProven: true}),
+            dispose: async () => ({ removed: true, terminationProven: true }),
         };
 
         const host = createMockHostOpener(tempDir);
@@ -570,13 +570,13 @@ describe('Desktop OCR Rust Op 48 raster pre-pass before hidden PDF.js', () => {
                 log: vi.fn(),
                 signal: new AbortController().signal,
             }),
-        ).rejects.toMatchObject({name: 'PdfRasterHostError', code: 'SOURCE_REPLACED'});
+        ).rejects.toMatchObject({ name: 'PdfRasterHostError', code: 'SOURCE_REPLACED' });
         expect(host.openRasterJob).not.toHaveBeenCalled();
     });
 
     it('fails fatally with SOURCE_REPLACED when immutable source bytes change before or during Rust Op 48', async () => {
         const host = createMockHostOpener(tempDir);
-        const staleWitness = {dev: '999', ino: '999', size: '1', mtimeNs: '1'};
+        const staleWitness = { dev: '999', ino: '999', size: '1', mtimeNs: '1' };
         const runPageOps = vi.fn();
 
         // Pre-flight witness mismatch never invokes PageOps or hidden PDF.js.
@@ -594,7 +594,7 @@ describe('Desktop OCR Rust Op 48 raster pre-pass before hidden PDF.js', () => {
                 log: vi.fn(),
                 signal: new AbortController().signal,
             }),
-        ).rejects.toMatchObject({name: 'PdfRasterHostError', code: 'SOURCE_REPLACED'});
+        ).rejects.toMatchObject({ name: 'PdfRasterHostError', code: 'SOURCE_REPLACED' });
         expect(runPageOps).not.toHaveBeenCalled();
         expect(host.openRasterJob).not.toHaveBeenCalled();
 
@@ -636,7 +636,7 @@ describe('Desktop OCR Rust Op 48 raster pre-pass before hidden PDF.js', () => {
                 log: vi.fn(),
                 signal: new AbortController().signal,
             }),
-        ).rejects.toMatchObject({name: 'PdfRasterHostError', code: 'SOURCE_REPLACED'});
+        ).rejects.toMatchObject({ name: 'PdfRasterHostError', code: 'SOURCE_REPLACED' });
         expect(host.openRasterJob).not.toHaveBeenCalled();
         expect(existsSync(writtenOutputPath)).toBe(false);
     });
@@ -655,7 +655,7 @@ describe('Desktop OCR Rust Op 48 raster pre-pass before hidden PDF.js', () => {
                 kind: 'ocr-test-parent',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 1, estimatedResidentBytes: 32 * 1024 * 1024, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 1, estimatedResidentBytes: 32 * 1024 * 1024, nativeProcesses: 0, ioWeight: 1 },
             },
             async (brokerRun) => {
                 const res = await renderOcrPagesWithPdfRasterHost({
@@ -688,7 +688,7 @@ describe('Desktop OCR Rust Op 48 raster pre-pass before hidden PDF.js', () => {
                 kind: 'ocr-test-parent',
                 priority: 'user',
                 memoryAdmissionTimeoutMs: null,
-                resources: {cpuTokens: 1, estimatedResidentBytes: 512 * 1024 * 1024, nativeProcesses: 0, ioWeight: 1},
+                resources: { cpuTokens: 1, estimatedResidentBytes: 512 * 1024 * 1024, nativeProcesses: 0, ioWeight: 1 },
             },
             async (brokerRun) => {
                 const enclosingRunPageOps: TRunDesktopPageOps = vi.fn(async (_wasmPath, request, options) => {
@@ -786,7 +786,7 @@ describe('Desktop OCR Rust Op 48 raster pre-pass before hidden PDF.js', () => {
         const host = createMockHostOpener(tempDir);
         const runPageOps: TRunDesktopPageOps = vi.fn(async (_wasmPath, request) => {
             if (request.kind === 'closeScanCleanupSession') {
-                return {closed: true} as never;
+                return { closed: true } as never;
             }
             if (request.kind !== 'renderScanCleanupRaster') {
                 throw new Error(`Unexpected request: ${request.kind}`);
@@ -809,7 +809,7 @@ describe('Desktop OCR Rust Op 48 raster pre-pass before hidden PDF.js', () => {
         // (a) Oversized target (> 45 MP) fails directly with RASTER_TOO_LARGE and never opens host.
         const oversizedPlan: IOcrPdfRasterHostPagePlan = {
             dpi: 300,
-            box: {xPoints: 0, yPoints: 0, widthPoints: 2400, heightPoints: 2400},
+            box: { xPoints: 0, yPoints: 0, widthPoints: 2400, heightPoints: 2400 },
             rotation: 0,
             userUnit: 1,
             widthPx: 10_000,
@@ -821,7 +821,7 @@ describe('Desktop OCR Rust Op 48 raster pre-pass before hidden PDF.js', () => {
             sourcePdfPath,
             expectedSourceWitness: witness,
             scratchRoot: tempDir,
-            targets: [{kind: 'render', pageNumber: 1, hostPlan: oversizedPlan}],
+            targets: [{ kind: 'render', pageNumber: 1, hostPlan: oversizedPlan }],
             brokerOwnerId: 'ocr:oversized',
             openRasterJob: host.openRasterJob,
             pageOpsWasmPath: FAKE_WASM_PATH,
@@ -832,7 +832,7 @@ describe('Desktop OCR Rust Op 48 raster pre-pass before hidden PDF.js', () => {
         });
         expect(host.openRasterJob).not.toHaveBeenCalled();
         expect(oversizedRes.renderedPages).toEqual([]);
-        expect(oversizedRes.failedPages).toEqual([expect.objectContaining({pageNumber: 1, code: 'RASTER_TOO_LARGE'})]);
+        expect(oversizedRes.failedPages).toEqual([expect.objectContaining({ pageNumber: 1, code: 'RASTER_TOO_LARGE' })]);
 
         // (b) Tight maxScratchBytes admits page 1 and refuses page 2 with SCRATCH_BUDGET_EXCEEDED without host launch.
         const pageBytes = computePnmByteLength(72, 144, 3).totalBytes;
@@ -852,13 +852,13 @@ describe('Desktop OCR Rust Op 48 raster pre-pass before hidden PDF.js', () => {
         });
         expect(host.openRasterJob).not.toHaveBeenCalled();
         expect(tightScratchRes.renderedPages.map((page) => page.pageNumber)).toEqual([1]);
-        expect(tightScratchRes.failedPages).toEqual([expect.objectContaining({pageNumber: 2, code: 'SCRATCH_BUDGET_EXCEEDED'})]);
+        expect(tightScratchRes.failedPages).toEqual([expect.objectContaining({ pageNumber: 2, code: 'SCRATCH_BUDGET_EXCEEDED' })]);
         await tightScratchRes.cleanupStagedOutputs!();
 
         // (c) Mid-batch ENOSPC preserves verified page 1, records page 2 SCRATCH_BUDGET_EXCEEDED, and leaves page 3 unrendered.
         const enospcRunPageOps: TRunDesktopPageOps = vi.fn(async (_wasmPath, request) => {
             if (request.kind === 'closeScanCleanupSession') {
-                return {closed: true} as never;
+                return { closed: true } as never;
             }
             if (request.kind !== 'renderScanCleanupRaster') {
                 throw new Error(`Unexpected request: ${request.kind}`);
@@ -895,7 +895,7 @@ describe('Desktop OCR Rust Op 48 raster pre-pass before hidden PDF.js', () => {
         });
         expect(host.openRasterJob).not.toHaveBeenCalled();
         expect(enospcRes.renderedPages.map((page) => page.pageNumber)).toEqual([1]);
-        expect(enospcRes.failedPages).toEqual([expect.objectContaining({pageNumber: 2, code: 'SCRATCH_BUDGET_EXCEEDED'})]);
+        expect(enospcRes.failedPages).toEqual([expect.objectContaining({ pageNumber: 2, code: 'SCRATCH_BUDGET_EXCEEDED' })]);
         await enospcRes.cleanupStagedOutputs!();
     });
 
@@ -910,7 +910,7 @@ describe('Desktop OCR Rust Op 48 raster pre-pass before hidden PDF.js', () => {
         const abortRunPageOps: TRunDesktopPageOps = vi.fn(async (_wasmPath, request) => {
             if (request.kind === 'closeScanCleanupSession') {
                 closedSession = true;
-                return {closed: true} as never;
+                return { closed: true } as never;
             }
             if (request.kind !== 'renderScanCleanupRaster') {
                 throw new Error(`Unexpected request: ${request.kind}`);
@@ -949,7 +949,7 @@ describe('Desktop OCR Rust Op 48 raster pre-pass before hidden PDF.js', () => {
                 log: vi.fn(),
                 signal: controller.signal,
             }),
-        ).rejects.toMatchObject({name: 'AbortError'});
+        ).rejects.toMatchObject({ name: 'AbortError' });
         expect(host.openRasterJob).not.toHaveBeenCalled();
         expect(closedSession).toBe(true);
         expect(existsSync(page1Path)).toBe(false);
@@ -1016,7 +1016,7 @@ describe('Desktop OCR Rust Op 48 raster pre-pass before hidden PDF.js', () => {
         });
         const mixedRunPageOps: TRunDesktopPageOps = vi.fn(async (_wasmPath, request) => {
             if (request.kind === 'closeScanCleanupSession') {
-                return {closed: true} as never;
+                return { closed: true } as never;
             }
             if (request.kind !== 'renderScanCleanupRaster') {
                 throw new Error(`Unexpected request: ${request.kind}`);
@@ -1036,7 +1036,7 @@ describe('Desktop OCR Rust Op 48 raster pre-pass before hidden PDF.js', () => {
                     },
                 } as never;
             }
-            return {written: false, report: {status: 'unsupported', reason: 'vector content'}} as never;
+            return { written: false, report: { status: 'unsupported', reason: 'vector content' } } as never;
         });
 
         const preserved = await renderOcrPagesWithPdfRasterHost({
@@ -1053,7 +1053,7 @@ describe('Desktop OCR Rust Op 48 raster pre-pass before hidden PDF.js', () => {
             signal: new AbortController().signal,
         });
         expect(preserved.renderedPages.map((p) => p.pageNumber)).toEqual([1]);
-        expect(preserved.failedPages).toEqual([expect.objectContaining({pageNumber: 2, code: 'STAGING_DISK_BUDGET'})]);
+        expect(preserved.failedPages).toEqual([expect.objectContaining({ pageNumber: 2, code: 'STAGING_DISK_BUDGET' })]);
         expect(existsSync(preserved.renderedPages[0]!.outputPath)).toBe(true);
         await preserved.cleanupStagedOutputs!();
         expect(existsSync(preserved.renderedPages[0]!.outputPath)).toBe(false);
@@ -1076,7 +1076,7 @@ describe('Desktop OCR Rust Op 48 raster pre-pass before hidden PDF.js', () => {
                 pageOpsWasmPath: FAKE_WASM_PATH,
                 runPageOps: vi.fn(async (_wasmPath, request) => {
                     if (request.kind === 'closeScanCleanupSession') {
-                        return {closed: true} as never;
+                        return { closed: true } as never;
                     }
                     if (request.kind === 'renderScanCleanupRaster' && request.instructions.pageNumber === 1) {
                         stagedPage1Path = request.outputPath;
@@ -1094,13 +1094,13 @@ describe('Desktop OCR Rust Op 48 raster pre-pass before hidden PDF.js', () => {
                             },
                         } as never;
                     }
-                    return {written: false, report: {status: 'unsupported', reason: 'vector content'}} as never;
+                    return { written: false, report: { status: 'unsupported', reason: 'vector content' } } as never;
                 }) as TRunDesktopPageOps,
                 onUnprovenTermination: vi.fn(),
                 log: vi.fn(),
                 signal: new AbortController().signal,
             }),
-        ).rejects.toMatchObject({name: 'PdfRasterHostError', code: 'DEADLINE_EXCEEDED'});
+        ).rejects.toMatchObject({ name: 'PdfRasterHostError', code: 'DEADLINE_EXCEEDED' });
         expect(existsSync(stagedPage1Path)).toBe(false);
 
         // (c) Document-wide encrypted error stops trying Op 48 after page 1 and falls back all 3 pages to host.
@@ -1108,7 +1108,7 @@ describe('Desktop OCR Rust Op 48 raster pre-pass before hidden PDF.js', () => {
         let renderAttempts = 0;
         const encryptedRunPageOps: TRunDesktopPageOps = vi.fn(async (_wasmPath, request) => {
             if (request.kind === 'closeScanCleanupSession') {
-                return {closed: true} as never;
+                return { closed: true } as never;
             }
             renderAttempts += 1;
             throw new PdfPageOpsNativeError('encrypted', 'Document is encrypted');
@@ -1215,7 +1215,7 @@ function addExactRgbScanPage(
     page.node.set(
         PDFName.of('Resources'),
         doc.context.obj({
-            XObject: {Im0: imageRef},
+            XObject: { Im0: imageRef },
         }),
     );
     const ctm = options.ctm ?? `${options.widthPt} 0 0 ${options.heightPt} 0 0`;
@@ -1325,14 +1325,14 @@ describe.runIf(existsSync(REAL_WASM_PATH))('Real Rust Op 48 WASM OCR raster exec
         // Page 5: Vector text page -> must decline as unsupported and fall back to PDF.js.
         const vectorPage = doc.addPage([144, 108]);
         const font = await doc.embedFont(StandardFonts.Helvetica);
-        vectorPage.drawText('Vector OCR page', {x: 12, y: 50, size: 12, font});
+        vectorPage.drawText('Vector OCR page', { x: 12, y: 50, size: 12, font });
 
         await writeFile(scanPdfPath, await doc.save());
     });
 
     afterEach(async () => {
         if (tempDir) {
-            await rm(tempDir, {recursive: true, force: true});
+            await rm(tempDir, { recursive: true, force: true });
         }
     });
 
@@ -1344,7 +1344,7 @@ describe.runIf(existsSync(REAL_WASM_PATH))('Real Rust Op 48 WASM OCR raster exec
         // 1. All-Rust batch: pages 1 (standard), 2 (rotated 90°), 3 (cropped) -> zero PDF.js launches!
         const allRustHost = createMockHostOpener(tempDir);
         const allRustTargets: TOcrHostRasterTarget[] = [
-            makeRenderTarget(1, 72, {widthPoints: 144, heightPoints: 108, mediaWidthPoints: 144, mediaHeightPoints: 108}),
+            makeRenderTarget(1, 72, { widthPoints: 144, heightPoints: 108, mediaWidthPoints: 144, mediaHeightPoints: 108 }),
             makeRenderTarget(2, 72, {
                 widthPoints: 144,
                 heightPoints: 108,
@@ -1379,23 +1379,23 @@ describe.runIf(existsSync(REAL_WASM_PATH))('Real Rust Op 48 WASM OCR raster exec
             pageOpsWasmPath: REAL_WASM_PATH,
             runPageOps,
             onUnprovenTermination: vi.fn(),
-            log: (level, msg, data) => logs.push({level, msg, data}),
+            log: (level, msg, data) => logs.push({ level, msg, data }),
             signal: new AbortController().signal,
         });
 
         expect(logs).toEqual([]);
         expect(allRustHost.openRasterJob).not.toHaveBeenCalled();
         expect(allRustResult.failedPages).toEqual([]);
-        expect(allRustResult.renderedPages.map(({pageNumber, width, height}) => ({pageNumber, width, height}))).toEqual([
-            {pageNumber: 1, width: 144, height: 108},
-            {pageNumber: 2, width: 108, height: 144},
-            {pageNumber: 3, width: 108, height: 72},
+        expect(allRustResult.renderedPages.map(({ pageNumber, width, height }) => ({ pageNumber, width, height }))).toEqual([
+            { pageNumber: 1, width: 144, height: 108 },
+            { pageNumber: 2, width: 108, height: 144 },
+            { pageNumber: 3, width: 108, height: 72 },
         ]);
 
         // Verify actual P6 RGB pixel fidelity for upright page 1 and 90°-rotated page 2.
         const p1Bytes = await readFile(allRustResult.renderedPages[0]!.outputPath);
         const p1Header = parsePnmHeader(p1Bytes)!;
-        expect(p1Header).toMatchObject({format: 'P6', width: 144, height: 108});
+        expect(p1Header).toMatchObject({ format: 'P6', width: 144, height: 108 });
         // Top-left pixel of page 1 is red (220, 30, 40); bottom-left is blue (20, 60, 230).
         expect([...p1Bytes.subarray(p1Header.headerBytes, p1Header.headerBytes + 3)]).toEqual([220, 30, 40]);
         const p1BottomOffset = p1Header.headerBytes + 107 * 144 * 3;
@@ -1403,7 +1403,7 @@ describe.runIf(existsSync(REAL_WASM_PATH))('Real Rust Op 48 WASM OCR raster exec
 
         const p2Bytes = await readFile(allRustResult.renderedPages[1]!.outputPath);
         const p2Header = parsePnmHeader(p2Bytes)!;
-        expect(p2Header).toMatchObject({format: 'P6', width: 108, height: 144});
+        expect(p2Header).toMatchObject({ format: 'P6', width: 108, height: 144 });
         // Rotated 90° page renders upright 108x144: left half green (15, 180, 60), right half gold (240, 190, 10).
         expect([...p2Bytes.subarray(p2Header.headerBytes, p2Header.headerBytes + 3)]).toEqual([15, 180, 60]);
         const p2RightOffset = p2Header.headerBytes + 107 * 3;
@@ -1438,7 +1438,7 @@ describe.runIf(existsSync(REAL_WASM_PATH))('Real Rust Op 48 WASM OCR raster exec
             signal: new AbortController().signal,
         });
         expect(allRustHost.openRasterJob).not.toHaveBeenCalled();
-        expect(mediaBoxResult.renderedPages).toEqual([expect.objectContaining({pageNumber: 3, width: 144, height: 108})]);
+        expect(mediaBoxResult.renderedPages).toEqual([expect.objectContaining({ pageNumber: 3, width: 144, height: 108 })]);
         await mediaBoxResult.cleanupStagedOutputs!();
 
         // 3. Mixed batch with page 1 (exact scan), page 4 (annotated scan), page 5 (vector text):
@@ -1449,9 +1449,9 @@ describe.runIf(existsSync(REAL_WASM_PATH))('Real Rust Op 48 WASM OCR raster exec
             expectedSourceWitness: witness,
             scratchRoot: tempDir,
             targets: [
-                makeRenderTarget(1, 72, {widthPoints: 144, heightPoints: 108, mediaWidthPoints: 144, mediaHeightPoints: 108}),
-                makeRenderTarget(4, 72, {widthPoints: 144, heightPoints: 108, mediaWidthPoints: 144, mediaHeightPoints: 108}),
-                makeRenderTarget(5, 72, {widthPoints: 144, heightPoints: 108, mediaWidthPoints: 144, mediaHeightPoints: 108}),
+                makeRenderTarget(1, 72, { widthPoints: 144, heightPoints: 108, mediaWidthPoints: 144, mediaHeightPoints: 108 }),
+                makeRenderTarget(4, 72, { widthPoints: 144, heightPoints: 108, mediaWidthPoints: 144, mediaHeightPoints: 108 }),
+                makeRenderTarget(5, 72, { widthPoints: 144, heightPoints: 108, mediaWidthPoints: 144, mediaHeightPoints: 108 }),
             ],
             brokerOwnerId: 'ocr:real-wasm-mixed',
             openRasterJob: mixedHost.openRasterJob,

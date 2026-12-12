@@ -42,7 +42,7 @@ function normalizeObjectSchema(schema) {
         return {
             ...schema,
             type: schema.type ?? 'object',
-            ...(schema.properties === undefined && schema.oneOf === undefined && schema.anyOf === undefined ? {properties: {}} : {}),
+            ...(schema.properties === undefined && schema.oneOf === undefined && schema.anyOf === undefined ? { properties: {} } : {}),
         };
     }
     return {
@@ -63,7 +63,7 @@ function toPiModelContent(result) {
         return [];
     }
     if (typeof result !== 'object') {
-        return [{type: 'text', text: String(result)}];
+        return [{ type: 'text', text: String(result) }];
     }
     const record = /** @type {Record<string, unknown>} */ (result);
     /** @type {Array<{type: 'text', text: string} | {type: 'image', data: string, mimeType: string}>} */
@@ -71,9 +71,9 @@ function toPiModelContent(result) {
     if (Array.isArray(record.content)) {
         for (const part of record.content) {
             if (part?.type === 'text' && typeof part.text === 'string') {
-                content.push({type: 'text', text: part.text});
+                content.push({ type: 'text', text: part.text });
             } else if (part?.type === 'image' && typeof part.data === 'string' && typeof part.mimeType === 'string') {
-                content.push({type: 'image', data: part.data, mimeType: part.mimeType});
+                content.push({ type: 'image', data: part.data, mimeType: part.mimeType });
             }
         }
     }
@@ -150,7 +150,7 @@ function postLoopbackJson(endpoint, requestHeaders, payload, signal) {
             req.destroy(reason);
             finish(reject, reason);
         };
-        signal.addEventListener('abort', onAbort, {once: true});
+        signal.addEventListener('abort', onAbort, { once: true });
         req.on('error', (error) => finish(reject, error));
         req.end(bodyBuffer);
     });
@@ -167,13 +167,13 @@ function createMcpClient(endpoint, token) {
         authorization: token.startsWith('Bearer ') ? token : `Bearer ${token}`,
         'content-type': 'application/json',
         'mcp-protocol-version': PROTOCOL_VERSION,
-        ...(sessionId ? {'mcp-session-id': sessionId} : {}),
+        ...(sessionId ? { 'mcp-session-id': sessionId } : {}),
     });
 
     /** @param {string} method @param {unknown} params @param {AbortSignal} signal */
     const request = async (method, params, signal) => {
         const id = nextId++;
-        const response = await postLoopbackJson(endpoint, headers(), JSON.stringify({jsonrpc: '2.0', id, method, params}), signal);
+        const response = await postLoopbackJson(endpoint, headers(), JSON.stringify({ jsonrpc: '2.0', id, method, params }), signal);
         const nextSession = response.headers['mcp-session-id'];
         if (typeof nextSession === 'string' && nextSession) {
             sessionId = nextSession;
@@ -193,7 +193,7 @@ function createMcpClient(endpoint, token) {
 
     /** @param {string} method @param {unknown} params @param {AbortSignal} signal */
     const notify = async (method, params, signal) => {
-        await postLoopbackJson(endpoint, headers(), JSON.stringify({jsonrpc: '2.0', method, params}), signal);
+        await postLoopbackJson(endpoint, headers(), JSON.stringify({ jsonrpc: '2.0', method, params }), signal);
     };
 
     return {
@@ -204,7 +204,7 @@ function createMcpClient(endpoint, token) {
                 {
                     protocolVersion: PROTOCOL_VERSION,
                     capabilities: {},
-                    clientInfo: {name: 'evb-pi-mcp', version: '1.0.0'},
+                    clientInfo: { name: 'evb-pi-mcp', version: '1.0.0' },
                 },
                 signal,
             );
@@ -216,7 +216,7 @@ function createMcpClient(endpoint, token) {
             /** @type {string | undefined} */
             let cursor;
             do {
-                const result = await request('tools/list', cursor === undefined ? {} : {cursor}, signal);
+                const result = await request('tools/list', cursor === undefined ? {} : { cursor }, signal);
                 if (Array.isArray(result?.tools)) {
                     tools.push(...result.tools);
                 }
@@ -228,7 +228,7 @@ function createMcpClient(endpoint, token) {
         callTool(name, args, signal) {
             const timeoutSignal = AbortSignal.timeout(TOOL_CALL_TIMEOUT_MS);
             const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-            return request('tools/call', {name, arguments: args}, combinedSignal);
+            return request('tools/call', { name, arguments: args }, combinedSignal);
         },
     };
 }
@@ -314,12 +314,12 @@ export default async function evbPiMcpExtension(pi) {
                 const content = toPiModelContent(result);
                 const isError = isMcpToolError(result);
                 if (isError && !content.some((part) => part.type === 'text' && part.text.length > 0)) {
-                    content.push({type: 'text', text: `EVB MCP tool ${tool.name} returned an error.`});
+                    content.push({ type: 'text', text: `EVB MCP tool ${tool.name} returned an error.` });
                 }
                 return {
                     content,
-                    details: {server: 'evb-viewer', tool: tool.name},
-                    ...(isError ? {isError: true} : {}),
+                    details: { server: 'evb-viewer', tool: tool.name },
+                    ...(isError ? { isError: true } : {}),
                 };
             },
         });

@@ -1,11 +1,11 @@
-import {getCliErrorMessage} from './lib/cli-error.mjs';
-import {createHash} from 'node:crypto';
-import {existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
+import { getCliErrorMessage } from './lib/cli-error.mjs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {buildWasmArtifact, createWasmToolBuildPlan, runCargo, stageWasmArtifact} from './build-wasm-tool.mjs';
-import {discardCargoBuildFromOtherWrapperFlags, getCargoArtifactPath, resolveCargoTargetDirectory} from './cargo-artifacts.mjs';
-import {getCargoBuildEnvironment, getCargoConfigurationInputs, getCargoFingerprintEnvironment} from './lib/build-environment.mjs';
+import { fileURLToPath } from 'node:url';
+import { buildWasmArtifact, createWasmToolBuildPlan, runCargo, stageWasmArtifact } from './build-wasm-tool.mjs';
+import { discardCargoBuildFromOtherWrapperFlags, getCargoArtifactPath, resolveCargoTargetDirectory } from './cargo-artifacts.mjs';
+import { getCargoBuildEnvironment, getCargoConfigurationInputs, getCargoFingerprintEnvironment } from './lib/build-environment.mjs';
 import {
     normalizeCacheInputLabel,
     normalizeProjectRootForCache,
@@ -14,16 +14,16 @@ import {
     resolveLocalArtifactCacheDir,
     writeLocalCacheFileAtomic,
 } from './lib/local-artifact-cache.mjs';
-import {countWasmBulkMemory} from './lib/lower-wasm-bulk-memory.mjs';
-import {assertWasmBinaryAbi} from './lib/wasm-binary-abi.mjs';
-import {assertWasmCodecArchivesCurrent, computeNativeWasmBuildId} from './native-build-id.mjs';
-import {stageBrowserWasmCohorts} from './stage-browser-wasm.mjs';
-import {assertTransferredWasm, VERIFIED_WASM_RECEIPT} from './wasm-transfer.mjs';
-import {getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, WASM_ARTIFACTS} from './wasm-artifacts.mjs';
+import { countWasmBulkMemory } from './lib/lower-wasm-bulk-memory.mjs';
+import { assertWasmBinaryAbi } from './lib/wasm-binary-abi.mjs';
+import { assertWasmCodecArchivesCurrent, computeNativeWasmBuildId } from './native-build-id.mjs';
+import { stageBrowserWasmCohorts } from './stage-browser-wasm.mjs';
+import { assertTransferredWasm, VERIFIED_WASM_RECEIPT } from './wasm-transfer.mjs';
+import { getPrebuiltWasmPublicPaths, PREBUILT_WASM_FILES, WASM_ARTIFACTS } from './wasm-artifacts.mjs';
 
-import {readWasmStageRecords, wasmStageRecordsPath} from '../packages/node-runtime/wasmStageRecords.mjs';
+import { readWasmStageRecords, wasmStageRecordsPath } from '../packages/node-runtime/wasmStageRecords.mjs';
 
-export {readWasmStageRecords};
+export { readWasmStageRecords };
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 /**
@@ -32,7 +32,7 @@ const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
  * @param {NodeJS.ProcessEnv} env
  * @param {{normalizeRoot?: boolean}} [options]
  */
-function hashWasmBuildIdentity(root, artifact, env, {normalizeRoot = false} = {}) {
+function hashWasmBuildIdentity(root, artifact, env, { normalizeRoot = false } = {}) {
     const plan = createWasmToolBuildPlan({
         artifact,
         env,
@@ -80,7 +80,7 @@ function hashWasmBuildIdentity(root, artifact, env, {normalizeRoot = false} = {}
  * @param {NodeJS.ProcessEnv} [env]
  */
 export function computeWasmBuildIdentity(root, artifact, env = process.env) {
-    return hashWasmBuildIdentity(root, artifact, env, {normalizeRoot: false});
+    return hashWasmBuildIdentity(root, artifact, env, { normalizeRoot: false });
 }
 
 /**
@@ -92,7 +92,7 @@ export function computeWasmBuildIdentity(root, artifact, env = process.env) {
  * @param {NodeJS.ProcessEnv} [env]
  */
 export function computeWasmCacheKey(root, artifact, env = process.env) {
-    return hashWasmBuildIdentity(root, artifact, env, {normalizeRoot: true});
+    return hashWasmBuildIdentity(root, artifact, env, { normalizeRoot: true });
 }
 
 /** @param {string} root @param {ReturnType<typeof readWasmStageRecords>} records */
@@ -102,7 +102,7 @@ function writeWasmStageRecords(root, records) {
 
 /** @param {string} root */
 function clearVerifiedWasmTransferReceipt(root) {
-    rmSync(path.join(root, VERIFIED_WASM_RECEIPT), {force: true});
+    rmSync(path.join(root, VERIFIED_WASM_RECEIPT), { force: true });
 }
 
 /**
@@ -115,7 +115,7 @@ function clearVerifiedWasmTransferReceipt(root) {
  * @param {{env?: NodeJS.ProcessEnv, rebuildAll?: boolean}} [options]
  * @returns {Array<{artifact: import('./wasm-artifacts.mjs').IWasmArtifact, buildId: string | null}>}
  */
-export function findWasmArtifactsToBuild(root = projectRoot, {env = process.env, rebuildAll = false} = {}) {
+export function findWasmArtifactsToBuild(root = projectRoot, { env = process.env, rebuildAll = false } = {}) {
     const isPresent = (artifact) => existsSync(path.join(root, artifact.publicRelativePath));
     if (!existsSync(path.join(root, 'native', 'Cargo.toml'))) {
         return WASM_ARTIFACTS.filter((artifact) => !isPresent(artifact)).map((artifact) => ({
@@ -130,7 +130,7 @@ export function findWasmArtifactsToBuild(root = projectRoot, {env = process.env,
             artifact,
             buildId: computeWasmBuildIdentity(root, artifact, env),
         };
-    }).filter(({artifact, buildId}) => {
+    }).filter(({ artifact, buildId }) => {
         const record = recorded[artifact.id];
         if (rebuildAll || record?.buildId !== buildId || !isPresent(artifact)) {
             return true;
@@ -175,20 +175,20 @@ function readPinnedWasmBytes(filePath, file) {
 
 /** @param {string} filePath @param {Uint8Array | string} bytes */
 function writeWasmFileAtomic(filePath, bytes) {
-    mkdirSync(path.dirname(filePath), {recursive: true});
+    mkdirSync(path.dirname(filePath), { recursive: true });
     const partialPath = `${filePath}.${process.pid}.partial`;
     try {
         writeFileSync(partialPath, bytes);
         renameSync(partialPath, filePath);
     } finally {
-        rmSync(partialPath, {force: true});
+        rmSync(partialPath, { force: true });
     }
 }
 
 /** @param {import('./wasm-artifacts.mjs').IPrebuiltWasmFile} file */
 async function fetchPrebuiltWasmFile(file) {
     // One deadline covers the response headers and the whole body.
-    const response = await fetch(file.url, {signal: AbortSignal.timeout(PREBUILT_WASM_DOWNLOAD_TIMEOUT_MS)});
+    const response = await fetch(file.url, { signal: AbortSignal.timeout(PREBUILT_WASM_DOWNLOAD_TIMEOUT_MS) });
     if (!response.ok) {
         throw new Error(`Downloading ${file.label} failed: HTTP ${response.status} from ${file.url}`);
     }
@@ -200,7 +200,7 @@ async function fetchPrebuiltWasmFile(file) {
 }
 
 /** @param {string} [root] @param {{env?: NodeJS.ProcessEnv}} [options] */
-export async function ensurePrebuiltWasmFiles(root = projectRoot, {env = process.env} = {}) {
+export async function ensurePrebuiltWasmFiles(root = projectRoot, { env = process.env } = {}) {
     const localCacheDir = resolveLocalArtifactCacheDir(env);
     for (const file of PREBUILT_WASM_FILES) {
         const stale = findStalePrebuiltWasmPaths(root, file);
@@ -247,7 +247,7 @@ export async function ensurePrebuiltWasmFiles(root = projectRoot, {env = process
  */
 export function assertWasmArtifactsCurrent(root) {
     const stale = [
-        ...findWasmArtifactsToBuild(root).map(({artifact}) => artifact.publicRelativePath),
+        ...findWasmArtifactsToBuild(root).map(({ artifact }) => artifact.publicRelativePath),
         ...PREBUILT_WASM_FILES.flatMap((file) => findStalePrebuiltWasmPaths(root, file)),
     ];
     if (stale.length > 0) {
@@ -266,7 +266,7 @@ export function assertWasmArtifactsCurrent(root) {
  */
 async function buildWasmArtifactBatch(group, cargoTargetDirectory) {
     const first = group[0].artifact;
-    const {env} = getCargoBuildEnvironment({
+    const { env } = getCargoBuildEnvironment({
         projectRoot,
         extraRustflags: first.rustflags,
     });
@@ -285,13 +285,13 @@ async function buildWasmArtifactBatch(group, cargoTargetDirectory) {
         '--target',
         first.rustTarget,
         '--lib',
-        ...group.flatMap(({artifact}) => ['-p', artifact.packageName]),
+        ...group.flatMap(({ artifact }) => ['-p', artifact.packageName]),
     ];
     await runCargo(cargoArgs, {
         cwd: projectRoot,
         env,
     });
-    for (const {artifact} of group) {
+    for (const { artifact } of group) {
         const sourcePath = getCargoArtifactPath({
             fileName: artifact.builtFileName,
             rustTarget: artifact.rustTarget,
@@ -312,11 +312,11 @@ async function buildWasmArtifactBatch(group, cargoTargetDirectory) {
  * @param {{defaultTargetDirectory: string | null, root: string}} options
  * @returns {Array<{groups: TEntry[][], targetDirectory: string}>}
  */
-export function partitionWasmBuildLanes(entries, {defaultTargetDirectory, root}) {
+export function partitionWasmBuildLanes(entries, { defaultTargetDirectory, root }) {
     /** @type {Map<string, TEntry[]>} */
     const groups = new Map();
     for (const entry of entries) {
-        const {artifact} = entry;
+        const { artifact } = entry;
         const key = `${artifact.rustTarget}\0${JSON.stringify(artifact.rustflags)}\0${JSON.stringify(artifact.cargoFeatures ?? [])}\0${artifact.cargoTargetDir ?? ''}`;
         const existing = groups.get(key);
         if (existing) {
@@ -328,7 +328,7 @@ export function partitionWasmBuildLanes(entries, {defaultTargetDirectory, root})
     /** @type {Map<string, TEntry[][]>} */
     const lanes = new Map();
     for (const group of groups.values()) {
-        const {cargoTargetDir} = group[0].artifact;
+        const { cargoTargetDir } = group[0].artifact;
         const targetDirectory = cargoTargetDir ? path.resolve(root, cargoTargetDir) : defaultTargetDirectory;
         if (!targetDirectory) {
             throw new Error(`No Cargo target directory for ${group[0].artifact.label}`);
@@ -353,7 +353,7 @@ export function partitionWasmBuildLanes(entries, {defaultTargetDirectory, root})
  * @param {{artifact: import('./wasm-artifacts.mjs').IWasmArtifact, cacheDir: string, cacheKey: string, root: string}} options
  * @returns {string | null}
  */
-export function restoreCachedWasmArtifact({artifact, cacheDir, cacheKey, root}) {
+export function restoreCachedWasmArtifact({ artifact, cacheDir, cacheKey, root }) {
     const cacheBase = path.join(cacheDir, 'wasm', 'built', artifact.id, cacheKey);
     const cachedPath = `${cacheBase}.wasm`;
     const digestPath = `${cacheBase}.sha256`;
@@ -376,8 +376,8 @@ export function restoreCachedWasmArtifact({artifact, cacheDir, cacheKey, root}) 
         assertWasmBinaryAbi(bytes, artifact.abi, artifact.label);
     } catch (error) {
         console.warn(`Discarding invalid cached ${artifact.label}: ${getCliErrorMessage(error)}`);
-        rmSync(cachedPath, {force: true});
-        rmSync(digestPath, {force: true});
+        rmSync(cachedPath, { force: true });
+        rmSync(digestPath, { force: true });
         return null;
     }
     try {
@@ -393,7 +393,7 @@ export function restoreCachedWasmArtifact({artifact, cacheDir, cacheKey, root}) 
  * Stores the artifact and its staged digest in the user-level cache.
  * @param {{artifact: import('./wasm-artifacts.mjs').IWasmArtifact, bytes: Uint8Array, cacheDir: string, cacheKey: string, sha256: string}} options
  */
-export function storeCachedWasmArtifact({artifact, bytes, cacheDir, cacheKey, sha256}) {
+export function storeCachedWasmArtifact({ artifact, bytes, cacheDir, cacheKey, sha256 }) {
     const artifactCacheDir = path.join(cacheDir, 'wasm', 'built', artifact.id);
     const cacheBase = path.join(artifactCacheDir, cacheKey);
     if (writeLocalCacheFileAtomic(`${cacheBase}.wasm`, bytes) && writeLocalCacheFileAtomic(`${cacheBase}.sha256`, `${sha256}\n`)) {
@@ -453,7 +453,7 @@ export async function ensureWasmArtifacts({
         stageBrowserWasmCohorts(root);
         return;
     }
-    await ensureBrowserWasmArtifacts({env, rebuildAll, restoreOnly, root});
+    await ensureBrowserWasmArtifacts({ env, rebuildAll, restoreOnly, root });
     stageBrowserWasmCohorts(root);
     if (!browserOnly) {
         syncDesktopWasmCopies(root);
@@ -461,7 +461,7 @@ export async function ensureWasmArtifacts({
 }
 
 /** @param {{env: NodeJS.ProcessEnv, rebuildAll?: boolean, restoreOnly?: boolean, root?: string}} options */
-async function ensureBrowserWasmArtifacts({env, rebuildAll = false, restoreOnly = false, root = projectRoot}) {
+async function ensureBrowserWasmArtifacts({ env, rebuildAll = false, restoreOnly = false, root = projectRoot }) {
     if (!existsSync(path.join(root, 'native', 'Cargo.toml'))) {
         assertWasmArtifactsCurrent(root);
         for (const artifact of WASM_ARTIFACTS) {
@@ -470,9 +470,9 @@ async function ensureBrowserWasmArtifacts({env, rebuildAll = false, restoreOnly 
         }
         return;
     }
-    await ensurePrebuiltWasmFiles(root, {env});
-    const stale = findWasmArtifactsToBuild(root, {env, rebuildAll});
-    const staleIds = new Set(stale.map(({artifact}) => artifact.id));
+    await ensurePrebuiltWasmFiles(root, { env });
+    const stale = findWasmArtifactsToBuild(root, { env, rebuildAll });
+    const staleIds = new Set(stale.map(({ artifact }) => artifact.id));
     for (const artifact of WASM_ARTIFACTS) {
         if (!staleIds.has(artifact.id)) {
             const bytes = readFileSync(path.join(root, artifact.publicRelativePath));
@@ -522,7 +522,7 @@ async function ensureBrowserWasmArtifacts({env, rebuildAll = false, restoreOnly 
         return;
     }
     if (restoreOnly) {
-        const missing = toBuild.map(({artifact}) => artifact.label).join(', ');
+        const missing = toBuild.map(({ artifact }) => artifact.label).join(', ');
         throw new Error(
             `WASM cache miss in --restore-only mode for: ${missing}. Run \`node scripts/ensure-wasm-artifacts.mjs\` to build and populate the cache.`,
         );
@@ -530,7 +530,7 @@ async function ensureBrowserWasmArtifacts({env, rebuildAll = false, restoreOnly 
 
     clearVerifiedWasmTransferReceipt(root);
 
-    const defaultTargetDirectory = toBuild.some(({artifact}) => !artifact.cargoTargetDir)
+    const defaultTargetDirectory = toBuild.some(({ artifact }) => !artifact.cargoTargetDir)
         ? resolveCargoTargetDirectory({
               manifestPath: 'native/Cargo.toml',
               projectRoot: root,
@@ -544,14 +544,14 @@ async function ensureBrowserWasmArtifacts({env, rebuildAll = false, restoreOnly 
     // Wait for every lane before reporting a failure, so no Cargo process is
     // left running unobserved.
     const results = await Promise.allSettled(
-        lanes.map(async ({groups, targetDirectory}) => {
+        lanes.map(async ({ groups, targetDirectory }) => {
             for (const group of groups) {
                 if (group.length === 1) {
                     await buildWasmArtifact(group[0].artifact);
                 } else {
                     await buildWasmArtifactBatch(group, targetDirectory);
                 }
-                for (const {artifact, buildId, cacheKey} of group) {
+                for (const { artifact, buildId, cacheKey } of group) {
                     const bytes = readFileSync(path.join(root, artifact.publicRelativePath));
                     const sha256 = sha256Hex(bytes);
                     recorded[artifact.id] = {

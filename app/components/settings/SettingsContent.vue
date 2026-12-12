@@ -8,7 +8,7 @@
     >
         <UIcon
             :name="settingsLoadFailed ? 'i-ph-warning-circle' : 'i-ph-circle-notch'"
-            :class="['settings-state-icon', {'animate-spin motion-reduce:animate-none': !settingsLoadFailed}]"
+            :class="['settings-state-icon', { 'animate-spin motion-reduce:animate-none': !settingsLoadFailed }]"
         />
         <p>{{ settingsLoadFailed ? t('errors.settings.load') : t('common.loading') }}</p>
         <UButton
@@ -114,7 +114,7 @@
         <section class="settings-card settings-card--span settings-about-card">
             <div class="settings-about-copy">
                 <h2 class="settings-about-title">{{ t('settings.aboutTitle') }}</h2>
-                <p class="settings-about-version">{{ t('about.version', {version: appVersion}) }}</p>
+                <p class="settings-about-version">{{ t('about.version', { version: appVersion }) }}</p>
                 <p class="settings-about-description">{{ t('settings.aboutDescription') }}</p>
             </div>
             <NuxtLink
@@ -132,21 +132,21 @@
 </template>
 
 <script setup lang="ts">
-import type {ISettingsData, TAppLocale, TAppTheme, TDefaultZoomPreset, TTabMemoryPolicy, TPdfViewMode} from '@contracts/shared';
-import type {TPerformanceMode} from '@contracts/hostResourceProfile';
-import type {IAgentMcpIntegrationStatus} from '@contracts/agent';
-import type {ExpectedOutcome} from '@contracts/diagnostics/failureReceipt';
-import {ANNOTATION_COLOR_SWATCHES} from '@app/constants/pdfColors';
-import type {IFailurePresentation} from '@app/composables/useFailureToast';
-import {useFailureToast} from '@app/composables/useFailureToast';
-import {LOCALE_DEFINITIONS} from '@i18n-core';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {createDisposalFlag} from '@app/utils/createDisposalFlag';
-import {getErrorMessage} from '@app/utils/error';
-import {getAgentCapability} from '@app/utils/getAgentCapability';
-import {getShellCapability} from '@app/utils/getShellCapability';
-import {captureAssistantFailure, getAssistantExpectedOutcome} from '@app/modules/agent-panel/public/assistantFailure';
-import type {TAssistantFailureAction} from '@app/modules/agent-panel/public/assistantFailure';
+import type { ISettingsData, TAppLocale, TAppTheme, TDefaultZoomPreset, TTabMemoryPolicy, TPdfViewMode } from '@contracts/shared';
+import type { TPerformanceMode } from '@contracts/hostResourceProfile';
+import type { IAgentMcpIntegrationStatus } from '@contracts/agent';
+import type { ExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
+import { ANNOTATION_COLOR_SWATCHES } from '@app/constants/pdfColors';
+import type { IFailurePresentation } from '@app/composables/useFailureToast';
+import { useFailureToast } from '@app/composables/useFailureToast';
+import { LOCALE_DEFINITIONS } from '@i18n-core';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { createDisposalFlag } from '@app/utils/createDisposalFlag';
+import { getErrorMessage } from '@app/utils/error';
+import { getAgentCapability } from '@app/utils/getAgentCapability';
+import { getShellCapability } from '@app/utils/getShellCapability';
+import { captureAssistantFailure, getAssistantExpectedOutcome } from '@app/modules/agent-panel/public/assistantFailure';
+import type { TAssistantFailureAction } from '@app/modules/agent-panel/public/assistantFailure';
 import SettingsAgentPanel from '@app/components/settings/SettingsAgentPanel.vue';
 import SettingsGeneralPanel from '@app/components/settings/SettingsGeneralPanel.vue';
 import SettingsPerformancePanel from '@app/components/settings/SettingsPerformancePanel.vue';
@@ -154,17 +154,17 @@ import SettingsPrivacyPanel from '@app/components/settings/SettingsPrivacyPanel.
 import SettingsShortcutsPanel from '@app/components/settings/SettingsShortcutsPanel.vue';
 import SettingsUpdatesPanel from '@app/components/settings/SettingsUpdatesPanel.vue';
 import SettingsViewerDefaultsPanel from '@app/components/settings/SettingsViewerDefaultsPanel.vue';
-import {useShortcutHelpItems} from '@app/constants/shortcuts';
-import {setRendererDiagnosticsPreference} from '@app/utils/failureReporter';
-import type {TSettingsDisclosure} from '@app/types/startSection';
+import { useShortcutHelpItems } from '@app/constants/shortcuts';
+import { setRendererDiagnosticsPreference } from '@app/utils/failureReporter';
+import type { TSettingsDisclosure } from '@app/types/startSection';
 
-const openDisclosures = defineModel<TSettingsDisclosure[]>('openDisclosures', {default: () => []});
+const openDisclosures = defineModel<TSettingsDisclosure[]>('openDisclosures', { default: () => [] });
 
 function setDisclosure(disclosure: TSettingsDisclosure, open: boolean) {
     openDisclosures.value = open ? [...openDisclosures.value, disclosure] : openDisclosures.value.filter((item) => item !== disclosure);
 }
 
-const {isDesktopRuntime} = useRuntimeEnvironment();
+const { isDesktopRuntime } = useRuntimeEnvironment();
 const appVersion = String(useRuntimeConfig().public.appVersion);
 const LOCALE_FLAGS = {
     en: 'i-circle-flags-gb',
@@ -255,12 +255,12 @@ const TAB_MEMORY_POLICIES: ReadonlySet<string> = new Set<TTabMemoryPolicy>(
 );
 const PERFORMANCE_MODES: ReadonlySet<string> = new Set<TPerformanceMode>(['auto', 'low', 'medium', 'high']);
 
-const {t, setLocale} = useTypedI18n();
+const { t, setLocale } = useTypedI18n();
 const colorMode = useColorMode();
 const toast = useToast();
-const {presentFailureToast} = useFailureToast();
-const {settings, isLoaded, loadOrThrow, settingsLoadError, settingsLoadFailure, save, updateSetting} = useSettings();
-const {discardPendingDiagnostics, resendPendingDiagnosticOnce} = useRuntimeErrorReports();
+const { presentFailureToast } = useFailureToast();
+const { settings, isLoaded, loadOrThrow, settingsLoadError, settingsLoadFailure, save, updateSetting } = useSettings();
+const { discardPendingDiagnostics, resendPendingDiagnosticOnce } = useRuntimeErrorReports();
 const {
     checkForUpdates,
     downloadUpdate,
@@ -432,7 +432,7 @@ function applyTheme(theme: TAppTheme) {
     updateSetting('theme', theme);
 }
 
-function readSelectValue(payload: string | {value: string}) {
+function readSelectValue(payload: string | { value: string }) {
     return typeof payload === 'string' ? payload : payload.value;
 }
 
@@ -456,7 +456,7 @@ function isPerformanceMode(value: string): value is TPerformanceMode {
     return PERFORMANCE_MODES.has(value);
 }
 
-function applyZoomPreset(preset: string | {value: string}) {
+function applyZoomPreset(preset: string | { value: string }) {
     if (!isLoaded.value) {
         return;
     }
@@ -466,7 +466,7 @@ function applyZoomPreset(preset: string | {value: string}) {
     }
 }
 
-function applyViewMode(mode: string | {value: string}) {
+function applyViewMode(mode: string | { value: string }) {
     if (!isLoaded.value) {
         return;
     }
@@ -476,11 +476,11 @@ function applyViewMode(mode: string | {value: string}) {
     }
 }
 
-function applyScrollMode(mode: boolean | {value: boolean}) {
+function applyScrollMode(mode: boolean | { value: boolean }) {
     updateSettingSafely('defaultContinuousScroll', typeof mode === 'boolean' ? mode : mode.value);
 }
 
-function applyTabMemoryPolicy(policy: string | {value: string}) {
+function applyTabMemoryPolicy(policy: string | { value: string }) {
     if (!isLoaded.value) {
         return;
     }
@@ -490,7 +490,7 @@ function applyTabMemoryPolicy(policy: string | {value: string}) {
     }
 }
 
-function applyPerformanceMode(mode: string | {value: string}) {
+function applyPerformanceMode(mode: string | { value: string }) {
     if (!isLoaded.value) {
         return;
     }
@@ -500,7 +500,7 @@ function applyPerformanceMode(mode: string | {value: string}) {
     }
 }
 
-async function applyLocale(locale: string | {value: string}) {
+async function applyLocale(locale: string | { value: string }) {
     if (!isLoaded.value) {
         return;
     }
@@ -616,7 +616,7 @@ async function setAgentMcpEnabled(enabled: boolean) {
         try {
             await getAgentCapability().getMcpIntegrationStatus();
         } catch (statusError) {
-            BrowserLogger.warn('settings', 'Failed to refresh agent MCP status after update failure', {statusError});
+            BrowserLogger.warn('settings', 'Failed to refresh agent MCP status after update failure', { statusError });
         }
     } finally {
         if (!lifecycle.isDisposed()) {

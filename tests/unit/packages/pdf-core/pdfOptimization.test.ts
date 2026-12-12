@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import type {IPdfOptimizeInspection} from '@contracts/electronApiDocuments';
+import { describe, expect, it } from 'vitest';
+import type { IPdfOptimizeInspection } from '@contracts/electronApiDocuments';
 import {
     LOSSLESS_MAX_BYTE_RATIO,
     LOSSY_MAX_BYTE_RATIO,
@@ -15,7 +15,7 @@ import {
 
 describe('resolvePdfOptimizeSettings', () => {
     it('expands each named preset to its settings with the byte ratio, raster pass and qpdf pass they imply', () => {
-        expect(resolvePdfOptimizeSettings({preset: 'lossless'})).toEqual({
+        expect(resolvePdfOptimizeSettings({ preset: 'lossless' })).toEqual({
             ...PDF_OPTIMIZE_PRESET_SETTINGS.lossless,
             preset: 'lossless',
             maxByteRatio: LOSSLESS_MAX_BYTE_RATIO,
@@ -26,7 +26,7 @@ describe('resolvePdfOptimizeSettings', () => {
                 linearize: false,
             },
         });
-        expect(resolvePdfOptimizeSettings({preset: 'balancedScanned'})).toEqual({
+        expect(resolvePdfOptimizeSettings({ preset: 'balancedScanned' })).toEqual({
             ...PDF_OPTIMIZE_PRESET_SETTINGS.balancedScanned,
             preset: 'balancedScanned',
             maxByteRatio: LOSSY_MAX_BYTE_RATIO,
@@ -44,7 +44,7 @@ describe('resolvePdfOptimizeSettings', () => {
                 linearize: false,
             },
         });
-        expect(resolvePdfOptimizeSettings({preset: 'smallScanned'})).toMatchObject({
+        expect(resolvePdfOptimizeSettings({ preset: 'smallScanned' })).toMatchObject({
             maxDpi: 150,
             jpegQuality: 58,
             imageColorMode: 'grayscale',
@@ -58,15 +58,15 @@ describe('resolvePdfOptimizeSettings', () => {
             },
         });
         // Photos on black-and-white pages stay gray: only scan pages are binarized.
-        expect(resolvePdfOptimizeSettings({preset: 'blackAndWhite'})).toMatchObject({
+        expect(resolvePdfOptimizeSettings({ preset: 'blackAndWhite' })).toMatchObject({
             maxDpi: 300,
             imageColorMode: 'grayscale',
             pageRaster: {
                 maxDpi: 300,
-                encoding: {kind: 'black-and-white'},
+                encoding: { kind: 'black-and-white' },
             },
         });
-        expect(resolvePdfOptimizeSettings({preset: 'highQuality'})).toMatchObject({
+        expect(resolvePdfOptimizeSettings({ preset: 'highQuality' })).toMatchObject({
             mode: 'lossy',
             maxDpi: 300,
             jpegQuality: 78,
@@ -75,24 +75,24 @@ describe('resolvePdfOptimizeSettings', () => {
     });
 
     it('starts custom from highQuality, or from lossless when its settings ask for lossless', () => {
-        expect(resolvePdfOptimizeSettings({preset: 'custom'})).toEqual({
-            ...resolvePdfOptimizeSettings({preset: 'highQuality'}),
+        expect(resolvePdfOptimizeSettings({ preset: 'custom' })).toEqual({
+            ...resolvePdfOptimizeSettings({ preset: 'highQuality' }),
             preset: 'custom',
         });
         expect(
             resolvePdfOptimizeSettings({
                 preset: 'custom',
-                settings: {mode: 'lossless', stripThumbnails: true},
+                settings: { mode: 'lossless', stripThumbnails: true },
             }),
         ).toEqual({
-            ...resolvePdfOptimizeSettings({preset: 'lossless'}),
+            ...resolvePdfOptimizeSettings({ preset: 'lossless' }),
             preset: 'custom',
             stripThumbnails: true,
         });
         expect(
             resolvePdfOptimizeSettings({
                 preset: 'custom',
-                settings: {maxDpi: 240, jpegQuality: 70, colorMode: 'grayscale', linearize: true},
+                settings: { maxDpi: 240, jpegQuality: 70, colorMode: 'grayscale', linearize: true },
             }),
         ).toMatchObject({
             mode: 'lossy',
@@ -101,19 +101,21 @@ describe('resolvePdfOptimizeSettings', () => {
             imageColorMode: 'grayscale',
             pageRaster: {
                 maxDpi: 240,
-                encoding: {kind: 'jpeg', quality: 70, grayscale: true},
+                encoding: { kind: 'jpeg', quality: 70, grayscale: true },
             },
-            qpdf: {compressStreams: true, linearize: true},
+            qpdf: { compressStreams: true, linearize: true },
         });
     });
 
     it('applies overrides on top of a named preset', () => {
-        expect(resolvePdfOptimizeSettings({preset: 'balancedScanned', settings: {linearize: true, stripThumbnails: true}})).toMatchObject({
+        expect(
+            resolvePdfOptimizeSettings({ preset: 'balancedScanned', settings: { linearize: true, stripThumbnails: true } }),
+        ).toMatchObject({
             preset: 'balancedScanned',
             maxDpi: 200,
             linearize: true,
             stripThumbnails: true,
-            qpdf: {compressStreams: true, linearize: true},
+            qpdf: { compressStreams: true, linearize: true },
         });
     });
 
@@ -121,7 +123,7 @@ describe('resolvePdfOptimizeSettings', () => {
         const resolve = (maxDpi: number | null, jpegQuality: number, imageScale?: number) =>
             resolvePdfOptimizeSettings({
                 preset: 'custom',
-                settings: {maxDpi, jpegQuality, ...(imageScale === undefined ? {} : {imageScale})},
+                settings: { maxDpi, jpegQuality, ...(imageScale === undefined ? {} : { imageScale }) },
             });
 
         expect(resolve(10, 5, 0.1)).toMatchObject({
@@ -134,19 +136,19 @@ describe('resolvePdfOptimizeSettings', () => {
             jpegQuality: PDF_OPTIMIZE_QUALITY_BOUNDS.max,
             imageScale: PDF_OPTIMIZE_SCALE_BOUNDS.max,
         });
-        expect(resolve(199.6, 79.4, 0.75)).toMatchObject({maxDpi: 200, jpegQuality: 79, imageScale: 0.75});
-        expect(resolve(Number.NaN, Number.POSITIVE_INFINITY, Number.NaN)).toMatchObject({maxDpi: 300, jpegQuality: 78, imageScale: 1});
-        expect(resolve(null, 80)).toMatchObject({maxDpi: null, pageRaster: {maxDpi: null}});
-        expect(PDF_OPTIMIZE_DPI_BOUNDS).toEqual({min: 72, max: 600});
-        expect(PDF_OPTIMIZE_QUALITY_BOUNDS).toEqual({min: 30, max: 95});
-        expect(PDF_OPTIMIZE_SCALE_BOUNDS).toEqual({min: 0.25, max: 1});
+        expect(resolve(199.6, 79.4, 0.75)).toMatchObject({ maxDpi: 200, jpegQuality: 79, imageScale: 0.75 });
+        expect(resolve(Number.NaN, Number.POSITIVE_INFINITY, Number.NaN)).toMatchObject({ maxDpi: 300, jpegQuality: 78, imageScale: 1 });
+        expect(resolve(null, 80)).toMatchObject({ maxDpi: null, pageRaster: { maxDpi: null } });
+        expect(PDF_OPTIMIZE_DPI_BOUNDS).toEqual({ min: 72, max: 600 });
+        expect(PDF_OPTIMIZE_QUALITY_BOUNDS).toEqual({ min: 30, max: 95 });
+        expect(PDF_OPTIMIZE_SCALE_BOUNDS).toEqual({ min: 0.25, max: 1 });
     });
 
     it('clears a lossless run of what only a lossy run uses', () => {
         expect(
             resolvePdfOptimizeSettings({
                 preset: 'lossless',
-                settings: {maxDpi: 150, imageScale: 0.5, colorMode: 'blackAndWhite', recompressFlateImages: true},
+                settings: { maxDpi: 150, imageScale: 0.5, colorMode: 'blackAndWhite', recompressFlateImages: true },
             }),
         ).toMatchObject({
             mode: 'lossless',
@@ -161,7 +163,7 @@ describe('resolvePdfOptimizeSettings', () => {
     });
 
     it('renders no page when the run is limited to embedded images', () => {
-        expect(resolvePdfOptimizeSettings({preset: 'smallScanned', settings: {scope: 'embeddedImagesOnly'}})).toMatchObject({
+        expect(resolvePdfOptimizeSettings({ preset: 'smallScanned', settings: { scope: 'embeddedImagesOnly' } })).toMatchObject({
             scope: 'embeddedImagesOnly',
             pageRaster: null,
             maxByteRatio: LOSSY_MAX_BYTE_RATIO,
@@ -250,13 +252,15 @@ function inspection(overrides: {
 
 describe('recommendPdfOptimizePreset', () => {
     it('suggests lossless for empty documents and documents without images', () => {
-        expect(recommendPdfOptimizePreset(inspection({pageCount: 0}))).toBe('lossless');
-        expect(recommendPdfOptimizePreset(inspection({imageSummary: {imageCount: 0}, bytesBreakdown: {fonts: 500}}))).toBe('lossless');
-        expect(recommendPdfOptimizePreset(inspection({bytesBreakdown: {fonts: 500}}))).toBe('lossless');
+        expect(recommendPdfOptimizePreset(inspection({ pageCount: 0 }))).toBe('lossless');
+        expect(recommendPdfOptimizePreset(inspection({ imageSummary: { imageCount: 0 }, bytesBreakdown: { fonts: 500 } }))).toBe(
+            'lossless',
+        );
+        expect(recommendPdfOptimizePreset(inspection({ bytesBreakdown: { fonts: 500 } }))).toBe('lossless');
     });
 
     it('suggests lossless when images are a small share of the bytes', () => {
-        expect(recommendPdfOptimizePreset(inspection({bytesBreakdown: {jpegImages: 300, fonts: 400, contentStreams: 300}}))).toBe(
+        expect(recommendPdfOptimizePreset(inspection({ bytesBreakdown: { jpegImages: 300, fonts: 400, contentStreams: 300 } }))).toBe(
             'lossless',
         );
     });
@@ -265,8 +269,8 @@ describe('recommendPdfOptimizePreset', () => {
         expect(
             recommendPdfOptimizePreset(
                 inspection({
-                    bytesBreakdown: {monochromeImages: 600, jpegImages: 400},
-                    pageSummary: {scannedEligiblePages: 10, vectorOrTextOnlyPages: 0},
+                    bytesBreakdown: { monochromeImages: 600, jpegImages: 400 },
+                    pageSummary: { scannedEligiblePages: 10, vectorOrTextOnlyPages: 0 },
                 }),
             ),
         ).toBe('lossless');
@@ -279,8 +283,8 @@ describe('recommendPdfOptimizePreset', () => {
         expect(
             recommendPdfOptimizePreset(
                 inspection({
-                    bytesBreakdown: {jpegImages, fonts},
-                    pageSummary: {mixedPages: 10, vectorOrTextOnlyPages: 0},
+                    bytesBreakdown: { jpegImages, fonts },
+                    pageSummary: { mixedPages: 10, vectorOrTextOnlyPages: 0 },
                 }),
             ),
         ).toBe(expected);
@@ -293,8 +297,8 @@ describe('recommendPdfOptimizePreset', () => {
         expect(
             recommendPdfOptimizePreset(
                 inspection({
-                    bytesBreakdown: {monochromeImages, jpegImages},
-                    pageSummary: {mixedPages: 10, vectorOrTextOnlyPages: 0},
+                    bytesBreakdown: { monochromeImages, jpegImages },
+                    pageSummary: { mixedPages: 10, vectorOrTextOnlyPages: 0 },
                 }),
             ),
         ).toBe(expected);
@@ -305,9 +309,9 @@ describe('recommendPdfOptimizePreset', () => {
             recommendPdfOptimizePreset(
                 inspection({
                     pageCount: 1,
-                    bytesBreakdown: {flateOrRawImages: 600, fonts: 400},
-                    imageSummary: {imageCount: 1, flateOrRawCount: 1},
-                    pageSummary: {mixedPages: 1, vectorOrTextOnlyPages: 0},
+                    bytesBreakdown: { flateOrRawImages: 600, fonts: 400 },
+                    imageSummary: { imageCount: 1, flateOrRawCount: 1 },
+                    pageSummary: { mixedPages: 1, vectorOrTextOnlyPages: 0 },
                 }),
             ),
         ).toBe('highQuality');
@@ -317,8 +321,8 @@ describe('recommendPdfOptimizePreset', () => {
         expect(
             recommendPdfOptimizePreset(
                 inspection({
-                    bytesBreakdown: {jpegImages: 900, other: 100},
-                    pageSummary: {scannedEligiblePages: 5, mixedPages: 2, vectorOrTextOnlyPages: 3},
+                    bytesBreakdown: { jpegImages: 900, other: 100 },
+                    pageSummary: { scannedEligiblePages: 5, mixedPages: 2, vectorOrTextOnlyPages: 3 },
                 }),
             ),
         ).toBe('balancedScanned');
@@ -328,8 +332,8 @@ describe('recommendPdfOptimizePreset', () => {
         expect(
             recommendPdfOptimizePreset(
                 inspection({
-                    bytesBreakdown: {jpegImages: 600, flateOrRawImages: 200, fonts: 200},
-                    pageSummary: {scannedEligiblePages: 1, mixedPages: 6, vectorOrTextOnlyPages: 3},
+                    bytesBreakdown: { jpegImages: 600, flateOrRawImages: 200, fonts: 200 },
+                    pageSummary: { scannedEligiblePages: 1, mixedPages: 6, vectorOrTextOnlyPages: 3 },
                 }),
             ),
         ).toBe('highQuality');
@@ -340,8 +344,8 @@ describe('recommendPdfOptimizePreset', () => {
             expect(['smallScanned', 'blackAndWhite']).not.toContain(
                 recommendPdfOptimizePreset(
                     inspection({
-                        bytesBreakdown: {jpegImages: 1000},
-                        pageSummary: {scannedEligiblePages, vectorOrTextOnlyPages: 10 - scannedEligiblePages},
+                        bytesBreakdown: { jpegImages: 1000 },
+                        pageSummary: { scannedEligiblePages, vectorOrTextOnlyPages: 10 - scannedEligiblePages },
                     }),
                 ),
             );
@@ -351,8 +355,8 @@ describe('recommendPdfOptimizePreset', () => {
 
 describe('resolvePdfOptimizePercent', () => {
     it.each([
-        ['rendering', {total: 4, rendered: 1, assembled: 0}, 15],
-        ['assembling', {total: 4, rendered: 4, assembled: 2}, 70],
+        ['rendering', { total: 4, rendered: 1, assembled: 0 }, 15],
+        ['assembling', { total: 4, rendered: 4, assembled: 2 }, 70],
     ] as const)('reports whole-job progress during %s in a four-page optimization', (phase, pages, expected) => {
         expect(resolvePdfOptimizePercent(phase, pages)).toBe(expected);
     });

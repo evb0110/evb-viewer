@@ -1,6 +1,6 @@
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
-import {PDF_PAGE_OPS_WASM_PATH} from '@app/platform/browser/pdfPageEngine';
-import {BrowserLogger} from '@app/utils/browserLogger';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
+import { PDF_PAGE_OPS_WASM_PATH } from '@app/platform/browser/pdfPageEngine';
+import { BrowserLogger } from '@app/utils/browserLogger';
 
 let prefetch: AbortController | null = null;
 
@@ -15,11 +15,11 @@ export function warmBrowserPdfOpenEngines() {
     }
     prefetch = new AbortController();
     for (const path of [PDF_PAGE_OPS_WASM_PATH, browserWasmPath('evb-qpdf.wasm')]) {
-        void fetch(path, {priority: 'low', signal: prefetch.signal})
+        void fetch(path, { priority: 'low', signal: prefetch.signal })
             .then((response) => response.body?.pipeTo(new WritableStream()))
             .catch((error: unknown) => {
                 if (!prefetch?.signal.aborted) {
-                    BrowserLogger.warn('browser-platform', 'An engine could not be fetched ahead of an open', {path, error});
+                    BrowserLogger.warn('browser-platform', 'An engine could not be fetched ahead of an open', { path, error });
                 }
             });
     }

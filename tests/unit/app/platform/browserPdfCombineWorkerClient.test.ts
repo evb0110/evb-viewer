@@ -1,5 +1,5 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {parseBrowserPdfCombineWorkerRequest} from '@contracts/browserPdfCombineWorker';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { parseBrowserPdfCombineWorkerRequest } from '@contracts/browserPdfCombineWorker';
 
 const failureReceipt = {
     eventId: '0123456789abcdef0123456789abcdef',
@@ -7,9 +7,9 @@ const failureReceipt = {
     occurredAt: 1,
     severity: 'error',
 };
-const failureReporter = {capture: vi.fn(() => failureReceipt)};
+const failureReporter = { capture: vi.fn(() => failureReceipt) };
 
-vi.mock('@app/utils/failureReporter', () => ({captureRendererFailure: failureReporter.capture}));
+vi.mock('@app/utils/failureReporter', () => ({ captureRendererFailure: failureReporter.capture }));
 
 class FakeWorker {
     public static lastInstance: FakeWorker | null = null;
@@ -88,7 +88,7 @@ class FakeWorker {
     }
 
     public dispatchMessage(data: unknown) {
-        const event = {data} as MessageEvent;
+        const event = { data } as MessageEvent;
         this.messageHandlers.forEach((handler) => handler(event));
     }
 
@@ -117,22 +117,22 @@ describe('browserPdfCombineWorkerClient', () => {
         FakeWorker.responder = null;
         failureReporter.capture.mockClear();
         vi.stubGlobal('window', {});
-        vi.stubGlobal('navigator', {hardwareConcurrency: 4});
+        vi.stubGlobal('navigator', { hardwareConcurrency: 4 });
         vi.stubGlobal('Worker', FakeWorker);
     });
 
     it('waits for weighted admission before copying input and parks one charge per completed combine', async () => {
-        vi.stubGlobal('navigator', {hardwareConcurrency: 2, deviceMemory: 4});
-        const {browserHeavyWorkerAdmission: admission} = await import('@app/platform/browser-api/browserWorkerAdmission');
-        const {runBrowserPdfCombineWorkerRequest} = await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
-        const releaseOcr = await admission.acquire({category: 'ocr', priority: 'batch'});
+        vi.stubGlobal('navigator', { hardwareConcurrency: 2, deviceMemory: 4 });
+        const { browserHeavyWorkerAdmission: admission } = await import('@app/platform/browser-api/browserWorkerAdmission');
+        const { runBrowserPdfCombineWorkerRequest } = await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
+        const releaseOcr = await admission.acquire({ category: 'ocr', priority: 'batch' });
         const mib = 1024 ** 2;
         const input = Uint8Array.of(0, 1, 2, 0).subarray(1, 3);
         const copy = vi.spyOn(input, 'slice');
         FakeWorker.responder = () => {};
-        const payload = {inputs: [{fileName: 'sample.pdf', data: input}]};
+        const payload = { inputs: [{ fileName: 'sample.pdf', data: input }] };
         const first = runBrowserPdfCombineWorkerRequest('combinePdfs', payload);
-        expect(admission.snapshot()).toMatchObject({active: 1, queuedBatch: 1, activeResidentBytes: 0});
+        expect(admission.snapshot()).toMatchObject({ active: 1, queuedBatch: 1, activeResidentBytes: 0 });
         expect(FakeWorker.instances).toHaveLength(0);
         expect(copy).not.toHaveBeenCalled();
 
@@ -141,37 +141,41 @@ describe('browserPdfCombineWorkerClient', () => {
         const worker = FakeWorker.lastInstance!;
         const data = new TextEncoder().encode('%PDF-combined');
         const reply = (index: number, peakMiB: number) => {
-            const request = worker.postMessageCalls[index]?.message as {id: number; type: string};
+            const request = worker.postMessageCalls[index]?.message as { id: number; type: string };
             worker.dispatchMessage({
                 id: request.id,
                 type: request.type,
                 ok: true,
                 data,
-                memory: {scope: 'image-combine', generation: 1, peakLinearBytes: peakMiB * mib, retainedLinearBytes: 0},
+                memory: { scope: 'image-combine', generation: 1, peakLinearBytes: peakMiB * mib, retainedLinearBytes: 0 },
             });
         };
-        expect(admission.snapshot()).toMatchObject({active: 1, activeByCategory: {'pdf-image-combine': 1}, activeResidentBytes: 256 * mib});
+        expect(admission.snapshot()).toMatchObject({
+            active: 1,
+            activeByCategory: { 'pdf-image-combine': 1 },
+            activeResidentBytes: 256 * mib,
+        });
         reply(0, 160);
-        await expect(first).resolves.toEqual({data});
-        expect(admission.snapshot()).toMatchObject({active: 0, parkedLanes: 1, parkedResidentBytes: 160 * mib});
+        await expect(first).resolves.toEqual({ data });
+        expect(admission.snapshot()).toMatchObject({ active: 0, parkedLanes: 1, parkedResidentBytes: 160 * mib });
 
         const second = runBrowserPdfCombineWorkerRequest('combinePdfs', payload);
         expect(worker.postMessageCalls).toHaveLength(2);
         expect(FakeWorker.instances).toHaveLength(1);
-        expect(admission.snapshot()).toMatchObject({active: 1, parkedLanes: 0, activeResidentBytes: 256 * mib});
+        expect(admission.snapshot()).toMatchObject({ active: 1, parkedLanes: 0, activeResidentBytes: 256 * mib });
         reply(1, 96);
-        await expect(second).resolves.toEqual({data});
-        expect(admission.snapshot()).toMatchObject({active: 0, parkedLanes: 1, parkedResidentBytes: 160 * mib});
+        await expect(second).resolves.toEqual({ data });
+        expect(admission.snapshot()).toMatchObject({ active: 0, parkedLanes: 1, parkedResidentBytes: 160 * mib });
     });
 
     it('starts a fresh batch lane when the previous peak alone exceeds its ceiling', async () => {
-        vi.stubGlobal('navigator', {hardwareConcurrency: 2, deviceMemory: 4});
-        const {browserHeavyWorkerAdmission: admission} = await import('@app/platform/browser-api/browserWorkerAdmission');
-        const {runBrowserPdfCombineWorkerRequest} = await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
+        vi.stubGlobal('navigator', { hardwareConcurrency: 2, deviceMemory: 4 });
+        const { browserHeavyWorkerAdmission: admission } = await import('@app/platform/browser-api/browserWorkerAdmission');
+        const { runBrowserPdfCombineWorkerRequest } = await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
         const mib = 1024 ** 2;
-        const payload = {inputs: [{fileName: 'oversized.pdf', data: Uint8Array.of(1)}]};
+        const payload = { inputs: [{ fileName: 'oversized.pdf', data: Uint8Array.of(1) }] };
         const data = new TextEncoder().encode('%PDF-combined');
-        FakeWorker.responder = (worker, {id, type}) =>
+        FakeWorker.responder = (worker, { id, type }) =>
             queueMicrotask(() =>
                 worker.dispatchMessage({
                     id,
@@ -186,17 +190,17 @@ describe('browserPdfCombineWorkerClient', () => {
                     },
                 }),
             );
-        await expect(runBrowserPdfCombineWorkerRequest('combinePdfs', payload)).resolves.toEqual({data});
-        expect(admission.snapshot()).toMatchObject({active: 0, parkedResidentBytes: 300 * mib});
+        await expect(runBrowserPdfCombineWorkerRequest('combinePdfs', payload)).resolves.toEqual({ data });
+        expect(admission.snapshot()).toMatchObject({ active: 0, parkedResidentBytes: 300 * mib });
         const terminate = vi.spyOn(FakeWorker.lastInstance!, 'terminate');
         const controller = new AbortController();
         const next = runBrowserPdfCombineWorkerRequest('combinePdfs', payload, controller.signal);
         void next.catch(() => undefined);
         try {
             expect(terminate).toHaveBeenCalledOnce();
-            await expect(next).resolves.toEqual({data});
+            await expect(next).resolves.toEqual({ data });
             expect(FakeWorker.instances).toHaveLength(2);
-            expect(admission.snapshot()).toMatchObject({active: 0, queuedBatch: 0, parkedResidentBytes: 96 * mib});
+            expect(admission.snapshot()).toMatchObject({ active: 0, queuedBatch: 0, parkedResidentBytes: 96 * mib });
         } finally {
             controller.abort();
         }
@@ -205,27 +209,27 @@ describe('browserPdfCombineWorkerClient', () => {
     it('expires a queued combine at its caller deadline before spawning or transferring', async () => {
         vi.useFakeTimers();
         try {
-            vi.stubGlobal('navigator', {hardwareConcurrency: 2, deviceMemory: 4});
-            const {browserHeavyWorkerAdmission: admission} = await import('@app/platform/browser-api/browserWorkerAdmission');
-            const {runBrowserPdfCombineWorkerRequest} = await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
-            const releaseOcr = await admission.acquire({category: 'ocr', priority: 'batch'});
+            vi.stubGlobal('navigator', { hardwareConcurrency: 2, deviceMemory: 4 });
+            const { browserHeavyWorkerAdmission: admission } = await import('@app/platform/browser-api/browserWorkerAdmission');
+            const { runBrowserPdfCombineWorkerRequest } = await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
+            const releaseOcr = await admission.acquire({ category: 'ocr', priority: 'batch' });
             try {
                 const input = Uint8Array.of(0, 1, 0).subarray(1, 2);
                 const copy = vi.spyOn(input, 'slice');
                 const run = runBrowserPdfCombineWorkerRequest(
                     'combinePdfs',
                     {
-                        inputs: [{fileName: 'sample.pdf', data: input}],
+                        inputs: [{ fileName: 'sample.pdf', data: input }],
                     },
                     undefined,
-                    {timeoutMs: 100},
+                    { timeoutMs: 100 },
                 );
                 const settled = vi.fn();
                 void run.then(() => settled('resolved'), settled);
                 expect(admission.snapshot().queuedBatch).toBe(1);
                 await vi.advanceTimersByTimeAsync(100);
-                expect(settled).toHaveBeenCalledWith(expect.objectContaining({message: expect.stringContaining('after 100ms')}));
-                expect(admission.snapshot()).toMatchObject({active: 1, queuedBatch: 0, activeResidentBytes: 0});
+                expect(settled).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('after 100ms') }));
+                expect(admission.snapshot()).toMatchObject({ active: 1, queuedBatch: 0, activeResidentBytes: 0 });
                 expect(FakeWorker.instances).toHaveLength(0);
                 expect(copy).not.toHaveBeenCalled();
             } finally {
@@ -237,7 +241,7 @@ describe('browserPdfCombineWorkerClient', () => {
     });
 
     it('posts cloned PDF buffers to the worker and returns the combined result', async () => {
-        const {cloneCombineWorkerInput, runBrowserPdfCombineWorkerRequest} =
+        const { cloneCombineWorkerInput, runBrowserPdfCombineWorkerRequest } =
             await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
 
         const firstSource = new Uint8Array([0, 1, 2, 3, 4]);
@@ -253,7 +257,7 @@ describe('browserPdfCombineWorkerClient', () => {
         expect(worker?.postMessageCalls).toHaveLength(1);
         const firstCall = worker?.postMessageCalls[0];
         expect(firstCall?.transfer).toHaveLength(2);
-        const request = firstCall?.message as {payload: {inputs: Array<{data: Uint8Array}>}};
+        const request = firstCall?.message as { payload: { inputs: Array<{ data: Uint8Array }> } };
         expect(request.payload.inputs[0]?.data.buffer).not.toBe(first.buffer);
         expect(request.payload.inputs[1]?.data.buffer).not.toBe(second.buffer);
     });
@@ -295,11 +299,11 @@ describe('browserPdfCombineWorkerClient', () => {
             parseBrowserPdfCombineWorkerRequest({
                 id: 1,
                 type: 'combinePdfs',
-                payload: {inputs: []},
+                payload: { inputs: [] },
             }),
         ).toBeNull();
 
-        const {runBrowserPdfCombineWorkerRequest} = await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
+        const { runBrowserPdfCombineWorkerRequest } = await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
         await expect(runBrowserPdfCombineWorkerRequest('combinePdfs', payload)).resolves.toMatchObject({
             data: new TextEncoder().encode('%PDF-1.7'),
         });
@@ -307,7 +311,7 @@ describe('browserPdfCombineWorkerClient', () => {
         if (!posted) {
             throw new Error('Compact page specs were not sent to the worker');
         }
-        const received = parseBrowserPdfCombineWorkerRequest(structuredClone(posted.message, {transfer: posted.transfer}));
+        const received = parseBrowserPdfCombineWorkerRequest(structuredClone(posted.message, { transfer: posted.transfer }));
         expect(received?.payload).toMatchObject({
             inputs: [],
             wasmImagePreprocessing: {
@@ -317,7 +321,7 @@ describe('browserPdfCombineWorkerClient', () => {
                             widthPoints: 72,
                             heightPoints: 36,
                         },
-                        image: {data: new TextEncoder().encode('P6\n1 1\n255\nRGB')},
+                        image: { data: new TextEncoder().encode('P6\n1 1\n255\nRGB') },
                     },
                 ],
             },
@@ -339,7 +343,7 @@ describe('browserPdfCombineWorkerClient', () => {
                 });
             });
         };
-        const {runBrowserPdfCombineWorkerRequest} = await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
+        const { runBrowserPdfCombineWorkerRequest } = await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
 
         await expect(
             runBrowserPdfCombineWorkerRequest('combinePdfs', {
@@ -372,7 +376,7 @@ describe('browserPdfCombineWorkerClient', () => {
                     }),
                 );
             };
-            const {runBrowserPdfCombineWorkerRequest} = await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
+            const { runBrowserPdfCombineWorkerRequest } = await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
             await expect(
                 runBrowserPdfCombineWorkerRequest('combinePdfs', {
                     inputs: [],
@@ -411,7 +415,7 @@ describe('browserPdfCombineWorkerClient', () => {
                 });
             });
         };
-        const {runBrowserPdfCombineWorkerRequest} = await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
+        const { runBrowserPdfCombineWorkerRequest } = await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
 
         await expect(
             runBrowserPdfCombineWorkerRequest('combinePdfs', {
@@ -427,7 +431,7 @@ describe('browserPdfCombineWorkerClient', () => {
 
     it('owns an unexpected worker failure and carries one receipt through rejection', async () => {
         FakeWorker.responder = () => undefined;
-        const {cloneCombineWorkerInput, runBrowserPdfCombineWorkerRequest} =
+        const { cloneCombineWorkerInput, runBrowserPdfCombineWorkerRequest } =
             await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
         const request = runBrowserPdfCombineWorkerRequest('combinePdfs', {
             inputs: [cloneCombineWorkerInput('first.pdf', new Uint8Array([1]))],
@@ -446,16 +450,16 @@ describe('browserPdfCombineWorkerClient', () => {
                 if (!(value instanceof Error)) {
                     throw new Error('Expected a worker failure');
                 }
-                return value as Error & {failure?: unknown};
+                return value as Error & { failure?: unknown };
             },
         );
 
         expect(failureReporter.capture).toHaveBeenCalledOnce();
         expect(failureReporter.capture).toHaveBeenCalledWith(
-            expect.objectContaining({local: expect.objectContaining({source: 'browser-pdf-combine-worker-parent'})}),
+            expect.objectContaining({ local: expect.objectContaining({ source: 'browser-pdf-combine-worker-parent' }) }),
         );
         expect(error.failure).toBe(failureReceipt);
-        expect({failure: error.failure}.failure).toBe(failureReceipt);
+        expect({ failure: error.failure }.failure).toBe(failureReceipt);
     });
 
     it('returns the other document output after canceling a concurrent combine', async () => {
@@ -469,7 +473,7 @@ describe('browserPdfCombineWorkerClient', () => {
                 worker,
                 ...request,
             });
-        const {runBrowserPdfCombineWorkerRequest} = await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
+        const { runBrowserPdfCombineWorkerRequest } = await import('@app/platform/browser-api/browserPdfCombineWorkerClient');
         const controller = new AbortController();
         const first = runBrowserPdfCombineWorkerRequest(
             'combinePdfs',
@@ -501,8 +505,8 @@ describe('browserPdfCombineWorkerClient', () => {
             ok: true,
             data,
         });
-        expect(await firstOutcome).toMatchObject({name: 'AbortError'});
-        expect(await secondOutcome).toEqual({data});
+        expect(await firstOutcome).toMatchObject({ name: 'AbortError' });
+        expect(await secondOutcome).toEqual({ data });
         expect(failureReporter.capture).not.toHaveBeenCalled();
     });
 });

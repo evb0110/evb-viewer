@@ -1,4 +1,4 @@
-import type {TBrand} from '@contracts/brand';
+import type { TBrand } from '@contracts/brand';
 
 export type TPageIndex = TBrand<number, 'PageIndex'>;
 export type TPageNumber = TBrand<number, 'PageNumber'>;

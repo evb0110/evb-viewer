@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {asAnnotationId, type INoteEntity, type ITextBoxEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { describe, expect, it } from 'vitest';
+import { asAnnotationId, type INoteEntity, type ITextBoxEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import {
     AnnotationRecoveryAdmissionError,
     CANONICAL_ANNOTATION_RECOVERY_VERSION,
@@ -8,15 +8,15 @@ import {
     validateCanonicalAnnotationRecovery,
     type ICanonicalAnnotationRecovery,
 } from '@app/modules/pdf-viewer/annotations/domain/annotationRecovery';
-import {AnnotationStore} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {requireEpochMs} from '@contracts/timestamps';
+import { AnnotationStore } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { requireEpochMs } from '@contracts/timestamps';
 
 function makeNote(id: string, pageIndex: number, overrides: Partial<INoteEntity> = {}): INoteEntity {
     return {
         kind: 'note',
-        identity: {id: asAnnotationId(id)},
+        identity: { id: asAnnotationId(id) },
         pageIndex: requirePageIndex(pageIndex),
         revision: 0,
         persistedRevision: 0,
@@ -53,7 +53,7 @@ function createStoreWithReadRevision(entities: readonly (INoteEntity | ITextBoxE
 
 describe('canonical annotation recovery indexing and uniqueness', () => {
     it('validates drafts in O(D + C), rejects duplicates, and records draft mismatches', () => {
-        const active = makeNote('active-1', 0, {revision: 2});
+        const active = makeNote('active-1', 0, { revision: 2 });
         const deleted = makeNote('deleted-1', 0, {
             revision: 1,
             deleted: true,
@@ -174,9 +174,9 @@ describe('canonical annotation recovery indexing and uniqueness', () => {
             false,
             requireDocumentRevisionToken('rev-before'),
         );
-        sourceStore.updateNote(asAnnotationId('old-p0'), {contents: 'Edited P0'});
-        sourceStore.updateNote(asAnnotationId('old-p1'), {contents: 'Edited P1'});
-        sourceStore.updateNote(asAnnotationId('old-ambig'), {contents: 'Edited Ambig'});
+        sourceStore.updateNote(asAnnotationId('old-p0'), { contents: 'Edited P0' });
+        sourceStore.updateNote(asAnnotationId('old-p1'), { contents: 'Edited P1' });
+        sourceStore.updateNote(asAnnotationId('old-ambig'), { contents: 'Edited Ambig' });
         const captured = captureCanonicalAnnotationRecovery(sourceStore);
 
         const rereadStore = createStoreWithReadRevision([page0Note, page1Note, ambigA, ambigB], 'rev-after');

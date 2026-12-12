@@ -1,23 +1,23 @@
-import {execFile} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {createReadStream, existsSync} from 'node:fs';
-import {dirname, join, resolve} from 'node:path';
-import {promisify} from 'node:util';
-import {describe, expect, it} from 'vitest';
-import type {Page} from 'puppeteer-core';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createReadStream, existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { promisify } from 'node:util';
+import { describe, expect, it } from 'vitest';
+import type { Page } from 'puppeteer-core';
 import {
     readPdfAnnotationIndex,
     type IPdfAnnotationIndex,
     type IPdfAnnotationIndexEntry,
 } from '@tests/e2e/electron/helpers/readPdfAnnotationIndex';
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import type {ITypedStagedArtifact} from '@contracts/stagedArtifacts';
-import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
-import {EXACT_PDF_FIXTURE_MANIFEST, stageExactPdfFixture, type TExactPdfFixtureCopyMode} from '@scripts/ci/stageExactPdfFixture';
-import {getSessionInfo} from '@scripts/electron-run/electronRunSessionArtifacts';
-import {runElectronE2ETeardown} from '@tests/e2e/electron/helpers/electronE2ESessionFailure';
-import {startElectronE2ESession, type IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import type { ITypedStagedArtifact } from '@contracts/stagedArtifacts';
+import { getPdfPageCount } from '@electron/pdf/pdfPageCount';
+import { EXACT_PDF_FIXTURE_MANIFEST, stageExactPdfFixture, type TExactPdfFixtureCopyMode } from '@scripts/ci/stageExactPdfFixture';
+import { getSessionInfo } from '@scripts/electron-run/electronRunSessionArtifacts';
+import { runElectronE2ETeardown } from '@tests/e2e/electron/helpers/electronE2ESessionFailure';
+import { startElectronE2ESession, type IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
 import {
     openAnnotationsTab,
     saveViaVisibleToolbarWithDeadline,
@@ -25,8 +25,8 @@ import {
     waitForPdfLoaded,
     waitForViewerInteractive,
 } from '@tests/e2e/electron/helpers/viewerCore';
-import {callWorkspaceCommand, readWorkspaceStateValues, requireWorkspaceCommand} from '@tests/e2e/electron/helpers/workspaceExpose';
-import {runDesktopQpdfWasm} from '@electron/native-tools/qpdfWasmWorkerClient';
+import { callWorkspaceCommand, readWorkspaceStateValues, requireWorkspaceCommand } from '@tests/e2e/electron/helpers/workspaceExpose';
+import { runDesktopQpdfWasm } from '@electron/native-tools/qpdfWasmWorkerClient';
 
 /**
  * Opt in explicitly with:
@@ -353,7 +353,7 @@ interface IXlargeAcceptanceTelemetry {
         browserWindowOccluded: boolean | null;
         occlusionProbeAvailable: boolean;
     };
-    rss: Array<IRendererRssTelemetry & {session: 'A' | 'B'}>;
+    rss: Array<IRendererRssTelemetry & { session: 'A' | 'B' }>;
     rendererJsHeapBudgetBytes: number;
     ipcPayloadMeasurements: IXlargeIpcPayloadMeasurement[];
     rendererIpcPayloadProbe: IRendererIpcPayloadProbe | null;
@@ -438,7 +438,7 @@ async function readResidentBytes(pid: number | null) {
         return null;
     }
     try {
-        const {stdout} = await execFileAsync('ps', ['-o', 'rss=', '-p', String(pid)], {encoding: 'utf8'});
+        const { stdout } = await execFileAsync('ps', ['-o', 'rss=', '-p', String(pid)], { encoding: 'utf8' });
         const kib = Number.parseInt(stdout.trim(), 10);
         return Number.isFinite(kib) ? kib * 1_024 : null;
     } catch {
@@ -565,7 +565,7 @@ function createRssSampler(page: Page, electronPid: number | null): IRssSampler {
 
 async function stageFixture(sourcePath: string): Promise<IStagedFixture> {
     const stagingRoot = resolve(process.cwd(), '.devkit', 'tmp');
-    await mkdir(stagingRoot, {recursive: true});
+    await mkdir(stagingRoot, { recursive: true });
     const stagingDirectory = await mkdtemp(join(stagingRoot, 'xlarge-document-acceptance-'));
     const stagedPath = join(stagingDirectory, 'acceptance.pdf');
     try {
@@ -589,17 +589,17 @@ async function stageFixture(sourcePath: string): Promise<IStagedFixture> {
             force: true,
             recursive: true,
         });
-        throw new Error(`Could not stage the xlarge fixture with the clone-or-stream fixture copier: ${stagedPath}`, {cause: error});
+        throw new Error(`Could not stage the xlarge fixture with the clone-or-stream fixture copier: ${stagedPath}`, { cause: error });
     }
 }
 
 async function assertQpdfCheck(pdfPath: string) {
-    await runDesktopQpdfWasm({command: 'check', inputPath: pdfPath}, {commandLabel: 'qpdf(e2e-xlarge-check)'});
+    await runDesktopQpdfWasm({ command: 'check', inputPath: pdfPath }, { commandLabel: 'qpdf(e2e-xlarge-check)' });
 }
 
 async function startRendererHeartbeat(page: Page) {
     await page.evaluate((intervalMs: number) => {
-        const target = window as Window & {__evbXlargeHeartbeat?: IHeartbeatProbe};
+        const target = window as Window & { __evbXlargeHeartbeat?: IHeartbeatProbe };
         const startedAt = performance.now();
         const startedEpochMs = Date.now();
         const visibility = (): IRendererVisibilitySnapshot => ({
@@ -701,7 +701,7 @@ async function startRendererHeartbeat(page: Page) {
             const workerSource = `
                 setInterval(() => postMessage({at: performance.now(), epochMs: Date.now()}), ${intervalMs});
             `;
-            const workerUrl = URL.createObjectURL(new Blob([workerSource], {type: 'text/javascript'}));
+            const workerUrl = URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' }));
             const worker = new Worker(workerUrl);
             state.worker = worker;
             worker.onmessage = (
@@ -739,7 +739,7 @@ async function startRendererHeartbeat(page: Page) {
             setTimeout(resolvePromise, XLARGE_HEARTBEAT_INTERVAL_MS * 2);
         });
         return page.evaluate(() => {
-            const target = window as Window & {__evbXlargeHeartbeat?: IHeartbeatProbe};
+            const target = window as Window & { __evbXlargeHeartbeat?: IHeartbeatProbe };
             const state = target.__evbXlargeHeartbeat;
             if (!state) {
                 throw new Error('Xlarge renderer heartbeat probe is unavailable');
@@ -882,7 +882,7 @@ async function waitForRenderedPage(page: Page, pageNumber: number, timeoutMs: nu
             if (!canvas || canvas.width <= 0 || canvas.height <= 0) {
                 return false;
             }
-            const context = canvas.getContext('2d', {willReadFrequently: true});
+            const context = canvas.getContext('2d', { willReadFrequently: true });
             if (!context) {
                 return false;
             }
@@ -918,7 +918,7 @@ async function waitForRenderedPage(page: Page, pageNumber: number, timeoutMs: nu
             const viewerRect = viewer.getBoundingClientRect();
             return Math.min(pageRect.bottom, viewerRect.bottom) - Math.max(pageRect.top, viewerRect.top) > 8;
         },
-        {timeout: timeoutMs},
+        { timeout: timeoutMs },
         pageNumber,
     );
 }
@@ -1012,7 +1012,7 @@ async function waitForDetachedEditorLayers(page: Page, timeout = XLARGE_SAVE_TIM
         () =>
             document.querySelectorAll('.editor-pane.is-active .annotationEditorLayer, ' + '.editor-pane.is-active .annotation-editor-layer')
                 .length === 0,
-        {timeout},
+        { timeout },
     );
 }
 
@@ -1059,7 +1059,7 @@ function assertFinalAnnotationIndex(index: IPdfAnnotationIndex) {
     }
     expect(toolbarPopups.every((entry) => entry.parentRef !== null)).toBe(true);
 
-    return {canonicalNotes};
+    return { canonicalNotes };
 }
 
 function toPdfUtf16BeHex(value: string) {
@@ -1072,7 +1072,7 @@ async function readAnnotationObjectContents(
     pdfPath: string,
     annotation: Pick<IPdfAnnotationIndexEntry, 'generationNumber' | 'objectNumber'>,
 ) {
-    const {stdout} = await runDesktopQpdfWasm(
+    const { stdout } = await runDesktopQpdfWasm(
         {
             command: 'inspect',
             inspect: {
@@ -1083,7 +1083,7 @@ async function readAnnotationObjectContents(
                 stream: 'raw',
             },
         },
-        {commandLabel: 'qpdf(e2e-xlarge-read-object)'},
+        { commandLabel: 'qpdf(e2e-xlarge-read-object)' },
     );
     return {
         stdout,
@@ -1099,7 +1099,7 @@ async function assertAnnotationObjectsContainTexts(
     const objectContents = await Promise.all(annotations.map((annotation) => readAnnotationObjectContents(pdfPath, annotation)));
     const matchedObjectIndexes = new Set<number>();
     for (const expectedText of expectedTexts) {
-        const matchingObjectIndexes = objectContents.flatMap(({stdout, normalized}, index) =>
+        const matchingObjectIndexes = objectContents.flatMap(({ stdout, normalized }, index) =>
             stdout.includes(expectedText) || normalized.includes(toPdfUtf16BeHex(expectedText)) ? [index] : [],
         );
         expect(matchingObjectIndexes).toHaveLength(1);
@@ -1122,9 +1122,9 @@ function assertMeasuredIpcPayloadBudget(telemetry: IXlargeAcceptanceTelemetry) {
 
 async function waitForWorkspaceComment(page: Page, text: string, pageNumber: number, source: 'editor' | 'pdf' = 'editor') {
     await page.waitForFunction(
-        (input: {pageNumber: number; text: string; source: 'editor' | 'pdf'}) => {
+        (input: { pageNumber: number; text: string; source: 'editor' | 'pdf' }) => {
             const values = window.__evbTestApi?.readActiveWorkspaceStateValues?.(['annotationComments']) as
-                {annotationComments?: unknown} | undefined;
+                { annotationComments?: unknown } | undefined;
             const comments = Array.isArray(values?.annotationComments) ? values.annotationComments : [];
             return comments.some((comment) => {
                 if (!comment || typeof comment !== 'object') {
@@ -1141,7 +1141,7 @@ async function waitForWorkspaceComment(page: Page, text: string, pageNumber: num
                 );
             });
         },
-        {timeout: 20_000},
+        { timeout: 20_000 },
         {
             pageNumber,
             text,
@@ -1183,7 +1183,7 @@ async function createCanonicalNoteViaAgentAction(page: Page, text: string, pageN
                 preferTextAnchor: false,
             },
         ],
-        {requiredMethods: ['runAgentAction']},
+        { requiredMethods: ['runAgentAction'] },
     );
     expect(created?.created).toBe(true);
     if (created?.created !== true) {
@@ -1235,7 +1235,7 @@ async function createCanonicalNoteViaAgentAction(page: Page, text: string, pageN
                 text,
             },
         ],
-        {requiredMethods: ['runAgentAction']},
+        { requiredMethods: ['runAgentAction'] },
     );
     expect(updatedResult?.updated).toBe(true);
     await waitForWorkspaceComment(page, text, pageNumber);
@@ -1316,7 +1316,7 @@ function recordRendererIpcPayloadProbe(telemetry: IXlargeAcceptanceTelemetry, se
 }
 
 async function writeTelemetry(telemetry: IXlargeAcceptanceTelemetry) {
-    await mkdir(dirname(artifactPath), {recursive: true});
+    await mkdir(dirname(artifactPath), { recursive: true });
     await writeFile(
         artifactPath,
         `${JSON.stringify(
@@ -1406,7 +1406,7 @@ xlargeDescribe('Electron E2E - xlarge document acceptance', () => {
                     readStructuralObjectSummary(stagedFixture!.stagedPath, baselineIndex),
                 );
 
-                const closedA = await callWorkspaceCommand<boolean>(sessionA.page, 'handleCloseFileFromUi', [{persist: false}]);
+                const closedA = await callWorkspaceCommand<boolean>(sessionA.page, 'handleCloseFileFromUi', [{ persist: false }]);
                 expect(closedA).toEqual({
                     called: true,
                     value: true,
@@ -1467,7 +1467,7 @@ xlargeDescribe('Electron E2E - xlarge document acceptance', () => {
                 telemetry.rendererPlacementSampling = await readRendererPlacementSampling(sessionB.page);
                 const dirtyState = await readWorkspaceStateValues<{
                     annotationDirty?: boolean;
-                    dirtyState?: {annotationDirtyEntityCount?: number};
+                    dirtyState?: { annotationDirtyEntityCount?: number };
                 }>(sessionB.page, ['annotationDirty', 'dirtyState']);
                 expect(dirtyState.annotationDirty).toBe(true);
                 expect(dirtyState.dirtyState?.annotationDirtyEntityCount ?? 0).toBeGreaterThan(0);
@@ -1548,7 +1548,7 @@ xlargeDescribe('Electron E2E - xlarge document acceptance', () => {
                 await timed(telemetry, 'saved-output-qpdf-check', () => assertQpdfCheck(saveEventPath));
                 const savedContentHash = await hashPath(saveEventPath);
                 await timed(telemetry, 'fresh-renderer-reload', async () => {
-                    await sessionB!.page.reload({waitUntil: 'domcontentloaded'});
+                    await sessionB!.page.reload({ waitUntil: 'domcontentloaded' });
                     activeHeartbeat = await startRendererHeartbeat(sessionB!.page);
                     await waitForPdfLoaded(sessionB!.page, XLARGE_SAVE_TIMEOUT_MS);
                     await waitForViewerInteractive(sessionB!.page, XLARGE_SAVE_TIMEOUT_MS);
@@ -1565,7 +1565,7 @@ xlargeDescribe('Electron E2E - xlarge document acceptance', () => {
                             const reopenedPath = state.pdfSourceState?.reloadPath ?? state.workingCopyPath ?? null;
                             return typeof reopenedPath === 'string' && existsSync(reopenedPath);
                         },
-                        {timeout: XLARGE_SAVE_TIMEOUT_MS},
+                        { timeout: XLARGE_SAVE_TIMEOUT_MS },
                     )
                     .toBe(true);
                 const reopenedState = await readWorkspaceStateValues<{
@@ -1597,7 +1597,7 @@ xlargeDescribe('Electron E2E - xlarge document acceptance', () => {
                     readStructuralObjectSummary(saveEventPath, finalIndex),
                 );
                 assertBoundedStructuralChange(telemetry, baselineStructuralSummary, finalStructuralSummary);
-                const {canonicalNotes} = assertFinalAnnotationIndex(finalIndex);
+                const { canonicalNotes } = assertFinalAnnotationIndex(finalIndex);
                 await waitForRenderedPage(sessionB.page, XLARGE_MIDDLE_PAGE, XLARGE_SAVE_TIMEOUT_MS);
                 await timed(telemetry, 'fresh-renderer-read-annotation-objects', () =>
                     assertAnnotationObjectsContainTexts(saveEventPath, canonicalNotes, [canonicalNoteOne, canonicalNoteTwo]),

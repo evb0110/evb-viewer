@@ -4,14 +4,14 @@ import {
     type IPdfViewerExpose,
     type TPdfDocumentAnnotations,
 } from '@app/modules/pdf-viewer/public';
-import type {useMetadataSession} from '@app/modules/workspace-shell/composables/useMetadataSession';
-import type {useWorkspaceAnnotationSession} from '@app/modules/workspace-shell/composables/useWorkspaceAnnotationSession';
-import type {IWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {isRecord} from '@contracts/runtimeGuards';
-import {readWorkspaceRecoveryMetadata} from '@contracts/workspaceCheckpoint';
-import type {IWorkspaceDocumentRecovery} from '@app/types/workspaceDocumentRecovery';
-import {getErrorMessage} from '@app/utils/error';
-import {getWindowTabsCapability} from '@app/utils/platformWindowTabs';
+import type { useMetadataSession } from '@app/modules/workspace-shell/composables/useMetadataSession';
+import type { useWorkspaceAnnotationSession } from '@app/modules/workspace-shell/composables/useWorkspaceAnnotationSession';
+import type { IWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { isRecord } from '@contracts/runtimeGuards';
+import { readWorkspaceRecoveryMetadata } from '@contracts/workspaceCheckpoint';
+import type { IWorkspaceDocumentRecovery } from '@app/types/workspaceDocumentRecovery';
+import { getErrorMessage } from '@app/utils/error';
+import { getWindowTabsCapability } from '@app/utils/platformWindowTabs';
 
 interface IDraftHold {
     released: PromiseWithResolvers<void>;
@@ -40,7 +40,7 @@ interface IWorkspaceDocumentRecoveryOptions {
  * hold everything, and replaces them otherwise. Only actions that need the durable state wait for it.
  */
 export function createWorkspaceDocumentRecovery(options: IWorkspaceDocumentRecoveryOptions) {
-    const {controller, pdfViewer, pdfDocumentAnnotations, annotations, metadata} = options;
+    const { controller, pdfViewer, pdfDocumentAnnotations, annotations, metadata } = options;
 
     /** `null`: the edit state is unavailable; `undefined`: the working bytes hold all of it. */
     function capture(): IWorkspaceDocumentRecovery | null | undefined {
@@ -61,7 +61,7 @@ export function createWorkspaceDocumentRecovery(options: IWorkspaceDocumentRecov
 
     async function write() {
         const recovery = capture();
-        const {documentInstanceId, workingCopyPath, revisionInfo} = controller.snapshot.value.identity;
+        const { documentInstanceId, workingCopyPath, revisionInfo } = controller.snapshot.value.identity;
         if (recovery === null || !documentInstanceId || !workingCopyPath || !revisionInfo) {
             return;
         }
@@ -71,7 +71,7 @@ export function createWorkspaceDocumentRecovery(options: IWorkspaceDocumentRecov
             workingCopyRef: workingCopyPath,
             workingByteRevision: revisionInfo.token,
             annotationMutationGeneration: recovery?.annotationMutationGeneration ?? 0,
-            ...(recovery ? {payload: recovery} : {}),
+            ...(recovery ? { payload: recovery } : {}),
         });
         if (stored) {
             return;
@@ -92,7 +92,7 @@ export function createWorkspaceDocumentRecovery(options: IWorkspaceDocumentRecov
     // while this document instance is open, and nothing that commits the drafts first may replace them.
     let hold: IDraftHold | null = null;
     // A replay waiting for the first read of a document no view has loaded, such as a tab restored in the background.
-    let deferred: {hold: IDraftHold; value: unknown; revision: string | undefined} | null = null;
+    let deferred: { hold: IDraftHold; value: unknown; revision: string | undefined } | null = null;
     const held = () =>
         hold !== null &&
         (hold.failedInstance === undefined || hold.failedInstance === controller.snapshot.value.identity.documentInstanceId);
@@ -156,7 +156,7 @@ export function createWorkspaceDocumentRecovery(options: IWorkspaceDocumentRecov
                 unsubscribe();
             });
         },
-        {immediate: true},
+        { immediate: true },
     );
     watch(
         () => [
@@ -167,7 +167,7 @@ export function createWorkspaceDocumentRecovery(options: IWorkspaceDocumentRecov
             controller.snapshot.value.identity.revisionInfo?.token,
         ],
         markStale,
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
     watch(
         () => pdfDocumentAnnotations.commentsStatus.value,
@@ -180,7 +180,7 @@ export function createWorkspaceDocumentRecovery(options: IWorkspaceDocumentRecov
             deferred = null;
             void joined
                 .then((read) => {
-                    const {documentInstanceId, revisionInfo} = controller.snapshot.value.identity;
+                    const { documentInstanceId, revisionInfo } = controller.snapshot.value.identity;
                     if (
                         !read ||
                         hold !== waiting.hold ||
@@ -223,7 +223,7 @@ export function createWorkspaceDocumentRecovery(options: IWorkspaceDocumentRecov
         commitDrafts,
         /** Holds the writer while recovered drafts are replayed; the returned settle says whether they were applied. */
         holdDrafts() {
-            const current: IDraftHold = {released: Promise.withResolvers<void>()};
+            const current: IDraftHold = { released: Promise.withResolvers<void>() };
             hold?.released.resolve();
             hold = current;
             return (applied: boolean) => {
@@ -247,18 +247,18 @@ export function createWorkspaceDocumentRecovery(options: IWorkspaceDocumentRecov
          */
         restoreCanonicalAnnotationRecovery: async (viewer: IPdfViewerExpose | null, value: unknown) => {
             const readRevision = isRecord(value) ? value.annotationReadRevision : undefined;
-            const {documentInstanceId, revisionInfo} = controller.snapshot.value.identity;
+            const { documentInstanceId, revisionInfo } = controller.snapshot.value.identity;
             const plan = isRecord(value) && value.version === CANONICAL_ANNOTATION_RECOVERY_VERSION;
             const unread = plan && pdfDocumentAnnotations.application.value.store.readRevision !== (revisionInfo?.token ?? null);
             if (unread || (readRevision !== undefined && readRevision !== revisionInfo?.token)) {
                 const joined = pdfDocumentAnnotations.joinRead();
                 if (joined === null) {
                     // The settle of the hold this replaces no longer releases the writer; resolve any caller awaiting it.
-                    const waiting: IDraftHold = {released: Promise.withResolvers<void>(), failedInstance: documentInstanceId};
+                    const waiting: IDraftHold = { released: Promise.withResolvers<void>(), failedInstance: documentInstanceId };
                     waiting.released.resolve();
                     hold?.released.resolve();
                     hold = waiting;
-                    deferred = {hold: waiting, value, revision: revisionInfo?.token};
+                    deferred = { hold: waiting, value, revision: revisionInfo?.token };
                     return null;
                 }
                 if (!(await joined)) {

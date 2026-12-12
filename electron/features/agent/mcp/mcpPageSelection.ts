@@ -1,4 +1,4 @@
-import {getParamsObject} from '@electron/features/agent/mcp/mcpRequestParams';
+import { getParamsObject } from '@electron/features/agent/mcp/mcpRequestParams';
 
 export const MAX_READ_DOCUMENT_PAGES_PER_REQUEST = 50;
 export const MAX_SEARCH_DOCUMENT_FILTER_PAGES = 50_000;
@@ -70,7 +70,7 @@ function countRequestedPages(set: IRequestedPageSet): number {
     if (set.range === null) {
         return set.explicitPages.length;
     }
-    const {start, end} = set.range;
+    const { start, end } = set.range;
     let count = end - start + 1;
     for (const page of set.explicitPages) {
         if (page < start || page > end) {
@@ -162,7 +162,7 @@ export function planDocumentPageRead(params: unknown, fallbackPage: number | nul
                   nextStartPage: remainingRange.start,
                   nextEndPage: remainingRange.end,
               }),
-        ...(nextPages.length === 0 ? {} : {nextPages}),
+        ...(nextPages.length === 0 ? {} : { nextPages }),
     };
 }
 

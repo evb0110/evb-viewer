@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 
-import {getCliErrorMessage} from './lib/cli-error.mjs';
-import {execFileSync, spawn} from 'node:child_process';
-import {createWriteStream, mkdirSync, writeFileSync} from 'node:fs';
+import { getCliErrorMessage } from './lib/cli-error.mjs';
+import { execFileSync, spawn } from 'node:child_process';
+import { createWriteStream, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import {fileURLToPath} from 'node:url';
-import {RELEASE_BUILD_RECEIPT_ENV_VAR, writeReleaseBuildReceipt} from './release/build-receipt.mjs';
+import { fileURLToPath } from 'node:url';
+import { RELEASE_BUILD_RECEIPT_ENV_VAR, writeReleaseBuildReceipt } from './release/build-receipt.mjs';
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export function getAllGateDefinitions() {
@@ -35,7 +35,7 @@ export function getAllGateDefinitions() {
     ];
 }
 
-export function getAllGateEnvironment(gateId, {baseEnv = process.env, receiptReady = false, receiptPath} = {}) {
+export function getAllGateEnvironment(gateId, { baseEnv = process.env, receiptReady = false, receiptPath } = {}) {
     const env = {
         ...baseEnv,
         FORCE_COLOR: baseEnv.FORCE_COLOR ?? '1',
@@ -166,7 +166,7 @@ async function stopGateProcess(child, signal) {
         }
         if (child.exitCode === null) {
             try {
-                execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {stdio: 'ignore'});
+                execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
             } catch {
                 // The child may have exited between the identity check and taskkill.
             }
@@ -201,10 +201,10 @@ async function stopGateProcess(child, signal) {
     return !isProcessGroupAlive(child.pid);
 }
 
-function runGate(gate, {env, index, logDirectory}) {
+function runGate(gate, { env, index, logDirectory }) {
     return new Promise((resolve) => {
         const logPath = path.join(logDirectory, `${String(index + 1).padStart(2, '0')}-${gate.id}.log`);
-        const logStream = createWriteStream(logPath, {flags: 'w'});
+        const logStream = createWriteStream(logPath, { flags: 'w' });
         const startedAt = new Date();
         process.stdout.write(`\n[gate:${gate.id}] ${commandText(gate)}\n`);
         process.stdout.write(`[gate:${gate.id}] ${gate.description}\n`);
@@ -306,7 +306,7 @@ export async function runAllGates(argv = process.argv.slice(2)) {
     }
     const logDirectory = path.join(projectRoot, '.devkit', 'gates', gateTimestamp());
     const receiptPath = path.join(logDirectory, 'release-build-receipt.json');
-    mkdirSync(logDirectory, {recursive: true});
+    mkdirSync(logDirectory, { recursive: true });
     process.stdout.write(`Gate logs: ${logDirectory}\n`);
 
     const results = [];

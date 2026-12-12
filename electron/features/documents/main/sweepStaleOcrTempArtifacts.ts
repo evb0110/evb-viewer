@@ -1,8 +1,8 @@
-import {lstat, readdir, rm} from 'fs/promises';
-import {join} from 'path';
-import {createLogger} from '@electron/utils/createLogger';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {getErrorMessage} from '@electron/utils/error';
+import { lstat, readdir, rm } from 'fs/promises';
+import { join } from 'path';
+import { createLogger } from '@electron/utils/createLogger';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { getErrorMessage } from '@electron/utils/error';
 
 const logger = createLogger('ocr-temp-cleanup');
 const OCR_TEMP_ARTIFACT_PREFIXES = ['ocr-', 'searchable-'] as const;
@@ -54,13 +54,13 @@ export async function sweepStaleOcrTempArtifacts(maxAgeMs = OCR_TEMP_STALE_MAX_A
                 });
                 deletedCount += 1;
             } catch (error) {
-                logger.warn('Failed to remove stale OCR temp artifact', {artifactPath, error: getErrorMessage(error)});
+                logger.warn('Failed to remove stale OCR temp artifact', { artifactPath, error: getErrorMessage(error) });
             }
         }),
     );
 
     if (deletedCount > 0) {
-        logger.info('Cleaned up stale OCR temp artifacts', {deletedCount});
+        logger.info('Cleaned up stale OCR temp artifacts', { deletedCount });
     }
 
     return deletedCount;

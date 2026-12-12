@@ -1,8 +1,8 @@
-import {describe, expect, it} from 'vitest';
-import type {TLocale} from '@i18n-app';
-import {LOCALE_CODES} from '@i18n-core';
-import {AVAILABLE_OCR_LANGUAGES} from '@contracts/ocrLanguages';
-import type {IOcrLanguage} from '@contracts/shared';
+import { describe, expect, it } from 'vitest';
+import type { TLocale } from '@i18n-app';
+import { LOCALE_CODES } from '@i18n-core';
+import { AVAILABLE_OCR_LANGUAGES } from '@contracts/ocrLanguages';
+import type { IOcrLanguage } from '@contracts/shared';
 import {
     buildOcrLanguagePickerItems,
     findFailedOcrLanguageCodes,

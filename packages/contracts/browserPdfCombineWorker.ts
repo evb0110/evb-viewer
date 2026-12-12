@@ -1,6 +1,6 @@
-import {isRecord, isSafeWorkerRequestId} from '@contracts/runtimeGuards';
-import {isNativeErrorEnvelope} from '@contracts/nativeErrors';
-import type {INativeErrorEnvelope} from '@contracts/nativeErrors';
+import { isRecord, isSafeWorkerRequestId } from '@contracts/runtimeGuards';
+import { isNativeErrorEnvelope } from '@contracts/nativeErrors';
+import type { INativeErrorEnvelope } from '@contracts/nativeErrors';
 import * as v from 'valibot';
 
 // WASM32 Rust allocations must fit isize; actual available memory is checked
@@ -192,12 +192,12 @@ const combineImageFilesResultSchema = v.variant('status', [
         status: v.literal('unavailable'),
         reason: v.string(),
     }),
-    v.object({status: v.literal('storage-full')}),
+    v.object({ status: v.literal('storage-full') }),
 ]);
 
 const resultSchemas = {
-    combinePdfs: v.object({data: pdfBytesSchema}),
-    combineImageFiles: v.object({data: combineImageFilesResultSchema}),
+    combinePdfs: v.object({ data: pdfBytesSchema }),
+    combineImageFiles: v.object({ data: combineImageFilesResultSchema }),
 };
 
 /** A file-backed combine's page progress, posted while the engine runs. */
@@ -240,7 +240,7 @@ type TBrowserPdfCombineWorkerRequestType = keyof IBrowserPdfCombineWorkerRequest
 type TBrowserPdfCombineWorkerRequest = v.InferOutput<typeof requestSchema>;
 type IBrowserPdfCombineWorkerRequest<K extends TBrowserPdfCombineWorkerRequestType = TBrowserPdfCombineWorkerRequestType> = Extract<
     TBrowserPdfCombineWorkerRequest,
-    {type: K}
+    { type: K }
 >;
 type TBrowserPdfCombineWorkerResponse = v.InferOutput<typeof workerResponseSchema>;
 type IBrowserPdfCombineInput = v.InferOutput<typeof inputSchema>;
@@ -259,16 +259,16 @@ export function getBrowserPdfCombineWorkerRequestId(value: unknown) {
 }
 
 export function parseBrowserPdfCombineWorkerRequest(value: unknown): TBrowserPdfCombineWorkerRequest | null {
-    const result = v.safeParse(requestSchema, value, {abortEarly: true});
+    const result = v.safeParse(requestSchema, value, { abortEarly: true });
     return result.success ? result.output : null;
 }
 
 export function parseBrowserPdfCombineProgressMessage(value: unknown): TBrowserPdfCombineProgressMessage | null {
-    const result = v.safeParse(progressMessageSchema, value, {abortEarly: true});
+    const result = v.safeParse(progressMessageSchema, value, { abortEarly: true });
     return result.success ? result.output : null;
 }
 
-export {resultSchemas as BROWSER_PDF_COMBINE_WORKER_RESULT_SCHEMAS};
+export { resultSchemas as BROWSER_PDF_COMBINE_WORKER_RESULT_SCHEMAS };
 
 export type {
     IBrowserPdfCombineFileInput,

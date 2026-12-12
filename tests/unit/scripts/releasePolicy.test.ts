@@ -1,11 +1,11 @@
-import {cast} from '@tests/helpers/cast';
-import {describe, expect, it} from 'vitest';
-import {chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {spawnSync} from 'node:child_process';
-import {tmpdir} from 'node:os';
-import {pathToFileURL} from 'node:url';
-import {getStaticYAMLValue, parseYAML} from 'yaml-eslint-parser';
-import {delimiter, join, resolve} from 'node:path';
+import { cast } from '@tests/helpers/cast';
+import { describe, expect, it } from 'vitest';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
+import { getStaticYAMLValue, parseYAML } from 'yaml-eslint-parser';
+import { delimiter, join, resolve } from 'node:path';
 interface IWorkflowStep {
     env?: Record<string, string>;
     if?: string;
@@ -43,23 +43,23 @@ interface IReleasePolicyModule {
 }
 
 interface IReleaseChecksModule {
-    assertReleaseVerifySkipAcknowledged: (skippedScripts: string[], options?: {allowSkip?: boolean}) => void;
-    isReleaseVerifySkipAcknowledged: (options?: {argv?: string[]; env?: TReleaseEnv}) => boolean;
+    assertReleaseVerifySkipAcknowledged: (skippedScripts: string[], options?: { allowSkip?: boolean }) => void;
+    isReleaseVerifySkipAcknowledged: (options?: { argv?: string[]; env?: TReleaseEnv }) => boolean;
     runLocalReleaseChecks: (options?: {
         allowSkip?: boolean;
         argv?: string[];
         env?: TReleaseEnv;
         runCommand?: TRunCommand;
         skipList?: string;
-        stderr?: {write: (message: string) => void};
+        stderr?: { write: (message: string) => void };
         validateBuildReceipt?: (
             receiptPath: string,
-            options: {env: TReleaseEnv},
+            options: { env: TReleaseEnv },
         ) => {
             reason?: string;
             valid: boolean;
         };
-        writeBuildReceipt?: (receiptPath: string, options: {env: TReleaseEnv}) => unknown;
+        writeBuildReceipt?: (receiptPath: string, options: { env: TReleaseEnv }) => unknown;
     }) => void;
 }
 
@@ -113,16 +113,16 @@ const {
     parseUpdaterMetadataFileUrls,
     shouldVerifyPackagedStartup,
 } = (await import(pathToFileURL(resolve(process.cwd(), 'scripts/release/policy.mjs')).href)) as IReleasePolicyModule;
-const {assertReleaseVerifySkipAcknowledged, isReleaseVerifySkipAcknowledged, runLocalReleaseChecks} = (await import(
+const { assertReleaseVerifySkipAcknowledged, isReleaseVerifySkipAcknowledged, runLocalReleaseChecks } = (await import(
     pathToFileURL(resolve(process.cwd(), 'scripts/release/verify-local-checks.mjs')).href
 )) as IReleaseChecksModule;
-const {assertReleaseVerifyDidNotMutateWorktree} = (await import(
+const { assertReleaseVerifyDidNotMutateWorktree } = (await import(
     pathToFileURL(resolve(process.cwd(), 'scripts/release/verify-local.mjs')).href
 )) as IReleaseVerifyModule;
-const {getPackagingArgs} = (await import(
+const { getPackagingArgs } = (await import(
     pathToFileURL(resolve(process.cwd(), 'scripts/release/verify-local-package.mjs')).href
 )) as IReleasePackageModule;
-const {assertMacUpdaterMetadataHashes, computeArtifactFileInfo, notarizeMacDmgArtifacts, parseMacUpdaterFileEntries} = (await import(
+const { assertMacUpdaterMetadataHashes, computeArtifactFileInfo, notarizeMacDmgArtifacts, parseMacUpdaterFileEntries } = (await import(
     pathToFileURL(resolve(process.cwd(), 'scripts/release/notarize-macos-dmgs.mjs')).href
 )) as IMacDmgNotarizationModule;
 
@@ -180,7 +180,7 @@ describe('release policy', () => {
 
         expect(expectsUpdaterMetadata(macTarget, unsignedEnv)).toBe(false);
         expect(expectsUpdaterMetadata(macTarget, signedEnv)).toBe(true);
-        expect(expectsUpdaterMetadata(macTarget, {EVB_RELEASE_HAS_MAC_SIGNING: 'true'})).toBe(true);
+        expect(expectsUpdaterMetadata(macTarget, { EVB_RELEASE_HAS_MAC_SIGNING: 'true' })).toBe(true);
         expect(shouldVerifyPackagedStartup(macTarget, unsignedEnv)).toBe(false);
         expect(shouldVerifyPackagedStartup(macTarget, signedEnv)).toBe(true);
     });
@@ -212,7 +212,7 @@ describe('release policy', () => {
                     expectsUpdaterMetadata: true,
                     platform: 'mac',
                 },
-                {EVB_RELEASE_HAS_MAC_SIGNING: 'true'},
+                { EVB_RELEASE_HAS_MAC_SIGNING: 'true' },
             ).map((pattern: RegExp) => pattern.source),
         ).toEqual(['\\.dmg$', '\\.zip$']);
 
@@ -367,8 +367,8 @@ describe('release policy', () => {
             try {
                 const artifactsDir = join(projectRoot, 'release');
                 const binDir = join(projectRoot, 'bin');
-                mkdirSync(artifactsDir, {recursive: true});
-                mkdirSync(binDir, {recursive: true});
+                mkdirSync(artifactsDir, { recursive: true });
+                mkdirSync(binDir, { recursive: true });
 
                 const appBuilderPath = createFakeDmgNotaryTools(binDir);
                 const dmgName = 'EVB-Viewer-0.1.0-arm64.dmg';
@@ -449,8 +449,8 @@ describe('release policy', () => {
                 try {
                     const artifactsDir = join(projectRoot, 'release');
                     const binDir = join(projectRoot, 'bin');
-                    mkdirSync(artifactsDir, {recursive: true});
-                    mkdirSync(binDir, {recursive: true});
+                    mkdirSync(artifactsDir, { recursive: true });
+                    mkdirSync(binDir, { recursive: true });
 
                     const appBuilderPath = createFakeDmgNotaryTools(binDir);
                     const dmgName = 'EVB-Viewer-0.1.0-arm64.dmg';
@@ -525,7 +525,7 @@ describe('release policy', () => {
     it.skipIf(process.platform === 'win32')('requires packaging credentials only when the gate builds packages', () => {
         const workflowSource = readFileSync(resolve(process.cwd(), '.github/workflows/release.yml'), 'utf8');
         const workflow = getStaticYAMLValue(parseYAML(workflowSource)) as {
-            jobs: {gate: {steps: Array<Pick<IWorkflowStep, keyof IWorkflowStep>>}};
+            jobs: { gate: { steps: Array<Pick<IWorkflowStep, keyof IWorkflowStep>> } };
         };
         const gateStep = (name: string) => {
             const step = workflow.jobs.gate.steps.find((candidate) => candidate.name === name);
@@ -535,7 +535,8 @@ describe('release policy', () => {
             return step;
         };
         // A public release is resumed without packaging, so it skips the signing step.
-        const finalize = cast<{jobs: {finalize: {steps: IWorkflowStep[]}}}>(getStaticYAMLValue(parseYAML(workflowSource))).jobs.finalize;
+        const finalize = cast<{ jobs: { finalize: { steps: IWorkflowStep[] } } }>(getStaticYAMLValue(parseYAML(workflowSource))).jobs
+            .finalize;
         const validate = finalize.steps.find((step) => step.name === 'Validate final updater artifacts');
         expect(validate?.env?.EVB_RELEASE_HAS_MAC_SIGNING).toBe(
             "${{ needs.gate.outputs.public_release == 'true' || (secrets.CSC_LINK != '' && secrets.CSC_KEY_PASSWORD != '') }}",
@@ -571,7 +572,7 @@ describe('release policy', () => {
 
     it.skipIf(process.platform === 'win32')('keeps drill draft targets separate from verified release tags', () => {
         const source = readFileSync('.github/workflows/release.yml', 'utf8');
-        const workflow = cast<{jobs: {finalize: {steps: IWorkflowStep[]}}}>(getStaticYAMLValue(parseYAML(source)));
+        const workflow = cast<{ jobs: { finalize: { steps: IWorkflowStep[] } } }>(getStaticYAMLValue(parseYAML(source)));
         const step = workflow.jobs.finalize.steps.find((item) => item.name?.startsWith('Create or reuse draft release'));
         const createDraft = (drill: boolean) => {
             const result = spawnSync(
@@ -586,7 +587,7 @@ describe('release policy', () => {
                 ],
                 {
                     encoding: 'utf8',
-                    env: {DRILL: String(drill), TAG: drill ? 'v0.0.0-drill.42' : 'v1.2.3', TARGET_SHA: 'tested-commit'},
+                    env: { DRILL: String(drill), TAG: drill ? 'v0.0.0-drill.42' : 'v1.2.3', TARGET_SHA: 'tested-commit' },
                 },
             );
             expect(result.status, result.stderr).toBe(0);
@@ -609,7 +610,7 @@ describe('release policy', () => {
                     EVB_RELEASE_BUILD_RECEIPT: '/tmp/stale-release-build-receipt.json',
                     EVB_RELEASE_VERIFY_REUSE_BUILD_RECEIPT: '1',
                 },
-                stderr: {write: () => {}},
+                stderr: { write: () => {} },
                 validateBuildReceipt: () => ({
                     reason: 'outputs-changed',
                     valid: false,
@@ -634,17 +635,17 @@ describe('release policy', () => {
         expect(
             isReleaseVerifySkipAcknowledged({
                 argv: [],
-                env: {EVB_RELEASE_VERIFY_SKIP_ACK: '1'},
+                env: { EVB_RELEASE_VERIFY_SKIP_ACK: '1' },
             }),
         ).toBe(true);
-        expect(() => assertReleaseVerifySkipAcknowledged(['check:electron:install'], {allowSkip: false})).toThrow(
+        expect(() => assertReleaseVerifySkipAcknowledged(['check:electron:install'], { allowSkip: false })).toThrow(
             /without explicit acknowledgement/u,
         );
         expect(() =>
             runLocalReleaseChecks({
                 runCommand: () => {},
                 skipList: 'check:electron:install',
-                stderr: {write: () => {}},
+                stderr: { write: () => {} },
             }),
         ).toThrow(/EVB_RELEASE_VERIFY_SKIP was set without explicit acknowledgement/u);
     });
@@ -727,20 +728,20 @@ describe('release policy', () => {
         const releaseWorkflow = cast<{
             'run-name'?: string;
             jobs: {
-                cleanup_tag_caches: {steps: IWorkflowStep[]};
+                cleanup_tag_caches: { steps: IWorkflowStep[] };
                 finalize: {
                     env?: Record<string, string>;
                     permissions?: Record<string, string>;
-                    steps: Array<IWorkflowStep & {id?: string; uses?: string; with?: Record<string, unknown>}>;
+                    steps: Array<IWorkflowStep & { id?: string; uses?: string; with?: Record<string, unknown> }>;
                 };
-                gate: {steps: Array<IWorkflowStep & {with?: Record<string, string>}>};
+                gate: { steps: Array<IWorkflowStep & { with?: Record<string, string> }> };
                 package: {
                     needs?: string[];
                     permissions?: Record<string, string>;
-                    steps: Array<IWorkflowStep & {id?: string; uses?: string; with?: Record<string, unknown>}>;
+                    steps: Array<IWorkflowStep & { id?: string; uses?: string; with?: Record<string, unknown> }>;
                 };
                 prepare_shared: {
-                    steps: Array<IWorkflowStep & {id?: string; uses?: string; with?: Record<string, unknown>}>;
+                    steps: Array<IWorkflowStep & { id?: string; uses?: string; with?: Record<string, unknown> }>;
                 };
             };
         }>(getStaticYAMLValue(parseYAML(releaseSource)));
@@ -896,7 +897,7 @@ describe('release policy', () => {
         const cutSource = readFileSync(resolve(process.cwd(), '.github/workflows/cut-release.yml'), 'utf8');
         const cutWorkflow = cast<{
             permissions?: Record<string, string>;
-            jobs: {cut: {environment?: unknown; steps: IWorkflowStep[]}};
+            jobs: { cut: { environment?: unknown; steps: IWorkflowStep[] } };
         }>(getStaticYAMLValue(parseYAML(cutSource)));
         expect(cutWorkflow.permissions).toEqual({
             actions: 'write',
@@ -914,14 +915,14 @@ describe('release policy', () => {
             needs?: string | string[];
             outputs?: Record<string, string>;
             permissions?: Record<string, string>;
-            steps: Array<IWorkflowStep & {id?: string; uses?: string; with?: Record<string, unknown>}>;
+            steps: Array<IWorkflowStep & { id?: string; uses?: string; with?: Record<string, unknown> }>;
         };
-        const releaseWorkflow = cast<{jobs: Record<string, TJob>}>(
+        const releaseWorkflow = cast<{ jobs: Record<string, TJob> }>(
             getStaticYAMLValue(parseYAML(readFileSync(resolve(process.cwd(), '.github/workflows/release.yml'), 'utf8'))),
         );
-        const {prepare_shared: prepareShared, package: packageJob, finalize} = releaseWorkflow.jobs;
-        expect(prepareShared?.permissions).toEqual({contents: 'read'});
-        expect(prepareShared?.outputs).toMatchObject({sha256: '${{ steps.pack.outputs.sha256 }}'});
+        const { prepare_shared: prepareShared, package: packageJob, finalize } = releaseWorkflow.jobs;
+        expect(prepareShared?.permissions).toEqual({ contents: 'read' });
+        expect(prepareShared?.outputs).toMatchObject({ sha256: '${{ steps.pack.outputs.sha256 }}' });
         expect(prepareShared?.steps.find((step) => step.id === 'pack')?.run).toContain('sha256sum release-shared-build.tar');
         expect(prepareShared?.steps.find((step) => step.name === 'Upload shared build')?.with).toEqual({
             archive: false,
@@ -944,11 +945,11 @@ describe('release policy', () => {
             EVB_WASM_PRODUCER_ATTEMPT: '${{ needs.prepare_shared.outputs.attempt }}',
         });
 
-        const attestSteps = Object.entries(releaseWorkflow.jobs).flatMap(([jobName, {steps}]) =>
-            steps.filter((step) => step.uses?.startsWith('actions/attest-build-provenance@')).map((step) => ({jobName, step})),
+        const attestSteps = Object.entries(releaseWorkflow.jobs).flatMap(([jobName, { steps }]) =>
+            steps.filter((step) => step.uses?.startsWith('actions/attest-build-provenance@')).map((step) => ({ jobName, step })),
         );
-        expect(attestSteps.map(({jobName, step}) => `${jobName}: ${step.name}`)).toEqual(['finalize: Attest final release assets']);
-        expect(attestSteps[0]?.step.with).toEqual({'subject-path': 'artifacts/*'});
-        expect(finalize?.permissions).toMatchObject({attestations: 'write', 'id-token': 'write'});
+        expect(attestSteps.map(({ jobName, step }) => `${jobName}: ${step.name}`)).toEqual(['finalize: Attest final release assets']);
+        expect(attestSteps[0]?.step.with).toEqual({ 'subject-path': 'artifacts/*' });
+        expect(finalize?.permissions).toMatchObject({ attestations: 'write', 'id-token': 'write' });
     });
 });

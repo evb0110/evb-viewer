@@ -5,13 +5,13 @@ import type {
     TScanCleanupDetectionJobState,
     TScanCleanupOutputHalf,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {parsePageNumber, requirePageNumber} from '@contracts/pageNumbers';
-import type {IScanCleanupConversionEvidence} from '@app/modules/scan-cleanup/composables/useScanCleanupDetectionSession';
-import type {ComputedRef, Ref} from 'vue';
-import type {TScanCleanupPlacementAnchorsByPage} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
-import {attachScanCleanupPageOverrideDefaults, getScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {collectScanCleanupSheetInkTops, usesScanCleanupInkAlignment} from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { parsePageNumber, requirePageNumber } from '@contracts/pageNumbers';
+import type { IScanCleanupConversionEvidence } from '@app/modules/scan-cleanup/composables/useScanCleanupDetectionSession';
+import type { ComputedRef, Ref } from 'vue';
+import type { TScanCleanupPlacementAnchorsByPage } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
+import { attachScanCleanupPageOverrideDefaults, getScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import { collectScanCleanupSheetInkTops, usesScanCleanupInkAlignment } from '@evb/scan-cleanup/core/policy/scanCleanupPagePolicy';
 import {
     beginScanCleanupAttempt,
     cancelScanCleanup,
@@ -32,12 +32,15 @@ import {
     startScanCleanup,
     type TScanCleanupRendererStartResult,
 } from '@app/modules/scan-cleanup/runtime/scanCleanupRunCoordinator';
-import {formatScanCleanupErrorByCode, formatScanCleanupErrorMessage} from '@app/modules/scan-cleanup/runtime/formatScanCleanupErrorMessage';
-import {toPlainScanCleanupOptions} from '@contracts/scan-cleanup/scanCleanupSettings';
-import {getScanCleanupCapability} from '@app/utils/getScanCleanupCapability';
-import {resolveScanCleanupSupport} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
-import {SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES, SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
-import {formatFailurePresentationDescription} from '@app/composables/useFailureToast';
+import {
+    formatScanCleanupErrorByCode,
+    formatScanCleanupErrorMessage,
+} from '@app/modules/scan-cleanup/runtime/formatScanCleanupErrorMessage';
+import { toPlainScanCleanupOptions } from '@contracts/scan-cleanup/scanCleanupSettings';
+import { getScanCleanupCapability } from '@app/utils/getScanCleanupCapability';
+import { resolveScanCleanupSupport } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
+import { SCAN_CLEANUP_INPUT_MAX_PAGE_ENTRIES, SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@contracts/scan-cleanup/inputLimits';
+import { formatFailurePresentationDescription } from '@app/composables/useFailureToast';
 
 // Large detection jobs hand their complete result store to main through an
 // opaque id. Keep legacy object maps only for the explicit small-document
@@ -73,7 +76,7 @@ interface IUseScanCleanupRunSessionOptions {
     resolvedOptions?: ComputedRef<IScanCleanupOptions>;
     resolveConversionEvidence: (
         pageNumbers: readonly number[] | null,
-        options?: {includeLegacyRequestFields?: boolean},
+        options?: { includeLegacyRequestFields?: boolean },
     ) => IScanCleanupConversionEvidence;
     /** The Pages tab's pages, which its footer button cleans up on their own. */
     selectionPageNumbers: ComputedRef<readonly number[]>;
@@ -91,9 +94,9 @@ export const useScanCleanupRunSession = (options: IUseScanCleanupRunSessionOptio
         options.settings.marginsMm,
     );
     const i18n = useTypedI18n();
-    const {t} = i18n;
+    const { t } = i18n;
 
-    function formatStartFailure(result: Extract<TScanCleanupRendererStartResult, {started: false}>) {
+    function formatStartFailure(result: Extract<TScanCleanupRendererStartResult, { started: false }>) {
         if (result.fallback === 'already-running') {
             return t('scanCleanup.errors.alreadyRunning');
         }
@@ -332,8 +335,8 @@ export const useScanCleanupRunSession = (options: IUseScanCleanupRunSessionOptio
     const selectionRunLabel = computed(() => {
         const pages = options.selectionPageNumbers.value;
         return pages.length === 1
-            ? t('scanCleanup.cleanUpPage', {page: pages[0] ?? 1})
-            : t('scanCleanup.cleanUpPages', {count: pages.length});
+            ? t('scanCleanup.cleanUpPage', { page: pages[0] ?? 1 })
+            : t('scanCleanup.cleanUpPages', { count: pages.length });
     });
 
     async function start(target: TRunTarget) {
@@ -394,7 +397,7 @@ export const useScanCleanupRunSession = (options: IUseScanCleanupRunSessionOptio
             const placementAnchorSummary = options.placementAnchorSummary?.value ?? null;
             const legacyDetectionFields =
                 detectionResultStoreId === null && requestRunPageCount <= DETECTION_RESULT_ARRAY_COMPATIBILITY_LIMIT
-                    ? (options.resolveConversionEvidence(requestedPageNumbers, {includeLegacyRequestFields: true}).legacyRequestFields ??
+                    ? (options.resolveConversionEvidence(requestedPageNumbers, { includeLegacyRequestFields: true }).legacyRequestFields ??
                       {})
                     : {};
             // Clustered over the whole document, then narrowed to the pages
@@ -426,11 +429,11 @@ export const useScanCleanupRunSession = (options: IUseScanCleanupRunSessionOptio
                 ownerId: options.ownerId,
                 documentRevision: requestDocumentRevision,
                 options: requestOptions,
-                ...(requestedPageNumbers === null ? {} : {sourcePageNumbers: requestedPageNumbers}),
-                ...(detectionResultStoreId === null ? {} : {detectionResultStoreId}),
-                ...(placementAnchorSummary === null ? {} : {placementAnchorSummary}),
+                ...(requestedPageNumbers === null ? {} : { sourcePageNumbers: requestedPageNumbers }),
+                ...(detectionResultStoreId === null ? {} : { detectionResultStoreId }),
+                ...(placementAnchorSummary === null ? {} : { placementAnchorSummary }),
                 ...legacyDetectionFields,
-                ...(placementAnchors.length === 0 ? {} : {placementAnchorsByPage: Object.fromEntries(placementAnchors)}),
+                ...(placementAnchors.length === 0 ? {} : { placementAnchorsByPage: Object.fromEntries(placementAnchors) }),
             };
         };
         stopRequested.value = false;

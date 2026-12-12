@@ -1,8 +1,8 @@
-import type {ComputedRef, Ref} from 'vue';
-import {clamp} from 'es-toolkit/math';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import type {TPdfSource} from '@app/types/pdfUi';
-import type {IPageRenderStallPayload} from '@app/modules/pdf-viewer/runtime/rendering/usePdfPageRenderer';
+import type { ComputedRef, Ref } from 'vue';
+import { clamp } from 'es-toolkit/math';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import type { TPdfSource } from '@app/types/pdfUi';
+import type { IPageRenderStallPayload } from '@app/modules/pdf-viewer/runtime/rendering/usePdfPageRenderer';
 
 interface IUsePdfViewerRenderStallRecoveryOptions {
     src: ComputedRef<TPdfSource | null>;

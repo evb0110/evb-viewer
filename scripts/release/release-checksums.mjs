@@ -1,8 +1,8 @@
-import {createHash, randomUUID} from 'node:crypto';
-import {createReadStream} from 'node:fs';
-import {lstat, readFile, readdir, rename, rm, writeFile} from 'node:fs/promises';
-import {basename, join} from 'node:path';
-import {pathToFileURL} from 'node:url';
+import { createHash, randomUUID } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { lstat, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const CHECKSUM_FILENAME = 'SHA256SUMS';
 const CHECKSUM_LINE_PATTERN = /^([a-f0-9]{64}) {2}(.+)$/u;
@@ -37,7 +37,7 @@ async function hashAssetsInParallel(artifactDirectory, assetNames, concurrency =
         }
     };
     const outcomes = await Promise.allSettled(
-        Array.from({length: width}, () =>
+        Array.from({ length: width }, () =>
             worker().catch((error) => {
                 failed = true;
                 throw error;
@@ -75,7 +75,7 @@ export async function generateReleaseChecksums(artifactDirectory) {
         });
         await rename(temporaryPath, checksumPath);
     } finally {
-        await rm(temporaryPath, {force: true});
+        await rm(temporaryPath, { force: true });
     }
     return {
         assetNames,
@@ -106,7 +106,7 @@ async function attachFileMetadata(artifactDirectory, assetNames, hashes) {
 }
 
 /** @param {string} artifactDirectory @param {{knownHashes?: ReadonlyMap<string, {sha256: string, size: number, mtimeMs: number}> | undefined}} [options] @returns {Promise<{assetNames: string[]}>} */
-export async function verifyReleaseChecksums(artifactDirectory, {knownHashes} = {}) {
+export async function verifyReleaseChecksums(artifactDirectory, { knownHashes } = {}) {
     const assetNames = await releaseAssetNames(artifactDirectory);
     const checksumPath = join(artifactDirectory, CHECKSUM_FILENAME);
     const checksumStat = await lstat(checksumPath);
@@ -148,7 +148,7 @@ export async function verifyReleaseChecksums(artifactDirectory, {knownHashes} = 
             throw new Error(`Checksum mismatch for release asset: ${asset.name}`);
         }
     }
-    return {assetNames};
+    return { assetNames };
 }
 
 /**
@@ -161,7 +161,7 @@ export async function verifyReleaseChecksums(artifactDirectory, {knownHashes} = 
 export async function generateAndVerifyReleaseChecksums(artifactDirectory) {
     const generated = await generateReleaseChecksums(artifactDirectory);
     const knownWithMeta = await attachFileMetadata(artifactDirectory, generated.assetNames, generated.hashes);
-    await verifyReleaseChecksums(artifactDirectory, {knownHashes: knownWithMeta});
+    await verifyReleaseChecksums(artifactDirectory, { knownHashes: knownWithMeta });
     return generated;
 }
 
@@ -199,7 +199,7 @@ export function parseChecksumManifest(contents) {
 
 /** @param {string} artifactDirectory @returns {Promise<string[]>} */
 async function releaseAssetNames(artifactDirectory) {
-    const entries = await readdir(artifactDirectory, {withFileTypes: true});
+    const entries = await readdir(artifactDirectory, { withFileTypes: true });
     const names = [];
     for (const entry of entries) {
         if (entry.name === CHECKSUM_FILENAME) {

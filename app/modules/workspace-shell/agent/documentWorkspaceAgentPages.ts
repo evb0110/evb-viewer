@@ -1,4 +1,4 @@
-import {getAgentNumberInput} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
+import { getAgentNumberInput } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
 
 export function requireAgentPdfPageCount(totalPages: number, actionId: string) {
     if (totalPages <= 0) {

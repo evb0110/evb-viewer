@@ -1,7 +1,7 @@
-import type {TOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
-import type {ISystemMemoryInfo} from '@contracts/systemPlatformFeature';
-import {resolveBatchLeaseCeiling, resolveLiveMemoryReserveBytes, type IJobResourceVector} from '@electron/resources/jobBroker';
-import {ScanCleanupEngineError} from '@electron/features/scan-cleanup/engine/scanCleanupEngineProtocol';
+import type { TOcrScanCleanupMode } from '@contracts/scan-cleanup/ocrPreprocessing';
+import type { ISystemMemoryInfo } from '@contracts/systemPlatformFeature';
+import { resolveBatchLeaseCeiling, resolveLiveMemoryReserveBytes, type IJobResourceVector } from '@electron/resources/jobBroker';
+import { ScanCleanupEngineError } from '@electron/features/scan-cleanup/engine/scanCleanupEngineProtocol';
 
 const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
@@ -100,28 +100,28 @@ export function decideScanCleanupEngineWorkerRecycling(input: IScanCleanupEngine
     const retainedResidentBytes = linearBytes + threadBytes;
 
     if (input.faulted) {
-        return {recycle: true, reason: 'faulted', retainedResidentBytes};
+        return { recycle: true, reason: 'faulted', retainedResidentBytes };
     }
     if (!input.inSession) {
-        return {recycle: true, reason: 'session-closed', retainedResidentBytes};
+        return { recycle: true, reason: 'session-closed', retainedResidentBytes };
     }
     if (input.atPhaseBoundary === true) {
-        return {recycle: true, reason: 'phase-boundary', retainedResidentBytes};
+        return { recycle: true, reason: 'phase-boundary', retainedResidentBytes };
     }
     if (input.underMemoryPressure) {
-        return {recycle: true, reason: 'memory-pressure', retainedResidentBytes};
+        return { recycle: true, reason: 'memory-pressure', retainedResidentBytes };
     }
     if (linearBytes <= SCAN_CLEANUP_ENGINE_HIGH_WATER_LINEAR_MEMORY_BYTES) {
-        return {recycle: false, reason: 'keep-warm', retainedResidentBytes};
+        return { recycle: false, reason: 'keep-warm', retainedResidentBytes };
     }
     if (linearBytes > SCAN_CLEANUP_ENGINE_WARM_OUTLIER_LINEAR_MEMORY_BYTES) {
-        return {recycle: true, reason: 'outlier', retainedResidentBytes};
+        return { recycle: true, reason: 'outlier', retainedResidentBytes };
     }
     if (!input.hasMoreWorkInChunk) {
-        return {recycle: true, reason: 'no-more-work', retainedResidentBytes};
+        return { recycle: true, reason: 'no-more-work', retainedResidentBytes };
     }
     if (input.overLeaseBudget === true) {
-        return {recycle: true, reason: 'over-lease-budget', retainedResidentBytes};
+        return { recycle: true, reason: 'over-lease-budget', retainedResidentBytes };
     }
     const memInfo = input.systemMemoryInfo;
     if (
@@ -131,7 +131,7 @@ export function decideScanCleanupEngineWorkerRecycling(input: IScanCleanupEngine
         !Number.isFinite(memInfo.availableBytes) ||
         memInfo.availableBytes < 0
     ) {
-        return {recycle: true, reason: 'unknown-headroom', retainedResidentBytes};
+        return { recycle: true, reason: 'unknown-headroom', retainedResidentBytes };
     }
     const appReserveBytes =
         input.appReserveBytes !== undefined && Number.isFinite(input.appReserveBytes)
@@ -152,9 +152,9 @@ export function decideScanCleanupEngineWorkerRecycling(input: IScanCleanupEngine
         producerReserveBytes +
         appReserveBytes;
     if (memInfo.availableBytes < requiredAvailableBytes) {
-        return {recycle: true, reason: 'insufficient-headroom', retainedResidentBytes};
+        return { recycle: true, reason: 'insufficient-headroom', retainedResidentBytes };
     }
-    return {recycle: false, reason: 'keep-warm', retainedResidentBytes};
+    return { recycle: false, reason: 'keep-warm', retainedResidentBytes };
 }
 
 /** D06 admission ceiling: refuse pages whose predicted linear memory exceeds 3 GiB. */

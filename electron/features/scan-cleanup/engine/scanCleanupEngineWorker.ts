@@ -1,7 +1,7 @@
-import {parentPort, workerData} from 'worker_threads';
-import {admitNativeWasmTool} from '@contracts/admitNativeWasmTool';
-import {isRecord} from '@contracts/runtimeGuards';
-import {createScanCleanupEngineCallServer} from '@electron/features/scan-cleanup/engine/scanCleanupEngineCallCore';
+import { parentPort, workerData } from 'worker_threads';
+import { admitNativeWasmTool } from '@contracts/admitNativeWasmTool';
+import { isRecord } from '@contracts/runtimeGuards';
+import { createScanCleanupEngineCallServer } from '@electron/features/scan-cleanup/engine/scanCleanupEngineCallCore';
 import {
     ScanCleanupEngineError,
     type IScanCleanupEngineWorkerData,
@@ -30,19 +30,19 @@ function startWorker() {
     }
 
     try {
-        const {moduleSha256} = workerData;
+        const { moduleSha256 } = workerData;
         const instance = new WebAssembly.Instance(workerData.module, {
             env: {
                 evb_now_ms: () => performance.now(),
                 evb_progress: server.reportProgress,
             },
         });
-        const admitted = admitNativeWasmTool(instance.exports, {prefix: 'evb_scan_cleanup', runExport: 'run'});
+        const admitted = admitNativeWasmTool(instance.exports, { prefix: 'evb_scan_cleanup', runExport: 'run' });
         if (!admitted.ok) {
             throw new ScanCleanupEngineError('ENGINE_UNAVAILABLE', admitted.reason);
         }
         const exports = admitted.tool;
-        server.attach({variant: 'single', exports, moduleSha256});
+        server.attach({ variant: 'single', exports, moduleSha256 });
         port.postMessage({
             type: 'ready',
             moduleSha256,

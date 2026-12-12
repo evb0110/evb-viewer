@@ -1,5 +1,5 @@
-import type {IScanCleanupSourcePageMetadata} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {normalizeScanCleanupUserUnit} from '@evb/scan-cleanup/core/types';
+import type { IScanCleanupSourcePageMetadata } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { normalizeScanCleanupUserUnit } from '@evb/scan-cleanup/core/types';
 
 /**
  * Which paper size a document mostly is.
@@ -119,13 +119,13 @@ export function addScanCleanupPaperCohortRect(tally: IScanCleanupPaperCohortTall
     if (cohort !== undefined) {
         cohort.count += weight;
         if (isLargerScanCleanupPaperRect(rect, cohort.rect)) {
-            cohort.rect = {...rect};
+            cohort.rect = { ...rect };
         }
         return;
     }
     tally.cohorts.set(key, {
         count: weight,
-        rect: {...rect},
+        rect: { ...rect },
     });
     trimScanCleanupPaperCohorts(tally);
 }
@@ -140,12 +140,12 @@ export function mergeScanCleanupPaperCohortTallies(tallies: readonly IScanCleanu
             if (existing === undefined) {
                 merged.cohorts.set(key, {
                     count: cohort.count,
-                    rect: {...cohort.rect},
+                    rect: { ...cohort.rect },
                 });
             } else {
                 existing.count += cohort.count;
                 if (isLargerScanCleanupPaperRect(cohort.rect, existing.rect)) {
-                    existing.rect = {...cohort.rect};
+                    existing.rect = { ...cohort.rect };
                 }
             }
         }
@@ -194,7 +194,7 @@ export function resolveScanCleanupDominantPaperCohort(tally: IScanCleanupPaperCo
     }
     return best !== null && best.count * 4 >= tally.total * 3
         ? {
-              rect: {...best.rect},
+              rect: { ...best.rect },
               keys: best.keys,
           }
         : null;
@@ -216,7 +216,7 @@ export function resolveScanCleanupInkReferenceHeightPoints(sheets: IScanCleanupP
 
 /** A source sheet as the reader sees it, turned by its display rotation and scaled by `/UserUnit`. */
 export function resolveScanCleanupSheetRect(
-    metadata: (Pick<IScanCleanupSourcePageMetadata, 'widthPoints' | 'heightPoints' | 'rotation'> & {userUnit?: number}) | undefined,
+    metadata: (Pick<IScanCleanupSourcePageMetadata, 'widthPoints' | 'heightPoints' | 'rotation'> & { userUnit?: number }) | undefined,
 ): IScanCleanupPaperRect | null {
     if (metadata === undefined) {
         return null;

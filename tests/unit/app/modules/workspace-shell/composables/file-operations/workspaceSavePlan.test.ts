@@ -1,11 +1,11 @@
-import {describe, expect, it} from 'vitest';
-import {createWorkspaceSavePlan} from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
+import { describe, expect, it } from 'vitest';
+import { createWorkspaceSavePlan } from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
 import type {
     IWorkspaceSaveDirtyState,
     TWorkspaceSaveRequest,
 } from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
 
 const CLEAN_DIRTY_STATE: IWorkspaceSaveDirtyState = {
     annotationChanges: false,
@@ -32,7 +32,7 @@ function buildPlan(
     } = {},
 ) {
     return createWorkspaceSavePlan({
-        request: options.request ?? {kind: 'save'},
+        request: options.request ?? { kind: 'save' },
         target: {
             expectedDocumentSessionKey: 'document-session-1',
             expectedOriginalPath: requireDocumentRef('/tmp/source.pdf'),
@@ -84,7 +84,7 @@ describe('workspaceSavePlan', () => {
                     optimizeLossless: false,
                 },
             }),
-        ).toMatchObject({body: {preserveLoadedSource: true}});
+        ).toMatchObject({ body: { preserveLoadedSource: true } });
         expect(saveAs.target).toEqual({
             expectedDocumentSessionKey: 'document-session-1',
             expectedOriginalPath: '/tmp/source.pdf',
@@ -95,8 +95,8 @@ describe('workspaceSavePlan', () => {
 
     it('plans a dirty Optimize as a serialized rewrite', () => {
         const plan = buildPlan({
-            request: {kind: 'optimize'},
-            dirtyState: dirtyState({annotationDirty: true}),
+            request: { kind: 'optimize' },
+            dirtyState: dirtyState({ annotationDirty: true }),
             canPersistNativeWorkingCopy: true,
         });
 
@@ -117,13 +117,13 @@ describe('workspaceSavePlan', () => {
         (canPersistNativeWorkingCopy) => {
             expect(
                 buildPlan({
-                    request: {kind: 'repair'},
-                    dirtyState: dirtyState({bookmarks: true}),
+                    request: { kind: 'repair' },
+                    dirtyState: dirtyState({ bookmarks: true }),
                     canPersistNativeWorkingCopy,
                 }),
             ).toMatchObject({
                 kind: 'staged-repair',
-                request: {kind: 'repair'},
+                request: { kind: 'repair' },
                 serializedFallback: {
                     source: 'working-copy',
                     forceRewrite: true,
@@ -134,7 +134,7 @@ describe('workspaceSavePlan', () => {
 
     it('plans eligible dirty Save through native mutations with an explicit serialized fallback', () => {
         const plan = buildPlan({
-            dirtyState: dirtyState({annotationChanges: true}),
+            dirtyState: dirtyState({ annotationChanges: true }),
         });
 
         expect(plan).toMatchObject({

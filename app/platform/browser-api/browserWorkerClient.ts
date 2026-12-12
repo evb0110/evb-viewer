@@ -1,10 +1,10 @@
-import {BrowserWorkerClientLifecycle, BrowserWorkerResetError} from '@app/platform/browser-api/browserWorkerClientLifecycle';
-export {BrowserWorkerResetError} from '@app/platform/browser-api/browserWorkerClientLifecycle';
-import {handlePrecompiledWasmModuleMessage, postPrecompiledWasmModules} from '@app/platform/browser/loadWasmWithDeadline';
-import {captureRendererFailure} from '@app/utils/failureReporter';
-import {getPerformanceProfile, resolveBrowserEstimatedMemoryGiB} from '@app/utils/performanceProfile';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import type {IResolvedStreamingRasterHandoffBudget} from '@evb/scan-cleanup/core/streamingRasterHandoff';
+import { BrowserWorkerClientLifecycle, BrowserWorkerResetError } from '@app/platform/browser-api/browserWorkerClientLifecycle';
+export { BrowserWorkerResetError } from '@app/platform/browser-api/browserWorkerClientLifecycle';
+import { handlePrecompiledWasmModuleMessage, postPrecompiledWasmModules } from '@app/platform/browser/loadWasmWithDeadline';
+import { captureRendererFailure } from '@app/utils/failureReporter';
+import { getPerformanceProfile, resolveBrowserEstimatedMemoryGiB } from '@app/utils/performanceProfile';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IResolvedStreamingRasterHandoffBudget } from '@evb/scan-cleanup/core/streamingRasterHandoff';
 
 const DEFAULT_WARM_CANCEL_DRAIN_TIMEOUT_MS = 5_000;
 
@@ -74,7 +74,7 @@ export function canUseBrowserWorker() {
 
 /** Attaches a renderer failure receipt to `error` once, preserving any existing receipt. */
 export function attachBrowserWorkerFailureReceipt<TError extends Error>(error: TError, code: string, source: string): TError {
-    if ((error as Error & {failure?: FailureReceipt}).failure) {
+    if ((error as Error & { failure?: FailureReceipt }).failure) {
         return error;
     }
     const receipt = captureRendererFailure({
@@ -102,7 +102,7 @@ interface IBrowserWorkerAdmissionDeadlineOptions {
 
 /** Bounds both queues until the worker takes over the remaining execution deadline. */
 export function startBrowserWorkerAdmissionDeadline(options: IBrowserWorkerAdmissionDeadlineOptions) {
-    const {timeoutMs, signal, createAbortError, createTimeoutError, cancel} = options;
+    const { timeoutMs, signal, createAbortError, createTimeoutError, cancel } = options;
     const controller = new AbortController();
     const acceptedAt = Date.now();
     const stop = (error: Error) => {
@@ -111,7 +111,7 @@ export function startBrowserWorkerAdmissionDeadline(options: IBrowserWorkerAdmis
     };
     const timer = timeoutMs === undefined ? undefined : setTimeout(() => stop(createTimeoutError()), timeoutMs);
     const onAbort = () => stop(createAbortError());
-    signal?.addEventListener('abort', onAbort, {once: true});
+    signal?.addEventListener('abort', onAbort, { once: true });
     return {
         signal: controller.signal,
         finishAdmission: () => {
@@ -433,7 +433,7 @@ export class BrowserWorkerClient<
     }
 }
 
-type TAnyBrowserWorkerClient = BrowserWorkerClient<{reject: (error: Error) => void}>;
+type TAnyBrowserWorkerClient = BrowserWorkerClient<{ reject: (error: Error) => void }>;
 
 /**
  * Places for workers whose key needs a scarce resource, shared by every pool
@@ -596,7 +596,7 @@ export class BrowserWorkerRequestOwner<
         slots = Math.min(2, Math.max(1, Math.floor((typeof navigator === 'undefined' ? 4 : navigator.hardwareConcurrency || 4) / 2))),
         private readonly budget?: BrowserWorkerBudget,
     ) {
-        this.clients = Array.from({length: slots}, () => {
+        this.clients = Array.from({ length: slots }, () => {
             const client = createClient();
             client.setDrainSettledListener(() => {
                 if (client.idle && this.budget?.retired(client.workerKey)) {
@@ -681,8 +681,8 @@ export class BrowserWorkerRequestOwner<
                     requestId,
                     error,
                     request.admission.keepWarmOnCancel
-                        ? {keepWarm: true, drainTimeoutMs: request.admission.drainTimeoutMs}
-                        : {resetWorker: true},
+                        ? { keepWarm: true, drainTimeoutMs: request.admission.drainTimeoutMs }
+                        : { resetWorker: true },
                 );
             } catch {
                 if (!request.admission.keepWarmOnCancel) {

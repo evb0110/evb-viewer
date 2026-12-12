@@ -1,12 +1,12 @@
-import {describe, expect, it, vi} from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
     createProvisionalDocumentPageMetrics,
     hydrateRemainingDocumentPageMetrics,
     isSparseDocumentPageMetrics,
     loadInitialDocumentPageMetric,
 } from '@app/modules/document-viewer/page-source-renderer/loadPrioritizedDocumentPageMetrics';
-import {requireDocumentRef} from '@contracts/documentRef';
-import type {IDocumentPageSource} from '@app/modules/document-viewer/source/documentPageSource';
+import { requireDocumentRef } from '@contracts/documentRef';
+import type { IDocumentPageSource } from '@app/modules/document-viewer/source/documentPageSource';
 
 function createSource(pageCount: number) {
     const calls: number[] = [];
@@ -55,7 +55,7 @@ describe('prioritized document page metrics', () => {
     });
 
     it('loads only the initial page on the first-visual critical path', async () => {
-        const {calls, source} = createSource(400);
+        const { calls, source } = createSource(400);
         const metric = await loadInitialDocumentPageMetric(source, 7, new AbortController().signal);
 
         expect(calls).toEqual([7]);
@@ -66,7 +66,7 @@ describe('prioritized document page metrics', () => {
     });
 
     it('hydrates remaining metrics nearest-first after the initial page commits', async () => {
-        const {calls, source} = createSource(5);
+        const { calls, source } = createSource(5);
         const metrics = await hydrateRemainingDocumentPageMetrics({
             source,
             initialPage: 3,
@@ -85,7 +85,7 @@ describe('prioritized document page metrics', () => {
     });
 
     it('reprioritizes the next metric around the latest requested target page', async () => {
-        const {calls, source} = createSource(6);
+        const { calls, source } = createSource(6);
         let priorityPage = 2;
 
         await hydrateRemainingDocumentPageMetrics({
@@ -109,7 +109,7 @@ describe('prioritized document page metrics', () => {
     });
 
     it('does not hydrate sparse metrics in a large document', async () => {
-        const {calls, source} = createSource(1_000_000);
+        const { calls, source } = createSource(1_000_000);
 
         const metrics = await hydrateRemainingDocumentPageMetrics({
             source,
@@ -136,7 +136,7 @@ describe('prioritized document page metrics', () => {
     });
 
     it('drops background metrics when the source generation is superseded', async () => {
-        const {calls, source} = createSource(5);
+        const { calls, source } = createSource(5);
         let current = true;
         const originalGetPageMetrics = source.getPageMetrics.bind(source);
         source.getPageMetrics = async (pageNumber, signal) => {

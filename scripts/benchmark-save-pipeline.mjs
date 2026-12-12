@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 
-import {getCliErrorMessage} from './lib/cli-error.mjs';
-import {mkdir, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises';
-import {createReadStream} from 'node:fs';
-import {createHash} from 'node:crypto';
-import {spawnSync} from 'node:child_process';
-import {tmpdir} from 'node:os';
-import {dirname, join, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import { getCliErrorMessage } from './lib/cli-error.mjs';
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const projectRoot = resolve(import.meta.dirname, '..');
 const SCENARIOS = [
@@ -259,7 +259,7 @@ export async function runSavePipelineBenchmark(rawOptions) {
                 summary: semanticParitySummary,
             },
         });
-        await mkdir(dirname(options.output), {recursive: true});
+        await mkdir(dirname(options.output), { recursive: true });
         await writeFile(options.output, `${JSON.stringify(report, null, 2)}\n`);
         process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
         return report;

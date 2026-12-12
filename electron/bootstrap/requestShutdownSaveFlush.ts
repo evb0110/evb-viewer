@@ -1,10 +1,10 @@
-import {randomUUID} from 'crypto';
-import {ipcMain} from 'electron';
-import {CORE_IPC_EVENT_CHANNELS, CORE_IPC_SEND_CHANNELS, decodeShutdownSaveFlushResult} from '@electron/platform-ipc/coreContract';
-import type {ILogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import {openDocuments} from '@electron/file-access/documentStore';
-import type {IRawIpcRegistrationAudit} from '@electron/platform-ipc/rawIpcRegistration';
+import { randomUUID } from 'crypto';
+import { ipcMain } from 'electron';
+import { CORE_IPC_EVENT_CHANNELS, CORE_IPC_SEND_CHANNELS, decodeShutdownSaveFlushResult } from '@electron/platform-ipc/coreContract';
+import type { ILogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { openDocuments } from '@electron/file-access/documentStore';
+import type { IRawIpcRegistrationAudit } from '@electron/platform-ipc/rawIpcRegistration';
 
 export interface IShutdownSaveFlushSummary {
     dirtyWorkingCopyPaths: string[];
@@ -45,7 +45,7 @@ interface IShutdownSaveWindow {
     webContents: {
         id: number;
         isDestroyed: () => boolean;
-        send: (channel: string, payload: {requestId: string}) => void;
+        send: (channel: string, payload: { requestId: string }) => void;
     };
 }
 
@@ -95,8 +95,8 @@ export async function requestShutdownSaveFlush(options: {
             if (timedOutWindowIds.length > 0) {
                 options.logger.error(
                     'Timed out waiting for shutdown save flush from renderers',
-                    {code: 'MAIN_SHUTDOWN_SAVE_FLUSH_FAILED'},
-                    {windowCount: timedOutWindowIds.length, timedOutWindowIds},
+                    { code: 'MAIN_SHUTDOWN_SAVE_FLUSH_FAILED' },
+                    { windowCount: timedOutWindowIds.length, timedOutWindowIds },
                 );
             }
             resolve({
@@ -145,7 +145,7 @@ export async function requestShutdownSaveFlush(options: {
                     {
                         code: 'MAIN_SHUTDOWN_SAVE_FLUSH_FAILED',
                     },
-                    {senderId: event.sender.id},
+                    { senderId: event.sender.id },
                 );
                 finishIfDone();
                 return;
@@ -159,8 +159,8 @@ export async function requestShutdownSaveFlush(options: {
                 if (dirtyWorkingCopyPaths.has(path)) {
                     options.logger.error(
                         'Renderer shutdown save flush reported a working copy as both dirty and flushed; preserving it',
-                        {code: 'MAIN_SHUTDOWN_SAVE_FLUSH_FAILED'},
-                        {path},
+                        { code: 'MAIN_SHUTDOWN_SAVE_FLUSH_FAILED' },
+                        { path },
                     );
                     continue;
                 }
@@ -174,8 +174,8 @@ export async function requestShutdownSaveFlush(options: {
                     flushedWorkingCopyPaths.delete(path);
                     options.logger.error(
                         'WORKING_COPY_SHUTDOWN_FLUSH_UNMATERIALIZED: renderer reported an unmaterialized working copy as flushed',
-                        {code: 'MAIN_SHUTDOWN_SAVE_FLUSH_FAILED'},
-                        {path},
+                        { code: 'MAIN_SHUTDOWN_SAVE_FLUSH_FAILED' },
+                        { path },
                     );
                 } else {
                     flushedWorkingCopyPaths.add(path);
@@ -193,8 +193,8 @@ export async function requestShutdownSaveFlush(options: {
                 failedWindowIds.add(windowId);
                 options.logger.error(
                     'Renderer shutdown save flush failed',
-                    {code: 'MAIN_SHUTDOWN_SAVE_FLUSH_FAILED'},
-                    {errorMessage: payload.error},
+                    { code: 'MAIN_SHUTDOWN_SAVE_FLUSH_FAILED' },
+                    { errorMessage: payload.error },
                 );
             }
             finishIfDone();
@@ -208,7 +208,7 @@ export async function requestShutdownSaveFlush(options: {
         }
         for (const window of windows) {
             try {
-                window.webContents.send(CORE_IPC_EVENT_CHANNELS.shutdownSaveFlushRequest, {requestId});
+                window.webContents.send(CORE_IPC_EVENT_CHANNELS.shutdownSaveFlushRequest, { requestId });
             } catch (error) {
                 pendingBySenderId.delete(window.webContents.id);
                 preserveOwnedWorkingCopies(window.webContents.id);
@@ -219,7 +219,7 @@ export async function requestShutdownSaveFlush(options: {
                         code: 'MAIN_SHUTDOWN_SAVE_FLUSH_FAILED',
                         cause: error,
                     },
-                    {windowId: window.id, errorMessage: getErrorMessage(error)},
+                    { windowId: window.id, errorMessage: getErrorMessage(error) },
                 );
             }
         }

@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {estimateDjvuPdfConversionSource, type IDjvuPdfConversionMetrics} from '@contracts/djvuConversionPolicy';
+import { describe, expect, it } from 'vitest';
+import { estimateDjvuPdfConversionSource, type IDjvuPdfConversionMetrics } from '@contracts/djvuConversionPolicy';
 import {
     DJVU_COMPACT_DJVU_AWARE_PRESET_VALUE,
     createDirectDjvuConvertDialogPresetValue,
@@ -28,7 +28,7 @@ describe('djvuConvertDialogPresets', () => {
     });
 
     it('uses real page dimensions to recommend an allowed raster fallback', () => {
-        const oversizedPageSizes = Array.from({length: 564}, () => ({
+        const oversizedPageSizes = Array.from({ length: 564 }, () => ({
             width: 5100,
             height: 6600,
         }));

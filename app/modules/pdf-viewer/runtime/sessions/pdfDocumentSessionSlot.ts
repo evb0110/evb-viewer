@@ -1,6 +1,6 @@
-import type {InjectionKey, ShallowRef} from 'vue';
-import type {ICreatePdfDocumentSessionOptions, TPdfDocumentSession} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
-import type {TPdfSource, TPdfSourceJobOutcome} from '@app/types/pdfUi';
+import type { InjectionKey, ShallowRef } from 'vue';
+import type { ICreatePdfDocumentSessionOptions, TPdfDocumentSession } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
+import type { TPdfSource, TPdfSourceJobOutcome } from '@app/types/pdfUi';
 
 /** Why the document published its source: a new document, a rewrite of it, a saved revision, or nothing. */
 export type TPdfSourceJobIntent = 'open' | 'reload' | 'adopt' | 'clear';
@@ -49,7 +49,7 @@ export function createPdfDocumentSessionSlot(options: ICreatePdfDocumentSessionO
     const session = shallowRef<TPdfDocumentSession | null>(null);
     let waitingJob: IPdfSourceJob | null = null;
     // A document that closes before any viewer took its job releases it.
-    scope.run(() => onScopeDispose(() => waitingJob && settlePdfSourceJob(waitingJob, {status: 'released'})));
+    scope.run(() => onScopeDispose(() => waitingJob && settlePdfSourceJob(waitingJob, { status: 'released' })));
     return {
         session: session as Readonly<ShallowRef<TPdfDocumentSession | null>>,
         /** Admits the source just published; the publisher never waits for a renderer. */
@@ -59,11 +59,11 @@ export function createPdfDocumentSessionSlot(options: ICreatePdfDocumentSessionO
                 return session.value.admit(job);
             }
             if (waitingJob) {
-                settlePdfSourceJob(waitingJob, {status: 'superseded'});
+                settlePdfSourceJob(waitingJob, { status: 'superseded' });
             }
             waitingJob = intent === 'clear' ? null : job;
             if (intent === 'clear') {
-                settlePdfSourceJob(job, {status: 'released'});
+                settlePdfSourceJob(job, { status: 'released' });
             }
             return job;
         },
@@ -77,7 +77,7 @@ export function createPdfDocumentSessionSlot(options: ICreatePdfDocumentSessionO
             if (job === waitingJob) {
                 waitingJob = null;
             }
-            settlePdfSourceJob(job, {status: 'released'});
+            settlePdfSourceJob(job, { status: 'released' });
         },
         resolve(create: (sessionOptions: ICreatePdfDocumentSessionOptions) => TPdfDocumentSession) {
             if (!session.value) {

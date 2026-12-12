@@ -1,17 +1,17 @@
 // @vitest-environment happy-dom
 
-import {describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h} from 'vue';
+import { describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h } from 'vue';
 import DocumentViewportHost from '@app/modules/document-viewer/runtime/DocumentViewportHost.vue';
-import type {IDocumentWheelInteraction} from '@app/modules/document-viewer/input/documentWheelInteraction';
+import type { IDocumentWheelInteraction } from '@app/modules/document-viewer/input/documentWheelInteraction';
 
-function createTouchEvent(type: string, touches: Array<{clientX: number; clientY: number; target: EventTarget}>, cancelable = true) {
-    const event = new Event(type, {bubbles: true, cancelable});
+function createTouchEvent(type: string, touches: Array<{ clientX: number; clientY: number; target: EventTarget }>, cancelable = true) {
+    const event = new Event(type, { bubbles: true, cancelable });
     const list = Object.assign([...touches], {
         item: (index: number) => touches[index] ?? null,
     });
-    Object.defineProperty(event, 'touches', {value: list});
-    Object.defineProperty(event, 'changedTouches', {value: list});
+    Object.defineProperty(event, 'touches', { value: list });
+    Object.defineProperty(event, 'changedTouches', { value: list });
     return event as unknown as TouchEvent;
 }
 
@@ -39,7 +39,7 @@ describe('DocumentViewportHost touch pinch', () => {
                                 },
                             },
                             {
-                                default: () => h('div', {class: 'page-target'}),
+                                default: () => h('div', { class: 'page-target' }),
                             },
                         );
                 },
@@ -58,14 +58,14 @@ describe('DocumentViewportHost touch pinch', () => {
 
             target!.dispatchEvent(
                 createTouchEvent('touchstart', [
-                    {clientX: 100, clientY: 200, target: target!},
-                    {clientX: 200, clientY: 200, target: target!},
+                    { clientX: 100, clientY: 200, target: target! },
+                    { clientX: 200, clientY: 200, target: target! },
                 ]),
             );
             target!.dispatchEvent(
                 createTouchEvent('touchmove', [
-                    {clientX: 80, clientY: 210, target: target!},
-                    {clientX: 260, clientY: 210, target: target!},
+                    { clientX: 80, clientY: 210, target: target! },
+                    { clientX: 260, clientY: 210, target: target! },
                 ]),
             );
 

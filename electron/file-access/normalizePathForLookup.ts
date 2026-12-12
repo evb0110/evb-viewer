@@ -1,6 +1,6 @@
-import {lstatSync, opendirSync, realpathSync, type BigIntStats} from 'node:fs';
-import {dirname, join, relative, resolve, win32} from 'node:path';
-import {isErrnoException} from '@contracts/runtimeGuards';
+import { lstatSync, opendirSync, realpathSync, type BigIntStats } from 'node:fs';
+import { dirname, join, relative, resolve, win32 } from 'node:path';
+import { isErrnoException } from '@contracts/runtimeGuards';
 
 export const WINDOWS_CASE_SENSITIVITY_CACHE_MAX_ENTRIES = 1_024;
 const WINDOWS_CASE_SENSITIVITY_CACHE_TTL_MS = 60_000;
@@ -22,7 +22,7 @@ interface IWindowsDirectoryLookup {
     resolvedPath: string | null;
 }
 
-type TLstatProbeResult = {readonly kind: 'ok'; readonly stats: BigIntStats} | {readonly kind: 'enoent'} | {readonly kind: 'error'};
+type TLstatProbeResult = { readonly kind: 'ok'; readonly stats: BigIntStats } | { readonly kind: 'enoent' } | { readonly kind: 'error' };
 type TEntryProbeOutcome = boolean | null | 'zero-ino';
 
 const windowsCaseSensitivityByDirectory = new Map<string, IWindowsDirectoryCaseCacheEntry>();
@@ -119,13 +119,13 @@ function tryLstatBigInt(targetPath: string): TLstatProbeResult {
     try {
         return {
             kind: 'ok',
-            stats: lstatSync(targetPath, {bigint: true}),
+            stats: lstatSync(targetPath, { bigint: true }),
         };
     } catch (error) {
         if (isErrnoException(error) && error.code === 'ENOENT') {
-            return {kind: 'enoent'};
+            return { kind: 'enoent' };
         }
-        return {kind: 'error'};
+        return { kind: 'error' };
     }
 }
 
@@ -157,7 +157,7 @@ function probeEntryCaseSensitivity(directoryPath: string, entryName: string, kno
     }
 
     const entryPath = win32.join(directoryPath, entryName);
-    const original: TLstatProbeResult = knownOriginalStats ? {kind: 'ok', stats: knownOriginalStats} : tryLstatBigInt(entryPath);
+    const original: TLstatProbeResult = knownOriginalStats ? { kind: 'ok', stats: knownOriginalStats } : tryLstatBigInt(entryPath);
     if (original.kind !== 'ok') {
         return null;
     }

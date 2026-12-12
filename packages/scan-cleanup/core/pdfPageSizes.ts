@@ -1,11 +1,11 @@
-import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
+import { getUnprovenNativeTerminationDetail } from '@contracts/nativeErrors';
 
-import {createReadStream} from 'fs';
-import {randomUUID} from 'crypto';
-import {rm} from 'fs/promises';
-import {join} from 'path';
-import {isRecord} from '@contracts/runtimeGuards';
-import {getErrorMessage} from '@contracts/getErrorMessage';
+import { createReadStream } from 'fs';
+import { randomUUID } from 'crypto';
+import { rm } from 'fs/promises';
+import { join } from 'path';
+import { isRecord } from '@contracts/runtimeGuards';
+import { getErrorMessage } from '@contracts/getErrorMessage';
 import type {
     IPdfPageSize,
     IPdfPageSizeChunk,
@@ -19,7 +19,7 @@ import {
     PDF_PAGE_SIZE_STORE_MAX_READ_PAGES,
 } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 
-export {createArrayBackedPdfPageSizeStore} from '@evb/scan-cleanup/core/createArrayBackedPdfPageSizeStore';
+export { createArrayBackedPdfPageSizeStore } from '@evb/scan-cleanup/core/createArrayBackedPdfPageSizeStore';
 export {
     PDF_PAGE_SIZE_STORE_MAX_READ_PAGES,
     toCropBoxPageSize,
@@ -158,7 +158,7 @@ function parseJsonLine(line: Buffer, label: string) {
     try {
         return JSON.parse(withoutCarriageReturn.toString('utf8')) as unknown;
     } catch (error) {
-        throw new Error(`evb-pdf-page-ops returned invalid ${label} JSON: ${getErrorMessage(error)}`, {cause: error});
+        throw new Error(`evb-pdf-page-ops returned invalid ${label} JSON: ${getErrorMessage(error)}`, { cause: error });
     }
 }
 
@@ -222,11 +222,11 @@ export async function* readPdfPageSizeSidecarChunks(sidecarPath: string, signal?
     if (signal?.aborted) {
         throw signal.reason instanceof Error ? signal.reason : new Error('Page-size read aborted');
     }
-    const stream = createReadStream(sidecarPath, {highWaterMark: PDF_PAGE_SIZE_SIDECAR_READ_WINDOW_BYTES});
+    const stream = createReadStream(sidecarPath, { highWaterMark: PDF_PAGE_SIZE_SIDECAR_READ_WINDOW_BYTES });
     const onAbort = () => {
         stream.destroy(signal?.reason instanceof Error ? signal.reason : new Error('Page-size read aborted'));
     };
-    signal?.addEventListener('abort', onAbort, {once: true});
+    signal?.addEventListener('abort', onAbort, { once: true });
     let pending: Buffer = Buffer.alloc(0);
     let offset = 0n;
     let header: IPdfPageSizeSidecarHeader | null = null;
@@ -310,12 +310,12 @@ export async function* readPdfPageSizeChunks(pdfPath: string, options: IReadPdfP
     try {
         await options.runPageOps(
             options.pdfPageOpsBinary,
-            {kind: 'pageSizes', inputPath: pdfPath, outputPath, ...(options.nativeMetadataOnly ? {metadataOnly: true} : {})},
+            { kind: 'pageSizes', inputPath: pdfPath, outputPath, ...(options.nativeMetadataOnly ? { metadataOnly: true } : {}) },
             {
                 timeoutMs: PAGE_SIZES_TIMEOUT_MS,
                 commandLabel: 'evb-pdf-page-ops(page-sizes)',
-                ...(options.signal ? {signal: options.signal} : {}),
-                ...(options.cancelGroup ? {cancelGroup: options.cancelGroup} : {}),
+                ...(options.signal ? { signal: options.signal } : {}),
+                ...(options.cancelGroup ? { cancelGroup: options.cancelGroup } : {}),
             },
         );
         if (options.signal?.aborted) {
@@ -327,7 +327,7 @@ export async function* readPdfPageSizeChunks(pdfPath: string, options: IReadPdfP
         throw error;
     } finally {
         if (getUnprovenNativeTerminationDetail(failure) === undefined) {
-            await rm(outputPath, {force: true}).catch(() => undefined);
+            await rm(outputPath, { force: true }).catch(() => undefined);
         }
     }
 }

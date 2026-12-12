@@ -1,10 +1,14 @@
-import {describe, expect, it} from 'vitest';
-import {AnnotationStore} from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
-import {ExternalIdentityConflictError} from '@app/modules/pdf-viewer/annotations/domain/externalIdentityIndex';
-import {buildSerializationPlan} from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
-import {asAnnotationId, type INoteEntity, type ITextMarkupEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {requireEpochMs} from '@contracts/timestamps';
+import { describe, expect, it } from 'vitest';
+import { AnnotationStore } from '@app/modules/pdf-viewer/annotations/domain/annotationStore';
+import { ExternalIdentityConflictError } from '@app/modules/pdf-viewer/annotations/domain/externalIdentityIndex';
+import { buildSerializationPlan } from '@app/modules/pdf-viewer/annotations/persistence/annotationSavePlan';
+import {
+    asAnnotationId,
+    type INoteEntity,
+    type ITextMarkupEntity,
+} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { requireEpochMs } from '@contracts/timestamps';
 
 const rect = {
     left: 0.1,
@@ -15,7 +19,7 @@ const rect = {
 
 function identity(id: string, pdfRef?: string) {
     return pdfRef === undefined
-        ? {id: asAnnotationId(id)}
+        ? { id: asAnnotationId(id) }
         : {
               id: asAnnotationId(id),
               pdfRef,
@@ -76,13 +80,13 @@ describe('AnnotationStore external identity history', () => {
         const entity = note('original-note', '1R');
 
         store.createNote(entity);
-        expect(store.resolveExternal({pdfRef: '1R'})).toBe(entity.identity.id);
+        expect(store.resolveExternal({ pdfRef: '1R' })).toBe(entity.identity.id);
 
         expect(store.undo()).toBe(true);
-        expect(store.resolveExternal({pdfRef: '1R'})).toBeNull();
+        expect(store.resolveExternal({ pdfRef: '1R' })).toBeNull();
 
         expect(store.redo()).toBe(true);
-        expect(store.resolveExternal({pdfRef: '1R'})).toBe(entity.identity.id);
+        expect(store.resolveExternal({ pdfRef: '1R' })).toBe(entity.identity.id);
     });
 
     it('rolls back a canonical undo that throws after mutating and keeps it retryable', () => {
@@ -109,13 +113,13 @@ describe('AnnotationStore external identity history', () => {
 
         expect(received).toBe(replayFailure);
         expect(store.get(entity.identity.id)).toEqual(entity);
-        expect(store.resolveExternal({pdfRef: '2R'})).toBe(entity.identity.id);
+        expect(store.resolveExternal({ pdfRef: '2R' })).toBe(entity.identity.id);
         expect(store.canUndo).toBe(true);
         expect(store.canRedo).toBe(false);
 
         expect(store.undo()).toBe(true);
-        expect(store.get(entity.identity.id)).toMatchObject({deleted: true});
-        expect(store.resolveExternal({pdfRef: '2R'})).toBeNull();
+        expect(store.get(entity.identity.id)).toMatchObject({ deleted: true });
+        expect(store.resolveExternal({ pdfRef: '2R' })).toBeNull();
         expect(store.canRedo).toBe(true);
     });
 
@@ -157,7 +161,7 @@ describe('AnnotationStore external identity history', () => {
             },
         ]);
         const created: ITextMarkupEntity = textMarkup('new-highlight', 'editor-ref', {
-            identity: {id: asAnnotationId('new-highlight')},
+            identity: { id: asAnnotationId('new-highlight') },
             persistedRevision: -1,
             color: 'rgb(255, 255, 0)',
             opacity: 0.65,
@@ -196,14 +200,14 @@ describe('AnnotationStore external identity history', () => {
         });
         expect(store.get(second.identity.id)).toMatchObject({
             deleted: true,
-            identity: {pdfRef: '7R'},
+            identity: { pdfRef: '7R' },
         });
         expect(store.get(created.identity.id)).toBeNull();
         expect(store.dirtyEntities().map((entity) => [entity.identity.id, entity.deleted])).toEqual([
             [first.identity.id, false],
             [second.identity.id, true],
         ]);
-        const mergePlan = buildSerializationPlan(store.beginSave(), store.dirtyEntities(), store.list({includeDeleted: true}));
+        const mergePlan = buildSerializationPlan(store.beginSave(), store.dirtyEntities(), store.list({ includeDeleted: true }));
         expect(mergePlan.steps).toEqual(
             expect.arrayContaining([
                 expect.objectContaining({
@@ -213,7 +217,7 @@ describe('AnnotationStore external identity history', () => {
                 expect.objectContaining({
                     annotationId: second.identity.id,
                     operation: 'delete-annotation',
-                    fields: expect.objectContaining({identity: expect.objectContaining({pdfRef: '7R'})}),
+                    fields: expect.objectContaining({ identity: expect.objectContaining({ pdfRef: '7R' }) }),
                 }),
             ]),
         );
@@ -241,7 +245,7 @@ describe('AnnotationStore external identity history', () => {
 
         store.applyTextMarkupSelection(
             textMarkup('repeat-highlight', 'repeat-editor', {
-                identity: {id: asAnnotationId('repeat-highlight')},
+                identity: { id: asAnnotationId('repeat-highlight') },
                 color: '#ffff00',
                 opacity: 0.65,
                 quadPoints: [
@@ -263,7 +267,7 @@ describe('AnnotationStore external identity history', () => {
             quadPoints: [firstQuad],
             opacity: 1,
         });
-        expect(store.get(second.identity.id)).toMatchObject({deleted: false});
+        expect(store.get(second.identity.id)).toMatchObject({ deleted: false });
     });
 
     it('merges rounded PDF geometry without producing empty save quads', () => {
@@ -320,7 +324,7 @@ describe('AnnotationStore external identity history', () => {
         expect(store.hasChangesSinceSavedBaseline()).toBe(false);
 
         store.delete(entity.identity.id);
-        expect(store.resolveExternal({pdfRef: '6R'})).toBeNull();
+        expect(store.resolveExternal({ pdfRef: '6R' })).toBeNull();
         expect(store.hasChangesSinceSavedBaseline()).toBe(true);
 
         store.markPersisted(store.beginSave());
@@ -329,7 +333,7 @@ describe('AnnotationStore external identity history', () => {
         expect(store.undo()).toBe(true);
         // A saved delete retires its PDF object. Undo restores a dirty local
         // entity without resurrecting a ref that the next save may reuse.
-        expect(store.resolveExternal({pdfRef: '6R'})).toBeNull();
+        expect(store.resolveExternal({ pdfRef: '6R' })).toBeNull();
         expect(store.hasChangesSinceSavedBaseline()).toBe(true);
     });
 
@@ -340,7 +344,7 @@ describe('AnnotationStore external identity history', () => {
             persistedRevision: 7,
         });
         store.replaceFromDocument([entity], []);
-        expect(store.resolveExternal({pdfRef: '7R'})).toBe(entity.identity.id);
+        expect(store.resolveExternal({ pdfRef: '7R' })).toBe(entity.identity.id);
 
         store.replaceFromDocument(
             [
@@ -352,7 +356,7 @@ describe('AnnotationStore external identity history', () => {
             ],
             [],
         );
-        expect(store.resolveExternal({pdfRef: '7R'})).toBeNull();
+        expect(store.resolveExternal({ pdfRef: '7R' })).toBeNull();
 
         store.replaceFromDocument(
             [
@@ -363,7 +367,7 @@ describe('AnnotationStore external identity history', () => {
             ],
             [],
         );
-        expect(store.resolveExternal({pdfRef: '7R'})).toBe(entity.identity.id);
+        expect(store.resolveExternal({ pdfRef: '7R' })).toBe(entity.identity.id);
     });
 
     it('does not resurrect a deleted binding while forgetting another entity', () => {
@@ -376,8 +380,8 @@ describe('AnnotationStore external identity history', () => {
 
         store.forget(new Set([forgotten.identity.id]));
 
-        expect(store.resolveExternal({pdfRef: '8R'})).toBeNull();
-        expect(store.resolveExternal({pdfRef: '9R'})).toBeNull();
+        expect(store.resolveExternal({ pdfRef: '8R' })).toBeNull();
+        expect(store.resolveExternal({ pdfRef: '9R' })).toBeNull();
     });
 
     it('prunes history that could recreate a hard-forgotten entity', () => {
@@ -387,7 +391,7 @@ describe('AnnotationStore external identity history', () => {
         store.forget(new Set([entity.identity.id]));
 
         expect(store.get(entity.identity.id)).toBeNull();
-        expect(store.resolveExternal({pdfRef: '10R'})).toBeNull();
+        expect(store.resolveExternal({ pdfRef: '10R' })).toBeNull();
         expect(store.canUndo).toBe(false);
         expect(store.canRedo).toBe(false);
         expect(store.undo()).toBe(false);
@@ -398,9 +402,9 @@ describe('AnnotationStore external identity history', () => {
         'keeps an unsaved deletion when a page move renames its object in the re-read (saved baseline kept: %s)',
         (preserveSavedBaseline) => {
             const store = new AnnotationStore();
-            store.replaceFromDocument([note('first-read-id', '15 0 R', {pageIndex: requirePageIndex(1)})], []);
+            store.replaceFromDocument([note('first-read-id', '15 0 R', { pageIndex: requirePageIndex(1) })], []);
             store.delete(asAnnotationId('first-read-id'));
-            store.remapPages({previousPageCount: 2, pages: [{fromPageNumber: 2}, {fromPageNumber: 1}]});
+            store.remapPages({ previousPageCount: 2, pages: [{ fromPageNumber: 2 }, { fromPageNumber: 1 }] });
             // The re-read bytes still hold the object; the parser names an annotation without /NM by its new page.
             store.replaceFromDocument([note('moved-read-id', '15 0 R')], [], undefined, [], [], preserveSavedBaseline);
 
@@ -446,15 +450,15 @@ describe('AnnotationStore external identity history', () => {
         ]);
 
         expect(store.get(first.identity.id)).toMatchObject({
-            identity: {pdfRef: '17R'},
+            identity: { pdfRef: '17R' },
             persistedRevision: 0,
         });
         expect(store.get(second.identity.id)).toMatchObject({
-            identity: {pdfRef: '16R'},
+            identity: { pdfRef: '16R' },
             persistedRevision: 0,
         });
-        expect(store.resolveExternal({pdfRef: '17R'})).toBe(first.identity.id);
-        expect(store.resolveExternal({pdfRef: '16R'})).toBe(second.identity.id);
+        expect(store.resolveExternal({ pdfRef: '17R' })).toBe(first.identity.id);
+        expect(store.resolveExternal({ pdfRef: '16R' })).toBe(second.identity.id);
     });
 
     it('rejects a conflicting redo before changing the live entity or its binding', () => {
@@ -466,13 +470,13 @@ describe('AnnotationStore external identity history', () => {
         store.replaceFromDocument([competing], []);
 
         expect(() => store.redo()).toThrow(ExternalIdentityConflictError);
-        expect(store.get(original.identity.id)).toMatchObject({deleted: true});
-        expect(store.resolveExternal({pdfRef: '18R'})).toBe(competing.identity.id);
+        expect(store.get(original.identity.id)).toMatchObject({ deleted: true });
+        expect(store.resolveExternal({ pdfRef: '18R' })).toBe(competing.identity.id);
         expect(store.canRedo).toBe(true);
 
         store.forget(new Set([competing.identity.id]));
         expect(store.redo()).toBe(true);
-        expect(store.resolveExternal({pdfRef: '18R'})).toBe(original.identity.id);
+        expect(store.resolveExternal({ pdfRef: '18R' })).toBe(original.identity.id);
     });
 
     it('gives a deletion the working bytes hold no object that reuses its number', () => {
@@ -483,14 +487,14 @@ describe('AnnotationStore external identity history', () => {
         store.replaceFromDocument([note('new-object', '15 0 R')], [], undefined, [], [], true);
 
         expect(store.list().map((entity) => entity.identity.id)).toEqual(['new-object']);
-        expect(store.get(asAnnotationId('deleted-note'))).toMatchObject({deleted: true});
+        expect(store.get(asAnnotationId('deleted-note'))).toMatchObject({ deleted: true });
     });
 
     it('keeps distant and differently colored highlights separate', () => {
         const store = new AnnotationStore();
         const existing = store.createTextMarkup(textMarkup('separate-existing', '8R'));
         const distant = textMarkup('separate-distant', 'distant-editor', {
-            identity: {id: asAnnotationId('separate-distant')},
+            identity: { id: asAnnotationId('separate-distant') },
             quadPoints: [
                 {
                     left: 0.8,
@@ -501,7 +505,7 @@ describe('AnnotationStore external identity history', () => {
             ],
         });
         const differentColor = textMarkup('separate-color', 'color-editor', {
-            identity: {id: asAnnotationId('separate-color')},
+            identity: { id: asAnnotationId('separate-color') },
             color: '#00ff00',
             quadPoints: [
                 {

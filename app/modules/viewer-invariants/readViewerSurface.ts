@@ -1,4 +1,4 @@
-import {pdfViewerDomSelectors} from '@app/modules/pdf-viewer/public/domContracts';
+import { pdfViewerDomSelectors } from '@app/modules/pdf-viewer/public/domContracts';
 import type {
     IViewerChromeRect,
     IViewerInvariantNoteWindow,

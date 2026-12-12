@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import {execFile} from 'node:child_process';
-import {readFile} from 'node:fs/promises';
-import {dirname, resolve} from 'node:path';
-import {test} from 'node:test';
-import {fileURLToPath} from 'node:url';
-import {promisify} from 'node:util';
+import { execFile } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
@@ -46,7 +46,7 @@ test('Rust stroke-budget constants match the tracked oracle calibration', async 
 
 test('Python and Rust use the same half-away rounding at 312.5 DPI', async () => {
     const python = process.env.EVB_PYTHON ?? 'python3';
-    const {stdout} = await execFileAsync(python, [pythonPath, '--calibration', calibrationPath, '--print-eligibility', '--dpi', '312.5']);
+    const { stdout } = await execFileAsync(python, [pythonPath, '--calibration', calibrationPath, '--print-eligibility', '--dpi', '312.5']);
     assert.deepEqual(JSON.parse(stdout), {
         minimumArea: 9,
         minimumHeight: 13,

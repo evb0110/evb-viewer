@@ -2,13 +2,13 @@
 
 import type * as TViMockOriginalModule from '@app/composables/useTypedI18n';
 
-import {readFileSync} from 'node:fs';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, type Component} from 'vue';
-import type {IAssistantInstanceConfig} from '@contracts/assistant';
-import type {IAppUpdateStatus} from '@contracts/updatesPlatformFeature';
-import {DEFAULT_SETTINGS} from '@contracts/settings';
-import {createAssistantInstance, createAssistantState} from '@tests/helpers/createAgentAssistantStatus';
+import { readFileSync } from 'node:fs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp, defineComponent, h, nextTick, type Component } from 'vue';
+import type { IAssistantInstanceConfig } from '@contracts/assistant';
+import type { IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
+import { DEFAULT_SETTINGS } from '@contracts/settings';
+import { createAssistantInstance, createAssistantState } from '@tests/helpers/createAgentAssistantStatus';
 import SettingsAgentAddProviderModal from '@app/components/settings/SettingsAgentAddProviderModal.vue';
 import SettingsAgentPanel from '@app/components/settings/SettingsAgentPanel.vue';
 import SettingsUpdatesPanel from '@app/components/settings/SettingsUpdatesPanel.vue';
@@ -21,12 +21,12 @@ const agentApi = vi.hoisted(() => ({
     onAssistantEvent: vi.fn(),
 }));
 
-vi.mock('@app/utils/getAgentCapability', () => ({getAgentCapability: () => agentApi}));
+vi.mock('@app/utils/getAgentCapability', () => ({ getAgentCapability: () => agentApi }));
 vi.mock('@app/composables/useTypedI18n', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
-    useTypedI18n: () => ({t: (key: string) => key}),
+    useTypedI18n: () => ({ t: (key: string) => key }),
 }));
-vi.stubGlobal('useTypedI18n', () => ({t: (key: string) => key}));
+vi.stubGlobal('useTypedI18n', () => ({ t: (key: string) => key }));
 
 // The body of one top-level rule, exactly as written in a stylesheet or SFC style block.
 function cssRule(file: string, selector: string) {
@@ -42,18 +42,18 @@ function expectDeclaredToken(file: string, name: string) {
 
 const Button = defineComponent({
     inheritAttrs: false,
-    props: {label: String, loading: Boolean, disabled: Boolean},
+    props: { label: String, loading: Boolean, disabled: Boolean },
     setup:
-        (props, {attrs}) =>
+        (props, { attrs }) =>
         () =>
-            h('button', {...attrs, type: 'button', disabled: props.disabled}, props.label),
+            h('button', { ...attrs, type: 'button', disabled: props.disabled }, props.label),
 });
 const Input = defineComponent({
     inheritAttrs: false,
-    props: {modelValue: String},
+    props: { modelValue: String },
     emits: ['update:modelValue'],
     setup:
-        (props, {attrs, emit}) =>
+        (props, { attrs, emit }) =>
         () =>
             h('input', {
                 ...attrs,
@@ -64,41 +64,41 @@ const Input = defineComponent({
 // Nuxt UI's FormField contract: the error container renders whenever `error` is not
 // `false` and there is an error string or an `error` slot.
 const FormField = defineComponent({
-    props: {label: String, error: {type: [String, Boolean], default: undefined}},
+    props: { label: String, error: { type: [String, Boolean], default: undefined } },
     setup:
-        (props, {slots}) =>
+        (props, { slots }) =>
         () =>
-            h('div', {class: 'form-field'}, [
+            h('div', { class: 'form-field' }, [
                 h('label', props.label),
                 slots.default?.(),
                 props.error !== false && ((typeof props.error === 'string' && props.error) || slots.error)
-                    ? h('div', {'data-slot': 'error'}, slots.error?.({error: props.error}) ?? props.error)
+                    ? h('div', { 'data-slot': 'error' }, slots.error?.({ error: props.error }) ?? props.error)
                     : null,
             ]),
 });
 const Modal = defineComponent({
-    props: {open: Boolean, ui: Object},
+    props: { open: Boolean, ui: Object },
     setup:
-        (props, {slots}) =>
+        (props, { slots }) =>
         () =>
             props.open
-                ? h('div', {role: 'dialog', 'data-content-class': (props.ui as {content?: string} | undefined)?.content}, [
+                ? h('div', { role: 'dialog', 'data-content-class': (props.ui as { content?: string } | undefined)?.content }, [
                       slots.body?.(),
-                      slots.footer?.({close: () => {}}),
+                      slots.footer?.({ close: () => {} }),
                   ])
                 : null,
 });
 const SelectMenu = defineComponent({
     inheritAttrs: false,
-    props: {modelValue: [String, Boolean], items: Array},
+    props: { modelValue: [String, Boolean], items: Array },
     setup:
-        (_props, {attrs}) =>
+        (_props, { attrs }) =>
         () =>
-            h('button', {class: attrs.class, 'aria-haspopup': 'listbox'}),
+            h('button', { class: attrs.class, 'aria-haspopup': 'listbox' }),
 });
 const Passthrough = defineComponent({
     setup:
-        (_props, {slots}) =>
+        (_props, { slots }) =>
         () =>
             h('div', slots.default?.()),
 });
@@ -116,8 +116,8 @@ function mount(component: Component, props: Record<string, unknown>) {
     app.component('UModal', Modal);
     app.component('USelectMenu', SelectMenu);
     app.component('USwitch', Passthrough);
-    app.component('UIcon', defineComponent({setup: () => () => h('span')}));
-    app.component('UProgress', defineComponent({setup: () => () => h('div', {role: 'progressbar'})}));
+    app.component('UIcon', defineComponent({ setup: () => () => h('span') }));
+    app.component('UProgress', defineComponent({ setup: () => () => h('div', { role: 'progressbar' }) }));
     app.component('UPopover', Passthrough);
     app.component('AppTooltip', Passthrough);
     app.mount(host);
@@ -138,7 +138,7 @@ function buttonByText(host: HTMLElement, text: string) {
 
 describe('UI-27 Add Provider modal keeps one bounding box', () => {
     it('uses a fixed, viewport-capped shell height from a declared token', () => {
-        const host = mount(SettingsAgentAddProviderModal, {open: true, existingIds: new Set<string>(), disabled: false});
+        const host = mount(SettingsAgentAddProviderModal, { open: true, existingIds: new Set<string>(), disabled: false });
         const contentClass = host.querySelector('[role="dialog"]')?.getAttribute('data-content-class') ?? '';
         const modalFile = 'app/components/settings/SettingsAgentAddProviderModal.vue';
         expect(contentClass).toBe('add-provider-modal-content');
@@ -149,7 +149,7 @@ describe('UI-27 Add Provider modal keeps one bounding box', () => {
     });
 
     it('keeps the Instance ID error line laid out across validation and driver toggles', async () => {
-        const host = mount(SettingsAgentAddProviderModal, {open: true, existingIds: new Set(['codex']), disabled: false});
+        const host = mount(SettingsAgentAddProviderModal, { open: true, existingIds: new Set(['codex']), disabled: false });
         const errorSlot = host.querySelector('.add-provider-error-slot');
         expect(errorSlot?.textContent).toBe('');
         expect(cssRule('app/components/settings/SettingsAgentAddProviderModal.vue', '.add-provider-error-slot')).toContain(
@@ -187,18 +187,18 @@ describe('UI-28 long custom model slugs wrap inside their row', () => {
 });
 
 describe('UI-65 Updates keeps a two-row layout in every phase', () => {
-    const base: IAppUpdateStatus = {phase: 'idle', origin: 'manual', version: '2.0.0', percent: null, message: null};
+    const base: IAppUpdateStatus = { phase: 'idle', origin: 'manual', version: '2.0.0', percent: null, message: null };
 
     it.each<[string, Partial<IAppUpdateStatus>, boolean, string[]]>([
-        ['idle', {phase: 'idle'}, false, ['settings.checkForUpdates']],
-        ['checking', {phase: 'checking'}, true, ['updates.checkingAction']],
-        ['no-update', {phase: 'no-update'}, false, ['settings.checkForUpdates']],
-        ['available', {phase: 'available'}, false, ['updates.downloadAction', 'updates.skipAction']],
-        ['downloading', {phase: 'downloading', percent: 40}, false, []],
-        ['downloaded', {phase: 'downloaded'}, false, ['updates.installAction', 'updates.skipAction']],
-        ['installing', {phase: 'installing'}, false, []],
+        ['idle', { phase: 'idle' }, false, ['settings.checkForUpdates']],
+        ['checking', { phase: 'checking' }, true, ['updates.checkingAction']],
+        ['no-update', { phase: 'no-update' }, false, ['settings.checkForUpdates']],
+        ['available', { phase: 'available' }, false, ['updates.downloadAction', 'updates.skipAction']],
+        ['downloading', { phase: 'downloading', percent: 40 }, false, []],
+        ['downloaded', { phase: 'downloaded' }, false, ['updates.installAction', 'updates.skipAction']],
+        ['installing', { phase: 'installing' }, false, []],
     ])('renders the status line and the action row while %s', (_phase, patch, isCheckInProgress, actions) => {
-        const host = mount(SettingsUpdatesPanel, {status: {...base, ...patch}, isCheckInProgress});
+        const host = mount(SettingsUpdatesPanel, { status: { ...base, ...patch }, isCheckInProgress });
         const fieldset = host.querySelector('fieldset')!;
         const rows = [...fieldset.children].filter((node) => node.tagName !== 'LEGEND');
         expect(rows.map((node) => node.className)).toEqual(['settings-updates-status', 'settings-updates-actions']);
@@ -206,11 +206,11 @@ describe('UI-65 Updates keeps a two-row layout in every phase', () => {
     });
 
     it('keeps Check for Updates in the same row when the result line appears', async () => {
-        const host = mount(SettingsUpdatesPanel, {status: base, isCheckInProgress: false});
+        const host = mount(SettingsUpdatesPanel, { status: base, isCheckInProgress: false });
         const actions = host.querySelector('.settings-updates-actions');
         expect(buttonByText(host, 'settings.checkForUpdates').parentElement).toBe(actions);
         unmounts.splice(0).forEach((unmount) => unmount());
-        const after = mount(SettingsUpdatesPanel, {status: {...base, phase: 'no-update'}, isCheckInProgress: false});
+        const after = mount(SettingsUpdatesPanel, { status: { ...base, phase: 'no-update' }, isCheckInProgress: false });
         expect(after.querySelector('.settings-updates-status')?.textContent).toBe('updates.upToDateDescription');
         expect(buttonByText(after, 'settings.checkForUpdates').parentElement?.className).toBe('settings-updates-actions');
         const panel = 'app/components/settings/SettingsUpdatesPanel.vue';
@@ -261,9 +261,9 @@ describe('UI-68 Reset clears stale environment-variable validation errors', () =
             environment: [],
         };
         agentApi.onAssistantEvent.mockReturnValue(() => undefined);
-        agentApi.getAssistantInstances.mockResolvedValue({ok: true, instances: [customizedCodex]});
-        agentApi.getAssistantState.mockResolvedValue(createAssistantState({instances: [createAssistantInstance({id: 'codex'})]}));
-        agentApi.saveAssistantInstances.mockResolvedValue({ok: true, instances: [resetCodex]});
+        agentApi.getAssistantInstances.mockResolvedValue({ ok: true, instances: [customizedCodex] });
+        agentApi.getAssistantState.mockResolvedValue(createAssistantState({ instances: [createAssistantInstance({ id: 'codex' })] }));
+        agentApi.saveAssistantInstances.mockResolvedValue({ ok: true, instances: [resetCodex] });
 
         const host = mount(SettingsAgentPanel, {
             assistantPanelEnabled: true,
@@ -280,7 +280,7 @@ describe('UI-68 Reset clears stale environment-variable validation errors', () =
         const nameInput = host.querySelector<HTMLInputElement>('[aria-label="assistant.environmentName"]')!;
         nameInput.value = '1BAD';
         nameInput.dispatchEvent(new Event('input'));
-        nameInput.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+        nameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
         await nextTick();
         expect(host.querySelector('.environment-error')?.textContent).toBe('assistant.invalidEnvironmentName');
 
@@ -304,8 +304,8 @@ describe('UI-68 Reset clears stale environment-variable validation errors', () =
             environment: [],
         };
         agentApi.onAssistantEvent.mockReturnValue(() => undefined);
-        agentApi.getAssistantInstances.mockResolvedValue({ok: true, instances: [codex]});
-        agentApi.getAssistantState.mockResolvedValue(createAssistantState({instances: [createAssistantInstance({id: 'codex'})]}));
+        agentApi.getAssistantInstances.mockResolvedValue({ ok: true, instances: [codex] });
+        agentApi.getAssistantState.mockResolvedValue(createAssistantState({ instances: [createAssistantInstance({ id: 'codex' })] }));
         agentApi.saveAssistantInstances.mockClear();
 
         const host = mount(SettingsAgentPanel, {
@@ -326,7 +326,7 @@ describe('UI-68 Reset clears stale environment-variable validation errors', () =
         expect(valueInputs).toHaveLength(2);
         valueInputs[0]!.value = 'secret-value';
         valueInputs[0]!.dispatchEvent(new Event('input'));
-        valueInputs[0]!.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+        valueInputs[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
         await nextTick();
         expect(host.querySelector('.environment-error')?.textContent).toBe('assistant.invalidEnvironmentName');
 
@@ -359,18 +359,18 @@ describe('UI-68 Reset clears stale environment-variable validation errors', () =
             environment: [],
         };
         agentApi.onAssistantEvent.mockReturnValue(() => undefined);
-        agentApi.getAssistantInstances.mockResolvedValue({ok: true, instances: [codex, claude]});
+        agentApi.getAssistantInstances.mockResolvedValue({ ok: true, instances: [codex, claude] });
         agentApi.getAssistantState.mockResolvedValue(
             createAssistantState({
                 instances: [
-                    createAssistantInstance({id: 'codex'}),
-                    createAssistantInstance({id: 'claude', driver: 'claude', label: 'Claude'}),
+                    createAssistantInstance({ id: 'codex' }),
+                    createAssistantInstance({ id: 'claude', driver: 'claude', label: 'Claude' }),
                 ],
             }),
         );
         agentApi.saveAssistantInstances.mockResolvedValue({
             ok: true,
-            instances: [{...codex, customized: true, environment: [{name: 'GOOD_KEY', value: '', secret: false}]}, claude],
+            instances: [{ ...codex, customized: true, environment: [{ name: 'GOOD_KEY', value: '', secret: false }] }, claude],
         });
 
         const host = mount(SettingsAgentPanel, {
@@ -391,7 +391,7 @@ describe('UI-68 Reset clears stale environment-variable validation errors', () =
         const codexName = host.querySelector<HTMLInputElement>('[aria-label="assistant.environmentName"]')!;
         codexName.value = '1BAD';
         codexName.dispatchEvent(new Event('input'));
-        codexName.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+        codexName.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
         await nextTick();
         expect(host.querySelector('.environment-error')?.textContent).toBe('assistant.invalidEnvironmentName');
 
@@ -408,7 +408,7 @@ describe('UI-68 Reset clears stale environment-variable validation errors', () =
         claudeNames[0]!.dispatchEvent(new Event('input'));
         claudeNames[1]!.value = 'DUP_KEY';
         claudeNames[1]!.dispatchEvent(new Event('input'));
-        claudeNames[1]!.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+        claudeNames[1]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
         await nextTick();
         expect(host.querySelector('.environment-error')?.textContent).toBe('assistant.duplicateEnvironmentName');
 
@@ -421,7 +421,7 @@ describe('UI-68 Reset clears stale environment-variable validation errors', () =
         const fixedCodexName = host.querySelector<HTMLInputElement>('[aria-label="assistant.environmentName"]')!;
         fixedCodexName.value = 'GOOD_KEY';
         fixedCodexName.dispatchEvent(new Event('input'));
-        fixedCodexName.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+        fixedCodexName.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
         await vi.waitFor(() => {
             expect(host.querySelector('.environment-error')?.textContent).toBe('');
         });

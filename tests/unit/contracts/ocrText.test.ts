@@ -1,7 +1,7 @@
-import {describe, expect, it} from 'vitest';
-import type {IOcrWord} from '@contracts/shared';
-import {isLastOcrWordInLine} from '@contracts/ocrText';
-import {buildOcrTextLayerIndexText} from '@pdf-core';
+import { describe, expect, it } from 'vitest';
+import type { IOcrWord } from '@contracts/shared';
+import { isLastOcrWordInLine } from '@contracts/ocrText';
+import { buildOcrTextLayerIndexText } from '@pdf-core';
 
 function word(text: string, y: number, height = 10): IOcrWord {
     return {

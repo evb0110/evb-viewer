@@ -1,5 +1,5 @@
-import {join} from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     appTempDir: '/tmp/evb-viewer',
@@ -17,8 +17,8 @@ vi.mock('fs/promises', () => ({
     readdir: mocks.readdir,
     rm: mocks.rm,
 }));
-vi.mock('@electron/utils/appTempDir', () => ({getAppTempDir: () => mocks.appTempDir}));
-vi.mock('@electron/utils/createLogger', () => ({createLogger: () => mocks.logger}));
+vi.mock('@electron/utils/appTempDir', () => ({ getAppTempDir: () => mocks.appTempDir }));
+vi.mock('@electron/utils/createLogger', () => ({ createLogger: () => mocks.logger }));
 
 describe('sweepStaleOcrTempArtifacts', () => {
     beforeEach(() => {
@@ -45,7 +45,7 @@ describe('sweepStaleOcrTempArtifacts', () => {
             isFile: () => !path.includes('dir'),
             mtimeMs: path.includes('fresh') ? 9_900 : 0,
         }));
-        const {sweepStaleOcrTempArtifacts} = await import('@electron/features/documents/main/sweepStaleOcrTempArtifacts');
+        const { sweepStaleOcrTempArtifacts } = await import('@electron/features/documents/main/sweepStaleOcrTempArtifacts');
 
         await expect(sweepStaleOcrTempArtifacts(5_000)).resolves.toBe(3);
 
@@ -63,6 +63,6 @@ describe('sweepStaleOcrTempArtifacts', () => {
             force: true,
             recursive: true,
         });
-        expect(mocks.logger.info).toHaveBeenCalledWith('Cleaned up stale OCR temp artifacts', {deletedCount: 3});
+        expect(mocks.logger.info).toHaveBeenCalledWith('Cleaned up stale OCR temp artifacts', { deletedCount: 3 });
     });
 });

@@ -12,13 +12,13 @@ export interface IQpdfRewritePaths extends IQpdfInput {
 }
 
 export type TQpdfInspect =
-    | {kind: 'version'}
-    | (IQpdfInput & {kind: 'pages'})
-    | (IQpdfInput & {kind: 'json'; key?: 'outlines' | 'qpdf'})
-    | (IQpdfInput & {kind: 'object'; objectNumber: string; generation?: string; stream?: 'raw' | 'filtered'});
+    | { kind: 'version' }
+    | (IQpdfInput & { kind: 'pages' })
+    | (IQpdfInput & { kind: 'json'; key?: 'outlines' | 'qpdf' })
+    | (IQpdfInput & { kind: 'object'; objectNumber: string; generation?: string; stream?: 'raw' | 'filtered' });
 
 /** A `--pages` source: `.` (the primary input) or another file, with an optional range (all pages when omitted). */
-export type TQpdfPageSelection = {source: 'primary'; range: string} | (IQpdfInput & {source: 'file'; range?: string});
+export type TQpdfPageSelection = { source: 'primary'; range: string } | (IQpdfInput & { source: 'file'; range?: string });
 
 export interface IQpdfRotation {
     degrees: 0 | 90 | 180 | 270;
@@ -32,11 +32,11 @@ export interface IQpdfRotation {
  * page range or null device.
  */
 export type TQpdfCommand =
-    | (IQpdfInput & {command: 'check' | 'page-count' | 'discard'})
-    | {command: 'inspect'; inspect: TQpdfInspect}
-    | (IQpdfRewritePaths & {command: 'rewrite' | 'lossless-rewrite' | 'conformance-repair'})
-    | (IQpdfRewritePaths & {command: 'optimize-rewrite'; optimize: {compressStreams: boolean; linearize: boolean}})
-    | (IQpdfRewritePaths & {command: 'page-subset'; range: string})
+    | (IQpdfInput & { command: 'check' | 'page-count' | 'discard' })
+    | { command: 'inspect'; inspect: TQpdfInspect }
+    | (IQpdfRewritePaths & { command: 'rewrite' | 'lossless-rewrite' | 'conformance-repair' })
+    | (IQpdfRewritePaths & { command: 'optimize-rewrite'; optimize: { compressStreams: boolean; linearize: boolean } })
+    | (IQpdfRewritePaths & { command: 'page-subset'; range: string })
     | {
           command: 'assemble-pages';
           primaryInputPath?: string;
@@ -44,9 +44,9 @@ export type TQpdfCommand =
           coalesceContents?: true;
           outputPath: string;
       }
-    | (IQpdfRewritePaths & {command: 'rotate'; rotations: readonly IQpdfRotation[]})
-    | (IQpdfRewritePaths & {command: 'qdf'})
-    | (IQpdfRewritePaths & {command: 'default-rewrite'; warningExitZero?: true})
+    | (IQpdfRewritePaths & { command: 'rotate'; rotations: readonly IQpdfRotation[] })
+    | (IQpdfRewritePaths & { command: 'qdf' })
+    | (IQpdfRewritePaths & { command: 'default-rewrite'; warningExitZero?: true })
     | (IQpdfRewritePaths & {
           command: 'fixture-encrypt';
           userPassword: string;

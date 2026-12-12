@@ -1,8 +1,8 @@
-import {realpath, stat} from 'node:fs/promises';
-import type {BigIntStats} from 'node:fs';
-import {decodeJson, encodeJson, isRecord, STORE_ID_PATTERN} from '@document-store/documentDirectory';
-import {getDocumentStore, type IOpenDocument} from '@electron/file-access/documentStore';
-import {normalizePathForLookup} from '@electron/file-access/normalizePathForLookup';
+import { realpath, stat } from 'node:fs/promises';
+import type { BigIntStats } from 'node:fs';
+import { decodeJson, encodeJson, isRecord, STORE_ID_PATTERN } from '@document-store/documentDirectory';
+import { getDocumentStore, type IOpenDocument } from '@electron/file-access/documentStore';
+import { normalizePathForLookup } from '@electron/file-access/normalizePathForLookup';
 
 const SIGNED_ORIGINALS_DIR = 'signed-originals';
 
@@ -92,7 +92,7 @@ export async function captureProtectedSignedOriginalIdentity(
 ): Promise<IProtectedSignedOriginalIdentity> {
     const lookupPath = normalizePathForLookup(sourcePath);
     const realPath = await realpath(sourcePath).catch(() => null);
-    const stats = await stat(sourcePath, {bigint: true}).catch(() => admission ?? null);
+    const stats = await stat(sourcePath, { bigint: true }).catch(() => admission ?? null);
     const hasInode = stats !== null && stats.ino !== 0n;
     return {
         rawPath: sourcePath,
@@ -125,14 +125,14 @@ export async function isSameProtectedSignedOriginalPath(
             return true;
         }
     }
-    const targetStats = await stat(targetPath, {bigint: true}).catch(() => null);
+    const targetStats = await stat(targetPath, { bigint: true }).catch(() => null);
     if (targetStats !== null && targetStats.ino !== 0n) {
         if (protectedOriginal.dev !== null && protectedOriginal.ino !== null) {
             if (targetStats.dev === protectedOriginal.dev && targetStats.ino === protectedOriginal.ino) {
                 return true;
             }
         }
-        const currentOriginalStats = await stat(protectedOriginal.rawPath, {bigint: true}).catch(() => null);
+        const currentOriginalStats = await stat(protectedOriginal.rawPath, { bigint: true }).catch(() => null);
         if (
             currentOriginalStats !== null &&
             currentOriginalStats.ino !== 0n &&

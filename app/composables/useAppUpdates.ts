@@ -1,5 +1,5 @@
-import type {IAppUpdateStatus, TAppUpdatePhase, TAppUpdateReason} from '@contracts/updatesPlatformFeature';
-import type {TTranslationKey} from '@i18n-app';
+import type { IAppUpdateStatus, TAppUpdatePhase, TAppUpdateReason } from '@contracts/updatesPlatformFeature';
+import type { TTranslationKey } from '@i18n-app';
 import {
     computed,
     getCurrentInstance,
@@ -13,14 +13,14 @@ import {
     type InjectionKey,
     type Ref,
 } from 'vue';
-import {getFailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import type {IPresentedFailureCapture} from '@app/utils/failureReporter';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getErrorMessage} from '@app/utils/error';
-import {captureFailureForPresentation} from '@app/utils/failureReporter';
-import {getUpdatesCapability, isUpdatesCapabilitySupported} from '@app/utils/platformUpdates';
+import { getFailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IPresentedFailureCapture } from '@app/utils/failureReporter';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getErrorMessage } from '@app/utils/error';
+import { captureFailureForPresentation } from '@app/utils/failureReporter';
+import { getUpdatesCapability, isUpdatesCapabilitySupported } from '@app/utils/platformUpdates';
 
-type TUpdateFailureCapture = IPresentedFailureCapture & {technicalDetails?: string};
+type TUpdateFailureCapture = IPresentedFailureCapture & { technicalDetails?: string };
 
 export type TStatusDialogPhase = Exclude<TAppUpdatePhase, 'idle' | 'downloaded' | 'installing'>;
 
@@ -39,7 +39,7 @@ type TUpdateFailureAction = 'load' | 'check' | 'download' | 'install' | 'defer' 
 
 interface IAppWithUnmountHook {
     onUnmount?: (cleanup: () => void) => void;
-    vueApp?: {onUnmount?: (cleanup: () => void) => void};
+    vueApp?: { onUnmount?: (cleanup: () => void) => void };
 }
 
 export interface IAppUpdatesOwner {
@@ -135,14 +135,14 @@ function toErrorMessage(error: unknown) {
 function captureUpdateFailure(error: unknown, action: TUpdateFailureAction, message: string): TUpdateFailureCapture {
     const existingFailure = getFailureReceipt(error);
     const presentation = existingFailure
-        ? {failure: existingFailure}
+        ? { failure: existingFailure }
         : captureFailureForPresentation({
               code: 'UPDATE_OPERATION_FAILED',
               local: {
                   source: 'updates',
                   message,
                   cause: error,
-                  data: {action},
+                  data: { action },
               },
           });
     BrowserLogger.error('updates', message, error, presentation.failure);
@@ -153,7 +153,7 @@ function captureUpdateFailure(error: unknown, action: TUpdateFailureAction, mess
 }
 
 export function createAppUpdatesOwner(): IAppUpdatesOwner {
-    const status = ref<IAppUpdateStatus>({...DEFAULT_STATUS});
+    const status = ref<IAppUpdateStatus>({ ...DEFAULT_STATUS });
     const dialogOpen = ref(false);
     const initialized = ref(false);
     let statusUnsubscribe: (() => void) | null = null;
@@ -440,7 +440,7 @@ export function createAppUpdatesOwner(): IAppUpdatesOwner {
         initializationPromise = null;
         initialized.value = false;
         activeUpdateFailure.value = null;
-        status.value = {...DEFAULT_STATUS};
+        status.value = { ...DEFAULT_STATUS };
         closeDialog();
     }
 
@@ -518,7 +518,7 @@ const updateReasonKeys = {
 } as const satisfies Record<TAppUpdateReason, TTranslationKey>;
 
 function projectAppUpdates(owner: IAppUpdatesOwner) {
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
     const presentedDialog = computed<IUpdateDialogState>(() => {
         const current = owner.status.value;
         return Object.freeze({
@@ -537,7 +537,7 @@ function projectAppUpdates(owner: IAppUpdatesOwner) {
             message:
                 current.phase === 'error' || current.phase === 'unsupported'
                     ? current.reason === 'feed-unavailable'
-                        ? t('updates.feedUnavailable', {version: current.version ?? t('updates.unknownVersion')})
+                        ? t('updates.feedUnavailable', { version: current.version ?? t('updates.unknownVersion') })
                         : t(
                               current.reason
                                   ? updateReasonKeys[current.reason]

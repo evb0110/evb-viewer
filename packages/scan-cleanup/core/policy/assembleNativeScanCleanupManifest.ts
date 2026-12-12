@@ -9,19 +9,19 @@ import type {
     TNativeScanCleanupRenderMode,
     TScanCleanupCanvasScope,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {SCAN_CLEANUP_NATIVE_PROTOCOL_VERSION} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {SCAN_CLEANUP_MAX_STAGED_INPUT_PEAK_PIXELS, SCAN_CLEANUP_MAX_STAGED_INPUT_WINDOW} from '@contracts/scan-cleanup/stagedInputWindow';
-import {SCAN_CLEANUP_NATIVE_MANIFEST_MAX_PAGES} from '@contracts/scan-cleanup/inputLimits';
-import type {IScanCleanupExperimentalOptions, TScanCleanupQualityPath} from '@evb/scan-cleanup/core/policy/effectiveOptions';
+import { SCAN_CLEANUP_NATIVE_PROTOCOL_VERSION } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { SCAN_CLEANUP_MAX_STAGED_INPUT_PEAK_PIXELS, SCAN_CLEANUP_MAX_STAGED_INPUT_WINDOW } from '@contracts/scan-cleanup/stagedInputWindow';
+import { SCAN_CLEANUP_NATIVE_MANIFEST_MAX_PAGES } from '@contracts/scan-cleanup/inputLimits';
+import type { IScanCleanupExperimentalOptions, TScanCleanupQualityPath } from '@evb/scan-cleanup/core/policy/effectiveOptions';
 import {
     clampNativeLimit,
     resolveScanCleanupManifestPageOptions,
     serializeScanCleanupManifestDocumentPrior,
     type IScanCleanupManifestPageFacts,
 } from '@evb/scan-cleanup/core/policy/scanCleanupManifestPagePolicy';
-import {ScanCleanupContractError} from '@evb/scan-cleanup/core/errors';
+import { ScanCleanupContractError } from '@evb/scan-cleanup/core/errors';
 
-export {serializeNativeScanCleanupOptions} from '@evb/scan-cleanup/core/policy/scanCleanupManifestPagePolicy';
+export { serializeNativeScanCleanupOptions } from '@evb/scan-cleanup/core/policy/scanCleanupManifestPagePolicy';
 
 export interface IScanCleanupManifestPageInput extends IScanCleanupManifestPageFacts {
     inputPath: string;
@@ -89,7 +89,7 @@ type TManifestPage = INativeScanCleanupManifestV3['pages'][number];
 
 type TManifestDetailRenderPlan = NonNullable<TManifestPage['detailRenderPlan']>;
 
-type TPathFieldKey<T> = {[K in keyof T]-?: K extends `${string}Path` ? K : never}[keyof T];
+type TPathFieldKey<T> = { [K in keyof T]-?: K extends `${string}Path` ? K : never }[keyof T];
 
 interface IManifestPathField<T> {
     field: TPathFieldKey<T>;
@@ -108,7 +108,7 @@ function defineManifestPathFields<T>() {
         fields: TFields &
             (Exclude<TPathFieldKey<T>, TFields[number]['field']> extends never
                 ? unknown
-                : {unlabelledManifestPathField: Exclude<TPathFieldKey<T>, TFields[number]['field']>}),
+                : { unlabelledManifestPathField: Exclude<TPathFieldKey<T>, TFields[number]['field']> }),
     ): TFields => fields;
 }
 
@@ -268,14 +268,14 @@ export function assembleNativeScanCleanupManifest(
     const manifest: INativeScanCleanupManifestV3 = {
         version: SCAN_CLEANUP_NATIVE_PROTOCOL_VERSION,
         operation,
-        ...(analysisPurpose === undefined ? {} : {analysisPurpose}),
+        ...(analysisPurpose === undefined ? {} : { analysisPurpose }),
         renderMode,
         canvasScope,
-        ...(documentCanvas === undefined ? {} : {documentCanvas}),
-        ...(hostMemoryBytes !== undefined && hostMemoryBytes > 0 ? {hostMemoryBytes} : {}),
+        ...(documentCanvas === undefined ? {} : { documentCanvas }),
+        ...(hostMemoryBytes !== undefined && hostMemoryBytes > 0 ? { hostMemoryBytes } : {}),
         ...(stagedInputWindow === undefined
             ? {}
-            : {stagedInputWindow: clampNativeLimit(stagedInputWindow, SCAN_CLEANUP_MAX_STAGED_INPUT_WINDOW, 'stagedInputWindow')}),
+            : { stagedInputWindow: clampNativeLimit(stagedInputWindow, SCAN_CLEANUP_MAX_STAGED_INPUT_WINDOW, 'stagedInputWindow') }),
         ...(stagedInputWindow === undefined || stagedInputPeakPixels === undefined
             ? {}
             : {
@@ -285,8 +285,8 @@ export function assembleNativeScanCleanupManifest(
                       'stagedInputPeakPixels',
                   ),
               }),
-        ...(inkCalibrationPages === undefined ? {} : {inkCalibrationPages}),
-        ...(documentInkPrior === undefined ? {} : {documentInkPrior}),
+        ...(inkCalibrationPages === undefined ? {} : { inkCalibrationPages }),
+        ...(documentInkPrior === undefined ? {} : { documentInkPrior }),
         pages: pages.map((page, pageIndex) => {
             assertManifestOutputContract(page, pageIndex);
             if (
@@ -302,10 +302,10 @@ export function assembleNativeScanCleanupManifest(
             const resolvePageOptions = (facts: IScanCleanupManifestPageFacts) =>
                 resolveScanCleanupManifestPageOptions({
                     options,
-                    ...(analysisPurpose === undefined ? {} : {analysisPurpose}),
+                    ...(analysisPurpose === undefined ? {} : { analysisPurpose }),
                     qualityPath,
-                    ...(experimental === undefined ? {} : {experimental}),
-                    ...(rasterMaxPixels === undefined ? {} : {rasterMaxPixels}),
+                    ...(experimental === undefined ? {} : { experimental }),
+                    ...(rasterMaxPixels === undefined ? {} : { rasterMaxPixels }),
                     page: facts,
                 });
             const pageOptions = resolvePageOptions(page);
@@ -318,15 +318,15 @@ export function assembleNativeScanCleanupManifest(
                           analysisInputPath: page.analysisInputPath,
                           analysisDpi: page.analysisDpi,
                       }),
-                ...(page.trustedForegroundMaskPath === undefined ? {} : {trustedForegroundMaskPath: page.trustedForegroundMaskPath}),
-                ...(page.trustedMrcBackgroundPath === undefined ? {} : {trustedMrcBackgroundPath: page.trustedMrcBackgroundPath}),
+                ...(page.trustedForegroundMaskPath === undefined ? {} : { trustedForegroundMaskPath: page.trustedForegroundMaskPath }),
+                ...(page.trustedMrcBackgroundPath === undefined ? {} : { trustedMrcBackgroundPath: page.trustedMrcBackgroundPath }),
                 sourcePageIndex: page.pageNumber - 1,
                 pageMetadataPath: page.pageMetadataPath,
                 options: pageOptions,
                 outputs: page.outputs ?? [],
-                ...(page.documentPrior == null ? {} : {documentPrior: serializeScanCleanupManifestDocumentPrior(page.documentPrior)}),
-                ...(page.detailRenderPlan === undefined ? {} : {detailRenderPlan: page.detailRenderPlan}),
-                ...(page.pdfPage === undefined ? {} : {pdfPage: page.pdfPage}),
+                ...(page.documentPrior == null ? {} : { documentPrior: serializeScanCleanupManifestDocumentPrior(page.documentPrior) }),
+                ...(page.detailRenderPlan === undefined ? {} : { detailRenderPlan: page.detailRenderPlan }),
+                ...(page.pdfPage === undefined ? {} : { pdfPage: page.pdfPage }),
                 ...(alternate === undefined
                     ? {}
                     : {

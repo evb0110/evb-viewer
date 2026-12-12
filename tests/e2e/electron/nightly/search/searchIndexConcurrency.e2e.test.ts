@@ -1,9 +1,9 @@
-import {describe, expect, it} from 'vitest';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {createDenseTextFixturePdf} from '@tests/e2e/electron/helpers/fixtures';
-import {waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {ensureSidebarOpen, openDocumentSidebarTab, openPdfInApp} from '@tests/e2e/electron/helpers/viewerCore';
+import { describe, expect, it } from 'vitest';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { clickAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { createDenseTextFixturePdf } from '@tests/e2e/electron/helpers/fixtures';
+import { waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import { ensureSidebarOpen, openDocumentSidebarTab, openPdfInApp } from '@tests/e2e/electron/helpers/viewerCore';
 
 const SIDEBAR = '.workspace-host[data-workspace-active="true"] [data-testid="document-sidebar"]';
 
@@ -27,7 +27,7 @@ describe('Electron E2E - concurrent search indexes', () => {
             hard: true,
             clean: true,
         });
-        const {page} = session;
+        const { page } = session;
         // Three extraction windows: the match on page 2 is written with the
         // first, while the other two still read.
         await openPdfInApp(
@@ -37,13 +37,13 @@ describe('Electron E2E - concurrent search indexes', () => {
         const word = 's2l0w0';
         await ensureSidebarOpen(page);
         await openDocumentSidebarTab(page, 'Search');
-        const input = await page.waitForSelector(`${SIDEBAR} .document-search-bar input`, {visible: true});
+        const input = await page.waitForSelector(`${SIDEBAR} .document-search-bar input`, { visible: true });
         await clickAsUser(page, input!);
         await page.keyboard.type(word);
         await page.keyboard.press('Enter');
-        await waitForFunctionInPage(page, showsSearchMatch, {timeout: 30_000}, SIDEBAR, word, true);
+        await waitForFunctionInPage(page, showsSearchMatch, { timeout: 30_000 }, SIDEBAR, word, true);
         // The indexed answer then replaces it with the same match.
-        await waitForFunctionInPage(page, showsSearchMatch, {timeout: 30_000}, SIDEBAR, word, false);
+        await waitForFunctionInPage(page, showsSearchMatch, { timeout: 30_000 }, SIDEBAR, word, false);
         expect(await page.$$eval(`${SIDEBAR} .document-search-result`, (results) => results.length)).toBe(1);
     });
 });

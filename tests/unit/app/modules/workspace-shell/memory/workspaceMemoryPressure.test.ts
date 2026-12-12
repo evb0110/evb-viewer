@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {resolveWorkspaceResourcePressureLevel} from '@app/modules/workspace-shell/memory/resolveWorkspaceResourcePressureLevel';
+import { describe, expect, it } from 'vitest';
+import { resolveWorkspaceResourcePressureLevel } from '@app/modules/workspace-shell/memory/resolveWorkspaceResourcePressureLevel';
 
 describe('workspace memory pressure', () => {
     const sample = (availableBytes: number) =>

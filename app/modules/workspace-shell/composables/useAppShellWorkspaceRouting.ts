@@ -1,23 +1,23 @@
-import type {Ref} from 'vue';
-import {uniq} from 'es-toolkit/array';
-import {awaitWithAbort} from '@app/utils/asyncHelpers';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {markStartupMetricOnce} from '@app/utils/startupMetrics';
-import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
-import {readPdfPageShape} from '@app/modules/workspace-shell/composables/document-session/resolvePdfOpeningGeometry';
-import {reportStartupFirstView} from '@app/modules/workspace-shell/composables/useWorkspaceStartupReadiness';
-import type {IEditorPaneState} from '@contracts/editorPanes';
-import type {ICreateTabOptions, ITab, ITabPlacement} from '@app/types/tabs';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import type {TOpenFileResult} from '@contracts/electronApiDocuments';
-import type {TWindowTabsAction} from '@contracts/windowTabs';
-import type {ITabLifecycleState} from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
-import type {TWorkspaceDocumentSessions} from '@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions';
+import type { Ref } from 'vue';
+import { uniq } from 'es-toolkit/array';
+import { awaitWithAbort } from '@app/utils/asyncHelpers';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { markStartupMetricOnce } from '@app/utils/startupMetrics';
+import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
+import { readPdfPageShape } from '@app/modules/workspace-shell/composables/document-session/resolvePdfOpeningGeometry';
+import { reportStartupFirstView } from '@app/modules/workspace-shell/composables/useWorkspaceStartupReadiness';
+import type { IEditorPaneState } from '@contracts/editorPanes';
+import type { ICreateTabOptions, ITab, ITabPlacement } from '@app/types/tabs';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import type { TOpenFileResult } from '@contracts/electronApiDocuments';
+import type { TWindowTabsAction } from '@contracts/windowTabs';
+import type { ITabLifecycleState } from '@app/modules/workspace-shell/tabs/tabSessionStoreTypes';
+import type { TWorkspaceDocumentSessions } from '@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions';
 import {
     snapshotOccupiesTab,
     type IWorkspaceDocumentSnapshot,
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {describeDocumentTarget, describeOpenResult} from '@app/modules/workspace-shell/document-sessions/describeDocumentTarget';
+import { describeDocumentTarget, describeOpenResult } from '@app/modules/workspace-shell/document-sessions/describeDocumentTarget';
 
 type TWorkspaceOpenDocumentTarget = TDocumentRef | TOpenFileResult;
 
@@ -42,7 +42,7 @@ interface IUseAppShellWorkspaceRoutingOptions {
 
 /** Decides which tab a document opens in and asks that tab's controller to open it. */
 export const useAppShellWorkspaceRouting = (options: IUseAppShellWorkspaceRoutingOptions) => {
-    const {activePaneId, activeTabId, documentSessions, createTab} = options;
+    const { activePaneId, activeTabId, documentSessions, createTab } = options;
 
     function createTabInPane(paneId: string) {
         createTab({
@@ -64,7 +64,7 @@ export const useAppShellWorkspaceRouting = (options: IUseAppShellWorkspaceRoutin
     }
 
     function isTargetMatchingSession(target: TWorkspaceOpenDocumentTarget, snapshot: IWorkspaceDocumentSnapshot) {
-        const {identity} = snapshot;
+        const { identity } = snapshot;
         if (typeof target === 'string') {
             return identity.originalPath === target || identity.documentRef === target;
         }
@@ -195,7 +195,7 @@ export const useAppShellWorkspaceRouting = (options: IUseAppShellWorkspaceRoutin
                     finish(false);
                 };
                 onAbort = handleAbort;
-                signal.addEventListener('abort', handleAbort, {once: true});
+                signal.addEventListener('abort', handleAbort, { once: true });
                 openPromise.then(finish, fail);
                 if (signal.aborted) {
                     handleAbort();
@@ -235,7 +235,11 @@ export const useAppShellWorkspaceRouting = (options: IUseAppShellWorkspaceRoutin
 
     // The new tab shows its own opening, as an open in the current tab does.
     // A document that does not open takes its tab with it and says why.
-    async function handleOpenInNewTab(target: TWorkspaceOpenDocumentTarget, paneId?: string, placement: ITabPlacement = {activate: true}) {
+    async function handleOpenInNewTab(
+        target: TWorkspaceOpenDocumentTarget,
+        paneId?: string,
+        placement: ITabPlacement = { activate: true },
+    ) {
         if (placement.signal?.aborted) {
             return false;
         }
@@ -255,7 +259,7 @@ export const useAppShellWorkspaceRouting = (options: IUseAppShellWorkspaceRoutin
                     error,
                     tabId: tab.id,
                 },
-                {code: 'RENDERER_WORKSPACE_OPERATION_FAILED'},
+                { code: 'RENDERER_WORKSPACE_OPERATION_FAILED' },
             );
         }
         // If an aborted open already committed file state before presentation

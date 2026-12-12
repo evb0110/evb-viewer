@@ -1,35 +1,35 @@
 import type * as TInputLimits from '@contracts/scan-cleanup/inputLimits';
 
-import {existsSync, writeFileSync} from 'node:fs';
-import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {dirname, join} from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {WebContents} from 'electron';
-import type {IHostResourceProfileSnapshot} from '@contracts/hostResourceProfile';
+import { existsSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { WebContents } from 'electron';
+import type { IHostResourceProfileSnapshot } from '@contracts/hostResourceProfile';
 import type * as TJobBrokerModule from '@electron/resources/jobBroker';
 import type * as TPageOpsModule from '@electron/features/page-ops/public';
-import {createScanCleanupService} from '@electron/features/scan-cleanup/createScanCleanupService';
-import {createMainJobRegistry} from '@electron/operation-lifecycle/createMainJobRegistry';
-import {cleanupWorkingCopy, openDocumentFromFile, openDocuments, setDocumentStoreRootForTests} from '@electron/file-access/documentStore';
-import {clearWorkingCopyQuarantinesForTests} from '@electron/file-access/workingCopyQuarantine';
-import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
-import {resetMainOperationLifecycleForTests, snapshotMainOperations} from '@electron/operation-lifecycle/mainOperationLifecycle';
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {TScanCleanupDetectionJobState} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {createScanCleanupDetectionSignature} from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
-import {SCAN_CLEANUP_PLATFORM_FEATURE} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
-import {SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
-import {createScanCleanupDetectionService} from '@electron/features/scan-cleanup/scanCleanupDetectionDependencies';
-import {claimScanCleanupDetectionResultStore} from '@electron/features/scan-cleanup/detectionResultStoreRegistry';
-import {createArrayBackedPdfPageSizeStore} from '@evb/scan-cleanup/core/pdfPageSizes';
+import { createScanCleanupService } from '@electron/features/scan-cleanup/createScanCleanupService';
+import { createMainJobRegistry } from '@electron/operation-lifecycle/createMainJobRegistry';
+import { cleanupWorkingCopy, openDocumentFromFile, openDocuments, setDocumentStoreRootForTests } from '@electron/file-access/documentStore';
+import { clearWorkingCopyQuarantinesForTests } from '@electron/file-access/workingCopyQuarantine';
+import { markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
+import { resetMainOperationLifecycleForTests, snapshotMainOperations } from '@electron/operation-lifecycle/mainOperationLifecycle';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { TScanCleanupDetectionJobState } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { createScanCleanupDetectionSignature } from '@contracts/scan-cleanup/createScanCleanupDetectionSignature';
+import { SCAN_CLEANUP_PLATFORM_FEATURE } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
+import { SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@contracts/scan-cleanup/inputLimits';
+import { createScanCleanupDetectionService } from '@electron/features/scan-cleanup/scanCleanupDetectionDependencies';
+import { claimScanCleanupDetectionResultStore } from '@electron/features/scan-cleanup/detectionResultStoreRegistry';
+import { createArrayBackedPdfPageSizeStore } from '@evb/scan-cleanup/core/pdfPageSizes';
 import {
     createScanCleanupDetectionTestDependencies,
     DOCUMENT_PAGE_SIZES,
     lifecycleSender,
 } from '@tests/unit/electron/scanCleanupDetectionTestHarness';
-import {writeScanCleanupDetectionMetadata} from '@tests/unit/electron/writeScanCleanupDetectionMetadata';
+import { writeScanCleanupDetectionMetadata } from '@tests/unit/electron/writeScanCleanupDetectionMetadata';
 
 // The close test needs a completed store above the streaming boundary. Three
 // pages exercise that handoff and its real file-backed store without 1,025
@@ -96,7 +96,7 @@ const mocks = vi.hoisted(() => {
     };
 });
 
-vi.mock('@electron/features/scan-cleanup/runScanCleanupWorkerTask', () => ({runScanCleanupWorkerTask: mocks.runWorker}));
+vi.mock('@electron/features/scan-cleanup/runScanCleanupWorkerTask', () => ({ runScanCleanupWorkerTask: mocks.runWorker }));
 vi.mock('@electron/resources/jobBroker', async (importOriginal) => {
     const actual = await importOriginal<typeof TJobBrokerModule>();
     class TestJobBroker extends actual.JobBroker {
@@ -118,7 +118,7 @@ vi.mock('@electron/resources/jobBroker', async (importOriginal) => {
         },
     };
 });
-vi.mock('@electron/resources/hostResourceProfile', () => ({getHostResourceProfileSnapshot: mocks.hostProfile}));
+vi.mock('@electron/resources/hostResourceProfile', () => ({ getHostResourceProfileSnapshot: mocks.hostProfile }));
 vi.mock('@electron/image/tryCreatePdfWithNativeImageCombiner', () => ({
     resolveHostImageCombineWasmPath: () => '/wasm/evb-pdf-image-combine-host.wasm',
 }));
@@ -204,7 +204,7 @@ function startRequest(sourcePdfPath: string) {
 async function createManagedWorkingCopy(name: string) {
     const originalPath = join(state.tempRoot, `${name}-original.pdf`);
     writeFileSync(originalPath, 'original');
-    const {ref: workingPath} = await openDocumentFromFile(originalPath, {ownerWebContentsId: OWNER_WEB_CONTENTS_ID});
+    const { ref: workingPath } = await openDocumentFromFile(originalPath, { ownerWebContentsId: OWNER_WEB_CONTENTS_ID });
     return {
         originalPath,
         workingPath,
@@ -220,7 +220,7 @@ describe('closing a source document during scan cleanup', () => {
         mocks.acquire.mockClear();
         mocks.acquire.mockImplementation((request, admit) => admit(request));
         mocks.ensureMaterialized.mockReset();
-        mocks.ensureMaterialized.mockImplementation(async (sourcePdfPath: string) => ({physicalWorkingCopyPath: sourcePdfPath}));
+        mocks.ensureMaterialized.mockImplementation(async (sourcePdfPath: string) => ({ physicalWorkingCopyPath: sourcePdfPath }));
         mocks.runWorker.mockReset();
         state.logs.length = 0;
     });
@@ -242,7 +242,7 @@ describe('closing a source document during scan cleanup', () => {
         mocks.runWorker.mockImplementation(async (_request: unknown, _paths: unknown, _policy: unknown, signal: AbortSignal) => {
             observed.resolve(signal);
             return new Promise<never>((_, reject) => {
-                signal.addEventListener('abort', () => reject(toAbortError(signal)), {once: true});
+                signal.addEventListener('abort', () => reject(toAbortError(signal)), { once: true });
             });
         });
 
@@ -259,7 +259,7 @@ describe('closing a source document during scan cleanup', () => {
         expect(signal.aborted).toBe(false);
         expect(existsSync(dirname(closing.workingPath))).toBe(false);
         expect(existsSync(dirname(other.workingPath))).toBe(true);
-        expect(service.getState(webContents, started.jobId, owner)).toMatchObject({status: expect.stringMatching(/queued|running/u)});
+        expect(service.getState(webContents, started.jobId, owner)).toMatchObject({ status: expect.stringMatching(/queued|running/u) });
 
         service.cancel(webContents, started.jobId, owner);
         await vi.waitFor(() => {
@@ -268,14 +268,14 @@ describe('closing a source document during scan cleanup', () => {
     });
 
     it('retires completed detection evidence on document close while preserving an active borrower', async () => {
-        const {workingPath} = await createManagedWorkingCopy('completed-detection');
+        const { workingPath } = await createManagedWorkingCopy('completed-detection');
         const deps = createScanCleanupDetectionTestDependencies(state.tempRoot);
         const totalPages = SCAN_CLEANUP_STREAMING_BATCH_PAGES + 1;
         deps.getPageCount = vi.fn(async () => totalPages);
         deps.getPageSizeStore = vi.fn(async () => createArrayBackedPdfPageSizeStore(DOCUMENT_PAGE_SIZES, totalPages));
         deps.runSidecar = async (_binary, manifestPath, _signal, _log, onProgress) => {
             await writeScanCleanupDetectionMetadata(manifestPath);
-            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {pages: Array<{sourcePageIndex: number}>};
+            const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as { pages: Array<{ sourcePageIndex: number }> };
             for (const [index] of manifest.pages.entries()) {
                 await onProgress({
                     stage: 'page-complete',
@@ -353,7 +353,7 @@ describe('closing a source document during scan cleanup', () => {
     it.each(['materializing', 'rendering'] as const)(
         'cancels a %s run and waits for it before deleting the working copy',
         async (stage) => {
-            const {originalPath, workingPath} = await createManagedWorkingCopy(stage);
+            const { originalPath, workingPath } = await createManagedWorkingCopy(stage);
             const workDir = dirname(workingPath);
             const observed = Promise.withResolvers<AbortSignal>();
             // Every dependency the run can be parked on has to release only after
@@ -373,12 +373,12 @@ describe('closing a source document during scan cleanup', () => {
                                 reject(toAbortError(signal));
                             }, 25);
                         },
-                        {once: true},
+                        { once: true },
                     );
                 });
 
             if (stage === 'materializing') {
-                mocks.ensureMaterialized.mockImplementation(async (_path: string, options: {signal?: AbortSignal}) => {
+                mocks.ensureMaterialized.mockImplementation(async (_path: string, options: { signal?: AbortSignal }) => {
                     observed.resolve(options.signal!);
                     return parkUntilAborted(options.signal!);
                 });
@@ -427,7 +427,7 @@ describe('closing a source document during scan cleanup', () => {
             expect(snapshotMainOperations()).toEqual([]);
             expect(existsSync(workDir)).toBe(false);
             expect(existsSync(originalPath)).toBe(true);
-            expect(service.getState(webContents, started.jobId, owner)).toMatchObject({status: 'canceled'});
+            expect(service.getState(webContents, started.jobId, owner)).toMatchObject({ status: 'canceled' });
             // Closing a tab is the user's decision, not a fault. Any error-level
             // line here becomes an application-error report in the renderer.
             expect(errorLogs()).toEqual([]);
@@ -435,7 +435,7 @@ describe('closing a source document during scan cleanup', () => {
     );
 
     it('ends as canceled when the stopping run reports a source-read failure', async () => {
-        const {workingPath} = await createManagedWorkingCopy('enoent');
+        const { workingPath } = await createManagedWorkingCopy('enoent');
         const observed = Promise.withResolvers<AbortSignal>();
         mocks.runWorker.mockImplementation(async (_request: unknown, _paths: unknown, _policy: unknown, signal: AbortSignal) => {
             observed.resolve(signal);
@@ -446,10 +446,10 @@ describe('closing a source document during scan cleanup', () => {
                         // Poppler was mid-page when the cancel arrived, so what the
                         // run actually reports is a read failure rather than an
                         // abort. The user closed a tab: that is a cancellation.
-                        const failure = Object.assign(new Error('pdftoppm: No such file or directory'), {code: 'ENOENT'});
+                        const failure = Object.assign(new Error('pdftoppm: No such file or directory'), { code: 'ENOENT' });
                         setTimeout(() => reject(failure), 5);
                     },
-                    {once: true},
+                    { once: true },
                 );
             });
         });
@@ -465,7 +465,7 @@ describe('closing a source document during scan cleanup', () => {
         await cleanupWorkingCopy(workingPath, OWNER_WEB_CONTENTS_ID);
 
         const terminalState = service.getState(webContents, started.jobId, owner);
-        expect(terminalState).toMatchObject({status: 'canceled'});
+        expect(terminalState).toMatchObject({ status: 'canceled' });
         expect(terminalState).not.toHaveProperty('error');
         expect(terminalState).not.toHaveProperty('errorCode');
         // This is the incident shape: Poppler reports a read failure while the
@@ -474,7 +474,7 @@ describe('closing a source document during scan cleanup', () => {
     });
 
     it('retains the source bytes and the broker charge when the run could not prove its native tree died', async () => {
-        const {workingPath} = await createManagedWorkingCopy('unproven');
+        const { workingPath } = await createManagedWorkingCopy('unproven');
         const observed = Promise.withResolvers<AbortSignal>();
         mocks.runWorker.mockImplementation(
             async (
@@ -485,8 +485,8 @@ describe('closing a source document during scan cleanup', () => {
                 _onProgress: unknown,
                 _jobId: unknown,
                 options?: {
-                    brokerRun?: {onTerminationProof?: (proof: Promise<boolean>) => void};
-                    phaseBroker?: {getCurrentBrokerRun?: () => {onTerminationProof?: (proof: Promise<boolean>) => void} | undefined};
+                    brokerRun?: { onTerminationProof?: (proof: Promise<boolean>) => void };
+                    phaseBroker?: { getCurrentBrokerRun?: () => { onTerminationProof?: (proof: Promise<boolean>) => void } | undefined };
                 },
             ) => {
                 observed.resolve(signal);
@@ -512,7 +512,7 @@ describe('closing a source document during scan cleanup', () => {
                                 5,
                             );
                         },
-                        {once: true},
+                        { once: true },
                     );
                 });
             },
@@ -533,7 +533,7 @@ describe('closing a source document during scan cleanup', () => {
         // them.
         expect(openDocuments.has(workingPath)).toBe(false);
         expect(existsSync(dirname(workingPath))).toBe(true);
-        expect(service.getState(webContents, started.jobId, owner)).toMatchObject({status: 'canceled'});
+        expect(service.getState(webContents, started.jobId, owner)).toMatchObject({ status: 'canceled' });
         // Sol's probe: the worker's native children may still run, so the
         // only charge they have stays on the broker.
         const charge = mocks.broker!.getSnapshot();
@@ -542,10 +542,10 @@ describe('closing a source document during scan cleanup', () => {
     });
 
     it('keeps a scan-cleanup critical write that has crossed its commit boundary', async () => {
-        const {workingPath} = await createManagedWorkingCopy('committed');
+        const { workingPath } = await createManagedWorkingCopy('committed');
         const jobs = createMainJobRegistry<
-            {step: string},
-            {ok: true},
+            { step: string },
+            { ok: true },
             {
                 code: string;
                 message: string;
@@ -566,15 +566,15 @@ describe('closing a source document during scan cleanup', () => {
             },
         });
         const committing = Promise.withResolvers<'committing'>();
-        const release = Promise.withResolvers<{ok: true}>();
+        const release = Promise.withResolvers<{ ok: true }>();
         const handle = jobs.start({
-            owner: {sender: sender()},
+            owner: { sender: sender() },
             operation: {
                 kind: 'critical-write',
                 workingCopyPath: workingPath,
                 cancelOnWorkingCopyClose: true,
             },
-            initialProgress: {step: 'start'},
+            initialProgress: { step: 'start' },
             run: async (job) => {
                 job.markCommitStarted();
                 committing.resolve('committing');
@@ -604,19 +604,19 @@ describe('closing a source document during scan cleanup', () => {
                 }),
             ]);
 
-            release.resolve({ok: true});
-            await expect(handle.terminal).resolves.toMatchObject({status: 'completed'});
+            release.resolve({ ok: true });
+            await expect(handle.terminal).resolves.toMatchObject({ status: 'completed' });
             await handle.settled;
         } finally {
             // `dispose` cancels and awaits every record it holds, so
             // releasing the parked run first is all it needs to drain.
-            release.resolve({ok: true});
+            release.resolve({ ok: true });
             await jobs.dispose();
         }
     });
 
     it('preserves a resumable checkpoint when cancellation wins between worker publish and main commit, and reclaims it on commit', async () => {
-        const {workingPath} = await createManagedWorkingCopy('checkpoint-commit-race');
+        const { workingPath } = await createManagedWorkingCopy('checkpoint-commit-race');
         const service = createScanCleanupService();
         const webContents = sender();
 
@@ -637,11 +637,11 @@ describe('closing a source document during scan cleanup', () => {
                 _signal: AbortSignal,
                 _onProgress: unknown,
                 _jobId: string,
-                options?: {onCheckpointReady?: (entryDir: string) => void},
+                options?: { onCheckpointReady?: (entryDir: string) => void },
             ) => {
                 expect(paths.checkpointDir).toBe(checkpointDir);
                 expect(paths.deferCheckpointCleanup).toBe(true);
-                await mkdir(canceledEntryDir, {recursive: true});
+                await mkdir(canceledEntryDir, { recursive: true });
                 await writeFile(join(canceledEntryDir, 'checkpoint.json'), '{}');
                 options?.onCheckpointReady?.(canceledEntryDir);
                 workerReady.resolve();
@@ -671,7 +671,7 @@ describe('closing a source document during scan cleanup', () => {
             expect(service.cancel(webContents, startedCanceled.jobId, owner)).toBe(true);
             releaseWorker.resolve();
             await vi.waitFor(() => {
-                expect(service.getState(webContents, startedCanceled.jobId, owner)).toMatchObject({status: 'canceled'});
+                expect(service.getState(webContents, startedCanceled.jobId, owner)).toMatchObject({ status: 'canceled' });
             });
         } finally {
             releaseWorker.resolve();
@@ -692,7 +692,7 @@ describe('closing a source document during scan cleanup', () => {
                 _signal: AbortSignal,
                 _onProgress: unknown,
                 _jobId: string,
-                options?: {onCheckpointReady?: (entryDir: string) => void},
+                options?: { onCheckpointReady?: (entryDir: string) => void },
             ) => {
                 expect(paths.deferCheckpointCleanup).toBe(true);
                 options?.onCheckpointReady?.(canceledEntryDir);
@@ -716,7 +716,7 @@ describe('closing a source document during scan cleanup', () => {
             throw new Error('Expected second scan cleanup to start');
         }
         await vi.waitFor(() => {
-            expect(service.getState(webContents, startedCommitted.jobId, owner)).toMatchObject({status: 'completed'});
+            expect(service.getState(webContents, startedCommitted.jobId, owner)).toMatchObject({ status: 'completed' });
         });
         expect(existsSync(canceledEntryDir)).toBe(false);
     });

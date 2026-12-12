@@ -1,4 +1,4 @@
-import {safeDecodeURIComponent} from '@app/utils/browserSafe';
+import { safeDecodeURIComponent } from '@app/utils/browserSafe';
 
 /**
  * First-party browser state cookies read by Nuxt SSR (`useCookie`) on the
@@ -94,13 +94,13 @@ export function writeBrowserInstallHintCookie(dismissed: boolean) {
  */
 export function parseBrowserCapabilitiesCookie(raw: string | null | undefined): IBrowserCapabilitiesCookieSnapshot {
     if (!raw || typeof raw !== 'string') {
-        return {...DEFAULT_BROWSER_CAPABILITIES};
+        return { ...DEFAULT_BROWSER_CAPABILITIES };
     }
     const decoded = safeDecodeURIComponent(raw);
     if (!decoded) {
-        return {...DEFAULT_BROWSER_CAPABILITIES};
+        return { ...DEFAULT_BROWSER_CAPABILITIES };
     }
-    const snapshot: IBrowserCapabilitiesCookieSnapshot = {...DEFAULT_BROWSER_CAPABILITIES};
+    const snapshot: IBrowserCapabilitiesCookieSnapshot = { ...DEFAULT_BROWSER_CAPABILITIES };
     for (const part of decoded.split(',')) {
         const [key, value] = part.split('=');
         if (key === 'ocr' && (value === '0' || value === '1')) {

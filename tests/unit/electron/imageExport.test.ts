@@ -5,17 +5,17 @@ import type * as TPdfLib from 'pdf-lib';
 import type * as TAtomicReplace from '@electron/utils/atomicReplace';
 import type * as TManagedScratch from '@electron/utils/managedScratchTemp';
 
-import {basename, dirname, join} from 'path';
-import {existsSync, readdirSync} from 'fs';
-import {chmod, copyFile, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile} from 'fs/promises';
+import { basename, dirname, join } from 'path';
+import { existsSync, readdirSync } from 'fs';
+import { chmod, copyFile, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'fs/promises';
 import type * as FsPromises from 'fs/promises';
 import UTIF from 'utif';
-import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
-import {decode as decodePng, encode as encodePng} from 'fast-png';
-import {addPngPhysicalResolution} from '@pdf-core/addPngPhysicalResolution';
-import {resolvePdfRasterDimensions} from '@pdf-core/popplerPageGeometry';
-import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
-import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
+import { getUnprovenNativeTerminationDetail, markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
+import { decode as decodePng, encode as encodePng } from 'fast-png';
+import { addPngPhysicalResolution } from '@pdf-core/addPngPhysicalResolution';
+import { resolvePdfRasterDimensions } from '@pdf-core/popplerPageGeometry';
+import type { TQpdfCommand } from '@pdf-core/qpdfCommands';
+import type { TDesktopPageOpsRequest } from '@contracts/desktopPdfPageOps';
 
 import {
     createStopPoint,
@@ -23,9 +23,9 @@ import {
     refuseCompletionAppend,
     restartAfterCrash,
 } from '@tests/unit/electron/helpers/crashedExportRestart';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({loadBrowserPdfDocument: vi.fn()}));
+vi.mock('@app/platform/browser-api/loadBrowserPdfDocument', () => ({ loadBrowserPdfDocument: vi.fn() }));
 
 interface IManagedScratchDir {
     path: string;
@@ -79,7 +79,7 @@ const mocks = vi.hoisted(() => ({
     nativeTiffCombineStarted: Promise.withResolvers<undefined>(),
     nativeTiffCombineBlock: false,
     nativeTiffCombineOverride: null as
-        ((options: {onTerminationProof?: ((proof: Promise<boolean>) => void) | undefined}) => Promise<never>) | null,
+        ((options: { onTerminationProof?: ((proof: Promise<boolean>) => void) | undefined }) => Promise<never>) | null,
     // Called once the native writer's temporary output exists; the writer then stops.
     nativeTiffCombineStopMidWrite: null as (() => Promise<boolean>) | null,
     pageSizeOverrides: {} as Record<
@@ -178,7 +178,7 @@ vi.mock('@electron/pdf/pdfDerivedView', async (importOriginal) => {
         createPdfDerivedView: (options: TViMockPdfDerivedView.ICreatePdfDerivedViewOptions) => mocks.createPdfDerivedView(options),
     };
 });
-vi.mock('@electron/native-tools/runNativeToolCommand', () => ({runNativeToolCommand: mocks.runCommand}));
+vi.mock('@electron/native-tools/runNativeToolCommand', () => ({ runNativeToolCommand: mocks.runCommand }));
 vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@electron/native-tools/pdfPageOpsWorkerClient')>()),
     runDesktopPageOpsWasm: (wasmPath: string, request: TDesktopPageOpsRequest, options?: unknown) =>
@@ -188,11 +188,14 @@ vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({
     resolveNativePageOpsPath: () => mocks.pdfPageOpsPath,
 }));
 vi.mock('@electron/native-tools/qpdfWasmWorkerClient', async () => {
-    const {buildQpdfCommandArgs} = await import('@pdf-core/qpdfCommands');
+    const { buildQpdfCommandArgs } = await import('@pdf-core/qpdfCommands');
     return {
         resolveDesktopQpdfPath: () => '/mock/qpdf',
         runDesktopQpdfWasm: (command: TQpdfCommand, options?: unknown) => {
-            const args = buildQpdfCommandArgs(command, {input: (path) => path, output: 'outputPath' in command ? command.outputPath : ''});
+            const args = buildQpdfCommandArgs(command, {
+                input: (path) => path,
+                output: 'outputPath' in command ? command.outputPath : '',
+            });
             mocks.qpdfCommandByArgs.set(args, command);
             return mocks.runCommand('/mock/qpdf', args, options);
         },
@@ -227,7 +230,7 @@ vi.mock('@electron/native-tools/pdfImageCombineHostClient', async () => {
                 await actual.writeFile(stagedPath, Buffer.from('partial-native-tiff'));
                 const continued = await mocks.nativeTiffCombineStopMidWrite();
                 if (!continued) {
-                    await actual.rm(stagedPath, {force: true});
+                    await actual.rm(stagedPath, { force: true });
                     throw new Error('mock host WASM TIFF fallback requested');
                 }
             }
@@ -241,7 +244,7 @@ vi.mock('@electron/native-tools/pdfImageCombineHostClient', async () => {
                         handleAbort();
                         return;
                     }
-                    options.signal?.addEventListener('abort', handleAbort, {once: true});
+                    options.signal?.addEventListener('abort', handleAbort, { once: true });
                 });
             }
             if (!mocks.syntheticNativeTiffCombine) {
@@ -283,7 +286,7 @@ vi.mock('@electron/resources/jobBroker', async (importOriginal) => {
         }),
     };
 });
-vi.mock('pdf-lib', () => ({PDFDocument: {load: vi.fn(async () => ({getPageCount: () => mocks.pdfPageCount}))}}));
+vi.mock('pdf-lib', () => ({ PDFDocument: { load: vi.fn(async () => ({ getPageCount: () => mocks.pdfPageCount })) } }));
 
 vi.mock('@electron/utils/createLogger', () => ({
     createLogger: () => ({
@@ -320,7 +323,7 @@ vi.mock('@electron/utils/managedScratchTemp', async (importOriginal) => ({
         }
     },
 }));
-vi.mock('@electron/file-access/documentFileWriteAtomic', () => ({copyFileAtomic: mocks.copyFileAtomic}));
+vi.mock('@electron/file-access/documentFileWriteAtomic', () => ({ copyFileAtomic: mocks.copyFileAtomic }));
 
 const {
     commitStagedFilePublications,
@@ -331,11 +334,11 @@ const {
     createStagedFilePublicationLedger,
     rollbackStagedFilePublications,
 } = await import('@electron/features/image-export/main/export');
-const {IMAGE_EXPORT_MAX_NETPBM_READ_BYTES} = await import('@electron/features/image-export/main/imageExportResourceLimits');
-const {buildOutputPathWithSuffix} = await import('@electron/utils/boundedPathComponent');
-const {resolveSuffixedOutputPathConflicts} = await import('@electron/features/image-export/main/imageExportPathPlanning');
-const {JobBroker} = await import('@electron/resources/jobBroker');
-const {buildMultiPageTiffOutputSuffixes} = await import('@pdf-core/imageExportFileName');
+const { IMAGE_EXPORT_MAX_NETPBM_READ_BYTES } = await import('@electron/features/image-export/main/imageExportResourceLimits');
+const { buildOutputPathWithSuffix } = await import('@electron/utils/boundedPathComponent');
+const { resolveSuffixedOutputPathConflicts } = await import('@electron/features/image-export/main/imageExportPathPlanning');
+const { JobBroker } = await import('@electron/resources/jobBroker');
+const { buildMultiPageTiffOutputSuffixes } = await import('@pdf-core/imageExportFileName');
 
 const realPdfLib = await vi.importActual<typeof TPdfLib>('pdf-lib');
 const realQpdfWasm = await vi.importActual<typeof import('@electron/native-tools/qpdfWasmWorkerClient')>(
@@ -360,9 +363,9 @@ function readRollbackOutcome(failure: unknown) {
     return errors.find((error): error is Error => error instanceof Error && error.name === 'ImageExportRollbackError')?.message;
 }
 
-const {installPageOpsQpdfTestLane} = await import('../../helpers/pageOpsQpdfTestLane');
+const { installPageOpsQpdfTestLane } = await import('../../helpers/pageOpsQpdfTestLane');
 installPageOpsQpdfTestLane();
-await Promise.allSettled([realQpdfWasm.runDesktopQpdfWasm({command: 'inspect', inspect: {kind: 'version'}})]);
+await Promise.allSettled([realQpdfWasm.runDesktopQpdfWasm({ command: 'inspect', inspect: { kind: 'version' } })]);
 
 function computePdftoppmRasterSize(args: string[]): IRenderedRasterSize {
     const scaleToIndex = args.indexOf('-scale-to');
@@ -391,7 +394,7 @@ describe('image export', () => {
     let tempDir = '';
 
     beforeEach(async () => {
-        await mkdir(join(process.cwd(), '.devkit'), {recursive: true});
+        await mkdir(join(process.cwd(), '.devkit'), { recursive: true });
         tempDir = await mkdtemp(join(process.cwd(), '.devkit', 'image-export-test-'));
         mocks.runCommand.mockReset();
         mocks.runPageOps.mockReset();
@@ -466,7 +469,7 @@ describe('image export', () => {
         );
         mocks.openPdfRasterJob.mockImplementation(async (options: TViMockPdfRasterHost.IOpenPdfRasterJobOptions) => {
             if (options.signal?.aborted) {
-                throw Object.assign(new Error('The operation was aborted'), {name: 'AbortError'});
+                throw Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
             }
             mocks.rasterJobOpens.push(options);
             const stagedDir = await mkdtemp(join(options.scratchRoot ?? tempDir, 'mock-raster-staged-'));
@@ -483,10 +486,10 @@ describe('image export', () => {
                 rendererStartTime: 'mock-start',
                 engineIdentity: 'pdfjs-mock',
                 stagedDir,
-                sourceWitness: {dev: '1', ino: '1', size: '16', mtimeNs: '1'},
+                sourceWitness: { dev: '1', ino: '1', size: '16', mtimeNs: '1' },
                 renderPage: async (request: TViMockPdfRasterHost.IPdfRasterPageRequest) => {
                     if (options.signal?.aborted || request.signal?.aborted) {
-                        throw Object.assign(new Error('The operation was aborted'), {name: 'AbortError'});
+                        throw Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
                     }
                     mocks.rasterPageRequests.push(request);
                     mocks.requestedRenderDpis.push(request.dpi);
@@ -499,7 +502,7 @@ describe('image export', () => {
                         },
                         request.dpi,
                     );
-                    mocks.renderedRasterSizes.push({width: dims.widthPx, height: dims.heightPx});
+                    mocks.renderedRasterSizes.push({ width: dims.widthPx, height: dims.heightPx });
                     seq += 1;
                     const outPath = join(stagedDir, `page-${request.page}.ppm`);
                     const bytes = Buffer.concat([Buffer.from('P6\n1 1\n255\n'), Buffer.from([request.page & 0xff, 0, 0])]);
@@ -536,12 +539,12 @@ describe('image export', () => {
                     closeDurationMs: 1,
                     terminationProven: closed ? true : null,
                 }),
-                close: async (closeOptions?: {keepStagedOutputs?: boolean}) => {
+                close: async (closeOptions?: { keepStagedOutputs?: boolean }) => {
                     closed = true;
                     proof.resolve(true);
                     let scratchRemoved = false;
                     if (closeOptions?.keepStagedOutputs === false) {
-                        await rm(stagedDir, {recursive: true, force: true}).catch(() => undefined);
+                        await rm(stagedDir, { recursive: true, force: true }).catch(() => undefined);
                         scratchRemoved = true;
                     }
                     return {
@@ -552,7 +555,7 @@ describe('image export', () => {
                     };
                 },
                 cleanupStagedOutputs: async () => {
-                    await rm(stagedDir, {recursive: true, force: true}).catch(() => undefined);
+                    await rm(stagedDir, { recursive: true, force: true }).catch(() => undefined);
                 },
             };
         });
@@ -567,8 +570,8 @@ describe('image export', () => {
                 kind: options.kind,
                 path: stagedPath,
                 stageDir,
-                witness: {dev: '1', ino: '2', size: '16', mtimeNs: '1'},
-                sourceWitness: options.sourceWitness ?? {dev: '1', ino: '1', size: '16', mtimeNs: '1'},
+                witness: { dev: '1', ino: '2', size: '16', mtimeNs: '1' },
+                sourceWitness: options.sourceWitness ?? { dev: '1', ino: '1', size: '16', mtimeNs: '1' },
                 assertCurrent: async () => undefined,
                 trackConsumerTerminationProof: (proof: Promise<boolean>) => {
                     consumerProofs.push(proof);
@@ -579,8 +582,8 @@ describe('image export', () => {
                         const detail = 'Derived view consumer exit not proven';
                         throw markUnprovenNativeTermination(new Error(detail), detail);
                     }
-                    await rm(stageDir, {recursive: true, force: true}).catch(() => undefined);
-                    return {removed: true, terminationProven: true};
+                    await rm(stageDir, { recursive: true, force: true }).catch(() => undefined);
+                    return { removed: true, terminationProven: true };
                 },
             };
         });
@@ -642,7 +645,7 @@ describe('image export', () => {
         });
         mocks.rename.mockImplementation(async (sourcePath: string, targetPath: string) => {
             await writeFile(targetPath, await readFile(sourcePath));
-            await rm(sourcePath, {force: true});
+            await rm(sourcePath, { force: true });
         });
         mocks.atomicReplace.mockImplementation(async (sourcePath: string, targetPath: string) => {
             await realFs.rename(sourcePath, targetPath);
@@ -679,35 +682,37 @@ describe('image export', () => {
                             mediaYPoints: overriddenSize?.mediaYPoints ?? 0,
                             mediaWidthPoints: overriddenSize?.mediaWidthPoints ?? widthPoints,
                             mediaHeightPoints: overriddenSize?.mediaHeightPoints ?? heightPoints,
-                            ...(overriddenSize?.cropXPoints === undefined ? {} : {cropXPoints: overriddenSize.cropXPoints}),
-                            ...(overriddenSize?.cropYPoints === undefined ? {} : {cropYPoints: overriddenSize.cropYPoints}),
-                            ...(overriddenSize?.cropWidthPoints === undefined ? {} : {cropWidthPoints: overriddenSize.cropWidthPoints}),
-                            ...(overriddenSize?.cropHeightPoints === undefined ? {} : {cropHeightPoints: overriddenSize.cropHeightPoints}),
-                            ...(overriddenSize?.renderBox === undefined ? {} : {renderBox: overriddenSize.renderBox}),
+                            ...(overriddenSize?.cropXPoints === undefined ? {} : { cropXPoints: overriddenSize.cropXPoints }),
+                            ...(overriddenSize?.cropYPoints === undefined ? {} : { cropYPoints: overriddenSize.cropYPoints }),
+                            ...(overriddenSize?.cropWidthPoints === undefined ? {} : { cropWidthPoints: overriddenSize.cropWidthPoints }),
+                            ...(overriddenSize?.cropHeightPoints === undefined
+                                ? {}
+                                : { cropHeightPoints: overriddenSize.cropHeightPoints }),
+                            ...(overriddenSize?.renderBox === undefined ? {} : { renderBox: overriddenSize.renderBox }),
                             rotation: overriddenSize?.rotation ?? 0,
                             userUnit: overriddenSize?.userUnit ?? 1,
                         });
                     }
-                    lines.push(JSON.stringify({chunkIndex, firstPageNumber: first, pages}));
+                    lines.push(JSON.stringify({ chunkIndex, firstPageNumber: first, pages }));
                 }
                 await realFs.writeFile(outputPath, `${lines.join('\n')}\n`, 'utf8');
-                return {written: true};
+                return { written: true };
             }
 
             if (request.kind === 'closeScanCleanupSession') {
-                return {closed: true};
+                return { closed: true };
             }
             if (request.kind === 'inspectScanCleanupPdf') {
-                const {selector} = request;
+                const { selector } = request;
                 let requestedPages: number[];
                 if (selector.kind === 'pages') {
                     requestedPages = [...selector.pages];
                 } else if (selector.kind === 'range') {
                     const first = Math.max(1, selector.first);
                     const last = Math.min(mocks.pdfPageCount, selector.last);
-                    requestedPages = Array.from({length: Math.max(0, last - first + 1)}, (_, index) => first + index);
+                    requestedPages = Array.from({ length: Math.max(0, last - first + 1) }, (_, index) => first + index);
                 } else {
-                    requestedPages = Array.from({length: mocks.pdfPageCount}, (_, index) => index + 1);
+                    requestedPages = Array.from({ length: mocks.pdfPageCount }, (_, index) => index + 1);
                 }
                 return {
                     pageCount: mocks.pdfPageCount,
@@ -739,7 +744,7 @@ describe('image export', () => {
 
             throw new Error(`Unexpected PageOps request: ${request.kind}`);
         });
-        mocks.runCommand.mockImplementation(async (command: string, args: string[], options?: {onStdout?: (chunk: string) => void}) => {
+        mocks.runCommand.mockImplementation(async (command: string, args: string[], options?: { onStdout?: (chunk: string) => void }) => {
             if (command === '/mock/qpdf' && args[0] === '--show-npages') {
                 return {
                     stdout: String(mocks.pdfPageCount),
@@ -835,7 +840,7 @@ describe('image export', () => {
 
     afterEach(async () => {
         if (tempDir) {
-            expect(mocks.managedScratchDirs.every(({path}) => !existsSync(path))).toBe(true);
+            expect(mocks.managedScratchDirs.every(({ path }) => !existsSync(path))).toBe(true);
             await rm(tempDir, {
                 recursive: true,
                 force: true,
@@ -899,7 +904,7 @@ describe('image export', () => {
         mocks.nativeTiffCombineBlock = true;
         const controller = new AbortController();
         const outputPath = join(tempDir, 'combine-canceled.tiff');
-        const exportPromise = exportPdfAsMultiPageTiff('/tmp/input.pdf', outputPath, {signal: controller.signal});
+        const exportPromise = exportPdfAsMultiPageTiff('/tmp/input.pdf', outputPath, { signal: controller.signal });
 
         await mocks.nativeTiffCombineStarted.promise;
         controller.abort(new DOMException('combine canceled', 'AbortError'));
@@ -919,7 +924,7 @@ describe('image export', () => {
         mocks.atomicReplace.mockImplementation(realAtomicReplace.atomicReplace);
         mocks.rename.mockImplementation(async (sourcePath: string, targetPath: string) => {
             if (dirname(sourcePath) !== dirname(targetPath)) {
-                throw Object.assign(new Error('Cross-device link'), {code: 'EXDEV'});
+                throw Object.assign(new Error('Cross-device link'), { code: 'EXDEV' });
             }
             await realFs.rename(sourcePath, targetPath);
         });
@@ -944,7 +949,7 @@ describe('image export', () => {
         });
         const outputPath = join(tempDir, 'canceled-after-first-part.tiff');
 
-        await expect(exportPdfAsMultiPageTiff('/tmp/input.pdf', outputPath, {signal: controller.signal})).rejects.toThrow(
+        await expect(exportPdfAsMultiPageTiff('/tmp/input.pdf', outputPath, { signal: controller.signal })).rejects.toThrow(
             'The operation was aborted',
         );
 
@@ -1040,7 +1045,7 @@ describe('image export', () => {
             await expect(
                 exportPdfPagesAsImages('/tmp/input.pdf', outputPath, {
                     pageNumbers: [2],
-                    scratch: {using: (prefix, run) => realManagedScratch.usingManagedScratchScope(prefix, appTempRoot, run)},
+                    scratch: { using: (prefix, run) => realManagedScratch.usingManagedScratchScope(prefix, appTempRoot, run) },
                 }),
             ).rejects.toThrow(`${probeKind} timed out`);
 
@@ -1105,7 +1110,7 @@ describe('image export', () => {
         let stagedIndex = 0;
         mocks.makeSiblingTempPath.mockImplementation(() => join(tempDir, `.staged-${++stagedIndex}.tmp`));
         const template = join(tempDir, `${stem}.png`);
-        const existingPaths = Array.from({length: 7}, (_, index) =>
+        const existingPaths = Array.from({ length: 7 }, (_, index) =>
             buildOutputPathWithSuffix(template, `-${String(index + 1).padStart(3, '0')}`),
         );
         await Promise.all(existingPaths.map((path) => writeFile(path, 'existing image')));
@@ -1318,8 +1323,8 @@ describe('image export', () => {
     });
 
     it('renders a real PDF through the export service and decodes every long-name page output', async () => {
-        const {PDFDocument, rgb} = realPdfLib;
-        const {createCanvas, DOMMatrix, ImageData, Path2D} = await import('@napi-rs/canvas');
+        const { PDFDocument, rgb } = realPdfLib;
+        const { createCanvas, DOMMatrix, ImageData, Path2D } = await import('@napi-rs/canvas');
         vi.stubGlobal('DOMMatrix', DOMMatrix);
         vi.stubGlobal('ImageData', ImageData);
         vi.stubGlobal('Path2D', Path2D);
@@ -1339,7 +1344,7 @@ describe('image export', () => {
             const proof = Promise.withResolvers<boolean>();
             options.brokerRun?.onTerminationProof(proof.promise);
             const pdfBytes = await realFs.readFile(options.sourcePath);
-            const loadingTask = pdfjs.getDocument({data: new Uint8Array(pdfBytes), useSystemFonts: true});
+            const loadingTask = pdfjs.getDocument({ data: new Uint8Array(pdfBytes), useSystemFonts: true });
             const doc = await loadingTask.promise;
             let seq = 0;
             return {
@@ -1350,7 +1355,7 @@ describe('image export', () => {
                 rendererStartTime: 'real',
                 engineIdentity: 'pdfjs-node',
                 stagedDir,
-                sourceWitness: {dev: '1', ino: '1', size: String(pdfBytes.byteLength), mtimeNs: '1'},
+                sourceWitness: { dev: '1', ino: '1', size: String(pdfBytes.byteLength), mtimeNs: '1' },
                 renderPage: async (request: TViMockPdfRasterHost.IPdfRasterPageRequest) => {
                     const dims = resolvePdfRasterDimensions(
                         {
@@ -1362,12 +1367,12 @@ describe('image export', () => {
                         request.dpi,
                     );
                     const pdfPage = await doc.getPage(request.page);
-                    const viewport = pdfPage.getViewport({scale: (request.dpi * request.userUnit) / 72, rotation: request.rotation});
+                    const viewport = pdfPage.getViewport({ scale: (request.dpi * request.userUnit) / 72, rotation: request.rotation });
                     const canvas = createCanvas(dims.widthPx, dims.heightPx);
                     const ctx = canvas.getContext('2d');
                     ctx.fillStyle = '#ffffff';
                     ctx.fillRect(0, 0, dims.widthPx, dims.heightPx);
-                    await pdfPage.render({canvas: null, canvasContext: ctx as never, viewport}).promise;
+                    await pdfPage.render({ canvas: null, canvasContext: ctx as never, viewport }).promise;
                     const rgba = ctx.getImageData(0, 0, dims.widthPx, dims.heightPx).data;
                     const header = Buffer.from(`P6\n${dims.widthPx} ${dims.heightPx}\n255\n`, 'ascii');
                     const rgbBuf = Buffer.allocUnsafe(dims.widthPx * dims.heightPx * 3);
@@ -1415,20 +1420,20 @@ describe('image export', () => {
                 close: async () => {
                     await loadingTask.destroy().catch(() => undefined);
                     proof.resolve(true);
-                    return {terminationProven: true, closeDurationMs: 1, scratchRemoved: false, stagedDir};
+                    return { terminationProven: true, closeDurationMs: 1, scratchRemoved: false, stagedDir };
                 },
                 cleanupStagedOutputs: async () => {
-                    await rm(stagedDir, {recursive: true, force: true}).catch(() => undefined);
+                    await rm(stagedDir, { recursive: true, force: true }).catch(() => undefined);
                 },
             };
         });
-        mocks.runPageOps.mockImplementation((_wasmPath: string, request: TDesktopPageOpsRequest, options?: {signal?: AbortSignal}) => {
+        mocks.runPageOps.mockImplementation((_wasmPath: string, request: TDesktopPageOpsRequest, options?: { signal?: AbortSignal }) => {
             const wasmPath = realPageOpsHost.resolvePdfPageOpsWasmPath();
             if (!wasmPath) {
                 throw new Error('Expected evb-pdf-page-ops.wasm for real-PDF image export test');
             }
             return realPageOpsWorkerClient.runDesktopPageOpsWasm(wasmPath, request, {
-                ...(options?.signal === undefined ? {} : {signal: options.signal}),
+                ...(options?.signal === undefined ? {} : { signal: options.signal }),
             });
         });
         mocks.runCommand.mockImplementation(
@@ -1443,7 +1448,7 @@ describe('image export', () => {
             ) => {
                 if (command === '/mock/qpdf') {
                     const result = await realQpdfWasm.runDesktopQpdfWasm(mocks.qpdfCommandByArgs.get(args)!, {
-                        ...(options?.signal === undefined ? {} : {signal: options.signal}),
+                        ...(options?.signal === undefined ? {} : { signal: options.signal }),
                     });
                     options?.onStdout?.(result.stdout);
                     return result;
@@ -1498,7 +1503,7 @@ describe('image export', () => {
         mocks.renderPageCount = 1;
         mocks.pdfPageCount = 1;
         mocks.nativeImageCombinePath = '/wasm/evb-pdf-image-combine-host.wasm';
-        mocks.hostConvertImage.mockImplementationOnce(async (options: {outputPath: string}) => {
+        mocks.hostConvertImage.mockImplementationOnce(async (options: { outputPath: string }) => {
             // The encoder timed out and its worker was not proven dead, so it
             // may still be writing the PNG the JavaScript encoder would reuse.
             await writeFile(options.outputPath, 'late-native-png');
@@ -1512,11 +1517,11 @@ describe('image export', () => {
 
         await expect(exportPdfPagesAsImages('/tmp/input.pdf', outputPath)).rejects.toThrow('timed out');
         expect(existsSync(outputPath)).toBe(false);
-        const retained = mocks.managedScratchDirs.filter(({path}) => existsSync(path));
+        const retained = mocks.managedScratchDirs.filter(({ path }) => existsSync(path));
         expect(retained).not.toHaveLength(0);
-        const files = (await Promise.all(retained.map(({path}) => readdir(path, {recursive: true})))).flat().map(String);
+        const files = (await Promise.all(retained.map(({ path }) => readdir(path, { recursive: true })))).flat().map(String);
         expect(files.some((name) => name.endsWith('.ppm'))).toBe(true);
-        for (const {path} of retained) {
+        for (const { path } of retained) {
             // The native seam is mocked and has no live writer. Reclaim only
             // after asserting that the real export owner retained its input.
             await rm(path, {
@@ -1544,13 +1549,13 @@ describe('image export', () => {
     it.each(['NativeToolBuildMismatchError', 'AbortError', 'Error'])(
         'propagates a proven-dead %s from the shared PNG converter and removes its partial output',
         async (name) => {
-            const {convertRenderedPpmToImage} = await import('@electron/features/image-export/main/export');
+            const { convertRenderedPpmToImage } = await import('@electron/features/image-export/main/export');
             mocks.nativeImageCombinePath = '/wasm/evb-pdf-image-combine-host.wasm';
             const input = join(tempDir, 'native-owned.ppm');
             const output = join(tempDir, 'native-owned.png');
             const original = Buffer.concat([Buffer.from('P6\n1 1\n255\n'), Buffer.from([17, 33, 55])]);
             await writeFile(input, original);
-            const failure = Object.assign(new Error(name), {name});
+            const failure = Object.assign(new Error(name), { name });
             mocks.hostConvertImage.mockImplementationOnce(async () => {
                 await writeFile(output, 'native partial output');
                 throw failure;
@@ -1564,7 +1569,7 @@ describe('image export', () => {
     it('keeps an existing image target when EXDEV atomic replacement fails', async () => {
         mocks.renderPageCount = 1;
         mocks.pdfPageCount = 1;
-        mocks.rename.mockRejectedValue(Object.assign(new Error('Cross-device link'), {code: 'EXDEV'}));
+        mocks.rename.mockRejectedValue(Object.assign(new Error('Cross-device link'), { code: 'EXDEV' }));
         mocks.atomicReplace.mockRejectedValue(new Error('replace failed'));
 
         const outputPath = join(tempDir, 'existing.png');
@@ -1793,7 +1798,7 @@ describe('image export', () => {
 
         await expect(
             exportPdfAsMultiPageTiff('/tmp/input.pdf', outputPath, {
-                scratch: {using: (prefix, run) => realManagedScratch.usingManagedScratchScope(prefix, appTempRoot, run)},
+                scratch: { using: (prefix, run) => realManagedScratch.usingManagedScratchScope(prefix, appTempRoot, run) },
             }),
         ).rejects.toThrow('native TIFF writer timed out');
 
@@ -1812,7 +1817,7 @@ describe('image export', () => {
         await writeFile(join(tempDir, 'unrelated.tmp'), 'keep');
         // The hook never settles, so the export stops there as a killed process would.
         const publish = createStopPoint();
-        void exportPdfPagesAsImages('/tmp/input.pdf', outputPath, {beforePublish: publish.stop});
+        void exportPdfPagesAsImages('/tmp/input.pdf', outputPath, { beforePublish: publish.stop });
         await publish.reached;
         expect(listStagedNames(tempDir)).toHaveLength(2);
 
@@ -2095,7 +2100,7 @@ describe('image export', () => {
 
     it('keeps a replaced target, its backup and the record when the backup line is corrupt, on the next start', async () => {
         const appTempRoot = join(tempDir, 'app-temp');
-        const {first, second, recordPath} = await crashAfterFirstReplacement(appTempRoot);
+        const { first, second, recordPath } = await crashAfterFirstReplacement(appTempRoot);
         const lines = (await readFile(recordPath, 'utf8')).split('\n');
         const firstBackupLine = lines.findIndex((line) => line.includes('"kind":"backup"') && JSON.parse(line).target === first);
         expect(firstBackupLine).toBeGreaterThanOrEqual(0);
@@ -2144,7 +2149,7 @@ describe('image export', () => {
 
     it('keeps a target replaced after the crash and puts its original beside it under a free name, on the next start', async () => {
         const appTempRoot = join(tempDir, 'app-temp');
-        const {first, second} = await crashAfterFirstReplacement(appTempRoot);
+        const { first, second } = await crashAfterFirstReplacement(appTempRoot);
         await writeFile(join(tempDir, 'first (original).png'), 'own file');
         await writeFile(join(tempDir, 'saved'), 'saved-after-crash');
         await realFs.rename(join(tempDir, 'saved'), first);
@@ -2161,7 +2166,7 @@ describe('image export', () => {
     it('keeps the original of a changed target with a name at the filename limit beside it, on the next start', async () => {
         const appTempRoot = join(tempDir, 'app-temp');
         // 122 Cyrillic letters: 248 bytes with ".png", so " (original)" must shorten the stem.
-        const {first, second} = await crashAfterFirstReplacement(appTempRoot, `${'б'.repeat(122)}.png`);
+        const { first, second } = await crashAfterFirstReplacement(appTempRoot, `${'б'.repeat(122)}.png`);
         await writeFile(join(tempDir, 'saved'), 'saved-after-crash');
         await realFs.rename(join(tempDir, 'saved'), first);
 
@@ -2193,11 +2198,11 @@ describe('image export', () => {
                 const result = await realQpdfWasm.runDesktopQpdfWasm(mocks.qpdfCommandByArgs.get(args)!);
                 const subset = args.at(-1)!;
                 expect((await realPdfLib.PDFDocument.load(await readFile(subset))).getPageCount()).toBe(1);
-                const pages = await realQpdfWasm.runDesktopQpdfWasm({command: 'inspect', inspect: {kind: 'pages', inputPath: subset}});
+                const pages = await realQpdfWasm.runDesktopQpdfWasm({ command: 'inspect', inspect: { kind: 'pages', inputPath: subset } });
                 const content = /content:\s+(\d+) (\d+) R/u.exec(pages.stdout)!;
                 const stream = await realQpdfWasm.runDesktopQpdfWasm({
                     command: 'inspect',
-                    inspect: {kind: 'object', inputPath: subset, objectNumber: content[1]!, generation: content[2]!, stream: 'filtered'},
+                    inspect: { kind: 'object', inputPath: subset, objectNumber: content[1]!, generation: content[2]!, stream: 'filtered' },
                 });
                 expect(stream.stdout.toUpperCase()).toContain(Buffer.from('EXACT_EXPORT_SENTINEL').toString('hex').toUpperCase());
                 subsetVerified = true;
@@ -2206,7 +2211,7 @@ describe('image export', () => {
             return defaultRun(command, args, options);
         });
         const output = join(tempDir, 'published.png');
-        await expect(exportPdfPagesAsImages(source, output, {pageNumbers: [1]})).resolves.toEqual([output]);
+        await expect(exportPdfPagesAsImages(source, output, { pageNumbers: [1] })).resolves.toEqual([output]);
         expect(subsetVerified).toBe(true);
         expect((await readFile(output)).length).toBeGreaterThan(0);
         for (const scope of mocks.managedScratchDirs) {
@@ -2252,7 +2257,7 @@ describe('image export', () => {
             await realFs.rename(sourcePath, targetPath);
         });
 
-        await expect(rollbackStagedFilePublications(ledger)).rejects.toMatchObject({name: 'ImageExportRollbackError'});
+        await expect(rollbackStagedFilePublications(ledger)).rejects.toMatchObject({ name: 'ImageExportRollbackError' });
         expect(ledger.promotedFiles.map((entry) => entry.targetPath)).toEqual([targets[0], targets[2]]);
         expect(await readFile(targets[1]!, 'utf8')).toBe('original-1');
         expect(await readFile(targets[3]!, 'utf8')).toBe('original-3');
@@ -2443,12 +2448,12 @@ describe('image export', () => {
         const page2Started = Promise.withResolvers<void>();
         let page2SettledBeforeReject = false;
 
-        mocks.hostConvertImage.mockImplementation(async (options: {inputPath: string; signal?: AbortSignal}) => {
+        mocks.hostConvertImage.mockImplementation(async (options: { inputPath: string; signal?: AbortSignal }) => {
             const inputPath = options.inputPath;
             startedInputs.push(basename(inputPath));
             if (inputPath.endsWith('page-1.ppm')) {
                 await page2Started.promise;
-                throw Object.assign(new Error('page 1 build mismatch'), {name: 'NativeToolBuildMismatchError'});
+                throw Object.assign(new Error('page 1 build mismatch'), { name: 'NativeToolBuildMismatchError' });
             }
             // Page 2 stays active until aborted by page 1's failure, then ends with unproven termination.
             page2Started.resolve();
@@ -2457,7 +2462,7 @@ describe('image export', () => {
                     resolve();
                     return;
                 }
-                options.signal?.addEventListener('abort', () => resolve(), {once: true});
+                options.signal?.addEventListener('abort', () => resolve(), { once: true });
             });
             await Promise.resolve();
             page2SettledBeforeReject = true;
@@ -2472,9 +2477,9 @@ describe('image export', () => {
         expect(page2SettledBeforeReject).toBe(true);
         expect(startedInputs.sort()).toEqual(['page-1.ppm', 'page-2.ppm']);
         // Unproven termination from sibling page 2 must preserve scratch directory.
-        const retained = mocks.managedScratchDirs.filter(({path}) => existsSync(path));
+        const retained = mocks.managedScratchDirs.filter(({ path }) => existsSync(path));
         expect(retained.length).toBeGreaterThan(0);
-        for (const {path} of retained) {
+        for (const { path } of retained) {
             await rm(path, {
                 recursive: true,
                 force: true,
@@ -2493,7 +2498,7 @@ describe('image export', () => {
         let capturedP6Path = '';
         let p6ExistedDuringHostCall = false;
         mocks.hostConvertImage.mockImplementationOnce(
-            async (options: {inputPath: string; outputPath: string; onTerminationProof?: (p: Promise<boolean>) => void}) => {
+            async (options: { inputPath: string; outputPath: string; onTerminationProof?: (p: Promise<boolean>) => void }) => {
                 capturedP6Path = options.inputPath;
                 p6ExistedDuringHostCall = existsSync(options.inputPath);
                 options.onTerminationProof?.(Promise.resolve(true));
@@ -2518,7 +2523,7 @@ describe('image export', () => {
         expect(capturedP6Path).not.toBe('');
         expect(p6ExistedDuringHostCall).toBe(true);
         expect(existsSync(shortWriteTarget)).toBe(false);
-        expect(mocks.broker!.getSnapshot()).toMatchObject({active: 0, queued: 0});
+        expect(mocks.broker!.getSnapshot()).toMatchObject({ active: 0, queued: 0 });
 
         // 2. Wasm conversion failure rejects directly without invoking JS fallback.
         mocks.hostConvertImage.mockRejectedValueOnce(new Error('Wasm PNG encode failed'));

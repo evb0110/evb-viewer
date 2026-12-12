@@ -1,4 +1,4 @@
-import {createHash} from 'node:crypto';
+import { createHash } from 'node:crypto';
 
 const ORIGINAL_FILE_FINGERPRINT_VERSION = 'sha256-full-v1';
 

@@ -1,5 +1,5 @@
-import type {TWorkspaceUndoSource} from '@app/types/workspaceUndoSource';
-import type {IWorkspaceCommandRegistration} from '@app/types/workspaceCommand';
+import type { TWorkspaceUndoSource } from '@app/types/workspaceUndoSource';
+import type { IWorkspaceCommandRegistration } from '@app/types/workspaceCommand';
 
 interface IWorkspaceCommand {
     readonly source: TWorkspaceUndoSource;

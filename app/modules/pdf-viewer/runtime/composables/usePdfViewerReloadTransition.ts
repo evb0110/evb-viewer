@@ -1,4 +1,4 @@
-import {BrowserLogger} from '@app/utils/browserLogger';
+import { BrowserLogger } from '@app/utils/browserLogger';
 
 interface IUsePdfViewerReloadTransitionOptions {
     summarizeViewerStateForLog?: () => unknown;

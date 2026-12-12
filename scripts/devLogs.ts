@@ -1,9 +1,9 @@
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {existsSync, readFileSync, watchFile} from 'node:fs';
-import {pathToFileURL} from 'node:url';
-import {join} from 'node:path';
-import {projectRoot} from '@scripts/electron-run/projectRoot';
-import {electronFileLogDir, validateSessionName} from '@scripts/electron-run/electronRunSessionPaths';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { existsSync, readFileSync, watchFile } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { join } from 'node:path';
+import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { electronFileLogDir, validateSessionName } from '@scripts/electron-run/electronRunSessionPaths';
 import {
     APP_LOG_FILE_NAME,
     decodeLogRecord,
@@ -13,7 +13,7 @@ import {
     type ILogRecord,
     type TLogLevel,
 } from '@contracts/logRecord';
-import {formatTerminalLogRecord} from '@scripts/electron-run/terminalLog';
+import { formatTerminalLogRecord } from '@scripts/electron-run/terminalLog';
 
 interface IDevLogsOptions {
     follow: boolean;
@@ -167,7 +167,7 @@ export function formatAppLogText(
         if (!record || !matchesAppLogFilter(record, options)) {
             continue;
         }
-        lines.push(options.json ? line.trim() : formatTerminalLogRecord(record, {color: options.color ?? false}));
+        lines.push(options.json ? line.trim() : formatTerminalLogRecord(record, { color: options.color ?? false }));
     }
     const tailLines = options.tailLines ?? 0;
     return (tailLines > 0 && lines.length > tailLines ? lines.slice(-tailLines) : lines).join('\n');
@@ -194,7 +194,7 @@ function runAppLogs(options: IDevLogsOptions) {
     if (!options.follow) {
         return;
     }
-    watchFile(logFile, {interval: 250}, (current) => {
+    watchFile(logFile, { interval: 250 }, (current) => {
         if (current.size < offset) {
             // Rotated: continue from the start of the new file.
             offset = 0;
@@ -279,7 +279,7 @@ export function runDevLogs(args = process.argv.slice(2)) {
         return;
     }
 
-    watchFile(sessionLogFile, {interval: 250}, (current) => {
+    watchFile(sessionLogFile, { interval: 250 }, (current) => {
         if (current.size < offset) {
             offset = 0;
         }

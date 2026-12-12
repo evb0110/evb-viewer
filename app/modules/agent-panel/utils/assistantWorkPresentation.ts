@@ -1,4 +1,4 @@
-import type {IAssistantItem, TAssistantItemStatus} from '@contracts/assistant';
+import type { IAssistantItem, TAssistantItemStatus } from '@contracts/assistant';
 
 /*
  * Work-row presentation, adapted from T3 Code

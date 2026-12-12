@@ -1,28 +1,28 @@
-import {createHash, randomUUID} from 'node:crypto';
-import {execFileSync} from 'node:child_process';
-import {mkdir, mkdtemp, readFile, rm, symlink, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi} from 'vitest';
-import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
-import {computed, ref, shallowRef, type Ref} from 'vue';
-import type {TOpenPath} from '@electron/file-access/openPathCapabilities';
-import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
-import {isQpdfSuccessExitCode, QPDF_SUCCESS_EXIT_CODES} from '@pdf-core/qpdfCommands';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import type {TDesktopPageOpsMutations} from '@contracts/desktopPdfPageOps';
-import {analyzePdfConformancePath} from '@electron/features/documents/main/pdfConformancePathAnalysis';
-import type {IDocumentSessionState} from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
-import {createDocumentConformance} from '@app/modules/workspace-shell/composables/document-session/createDocumentConformance';
-import {createDocumentPersistence} from '@app/modules/workspace-shell/composables/document-session/createDocumentPersistence';
-import {BrowserDocumentStore} from '@app/platform/browserDocumentStore';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
-import {MemoryStorage} from '@tests/unit/app/platform/browserPlatformTestDoubles';
-import type {TTranslateFn} from '@i18n-app';
+import { createHash, randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
+import { computed, ref, shallowRef, type Ref } from 'vue';
+import type { TOpenPath } from '@electron/file-access/openPathCapabilities';
+import { requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken, type TDocumentRevisionToken } from '@contracts/documentRevision';
+import { isQpdfSuccessExitCode, QPDF_SUCCESS_EXIT_CODES } from '@pdf-core/qpdfCommands';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
+import { shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { runDesktopQpdfWasm, shutdownQpdfWasmWorkers } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import type { TDesktopPageOpsMutations } from '@contracts/desktopPdfPageOps';
+import { analyzePdfConformancePath } from '@electron/features/documents/main/pdfConformancePathAnalysis';
+import type { IDocumentSessionState } from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
+import { createDocumentConformance } from '@app/modules/workspace-shell/composables/document-session/createDocumentConformance';
+import { createDocumentPersistence } from '@app/modules/workspace-shell/composables/document-session/createDocumentPersistence';
+import { BrowserDocumentStore } from '@app/platform/browserDocumentStore';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { MemoryStorage } from '@tests/unit/app/platform/browserPlatformTestDoubles';
+import type { TTranslateFn } from '@i18n-app';
 import type * as TBrowserDocumentStore from '@app/platform/browserDocumentStore';
 import type * as TBrowserWindowTabs from '@app/platform/browserWindowTabs';
 
@@ -55,7 +55,7 @@ const platformMocks = vi.hoisted(() => ({
         createWorkingCopyFromPath: vi.fn(),
         cleanupFile: vi.fn(async () => undefined),
     },
-    browserStore: {current: null as BrowserDocumentStore | null},
+    browserStore: { current: null as BrowserDocumentStore | null },
 }));
 
 const platformApi = createElectronPlatformApiFixture({
@@ -65,13 +65,13 @@ const platformApi = createElectronPlatformApiFixture({
 });
 
 vi.mock('electron', () => ({
-    app: {getPath: vi.fn(() => tempRoot)},
-    webContents: {fromId: vi.fn(() => undefined)},
+    app: { getPath: vi.fn(() => tempRoot) },
+    webContents: { fromId: vi.fn(() => undefined) },
 }));
 vi.mock('@app/modules/pdf-viewer/public', () => ({
     isPathPdfSource: (source: unknown) => typeof source === 'object' && source !== null && 'kind' in source && source.kind === 'path',
 }));
-vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => platformApi}));
+vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
 vi.mock('@app/platform/browserDocumentStore', async (importOriginal) => {
     const actual = await importOriginal<typeof TBrowserDocumentStore>();
     return {
@@ -85,21 +85,21 @@ vi.mock('@app/platform/browserDocumentStore', async (importOriginal) => {
 vi.mock('@app/platform/browserWindowTabs', async (importOriginal) => ({
     ...(await importOriginal<typeof TBrowserWindowTabs>()),
     reserveBrowserDocumentWorkingCopy: async (fileName: string) => {
-        const {createBrowserDocumentRef} = await import('@app/platform/browser/browserDocumentRefs');
+        const { createBrowserDocumentRef } = await import('@app/platform/browser/browserDocumentRefs');
         return createBrowserDocumentRef(fileName);
     },
     retireBrowserDocumentWorkingCopy: async () => {},
 }));
 
 const store = await import('@electron/file-access/documentStore');
-const {openFileAsDocument} = await import('@electron/features/documents/main/documentWorkingCopyHandlers');
-const {savePdfAs} = await import('@electron/features/documents/main/documentSave.service');
-const {getAppTempDirPath} = await import('@electron/utils/appTempDir');
-const {resetPathValidatorCachesForTests} = await import('@electron/utils/pathValidator');
-const {openDocumentPaths} = await import('@app/platform/browser-api/browserWorkingCopyService');
+const { openFileAsDocument } = await import('@electron/features/documents/main/documentWorkingCopyHandlers');
+const { savePdfAs } = await import('@electron/features/documents/main/documentSave.service');
+const { getAppTempDirPath } = await import('@electron/utils/appTempDir');
+const { resetPathValidatorCachesForTests } = await import('@electron/utils/pathValidator');
+const { openDocumentPaths } = await import('@app/platform/browser-api/browserWorkingCopyService');
 
 /** The conformance check reads only the revision token, which this harness sets directly. */
-function createMinimalSessionState(): IDocumentSessionState & {documentRevisionToken: Ref<TDocumentRevisionToken | null>} {
+function createMinimalSessionState(): IDocumentSessionState & { documentRevisionToken: Ref<TDocumentRevisionToken | null> } {
     const workingCopyPath = ref<TDocumentRef | null>(null);
     const originalPath = ref<TDocumentRef | null>(null);
     const documentRevisionToken = ref<TDocumentRevisionToken | null>(null);
@@ -118,7 +118,7 @@ function createMinimalSessionState(): IDocumentSessionState & {documentRevisionT
         pdfRasterDisplayProfile: ref(null),
         pdfReloadSrc: shallowRef(null),
         pdfSrc: shallowRef(null),
-        publishPdfSource: () => ({finished: Promise.resolve({status: 'presented' as const})}) as never,
+        publishPdfSource: () => ({ finished: Promise.resolve({ status: 'presented' as const }) }) as never,
         pendingDjvu: ref(null),
         wasEncrypted: ref(false),
         requiresSaveAsOnFirstSave: ref(false),
@@ -138,7 +138,7 @@ function sha256(bytes: Uint8Array) {
 
 function hasBinary(name: string) {
     try {
-        execFileSync(name, ['-v'], {stdio: 'ignore'});
+        execFileSync(name, ['-v'], { stdio: 'ignore' });
         return true;
     } catch {
         return false;
@@ -249,7 +249,7 @@ async function buildPdfFixture(
     const sigDer = execFileSync(
         'openssl',
         ['cms', '-sign', '-binary', '-in', toSignPath, '-signer', options.certPath!, '-inkey', options.keyPath!, '-outform', 'DER', '-md', 'sha256'],
-        {stdio: ['ignore', 'pipe', 'pipe']},
+        { stdio: ['ignore', 'pipe', 'pipe'] },
     );
     const sigHex = sigDer.toString('hex');
     expect(sigHex.length).toBeLessThanOrEqual(sigPlaceholderHexLen);
@@ -264,17 +264,17 @@ async function buildPdfFixture(
  * exact browser worker protocol on real engines inside Node Vitest.
  */
 async function installRealBrowserEngineWorkers(scratchDir: string) {
-    const {tryRunBrowserPageOpsWithWasm} = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
-    const {readPdfConformance} = await import('@app/platform/browser-api/browserPageOpsCore');
+    const { tryRunBrowserPageOpsWithWasm } = await import('@app/platform/browser-api/tryRunBrowserPageOpsWithWasm');
+    const { readPdfConformance } = await import('@app/platform/browser-api/browserPageOpsCore');
     const wasmBytes = await readFile(join(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm'));
-    vi.stubGlobal('location', {href: 'https://viewer.test/workspace'});
+    vi.stubGlobal('location', { href: 'https://viewer.test/workspace' });
     vi.stubGlobal(
         'fetch',
         vi.fn(async () => new Response(Uint8Array.from(wasmBytes).buffer)),
     );
 
     const qpdfCommands: string[] = [];
-    const controls = {failConformanceRepair: false};
+    const controls = { failConformanceRepair: false };
 
     class RealBridgeWorker extends EventTarget {
         private readonly kind: 'qpdf' | 'page-ops';
@@ -285,11 +285,11 @@ async function installRealBrowserEngineWorkers(scratchDir: string) {
             this.kind = href.includes('browserQpdfEngine') ? 'qpdf' : 'page-ops';
         }
 
-        public postMessage(message: {id?: number; type?: string; payload?: Record<string, unknown>}) {
+        public postMessage(message: { id?: number; type?: string; payload?: Record<string, unknown> }) {
             if (typeof message.id !== 'number' || typeof message.type !== 'string' || !message.payload) {
                 return;
             }
-            const {id, type, payload} = message;
+            const { id, type, payload } = message;
             if (this.kind === 'qpdf' && type === 'run') {
                 const command = String(payload.command);
                 qpdfCommands.push(command);
@@ -302,7 +302,7 @@ async function installRealBrowserEngineWorkers(scratchDir: string) {
                                         id,
                                         ok: true,
                                         type,
-                                        data: {exitCode: 2, stdout: '', stderr: 'injected repair failure', output: null},
+                                        data: { exitCode: 2, stdout: '', stderr: 'injected repair failure', output: null },
                                     },
                                 }),
                             );
@@ -329,14 +329,14 @@ async function installRealBrowserEngineWorkers(scratchDir: string) {
                                     id,
                                     ok: true,
                                     type,
-                                    data: {exitCode: run.exitCode, stdout: run.stdout, stderr: run.stderr, output},
+                                    data: { exitCode: run.exitCode, stdout: run.stdout, stderr: run.stderr, output },
                                 },
                             }),
                         );
                     } catch (error) {
                         this.dispatchEvent(
                             new MessageEvent('message', {
-                                data: {id, ok: false, error: error instanceof Error ? error.message : String(error)},
+                                data: { id, ok: false, error: error instanceof Error ? error.message : String(error) },
                             }),
                         );
                     }
@@ -350,7 +350,7 @@ async function installRealBrowserEngineWorkers(scratchDir: string) {
                         type === 'conformance'
                             ? await readPdfConformance(payload.source as Blob)
                             : await tryRunBrowserPageOpsWithWasm(type as never, payload as never);
-                    this.dispatchEvent(new MessageEvent('message', {data: {id, ok: true, type, data}}));
+                    this.dispatchEvent(new MessageEvent('message', { data: { id, ok: true, type, data } }));
                 } catch (error) {
                     const code =
                         typeof error === 'object' && error !== null && typeof Reflect.get(error, 'code') === 'string'
@@ -363,7 +363,7 @@ async function installRealBrowserEngineWorkers(scratchDir: string) {
                                 id,
                                 ok: false,
                                 error: messageText,
-                                errorEnvelope: {code, message: messageText},
+                                errorEnvelope: { code, message: messageText },
                             },
                         }),
                     );
@@ -375,7 +375,7 @@ async function installRealBrowserEngineWorkers(scratchDir: string) {
     }
 
     vi.stubGlobal('Worker', RealBridgeWorker);
-    return {qpdfCommands, controls};
+    return { qpdfCommands, controls };
 }
 
 describe('WS-08a signed-original publication safety across desktop and browser open-time repair/decrypt', () => {
@@ -385,11 +385,11 @@ describe('WS-08a signed-original publication safety across desktop and browser o
     beforeEach(async () => {
         vi.clearAllMocks();
         vi.unstubAllGlobals();
-        vi.stubGlobal('window', {localStorage: new MemoryStorage()});
-        vi.stubGlobal('document', {cookie: ''});
+        vi.stubGlobal('window', { localStorage: new MemoryStorage() });
+        vi.stubGlobal('document', { cookie: '' });
         tempRoot = await mkdtemp(join(tmpdir(), 'evb-ws08a-int-'));
         testStoreRoot = join(getAppTempDirPath(), `ws08a-int-${randomUUID()}`);
-        await mkdir(testStoreRoot, {recursive: true});
+        await mkdir(testStoreRoot, { recursive: true });
         resetPathValidatorCachesForTests();
         await store.setDocumentStoreRootForTests(testStoreRoot);
         platformMocks.browserStore.current = new BrowserDocumentStore();
@@ -398,7 +398,7 @@ describe('WS-08a signed-original publication safety across desktop and browser o
         execFileSync(
             'openssl',
             ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', keyPath, '-out', certPath, '-days', '365', '-subj', '/CN=EVB Test Signer'],
-            {stdio: 'ignore'},
+            { stdio: 'ignore' },
         );
     });
 
@@ -407,8 +407,8 @@ describe('WS-08a signed-original publication safety across desktop and browser o
         await Promise.all(platformMocks.browserStore.current?.openEntries().map((entry) => entry.doc?.close()) ?? []);
         await store.setDocumentStoreRootForTests(null);
         resetPathValidatorCachesForTests();
-        await rm(testStoreRoot, {recursive: true, force: true});
-        await rm(tempRoot, {recursive: true, force: true});
+        await rm(testStoreRoot, { recursive: true, force: true });
+        await rm(tempRoot, { recursive: true, force: true });
     });
 
     afterAll(() => {
@@ -420,9 +420,9 @@ describe('WS-08a signed-original publication safety across desktop and browser o
         'protects signed damaged-xref and signed encrypted originals on desktop while keeping healthy signed and unsigned damaged files savable in place',
         async () => {
             // Build real cryptographically signed and unsigned fixtures.
-            const signedDamagedBytes = await buildPdfFixture(tempRoot, {signed: true, damagedXref: true, keyPath, certPath});
-            const signedHealthyBytes = await buildPdfFixture(tempRoot, {signed: true, damagedXref: false, keyPath, certPath});
-            const unsignedDamagedBytes = await buildPdfFixture(tempRoot, {signed: false, damagedXref: true});
+            const signedDamagedBytes = await buildPdfFixture(tempRoot, { signed: true, damagedXref: true, keyPath, certPath });
+            const signedHealthyBytes = await buildPdfFixture(tempRoot, { signed: true, damagedXref: false, keyPath, certPath });
+            const unsignedDamagedBytes = await buildPdfFixture(tempRoot, { signed: false, damagedXref: true });
 
             const signedDamagedPath = join(tempRoot, 'signed-damaged.pdf') as TOpenPath;
             const signedHealthyPath = join(tempRoot, 'signed-healthy.pdf') as TOpenPath;
@@ -433,7 +433,7 @@ describe('WS-08a signed-original publication safety across desktop and browser o
             await writeFile(unsignedDamagedPath, unsignedDamagedBytes);
 
             // Encrypt the signed healthy fixture using real evb-qpdf.wasm.
-            await runDesktopQpdfWasm({command: 'fixture-encrypt', userPassword: 'userpass', ownerPassword: 'ownerpass', revision: 6, inputPath: signedHealthyPath, outputPath: signedEncryptedPath}, {
+            await runDesktopQpdfWasm({ command: 'fixture-encrypt', userPassword: 'userpass', ownerPassword: 'ownerpass', revision: 6, inputPath: signedHealthyPath, outputPath: signedEncryptedPath }, {
                 timeoutMs: TIMEOUT_MS,
                 allowedExitCodes: QPDF_SUCCESS_EXIT_CODES,
                 commandLabel: 'qpdf(test-encrypt-signed)',
@@ -474,12 +474,12 @@ describe('WS-08a signed-original publication safety across desktop and browser o
                 parentWindow: null,
             };
             await expect(
-                savePdfAs(saveDialogContext, workingRef, {forbidOverwriteOriginal: true}, async () => signedDamagedPath, {
+                savePdfAs(saveDialogContext, workingRef, { forbidOverwriteOriginal: true }, async () => signedDamagedPath, {
                     expectedDocumentRevisionToken: state.documentRevisionToken.value,
                 }),
             ).rejects.toThrow('Cannot overwrite the signed original PDF');
             await expect(
-                savePdfAs(saveDialogContext, workingRef, {forbidOverwriteOriginal: true}, async () => signedDamagedSymlink, {
+                savePdfAs(saveDialogContext, workingRef, { forbidOverwriteOriginal: true }, async () => signedDamagedSymlink, {
                     expectedDocumentRevisionToken: state.documentRevisionToken.value,
                 }),
             ).rejects.toThrow('Cannot overwrite the signed original PDF');
@@ -500,20 +500,20 @@ describe('WS-08a signed-original publication safety across desktop and browser o
                 refreshDocumentRevisionToken: async () => true,
                 deferPdfConformanceProfile: () => {},
                 captureHistoryCleanState: () => async () => {},
-                readPdfStateFromPath: async () => ({pdfData: new Uint8Array(), pdfSrc: new Blob()}),
+                readPdfStateFromPath: async () => ({ pdfData: new Uint8Array(), pdfSrc: new Blob() }),
                 shouldForceSaveAsForWorkingCopy: conformance.shouldForceSaveAsForWorkingCopy,
                 t: ((key: string) => key) as TTranslateFn,
-                toPdfBlob: (bytes) => new Blob([bytes as BlobPart], {type: 'application/pdf'}),
+                toPdfBlob: (bytes) => new Blob([bytes as BlobPart], { type: 'application/pdf' }),
             });
 
-            const saveResult = await persistence.saveWorkingCopy({saveMode: 'incremental'});
+            const saveResult = await persistence.saveWorkingCopy({ saveMode: 'incremental' });
             expect(saveResult.success).toBe(true);
             expect(saveResult.didSaveAs).toBe(true);
             expect(platformMocks.documentFiles.savePdfAs).toHaveBeenCalledTimes(1);
             expect(platformMocks.documentFiles.savePdfAs).toHaveBeenCalledWith(
                 workingRef,
-                {forbidOverwriteOriginal: true},
-                {expectedDocumentRevisionToken: state.documentRevisionToken.value},
+                { forbidOverwriteOriginal: true },
+                { expectedDocumentRevisionToken: state.documentRevisionToken.value },
             );
             expect(platformMocks.documentFiles.saveFileStructured).not.toHaveBeenCalled();
 
@@ -527,7 +527,7 @@ describe('WS-08a signed-original publication safety across desktop and browser o
             const openedSignedHealthy = await openFileAsDocument(signedHealthyPath, 2);
             expect(openedSignedHealthy.wasEncrypted).toBe(false);
             expect(openedSignedHealthy.requiresSaveAsOnFirstSave).toBe(false);
-            const healthyProfile = await analyzePdfConformancePath(signedHealthyPath, {markerEvidence: 'structural-only'});
+            const healthyProfile = await analyzePdfConformancePath(signedHealthyPath, { markerEvidence: 'structural-only' });
             expect(healthyProfile.isSigned).toBe(true);
             state.workingCopyPath.value = requireDocumentRef(openedSignedHealthy.entry.ref);
             state.originalPath.value = requireDocumentRef(signedHealthyPath);
@@ -554,7 +554,7 @@ describe('WS-08a signed-original publication safety across desktop and browser o
                             author: 'ws08a-test',
                             color: null,
                             createdAt: 1,
-                            markerRect: {left: 0.2, top: 0.2, width: 0.2, height: 0.08},
+                            markerRect: { left: 0.2, top: 0.2, width: 0.2, height: 0.08 },
                             pageIndex: 0,
                             stableKey: 'ws08a:note-1',
                             text: 'Appended note',
@@ -564,7 +564,7 @@ describe('WS-08a signed-original publication safety across desktop and browser o
                     modifiedAt: 'D:20261202120000Z',
                     mode: 'in-place',
                 },
-                {timeoutMs: TIMEOUT_MS},
+                { timeoutMs: TIMEOUT_MS },
             );
             if (HAS_PDFSIG) {
                 verifyPdfSigValid(appendedSignedPath);
@@ -577,7 +577,7 @@ describe('WS-08a signed-original publication safety across desktop and browser o
 
             // (e) Desktop: signed + encrypted -> decrypted, probes decrypted bytes -> requiresSaveAsOnFirstSave=true.
             const originalEncryptedSha = sha256(await readFile(signedEncryptedPath));
-            const openedSignedEncrypted = await openFileAsDocument(signedEncryptedPath, 4, {passwordBytes: new TextEncoder().encode('userpass')});
+            const openedSignedEncrypted = await openFileAsDocument(signedEncryptedPath, 4, { passwordBytes: new TextEncoder().encode('userpass') });
             expect(openedSignedEncrypted.wasEncrypted).toBe(true);
             expect(openedSignedEncrypted.requiresSaveAsOnFirstSave).toBe(true);
             expect(sha256(await readFile(signedEncryptedPath))).toBe(originalEncryptedSha);
@@ -588,22 +588,22 @@ describe('WS-08a signed-original publication safety across desktop and browser o
     it(
         'enforces structural parity across browser openDocumentPaths using real page-ops and qpdf WASM engines',
         async () => {
-            const signedDamagedBytes = await buildPdfFixture(tempRoot, {signed: true, damagedXref: true, keyPath, certPath});
-            const signedHealthyBytes = await buildPdfFixture(tempRoot, {signed: true, damagedXref: false, keyPath, certPath});
-            const unsignedDamagedBytes = await buildPdfFixture(tempRoot, {signed: false, damagedXref: true});
+            const signedDamagedBytes = await buildPdfFixture(tempRoot, { signed: true, damagedXref: true, keyPath, certPath });
+            const signedHealthyBytes = await buildPdfFixture(tempRoot, { signed: true, damagedXref: false, keyPath, certPath });
+            const unsignedDamagedBytes = await buildPdfFixture(tempRoot, { signed: false, damagedXref: true });
             const signedHealthyPath = join(tempRoot, 'browser-signed-healthy.pdf');
             const signedEncryptedPath = join(tempRoot, 'browser-signed-encrypted.pdf');
             await writeFile(signedHealthyPath, signedHealthyBytes);
-            await runDesktopQpdfWasm({command: 'fixture-encrypt', userPassword: 'userpass', ownerPassword: 'ownerpass', revision: 6, inputPath: signedHealthyPath, outputPath: signedEncryptedPath}, {
+            await runDesktopQpdfWasm({ command: 'fixture-encrypt', userPassword: 'userpass', ownerPassword: 'ownerpass', revision: 6, inputPath: signedHealthyPath, outputPath: signedEncryptedPath }, {
                 timeoutMs: TIMEOUT_MS,
                 allowedExitCodes: QPDF_SUCCESS_EXIT_CODES,
                 commandLabel: 'qpdf(test-browser-encrypt-signed)',
             });
             const signedEncryptedBytes = new Uint8Array(await readFile(signedEncryptedPath));
 
-            const {qpdfCommands, controls} = await installRealBrowserEngineWorkers(tempRoot);
+            const { qpdfCommands, controls } = await installRealBrowserEngineWorkers(tempRoot);
             const browserStore = platformMocks.browserStore.current!;
-            const sourceOpts = {mimeType: 'application/pdf', kind: 'source', saveKind: 'pdf'} as const;
+            const sourceOpts = { mimeType: 'application/pdf', kind: 'source', saveKind: 'pdf' } as const;
 
             // (a) Browser: signed + damaged xref -> rewrite + conformance-repair probe -> requiresSaveAsOnFirstSave=true.
             const signedDamagedRef = await browserStore.createStoredDocument('signed-damaged.pdf', signedDamagedBytes, sourceOpts);
@@ -642,7 +642,7 @@ describe('WS-08a signed-original publication safety across desktop and browser o
             // (e) Browser: signed + encrypted -> decrypted -> probes decrypted bytes -> wasEncrypted + requiresSaveAsOnFirstSave=true.
             qpdfCommands.length = 0;
             const signedEncryptedRef = await browserStore.createStoredDocument('signed-encrypted.pdf', signedEncryptedBytes, sourceOpts);
-            const signedEncryptedOpen = await openDocumentPaths([signedEncryptedRef], undefined, {password: 'userpass'});
+            const signedEncryptedOpen = await openDocumentPaths([signedEncryptedRef], undefined, { password: 'userpass' });
             expect(signedEncryptedOpen).toMatchObject({
                 kind: 'pdf',
                 originalPath: signedEncryptedRef,

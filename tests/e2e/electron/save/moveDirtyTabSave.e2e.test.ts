@@ -1,21 +1,21 @@
-import {copyFileSync, existsSync, mkdtempSync, rmSync} from 'node:fs';
-import {readFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import {afterEach, describe, expect, it} from 'vitest';
-import {startElectronE2ESession, type IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {readPdfTextAnnotationRecords} from '@tests/e2e/electron/helpers/fixtures';
-import {createFreeTextAnnotationWithPointer} from '@tests/e2e/electron/helpers/viewerAnnotations';
-import {openAnnotationsTab, waitForPdfLoaded, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
-import {waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {clickAsUser} from '@tests/e2e/electron/helpers/userInput';
-import type {Page} from 'puppeteer-core';
+import { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { startElectronE2ESession, type IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { readPdfTextAnnotationRecords } from '@tests/e2e/electron/helpers/fixtures';
+import { createFreeTextAnnotationWithPointer } from '@tests/e2e/electron/helpers/viewerAnnotations';
+import { openAnnotationsTab, waitForPdfLoaded, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
+import { waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import { clickAsUser } from '@tests/e2e/electron/helpers/userInput';
+import type { Page } from 'puppeteer-core';
 
 let outputDirectory: string | null = null;
 let session: IElectronE2ESession | null = null;
 
 afterEach(async () => {
-    await session?.stop({preserveArtifacts: true});
+    await session?.stop({ preserveArtifacts: true });
     session = null;
     if (outputDirectory) {
         rmSync(outputDirectory, {
@@ -31,7 +31,7 @@ async function moveTabToNewWindow(page: Page) {
     const oldPages = new Set(await browser.pages());
     await clickAsUser(page, '.tab-new');
     await clickAsUser(page, '.tab-list [role="tab"]:first-child');
-    await clickAsUser(page, '.tab-list [role="tab"].is-active', {button: 'right'});
+    await clickAsUser(page, '.tab-list [role="tab"].is-active', { button: 'right' });
     await page.waitForFunction(() =>
         Array.from(document.querySelectorAll('[role="menuitem"]')).some((item) => item.textContent?.includes('Move Tab to New Window')),
     );
@@ -59,13 +59,13 @@ async function moveTabToNewWindow(page: Page) {
     if (!destination) {
         throw new Error('Move Tab to New Window did not create a destination window');
     }
-    await waitForFunctionInPage(destination, () => document.querySelector('.page_container--rendered') !== null, {timeout: 30_000});
+    await waitForFunctionInPage(destination, () => document.querySelector('.page_container--rendered') !== null, { timeout: 30_000 });
     return destination;
 }
 
 async function createDestinationTextAnnotation(page: Page, text: string) {
     await openAnnotationsTab(page);
-    const textTool = await page.waitForSelector('.editor-pane.is-active .notes-panel .tool-button[data-tool="text"]', {visible: true});
+    const textTool = await page.waitForSelector('.editor-pane.is-active .notes-panel .tool-button[data-tool="text"]', { visible: true });
     await clickAsUser(page, textTool!);
     const selector = '.editor-pane.is-active .page_container[data-page="1"]';
     await page.waitForFunction(
@@ -81,7 +81,7 @@ async function createDestinationTextAnnotation(page: Page, text: string) {
                 rect.height > 0,
             );
         },
-        {timeout: 30_000},
+        { timeout: 30_000 },
         selector,
     );
     const point = await page.$eval(selector, (container) => {
@@ -100,10 +100,10 @@ async function createDestinationTextAnnotation(page: Page, text: string) {
     });
     await page.waitForFunction(
         (target: string) => document.activeElement === document.querySelector(target),
-        {timeout: 10_000},
+        { timeout: 10_000 },
         editorSelector,
     );
-    await page.keyboard.type(text, {delay: 10});
+    await page.keyboard.type(text, { delay: 10 });
     const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
     await page.keyboard.down(modifier);
     try {
@@ -118,7 +118,7 @@ async function createDestinationTextAnnotation(page: Page, text: string) {
                     '.editor-pane.is-active .pdf-annotation-editor-layer [data-annotation-kind="text-box"]',
                 ),
             ).some((element) => element.textContent?.replace(/[\u200B\uFEFF]/gu, '').trim() === expected),
-        {timeout: 30_000},
+        { timeout: 30_000 },
         text,
     );
 }
@@ -141,7 +141,7 @@ describe('dirty tab transfer and annotation save', () => {
         const destinationPath = join(outputDirectory, 'move-dirty-saved.pdf');
         session = await startElectronE2ESession(`e2e-move-dirty-tab-save-${Date.now()}`, {
             clean: true,
-            extraEnv: {EVB_E2E_SAVE_DIALOG_PATH: destinationPath},
+            extraEnv: { EVB_E2E_SAVE_DIALOG_PATH: destinationPath },
             initialOpenPaths: [sourcePath],
         });
         await waitForPdfLoaded(session.page);
@@ -211,7 +211,7 @@ describe('dirty tab transfer and annotation save', () => {
         expect(existsSync(destinationPath), 'Save As must write the selected output').toBe(true);
         expect(await readFile(sourcePath)).toEqual(sourceBytes);
         expect(await readPdfTextAnnotationRecords(destinationPath)).toEqual(
-            expect.arrayContaining([expect.objectContaining({contents: first}), expect.objectContaining({contents: second})]),
+            expect.arrayContaining([expect.objectContaining({ contents: first }), expect.objectContaining({ contents: second })]),
         );
     });
 });

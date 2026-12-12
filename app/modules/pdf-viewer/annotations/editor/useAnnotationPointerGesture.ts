@@ -1,7 +1,10 @@
-import type {ComputedRef} from 'vue';
-import type {AnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import type {IAnnotationGesture, IAnnotationEditorSurface} from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
-import type {IAnnotationMarkerRect} from '@app/types/annotations';
+import type { ComputedRef } from 'vue';
+import type { AnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type {
+    IAnnotationGesture,
+    IAnnotationEditorSurface,
+} from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
+import type { IAnnotationMarkerRect } from '@app/types/annotations';
 import {
     annotationPageDimensions,
     clampAnnotationMoveDelta,
@@ -13,8 +16,8 @@ import type {
     IAnnotationEditorPoint,
     TAnnotationResizeHandle,
 } from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
-import {textNotePosition} from '@app/modules/pdf-viewer/engine/annotation-geometry/textNoteIconRect';
-import {hasPointerMovedPastThreshold} from '@app/modules/pdf-viewer/engine/hasPointerMovedPastThreshold';
+import { textNotePosition } from '@app/modules/pdf-viewer/engine/annotation-geometry/textNoteIconRect';
+import { hasPointerMovedPastThreshold } from '@app/modules/pdf-viewer/engine/hasPointerMovedPastThreshold';
 
 const ANNOTATION_POINTER_DRAG_THRESHOLD_PX = 6;
 
@@ -329,7 +332,7 @@ export const useAnnotationPointerGesture = (options: IUseAnnotationPointerGestur
             current: interaction.current,
             rect,
             hasMoved: interaction.hasMoved,
-            ...(interaction.gesture ? {gesture: interaction.gesture} : {}),
+            ...(interaction.gesture ? { gesture: interaction.gesture } : {}),
         };
         active.value = interaction.gesture
             ? {

@@ -1,7 +1,7 @@
 <template>
     <div
         class="app-shell-root h-dvh min-w-0 flex flex-col bg-[var(--app-window-bg)]"
-        :class="{'is-zen-mode': isFullscreen}"
+        :class="{ 'is-zen-mode': isFullscreen }"
     >
         <div
             v-if="showBrowserInstallHint"
@@ -249,14 +249,14 @@
     </div>
 </template>
 <script setup lang="ts">
-import {rememberReadingView} from '@app/modules/workspace-shell/document-sessions/recentReadingView';
-import {useEventListener} from '@vueuse/core';
-import {guardAsync} from '@app/utils/asyncGuard';
-import {createDisposalFlag} from '@app/utils/createDisposalFlag';
-import {resolveAppWindowTitle} from '@app/utils/appWindowTitle';
-import {traceRendererStartup} from '@app/utils/traceRendererStartup';
-import {syncBrowserWindowTitle} from '@app/platform/browserWindowTabs';
-import {setBrowserExtensionAutoHandBackGuard} from '@app/platform/browserExtensionLaunch';
+import { rememberReadingView } from '@app/modules/workspace-shell/document-sessions/recentReadingView';
+import { useEventListener } from '@vueuse/core';
+import { guardAsync } from '@app/utils/asyncGuard';
+import { createDisposalFlag } from '@app/utils/createDisposalFlag';
+import { resolveAppWindowTitle } from '@app/utils/appWindowTitle';
+import { traceRendererStartup } from '@app/utils/traceRendererStartup';
+import { syncBrowserWindowTitle } from '@app/platform/browserWindowTabs';
+import { setBrowserExtensionAutoHandBackGuard } from '@app/platform/browserExtensionLaunch';
 import AppUpdateStatusItem from '@app/modules/workspace-shell/components/AppUpdateStatusItem.vue';
 import AppUpdatesDialog from '@app/modules/workspace-shell/components/AppUpdatesDialog.vue';
 import DirtyTabCloseDialog from '@app/modules/workspace-shell/components/DirtyTabCloseDialog.vue';
@@ -266,57 +266,57 @@ import EditorPanesHost from '@app/modules/workspace-shell/components/EditorPanes
 import WorkspacePdfToolbarView from '@app/modules/workspace-shell/components/WorkspacePdfToolbarView.vue';
 import ToolbarAppMenu from '@app/components/toolbar/ToolbarAppMenu.vue';
 import ToolbarOverflowMenu from '@app/components/toolbar/ToolbarOverflowMenu.vue';
-import {useReaderToolbarSurface} from '@app/composables/useReaderToolbarSurface';
-import {useAppShellDirectionalTabs} from '@app/modules/workspace-shell/composables/useAppShellDirectionalTabs';
-import {useAppShellLifecycle} from '@app/modules/workspace-shell/composables/useAppShellLifecycle';
-import {useAppShellTabLifecycle} from '@app/modules/workspace-shell/composables/useAppShellTabLifecycle';
-import {createWorkspaceLayoutChange} from '@app/modules/workspace-shell/composables/workspaceLayoutChange';
-import {useAppShellUpdatesDialog} from '@app/modules/workspace-shell/composables/useAppShellUpdatesDialog';
-import {useAppShellWorkspaceRouting} from '@app/modules/workspace-shell/composables/useAppShellWorkspaceRouting';
-import {useExternalFileDrop} from '@app/modules/workspace-shell/composables/useExternalFileDrop';
-import {useDirtyTabCloseDialog} from '@app/modules/workspace-shell/composables/useDirtyTabCloseDialog';
-import {useNativeWindowCloseHandshake} from '@app/modules/workspace-shell/composables/useNativeWindowCloseHandshake';
-import {useShellWorkspaceToolbar} from '@app/modules/workspace-shell/composables/useShellWorkspaceToolbar';
-import {useMenuSync} from '@app/modules/workspace-shell/composables/useMenuSync';
-import {useWorkspaceShellState} from '@app/modules/workspace-shell/composables/useWorkspaceShellState';
-import {useWorkspaceDocumentSessions} from '@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions';
-import {documentViewDetachKey} from '@app/modules/workspace-shell/documentViewContext';
-import {provideDocumentContextRegistry} from '@app/modules/workspace-shell/documentContext';
-import {describeTabDocument, snapshotOccupiesTab} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {useTabsShellBindings} from '@app/modules/workspace-shell/composables/useTabsShellBindings';
-import {useAgentWorkspaceSnapshot} from '@app/modules/workspace-shell/composables/useAgentWorkspaceSnapshot';
-import {useAssistantPanelResize} from '@app/modules/workspace-shell/composables/useAssistantPanelResize';
-import {useAssistantChatScope} from '@app/modules/workspace-shell/composables/useAssistantChatScope';
-import {provideAppUpdates} from '@app/composables/useAppUpdates';
-import {provideAssistantPanel} from '@app/composables/useAssistantPanel';
-import {provideAssistantTabStore} from '@app/composables/useAssistantTabStore';
-import {useRuntimeEnvironment} from '@app/composables/useRuntimeEnvironment';
-import {useEditorPanesManager} from '@app/modules/workspace-shell/composables/useEditorPanesManager';
-import {useWorkspaceRestoreTracker} from '@app/modules/workspace-shell/composables/useWorkspaceRestoreTracker';
-import {installAppShellE2EHooks} from '@app/modules/workspace-shell/automation/installAppShellE2EHooks';
-import {isAutomationSession} from '@app/utils/isAutomationSession';
-import {hasNoShortcutModifiers} from '@app/utils/shortcutKey';
-import {useAppShellResilience} from '@app/modules/workspace-shell/composables/useAppShellResilience';
-import {useWorkspaceMemoryPressureMonitor} from '@app/modules/workspace-shell/composables/useWorkspaceMemoryPressureMonitor';
-import {useUnencryptedSaveNotice} from '@app/modules/workspace-shell/composables/useUnencryptedSaveNotice';
-import {useAppShellToolPages} from '@app/modules/workspace-shell/composables/useAppShellToolPages';
-import {useWindowTabTransfers} from '@app/modules/workspace-shell/composables/useWindowTabTransfers';
-import {useBrowserInstallHint} from '@app/modules/workspace-shell/composables/useBrowserInstallHint';
-import {useBrowserDirtyUnloadGuard} from '@app/modules/workspace-shell/composables/useShutdownSaveFlushReporting';
-import {useDirectOpenAutomationDispatcherShell} from '@app/modules/workspace-shell/automation/directOpenAutomationDispatcher';
+import { useReaderToolbarSurface } from '@app/composables/useReaderToolbarSurface';
+import { useAppShellDirectionalTabs } from '@app/modules/workspace-shell/composables/useAppShellDirectionalTabs';
+import { useAppShellLifecycle } from '@app/modules/workspace-shell/composables/useAppShellLifecycle';
+import { useAppShellTabLifecycle } from '@app/modules/workspace-shell/composables/useAppShellTabLifecycle';
+import { createWorkspaceLayoutChange } from '@app/modules/workspace-shell/composables/workspaceLayoutChange';
+import { useAppShellUpdatesDialog } from '@app/modules/workspace-shell/composables/useAppShellUpdatesDialog';
+import { useAppShellWorkspaceRouting } from '@app/modules/workspace-shell/composables/useAppShellWorkspaceRouting';
+import { useExternalFileDrop } from '@app/modules/workspace-shell/composables/useExternalFileDrop';
+import { useDirtyTabCloseDialog } from '@app/modules/workspace-shell/composables/useDirtyTabCloseDialog';
+import { useNativeWindowCloseHandshake } from '@app/modules/workspace-shell/composables/useNativeWindowCloseHandshake';
+import { useShellWorkspaceToolbar } from '@app/modules/workspace-shell/composables/useShellWorkspaceToolbar';
+import { useMenuSync } from '@app/modules/workspace-shell/composables/useMenuSync';
+import { useWorkspaceShellState } from '@app/modules/workspace-shell/composables/useWorkspaceShellState';
+import { useWorkspaceDocumentSessions } from '@app/modules/workspace-shell/document-sessions/useWorkspaceDocumentSessions';
+import { documentViewDetachKey } from '@app/modules/workspace-shell/documentViewContext';
+import { provideDocumentContextRegistry } from '@app/modules/workspace-shell/documentContext';
+import { describeTabDocument, snapshotOccupiesTab } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { useTabsShellBindings } from '@app/modules/workspace-shell/composables/useTabsShellBindings';
+import { useAgentWorkspaceSnapshot } from '@app/modules/workspace-shell/composables/useAgentWorkspaceSnapshot';
+import { useAssistantPanelResize } from '@app/modules/workspace-shell/composables/useAssistantPanelResize';
+import { useAssistantChatScope } from '@app/modules/workspace-shell/composables/useAssistantChatScope';
+import { provideAppUpdates } from '@app/composables/useAppUpdates';
+import { provideAssistantPanel } from '@app/composables/useAssistantPanel';
+import { provideAssistantTabStore } from '@app/composables/useAssistantTabStore';
+import { useRuntimeEnvironment } from '@app/composables/useRuntimeEnvironment';
+import { useEditorPanesManager } from '@app/modules/workspace-shell/composables/useEditorPanesManager';
+import { useWorkspaceRestoreTracker } from '@app/modules/workspace-shell/composables/useWorkspaceRestoreTracker';
+import { installAppShellE2EHooks } from '@app/modules/workspace-shell/automation/installAppShellE2EHooks';
+import { isAutomationSession } from '@app/utils/isAutomationSession';
+import { hasNoShortcutModifiers } from '@app/utils/shortcutKey';
+import { useAppShellResilience } from '@app/modules/workspace-shell/composables/useAppShellResilience';
+import { useWorkspaceMemoryPressureMonitor } from '@app/modules/workspace-shell/composables/useWorkspaceMemoryPressureMonitor';
+import { useUnencryptedSaveNotice } from '@app/modules/workspace-shell/composables/useUnencryptedSaveNotice';
+import { useAppShellToolPages } from '@app/modules/workspace-shell/composables/useAppShellToolPages';
+import { useWindowTabTransfers } from '@app/modules/workspace-shell/composables/useWindowTabTransfers';
+import { useBrowserInstallHint } from '@app/modules/workspace-shell/composables/useBrowserInstallHint';
+import { useBrowserDirtyUnloadGuard } from '@app/modules/workspace-shell/composables/useShutdownSaveFlushReporting';
+import { useDirectOpenAutomationDispatcherShell } from '@app/modules/workspace-shell/automation/directOpenAutomationDispatcher';
 import {
     describeScanCleanupTrigger,
     flushScanCleanupDocumentPreferencesStore,
     flushScanCleanupPreferencesStore,
 } from '@app/modules/scan-cleanup/public/runtime';
-import {resolveTabLifecycleStates} from '@app/modules/workspace-shell/tabs/resolveTabLifecycleStates';
-import {useScanCleanupRunCoordinator} from '@app/modules/workspace-shell/composables/useScanCleanupRunCoordinator';
-import {pruneStartPresentationByTabId} from '@app/modules/workspace-shell/tabs/pruneStartPresentationByTabId';
-import type {ISettingsPresentation, IStartPresentation, TStartSection} from '@app/types/startSection';
-import type {ITab} from '@app/types/tabs';
-import type {IHostZenModeState} from '@contracts/hostPlatformFeature';
-import {getHostCapability} from '@app/utils/getHostCapability';
-import {getDocumentWindowCapability} from '@app/utils/platformDocuments';
+import { resolveTabLifecycleStates } from '@app/modules/workspace-shell/tabs/resolveTabLifecycleStates';
+import { useScanCleanupRunCoordinator } from '@app/modules/workspace-shell/composables/useScanCleanupRunCoordinator';
+import { pruneStartPresentationByTabId } from '@app/modules/workspace-shell/tabs/pruneStartPresentationByTabId';
+import type { ISettingsPresentation, IStartPresentation, TStartSection } from '@app/types/startSection';
+import type { ITab } from '@app/types/tabs';
+import type { IHostZenModeState } from '@contracts/hostPlatformFeature';
+import { getHostCapability } from '@app/utils/getHostCapability';
+import { getDocumentWindowCapability } from '@app/utils/platformDocuments';
 traceRendererStartup('index.vue script setup start');
 useDirectOpenAutomationDispatcherShell();
 // User-initiated surfaces load on first open; split policy: warmupDesktopViewerChunks.ts.
@@ -351,8 +351,8 @@ const {
     moveTabToPane,
 } = editorPanesManager;
 ensureAtLeastOneTab();
-const {t} = useTypedI18n();
-const {settings: appSettings, save: saveAppSettings, updateSetting} = useSettings();
+const { t } = useTypedI18n();
+const { settings: appSettings, save: saveAppSettings, updateSetting } = useSettings();
 
 async function flushDesktopSettings() {
     if (!(await saveAppSettings())) {
@@ -366,7 +366,7 @@ async function flushDesktopSettings() {
         return false;
     }
 }
-const {unencryptedSaveNoticeOpen, unencryptedSaveNoticeDontShowAgain, confirmUnencryptedSaveNotice, cancelUnencryptedSaveNotice} =
+const { unencryptedSaveNoticeOpen, unencryptedSaveNoticeDontShowAgain, confirmUnencryptedSaveNotice, cancelUnencryptedSaveNotice } =
     useUnencryptedSaveNotice();
 
 function handleUnencryptedSaveNoticeOpenUpdate(open: boolean) {
@@ -389,8 +389,8 @@ const startPresentationByTabId = ref<Record<string, IStartPresentation>>({});
 // Start tabs running a combine: unmounting one would cancel the run.
 const startBusyTabIds = ref<ReadonlySet<string>>(new Set());
 const isStartupOpenClaimPending = ref(true);
-const {isBrowserRuntime, isDesktopRuntime} = useRuntimeEnvironment();
-const {browserInstallUrl, dismissBrowserInstallHint, handleBrowserInstallHintClick, showBrowserInstallHint} = useBrowserInstallHint({
+const { isBrowserRuntime, isDesktopRuntime } = useRuntimeEnvironment();
+const { browserInstallUrl, dismissBrowserInstallHint, handleBrowserInstallHintClick, showBrowserInstallHint } = useBrowserInstallHint({
     isBrowserRuntime,
 });
 const isFullscreen = ref(false);
@@ -430,7 +430,7 @@ watch(
             tabActivationOrder.value = nextOrder;
         }
     },
-    {immediate: true},
+    { immediate: true },
 );
 const assistantPanelEnabled = computed(() => isDesktopRuntime.value && appSettings.value.assistantPanelEnabled);
 const assistantTabStore = provideAssistantTabStore({
@@ -522,7 +522,7 @@ const {
     requestDirtyTabCloseConfirmation,
     requestDirtyWindowCloseConfirmation,
     resolveDirtyTabCloseDialog,
-} = useDirtyTabCloseDialog({getSession: getDocumentSession});
+} = useDirtyTabCloseDialog({ getSession: getDocumentSession });
 const changeWorkspaceLayout = createWorkspaceLayoutChange({
     setWorkspaceLayoutResizing: (value) => {
         isEditorLayoutChanging.value = value;
@@ -542,7 +542,7 @@ useBrowserDirtyUnloadGuard(
 const cleanupExtensionAutoHandBackGuard = setBrowserExtensionAutoHandBackGuard(
     () => tabs.value.length <= 1 && !Object.values(documentSessionsByTabId.value).some((session) => session.snapshot.value.dirty),
 );
-const readerToolbarRef = useTemplateRef<{$el: HTMLElement}>('readerToolbarRef');
+const readerToolbarRef = useTemplateRef<{ $el: HTMLElement }>('readerToolbarRef');
 const activeTabDocument = computed(() => {
     const session = activeDocumentSession.value;
     return session ? describeTabDocument(session.snapshot.value) : null;
@@ -563,7 +563,7 @@ const assistantPanel = provideAssistantPanel({
     hasActiveDocument: assistantHasActiveDocument,
     activeTabId,
 });
-const {isAvailable: assistantPanelAvailable, isEnabled: assistantToggleShown, isOpen: assistantPanelOpen} = assistantPanel;
+const { isAvailable: assistantPanelAvailable, isEnabled: assistantToggleShown, isOpen: assistantPanelOpen } = assistantPanel;
 watch(assistantPanelEnabled, (enabled) => {
     if (!enabled) {
         assistantPanel.closeAll();
@@ -680,7 +680,7 @@ useEventListener(
         event.stopPropagation();
         setZenMode(false);
     },
-    {capture: true},
+    { capture: true },
 );
 
 let unsubscribeZenModeChange: (() => void) | null = null;
@@ -768,7 +768,7 @@ const updatesDialogBindings = reactive(
     }),
 );
 
-const {handleIncomingTabTransfer, moveTabToNewWindow, moveTabToWindow, mergeWindowInto} = useWindowTabTransfers({
+const { handleIncomingTabTransfer, moveTabToNewWindow, moveTabToWindow, mergeWindowInto } = useWindowTabTransfers({
     activePaneId,
     panes,
     tabs,
@@ -811,7 +811,7 @@ const {
     mergeWindowInto,
 });
 function setTabStartSection(tabId: string, section: TStartSection) {
-    startPresentationByTabId.value[tabId] = {...startPresentationByTabId.value[tabId], section};
+    startPresentationByTabId.value[tabId] = { ...startPresentationByTabId.value[tabId], section };
 }
 
 function saveTabSettingsPresentation(tabId: string, settings: ISettingsPresentation) {
@@ -852,7 +852,7 @@ function activateTabById(tabId: string) {
     activateTab(pane.paneId, tabId);
 }
 
-const {recentFiles, isResolved: recentFilesResolved, loadRecentFiles, clearRecentFiles} = useRecentFiles();
+const { recentFiles, isResolved: recentFilesResolved, loadRecentFiles, clearRecentFiles } = useRecentFiles();
 
 useAgentWorkspaceSnapshot({
     panes,
@@ -867,7 +867,7 @@ useAgentWorkspaceSnapshot({
     activateTab,
 });
 
-const {persistCheckpointNow} = useAppShellResilience(
+const { persistCheckpointNow } = useAppShellResilience(
     {
         enabled: isDesktopRuntime,
         editorPanesManager,
@@ -886,7 +886,7 @@ useScanCleanupRunCoordinator(
     editorPanesManager.captureForeground,
 );
 
-const {openCombinePage, openSettingsPage} = useAppShellToolPages({
+const { openCombinePage, openSettingsPage } = useAppShellToolPages({
     activePaneId,
     activateTabById,
     createTab,
@@ -931,7 +931,7 @@ useMenuSync({
     tabContextAvailabilityByPane,
 });
 
-const {cleanup: cleanupExternalFileDrop} = useExternalFileDrop({
+const { cleanup: cleanupExternalFileDrop } = useExternalFileDrop({
     openPathsInAppropriateTab,
 });
 
@@ -967,7 +967,7 @@ watch(
             message: 'Failed to sync window title',
         });
     },
-    {immediate: true},
+    { immediate: true },
 );
 
 useTabsShellBindings({
@@ -976,7 +976,7 @@ useTabsShellBindings({
     workspaceRefs,
     activeTabId,
     activeWorkspace,
-    createTab: () => createTab({activate: true}),
+    createTab: () => createTab({ activate: true }),
     activateTab: activateTabById,
     isTabShown: (tabId) => (!isFullscreen.value || activeTabId.value === tabId) && getPaneByTabId(tabId)?.activeTabId === tabId,
     handleCloseTab: async (tabId) => {

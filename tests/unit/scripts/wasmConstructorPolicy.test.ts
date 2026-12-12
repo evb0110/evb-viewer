@@ -1,7 +1,7 @@
-import {globSync, readFileSync} from 'node:fs';
-import {fileURLToPath} from 'node:url';
+import { globSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 const repoRoot = fileURLToPath(new URL('../../../', import.meta.url));
 const SCANNED_SOURCE_GLOBS = [
@@ -127,7 +127,7 @@ function analyzeSource(path: string, text: string, lineOffset = 0, workerSource?
             const method = readWasmMethodName(node);
             if (method !== null) {
                 const finding = method === 'Module' || method === 'Instance' ? `new WebAssembly.${method}` : `WebAssembly.${method}`;
-                const findingAtNode = {path, line: lineOf(node), finding, ...(workerSource === undefined ? {} : {workerSource})};
+                const findingAtNode = { path, line: lineOf(node), finding, ...(workerSource === undefined ? {} : { workerSource }) };
                 if (ts.isNewExpression(node) && SYNC_WASM_CONSTRUCTORS.has(method)) {
                     violations.push(findingAtNode);
                 }
@@ -153,23 +153,23 @@ function analyzeSource(path: string, text: string, lineOffset = 0, workerSource?
         const literal = ts.isIdentifier(argument) ? constInitializers.get(argument.text) : argument;
         const sourceText = literal === undefined ? null : readWorkerSourceText(literal);
         if (literal === undefined || sourceText === null) {
-            violations.push({path, line: lineOf(argument), finding: 'unanalyzable eval Worker source', workerSource: name});
+            violations.push({ path, line: lineOf(argument), finding: 'unanalyzable eval Worker source', workerSource: name });
             continue;
         }
         workerSources.push(name);
         const embedded = analyzeSource(`${path}#${name}.js`, sourceText, lineOf(literal) - 1, name);
-        violations.push(...embedded.violations.map((violation) => ({...violation, path})));
-        byteCompilers.push(...embedded.byteCompilers.map((violation) => ({...violation, path})));
+        violations.push(...embedded.violations.map((violation) => ({ ...violation, path })));
+        byteCompilers.push(...embedded.byteCompilers.map((violation) => ({ ...violation, path })));
     }
-    return {violations, workerSources, byteCompilers};
+    return { violations, workerSources, byteCompilers };
 }
 
-function formatViolation({path, line, finding, workerSource}: IWasmConstructorViolation) {
+function formatViolation({ path, line, finding, workerSource }: IWasmConstructorViolation) {
     return `${path}:${String(line)} ${finding}${workerSource === undefined ? '' : ` (in Worker source ${workerSource})`}`;
 }
 
 function listScannedSourcePaths(): string[] {
-    return globSync(SCANNED_SOURCE_GLOBS, {cwd: repoRoot, exclude: (path) => path.includes('node_modules') || path.endsWith('.d.ts')})
+    return globSync(SCANNED_SOURCE_GLOBS, { cwd: repoRoot, exclude: (path) => path.includes('node_modules') || path.endsWith('.d.ts') })
         .map((path) => path.replaceAll('\\', '/'))
         .sort();
 }
@@ -180,7 +180,7 @@ function analyzeRepository() {
     const pendingWithViolations = new Set<string>();
     const pendingHostInstances: IWasmConstructorViolation[] = [];
     for (const path of listScannedSourcePaths()) {
-        const {violations, byteCompilers} = analyzeSource(path, readFileSync(`${repoRoot}${path}`, 'utf8'));
+        const { violations, byteCompilers } = analyzeSource(path, readFileSync(`${repoRoot}${path}`, 'utf8'));
         compileSites.push(...byteCompilers);
 
         if (violations.length === 0 || WORKER_ENTRY_FILES.has(path)) {
@@ -202,7 +202,7 @@ function analyzeRepository() {
             }
         }
     }
-    return {reported, pendingWithViolations, pendingHostInstances, compileSites};
+    return { reported, pendingWithViolations, pendingHostInstances, compileSites };
 }
 
 // Both tree-wide assertions read one scan.
@@ -262,10 +262,10 @@ describe('Wasm constructor policy', () => {
     it('rejects eval launches in the host-combine runner, including the injected constructor', () => {
         const path = HOST_COMBINE_RUNNER;
         const source = readFileSync(`${repoRoot}${path}`, 'utf8');
-        const {workerSources, violations} = analyzeSource(path, source);
+        const { workerSources, violations } = analyzeSource(path, source);
 
         expect(workerSources).toEqual([]);
-        expect(violations.filter(({workerSource}) => workerSource !== undefined)).toEqual([]);
+        expect(violations.filter(({ workerSource }) => workerSource !== undefined)).toEqual([]);
         expect(source).not.toMatch(/\beval\s*:\s*true\b/u);
     });
 
@@ -274,16 +274,16 @@ describe('Wasm constructor policy', () => {
             expect(analyzeSource(path, readFileSync(`${repoRoot}${path}`, 'utf8')).violations).not.toHaveLength(0);
         }
 
-        const {reported, pendingWithViolations, pendingHostInstances} = analyzeRepositoryOnce();
+        const { reported, pendingWithViolations, pendingHostInstances } = analyzeRepositoryOnce();
 
         expect(reported.map(formatViolation)).toEqual([]);
         expect([...pendingWithViolations].sort()).toEqual([...PENDING_MIGRATION_FILES].sort());
-        expect(pendingHostInstances).toMatchObject([{path: HOST_COMBINE_GATEWAY, finding: 'new WebAssembly.Instance'}]);
-        expect(pendingHostInstances.map(({workerSource}) => workerSource)).toEqual([undefined]);
+        expect(pendingHostInstances).toMatchObject([{ path: HOST_COMBINE_GATEWAY, finding: 'new WebAssembly.Instance' }]);
+        expect(pendingHostInstances.map(({ workerSource }) => workerSource)).toEqual([undefined]);
     });
     it('allows byte compilation only in the verified loader', () => {
-        const {compileSites} = analyzeRepositoryOnce();
-        expect(compileSites.map(({path, finding, workerSource}) => [path, finding, workerSource])).toEqual([
+        const { compileSites } = analyzeRepositoryOnce();
+        expect(compileSites.map(({ path, finding, workerSource }) => [path, finding, workerSource])).toEqual([
             [VERIFIED_LOADER, 'new WebAssembly.Module', undefined],
             [VERIFIED_LOADER, 'WebAssembly.compile', undefined],
         ]);

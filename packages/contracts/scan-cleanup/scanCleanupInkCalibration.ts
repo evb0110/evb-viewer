@@ -6,7 +6,7 @@ import type {
     TScanCleanupWasmReduceInkPriorRequest,
     TScanCleanupWasmRenderInkConsistency,
 } from '@contracts/scan-cleanup/browserScanCleanupWasm';
-import type {OutputMode} from '@contracts/scan-cleanup/nativeWire.generated';
+import type { OutputMode } from '@contracts/scan-cleanup/nativeWire.generated';
 
 /**
  * Host-neutral document ink calibration over an injected scan-cleanup engine
@@ -113,7 +113,7 @@ async function mapWithConcurrency<TInput, TOutput>(
     if (signal?.aborted) {
         controller.abort(signal.reason);
     } else {
-        signal?.addEventListener('abort', onCallerAbort, {once: true});
+        signal?.addEventListener('abort', onCallerAbort, { once: true });
     }
     let nextIndex = 0;
     let hasError = false;
@@ -140,7 +140,7 @@ async function mapWithConcurrency<TInput, TOutput>(
     };
 
     try {
-        await Promise.allSettled(Array.from({length: limit}, () => runWorker()));
+        await Promise.allSettled(Array.from({ length: limit }, () => runWorker()));
     } finally {
         signal?.removeEventListener('abort', onCallerAbort);
     }
@@ -176,7 +176,7 @@ async function sampleCalibrationTarget(
 }
 
 async function samplePlanningPage(
-    page: IScanCleanupInkPlanningPage & {trustedMrc: IScanCleanupInkTrustedMrcSource},
+    page: IScanCleanupInkPlanningPage & { trustedMrc: IScanCleanupInkTrustedMrcSource },
     engine: IScanCleanupInkEngine,
     signal: AbortSignal | undefined,
 ): Promise<TScanCleanupWasmDocumentInkSample | null> {
@@ -205,7 +205,7 @@ async function reduceInkPrior(
     signal: AbortSignal | undefined,
 ): Promise<TScanCleanupWasmDocumentInkPrior> {
     signal?.throwIfAborted();
-    return engine.reduceInkPrior({samples}, signal);
+    return engine.reduceInkPrior({ samples }, signal);
 }
 
 function buildPageInkConsistencies(
@@ -228,7 +228,7 @@ function buildPageInkConsistencies(
 export async function resolveScanCleanupInkCalibration(
     options: IResolveScanCleanupInkCalibrationOptions,
 ): Promise<IScanCleanupInkCalibrationResult> {
-    const {pages, documentInkPrior, inkCalibrationPages, engine, concurrency = 1, signal} = options;
+    const { pages, documentInkPrior, inkCalibrationPages, engine, concurrency = 1, signal } = options;
     signal?.throwIfAborted();
 
     const anyPlanningPageNeedsSample = pages.some(pageNeedsInkSample);

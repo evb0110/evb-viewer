@@ -1,9 +1,9 @@
-import {fileURLToPath} from 'node:url';
+import { fileURLToPath } from 'node:url';
 
-import {defineNuxtConfig as defineNuxtConfigBase} from 'nuxt/config';
+import { defineNuxtConfig as defineNuxtConfigBase } from 'nuxt/config';
 
-import {DEFAULT_LOCALE, LOCALE_CODES} from '../packages/i18n-core/localeCodes';
-import {LOCALE_DEFINITIONS} from '../packages/i18n-core/localeDefinitions';
+import { DEFAULT_LOCALE, LOCALE_CODES } from '../packages/i18n-core/localeCodes';
+import { LOCALE_DEFINITIONS } from '../packages/i18n-core/localeDefinitions';
 
 // Nuxt 4.4.7's config declaration currently loses the helper call signature.
 const defineNuxtConfig = defineNuxtConfigBase as <T extends Record<string, unknown>>(config: T) => T;
@@ -44,8 +44,8 @@ const landingHomePageHeaders = withLandingSecurityHeaders({
 
 // https://nuxt.com/docs/api/configuration/nuxt-config
 export default defineNuxtConfig({
-    ...(isolatedNuxtBuildDir ? {buildDir: isolatedNuxtBuildDir} : {}),
-    ...(enableNuxtCompatibilityV5 ? {future: {compatibilityVersion: 5 as const}} : {}),
+    ...(isolatedNuxtBuildDir ? { buildDir: isolatedNuxtBuildDir } : {}),
+    ...(enableNuxtCompatibilityV5 ? { future: { compatibilityVersion: 5 as const } } : {}),
 
     modules: ['@nuxt/ui', '@nuxtjs/i18n', '@nuxtjs/sitemap', '@vercel/analytics/nuxt'],
 
@@ -55,14 +55,14 @@ export default defineNuxtConfig({
             maxAge: 60 * 60 * 24 * 180,
             path: '/',
             sameSite: 'lax',
-            ...(process.env.NODE_ENV === 'production' ? {secure: true} : {}),
+            ...(process.env.NODE_ENV === 'production' ? { secure: true } : {}),
         },
         disableTransition: true,
     },
 
-    devtools: {enabled: false},
+    devtools: { enabled: false },
 
-    devServer: {port: 3777},
+    devServer: { port: 3777 },
 
     typescript: {
         tsConfig: {
@@ -111,7 +111,7 @@ export default defineNuxtConfig({
     },
 
     routeRules: {
-        '/': {headers: landingHomePageHeaders},
+        '/': { headers: landingHomePageHeaders },
         '/features': {
             prerender: true,
             headers: withLandingSecurityHeaders(),
@@ -126,7 +126,7 @@ export default defineNuxtConfig({
         },
         ...Object.fromEntries(
             LOCALE_CODES.filter((code) => code !== DEFAULT_LOCALE).flatMap((code) => [
-                [`/${code}`, {headers: landingHomePageHeaders}],
+                [`/${code}`, { headers: landingHomePageHeaders }],
                 [
                     `/${code}/features`,
                     {
@@ -154,10 +154,10 @@ export default defineNuxtConfig({
             prerender: true,
             headers: withLandingSecurityHeaders(),
         },
-        '/api/**': {headers: withLandingSecurityHeaders({'cache-control': 'private, no-store, max-age=0'})},
-        '/fonts/**': {headers: withLandingSecurityHeaders({'cache-control': 'public, max-age=86400, stale-while-revalidate=604800'})},
-        '/films/**': {headers: withLandingSecurityHeaders({'cache-control': 'public, max-age=86400'})},
-        '/**': {headers: landingSecurityHeaders},
+        '/api/**': { headers: withLandingSecurityHeaders({ 'cache-control': 'private, no-store, max-age=0' }) },
+        '/fonts/**': { headers: withLandingSecurityHeaders({ 'cache-control': 'public, max-age=86400, stale-while-revalidate=604800' }) },
+        '/films/**': { headers: withLandingSecurityHeaders({ 'cache-control': 'public, max-age=86400' }) },
+        '/**': { headers: landingSecurityHeaders },
     },
 
     sitemap: {
@@ -177,7 +177,7 @@ export default defineNuxtConfig({
 
     i18n: {
         restructureDir: 'app',
-        locales: LOCALE_DEFINITIONS.map((locale) => ({...locale})),
+        locales: LOCALE_DEFINITIONS.map((locale) => ({ ...locale })),
         defaultLocale: DEFAULT_LOCALE,
         baseUrl: process.env.NUXT_PUBLIC_SITE_URL || process.env.NUXT_SITE_URL || 'https://evb-viewer.com',
         langDir: 'locales/',

@@ -1,4 +1,4 @@
-import {isRecord, isStringArray} from '@contracts/runtimeGuards';
+import { isRecord, isStringArray } from '@contracts/runtimeGuards';
 
 /** Exact native argv and launch directory carried by Electron's single-instance lock. */
 export interface ISecondInstanceLaunch {

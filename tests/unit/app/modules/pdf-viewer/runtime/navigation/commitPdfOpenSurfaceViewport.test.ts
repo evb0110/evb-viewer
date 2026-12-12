@@ -1,7 +1,7 @@
-import {describe, expect, it} from 'vitest';
-import {createPageNavigationRequest} from '@app/modules/document-viewer/public';
-import {createDocumentOpenSurfaceSession} from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
-import {createPdfOpenSurfaceViewportCallbacks} from '@app/modules/pdf-viewer/runtime/viewport/createPdfOpenSurfaceViewportCallbacks';
+import { describe, expect, it } from 'vitest';
+import { createPageNavigationRequest } from '@app/modules/document-viewer/public';
+import { createDocumentOpenSurfaceSession } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
+import { createPdfOpenSurfaceViewportCallbacks } from '@app/modules/pdf-viewer/runtime/viewport/createPdfOpenSurfaceViewportCallbacks';
 
 describe('PDF open-surface viewport callbacks', () => {
     it('reports placement through the exact live navigation ticket', () => {

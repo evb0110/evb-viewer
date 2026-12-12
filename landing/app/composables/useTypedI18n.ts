@@ -1,6 +1,6 @@
-import type {TLocale, TTranslateFn} from '~/i18n/locales';
-import type {TI18nComposer} from '~/types/i18nComposer';
-import {useI18n} from 'vue-i18n';
+import type { TLocale, TTranslateFn } from '~/i18n/locales';
+import type { TI18nComposer } from '~/types/i18nComposer';
+import { useI18n } from 'vue-i18n';
 import {
     DEFAULT_LOCALE,
     createTypedI18nComposer,

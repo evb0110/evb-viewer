@@ -1,7 +1,7 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import {resolve, sep} from 'node:path';
-import {pathToFileURL} from 'node:url';
+import { resolve, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const mocks = vi.hoisted(() => ({
     readdir: vi.fn(),
@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
     registerSchemesAsPrivileged: vi.fn(),
     config: {
         isDev: false,
-        renderer: {staticRoot: '/app/dist'},
+        renderer: { staticRoot: '/app/dist' },
     },
 }));
 
@@ -37,7 +37,7 @@ function listStaticDirectory(files: string[], directory: string) {
         entries.set(name!, rest.length > 0);
     }
     if (entries.size === 0) {
-        throw Object.assign(new Error(`ENOENT: ${directory}`), {code: 'ENOENT'});
+        throw Object.assign(new Error(`ENOENT: ${directory}`), { code: 'ENOENT' });
     }
     return [...entries].map(([name, isDirectory]) => ({
         name,
@@ -56,13 +56,13 @@ vi.mock('electron', () => ({
         },
         isReady: mocks.isReady,
     },
-    net: {fetch: mocks.fetch},
+    net: { fetch: mocks.fetch },
     protocol: {
         handle: mocks.handle,
         registerSchemesAsPrivileged: mocks.registerSchemesAsPrivileged,
     },
 }));
-vi.mock('@electron/config', () => ({config: mocks.config}));
+vi.mock('@electron/config', () => ({ config: mocks.config }));
 
 describe('app protocol', () => {
     beforeEach(() => {
@@ -77,13 +77,13 @@ describe('app protocol', () => {
             async () =>
                 new Response('asset', {
                     status: 200,
-                    headers: {'content-type': 'application/octet-stream'},
+                    headers: { 'content-type': 'application/octet-stream' },
                 }),
         );
     });
 
     it('skips handler registration in development and rejects registration before app readiness', async () => {
-        const {setupAppProtocolHandler} = await import('@electron/protocol');
+        const { setupAppProtocolHandler } = await import('@electron/protocol');
 
         mocks.config.isDev = true;
         setupAppProtocolHandler();
@@ -103,7 +103,7 @@ describe('app protocol', () => {
     ])('serves %s through net.fetch from %s with the required MIME type', async (requestPath, stagedPath, mimeType) => {
         const file = resolve(`/app/dist${stagedPath}`);
         useStaticFiles([file]);
-        const {setupAppProtocolHandler} = await import('@electron/protocol');
+        const { setupAppProtocolHandler } = await import('@electron/protocol');
 
         setupAppProtocolHandler();
         const handler = mocks.handle.mock.calls[0]?.[1] as (request: Request) => Promise<Response>;
@@ -119,7 +119,7 @@ describe('app protocol', () => {
         const canonical = resolve('/app/dist/wasm/evb-qpdf.wasm');
         const duplicate = resolve(`/app/dist/wasm/by-content/${'c'.repeat(64)}/evb-qpdf.wasm`);
         useStaticFiles([canonical, duplicate]);
-        const {setupAppProtocolHandler} = await import('@electron/protocol');
+        const { setupAppProtocolHandler } = await import('@electron/protocol');
 
         setupAppProtocolHandler();
         const handler = mocks.handle.mock.calls[0]?.[1] as (request: Request) => Promise<Response>;
@@ -138,7 +138,7 @@ describe('app protocol', () => {
 
     it('serves a directory request from its index.html with inline production CSP', async () => {
         useStaticFiles(['/app/dist/electron/index.html']);
-        const {setupAppProtocolHandler} = await import('@electron/protocol');
+        const { setupAppProtocolHandler } = await import('@electron/protocol');
         setupAppProtocolHandler();
         const handler = mocks.handle.mock.calls[0]?.[1] as (request: Request) => Promise<Response>;
 
@@ -161,7 +161,7 @@ describe('app protocol', () => {
 
     it('applies production CSP to SVG and other app-protocol responses without an existing CSP header', async () => {
         useStaticFiles(['/app/dist/favicon.svg']);
-        const {setupAppProtocolHandler} = await import('@electron/protocol');
+        const { setupAppProtocolHandler } = await import('@electron/protocol');
         setupAppProtocolHandler();
         const handler = mocks.handle.mock.calls[0]?.[1] as (request: Request) => Promise<Response>;
 
@@ -177,25 +177,25 @@ describe('app protocol', () => {
     });
 
     it('rejects other hosts and encoded traversal', async () => {
-        const {setupAppProtocolHandler} = await import('@electron/protocol');
+        const { setupAppProtocolHandler } = await import('@electron/protocol');
         setupAppProtocolHandler();
         const handler = mocks.handle.mock.calls[0]?.[1] as (request: Request) => Promise<Response>;
 
-        await expect(handler(new Request('evb-viewer://evil/assets/app.js'))).resolves.toMatchObject({status: 404});
-        await expect(handler(new Request('evb-viewer://app/%2e%2e/secret.txt'))).resolves.toMatchObject({status: 404});
+        await expect(handler(new Request('evb-viewer://evil/assets/app.js'))).resolves.toMatchObject({ status: 404 });
+        await expect(handler(new Request('evb-viewer://app/%2e%2e/secret.txt'))).resolves.toMatchObject({ status: 404 });
         expect(mocks.fetch).not.toHaveBeenCalled();
     });
 
     it('blocks traversal before reading or caching directory entries in packaged mode', async () => {
         mocks.isPackaged = true;
         useStaticFiles(['/app/dist/assets/app.js', '/app/secret.txt']);
-        const {setupAppProtocolHandler} = await import('@electron/protocol');
+        const { setupAppProtocolHandler } = await import('@electron/protocol');
         setupAppProtocolHandler();
         const handler = mocks.handle.mock.calls[0]?.[1] as (request: Request) => Promise<Response>;
 
-        await expect(handler(new Request('evb-viewer://app/..%2fsecret.txt'))).resolves.toMatchObject({status: 404});
-        await expect(handler(new Request('evb-viewer://app/assets/..%2f..%2fsecret.txt'))).resolves.toMatchObject({status: 404});
-        await expect(handler(new Request('evb-viewer://evil/assets/app.js'))).resolves.toMatchObject({status: 404});
+        await expect(handler(new Request('evb-viewer://app/..%2fsecret.txt'))).resolves.toMatchObject({ status: 404 });
+        await expect(handler(new Request('evb-viewer://app/assets/..%2f..%2fsecret.txt'))).resolves.toMatchObject({ status: 404 });
+        await expect(handler(new Request('evb-viewer://evil/assets/app.js'))).resolves.toMatchObject({ status: 404 });
 
         expect(mocks.readdir).not.toHaveBeenCalled();
         expect(mocks.fetch).not.toHaveBeenCalled();
@@ -217,7 +217,7 @@ describe('app protocol', () => {
             return listStaticDirectory(files, directory);
         });
 
-        const {setupAppProtocolHandler} = await import('@electron/protocol');
+        const { setupAppProtocolHandler } = await import('@electron/protocol');
         setupAppProtocolHandler();
         const handler = mocks.handle.mock.calls[0]?.[1] as (request: Request) => Promise<Response>;
 
@@ -241,10 +241,10 @@ describe('app protocol', () => {
         mocks.isPackaged = true;
         const files = [resolve('/app/dist/assets/transient.js')];
         mocks.readdir
-            .mockRejectedValueOnce(Object.assign(new Error('EBUSY'), {code: 'EBUSY'}))
+            .mockRejectedValueOnce(Object.assign(new Error('EBUSY'), { code: 'EBUSY' }))
             .mockImplementationOnce(async (directory: string) => listStaticDirectory(files, directory));
 
-        const {setupAppProtocolHandler} = await import('@electron/protocol');
+        const { setupAppProtocolHandler } = await import('@electron/protocol');
         setupAppProtocolHandler();
         const handler = mocks.handle.mock.calls[0]?.[1] as (request: Request) => Promise<Response>;
 

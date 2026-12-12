@@ -1,8 +1,8 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import type {ReportedHookContext, TestCase, TestModule, TestSuite} from 'vitest/node';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ReportedHookContext, TestCase, TestModule, TestSuite } from 'vitest/node';
 import BrowserIntegrationProgressReporter from '../../../vitest.shared.config.ts';
 
-function createMockModule(relativeModuleId: string, duration = 250, errors: Array<{message: string}> = []): TestModule {
+function createMockModule(relativeModuleId: string, duration = 250, errors: Array<{ message: string }> = []): TestModule {
     return {
         type: 'module',
         relativeModuleId,
@@ -19,7 +19,7 @@ function createMockModule(relativeModuleId: string, duration = 250, errors: Arra
     } as unknown as TestModule;
 }
 
-function createMockSuite(testModule: TestModule, fullName: string, errors: Array<{message: string}> = []): TestSuite {
+function createMockSuite(testModule: TestModule, fullName: string, errors: Array<{ message: string }> = []): TestSuite {
     return {
         type: 'suite',
         module: testModule,
@@ -35,7 +35,7 @@ function createMockTestCase(
         mode?: 'run' | 'only' | 'skip' | 'todo';
         state?: 'passed' | 'failed' | 'skipped';
         duration?: number;
-        errors?: Array<{message: string}>;
+        errors?: Array<{ message: string }>;
     } = {},
 ): TestCase {
     const mode = options.mode ?? 'run';
@@ -44,9 +44,9 @@ function createMockTestCase(
         type: 'test',
         module: testModule,
         fullName,
-        options: {mode},
-        result: () => (state === 'failed' ? {state: 'failed', errors: options.errors ?? []} : {state}),
-        diagnostic: () => (options.duration === undefined ? undefined : {duration: options.duration, slow: false, heap: undefined}),
+        options: { mode },
+        result: () => (state === 'failed' ? { state: 'failed', errors: options.errors ?? [] } : { state }),
+        diagnostic: () => (options.duration === undefined ? undefined : { duration: options.duration, slow: false, heap: undefined }),
     } as unknown as TestCase;
 }
 
@@ -95,8 +95,8 @@ describe('BrowserIntegrationProgressReporter', () => {
         });
 
         const mod = createMockModule('tests/e2e/electron/smoke/app.e2e.test.ts', 1_250);
-        const testCase = createMockTestCase(mod, 'smoke > opens document', {state: 'passed', duration: 420});
-        const skippedCase = createMockTestCase(mod, 'smoke > skipped case', {mode: 'skip', state: 'skipped'});
+        const testCase = createMockTestCase(mod, 'smoke > opens document', { state: 'passed', duration: 420 });
+        const skippedCase = createMockTestCase(mod, 'smoke > skipped case', { mode: 'skip', state: 'skipped' });
 
         reporter.onTestModuleStart(mod);
         clock += 500;
@@ -125,9 +125,9 @@ describe('BrowserIntegrationProgressReporter', () => {
 
         const mod = createMockModule('tests/integration/browser/viewer.test.ts', 800);
         const suite = createMockSuite(mod, 'viewer');
-        const testCase = createMockTestCase(mod, 'viewer > renders page', {duration: 300});
-        const beforeAllHook: ReportedHookContext = {name: 'beforeAll', entity: suite};
-        const beforeEachHook: ReportedHookContext = {name: 'beforeEach', entity: testCase};
+        const testCase = createMockTestCase(mod, 'viewer > renders page', { duration: 300 });
+        const beforeAllHook: ReportedHookContext = { name: 'beforeAll', entity: suite };
+        const beforeEachHook: ReportedHookContext = { name: 'beforeEach', entity: testCase };
 
         reporter.onTestModuleStart(mod);
         clock += 2_000;
@@ -231,11 +231,11 @@ describe('BrowserIntegrationProgressReporter', () => {
         const mod = createMockModule('tests/e2e/electron/save/timeout.e2e.test.ts');
         const first = createMockTestCase(mod, 'save > first case', {
             state: 'failed',
-            errors: [{message: 'Hook timed out in 60000ms.'}],
+            errors: [{ message: 'Hook timed out in 60000ms.' }],
         });
         const second = createMockTestCase(mod, 'save > second case');
-        const firstHook: ReportedHookContext = {name: 'beforeEach', entity: first};
-        const secondHook: ReportedHookContext = {name: 'beforeEach', entity: second};
+        const firstHook: ReportedHookContext = { name: 'beforeEach', entity: first };
+        const secondHook: ReportedHookContext = { name: 'beforeEach', entity: second };
 
         reporter.onTestModuleStart(mod);
         reporter.onTestCaseReady(first);
@@ -274,8 +274,8 @@ describe('BrowserIntegrationProgressReporter', () => {
         });
 
         const mod = createMockModule('tests/e2e/electron/save/nested.e2e.test.ts');
-        const nestedSuite = createMockSuite(mod, 'outer > inner', [{message: 'Hook timed out in 30000ms.'}]);
-        const afterAllHook: ReportedHookContext = {name: 'afterAll', entity: nestedSuite};
+        const nestedSuite = createMockSuite(mod, 'outer > inner', [{ message: 'Hook timed out in 30000ms.' }]);
+        const afterAllHook: ReportedHookContext = { name: 'afterAll', entity: nestedSuite };
         const nextCase = createMockTestCase(mod, 'outer > following case');
 
         reporter.onTestModuleStart(mod);

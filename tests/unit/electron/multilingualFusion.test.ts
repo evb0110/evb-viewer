@@ -1,10 +1,10 @@
-import {existsSync} from 'node:fs';
-import {readFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {createCanvas, GlobalFonts} from '@napi-rs/canvas';
-import {describe, expect, it} from 'vitest';
-import type {TOcrLanguageCode, TOcrLanguageScript} from '@contracts/ocrLanguages';
+import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { createCanvas, GlobalFonts } from '@napi-rs/canvas';
+import { describe, expect, it } from 'vitest';
+import type { TOcrLanguageCode, TOcrLanguageScript } from '@contracts/ocrLanguages';
 import {
     readHocrPages,
     type IHocrPage,
@@ -19,11 +19,11 @@ import {
     planMultilingualScriptPasses,
     type IMultilingualHocrPass,
 } from '@ocr-core/multilingualFusion';
-import {ocrPageLayerText} from '@ocr-core/ocrPageLayer';
-import {resolveSmallTextUpsampleDpi} from '@ocr-core/ocrRenderDpi';
-import {recognizeOcrPages, type IOcrRecognizedPage} from '@ocr-core/recognizeOcrPages';
-import {createTesseractEngine, type ITesseractEngine, type TTesseractModuleFactory} from '@ocr-core/tesseractEngine';
-import {createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
+import { ocrPageLayerText } from '@ocr-core/ocrPageLayer';
+import { resolveSmallTextUpsampleDpi } from '@ocr-core/ocrRenderDpi';
+import { recognizeOcrPages, type IOcrRecognizedPage } from '@ocr-core/recognizeOcrPages';
+import { createTesseractEngine, type ITesseractEngine, type TTesseractModuleFactory } from '@ocr-core/tesseractEngine';
+import { createTesseractPassPlan } from '@ocr-core/tesseractRecipe';
 
 describe('planMultilingualScriptPasses', () => {
     it('makes the first language Primary and reads each script in its own pass, Primary first', () => {
@@ -31,24 +31,24 @@ describe('planMultilingualScriptPasses', () => {
             primaryLanguage: 'eng',
             primaryDirection: 'ltr',
             passes: [
-                {script: 'latin', languages: ['eng'], models: ['eng']},
-                {script: 'hebrew', languages: ['heb'], models: ['heb']},
+                { script: 'latin', languages: ['eng'], models: ['eng'] },
+                { script: 'hebrew', languages: ['heb'], models: ['heb'] },
             ],
         });
         expect(planMultilingualScriptPasses(['heb', 'eng'])).toEqual({
             primaryLanguage: 'heb',
             primaryDirection: 'rtl',
             passes: [
-                {script: 'hebrew', languages: ['heb'], models: ['heb']},
-                {script: 'latin', languages: ['eng'], models: ['eng']},
+                { script: 'hebrew', languages: ['heb'], models: ['heb'] },
+                { script: 'latin', languages: ['eng'], models: ['eng'] },
             ],
         });
     });
 
     it('reads the languages of one script together, in selection order', () => {
         expect(planMultilingualScriptPasses(['fra', 'heb', 'eng']).passes).toEqual([
-            {script: 'latin', languages: ['fra', 'eng'], models: ['fra', 'eng']},
-            {script: 'hebrew', languages: ['heb'], models: ['heb']},
+            { script: 'latin', languages: ['fra', 'eng'], models: ['fra', 'eng'] },
+            { script: 'hebrew', languages: ['heb'], models: ['heb'] },
         ]);
         expect(planMultilingualScriptPasses(['ara', 'eng', 'fra']).passes.map((pass) => pass.languages)).toEqual([['ara'], ['eng', 'fra']]);
     });
@@ -56,15 +56,15 @@ describe('planMultilingualScriptPasses', () => {
     it('leaves out a language an earlier model of its script already loads', () => {
         // Modern Greek's model loads Ancient Greek as a sub-language.
         expect(planMultilingualScriptPasses(['ell', 'grc']).passes).toEqual([
-            {script: 'greek', languages: ['ell'], models: ['ell', 'grc']},
+            { script: 'greek', languages: ['ell'], models: ['ell', 'grc'] },
         ]);
         // Ancient Greek first does not load Modern Greek, so both stay, Primary first.
         expect(planMultilingualScriptPasses(['grc', 'ell']).passes).toEqual([
-            {script: 'greek', languages: ['grc', 'ell'], models: ['grc', 'ell']},
+            { script: 'greek', languages: ['grc', 'ell'], models: ['grc', 'ell'] },
         ]);
         // Serbian keeps its Latin recognizer out of the run and mounts nothing beside its own model.
         expect(planMultilingualScriptPasses(['srp', 'rus']).passes).toEqual([
-            {script: 'cyrillic', languages: ['srp', 'rus'], models: ['srp', 'rus']},
+            { script: 'cyrillic', languages: ['srp', 'rus'], models: ['srp', 'rus'] },
         ]);
         expect(planMultilingualScriptPasses(['eng', 'eng', 'heb']).passes.map((pass) => pass.languages)).toEqual([['eng'], ['heb']]);
     });
@@ -93,13 +93,13 @@ interface ILineOptions {
     slope?: number;
 }
 
-function hocrLine(top: number, words: readonly TWordSpec[], {direction = 'ltr', lang, slope = 0}: ILineOptions = {}): THocrTextLine {
+function hocrLine(top: number, words: readonly TWordSpec[], { direction = 'ltr', lang, slope = 0 }: ILineOptions = {}): THocrTextLine {
     const textWords = words.map(([text, left, right, confidence = 95, wordLang = lang]): IHocrTextWord => ({
         text,
         box: [left, top, right, top + LINE_HEIGHT],
         confidence,
         direction,
-        ...(wordLang === undefined ? {} : {lang: wordLang}),
+        ...(wordLang === undefined ? {} : { lang: wordLang }),
     }));
     let left = Infinity;
     let right = -Infinity;
@@ -110,9 +110,9 @@ function hocrLine(top: number, words: readonly TWordSpec[], {direction = 'ltr', 
     return {
         kind: 'line',
         box: [left, top, right, top + LINE_HEIGHT],
-        baseline: {slope, intercept: -8},
+        baseline: { slope, intercept: -8 },
         direction,
-        ...(lang === undefined ? {} : {lang}),
+        ...(lang === undefined ? {} : { lang }),
         words: textWords,
     };
 }
@@ -123,7 +123,7 @@ function hocrParagraph(lines: THocrTextLine[]): IHocrParagraph {
         box = [Math.min(box[0], line.box[0]), Math.min(box[1], line.box[1]), Math.max(box[2], line.box[2]), Math.max(box[3], line.box[3])];
     }
     const [first] = lines;
-    return {box, direction: first!.direction, ...(first!.lang === undefined ? {} : {lang: first!.lang}), lines};
+    return { box, direction: first!.direction, ...(first!.lang === undefined ? {} : { lang: first!.lang }), lines };
 }
 
 /** A page of blocks, each block a list of paragraphs. */
@@ -142,7 +142,7 @@ function hocrPage(...blocks: IHocrParagraph[][]): IHocrPage {
                     Math.max(box[3], paragraph.box[3]),
                 ];
             }
-            return {box, paragraphs};
+            return { box, paragraphs };
         }),
     };
 }
@@ -160,7 +160,7 @@ const LANGUAGE_SCRIPTS: Readonly<Partial<Record<TOcrLanguageCode, TOcrLanguageSc
 };
 
 function hocrPass(language: TOcrLanguageCode, ...pages: IHocrPage[]): IMultilingualHocrPass {
-    return {script: LANGUAGE_SCRIPTS[language]!, languages: [language], pages};
+    return { script: LANGUAGE_SCRIPTS[language]!, languages: [language], pages };
 }
 
 function lines(pages: readonly IHocrPage[]) {
@@ -183,12 +183,12 @@ function words(pages: readonly IHocrPage[]) {
     return lines(pages).flatMap((line) => line.words);
 }
 
-const rtl = {direction: 'rtl', lang: 'heb'} as const;
-const eng = {lang: 'eng'} as const;
+const rtl = { direction: 'rtl', lang: 'heb' } as const;
+const eng = { lang: 'eng' } as const;
 
 describe('fuseMultilingualHocrPages', () => {
     it.each(['syr', 'eng'] as const)('keeps a Syriac line in reading order around Latin apparatus with %s Primary', (primary) => {
-        const syr = {direction: 'rtl', lang: 'syr'} as const;
+        const syr = { direction: 'rtl', lang: 'syr' } as const;
         const body: TWordSpec[] = [
             // The native reading stretched across the separate capital.
             ['ܟܬܒܐ', 740, 900, 92],
@@ -230,7 +230,7 @@ describe('fuseMultilingualHocrPages', () => {
         [80, 85],
         [85, 80],
     ])('preserves an inline Latin phrase (%i/%i) and a standalone heading in a Syriac edition', (see, also) => {
-        const syr = {direction: 'rtl', lang: 'syr'} as const;
+        const syr = { direction: 'rtl', lang: 'syr' } as const;
         const fused = fuseMultilingualHocrPages([
             hocrPass(
                 'eng',
@@ -276,7 +276,7 @@ describe('fuseMultilingualHocrPages', () => {
 
     // All passes see the same line and column, even when their word boxes do not overlap.
     function passOnSameLine(language: TOcrLanguageCode, wordSpecs: readonly TWordSpec[], options?: ILineOptions) {
-        const line = {...hocrLine(100, wordSpecs, options), box: [0, 100, 170, 140] as const};
+        const line = { ...hocrLine(100, wordSpecs, options), box: [0, 100, 170, 140] as const };
         return hocrPass(language, hocrPage([hocrParagraph([line])]));
     }
 
@@ -293,7 +293,7 @@ describe('fuseMultilingualHocrPages', () => {
             passOnSameLine('heb', [['שלום', 105, 155]], rtl),
         ]);
 
-        expect(lines(fused).map((line) => line.words.map(({text, direction}) => [text, direction]))).toEqual([
+        expect(lines(fused).map((line) => line.words.map(({ text, direction }) => [text, direction]))).toEqual([
             [
                 ['Latin', 'ltr'],
                 ['שלום', 'rtl'],
@@ -321,7 +321,7 @@ describe('fuseMultilingualHocrPages', () => {
             ),
         ]);
 
-        expect(lines(fused).map((line) => line.words.map(({text, direction, lang}) => [text, direction, lang]))).toEqual([
+        expect(lines(fused).map((line) => line.words.map(({ text, direction, lang }) => [text, direction, lang]))).toEqual([
             [
                 ['שלום', 'rtl', 'heb'],
                 ['77', 'ltr', 'eng'],
@@ -366,7 +366,7 @@ describe('fuseMultilingualHocrPages', () => {
         const fused = fuseMultilingualHocrPages([
             passOnSameLine('heb', [['ה', 75, 90, 50]], rtl),
             passOnSameLine('eng', [['AA', 0, 45]], eng),
-            passOnSameLine('ell', [['δ', 15, 90]], {lang: 'ell'}),
+            passOnSameLine('ell', [['δ', 15, 90]], { lang: 'ell' }),
         ]);
 
         expect(lineTexts(fused)).toEqual(['AA']);
@@ -380,11 +380,11 @@ describe('fuseMultilingualHocrPages', () => {
                 ['λόγος', 35, 125],
                 ['θεός', 35, 75, 95, 'grc'],
             ],
-            {lang: 'ell'},
+            { lang: 'ell' },
         );
-        const fused = fuseMultilingualHocrPages([{...greek, languages: ['ell', 'grc']}, passOnSameLine('eng', [['17', 5, 20]], eng)]);
+        const fused = fuseMultilingualHocrPages([{ ...greek, languages: ['ell', 'grc'] }, passOnSameLine('eng', [['17', 5, 20]], eng)]);
 
-        expect(words(fused).map(({text, lang}) => [text, lang])).toEqual([
+        expect(words(fused).map(({ text, lang }) => [text, lang])).toEqual([
             ['17', 'grc'],
             ['λόγος', 'ell'],
             ['θεός', 'grc'],
@@ -413,7 +413,7 @@ describe('fuseMultilingualHocrPages', () => {
             passOnSameLine('eng', [['Latin', 105, 150]], eng),
         ]);
 
-        expect(words(fused).map(({text, lang}) => [text, lang])).toEqual([
+        expect(words(fused).map(({ text, lang }) => [text, lang])).toEqual([
             ['Latin', 'eng'],
             ['שלום', 'heb'],
             ['17', 'heb'],
@@ -538,7 +538,7 @@ describe('fuseMultilingualHocrPages', () => {
         expect([paragraph.direction, paragraph.lang]).toEqual(['rtl', 'heb']);
         expect(lines(fused).map((line) => line.direction)).toEqual(['rtl', 'rtl']);
         // The year sits in the English run, so it reads as the English pass read it.
-        expect(words(fused).find((word) => word.text === '2024')).toMatchObject({direction: 'ltr', lang: 'eng', confidence: 92});
+        expect(words(fused).find((word) => word.text === '2024')).toMatchObject({ direction: 'ltr', lang: 'eng', confidence: 92 });
     });
 
     it('puts a right-to-left Primary page’s missed column where its reading order goes', () => {
@@ -548,7 +548,7 @@ describe('fuseMultilingualHocrPages', () => {
         ]);
         // Right to left, the right column comes first.
         expect(blockLineTexts(fused)).toEqual([['שלום'], ['Hello']]);
-        expect(fused[0]!.blocks[1]!.paragraphs[0]).toMatchObject({direction: 'ltr', lang: 'eng'});
+        expect(fused[0]!.blocks[1]!.paragraphs[0]).toMatchObject({ direction: 'ltr', lang: 'eng' });
 
         const ltrFused = fuseMultilingualHocrPages([
             hocrPass('eng', hocrPage([hocrParagraph([hocrLine(100, [['Hello', 1100, 1500]], eng)])])),
@@ -593,14 +593,14 @@ describe('fuseMultilingualHocrPages', () => {
                                     ['Пирст', 80, 200, 30],
                                     ['лине', 220, 320, 25],
                                 ],
-                                {lang: 'rus'},
+                                { lang: 'rus' },
                             ),
                         ]),
                     ],
                     [
                         hocrParagraph([
-                            rightColumn(100, [['шшшш', 1100, 1500, 10]], {lang: 'rus'}),
-                            rightColumn(200, [['ццц', 1200, 1500, 12]], {lang: 'rus'}),
+                            rightColumn(100, [['шшшш', 1100, 1500, 10]], { lang: 'rus' }),
+                            rightColumn(200, [['ццц', 1200, 1500, 12]], { lang: 'rus' }),
                         ]),
                     ],
                 ),
@@ -615,7 +615,7 @@ describe('fuseMultilingualHocrPages', () => {
                                 ['λόγος', 80, 230, 93],
                                 ['ἐστίν', 250, 380, 90],
                             ],
-                            {lang: 'grc'},
+                            { lang: 'grc' },
                         ),
                     ]),
                 ]),
@@ -675,7 +675,7 @@ describe('fuseMultilingualHocrPages', () => {
             ['rtl', 'heb'],
             ['rtl', 'heb'],
         ]);
-        expect(words(fused).find((word) => word.text === 'λόγος')).toMatchObject({direction: 'ltr', lang: 'grc'});
+        expect(words(fused).find((word) => word.text === 'λόγος')).toMatchObject({ direction: 'ltr', lang: 'grc' });
     });
 
     it('drops letters a pass wrote in a script another selected pass owns, on matched and unmatched lines', () => {
@@ -751,14 +751,14 @@ describe('fuseMultilingualHocrPages', () => {
                 ['x', 1200, 1250, 70],
                 ['PDF', 1000, 1150, 85],
             ],
-            {direction: 'rtl', lang: 'ara'},
+            { direction: 'rtl', lang: 'ara' },
         );
         const withEnglish = fuseMultilingualHocrPages([
             hocrPass('ara', hocrPage([hocrParagraph([arabicLine])])),
             hocrPass('eng', hocrPage([hocrParagraph([hocrLine(100, [['PDF', 1000, 1150, 95]], eng)])])),
         ]);
         expect(lineTexts(withEnglish)).toEqual(['مرحبا PDF']);
-        expect(words(withEnglish).find((word) => word.text === 'PDF')).toMatchObject({lang: 'eng', confidence: 95});
+        expect(words(withEnglish).find((word) => word.text === 'PDF')).toMatchObject({ lang: 'eng', confidence: 95 });
 
         const withHebrew = fuseMultilingualHocrPages([
             hocrPass('ara', hocrPage([hocrParagraph([arabicLine])])),
@@ -841,7 +841,7 @@ describe('fuseMultilingualHocrPages', () => {
                                 ['011', 141, 204, 56],
                                 ['15', 81, 121, 93],
                             ],
-                            {direction: 'rtl', lang: 'ara'},
+                            { direction: 'rtl', lang: 'ara' },
                         ),
                         hocrLine(
                             400,
@@ -850,9 +850,9 @@ describe('fuseMultilingualHocrPages', () => {
                                 ['12.03.2024', 1300, 1480, 80],
                                 ['—', 1250, 1280, 90],
                             ],
-                            {direction: 'rtl', lang: 'ara'},
+                            { direction: 'rtl', lang: 'ara' },
                         ),
-                        hocrLine(900, [['17', 800, 840, 70]], {direction: 'rtl', lang: 'ara'}),
+                        hocrLine(900, [['17', 800, 840, 70]], { direction: 'rtl', lang: 'ara' }),
                     ]),
                 ]),
             ),
@@ -904,10 +904,10 @@ describe('fuseMultilingualHocrPages', () => {
 
         expect(lineTexts(fused)).toEqual(['من النص is on page 12', 'يوم 12.03.2024 — Monday', '17', '— 42 —']);
         const fusedWords = words(fused);
-        expect(fusedWords.find((word) => word.text === '12')).toMatchObject({direction: 'ltr', lang: 'eng'});
+        expect(fusedWords.find((word) => word.text === '12')).toMatchObject({ direction: 'ltr', lang: 'eng' });
         // The date is the Arabic pass's, nearer its Arabic neighbour; it reads in that neighbour's direction.
-        expect(fusedWords.find((word) => word.text === '12.03.2024')).toMatchObject({direction: 'rtl', lang: 'ara', confidence: 80});
-        expect(fusedWords.find((word) => word.text === '17')).toMatchObject({lang: 'ara', confidence: 70});
+        expect(fusedWords.find((word) => word.text === '12.03.2024')).toMatchObject({ direction: 'rtl', lang: 'ara', confidence: 80 });
+        expect(fusedWords.find((word) => word.text === '17')).toMatchObject({ lang: 'ara', confidence: 70 });
         expect(
             lines(fused)
                 .at(-1)!
@@ -952,7 +952,7 @@ describe('fuseMultilingualHocrPages', () => {
                 ['IlI', 100, 300, 10],
                 ['Hello', 400, 600],
             ],
-            {...eng, slope: 0.01},
+            { ...eng, slope: 0.01 },
         );
         const fused = fuseMultilingualHocrPages([
             hocrPass('eng', hocrPage([hocrParagraph([sloped])])),
@@ -1032,7 +1032,7 @@ describe('fuseMultilingualHocrPages', () => {
     it('keeps a token both passes read whole, and sizes its parts by their spacing letters', () => {
         const exact = fuseMultilingualHocrPages([
             hocrPass('eng', hocrPage([hocrParagraph([hocrLine(100, [['β-decay', 100, 240, 90]], eng)])])),
-            hocrPass('grc', hocrPage([hocrParagraph([hocrLine(100, [['β-decay', 100, 240, 92]], {lang: 'grc'})])])),
+            hocrPass('grc', hocrPage([hocrParagraph([hocrLine(100, [['β-decay', 100, 240, 92]], { lang: 'grc' })])])),
         ]);
         expect(words(exact).map((word) => [word.text, word.box[0], word.box[2]])).toEqual([['β-decay', 100, 240]]);
 
@@ -1040,7 +1040,7 @@ describe('fuseMultilingualHocrPages', () => {
         const decomposed = 'α\u0313\u0301-decay';
         const marked = fuseMultilingualHocrPages([
             hocrPass('eng', hocrPage([hocrParagraph([hocrLine(100, [['decay', 130, 240, 90]], eng)])])),
-            hocrPass('grc', hocrPage([hocrParagraph([hocrLine(100, [[decomposed, 100, 240, 95]], {lang: 'grc'})])])),
+            hocrPass('grc', hocrPage([hocrParagraph([hocrLine(100, [[decomposed, 100, 240, 95]], { lang: 'grc' })])])),
         ]);
         expect(lineTexts(marked)).toEqual([decomposed]);
         expect(words(marked)[0]!.box).toEqual([100, 100, 240, 140]);
@@ -1054,14 +1054,14 @@ describe('fuseMultilingualHocrPages', () => {
                 box: [100, top, 140, bottom],
                 confidence,
                 direction: label.direction ?? 'ltr',
-                ...(label.lang === undefined ? {} : {lang: label.lang}),
+                ...(label.lang === undefined ? {} : { lang: label.lang }),
             }));
             const line: THocrTextLine = {
                 kind: 'line',
                 box: [100, 100, 140, 700],
                 textAngle: angle,
                 direction: label.direction ?? 'ltr',
-                ...(label.lang === undefined ? {} : {lang: label.lang}),
+                ...(label.lang === undefined ? {} : { lang: label.lang }),
                 words: lineWords,
             };
             return hocrPage([hocrParagraph([line])]);
@@ -1117,7 +1117,7 @@ describe('fuseMultilingualHocrPages', () => {
                 box: [left, top, right, bottom],
                 confidence,
                 direction: label.direction ?? 'ltr',
-                ...(label.lang === undefined ? {} : {lang: label.lang}),
+                ...(label.lang === undefined ? {} : { lang: label.lang }),
             }));
             const top = Math.min(...spec.map(([, y0]) => y0));
             const bottom = Math.max(...spec.map(([, , y1]) => y1));
@@ -1126,7 +1126,7 @@ describe('fuseMultilingualHocrPages', () => {
                 box: [left, top, right, bottom],
                 textAngle: angle,
                 direction: label.direction ?? 'ltr',
-                ...(label.lang === undefined ? {} : {lang: label.lang}),
+                ...(label.lang === undefined ? {} : { lang: label.lang }),
                 words: lineWords,
             };
         };
@@ -1287,14 +1287,14 @@ describe('fuseMultilingualHocrPages', () => {
                                 ['١٣', 220, 270, 97],
                                 ['صفحة', 100, 200, 20],
                             ],
-                            {direction: 'rtl', lang: 'ara'},
+                            { direction: 'rtl', lang: 'ara' },
                         ),
                     ]),
                 ]),
             ),
         ]);
         expect(lineTexts(digits)).toEqual(['page 12']);
-        expect(words(digits)[1]).toMatchObject({confidence: 96, lang: 'eng'});
+        expect(words(digits)[1]).toMatchObject({ confidence: 96, lang: 'eng' });
 
         // Hebrew punctuation and a standalone Hebrew point are not Hebrew letters.
         const marks = fuseMultilingualHocrPages([
@@ -1339,7 +1339,7 @@ describe('fuseMultilingualHocrPages', () => {
             confidence: 90,
             direction: 'ltr',
         });
-        const arabicLine = hocrLine(100, [['كتاب', 1300, 1500, 92]], {direction: 'rtl', lang: 'ara'});
+        const arabicLine = hocrLine(100, [['كتاب', 1300, 1500, 92]], { direction: 'rtl', lang: 'ara' });
         arabicLine.words.push(latin('al-Kitāb', 1000, 1250), latin('e.g.', 850, 950));
         const unselected = fuseMultilingualHocrPages([
             hocrPass('ara', hocrPage([hocrParagraph([arabicLine])])),
@@ -1361,20 +1361,20 @@ describe('fuseMultilingualHocrPages', () => {
                 ['σὰρξ', 440, 560],
                 ['ἐγένετο.', 580, 800],
             ],
-            {lang: 'grc'},
+            { lang: 'grc' },
         );
         const fused = fuseMultilingualHocrPages([
             hocrPass('eng', hocrPage([hocrParagraph([hocrLine(100, [['Gospel', 100, 300]], eng)])])),
-            {script: 'greek', languages: ['ell'], pages: [hocrPage([hocrParagraph([greekLine])])]},
+            { script: 'greek', languages: ['ell'], pages: [hocrPage([hocrParagraph([greekLine])])] },
         ]);
         expect(lineTexts(fused)).toEqual(['Gospel', 'Καὶ ὁ λόγος σὰρξ ἐγένετο.']);
         expect(lines(fused)[1]!.words.map((word) => word.lang)).toEqual(['grc', 'grc', 'grc', 'grc', 'grc']);
-        expect(fused[0]!.blocks[1]!.paragraphs[0]).toMatchObject({direction: 'ltr', lang: 'grc'});
+        expect(fused[0]!.blocks[1]!.paragraphs[0]).toMatchObject({ direction: 'ltr', lang: 'grc' });
     });
 
     it('resolves flanked single-glyph cross-script homoglyphs to the surrounding script even against higher local confidence', () => {
-        const rus = {lang: 'rus', direction: 'ltr'} as const;
-        const ell = {lang: 'ell', direction: 'ltr'} as const;
+        const rus = { lang: 'rus', direction: 'ltr' } as const;
+        const ell = { lang: 'ell', direction: 'ltr' } as const;
 
         // Case 1: Line-initial Greek `Η` (as in `Η ελληνική γραμμή`) where Cyrillic `Н` scores higher locally.
         const lineStartFused = fuseMultilingualHocrPages([
@@ -1472,8 +1472,8 @@ describe('fuseMultilingualHocrPages', () => {
     });
 
     it('never overwrites genuine inline script switches or non-homoglyph single letters', () => {
-        const rus = {lang: 'rus', direction: 'ltr'} as const;
-        const ell = {lang: 'ell', direction: 'ltr'} as const;
+        const rus = { lang: 'rus', direction: 'ltr' } as const;
+        const ell = { lang: 'ell', direction: 'ltr' } as const;
 
         // Multi-letter English `Alpha` and Russian `дом` inside a Greek line must stay in their own scripts.
         const inlineWordsFused = fuseMultilingualHocrPages([
@@ -1576,8 +1576,8 @@ describe('fuseMultilingualHocrPages', () => {
     });
 
     it('drops stray neutral tokens and uncontested low-confidence edge slivers from a non-winning pass', () => {
-        const syr = {direction: 'rtl', lang: 'syr'} as const;
-        const deu = {lang: 'deu'} as const;
+        const syr = { direction: 'rtl', lang: 'syr' } as const;
+        const deu = { lang: 'deu' } as const;
         const fused = fuseMultilingualHocrPages([
             hocrPass(
                 'deu',
@@ -1626,7 +1626,7 @@ describe('fuseMultilingualHocrPages', () => {
     });
 
     it('suppresses isolated low-confidence cross-script intrusions and keeps RTL line direction intact', () => {
-        const syr = {direction: 'rtl', lang: 'syr'} as const;
+        const syr = { direction: 'rtl', lang: 'syr' } as const;
         const fused = fuseMultilingualHocrPages([
             hocrPass(
                 'eng',
@@ -1680,8 +1680,8 @@ describe('fuseMultilingualHocrPages', () => {
     });
 
     it('drops uncontested low-confidence weak-pass noise on lines with a strong pass in either direction', () => {
-        const syr = {direction: 'rtl', lang: 'syr'} as const;
-        const lat = {direction: 'ltr', lang: 'lat'} as const;
+        const syr = { direction: 'rtl', lang: 'syr' } as const;
+        const lat = { direction: 'ltr', lang: 'lat' } as const;
 
         // Latin Primary emits an uncontested c=20 noise speck `o` in the middle of a pure Syriac line.
         const syriacLine = fuseMultilingualHocrPages([
@@ -1718,7 +1718,7 @@ describe('fuseMultilingualHocrPages', () => {
             ),
         ]);
         expect(lineTexts(syriacLine)).toEqual(['ܕܐܠܗܐ ܣܢܝܩ']);
-        expect(lines(syriacLine)[0]).toMatchObject({direction: 'rtl', lang: 'syr'});
+        expect(lines(syriacLine)[0]).toMatchObject({ direction: 'rtl', lang: 'syr' });
 
         // Symmetric case: Syriac Primary emits an uncontested c=2 speck `ܬ` on a strong Latin line.
         const latinLine = fuseMultilingualHocrPages([
@@ -1755,12 +1755,12 @@ describe('fuseMultilingualHocrPages', () => {
             ),
         ]);
         expect(lineTexts(latinLine)).toEqual(['manus dextera']);
-        expect(lines(latinLine)[0]).toMatchObject({direction: 'ltr', lang: 'lat'});
+        expect(lines(latinLine)[0]).toMatchObject({ direction: 'ltr', lang: 'lat' });
     });
 
     it('keeps RTL reading order when Primary only retains a weak fragment or tiny opposite-direction marker on a strong Syriac line', () => {
-        const syr = {direction: 'rtl', lang: 'syr'} as const;
-        const lat = {direction: 'ltr', lang: 'lat'} as const;
+        const syr = { direction: 'rtl', lang: 'syr' } as const;
+        const lat = { direction: 'ltr', lang: 'lat' } as const;
 
         // Weak Primary token `uo[60]` (no >=75 Primary word) on a strong Syriac line must not reverse the line to LTR.
         const weakAnchor = fuseMultilingualHocrPages([
@@ -1800,7 +1800,7 @@ describe('fuseMultilingualHocrPages', () => {
             ),
         ]);
         expect(lineTexts(weakAnchor)).toEqual(['ܡܛܠ uo ܐܠܐ ܡܫܝܚܐ']);
-        expect(lines(weakAnchor)[0]).toMatchObject({direction: 'rtl', lang: 'syr'});
+        expect(lines(weakAnchor)[0]).toMatchObject({ direction: 'rtl', lang: 'syr' });
 
         // A single high-confidence 1-letter Latin footnote marker `a[92]` on a long Syriac line also keeps RTL direction.
         const footnoteMarker = fuseMultilingualHocrPages([
@@ -1837,12 +1837,12 @@ describe('fuseMultilingualHocrPages', () => {
             ),
         ]);
         expect(lineTexts(footnoteMarker)).toEqual(['ܡܬܝܐܒܢܘܬܐ a ܡܫܝܚܐ']);
-        expect(lines(footnoteMarker)[0]).toMatchObject({direction: 'rtl', lang: 'syr'});
+        expect(lines(footnoteMarker)[0]).toMatchObject({ direction: 'rtl', lang: 'syr' });
     });
 
     it('preserves unselected-script letters read only by a non-flanking pass between flanking words', () => {
-        const heb = {direction: 'rtl', lang: 'heb'} as const;
-        const ara = {direction: 'rtl', lang: 'ara'} as const;
+        const heb = { direction: 'rtl', lang: 'heb' } as const;
+        const ara = { direction: 'rtl', lang: 'ara' } as const;
         const fused = fuseMultilingualHocrPages([
             hocrPass(
                 'eng',
@@ -1909,8 +1909,8 @@ describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
     const encoder = new TextEncoder();
 
     function encodeHocrLine(
-        pageWords: Array<{text: string; left: number; right: number; conf?: number; lang?: string; dir?: 'ltr' | 'rtl'}>,
-        {dir = 'ltr', lang}: {dir?: 'ltr' | 'rtl'; lang?: string} = {},
+        pageWords: Array<{ text: string; left: number; right: number; conf?: number; lang?: string; dir?: 'ltr' | 'rtl' }>,
+        { dir = 'ltr', lang }: { dir?: 'ltr' | 'rtl'; lang?: string } = {},
     ) {
         const spans = pageWords
             .map((word, index) => {
@@ -1958,17 +1958,17 @@ describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
             const rereads: number[] = [];
             await recognizeOcrPages({
                 pages: [
-                    {pageNumber: 1, languages: ['syr', 'eng']},
-                    {pageNumber: 2, languages: ['syr']},
-                    {pageNumber: 3, languages: ['syr', 'ara']},
+                    { pageNumber: 1, languages: ['syr', 'eng'] },
+                    { pageNumber: 2, languages: ['syr'] },
+                    { pageNumber: 3, languages: ['syr', 'ara'] },
                 ],
                 extractionDpi: 300,
                 sourceDpiByPage: new Map(),
                 options: {},
                 lanes: 1,
                 signal: new AbortController().signal,
-                renderPage: async (pageNumber) => ({image: pageNumber, width: 800, height: 160}),
-                runEngine: async ({image, passes}) => {
+                renderPage: async (pageNumber) => ({ image: pageNumber, width: 800, height: 160 }),
+                runEngine: async ({ image, passes }) => {
                     const pass = passes[0]!;
                     if (pass.runtime.reducedRaster) {
                         rereads.push(image);
@@ -1991,7 +1991,7 @@ describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
                 },
                 prepareEarlyPrintModels: async () => {},
                 readModel: async () => new Uint8Array(),
-                acceptPage: async ({layer}) => {
+                acceptPage: async ({ layer }) => {
                     accepted.push(ocrPageLayerText(layer).trim().replace(/\s+/gu, ' '));
                 },
             });
@@ -2003,37 +2003,37 @@ describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
     );
 
     it.each([
-        {warm: 'ell', firstPageText: 'ἄλφα', nextOrder: ['ell', 'eng', 'ara']},
-        {warm: 'ara', firstPageText: 'سلام', nextOrder: ['ara', 'ell', 'eng']},
-    ])('starts with warm $warm and preserves all three scripts in the accepted layer', async ({warm, firstPageText, nextOrder}) => {
+        { warm: 'ell', firstPageText: 'ἄλφα', nextOrder: ['ell', 'eng', 'ara'] },
+        { warm: 'ara', firstPageText: 'سلام', nextOrder: ['ara', 'ell', 'eng'] },
+    ])('starts with warm $warm and preserves all three scripts in the accepted layer', async ({ warm, firstPageText, nextOrder }) => {
         const readings = new Map([
-            ['eng', encodeHocrLine([{text: 'LAT', left: 20, right: 80}], {lang: 'eng'})],
-            ['ell', encodeHocrLine([{text: 'ἄλφα', left: 120, right: 190}], {lang: 'ell'})],
-            ['ara', encodeHocrLine([{text: 'سلام', left: 240, right: 310}], {dir: 'rtl', lang: 'ara'})],
+            ['eng', encodeHocrLine([{ text: 'LAT', left: 20, right: 80 }], { lang: 'eng' })],
+            ['ell', encodeHocrLine([{ text: 'ἄλφα', left: 120, right: 190 }], { lang: 'ell' })],
+            ['ara', encodeHocrLine([{ text: 'سلام', left: 240, right: 310 }], { dir: 'rtl', lang: 'ara' })],
         ]);
         const engineCalls: Array<[number, string]> = [];
         const accepted: Array<[number, string]> = [];
 
         const result = await recognizeOcrPages({
             pages: [
-                {pageNumber: 1, languages: [warm]},
-                {pageNumber: 2, languages: ['eng', 'ell', 'ara']},
+                { pageNumber: 1, languages: [warm] },
+                { pageNumber: 2, languages: ['eng', 'ell', 'ara'] },
             ],
             extractionDpi: 300,
             sourceDpiByPage: new Map(),
             options: {},
             lanes: 1,
             signal: new AbortController().signal,
-            renderPage: async (pageNumber) => ({image: pageNumber, width: 800, height: 100}),
-            runEngine: async ({image, passes}) => ({
-                passes: passes.map(({languages: [language]}) => {
+            renderPage: async (pageNumber) => ({ image: pageNumber, width: 800, height: 100 }),
+            runEngine: async ({ image, passes }) => ({
+                passes: passes.map(({ languages: [language] }) => {
                     engineCalls.push([image, language!]);
-                    return {stderr: '', outputs: [readings.get(language!)!]};
+                    return { stderr: '', outputs: [readings.get(language!)!] };
                 }),
             }),
             prepareEarlyPrintModels: async () => {},
             readModel: async () => new Uint8Array(),
-            acceptPage: async ({pageNumber, layer}) => {
+            acceptPage: async ({ pageNumber, layer }) => {
                 accepted.push([pageNumber, ocrPageLayerText(layer)]);
             },
         });
@@ -2051,9 +2051,9 @@ describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
         const restoredNumbers = new Set([2, 5]);
         const renderedPages: number[] = [];
         const releasedPages: number[] = [];
-        const engineCalls: Array<{pageNumber: number; languages: string[]; initKey: string}> = [];
+        const engineCalls: Array<{ pageNumber: number; languages: string[]; initKey: string }> = [];
         const accepted: IOcrRecognizedPage[] = [];
-        const doneEvents: Array<{pageNumber: number; processed: number}> = [];
+        const doneEvents: Array<{ pageNumber: number; processed: number }> = [];
 
         const restoredLayer: IOcrRecognizedPage['layer'] = {
             rasterWidthPx: 800,
@@ -2064,15 +2064,15 @@ describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
                         {
                             bbox: [10, 20, 120, 60],
                             direction: 'ltr',
-                            words: [{text: 'Restored', bbox: [10, 20, 120, 60], direction: 'ltr', spaceAfter: false}],
+                            words: [{ text: 'Restored', bbox: [10, 20, 120, 60], direction: 'ltr', spaceAfter: false }],
                         },
                     ],
                 },
             ],
         };
 
-        const result = await recognizeOcrPages<{pageNumber: number}>({
-            pages: Array.from({length: totalPages}, (_, index) => ({
+        const result = await recognizeOcrPages<{ pageNumber: number }>({
+            pages: Array.from({ length: totalPages }, (_, index) => ({
                 pageNumber: index + 1,
                 languages: ['eng', 'heb'],
             })),
@@ -2082,10 +2082,10 @@ describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
             lanes: 1,
             signal: new AbortController().signal,
             restorePage: async (pageNumber) =>
-                restoredNumbers.has(pageNumber) ? {pageNumber, layer: restoredLayer, diagnostics: []} : null,
+                restoredNumbers.has(pageNumber) ? { pageNumber, layer: restoredLayer, diagnostics: [] } : null,
             renderPage: async (pageNumber) => {
                 renderedPages.push(pageNumber);
-                return {image: {pageNumber}, width: 800, height: 100};
+                return { image: { pageNumber }, width: 800, height: 100 };
             },
             releaseRaster: (pageNumber) => {
                 releasedPages.push(pageNumber);
@@ -2101,19 +2101,19 @@ describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
                     pass.languages[0] === 'eng'
                         ? encodeHocrLine(
                               [
-                                  {text: `Page${request.image.pageNumber}`, left: 20, right: 180, conf: 96, lang: 'eng'},
-                                  {text: 'IlI', left: 220, right: 360, conf: 12, lang: 'eng'},
+                                  { text: `Page${request.image.pageNumber}`, left: 20, right: 180, conf: 96, lang: 'eng' },
+                                  { text: 'IlI', left: 220, right: 360, conf: 12, lang: 'eng' },
                               ],
-                              {dir: 'ltr', lang: 'eng'},
+                              { dir: 'ltr', lang: 'eng' },
                           )
                         : encodeHocrLine(
                               [
-                                  {text: 'שלום', left: 220, right: 360, conf: 94, lang: 'heb', dir: 'rtl'},
-                                  {text: '111', left: 20, right: 180, conf: 10, lang: 'heb', dir: 'rtl'},
+                                  { text: 'שלום', left: 220, right: 360, conf: 94, lang: 'heb', dir: 'rtl' },
+                                  { text: '111', left: 20, right: 180, conf: 10, lang: 'heb', dir: 'rtl' },
                               ],
-                              {dir: 'rtl', lang: 'heb'},
+                              { dir: 'rtl', lang: 'heb' },
                           );
-                return {passes: [{stderr: '', outputs: [bytes]}]};
+                return { passes: [{ stderr: '', outputs: [bytes] }] };
             },
             prepareEarlyPrintModels: async () => {},
             readModel: async () => new Uint8Array(),
@@ -2121,7 +2121,7 @@ describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
                 accepted.push(page);
             },
             onPageDone: (pageNumber, _active, processed) => {
-                doneEvents.push({pageNumber, processed});
+                doneEvents.push({ pageNumber, processed });
             },
         });
 
@@ -2187,8 +2187,8 @@ describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
                                         box: [10, 20, 10 + count * 60, 20 + wordHeight],
                                         direction: 'ltr',
                                         lang: 'eng',
-                                        baseline: {slope: 0, intercept: 0},
-                                        words: Array.from({length: count}, (_, index) => ({
+                                        baseline: { slope: 0, intercept: 0 },
+                                        words: Array.from({ length: count }, (_, index) => ({
                                             text: `word${index}`,
                                             box: [10 + index * 60, 20, 60 + index * 60, 20 + wordHeight] as [
                                                 number,
@@ -2210,21 +2210,21 @@ describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
         ];
 
         // 15 px median word height on a 1262x1036 72-PPI spread triggers a lift to 200 DPI.
-        expect(resolveSmallTextUpsampleDpi(72, {width: 1262, height: 1036}, makeWordLine(12, 15))).toBe(200);
+        expect(resolveSmallTextUpsampleDpi(72, { width: 1262, height: 1036 }, makeWordLine(12, 15))).toBe(200);
         // 27 px median word height on an 880x960 72-PPI plate (already legible) stays at native DPI.
-        expect(resolveSmallTextUpsampleDpi(72, {width: 880, height: 960}, makeWordLine(12, 27))).toBeNull();
+        expect(resolveSmallTextUpsampleDpi(72, { width: 880, height: 960 }, makeWordLine(12, 27))).toBeNull();
         // >= 100 DPI scans never trigger upsampling.
-        expect(resolveSmallTextUpsampleDpi(150, {width: 1262, height: 1036}, makeWordLine(12, 14))).toBeNull();
+        expect(resolveSmallTextUpsampleDpi(150, { width: 1262, height: 1036 }, makeWordLine(12, 14))).toBeNull();
         // Huge 72-PPI rasters respect the 20 MP / 6000 px cap.
-        expect(resolveSmallTextUpsampleDpi(72, {width: 4500, height: 4500}, makeWordLine(12, 14))).toBeNull();
+        expect(resolveSmallTextUpsampleDpi(72, { width: 4500, height: 4500 }, makeWordLine(12, 14))).toBeNull();
 
-        const renderCalls: Array<{pageNumber: number; dpi: number}> = [];
+        const renderCalls: Array<{ pageNumber: number; dpi: number }> = [];
         const releasedDpis: number[] = [];
-        const engineCalls: Array<{dpi: number; lang: string}> = [];
+        const engineCalls: Array<{ dpi: number; lang: string }> = [];
         const encodeTinyOrCrispHocr = (dpi: number, lang: string) => {
             const top = 20;
             const bottom = dpi < 100 ? 35 : 58;
-            const spans = Array.from({length: 12}, (_, index) => {
+            const spans = Array.from({ length: 12 }, (_, index) => {
                 const left = 10 + index * 60;
                 const right = left + 45;
                 const text = lang === 'eng' ? (dpi < 100 ? `thse${index}` : `three${index}`) : `مرحبا${index}`;
@@ -2236,25 +2236,25 @@ describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
         };
 
         const accepted: IOcrRecognizedPage[] = [];
-        const result = await recognizeOcrPages<{dpi: number}>({
-            pages: [{pageNumber: 1, languages: ['eng', 'ara']}],
+        const result = await recognizeOcrPages<{ dpi: number }>({
+            pages: [{ pageNumber: 1, languages: ['eng', 'ara'] }],
             extractionDpi: 72,
             sourceDpiByPage: new Map([[1, 72]]),
             options: {},
             lanes: 1,
             signal: new AbortController().signal,
             renderPage: async (pageNumber, dpi) => {
-                renderCalls.push({pageNumber, dpi});
+                renderCalls.push({ pageNumber, dpi });
                 const scale = dpi / 72;
-                return {image: {dpi}, width: Math.round(1262 * scale), height: Math.round(1036 * scale)};
+                return { image: { dpi }, width: Math.round(1262 * scale), height: Math.round(1036 * scale) };
             },
             releaseRaster: (_pageNumber, raster) => {
                 releasedDpis.push(raster.image.dpi);
             },
             runEngine: async (request) => {
                 const lang = request.passes[0]!.languages[0]!;
-                engineCalls.push({dpi: request.image.dpi, lang});
-                return {passes: [{stderr: '', outputs: [encodeTinyOrCrispHocr(request.image.dpi, lang)]}]};
+                engineCalls.push({ dpi: request.image.dpi, lang });
+                return { passes: [{ stderr: '', outputs: [encodeTinyOrCrispHocr(request.image.dpi, lang)] }] };
             },
             prepareEarlyPrintModels: async () => {},
             readModel: async () => new Uint8Array(),
@@ -2265,15 +2265,15 @@ describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
 
         expect(result.errors.items).toEqual([]);
         expect(renderCalls).toEqual([
-            {pageNumber: 1, dpi: 72},
-            {pageNumber: 1, dpi: 200},
+            { pageNumber: 1, dpi: 72 },
+            { pageNumber: 1, dpi: 200 },
         ]);
         expect(releasedDpis).toEqual([72, 200]);
         // Pass 1 at 72 DPI detects 15 px words and upgrades immediately before running pass 2.
         expect(engineCalls).toEqual([
-            {dpi: 72, lang: 'eng'},
-            {dpi: 200, lang: 'eng'},
-            {dpi: 200, lang: 'ara'},
+            { dpi: 72, lang: 'eng' },
+            { dpi: 200, lang: 'eng' },
+            { dpi: 200, lang: 'ara' },
         ]);
         expect(ocrPageLayerText(accepted[0]!.layer)).toContain('three0');
     });
@@ -2281,34 +2281,34 @@ describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
     it('applies Greek-only micro-sign normalization on fused layers and discards in-flight pages cleanly on cancel', async () => {
         // First verify Greek micro-sign normalization on a fused Latin+Greek page (`µ` -> `μ` in Greek only, kept in `10 µm`).
         const accepted: IOcrRecognizedPage[] = [];
-        await recognizeOcrPages<{pageNumber: number}>({
-            pages: [{pageNumber: 1, languages: ['eng', 'grc']}],
+        await recognizeOcrPages<{ pageNumber: number }>({
+            pages: [{ pageNumber: 1, languages: ['eng', 'grc'] }],
             extractionDpi: 300,
             sourceDpiByPage: new Map(),
             options: {},
             lanes: 1,
             signal: new AbortController().signal,
-            renderPage: async (pageNumber) => ({image: {pageNumber}, width: 800, height: 100}),
+            renderPage: async (pageNumber) => ({ image: { pageNumber }, width: 800, height: 100 }),
             runEngine: async (request) => {
                 const lang = request.passes[0]!.languages[0]!;
                 const bytes =
                     lang === 'eng'
                         ? encodeHocrLine(
                               [
-                                  {text: '10', left: 20, right: 60, conf: 95, lang: 'eng'},
-                                  {text: 'µm', left: 70, right: 120, conf: 95, lang: 'eng'},
-                                  {text: 'xxy', left: 200, right: 320, conf: 15, lang: 'eng'},
+                                  { text: '10', left: 20, right: 60, conf: 95, lang: 'eng' },
+                                  { text: 'µm', left: 70, right: 120, conf: 95, lang: 'eng' },
+                                  { text: 'xxy', left: 200, right: 320, conf: 15, lang: 'eng' },
                               ],
-                              {dir: 'ltr', lang: 'eng'},
+                              { dir: 'ltr', lang: 'eng' },
                           )
                         : encodeHocrLine(
                               [
-                                  {text: '10', left: 20, right: 60, conf: 80, lang: 'grc'},
-                                  {text: 'µοίρα', left: 200, right: 320, conf: 96, lang: 'grc'},
+                                  { text: '10', left: 20, right: 60, conf: 80, lang: 'grc' },
+                                  { text: 'µοίρα', left: 200, right: 320, conf: 96, lang: 'grc' },
                               ],
-                              {dir: 'ltr', lang: 'grc'},
+                              { dir: 'ltr', lang: 'grc' },
                           );
-                return {passes: [{stderr: '', outputs: [bytes]}]};
+                return { passes: [{ stderr: '', outputs: [bytes] }] };
             },
             prepareEarlyPrintModels: async () => {},
             readModel: async () => new Uint8Array(),
@@ -2327,11 +2327,11 @@ describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
         let passCalls = 0;
 
         await expect(
-            recognizeOcrPages<{pageNumber: number}>({
+            recognizeOcrPages<{ pageNumber: number }>({
                 pages: [
-                    {pageNumber: 1, languages: ['eng', 'heb']},
-                    {pageNumber: 2, languages: ['eng', 'heb']},
-                    {pageNumber: 3, languages: ['eng', 'heb']},
+                    { pageNumber: 1, languages: ['eng', 'heb'] },
+                    { pageNumber: 2, languages: ['eng', 'heb'] },
+                    { pageNumber: 3, languages: ['eng', 'heb'] },
                 ],
                 extractionDpi: 300,
                 sourceDpiByPage: new Map(),
@@ -2340,7 +2340,7 @@ describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
                 signal: controller.signal,
                 renderPage: async (pageNumber) => {
                     rendered.push(pageNumber);
-                    return {image: {pageNumber}, width: 800, height: 100};
+                    return { image: { pageNumber }, width: 800, height: 100 };
                 },
                 releaseRaster: (pageNumber) => {
                     released.push(pageNumber);
@@ -2358,7 +2358,7 @@ describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
                                 stderr: '',
                                 outputs: [
                                     encodeHocrLine([
-                                        {text: 'word', left: 20, right: 120, conf: 95, lang: request.passes[0]!.languages[0]!},
+                                        { text: 'word', left: 20, right: 120, conf: 95, lang: request.passes[0]!.languages[0]! },
                                     ]),
                                 ],
                             },
@@ -2371,7 +2371,7 @@ describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
                     acceptedOnCancel.push(page.pageNumber);
                 },
             }),
-        ).rejects.toMatchObject({name: 'AbortError'});
+        ).rejects.toMatchObject({ name: 'AbortError' });
 
         expect(rendered).toEqual([1, 2]);
         expect(passCalls).toBe(4); // page 1 (eng, heb) + page 2 (heb, aborted eng)
@@ -2380,7 +2380,7 @@ describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
     });
 
     it('gates early-print rereads off for mixed-script selections and keeps them enabled for all-Latin selections', async () => {
-        const longSWords = Array.from({length: 18}, (_, index) => ({
+        const longSWords = Array.from({ length: 18 }, (_, index) => ({
             text: 'fefto',
             left: 10 + index * 35,
             right: 40 + index * 35,
@@ -2391,17 +2391,17 @@ describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
         // Mixed-script `['lat', 'grc']` must NEVER prepare or run `ita_old`, even with a strong long-s signature.
         const mixedEarlyPrintPrep: string[][] = [];
         const mixedEngineLangs: string[][] = [];
-        await recognizeOcrPages<{pageNumber: number}>({
-            pages: [{pageNumber: 1, languages: ['lat', 'grc']}],
+        await recognizeOcrPages<{ pageNumber: number }>({
+            pages: [{ pageNumber: 1, languages: ['lat', 'grc'] }],
             extractionDpi: 300,
             sourceDpiByPage: new Map(),
             options: {},
             lanes: 1,
             signal: new AbortController().signal,
-            renderPage: async (pageNumber) => ({image: {pageNumber}, width: 800, height: 100}),
+            renderPage: async (pageNumber) => ({ image: { pageNumber }, width: 800, height: 100 }),
             runEngine: async (request) => {
                 mixedEngineLangs.push([...request.passes[0]!.languages]);
-                return {passes: [{stderr: '', outputs: [encodeHocrLine(longSWords, {lang: request.passes[0]!.languages[0]!})]}]};
+                return { passes: [{ stderr: '', outputs: [encodeHocrLine(longSWords, { lang: request.passes[0]!.languages[0]! })] }] };
             },
             prepareEarlyPrintModels: async (codes) => {
                 mixedEarlyPrintPrep.push([...codes]);
@@ -2415,17 +2415,17 @@ describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
         // All-Latin `['lat', 'fra']` runs a single combined Latin pass and still triggers `ita_old` early-print confirmation.
         const latinEarlyPrintPrep: string[][] = [];
         const latinEngineLangs: string[][] = [];
-        await recognizeOcrPages<{pageNumber: number}>({
-            pages: [{pageNumber: 1, languages: ['lat', 'fra']}],
+        await recognizeOcrPages<{ pageNumber: number }>({
+            pages: [{ pageNumber: 1, languages: ['lat', 'fra'] }],
             extractionDpi: 300,
             sourceDpiByPage: new Map(),
             options: {},
             lanes: 1,
             signal: new AbortController().signal,
-            renderPage: async (pageNumber) => ({image: {pageNumber}, width: 800, height: 100}),
+            renderPage: async (pageNumber) => ({ image: { pageNumber }, width: 800, height: 100 }),
             runEngine: async (request) => {
                 latinEngineLangs.push([...request.passes[0]!.languages]);
-                return {passes: [{stderr: '', outputs: [encodeHocrLine(longSWords, {lang: 'lat'})]}]};
+                return { passes: [{ stderr: '', outputs: [encodeHocrLine(longSWords, { lang: 'lat' })] }] };
             },
             prepareEarlyPrintModels: async (codes) => {
                 latinEarlyPrintPrep.push([...codes]);
@@ -2471,7 +2471,7 @@ const FONT_SIZE = 56;
 const LINE_PITCH = 110;
 const MARGIN = 80;
 const RUN_GAP = 28;
-const WIDE = {left: MARGIN, right: PAGE_WIDTH - MARGIN};
+const WIDE = { left: MARGIN, right: PAGE_WIDTH - MARGIN };
 
 const HEBREW_COLUMN: TRun[][] = [
     [
@@ -2639,8 +2639,8 @@ const FUSION_PAGES: IFusionPage[] = [
         name: 'two columns, English left and Hebrew right',
         languages: ['heb', 'eng'],
         columns: [
-            {left: MARGIN, right: 600, rtl: false, lines: ENGLISH_COLUMN},
-            {left: 1100, right: PAGE_WIDTH - MARGIN, rtl: true, lines: HEBREW_COLUMN},
+            { left: MARGIN, right: 600, rtl: false, lines: ENGLISH_COLUMN },
+            { left: 1100, right: PAGE_WIDTH - MARGIN, rtl: true, lines: HEBREW_COLUMN },
         ],
         // Primary reads right to left: the Hebrew column first. Its paragraph over the English
         // column's first lines holds Hebrew words and keeps its direction, so those lines read
@@ -2709,7 +2709,7 @@ function expectedVisualText(spec: IFusionPage) {
     for (const column of spec.columns) {
         rows = Math.max(rows, column.lines.length);
     }
-    return Array.from({length: rows}, (_, row) =>
+    return Array.from({ length: rows }, (_, row) =>
         spec.columns
             .toSorted((a, b) => a.left - b.left)
             .flatMap((column) => {
@@ -2744,7 +2744,7 @@ function visualText(pages: readonly IHocrPage[]) {
 function characterErrorRate(expected: string, actual: string) {
     const a = [...expected];
     const b = [...actual];
-    let previous = Array.from({length: b.length + 1}, (_, index) => index);
+    let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
     for (let i = 1; i <= a.length; i += 1) {
         const current = [i];
         for (let j = 1; j <= b.length; j += 1) {
@@ -2767,11 +2767,11 @@ describe.runIf(hasEngine)('multi-language fusion on the shipped Tesseract WASM e
                 expect(GlobalFonts.registerFromPath(join(FONTS, file), `EvbFusion-${font}`)).toBeTruthy();
             }
             const [imported, module] = await Promise.all([
-                import(pathToFileURL(join(ENGINE_DIR, 'evb-tesseract.mjs')).href) as Promise<{default: TTesseractModuleFactory}>,
+                import(pathToFileURL(join(ENGINE_DIR, 'evb-tesseract.mjs')).href) as Promise<{ default: TTesseractModuleFactory }>,
                 readFile(join(ENGINE_DIR, 'evb-tesseract.wasm')).then((bytes) => WebAssembly.compile(bytes)),
             ]);
             return createTesseractEngine({
-                loadEngine: async () => ({factory: imported.default, module}),
+                loadEngine: async () => ({ factory: imported.default, module }),
                 loadModel: async (code) => new Uint8Array(await readFile(join(TESSDATA, `${code}.traineddata`))),
             });
         })();
@@ -2794,8 +2794,8 @@ describe.runIf(hasEngine)('multi-language fusion on the shipped Tesseract WASM e
                     image = renderPage(spec);
                     images.set(spec.name, image);
                 }
-                const plan = createTesseractPassPlan({outputBase: '/work/out', languages, dpi: 300});
-                const result = await recognize({image, passes: [plan]});
+                const plan = createTesseractPassPlan({ outputBase: '/work/out', languages, dpi: 300 });
+                const result = await recognize({ image, passes: [plan] });
                 return readHocrPages(new TextDecoder().decode(result.passes[0]!.outputs[0]));
             })();
             readings.set(key, reading);
@@ -2806,7 +2806,7 @@ describe.runIf(hasEngine)('multi-language fusion on the shipped Tesseract WASM e
     async function fusePage(spec: IFusionPage) {
         const passes: IMultilingualHocrPass[] = [];
         for (const pass of planMultilingualScriptPasses(spec.languages).passes) {
-            passes.push({...pass, pages: await readPage(spec, pass.languages)});
+            passes.push({ ...pass, pages: await readPage(spec, pass.languages) });
         }
         return fuseMultilingualHocrPages(passes);
     }

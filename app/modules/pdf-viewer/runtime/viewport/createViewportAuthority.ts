@@ -1,11 +1,11 @@
-import {isAbortError} from '@contracts/isAbortError';
+import { isAbortError } from '@contracts/isAbortError';
 import type {
     IPdfSemanticAnchor,
     IDocumentNavigationRequest,
     IDocumentNavigationTicket,
     TDocumentNavigationReport,
 } from '@app/modules/document-viewer/public';
-import type {IResolvedPdfNavigationTarget} from '@app/modules/pdf-viewer/runtime/viewport/pdfNavigationRequestResolver';
+import type { IResolvedPdfNavigationTarget } from '@app/modules/pdf-viewer/runtime/viewport/pdfNavigationRequestResolver';
 
 export type TPdfViewportIntentKind = 'navigate' | 'user-scroll' | 'wheel-page' | 'search' | 'document-restore' | 'relayout';
 type TPdfViewportPhase = 'idle' | 'resolving' | 'awaiting-metrics' | 'applying' | 'awaiting-visual' | 'settled' | 'cancelled';
@@ -69,7 +69,7 @@ export type TPdfRelayoutReceipt =
           outcome: 'placed';
           commit: IPdfViewportPositionCommit;
       }
-    | {outcome: 'superseded' | 'cancelled'};
+    | { outcome: 'superseded' | 'cancelled' };
 
 /**
  * Work that moves the viewport without a placement intent of its own: a
@@ -157,7 +157,7 @@ function awaitWithAbort<T>(value: PromiseLike<T> | T, signal: AbortSignal) {
     let removeAbortListener = () => {};
     const abort = new Promise<never>((_resolve, reject) => {
         const onAbort = () => reject(createViewportAbortError());
-        signal.addEventListener('abort', onAbort, {once: true});
+        signal.addEventListener('abort', onAbort, { once: true });
         removeAbortListener = () => signal.removeEventListener('abort', onAbort);
         if (signal.aborted) {
             onAbort();
@@ -221,7 +221,7 @@ export function createViewportAuthority(deps: IViewportAuthorityDependencies) {
             return ++workSequence;
         }
         if (work.value) {
-            cancelWork({cancelRasters: true});
+            cancelWork({ cancelRasters: true });
         }
         work.value = {
             id: ++workSequence,
@@ -254,10 +254,10 @@ export function createViewportAuthority(deps: IViewportAuthorityDependencies) {
         ownsNavigation,
         (navigating) => {
             if (navigating && work.value) {
-                cancelWork({cancelRasters: true});
+                cancelWork({ cancelRasters: true });
             }
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
 
     function isCurrent(intent: IPdfViewportIntent, signal: AbortSignal) {
@@ -337,7 +337,7 @@ export function createViewportAuthority(deps: IViewportAuthorityDependencies) {
             page: currentPage.value,
             left: applied?.left ?? commit.left,
             top: applied?.top ?? commit.top,
-            ...(intent.navigationTicket ? {navigationTicket: intent.navigationTicket} : {}),
+            ...(intent.navigationTicket ? { navigationTicket: intent.navigationTicket } : {}),
         });
         placements.set(intent, {
             anchor: commit.anchor,
@@ -373,11 +373,11 @@ export function createViewportAuthority(deps: IViewportAuthorityDependencies) {
     ): TPdfRelayoutReceipt | null {
         const intent = activeIntent.value;
         if (!intent) {
-            return ownsNavigation.value ? {outcome: 'superseded'} : null;
+            return ownsNavigation.value ? { outcome: 'superseded' } : null;
         }
         const signal = controller?.signal;
         if (!signal || !isCurrent(intent, signal)) {
-            return {outcome: 'superseded'};
+            return { outcome: 'superseded' };
         }
         const placement = placements.get(intent);
         if (!placement) {
@@ -386,16 +386,16 @@ export function createViewportAuthority(deps: IViewportAuthorityDependencies) {
             if (shownAnchor && shown && deps.apply(intent, shown) !== null && isCurrent(intent, signal)) {
                 committedAnchor.value = shownAnchor;
             }
-            return {outcome: 'superseded'};
+            return { outcome: 'superseded' };
         }
         const commit = resolveForLayout(placement.anchor);
         if (!commit) {
-            return {outcome: 'cancelled'};
+            return { outcome: 'cancelled' };
         }
         const applied = deps.apply(intent, commit);
         // The write can synchronously deliver newer input; it owns the view.
         if (applied === null || !isCurrent(intent, signal)) {
-            return {outcome: applied === null ? 'cancelled' : 'superseded'};
+            return { outcome: applied === null ? 'cancelled' : 'superseded' };
         }
         return {
             outcome: 'placed',
@@ -433,7 +433,7 @@ export function createViewportAuthority(deps: IViewportAuthorityDependencies) {
         }
         const nextController = new AbortController();
         controller = nextController;
-        const {signal} = nextController;
+        const { signal } = nextController;
         activeIntent.value = next;
         try {
             assertCurrent(next, signal);
@@ -557,7 +557,7 @@ export function createViewportAuthority(deps: IViewportAuthorityDependencies) {
     }
 
     function commitSettledPosition(
-        input: Omit<IPdfViewportPositionCommit, 'interactionEpoch'> & {anchor?: IPdfSemanticAnchor | undefined},
+        input: Omit<IPdfViewportPositionCommit, 'interactionEpoch'> & { anchor?: IPdfSemanticAnchor | undefined },
     ) {
         if (
             activeIntent.value !== null ||
@@ -566,7 +566,7 @@ export function createViewportAuthority(deps: IViewportAuthorityDependencies) {
         ) {
             return null;
         }
-        const {anchor, ...position} = input;
+        const { anchor, ...position } = input;
         if (anchor) {
             commitAnchor(anchor, input.intentKind === 'relayout' ? undefined : input.page);
         }

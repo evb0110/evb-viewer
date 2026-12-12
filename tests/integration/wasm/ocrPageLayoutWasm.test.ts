@@ -1,17 +1,17 @@
-import {expect, it, onTestFinished} from 'vitest';
+import { expect, it, onTestFinished } from 'vitest';
 import {
     analyzeBrowserOcrPageLayout,
     analyzeBrowserOcrTableGrid,
     detectBrowserOcrOrientation,
 } from '@app/platform/browser-api/browserScanCleanupWasm';
-import {BROWSER_SCAN_CLEANUP_WASM_PATH} from '@app/platform/browser/browserToolWasmPaths';
-import {decodeOcrLayoutRoleGrid, OCR_ORIENTATION_HAS_TEXT_THRESHOLD, OCR_PAGE_LAYOUT_GRID_CHANNELS} from '@contracts/ocrPageLayout';
-import type {IOcrStructuredPageLayer} from '@contracts/ocrStructuredPageLayer';
-import {applyPageLayoutToStructuredLayer} from '@ocr-core/applyPageLayout';
-import {applyTableGridsToStructuredLayer} from '@ocr-core/applyTableGrid';
-import {encodePnm} from '@ocr-core/ppmRaster';
-import {loadStagedWasmFixture} from '../stagedWasmFixture';
-import {installBrowserWasmHostShim} from './browserWasmHostShim';
+import { BROWSER_SCAN_CLEANUP_WASM_PATH } from '@app/platform/browser/browserToolWasmPaths';
+import { decodeOcrLayoutRoleGrid, OCR_ORIENTATION_HAS_TEXT_THRESHOLD, OCR_PAGE_LAYOUT_GRID_CHANNELS } from '@contracts/ocrPageLayout';
+import type { IOcrStructuredPageLayer } from '@contracts/ocrStructuredPageLayer';
+import { applyPageLayoutToStructuredLayer } from '@ocr-core/applyPageLayout';
+import { applyTableGridsToStructuredLayer } from '@ocr-core/applyTableGrid';
+import { encodePnm } from '@ocr-core/ppmRaster';
+import { loadStagedWasmFixture } from '../stagedWasmFixture';
+import { installBrowserWasmHostShim } from './browserWasmHostShim';
 
 function makeTwoColumnPagePnm(channels: 1 | 3) {
     const width = 480;
@@ -70,7 +70,7 @@ it('runs PageLayoutNet via evb-scan-cleanup WASM op 6 on P5/P6 rasters and struc
                     {
                         bbox: [266, 120, 444, 140],
                         direction: 'ltr',
-                        words: [{text: 'RightCol', bbox: [266, 120, 444, 140], direction: 'ltr', spaceAfter: true}],
+                        words: [{ text: 'RightCol', bbox: [266, 120, 444, 140], direction: 'ltr', spaceAfter: true }],
                     },
                 ],
             },
@@ -79,7 +79,7 @@ it('runs PageLayoutNet via evb-scan-cleanup WASM op 6 on P5/P6 rasters and struc
                     {
                         bbox: [36, 120, 214, 140],
                         direction: 'ltr',
-                        words: [{text: 'LeftCol', bbox: [36, 120, 214, 140], direction: 'ltr', spaceAfter: false}],
+                        words: [{ text: 'LeftCol', bbox: [36, 120, 214, 140], direction: 'ltr', spaceAfter: false }],
                     },
                 ],
             },
@@ -110,7 +110,7 @@ it('runs TableGridNet via evb-scan-cleanup WASM op 7 and assigns spanned table c
         }
     }
     const pgm = encodePnm(w, h, 1, pixels);
-    const outcome = await analyzeBrowserOcrTableGrid(pgm, [0, 0, 1, 1], [{bbox: [0.1, 0.05, 0.6, 0.18]}], 0);
+    const outcome = await analyzeBrowserOcrTableGrid(pgm, [0, 0, 1, 1], [{ bbox: [0.1, 0.05, 0.6, 0.18] }], 0);
     if (outcome.status !== 'succeeded') {
         throw new Error(`${outcome.error.code}: ${outcome.error.message}`);
     }
@@ -129,21 +129,21 @@ it('runs TableGridNet via evb-scan-cleanup WASM op 7 and assigns spanned table c
                     {
                         bbox: [40, 20, 240, 72],
                         direction: 'ltr',
-                        words: [{text: 'SpanTitle', bbox: [40, 20, 240, 72], direction: 'ltr', spaceAfter: true}],
+                        words: [{ text: 'SpanTitle', bbox: [40, 20, 240, 72], direction: 'ltr', spaceAfter: true }],
                     },
                     {
                         bbox: [30, 130, 360, 170],
                         direction: 'ltr',
                         words: [
-                            {text: 'CellA', bbox: [30, 130, 110, 170], direction: 'ltr', spaceAfter: true},
-                            {text: 'CellB', bbox: [160, 130, 240, 170], direction: 'ltr', spaceAfter: false},
+                            { text: 'CellA', bbox: [30, 130, 110, 170], direction: 'ltr', spaceAfter: true },
+                            { text: 'CellB', bbox: [160, 130, 240, 170], direction: 'ltr', spaceAfter: false },
                         ],
                     },
                 ],
             },
         ],
     };
-    const assigned = applyTableGridsToStructuredLayer(layer, [{tableId: 1, tableBbox: [0, 0, 1, 1], grid}]);
+    const assigned = applyTableGridsToStructuredLayer(layer, [{ tableId: 1, tableBbox: [0, 0, 1, 1], grid }]);
     expect(assigned.blocks.some((b) => b.tableCell?.row === 0 && (b.tableCell.colSpan ?? 1) >= 2)).toBe(true);
     expect(assigned.blocks.flatMap((b) => b.lines.flatMap((l) => l.words.map((word) => word.text))).sort()).toEqual([
         'CellA',

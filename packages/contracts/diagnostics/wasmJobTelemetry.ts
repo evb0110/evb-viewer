@@ -171,7 +171,7 @@ function sanitizeTrap(value: unknown): IWasmJobTrap | null {
     ) {
         return null;
     }
-    return {functionIndex, moduleOffset};
+    return { functionIndex, moduleOffset };
 }
 
 /** Rebuilds a worker's terminal summary from allowlisted fields, or null when the envelope is malformed. */
@@ -220,7 +220,7 @@ function ratio(numerator: number, denominator: number): number | null {
 }
 
 export function readWasmJobIoRatios(record: Pick<IWasmJobTelemetry, 'io'>): IWasmJobIoRatios | null {
-    const {io} = record;
+    const { io } = record;
     if (io === null) {
         return null;
     }

@@ -1,7 +1,7 @@
 const ES_TOOLKIT_TIMEOUT_MESSAGE = 'The operation was timed out';
 
 interface IErrorLike {
-    constructor?: {name?: unknown};
+    constructor?: { name?: unknown };
     message?: unknown;
     name?: unknown;
 }

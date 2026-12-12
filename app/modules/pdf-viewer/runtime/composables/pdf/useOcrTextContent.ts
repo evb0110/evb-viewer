@@ -1,13 +1,13 @@
-import type {TPageNumber} from '@contracts/pageNumbers';
-import type {IPdfViewport} from '@app/types/pdfDocument';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {IPdfRawDims} from '@app/types/pdfUi';
-import type {IOcrWord} from '@contracts/shared';
-import {isRtlOcrLanguage} from '@contracts/ocrLanguages';
-import {resolveDocxParagraphDirection} from '@app/utils/docxStreaming';
-import type {IDocumentTextCatalogPage} from '@contracts/documentTextCatalog';
-import {buildOcrTextLayerItemText, isLastOcrWordInLine} from '@contracts/ocrText';
+import type { TPageNumber } from '@contracts/pageNumbers';
+import type { IPdfViewport } from '@app/types/pdfDocument';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { IPdfRawDims } from '@app/types/pdfUi';
+import type { IOcrWord } from '@contracts/shared';
+import { isRtlOcrLanguage } from '@contracts/ocrLanguages';
+import { resolveDocxParagraphDirection } from '@app/utils/docxStreaming';
+import type { IDocumentTextCatalogPage } from '@contracts/documentTextCatalog';
+import { buildOcrTextLayerItemText, isLastOcrWordInLine } from '@contracts/ocrText';
 import {
     clearSharedDocumentTextCatalog,
     hasSharedDocumentOcrPage,
@@ -20,7 +20,7 @@ type TOcrTextDirection = 'ltr' | 'rtl';
 const SERVER_ASCENT_RATIO_FALLBACK = 0.8;
 
 function normalizeWordsToLineHeights(words: readonly IOcrWord[]): IOcrWord[] {
-    const normalizedWords = words.map((word) => ({...word}));
+    const normalizedWords = words.map((word) => ({ ...word }));
     if (normalizedWords.length <= 1) {
         return normalizedWords;
     }
@@ -134,7 +134,7 @@ export const useOcrTextContent = () => {
         textDir: TOcrTextDirection,
         ascentRatio: number,
     ) {
-        const {render} = ocrPage;
+        const { render } = ocrPage;
         if (!render) {
             throw new Error(`EVB OCR catalog page ${ocrPage.pageNumber} is missing render geometry`);
         }

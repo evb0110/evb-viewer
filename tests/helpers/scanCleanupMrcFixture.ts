@@ -1,6 +1,6 @@
-import {readFileSync} from 'node:fs';
-import {join} from 'node:path';
-import {PDFDocument, PDFName, PDFRef} from 'pdf-lib';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { PDFDocument, PDFName, PDFRef } from 'pdf-lib';
 
 /*
  * Compact MRC scan pages as producers write them: a 150-DPI JPX paper
@@ -46,7 +46,7 @@ interface IScanCleanupMrcFixtureObjects {
 
 /** Builds a compact MRC PDF, one page per entry, and the objects each page paints. */
 export async function createScanCleanupMrcPdf(pages: readonly IScanCleanupMrcFixturePage[]) {
-    const {pagePoints, foregroundPx, backgroundPx} = SCAN_CLEANUP_MRC_FIXTURE;
+    const { pagePoints, foregroundPx, backgroundPx } = SCAN_CLEANUP_MRC_FIXTURE;
     const document = await PDFDocument.create();
     const globals = document.context.register(document.context.stream(SCAN_CLEANUP_MRC_FIXTURE.globals));
     const objects: IScanCleanupMrcFixtureObjects[] = [];
@@ -79,8 +79,8 @@ export async function createScanCleanupMrcPdf(pages: readonly IScanCleanupMrcFix
                     ColorSpace: 'DeviceGray',
                     BitsPerComponent: 1,
                     Filter: 'JBIG2Decode',
-                    ...(spec.maskDecode === 'inverted' ? {Decode: [1, 0]} : {}),
-                    ...(maskKind === 'globals' ? {DecodeParms: {JBIG2Globals: globals}} : {}),
+                    ...(spec.maskDecode === 'inverted' ? { Decode: [1, 0] } : {}),
+                    ...(maskKind === 'globals' ? { DecodeParms: { JBIG2Globals: globals } } : {}),
                 },
             ),
         );
@@ -104,10 +104,10 @@ export async function createScanCleanupMrcPdf(pages: readonly IScanCleanupMrcFix
             `q ${String(size)} 0 0 ${String(size)} ${String(offset)} ${String(offset)} cm ${name.asString()} Do Q`;
         const content = document.context.register(document.context.flateStream(`${placed(backgroundName)}\n${placed(foregroundName)}\n`));
         page.node.set(PDFName.of('Contents'), content);
-        objects.push({background, foreground, mask});
+        objects.push({ background, foreground, mask });
     }
     return {
-        bytes: new Uint8Array(await document.save({useObjectStreams: false})),
+        bytes: new Uint8Array(await document.save({ useObjectStreams: false })),
         objects,
     };
 }

@@ -1,12 +1,12 @@
-import {isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
-import {randomUUID} from 'node:crypto';
-import {createAbortError} from '@contracts/isAbortError';
-import {closeSync, createReadStream, openSync, writeSync} from 'node:fs';
-import {appendFile, mkdir, readFile, rm, stat, writeFile} from 'fs/promises';
-import {dirname, join} from 'path';
-import {fileURLToPath} from 'url';
-import {createInterface} from 'node:readline';
-import {limitAsync} from 'es-toolkit/promise';
+import { isWasmIntegrityError } from '@node-runtime/verifiedWasmLoader';
+import { randomUUID } from 'node:crypto';
+import { createAbortError } from '@contracts/isAbortError';
+import { closeSync, createReadStream, openSync, writeSync } from 'node:fs';
+import { appendFile, mkdir, readFile, rm, stat, writeFile } from 'fs/promises';
+import { dirname, join } from 'path';
+import { fileURLToPath } from 'url';
+import { createInterface } from 'node:readline';
+import { limitAsync } from 'es-toolkit/promise';
 import {
     DJVU_COMPACT_FOREGROUND_DOMINANT_NON_WHITE_MAX,
     DJVU_COMPACT_FOREGROUND_SUBSAMPLE,
@@ -18,11 +18,11 @@ import {
     type IDjvuConversionPageMetrics,
     type TDjvuCompactFidelityPreset,
 } from '@contracts/djvuConversionPolicy';
-import {DJVU_RENDER_SERIALIZE_THRESHOLD_BYTES, estimateDjvuRenderResidentBytes} from '@contracts/djvuEngine';
-import {runDjvuEngine} from '@electron/features/djvu/main/djvuEnginePool';
-import {renderDjvuPageToImage, withDjvuNativeResourceLease} from '@electron/features/djvu/main/ddjvuConversion';
-import {withCompactDjvuResourceLease} from '@electron/features/djvu/main/withCompactDjvuResourceLease';
-import {resolvePdfImageCombineThreads} from '@electron/native-tools/pdfImageCombineBudget';
+import { DJVU_RENDER_SERIALIZE_THRESHOLD_BYTES, estimateDjvuRenderResidentBytes } from '@contracts/djvuEngine';
+import { runDjvuEngine } from '@electron/features/djvu/main/djvuEnginePool';
+import { renderDjvuPageToImage, withDjvuNativeResourceLease } from '@electron/features/djvu/main/ddjvuConversion';
+import { withCompactDjvuResourceLease } from '@electron/features/djvu/main/withCompactDjvuResourceLease';
+import { resolvePdfImageCombineThreads } from '@electron/native-tools/pdfImageCombineBudget';
 import {
     chainJobBrokerRunContext,
     mainJobBroker,
@@ -30,14 +30,14 @@ import {
     type IJobBrokerRunContext,
     type TTerminationProofSink,
 } from '@electron/resources/jobBroker';
-import {readPpmDimensions} from '@evb/scan-cleanup/core/rasterLayerDimensions';
-import {isAbortError} from '@electron/utils/abort';
-import {makeSiblingTempPath} from '@electron/utils/atomicReplace';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import {captureManagedScratchTerminationProofSink} from '@electron/utils/managedScratchTemp';
-import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
-import {openCompactDjvuFidelityManifestWriter} from '@electron/features/djvu/main/openCompactDjvuFidelityManifestWriter';
+import { readPpmDimensions } from '@evb/scan-cleanup/core/rasterLayerDimensions';
+import { isAbortError } from '@electron/utils/abort';
+import { makeSiblingTempPath } from '@electron/utils/atomicReplace';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { captureManagedScratchTerminationProofSink } from '@electron/utils/managedScratchTemp';
+import { getUnprovenNativeTerminationDetail, markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
+import { openCompactDjvuFidelityManifestWriter } from '@electron/features/djvu/main/openCompactDjvuFidelityManifestWriter';
 import {
     loadOrBuildCompactDjvuPage,
     openCompactDjvuCheckpointJob,
@@ -54,8 +54,11 @@ import {
     isPdfCombineOutputTooLargeError,
     PDF_COMBINE_OUTPUT_POLICY,
 } from '@contracts/pdfCombineOutputPolicy';
-import {runPdfImageCombineHostInWorker, runPdfImageCombineHostProbeNetpbmInWorker} from '@electron/native-tools/pdfImageCombineHostClient';
-import {PdfImageCombineHostNativeError, tryResolvePdfImageCombineHostWasmPath} from '@node-runtime/pdfImageCombineHostWasmRunner';
+import {
+    runPdfImageCombineHostInWorker,
+    runPdfImageCombineHostProbeNetpbmInWorker,
+} from '@electron/native-tools/pdfImageCombineHostClient';
+import { PdfImageCombineHostNativeError, tryResolvePdfImageCombineHostWasmPath } from '@node-runtime/pdfImageCombineHostWasmRunner';
 import * as v from 'valibot';
 
 interface ICompactDjvuPdfExportOptions {
@@ -188,7 +191,7 @@ function runCompactPageUnderSizedLease<T>(options: {
         return withCompactDjvuResourceLease({
             jobId: options.jobId,
             kind: 'page',
-            ...(options.signal ? {signal: options.signal} : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
             task: options.task,
         });
     }
@@ -205,7 +208,7 @@ function runCompactPageUnderSizedLease<T>(options: {
                 ioWeight: 2,
             },
             perOwnerLimit: options.requiredResidentBytes > DJVU_RENDER_SERIALIZE_THRESHOLD_BYTES ? 1 : 2,
-            ...(options.signal ? {signal: options.signal} : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
         },
         (brokerRun) => options.task(brokerRun),
     );
@@ -277,7 +280,7 @@ export async function buildCompactDjvuAwarePdfFromDjvu(options: ICompactDjvuPdfE
             jobId: options.jobId,
             kind: 'structure',
             memoryAdmissionTimeoutMs: null,
-            ...(options.signal ? {signal: options.signal} : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
             task: (onTerminationProof) =>
                 readDjvuPageStructures(
                     options.djvuPath,
@@ -303,7 +306,7 @@ export async function buildCompactDjvuAwarePdfFromDjvu(options: ICompactDjvuPdfE
             options.onProgress?.(nextProgress);
         };
 
-        for await (const {pages, pageStructures} of iterateDjvuPageStructureWindows(
+        for await (const { pages, pageStructures } of iterateDjvuPageStructureWindows(
             structurePath,
             pageWindows(options.pages ? selectedPages : undefined, options.pageCount),
             options.signal,
@@ -322,18 +325,18 @@ export async function buildCompactDjvuAwarePdfFromDjvu(options: ICompactDjvuPdfE
                 openedBatchDirectories.push(checkpointJob.directory);
             } catch (error) {
                 await checkpointJob.close();
-                await releaseDjvuArtifactConsumer(checkpointJob.directory, {remove: false});
+                await releaseDjvuArtifactConsumer(checkpointJob.directory, { remove: false });
                 throw error;
             }
             let quotaMonitor: Awaited<ReturnType<typeof createDjvuDiskQuotaMonitor>> | null = null;
             try {
                 const pageTempDir = join(checkpointJob.directory, 'compact-pages');
-                await mkdir(pageTempDir, {recursive: true});
+                await mkdir(pageTempDir, { recursive: true });
                 quotaMonitor = await createDjvuDiskQuotaMonitor({
                     paths: [checkpointJob.directory, options.outputPath],
                     fileSystemPath: checkpointJob.directory,
                     maxTotalBytes: checkpointJob.maxTotalBytes,
-                    ...(options.signal ? {signal: options.signal} : {}),
+                    ...(options.signal ? { signal: options.signal } : {}),
                 });
                 const activeQuotaMonitor = quotaMonitor;
                 const conversionOptions: ICompactDjvuPdfExportOptions = {
@@ -394,7 +397,7 @@ export async function buildCompactDjvuAwarePdfFromDjvu(options: ICompactDjvuPdfE
                         );
                     }
                     if (activeQuotaMonitor.failure) {
-                        throw new Error(activeQuotaMonitor.failure.message, {cause: error});
+                        throw new Error(activeQuotaMonitor.failure.message, { cause: error });
                     }
                     throw error;
                 }
@@ -432,7 +435,7 @@ export async function buildCompactDjvuAwarePdfFromDjvu(options: ICompactDjvuPdfE
             throw new Error('Compact DjVu export did not establish source identity');
         }
         await assertDjvuSourceIdentity(options.djvuPath, sourceIdentity, options.signal);
-        logger.info('Compact DjVu PDF manifest ready', {jobId: options.jobId, bitonalCount, layeredCount, layeredColorCount, photoCount});
+        logger.info('Compact DjVu PDF manifest ready', { jobId: options.jobId, bitonalCount, layeredCount, layeredColorCount, photoCount });
 
         const wasmPath = resolveHostPdfImageCombineWasmPath();
         if (!wasmPath) {
@@ -454,14 +457,14 @@ export async function buildCompactDjvuAwarePdfFromDjvu(options: ICompactDjvuPdfE
         combineQuotaMonitor = await createDjvuDiskQuotaMonitor({
             paths: [options.outputPath, combineStagedOutputPath],
             fileSystemPath: dirname(options.outputPath),
-            ...(options.signal ? {signal: options.signal} : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
         });
         const combineSignal = combineQuotaMonitor.signal;
         const result = await withCompactDjvuResourceLease({
             jobId: options.jobId,
             kind: 'combine',
             signal: combineSignal,
-            task: async (brokerRun): Promise<{success: true} | {success: false; error: string; cause?: unknown}> => {
+            task: async (brokerRun): Promise<{ success: true } | { success: false; error: string; cause?: unknown }> => {
                 try {
                     await runPdfImageCombineHostInWorker({
                         wasmPath,
@@ -482,7 +485,7 @@ export async function buildCompactDjvuAwarePdfFromDjvu(options: ICompactDjvuPdfE
                             }
                         },
                     });
-                    return {success: true};
+                    return { success: true };
                 } catch (cause) {
                     const unprovenTermination = getUnprovenNativeTerminationDetail(cause);
                     if (unprovenTermination !== undefined) {
@@ -504,7 +507,7 @@ export async function buildCompactDjvuAwarePdfFromDjvu(options: ICompactDjvuPdfE
                       ? result.cause.code
                       : undefined;
             if (nativeCode === PDF_COMBINE_OUTPUT_POLICY.tooLargeCode || isPdfCombineOutputTooLargeError(result.cause)) {
-                await rm(options.outputPath, {force: true}).catch(() => undefined);
+                await rm(options.outputPath, { force: true }).catch(() => undefined);
                 throw createPdfCombineOutputTooLargeError(result.error);
             }
             return {
@@ -518,7 +521,7 @@ export async function buildCompactDjvuAwarePdfFromDjvu(options: ICompactDjvuPdfE
         try {
             const s = await stat(options.outputPath);
             emitProgress(PROGRESS_COMBINE_CAP);
-            await releaseCompactBatchJobs(batchDirectoriesPath, {remove: true});
+            await releaseCompactBatchJobs(batchDirectoriesPath, { remove: true });
             consumersReleased = true;
             return {
                 success: true,
@@ -545,15 +548,15 @@ export async function buildCompactDjvuAwarePdfFromDjvu(options: ICompactDjvuPdfE
     } finally {
         batchSettled = true;
         await combineQuotaMonitor?.stop();
-        await fidelityWriter?.abort({remove: !unprovenTermination}).catch(() => undefined);
+        await fidelityWriter?.abort({ remove: !unprovenTermination }).catch(() => undefined);
         if (!unprovenTermination) {
             if (structureReady) {
-                await rm(structurePath, {force: true}).catch(() => undefined);
+                await rm(structurePath, { force: true }).catch(() => undefined);
             }
         }
         if (!consumersReleased) {
             if (!unprovenTermination) {
-                await releaseCompactBatchJobs(batchDirectoriesPath, {remove: false}).catch(() => undefined);
+                await releaseCompactBatchJobs(batchDirectoriesPath, { remove: false }).catch(() => undefined);
             } else if (
                 !sawUnprovableBatchProof &&
                 activeBatchProofs.size === 0 &&
@@ -561,7 +564,7 @@ export async function buildCompactDjvuAwarePdfFromDjvu(options: ICompactDjvuPdfE
                 openedBatchDirectories.length > 0
             ) {
                 for (const directory of openedBatchDirectories) {
-                    await releaseDjvuArtifactConsumer(directory, {remove: false}).catch(() => undefined);
+                    await releaseDjvuArtifactConsumer(directory, { remove: false }).catch(() => undefined);
                 }
             } else if (!sawUnprovableBatchProof && activeBatchProofs.size > 0 && openedBatchDirectories.length > 0) {
                 const pendingProofs = [...activeBatchProofs];
@@ -569,21 +572,21 @@ export async function buildCompactDjvuAwarePdfFromDjvu(options: ICompactDjvuPdfE
                 void Promise.allSettled(pendingProofs).then(async (settled) => {
                     if (!sawUnprovableBatchProof && settled.every((item) => item.status === 'fulfilled' && item.value === true)) {
                         for (const directory of directoriesToRelease) {
-                            await releaseDjvuArtifactConsumer(directory, {remove: false}).catch(() => undefined);
+                            await releaseDjvuArtifactConsumer(directory, { remove: false }).catch(() => undefined);
                         }
                     }
                 });
             }
         }
         if (!unprovenTermination) {
-            await rm(batchDirectoriesPath, {force: true}).catch(() => undefined);
+            await rm(batchDirectoriesPath, { force: true }).catch(() => undefined);
         }
     }
 }
 
 /** Lets go of this export's checkpoint directories; the last export to read one removes it. */
-async function releaseCompactBatchJobs(path: string, options: {remove: boolean}) {
-    const input = createReadStream(path, {encoding: 'utf8'});
+async function releaseCompactBatchJobs(path: string, options: { remove: boolean }) {
+    const input = createReadStream(path, { encoding: 'utf8' });
     const lines = createInterface({
         input,
         crlfDelay: Infinity,
@@ -614,11 +617,11 @@ async function readDjvuPageStructures(
             {
                 type: 'getPageStructures',
                 djvuPath,
-                ...(pageNumbers ? {pageNumbers} : {}),
+                ...(pageNumbers ? { pageNumbers } : {}),
             },
             {
-                ...(signal ? {signal} : {}),
-                ...(onTerminationProof ? {onTerminationProof} : {}),
+                ...(signal ? { signal } : {}),
+                ...(onTerminationProof ? { onTerminationProof } : {}),
                 memoryAdmissionTimeoutMs: null,
                 timeoutMs: DJVU_COMPACT_DUMP_TIMEOUT_MS,
             },
@@ -683,7 +686,7 @@ async function readDjvuPageStructures(
         closeSync(fileDescriptor);
         fileDescriptor = null;
         if (rawStructures.length > 0) {
-            logger.debug('Read DjVu native layer structure', {jobId, pageCount: rawStructures.length});
+            logger.debug('Read DjVu native layer structure', { jobId, pageCount: rawStructures.length });
         }
         return outputPath;
     } catch (error) {
@@ -695,10 +698,10 @@ async function readDjvuPageStructures(
         if (getUnprovenNativeTerminationDetail(error) !== undefined) {
             throw error;
         }
-        await rm(outputPath, {force: true}).catch(() => undefined);
+        await rm(outputPath, { force: true }).catch(() => undefined);
         throw new Error(
             `DjVu layer structure inspection failed; compact export stopped without flattening the document: ${getErrorMessage(error)}`,
-            {cause: error},
+            { cause: error },
         );
     }
 }
@@ -709,7 +712,7 @@ async function* iterateDjvuPageStructureWindows(
     signal: AbortSignal | undefined,
 ) {
     const structures = new Map<number, IDjvuPageStructure>();
-    const input = createReadStream(structurePath, {encoding: 'utf8'});
+    const input = createReadStream(structurePath, { encoding: 'utf8' });
     const lines = createInterface({
         input,
         crlfDelay: Infinity,
@@ -770,7 +773,7 @@ async function* iterateDjvuPageStructureWindows(
 }
 
 function decodeDjvuPageStructure(value: unknown): IDjvuPageStructure | null {
-    const result = v.safeParse(djvuPageStructureSchema, value, {abortEarly: true});
+    const result = v.safeParse(djvuPageStructureSchema, value, { abortEarly: true });
     return result.success ? result.output : null;
 }
 
@@ -788,7 +791,7 @@ function createDjvuLayerInfo(
         kind,
         bytes,
         ...(dimensions ?? {}),
-        ...(dimensions && pageInfo ? {subsample: deriveLayerSubsample(pageInfo, dimensions)} : {}),
+        ...(dimensions && pageInfo ? { subsample: deriveLayerSubsample(pageInfo, dimensions) } : {}),
     };
 }
 
@@ -880,7 +883,7 @@ async function buildCompactPageSpec(
         reason: 'DjVu native mask and background layers',
         effectivePpi: Math.min(structure.info?.dpi ?? options.sourceDpi, fidelity.ppiCap),
         jpegQuality: fidelity.backgroundQuality,
-        manifestLine: createManifestLine('layered-jpeg', pageSize, [backgroundPath, maskPath], {jpegQuality: fidelity.backgroundQuality}),
+        manifestLine: createManifestLine('layered-jpeg', pageSize, [backgroundPath, maskPath], { jpegQuality: fidelity.backgroundQuality }),
     };
 }
 
@@ -895,9 +898,9 @@ async function renderMaskLayer(options: ICompactDjvuPdfExportOptions, pagePrefix
         {
             format: 'pbm',
             mode: 'mask',
-            ...(options.signal ? {signal: options.signal} : {}),
-            ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
-            ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
+            ...(options.brokerRun ? { brokerRun: options.brokerRun } : {}),
+            ...(options.onTerminationProof ? { onTerminationProof: options.onTerminationProof } : {}),
         },
     );
     throwIfCanceledRenderResult(result, options.signal);
@@ -923,9 +926,9 @@ async function renderBackgroundLayer(
         {
             format: 'ppm',
             mode: 'background',
-            ...(options.signal ? {signal: options.signal} : {}),
-            ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
-            ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
+            ...(options.brokerRun ? { brokerRun: options.brokerRun } : {}),
+            ...(options.onTerminationProof ? { onTerminationProof: options.onTerminationProof } : {}),
             subsample: nativeSubsample(structure.background),
         },
     );
@@ -952,9 +955,9 @@ async function renderForegroundLayer(
         {
             format: 'ppm',
             mode: 'foreground',
-            ...(options.signal ? {signal: options.signal} : {}),
-            ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
-            ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
+            ...(options.brokerRun ? { brokerRun: options.brokerRun } : {}),
+            ...(options.onTerminationProof ? { onTerminationProof: options.onTerminationProof } : {}),
             subsample: nativeSubsample(structure.foreground, DJVU_COMPACT_FOREGROUND_SUBSAMPLE),
         },
     );
@@ -983,9 +986,9 @@ async function buildPhotoPageSpec(
         `${options.jobId}-compact-page-${pageNumber}-photo`,
         {
             ...renderOptions,
-            ...(options.signal ? {signal: options.signal} : {}),
-            ...(options.brokerRun ? {brokerRun: options.brokerRun} : {}),
-            ...(options.onTerminationProof ? {onTerminationProof: options.onTerminationProof} : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
+            ...(options.brokerRun ? { brokerRun: options.brokerRun } : {}),
+            ...(options.onTerminationProof ? { onTerminationProof: options.onTerminationProof } : {}),
         },
     );
     throwIfCanceledRenderResult(result, options.signal);
@@ -1183,8 +1186,8 @@ async function readNativeNetpbmProbe(
             wasmPath,
             inputPath: path,
             maxInputBytes: DJVU_COMPACT_NETPBM_MAX_INPUT_BYTES,
-            ...(options?.signal ? {signal: options.signal} : {}),
-            ...(onTerminationProof ? {onTerminationProof} : {}),
+            ...(options?.signal ? { signal: options.signal } : {}),
+            ...(onTerminationProof ? { onTerminationProof } : {}),
         });
     } catch (error) {
         if (isWasmIntegrityError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
@@ -1193,7 +1196,7 @@ async function readNativeNetpbmProbe(
         if (options?.signal?.aborted || isAbortError(error) || (error instanceof PdfImageCombineHostNativeError && error.cancelled)) {
             throw createAbortError('DjVu conversion canceled');
         }
-        logger.debug('Host WASM Netpbm probe failed, using JS fallback', {path, error: getErrorMessage(error)});
+        logger.debug('Host WASM Netpbm probe failed, using JS fallback', { path, error: getErrorMessage(error) });
         return null;
     }
 }
@@ -1345,7 +1348,7 @@ function parseNetpbmInfo(data: Buffer): INetpbmInfo {
         throw new Error(`Unsupported Netpbm magic: ${magic}`);
     }
 
-    const state = {offset: 2};
+    const state = { offset: 2 };
     const width = readNetpbmNumber(data, state, 'width');
     const height = readNetpbmNumber(data, state, 'height');
     if (magic !== 'P4') {
@@ -1370,7 +1373,7 @@ function parseNetpbmInfo(data: Buffer): INetpbmInfo {
     };
 }
 
-function readNetpbmNumber(data: Buffer, state: {offset: number}, label: string) {
+function readNetpbmNumber(data: Buffer, state: { offset: number }, label: string) {
     skipNetpbmWhitespaceAndComments(data, state);
     let raw = '';
     while (state.offset < data.byteLength && !isWhitespaceByte(data[state.offset]!)) {
@@ -1384,7 +1387,7 @@ function readNetpbmNumber(data: Buffer, state: {offset: number}, label: string) 
     return value;
 }
 
-function skipNetpbmWhitespaceAndComments(data: Buffer, state: {offset: number}) {
+function skipNetpbmWhitespaceAndComments(data: Buffer, state: { offset: number }) {
     while (state.offset < data.byteLength) {
         const byte = data[state.offset]!;
         if (isWhitespaceByte(byte)) {

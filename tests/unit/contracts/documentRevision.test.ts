@@ -1,12 +1,12 @@
-import {describe, expect, it} from 'vitest';
-import {requireDocumentRef} from '@contracts/documentRef';
+import { describe, expect, it } from 'vitest';
+import { requireDocumentRef } from '@contracts/documentRef';
 import {
     decodeDocumentRevisionChangedEvent,
     isDocumentRevisionInfo,
     parseDocumentRevisionToken,
     requireDocumentRevisionToken,
 } from '@contracts/documentRevision';
-import {requireEpochMs} from '@contracts/timestamps';
+import { requireEpochMs } from '@contracts/timestamps';
 
 describe('documentRevision contracts', () => {
     it('parses and trims valid revision tokens while rejecting blank or oversized values', () => {

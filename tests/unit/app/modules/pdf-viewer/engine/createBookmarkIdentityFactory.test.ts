@@ -1,10 +1,10 @@
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import {describe, expect, it} from 'vitest';
-import type {IBookmarkIdentityInput, IBookmarkItem} from '@app/types/pdfOutline';
-import {buildOutlineFromBookmarkEntries} from '@app/utils/pdfOutlineHelpers';
-import {createBookmarkIdentityFactory} from '@app/modules/pdf-viewer/engine/pdf-outline-identity/createBookmarkIdentityFactory';
-import {cast} from '@tests/helpers/cast';
-import {requirePageIndex} from '@contracts/pageNumbers';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import { describe, expect, it } from 'vitest';
+import type { IBookmarkIdentityInput, IBookmarkItem } from '@app/types/pdfOutline';
+import { buildOutlineFromBookmarkEntries } from '@app/utils/pdfOutlineHelpers';
+import { createBookmarkIdentityFactory } from '@app/modules/pdf-viewer/engine/pdf-outline-identity/createBookmarkIdentityFactory';
+import { cast } from '@tests/helpers/cast';
+import { requirePageIndex } from '@contracts/pageNumbers';
 
 function createEntry(title: string, overrides: Partial<IPdfBookmarkEntry> = {}): IPdfBookmarkEntry {
     return {
@@ -43,13 +43,13 @@ function collectAllIds(items: readonly IBookmarkItem[]): string[] {
 
 describe('createBookmarkIdentityFactory', () => {
     it('keeps identity stable when unrelated siblings are inserted, removed, or reordered', () => {
-        const first = createEntry('Alpha', {pageIndex: requirePageIndex(1)});
-        const second = createEntry('Beta', {pageIndex: requirePageIndex(2)});
-        const third = createEntry('Gamma', {pageIndex: requirePageIndex(3)});
+        const first = createEntry('Alpha', { pageIndex: requirePageIndex(1) });
+        const second = createEntry('Beta', { pageIndex: requirePageIndex(2) });
+        const third = createEntry('Gamma', { pageIndex: requirePageIndex(3) });
 
         const baseline = collectIdsByTitlePath(buildOutline([first, second, third]));
         const withInsertion = collectIdsByTitlePath(
-            buildOutline([createEntry('Inserted', {pageIndex: requirePageIndex(0)}), first, second, third]),
+            buildOutline([createEntry('Inserted', { pageIndex: requirePageIndex(0) }), first, second, third]),
         );
         const withRemoval = collectIdsByTitlePath(buildOutline([first, third]));
         const reordered = collectIdsByTitlePath(buildOutline([third, second, first]));
@@ -68,13 +68,13 @@ describe('createBookmarkIdentityFactory', () => {
             pageIndex: requirePageIndex(12),
             namedDest: 'plate',
         });
-        const baseline = collectAllIds(buildOutline([duplicate, duplicate, createEntry('Notes', {pageIndex: requirePageIndex(20)})]));
+        const baseline = collectAllIds(buildOutline([duplicate, duplicate, createEntry('Notes', { pageIndex: requirePageIndex(20) })]));
         const withUnrelatedInsertion = collectAllIds(
             buildOutline([
-                createEntry('Preface', {pageIndex: requirePageIndex(1)}),
+                createEntry('Preface', { pageIndex: requirePageIndex(1) }),
                 duplicate,
                 duplicate,
-                createEntry('Notes', {pageIndex: requirePageIndex(20)}),
+                createEntry('Notes', { pageIndex: requirePageIndex(20) }),
             ]),
         );
 
@@ -88,7 +88,7 @@ describe('createBookmarkIdentityFactory', () => {
 
     it('rebuilds the same identity from persisted entries after a reload', () => {
         const entries = [
-            createEntry('Cover', {pageIndex: requirePageIndex(0)}),
+            createEntry('Cover', { pageIndex: requirePageIndex(0) }),
             createEntry('Chapter', {
                 pageIndex: requirePageIndex(4),
                 namedDest: 'chapter-1',
@@ -106,7 +106,7 @@ describe('createBookmarkIdentityFactory', () => {
 
     it('normalizes the title exactly as persistence writes it', () => {
         function mintId(title: string) {
-            return createBookmarkIdentityFactory({untitledLabel: 'Untitled'}).createBookmarkId({
+            return createBookmarkIdentityFactory({ untitledLabel: 'Untitled' }).createBookmarkId({
                 parentId: null,
                 title,
                 pageIndex: requirePageIndex(2),
@@ -132,7 +132,7 @@ describe('createBookmarkIdentityFactory', () => {
                 color: null,
                 items: [],
             }),
-            createEntry('Named', {pageIndex: requirePageIndex(2)}),
+            createEntry('Named', { pageIndex: requirePageIndex(2) }),
         ]);
 
         const ids = collectAllIds(outline);
@@ -291,7 +291,7 @@ describe('createBookmarkIdentityFactory', () => {
             },
         ];
 
-        const isolatedIds = cases.map(({input}) => createBookmarkIdentityFactory().createBookmarkId(input));
+        const isolatedIds = cases.map(({ input }) => createBookmarkIdentityFactory().createBookmarkId(input));
         const labelsById = new Map<string, string[]>();
         for (const [index, id] of isolatedIds.entries()) {
             labelsById.set(id, [...(labelsById.get(id) ?? []), cases[index]?.label ?? '']);
@@ -302,6 +302,6 @@ describe('createBookmarkIdentityFactory', () => {
         // Minted from one factory the ids must be identical, which they can only
         // be if no pair needed the uniqueness suffix to be told apart.
         const sharedIdentity = createBookmarkIdentityFactory();
-        expect(cases.map(({input}) => sharedIdentity.createBookmarkId(input))).toEqual(isolatedIds);
+        expect(cases.map(({ input }) => sharedIdentity.createBookmarkId(input))).toEqual(isolatedIds);
     });
 });

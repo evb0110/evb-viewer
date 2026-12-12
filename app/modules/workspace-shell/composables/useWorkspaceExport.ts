@@ -1,27 +1,27 @@
-import type {Ref} from 'vue';
-import {isAbortError} from '@contracts/isAbortError';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {IWorkspaceDocumentDriverExportTarget} from '@app/modules/workspace-shell/viewers/workspaceDocumentDriver';
-import {getFailureReceipt, type ExpectedOutcome} from '@contracts/diagnostics/failureReceipt';
-import {uniq} from 'es-toolkit/array';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {useFailureToast} from '@app/composables/useFailureToast';
+import type { Ref } from 'vue';
+import { isAbortError } from '@contracts/isAbortError';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { IWorkspaceDocumentDriverExportTarget } from '@app/modules/workspace-shell/viewers/workspaceDocumentDriver';
+import { getFailureReceipt, type ExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
+import { uniq } from 'es-toolkit/array';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { useFailureToast } from '@app/composables/useFailureToast';
 import type {
     IImageExportLocal,
     IImageExportProgress,
     TDocumentImageExportSourceKind,
     TImageExportProgressFormat,
 } from '@contracts/imageExportPlatformFeature';
-import {getDocumentWorkingCopyCapability, getImageExportCapability} from '@app/utils/platformDocuments';
-import {createRevealInFolderToastAction, REVEAL_TOAST_DURATION_MS} from '@app/utils/revealSavedFileInFolder';
-import {isBrowserDocumentRef} from '@app/utils/documentRef';
-import {getErrorMessage} from '@app/utils/error';
-import {stripIpcInvocationPrefix} from '@app/utils/stripIpcInvocationPrefix';
-import type {TDocumentOperationKind} from '@app/types/documentOperationKind';
-import {createRequestId, type TRequestId} from '@contracts/shared';
-import type {TPageSelection} from '@pdf-core/pdfPageSelection';
-import type {TPageNumber} from '@contracts/pageNumbers';
+import { getDocumentWorkingCopyCapability, getImageExportCapability } from '@app/utils/platformDocuments';
+import { createRevealInFolderToastAction, REVEAL_TOAST_DURATION_MS } from '@app/utils/revealSavedFileInFolder';
+import { isBrowserDocumentRef } from '@app/utils/documentRef';
+import { getErrorMessage } from '@app/utils/error';
+import { stripIpcInvocationPrefix } from '@app/utils/stripIpcInvocationPrefix';
+import type { TDocumentOperationKind } from '@app/types/documentOperationKind';
+import { createRequestId, type TRequestId } from '@contracts/shared';
+import type { TPageSelection } from '@pdf-core/pdfPageSelection';
+import type { TPageNumber } from '@contracts/pageNumbers';
 import {
     createAllPageSelection,
     createExplicitPageSelection,
@@ -46,12 +46,12 @@ function resolveExportPageNumbers(selection: TPageSelection): number[] | undefin
 }
 
 type TExportSelectionResolution =
-    | {kind: 'all'}
+    | { kind: 'all' }
     | {
           kind: 'selection';
           selection: TPageSelection;
       }
-    | {kind: 'refused'};
+    | { kind: 'refused' };
 
 /**
  * The running export, as the document's activity shows it. While saving, the save-first Save to the person's file
@@ -87,9 +87,9 @@ interface IWorkspaceExportDeps {
 }
 
 export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
     const toast = useToast();
-    const {presentFailureToast} = useFailureToast();
+    const { presentFailureToast } = useFailureToast();
     const {
         workingCopyPath,
         exportTargets,
@@ -192,7 +192,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
             }
             runningExport.value = {
                 ...current,
-                ...(progress.phase === 'committing' ? {phase: 'committing' as const, canceling: false} : {}),
+                ...(progress.phase === 'committing' ? { phase: 'committing' as const, canceling: false } : {}),
                 progressPercent: progress.percent,
             };
         });
@@ -218,8 +218,8 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
         toast.add({
             color: 'success',
             title: kind === 'images' ? t('export.successImages') : t('export.successTiff'),
-            description: t('export.pageCount', {count: pageCount}),
-            ...(revealAction ? {duration: REVEAL_TOAST_DURATION_MS, actions: [revealAction]} : {}),
+            description: t('export.pageCount', { count: pageCount }),
+            ...(revealAction ? { duration: REVEAL_TOAST_DURATION_MS, actions: [revealAction] } : {}),
         });
     }
 
@@ -228,7 +228,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
             'workspace-export',
             'Document export failed',
             error,
-            getFailureReceipt(error) ?? {code: 'RENDERER_WORKSPACE_OPERATION_FAILED'},
+            getFailureReceipt(error) ?? { code: 'RENDERER_WORKSPACE_OPERATION_FAILED' },
         );
         presentFailureToast({
             failure,
@@ -267,10 +267,10 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
             : selectedPages;
         const selectedPageCount = pageSelectionCount(selection);
         if (selectedPageCount === totalPages.value) {
-            return {kind: 'all'};
+            return { kind: 'all' };
         }
         if (selectedPageCount > EXPORT_SELECTION_MATERIALIZATION_LIMIT) {
-            return {kind: 'refused'};
+            return { kind: 'refused' };
         }
         return {
             kind: 'selection',
@@ -331,7 +331,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
         });
     }
 
-    function handleExportScopeDialogSubmit(payload: {pageNumbers?: number[]; pageSelection?: TPageSelection}) {
+    function handleExportScopeDialogSubmit(payload: { pageNumbers?: number[]; pageSelection?: TPageSelection }) {
         resolveExportScopeDialog(
             payload.pageSelection ?? (payload.pageNumbers ? createExplicitPageSelection(totalPages.value, payload.pageNumbers) : undefined),
         );
@@ -378,7 +378,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
                 };
             }
             const workingCopies = getDocumentWorkingCopyCapability();
-            const {pinDocumentRevision, releasePinnedDocumentRevision} = workingCopies;
+            const { pinDocumentRevision, releasePinnedDocumentRevision } = workingCopies;
             const revision = documentRevisionToken?.value ?? null;
             if (pinDocumentRevision && releasePinnedDocumentRevision && revision !== null) {
                 const pinnedRef = await pinDocumentRevision(identity.sourcePath, revision);
@@ -399,7 +399,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
 
     async function releaseExportSource(source: IExportSource | null) {
         await source?.release().catch((error: unknown) => {
-            BrowserLogger.warn('workspace-export', 'Failed to release the pinned export source', {error: getErrorMessage(error)});
+            BrowserLogger.warn('workspace-export', 'Failed to release the pinned export source', { error: getErrorMessage(error) });
         });
     }
 
@@ -454,7 +454,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
         const generation = ++exportGeneration;
         const abortController = new AbortController();
         activeExportAbortController = abortController;
-        const {signal} = abortController;
+        const { signal } = abortController;
         const identity = captureExportIdentity(generation, target);
         // A document that retires or is replaced ends its export. Its edits do not: the export reads its pin.
         const stopRetirementWatch = watch([workingCopyPath, targetRef], () => {
@@ -463,7 +463,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
             }
         });
         // Set by the pin, which runs inside the export where the picker comes first; released once the export settles.
-        const held: {source: IExportSource | null} = {source: null};
+        const held: { source: IExportSource | null } = { source: null };
         let stopNativeCancellation = () => {};
         try {
             if (identity.requiresFreshWorkingCopy && ensureWorkingCopyFreshForRead) {
@@ -481,7 +481,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
             showExportPhase(kind, selectedPageCount, 'rendering');
             const imageExport = getImageExportCapability();
             const requestId = createExportRequestId();
-            const {cancelExport: cancelNativeExport} = imageExport;
+            const { cancelExport: cancelNativeExport } = imageExport;
             let local: IImageExportLocal | undefined;
             let exportRef: TDocumentRef;
             let exportPageNumbers: TPageNumber[] | undefined;
@@ -495,7 +495,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
                 const cancelPendingExport = () => {
                     void cancelNativeExport(requestId).catch(() => undefined);
                 };
-                signal.addEventListener('abort', cancelPendingExport, {once: true});
+                signal.addEventListener('abort', cancelPendingExport, { once: true });
                 stopNativeCancellation = () => signal.removeEventListener('abort', cancelPendingExport);
             } else {
                 // The export runs in this page: it ends on the signal, and pins once its picker has a destination.
@@ -503,7 +503,7 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
                 exportPageNumbers = bindExportPages(pageNumbers);
                 local = {
                     signal,
-                    ...(totalPages.value > 0 ? {totalPages: totalPages.value} : {}),
+                    ...(totalPages.value > 0 ? { totalPages: totalPages.value } : {}),
                     onCommitStarted: () => {
                         const current = runningExport.value;
                         if (current && isCurrentExport(generation)) {

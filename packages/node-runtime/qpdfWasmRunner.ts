@@ -1,4 +1,4 @@
-import {loadVerifiedWasmModule, resolvePackagedOrDevWasmPath} from './verifiedWasmLoader';
+import { loadVerifiedWasmModule, resolvePackagedOrDevWasmPath } from './verifiedWasmLoader';
 import {
     closeSync,
     constants as fsConstants,
@@ -11,11 +11,11 @@ import {
     unlinkSync,
     writeSync,
 } from 'node:fs';
-import {basename, dirname, isAbsolute, join, resolve} from 'node:path';
-import {fileURLToPath, pathToFileURL} from 'node:url';
-import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
-import type {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
-import {buildQpdfCommandArgs, type TQpdfCommand} from '@pdf-core/qpdfCommands';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import type { IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
+import type { WasmJobCollector } from '@wasm-runtime/wasmJobTelemetry';
+import { buildQpdfCommandArgs, type TQpdfCommand } from '@pdf-core/qpdfCommands';
 import {
     mountQpdfPositionalFileSystem,
     QPDF_FS_ERRNO,
@@ -25,8 +25,8 @@ import {
     type IWasmRangeSource,
     type IWasmSeekableStage,
 } from '@pdf-core/qpdfPositionalFileSystem';
-import {createTempSiblingPath, PdfPageOpsNativeError} from '@node-runtime/pdfPageOpsHost';
-import {openAppendExtentChain, type IAppendExtentChain, type IAppendExtentManifest} from '@node-runtime/pdfAppendExtents';
+import { createTempSiblingPath, PdfPageOpsNativeError } from '@node-runtime/pdfPageOpsHost';
+import { openAppendExtentChain, type IAppendExtentChain, type IAppendExtentManifest } from '@node-runtime/pdfAppendExtents';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -129,7 +129,7 @@ export async function loadQpdfWasmModule(wasmPath?: string, expectedSha256?: str
     if (!filePath) {
         throw new PdfPageOpsNativeError('native-failure', `${QPDF_WASM_FILE_NAME} was not found`);
     }
-    const {module} = await loadVerifiedWasmModule({role: 'qpdf', filePath, expectedSha256});
+    const { module } = await loadVerifiedWasmModule({ role: 'qpdf', filePath, expectedSha256 });
     return module;
 }
 
@@ -138,7 +138,7 @@ export function loadQpdfModuleFactory(mjsPath: string): Promise<TQpdfEmscriptenF
     if (existing) {
         return existing;
     }
-    const pending = (import(pathToFileURL(mjsPath).href) as Promise<{default?: unknown}>)
+    const pending = (import(pathToFileURL(mjsPath).href) as Promise<{ default?: unknown }>)
         .then((imported) => {
             if (typeof imported.default !== 'function') {
                 throw new PdfPageOpsNativeError('native-failure', `Invalid qpdf WASM factory module at ${mjsPath}`);
@@ -181,14 +181,14 @@ export function buildDesktopQpdfInvocation(command: TQpdfCommand, cwd?: string):
         let entry = inputByHostPath.get(hostPath);
         if (entry === undefined) {
             const virtualName = `${inputByHostPath.size}.pdf`;
-            entry = {hostPath, virtualName, virtualPath: `/in/${virtualName}`};
+            entry = { hostPath, virtualName, virtualPath: `/in/${virtualName}` };
             inputByHostPath.set(hostPath, entry);
         }
         return entry.virtualPath;
     };
     let virtualArgs: string[];
     try {
-        virtualArgs = buildQpdfCommandArgs(command, {input: registerInput, output: QPDF_VIRTUAL_OUTPUT_PATH});
+        virtualArgs = buildQpdfCommandArgs(command, { input: registerInput, output: QPDF_VIRTUAL_OUTPUT_PATH });
     } catch (error) {
         if (error instanceof RangeError) {
             throw new PdfPageOpsNativeError('invalid-request', error.message);
@@ -237,8 +237,8 @@ function readSyncCounted(
 
 /** The guest errno a host file failure maps to: a full disk stays `ENOSPC`, anything else is `EIO`. */
 function toQpdfFsHostError(error: unknown, operation: string) {
-    const full = (error as {code?: unknown} | null)?.code === 'ENOSPC';
-    return new QpdfFsHostError(full ? QPDF_FS_ERRNO.ENOSPC : QPDF_FS_ERRNO.EIO, `qpdf staged output ${operation} failed`, {cause: error});
+    const full = (error as { code?: unknown } | null)?.code === 'ENOSPC';
+    return new QpdfFsHostError(full ? QPDF_FS_ERRNO.ENOSPC : QPDF_FS_ERRNO.EIO, `qpdf staged output ${operation} failed`, { cause: error });
 }
 
 /**
@@ -251,7 +251,7 @@ function mountHostInputs(
     inputs: readonly IVirtualQpdfInput[],
     telemetry: WasmJobCollector | null,
     appendExtentInput: IAppendExtentManifest | undefined,
-    faults: {latched: IHostFaultLatch | null} | null,
+    faults: { latched: IHostFaultLatch | null } | null,
 ) {
     const opened: IOpenedHostInput[] = [];
     const liveFdOrder = new Set<IOpenedHostInput>();
@@ -351,7 +351,7 @@ function mountHostInputs(
                 return done;
             } catch (error) {
                 if (faults !== null) {
-                    faults.latched ??= {error};
+                    faults.latched ??= { error };
                 }
                 throw error;
             } finally {
@@ -451,7 +451,7 @@ function mountHostOutput(
     fs: IQpdfEmscriptenFs,
     stagedOutputPath: string,
     telemetry: WasmJobCollector | null,
-    faults: {latched: IHostFaultLatch | null} | null,
+    faults: { latched: IHostFaultLatch | null } | null,
 ) {
     const fd =
         faults === null
@@ -467,7 +467,7 @@ function mountHostOutput(
     let closed = false;
     const latch = (error: QpdfFsHostError) => {
         if (faults !== null) {
-            faults.latched ??= {error};
+            faults.latched ??= { error };
         }
         return error;
     };
@@ -519,7 +519,7 @@ function mountHostOutput(
 
     let mount: IQpdfPositionalMount;
     try {
-        mount = mountQpdfPositionalFileSystem(fs, {mountpoint: '/out', entries: [{name: QPDF_VIRTUAL_OUTPUT_NAME, stage}]});
+        mount = mountQpdfPositionalFileSystem(fs, { mountpoint: '/out', entries: [{ name: QPDF_VIRTUAL_OUTPUT_NAME, stage }] });
     } catch (error) {
         closed = true;
         try {
@@ -856,7 +856,7 @@ export async function executeDesktopQpdfCommand(
         let result: IQpdfProcessResult;
 
         telemetry?.observeIo();
-        const faults: {latched: IHostFaultLatch | null} | null = options.appendExtentInput === undefined ? null : {latched: null};
+        const faults: { latched: IHostFaultLatch | null } | null = options.appendExtentInput === undefined ? null : { latched: null };
         const inputMount = mountHostInputs(instance.FS, invocation.inputs, telemetry, options.appendExtentInput, faults);
         let outputMount: ReturnType<typeof mountHostOutput> | null = null;
         try {
@@ -868,7 +868,7 @@ export async function executeDesktopQpdfCommand(
                 } catch {
                     outputStat = null;
                 }
-                const outputIdentity = outputStat === null ? null : statSync(invocation.outputHostPath, {bigint: true});
+                const outputIdentity = outputStat === null ? null : statSync(invocation.outputHostPath, { bigint: true });
                 const segments = (options.appendExtentInput?.segments ?? []).map((segment) => ({
                     path: segment.path,
                     dev: BigInt(segment.witness.dev),
@@ -971,7 +971,7 @@ export async function executeDesktopQpdfCommand(
                 outputCommitted = true;
             }
 
-            result = {stdout, stderr, exitCode};
+            result = { stdout, stderr, exitCode };
         } finally {
             outputMount?.closeQuietly();
             inputMount.close();
@@ -983,7 +983,7 @@ export async function executeDesktopQpdfCommand(
                 }
             }
         }
-        return {...result, ...readMemorySample()};
+        return { ...result, ...readMemorySample() };
     } finally {
         onMemorySample?.(readMemorySample());
     }

@@ -1,8 +1,8 @@
-import {parseDocumentInstanceId} from '@contracts/documentInstanceId';
-import {parseDocumentRef} from '@contracts/documentRef';
-import {parseDocumentRevisionToken} from '@contracts/documentRevision';
-import {parseSessionId} from '@contracts/shared';
-import {parseTabId} from '@contracts/windowTabs';
+import { parseDocumentInstanceId } from '@contracts/documentInstanceId';
+import { parseDocumentRef } from '@contracts/documentRef';
+import { parseDocumentRevisionToken } from '@contracts/documentRevision';
+import { parseSessionId } from '@contracts/shared';
+import { parseTabId } from '@contracts/windowTabs';
 import * as v from 'valibot';
 
 export const windowTabDocumentRefSchema = v.pipe(
@@ -49,8 +49,8 @@ const transferredTabStateSchema = v.pipe(
     v.transform((value) => ({
         fileName: value.fileName,
         originalPath: value.originalPath,
-        ...(value.originalBackend === undefined ? {} : {originalBackend: value.originalBackend}),
-        ...(value.documentInstanceId === undefined ? {} : {documentInstanceId: value.documentInstanceId}),
+        ...(value.originalBackend === undefined ? {} : { originalBackend: value.originalBackend }),
+        ...(value.documentInstanceId === undefined ? {} : { documentInstanceId: value.documentInstanceId }),
         isDirty: value.isDirty,
         isDjvu: value.isDjvu,
     })),
@@ -58,7 +58,7 @@ const transferredTabStateSchema = v.pipe(
 export type ITransferredTabState = v.InferOutput<typeof transferredTabStateSchema>;
 export type ITabMetadataCore = ITransferredTabState;
 
-const emptySplitPayloadSchema = v.object({kind: v.literal('empty')}, 'invalid window tab transfer');
+const emptySplitPayloadSchema = v.object({ kind: v.literal('empty') }, 'invalid window tab transfer');
 const djvuSplitPayloadSchema = v.pipe(
     v.object(
         {
@@ -73,9 +73,9 @@ const djvuSplitPayloadSchema = v.pipe(
     v.transform((value) => ({
         kind: value.kind,
         sourcePath: value.sourcePath,
-        ...(value.sourceBackend === undefined ? {} : {sourceBackend: value.sourceBackend}),
-        ...(value.currentPage === undefined ? {} : {currentPage: value.currentPage}),
-        ...(value.totalPages === undefined ? {} : {totalPages: value.totalPages}),
+        ...(value.sourceBackend === undefined ? {} : { sourceBackend: value.sourceBackend }),
+        ...(value.currentPage === undefined ? {} : { currentPage: value.currentPage }),
+        ...(value.totalPages === undefined ? {} : { totalPages: value.totalPages }),
     })),
 );
 const pdfSnapshotSplitPayloadSchema = v.pipe(
@@ -99,14 +99,14 @@ const pdfSnapshotSplitPayloadSchema = v.pipe(
         kind: value.kind,
         fileName: value.fileName,
         originalPath: value.originalPath,
-        ...(value.originalBackend === undefined ? {} : {originalBackend: value.originalBackend}),
+        ...(value.originalBackend === undefined ? {} : { originalBackend: value.originalBackend }),
         snapshotPath: value.snapshotPath,
-        ...(value.snapshotBackend === undefined ? {} : {snapshotBackend: value.snapshotBackend}),
+        ...(value.snapshotBackend === undefined ? {} : { snapshotBackend: value.snapshotBackend }),
         isDirty: value.isDirty,
-        ...(value.isGenerated === undefined ? {} : {isGenerated: value.isGenerated}),
-        ...(value.currentPage === undefined ? {} : {currentPage: value.currentPage}),
-        ...(value.totalPages === undefined ? {} : {totalPages: value.totalPages}),
-        ...(value.viewState === undefined ? {} : {viewState: value.viewState}),
+        ...(value.isGenerated === undefined ? {} : { isGenerated: value.isGenerated }),
+        ...(value.currentPage === undefined ? {} : { currentPage: value.currentPage }),
+        ...(value.totalPages === undefined ? {} : { totalPages: value.totalPages }),
+        ...(value.viewState === undefined ? {} : { viewState: value.viewState }),
     })),
 );
 export const splitPayloadSchema = v.union(
@@ -120,7 +120,7 @@ export type IPdfSnapshotSplitPayload = v.InferOutput<typeof pdfSnapshotSplitPayl
 
 const transferTargetSchema = v.union(
     [
-        v.object({kind: v.literal('new-window')}, 'invalid window tab transfer request'),
+        v.object({ kind: v.literal('new-window') }, 'invalid window tab transfer request'),
         v.object(
             {
                 kind: v.literal('window'),
@@ -172,9 +172,9 @@ const transferSessionSchema = v.pipe(
         sessionId: value.sessionId,
         sessionRevision: value.sessionRevision,
         documentRef: value.documentRef,
-        ...(value.documentBackend === undefined ? {} : {documentBackend: value.documentBackend}),
-        ...(value.documentInstanceId === undefined ? {} : {documentInstanceId: value.documentInstanceId}),
-        ...(value.documentRevisionToken === undefined ? {} : {documentRevisionToken: value.documentRevisionToken}),
+        ...(value.documentBackend === undefined ? {} : { documentBackend: value.documentBackend }),
+        ...(value.documentInstanceId === undefined ? {} : { documentInstanceId: value.documentInstanceId }),
+        ...(value.documentRevisionToken === undefined ? {} : { documentRevisionToken: value.documentRevisionToken }),
     })),
 );
 export type IWindowTabTransferSessionState = v.InferOutput<typeof transferSessionSchema>;
@@ -200,8 +200,8 @@ export const windowTabTransferRequestSchema = v.pipe(
         target: value.target,
         tab: value.tab,
         payload: value.payload,
-        ...(value.session === undefined ? {} : {session: value.session}),
-        ...(value.timeoutMs === undefined ? {} : {timeoutMs: value.timeoutMs}),
+        ...(value.session === undefined ? {} : { session: value.session }),
+        ...(value.timeoutMs === undefined ? {} : { timeoutMs: value.timeoutMs }),
     })),
 );
 export type IWindowTabTransferRequest = v.InferOutput<typeof windowTabTransferRequestSchema>;
@@ -234,7 +234,7 @@ export const windowTabIncomingTransferSchema = v.pipe(
         targetWindowId: value.targetWindowId,
         tab: value.tab,
         payload: value.payload,
-        ...(value.session === undefined ? {} : {session: value.session}),
+        ...(value.session === undefined ? {} : { session: value.session }),
     })),
 );
 export type IWindowTabIncomingTransfer = v.InferOutput<typeof windowTabIncomingTransferSchema>;
@@ -254,7 +254,7 @@ export const windowTabTransferAckSchema = v.pipe(
     v.transform((value) => ({
         transferId: value.transferId,
         success: value.success,
-        ...(value.error === undefined ? {} : {error: value.error}),
+        ...(value.error === undefined ? {} : { error: value.error }),
     })),
 );
 export type IWindowTabTransferAck = v.InferOutput<typeof windowTabTransferAckSchema>;
@@ -276,7 +276,7 @@ export const windowTabTransferResultSchema = v.pipe(
         transferId: value.transferId,
         success: value.success,
         targetWindowId: value.targetWindowId,
-        ...(value.error === undefined ? {} : {error: value.error}),
+        ...(value.error === undefined ? {} : { error: value.error }),
     })),
 );
 export type IWindowTabTransferResult = v.InferOutput<typeof windowTabTransferResultSchema>;
@@ -319,7 +319,7 @@ const closeTabActionSchema = v.pipe(
     ),
     v.transform((value) => ({
         kind: value.kind,
-        ...(value.tabId === undefined ? {} : {tabId: value.tabId}),
+        ...(value.tabId === undefined ? {} : { tabId: value.tabId }),
     })),
 );
 const moveToNewWindowActionSchema = v.pipe(
@@ -332,7 +332,7 @@ const moveToNewWindowActionSchema = v.pipe(
     ),
     v.transform((value) => ({
         kind: value.kind,
-        ...(value.tabId === undefined ? {} : {tabId: value.tabId}),
+        ...(value.tabId === undefined ? {} : { tabId: value.tabId }),
     })),
 );
 const moveToWindowActionSchema = v.pipe(
@@ -350,7 +350,7 @@ const moveToWindowActionSchema = v.pipe(
     v.transform((value) => ({
         kind: value.kind,
         targetWindowId: value.targetWindowId,
-        ...(value.tabId === undefined ? {} : {tabId: value.tabId}),
+        ...(value.tabId === undefined ? {} : { tabId: value.tabId }),
     })),
 );
 const mergeWindowActionSchema = v.object(
@@ -372,16 +372,16 @@ export type TWindowTabsAction = v.InferOutput<typeof windowTabsActionSchema>;
 export const windowTabPaneDirectionSchema = v.picklist(['left', 'right', 'up', 'down'], 'invalid pane direction');
 
 export function decodeWindowTabPaneDirection(value: unknown): v.InferOutput<typeof windowTabPaneDirectionSchema> | null {
-    const result = v.safeParse(windowTabPaneDirectionSchema, value, {abortEarly: true});
+    const result = v.safeParse(windowTabPaneDirectionSchema, value, { abortEarly: true });
     return result.success ? result.output : null;
 }
 
 export function decodeWindowTabIncomingTransfer(value: unknown): IWindowTabIncomingTransfer | null {
-    const result = v.safeParse(windowTabIncomingTransferSchema, value, {abortEarly: true});
+    const result = v.safeParse(windowTabIncomingTransferSchema, value, { abortEarly: true });
     return result.success ? result.output : null;
 }
 
 export function decodeWindowTabsAction(value: unknown): TWindowTabsAction | null {
-    const result = v.safeParse(windowTabsActionSchema, value, {abortEarly: true});
+    const result = v.safeParse(windowTabsActionSchema, value, { abortEarly: true });
     return result.success ? result.output : null;
 }

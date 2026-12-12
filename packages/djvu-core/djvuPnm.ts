@@ -1,4 +1,4 @@
-import {DJVU_COMPACT_FOREGROUND_DOMINANT_NON_WHITE_MAX, type IDjvuCompactForegroundColor} from '@contracts/djvuConversionPolicy';
+import { DJVU_COMPACT_FOREGROUND_DOMINANT_NON_WHITE_MAX, type IDjvuCompactForegroundColor } from '@contracts/djvuConversionPolicy';
 
 const asciiEncoder = new TextEncoder();
 

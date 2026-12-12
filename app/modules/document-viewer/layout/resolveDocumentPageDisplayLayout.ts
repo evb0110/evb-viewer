@@ -1,6 +1,6 @@
-import type {TZoomMode} from '@contracts/shared';
-import {resolveFitScaleForRow} from '@app/modules/document-viewer/layout/resolveFitLayout';
-import {clampDocumentManualZoom} from '@app/modules/document-viewer/zoomPolicy';
+import type { TZoomMode } from '@contracts/shared';
+import { resolveFitScaleForRow } from '@app/modules/document-viewer/layout/resolveFitLayout';
+import { clampDocumentManualZoom } from '@app/modules/document-viewer/zoomPolicy';
 
 export interface IDocumentPageDisplaySize {
     readonly height: number;

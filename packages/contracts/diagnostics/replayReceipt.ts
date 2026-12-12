@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import {BROWSER_QPDF_ENGINE_WASM_SHA256} from '@contracts/browserQpdfEngine';
+import { BROWSER_QPDF_ENGINE_WASM_SHA256 } from '@contracts/browserQpdfEngine';
 
 /**
  * `replay.v1.json`: a local receipt that names a registered synthetic
@@ -30,8 +30,8 @@ const qpdfRewriteReceiptSchema = v.strictObject({
     operation: v.literal('qpdf-rewrite'),
     // Canonical order and cardinality: exactly one engine and one glue, no models.
     artifacts: v.strictObject({
-        wasm: v.strictTuple([v.strictObject({id: v.literal('qpdf-wasm'), sha256: sha256Schema})]),
-        glue: v.strictTuple([v.strictObject({id: v.literal('qpdf-glue'), sha256: sha256Schema})]),
+        wasm: v.strictTuple([v.strictObject({ id: v.literal('qpdf-wasm'), sha256: sha256Schema })]),
+        glue: v.strictTuple([v.strictObject({ id: v.literal('qpdf-glue'), sha256: sha256Schema })]),
         models: v.strictTuple([]),
     }),
     host: v.strictObject({
@@ -127,7 +127,7 @@ export interface IQpdfReplayObservation {
  * does not match the recipe's host.
  */
 export function buildQpdfRewriteReplayReceipt(observation: IQpdfReplayObservation): IQpdfRewriteReplayReceipt | null {
-    const {wasmSha256, glueSha256, mode, threads} = observation;
+    const { wasmSha256, glueSha256, mode, threads } = observation;
     if (wasmSha256 !== QPDF_REWRITE_REPLAY_PINS.wasm || glueSha256 !== QPDF_REWRITE_REPLAY_PINS.glue) {
         return null;
     }
@@ -135,14 +135,14 @@ export function buildQpdfRewriteReplayReceipt(observation: IQpdfReplayObservatio
         schemaVersion: REPLAY_RECEIPT_SCHEMA_VERSION,
         operation: 'qpdf-rewrite',
         artifacts: {
-            wasm: [{id: 'qpdf-wasm', sha256: wasmSha256}],
-            glue: [{id: 'qpdf-glue', sha256: glueSha256}],
+            wasm: [{ id: 'qpdf-wasm', sha256: wasmSha256 }],
+            glue: [{ id: 'qpdf-glue', sha256: glueSha256 }],
             models: [],
         },
-        host: {mode, threads},
-        options: {profile: 'rewrite-defaults'},
-        inputs: [{slot: 'source', fixture: 'bad-pdf-header-only-v1'}],
-        expect: {exitCode: 2, output: 'absent', scratch: 'clean'},
+        host: { mode, threads },
+        options: { profile: 'rewrite-defaults' },
+        inputs: [{ slot: 'source', fixture: 'bad-pdf-header-only-v1' }],
+        expect: { exitCode: 2, output: 'absent', scratch: 'clean' },
     });
     return receipt?.operation === 'qpdf-rewrite' ? receipt : null;
 }

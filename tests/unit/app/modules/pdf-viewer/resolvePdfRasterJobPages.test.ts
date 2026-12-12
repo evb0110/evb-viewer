@@ -1,5 +1,5 @@
-import {resolvePdfRasterJobPages} from '@app/modules/pdf-viewer/runtime/sessions/resolvePdfRasterJobPages';
-import {describe, expect, it} from 'vitest';
+import { resolvePdfRasterJobPages } from '@app/modules/pdf-viewer/runtime/sessions/resolvePdfRasterJobPages';
+import { describe, expect, it } from 'vitest';
 
 describe('resolvePdfRasterJobPages', () => {
     it('keeps a sparse demand sparse across a large document', () => {

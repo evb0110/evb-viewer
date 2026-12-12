@@ -1,15 +1,15 @@
-import {mkdtemp, readFile, rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import {PDFDocument} from 'pdf-lib';
-import {afterEach, expect, it, onTestFinished, vi} from 'vitest';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { PDFDocument } from 'pdf-lib';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import type * as TBrowserDocumentStore from '@app/platform/browserDocumentStore';
-import {BrowserDocumentStore} from '@app/platform/browserDocumentStore';
-import {browserPublication} from '@app/platform/browser/browserPublication';
-import {openDocument} from '@document-store/documentDirectory';
-import {createNodeStorePort} from '@document-store/nodeStorePort';
-import {createBrowserPageOpsCapability} from '@app/platform/browser-api/createBrowserPageOpsCapability';
-import {createFileSystemFileHandle, MemoryStorage} from '@tests/unit/app/platform/browserPlatformTestDoubles';
+import { BrowserDocumentStore } from '@app/platform/browserDocumentStore';
+import { browserPublication } from '@app/platform/browser/browserPublication';
+import { openDocument } from '@document-store/documentDirectory';
+import { createNodeStorePort } from '@document-store/nodeStorePort';
+import { createBrowserPageOpsCapability } from '@app/platform/browser-api/createBrowserPageOpsCapability';
+import { createFileSystemFileHandle, MemoryStorage } from '@tests/unit/app/platform/browserPlatformTestDoubles';
 
 const state = vi.hoisted(() => ({
     store: null as BrowserDocumentStore | null,
@@ -37,27 +37,31 @@ afterEach(() => {
 });
 
 it.each([false, true])('browser recovery keeps the source and rolls back a refused retry: %s', async (refuseRetry) => {
-    vi.stubGlobal('window', {localStorage: new MemoryStorage()});
-    vi.stubGlobal('document', {cookie: ''});
+    vi.stubGlobal('window', { localStorage: new MemoryStorage() });
+    vi.stubGlobal('document', { cookie: '' });
     const store = (state.store = new BrowserDocumentStore());
     const fixtures = resolve('native/pdf-page-ops/tests/fixtures/damaged-recovery');
     const original = new Uint8Array(await readFile(resolve(fixtures, 'object-identity.pdf')));
     const healthy = new Uint8Array(await readFile(resolve(fixtures, 'healthy.pdf')));
-    const ref = await store.createStoredDocument('damaged.pdf', original, {mimeType: 'application/pdf', kind: 'working', saveKind: 'pdf'});
+    const ref = await store.createStoredDocument('damaged.pdf', original, {
+        mimeType: 'application/pdf',
+        kind: 'working',
+        saveKind: 'pdf',
+    });
     onTestFinished(() => store.release(ref));
     const before = await store.getDocumentRevision(ref);
-    state.worker.mockImplementation(async (_type: string, request: {sources: Blob[]}) => {
+    state.worker.mockImplementation(async (_type: string, request: { sources: Blob[] }) => {
         const bytes = new Uint8Array(await request.sources[0]!.arrayBuffer());
         if (new TextDecoder().decode(bytes).includes('99 0 obj') || refuseRetry) {
-            return {status: 'failed', error: {code: 'corrupt-xref', message: 'PDF object 7 0 is not at its xref offset'}};
+            return { status: 'failed', error: { code: 'corrupt-xref', message: 'PDF object 7 0 is not at its xref offset' } };
         }
         const pdf = await PDFDocument.load(bytes);
         pdf.removePage(0);
         const data = await pdf.save();
-        return {status: 'written', pageCount: 1, length: data.byteLength, data};
+        return { status: 'written', pageCount: 1, length: data.byteLength, data };
     });
     const repairWorkingCopy = vi.fn(async () => {
-        await store.write(ref, healthy, {expectedDocumentRevisionToken: (await store.getDocumentRevision(ref)).token});
+        await store.write(ref, healthy, { expectedDocumentRevisionToken: (await store.getDocumentRevision(ref)).token });
         return true;
     });
     const unused = async () => {
@@ -74,15 +78,15 @@ it.each([false, true])('browser recovery keeps the source and rolls back a refus
         writeBytesToHandle: unused,
         repairWorkingCopy,
     });
-    const pending = api.delete(ref, [1], 2, {expectedDocumentRevisionToken: before.token});
+    const pending = api.delete(ref, [1], 2, { expectedDocumentRevisionToken: before.token });
     if (refuseRetry) {
         await expect(pending).rejects.toThrow('not at its xref offset');
         expect((await store.getDocumentRevision(ref)).token).toBe(before.token);
         expect(await store.read(ref)).toEqual(original);
-        await store.write(ref, healthy, {expectedDocumentRevisionToken: before.token});
+        await store.write(ref, healthy, { expectedDocumentRevisionToken: before.token });
         expect((await PDFDocument.load(await store.read(ref))).getPageCount()).toBe(2);
     } else {
-        await expect(pending).resolves.toMatchObject({success: true, pageCount: 1});
+        await expect(pending).resolves.toMatchObject({ success: true, pageCount: 1 });
         expect((await PDFDocument.load(await store.read(ref))).getPageCount()).toBe(1);
     }
     expect(state.worker).toHaveBeenCalledTimes(2);
@@ -91,13 +95,13 @@ it.each([false, true])('browser recovery keeps the source and rolls back a refus
 });
 
 it('rejects rotate on an externally replaced handle-backed PDF without committing foreign revision 1:s', async () => {
-    vi.stubGlobal('window', {localStorage: new MemoryStorage()});
-    vi.stubGlobal('document', {cookie: ''});
+    vi.stubGlobal('window', { localStorage: new MemoryStorage() });
+    vi.stubGlobal('document', { cookie: '' });
     const root = await mkdtemp(join(process.env.TMPDIR ?? tmpdir(), 'browser-pageops-foreign-'));
-    onTestFinished(() => rm(root, {recursive: true, force: true}));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
     const store = (state.store = new BrowserDocumentStore());
-    const docStore = {port: createNodeStorePort(root), publication: browserPublication};
-    vi.spyOn(store, 'stores').mockResolvedValue({durable: docStore, memory: docStore});
+    const docStore = { port: createNodeStorePort(root), publication: browserPublication };
+    vi.spyOn(store, 'stores').mockResolvedValue({ durable: docStore, memory: docStore });
 
     const pdfDocA = await PDFDocument.create();
     pdfDocA.addPage([200, 300]);
@@ -107,13 +111,13 @@ it('rejects rotate on an externally replaced handle-backed PDF without committin
     pdfDocB.addPage([400, 500]);
     const pdfB = new Uint8Array(await pdfDocB.save());
 
-    const disk = {bytes: pdfA, lastModified: 100};
+    const disk = { bytes: pdfA, lastModified: 100 };
     const handle = createFileSystemFileHandle({
         name: 'handle-rotate.pdf',
-        getFile: async () => new File([disk.bytes], 'handle-rotate.pdf', {type: 'application/pdf', lastModified: disk.lastModified}),
+        getFile: async () => new File([disk.bytes], 'handle-rotate.pdf', { type: 'application/pdf', lastModified: disk.lastModified }),
     });
     const sourceRef = await store.registerFile(
-        new File([disk.bytes], 'handle-rotate.pdf', {type: 'application/pdf', lastModified: disk.lastModified}),
+        new File([disk.bytes], 'handle-rotate.pdf', { type: 'application/pdf', lastModified: disk.lastModified }),
         {
             saveKind: 'pdf',
             saveHandle: handle,
@@ -144,7 +148,7 @@ it('rejects rotate on an externally replaced handle-backed PDF without committin
         repairWorkingCopy: async () => false,
     });
 
-    await expect(api.rotate(workingRef, [1], 1, 90, {expectedDocumentRevisionToken: before.token})).rejects.toMatchObject({
+    await expect(api.rotate(workingRef, [1], 1, 90, { expectedDocumentRevisionToken: before.token })).rejects.toMatchObject({
         name: 'BrowserDocumentSourceChangedError',
     });
 

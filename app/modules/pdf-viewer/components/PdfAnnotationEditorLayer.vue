@@ -2,8 +2,8 @@
     <div
         ref="layerRef"
         class="pdf-annotation-editor-layer"
-        :class="{'is-interactive': isInteractive, 'is-text-selecting': pointerGesture.isTextSelecting.value}"
-        :style="{touchAction: pointerGesture.textSelectionTouchAction.value, zIndex: 'auto'}"
+        :class="{ 'is-interactive': isInteractive, 'is-text-selecting': pointerGesture.isTextSelecting.value }"
+        :style="{ touchAction: pointerGesture.textSelectionTouchAction.value, zIndex: 'auto' }"
         data-pdf-annotation-editor-surface
         :data-view-rotation="viewRotation"
         :data-pdf-annotation-editor-ready="editorReady ? 'true' : undefined"
@@ -24,7 +24,7 @@
             v-if="isPlacementTool"
             class="pdf-annotation-editor-surface__background"
             :data-placement-tool="surface.activeTool.value"
-            :style="{zIndex: 'var(--app-z-pdf-text-layer)'}"
+            :style="{ zIndex: 'var(--app-z-pdf-text-layer)' }"
             aria-hidden="true"
         />
         <svg
@@ -33,7 +33,7 @@
             class="pdf-annotation-editor-surface__svg"
             viewBox="0 0 1 1"
             preserveAspectRatio="none"
-            :style="{...planeStyle, mixBlendMode: 'multiply'}"
+            :style="{ ...planeStyle, mixBlendMode: 'multiply' }"
             aria-hidden="true"
         />
         <svg
@@ -128,10 +128,10 @@
 </template>
 
 <script setup lang="ts">
-import type {ComponentPublicInstance} from 'vue';
-import {useEventListener} from '@vueuse/core';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {asAnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type { ComponentPublicInstance } from 'vue';
+import { useEventListener } from '@vueuse/core';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { asAnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import type {
     AnnotationId,
     IPlacedImageEntity,
@@ -141,7 +141,7 @@ import type {
     ITextBoxEntity,
     ITextMarkupEntity,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {parseEpochMs} from '@contracts/timestamps';
+import { parseEpochMs } from '@contracts/timestamps';
 import {
     annotationEditorSurfaceKey,
     type IAnnotationEditorSurface,
@@ -150,7 +150,7 @@ import PdfAnnotationSelectionHandles from '@app/modules/pdf-viewer/components/Pd
 import PdfNoteAnnotation from '@app/modules/pdf-viewer/components/PdfNoteAnnotation.vue';
 import PdfShapeAnnotation from '@app/modules/pdf-viewer/components/PdfShapeAnnotation.vue';
 import PdfStampAnnotation from '@app/modules/pdf-viewer/components/PdfStampAnnotation.vue';
-import {resizeTextAnnotation} from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/resizeTextAnnotation';
+import { resizeTextAnnotation } from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/resizeTextAnnotation';
 import PdfTextBoxAnnotation from '@app/modules/pdf-viewer/components/PdfTextBoxAnnotation.vue';
 import PdfTextMarkupAnnotation from '@app/modules/pdf-viewer/components/PdfTextMarkupAnnotation.vue';
 import {
@@ -165,19 +165,19 @@ import {
     type IAnnotationEditorPoint,
     type TAnnotationResizeHandle,
 } from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/annotationEditorGeometry';
-import {markerRectFromPoint} from '@app/modules/pdf-viewer/engine/annotations/pdf-page-point-resolver/markerRectFromPoint';
-import {useAnnotationCreationTools} from '@app/modules/pdf-viewer/annotations/editor/useAnnotationCreationTools';
-import {isReleasedMouseCapture} from '@app/modules/pdf-viewer/annotations/editor/isReleasedMouseCapture';
-import {rectForMovableEntity, useAnnotationPointerGesture} from '@app/modules/pdf-viewer/annotations/editor/useAnnotationPointerGesture';
-import {useAnnotationKeyboardCommands} from '@app/modules/pdf-viewer/annotations/editor/useAnnotationKeyboardCommands';
-import type {IAnnotationMarkerRect, IShapeAnnotation, TAnnotationTool} from '@app/types/annotations';
-import {isShapeTool} from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {ensureTouchContextMenuTracking, isTouchContextMenuEvent} from '@app/utils/touchContextMenu';
-import {createRafCoalescedCallback} from '@app/utils/createRafCoalescedCallback';
-import type {IShapeDrawing} from '@app/modules/pdf-viewer/tools/annotationShapeDrawing';
+import { markerRectFromPoint } from '@app/modules/pdf-viewer/engine/annotations/pdf-page-point-resolver/markerRectFromPoint';
+import { useAnnotationCreationTools } from '@app/modules/pdf-viewer/annotations/editor/useAnnotationCreationTools';
+import { isReleasedMouseCapture } from '@app/modules/pdf-viewer/annotations/editor/isReleasedMouseCapture';
+import { rectForMovableEntity, useAnnotationPointerGesture } from '@app/modules/pdf-viewer/annotations/editor/useAnnotationPointerGesture';
+import { useAnnotationKeyboardCommands } from '@app/modules/pdf-viewer/annotations/editor/useAnnotationKeyboardCommands';
+import type { IAnnotationMarkerRect, IShapeAnnotation, TAnnotationTool } from '@app/types/annotations';
+import { isShapeTool } from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { ensureTouchContextMenuTracking, isTouchContextMenuEvent } from '@app/utils/touchContextMenu';
+import { createRafCoalescedCallback } from '@app/utils/createRafCoalescedCallback';
+import type { IShapeDrawing } from '@app/modules/pdf-viewer/tools/annotationShapeDrawing';
 
-const {pageIndex, equalizePageWidths = false} = defineProps<{
+const { pageIndex, equalizePageWidths = false } = defineProps<{
     pageIndex: number;
     equalizePageWidths?: boolean;
 }>();
@@ -265,9 +265,9 @@ onMounted(() => {
                   : {
                         ...entity,
                         ...(entity.kind === 'note'
-                            ? {position: displayRectFor(entity) ?? entity.position}
-                            : {rect: displayRectFor(entity) ?? entity.rect}),
-                        ...(entity.kind === 'text-box' ? {fontSize: displayFontSizeFor(entity) ?? entity.fontSize} : {}),
+                            ? { position: displayRectFor(entity) ?? entity.position }
+                            : { rect: displayRectFor(entity) ?? entity.rect }),
+                        ...(entity.kind === 'text-box' ? { fontSize: displayFontSizeFor(entity) ?? entity.fontSize } : {}),
                     },
         fitTextBox: (entity) => {
             const fit = textBoxRefs.get(entity.identity.id)?.fitRectToContent;
@@ -298,10 +298,10 @@ useEventListener(
             cancelPointerGesture();
         }
     },
-    {capture: true},
+    { capture: true },
 );
 
-const creationTools = useAnnotationCreationTools({surface});
+const creationTools = useAnnotationCreationTools({ surface });
 const keyboardCommands = useAnnotationKeyboardCommands({
     surface,
     pageView: () => surface.getPageGeometry(pageIndex)?.pageView ?? null,
@@ -359,7 +359,7 @@ const gestureMoveDelta = computed(() => {
           }
         : null;
 });
-watch(gestureMoveDelta, (delta) => surface.setSelectionMoveDelta(delta), {flush: 'sync'});
+watch(gestureMoveDelta, (delta) => surface.setSelectionMoveDelta(delta), { flush: 'sync' });
 const moveDelta = surface.selectionMoveDelta;
 const selectedDisplayRect = computed(() =>
     selectedEntity.value && selectedEntity.value.kind !== 'text-markup' ? displayRectFor(selectedEntity.value) : undefined,
@@ -466,7 +466,7 @@ const shapeDraftEntity = computed(() => {
         draft.type === 'line' || draft.type === 'arrow' ? Math.max(draft.y, draft.y2 ?? draft.y + draft.height) : draft.y + draft.height;
     return {
         kind: 'shape',
-        identity: {id: asAnnotationId(draft.id)},
+        identity: { id: asAnnotationId(draft.id) },
         pageIndex: requirePageIndex(draft.pageIndex),
         revision: 0,
         persistedRevision: -1,
@@ -481,8 +481,8 @@ const shapeDraftEntity = computed(() => {
             width: right - left,
             height: bottom - top,
         },
-        ...(points === undefined ? {} : {points}),
-        ...(draft.strokes === undefined ? {} : {strokes: draft.strokes}),
+        ...(points === undefined ? {} : { points }),
+        ...(draft.strokes === undefined ? {} : { strokes: draft.strokes }),
         strokeColor: draft.color,
         strokeWidth: draft.strokeWidth,
         fill: draft.fillColor ?? null,
@@ -550,7 +550,7 @@ function visibleLayerRect(layer: HTMLElement) {
     };
 }
 
-function pointFromVisibleCenter(rect: {left: number; top: number; width: number; height: number}) {
+function pointFromVisibleCenter(rect: { left: number; top: number; width: number; height: number }) {
     const layerRect = layerRef.value!.getBoundingClientRect();
     return rotateAnnotationPoint(
         {
@@ -600,7 +600,7 @@ function selectTextFromPointer(
 }
 
 function focusLayer() {
-    layerRef.value?.focus({preventScroll: true});
+    layerRef.value?.focus({ preventScroll: true });
 }
 
 function releasePointer(event: PointerEvent) {
@@ -610,7 +610,7 @@ function releasePointer(event: PointerEvent) {
     capturedPointerId = null;
 }
 
-function rectStyle(rect: {left: number; top: number; width: number; height: number}) {
+function rectStyle(rect: { left: number; top: number; width: number; height: number }) {
     return {
         left: String(rect.left * 100) + '%',
         top: String(rect.top * 100) + '%',
@@ -797,7 +797,7 @@ function handleEntityPointerDown(entity: ITextBoxEntity | INoteEntity, event: Po
     }
     const wasSelected = surface.selectedIds.value.has(entity.identity.id);
     if (!wasSelected || event.shiftKey) {
-        surface.select([entity.identity.id], {additive: event.shiftKey});
+        surface.select([entity.identity.id], { additive: event.shiftKey });
     }
     if (event.shiftKey) {
         return;
@@ -887,7 +887,7 @@ function handleSurfacePointerDown(event: PointerEvent) {
     ) {
         const wasSelected = surface.selectedIds.value.has(id);
         if (!wasSelected || event.shiftKey) {
-            surface.select([id], {additive: event.shiftKey});
+            surface.select([id], { additive: event.shiftKey });
         }
         const entity = entities.value.find((candidate) => candidate.identity.id === id);
         if (entity?.kind === 'text-markup' && surface.activeTool.value === 'none' && pointerGesture.beginTextSelection(event)) {
@@ -1026,7 +1026,7 @@ async function handlePointerUp(event: PointerEvent) {
         entity?.kind === 'text-box' && completion.mode === 'resize'
             ? textResizeProposal(entity, resizeHandle, completion.current)
             : entity?.kind === 'note'
-              ? {position: completion.rect}
+              ? { position: completion.rect }
               : entity?.kind === 'text-markup' && originalRect
                 ? {
                       quadPoints: entity.quadPoints.map((rect) => ({
@@ -1038,10 +1038,10 @@ async function handlePointerUp(event: PointerEvent) {
                 : canonicalShape
                   ? {
                         rect: canonicalShape.rect,
-                        ...(canonicalShape.points === undefined ? {} : {points: canonicalShape.points}),
-                        ...(canonicalShape.strokes === undefined ? {} : {strokes: canonicalShape.strokes}),
+                        ...(canonicalShape.points === undefined ? {} : { points: canonicalShape.points }),
+                        ...(canonicalShape.strokes === undefined ? {} : { strokes: canonicalShape.strokes }),
                     }
-                  : {rect: completion.rect};
+                  : { rect: completion.rect };
     try {
         await surface.runAcceptedCommand(() => {
             if (completion.mode === 'create') {
@@ -1158,7 +1158,7 @@ function handleSurfaceClick(event: MouseEvent) {
     // this layer rather than the child entity. Keep the identity until the
     // double-click handler consumes it or the next pointerdown replaces it.
     capturedClickAnnotationId = id;
-    surface.select([id], {additive: event.shiftKey});
+    surface.select([id], { additive: event.shiftKey });
     const entity = entities.value.find((candidate) => candidate.identity.id === id);
     if (entity?.kind === 'note') {
         surface.openNote(id);
@@ -1183,7 +1183,7 @@ function handleSurfaceContextMenu(event: MouseEvent) {
     }
     event.preventDefault();
     event.stopPropagation();
-    surface.select([id], {additive: event.shiftKey});
+    surface.select([id], { additive: event.shiftKey });
     surface.openShapeContextMenu({
         shapeId: id,
         clientX: event.clientX,
@@ -1263,7 +1263,7 @@ async function commitTextBox(
         rect: draft.rect ?? entity.rect,
     };
     const fitting = surface.fitTextBox(entity, proposal);
-    const {appearance, ...fitted} = fitting instanceof Promise ? await fitting : fitting;
+    const { appearance, ...fitted } = fitting instanceof Promise ? await fitting : fitting;
     await surface.publishTextBoxAppearance(
         {
             ...proposal,

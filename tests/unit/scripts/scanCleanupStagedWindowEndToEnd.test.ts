@@ -1,19 +1,19 @@
-import {copyFile, mkdir, mkdtemp, open, readdir, rename, readFile, rm, stat, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {randomUUID} from 'node:crypto';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import {PDFDocument} from 'pdf-lib';
+import { copyFile, mkdir, mkdtemp, open, readdir, rename, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { PDFDocument } from 'pdf-lib';
 import {
     runScanCleanupDetection,
     type IScanCleanupDetectionDependencies,
     type IScanCleanupDetectionRetention,
 } from '@evb/scan-cleanup/core/detection';
-import {createArrayBackedPdfPageSizeStore, readPdfPageSizeChunks, type IPdfPageSize} from '@evb/scan-cleanup/core/pdfPageSizes';
-import {createCliRenderers, resolveCliNativeToolPath, runCliNativeToolCommand, runCliPageOps} from '@scripts/scanCleanupCliAdapters';
-import {resolveScanCleanupSingleWasmPath, runScanCleanupEngineManifest} from '@electron/features/scan-cleanup/public/scanCleanupEngine';
-import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
-import {installScanCleanupTestLane} from '@tests/helpers/scanCleanupTestLane';
+import { createArrayBackedPdfPageSizeStore, readPdfPageSizeChunks, type IPdfPageSize } from '@evb/scan-cleanup/core/pdfPageSizes';
+import { createCliRenderers, resolveCliNativeToolPath, runCliNativeToolCommand, runCliPageOps } from '@scripts/scanCleanupCliAdapters';
+import { resolveScanCleanupSingleWasmPath, runScanCleanupEngineManifest } from '@electron/features/scan-cleanup/public/scanCleanupEngine';
+import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
+import { installScanCleanupTestLane } from '@tests/helpers/scanCleanupTestLane';
 
 const MIB = 1024 * 1024;
 const PAGE_COUNT = 8;
@@ -45,7 +45,7 @@ if (process.env.EVB_REQUIRE_SCAN_CLEANUP_WASM_TESTS === '1' && scanCleanupBinary
 }
 
 const dirs: string[] = [];
-const resultStores: Array<{close: () => Promise<void>}> = [];
+const resultStores: Array<{ close: () => Promise<void> }> = [];
 let uninstallScanCleanupLane: (() => Promise<void>) | null = null;
 
 beforeAll(() => {
@@ -133,8 +133,8 @@ describe.skipIf(scanCleanupBinary === null)(
                         force: true,
                         recursive: true,
                     });
-                    await mkdir(documentDirectory, {recursive: true});
-                    return {directory: documentDirectory};
+                    await mkdir(documentDirectory, { recursive: true });
+                    return { directory: documentDirectory };
                 },
                 pageCount: () => Promise.resolve(PAGE_COUNT),
                 pageSizeStore: () => Promise.resolve(createArrayBackedPdfPageSizeStore(pageSizes)),
@@ -167,7 +167,7 @@ describe.skipIf(scanCleanupBinary === null)(
                 },
                 async releaseRaster(_document, pageNumber, dpi) {
                     residentRasters.delete(rasterKey(pageNumber, dpi));
-                    await rm(stagedPath(pageNumber, dpi), {force: true});
+                    await rm(stagedPath(pageNumber, dpi), { force: true });
                 },
                 release: () => Promise.resolve(),
             };
@@ -210,7 +210,7 @@ describe.skipIf(scanCleanupBinary === null)(
                     renderPagePpm: renderers.renderPagePpm,
                     runSidecar: runScanCleanupEngineManifest,
                 },
-                {rasterConcurrency: 2},
+                { rasterConcurrency: 2 },
                 () => undefined,
                 (_level, message) => {
                     diagnostics.push(message);
@@ -218,7 +218,9 @@ describe.skipIf(scanCleanupBinary === null)(
             );
             resultStores.push(detection.resultStore);
 
-            expect(detection.results.map((result) => result.pageNumber)).toEqual(Array.from({length: PAGE_COUNT}, (_, index) => index + 1));
+            expect(detection.results.map((result) => result.pageNumber)).toEqual(
+                Array.from({ length: PAGE_COUNT }, (_, index) => index + 1),
+            );
             const admissionDiagnostic = diagnostics.find((message) => message.startsWith('Scan cleanup detection staged raster admission'));
             // Named up front: without it the assertions below fail as a property
             // read on undefined instead of saying the run published no admission.

@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {ASSISTANT_MAX_IMAGE_ATTACHMENTS, ASSISTANT_MAX_IMAGE_BYTES} from '@contracts/agent';
+import { describe, expect, it } from 'vitest';
+import { ASSISTANT_MAX_IMAGE_ATTACHMENTS, ASSISTANT_MAX_IMAGE_BYTES } from '@contracts/agent';
 import {
     estimateBase64ByteSize,
     normalizeOutgoingAttachments,
@@ -40,7 +40,7 @@ describe('assistantOutgoingMessage', () => {
                     },
                 ],
             },
-            {createId: () => 'fallback-id'},
+            { createId: () => 'fallback-id' },
         );
 
         expect(normalized).toEqual([
@@ -56,7 +56,7 @@ describe('assistantOutgoingMessage', () => {
     });
 
     it('rejects too many outgoing attachments and invalid image payloads', () => {
-        const attachments = Array.from({length: ASSISTANT_MAX_IMAGE_ATTACHMENTS + 1}, () => ({
+        const attachments = Array.from({ length: ASSISTANT_MAX_IMAGE_ATTACHMENTS + 1 }, () => ({
             type: 'image' as const,
             id: 'id',
             name: 'image.png',

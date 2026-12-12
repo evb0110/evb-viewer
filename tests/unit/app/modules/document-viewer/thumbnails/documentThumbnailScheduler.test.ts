@@ -1,5 +1,5 @@
-import {describe, expect, it, vi} from 'vitest';
-import type {IDocumentRenderLease} from '@app/modules/document-viewer/source/documentPageSource';
+import { describe, expect, it, vi } from 'vitest';
+import type { IDocumentRenderLease } from '@app/modules/document-viewer/source/documentPageSource';
 import {
     createDocumentThumbnailScheduler,
     type IDocumentThumbnailDemand,
@@ -83,7 +83,7 @@ function cappedLeaseRender(widthPx: number, cap: number, release = vi.fn()) {
     return {
         render,
         /** Scheduler idle, or the cap's failure, whichever comes first. */
-        whenIdle: (scheduler: {whenIdle: () => Promise<void>}) => Promise.race([scheduler.whenIdle(), runaway]),
+        whenIdle: (scheduler: { whenIdle: () => Promise<void> }) => Promise.race([scheduler.whenIdle(), runaway]),
     };
 }
 
@@ -153,7 +153,7 @@ describe('createDocumentThumbnailScheduler', () => {
     it('retries a failed page until the caller drops it from demand', async () => {
         const reported: number[] = [];
         const committed: number[] = [];
-        const render = vi.fn(async (request: {pageNumber: number; widthPx: number}) => {
+        const render = vi.fn(async (request: { pageNumber: number; widthPx: number }) => {
             if (request.pageNumber !== 5) {
                 return lease(request.widthPx);
             }
@@ -285,10 +285,10 @@ describe('createDocumentThumbnailScheduler', () => {
     it('moves committed pixels to the rows that show their pages and releases only the pages that left', async () => {
         const releases = new Map<number, ReturnType<typeof vi.fn>>();
         const states = new Map<number, string>();
-        const render = vi.fn(async ({pageNumber}: {pageNumber: number}) => {
+        const render = vi.fn(async ({ pageNumber }: { pageNumber: number }) => {
             const release = vi.fn();
             releases.set(pageNumber, release);
-            return {...lease(128, release), surface: `page-${String(pageNumber)}`};
+            return { ...lease(128, release), surface: `page-${String(pageNumber)}` };
         });
         const scheduler = createDocumentThumbnailScheduler({
             maxConcurrency: 3,

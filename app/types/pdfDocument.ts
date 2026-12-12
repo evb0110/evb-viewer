@@ -1,4 +1,4 @@
-import type {TPdfRasterLayerPolicy} from '@contracts/pdfRasterJob';
+import type { TPdfRasterLayerPolicy } from '@contracts/pdfRasterJob';
 
 /**
  * A PDF document session. Its two lifecycle operations are separate:
@@ -35,8 +35,8 @@ export const AnnotationMode = {
 } as const;
 
 export type TPdfAppearanceEdit =
-    | Readonly<{action: 'retain' | 'delete'; id: string}>
-    | Readonly<{action: 'replace' | 'append'; id: string; appearanceIndex: number; appearanceDocument?: number}>;
+    | Readonly<{ action: 'retain' | 'delete'; id: string }>
+    | Readonly<{ action: 'replace' | 'append'; id: string; appearanceIndex: number; appearanceDocument?: number }>;
 
 /** Immutable writer output. Replacements keep their original annotation slots. */
 export interface IPdfNativeAnnotationAppearance {
@@ -85,13 +85,13 @@ export interface IPdfPage {
     readonly rotate: number;
     readonly userUnit?: number;
     readonly view: readonly number[];
-    getViewport(options: {scale: number; rotation?: number}): IPdfViewport;
+    getViewport(options: { scale: number; rotation?: number }): IPdfViewport;
     getTextContent(options?: IPdfTextContentOptions): Promise<IPdfTextContent>;
     streamTextContent(options?: IPdfTextContentOptions): ReadableStream<IPdfTextContentChunk>;
     getStructTree?(): Promise<unknown | null>;
-    getAnnotations(options?: {intent?: string}): Promise<readonly IPdfAnnotation[]>;
+    getAnnotations(options?: { intent?: string }): Promise<readonly IPdfAnnotation[]>;
     getSourceDpi(): Promise<number | undefined>;
-    getStampImage(ref: IPdfRef, signal: AbortSignal): Promise<{width: number; height: number; pixels: Uint8Array} | null>;
+    getStampImage(ref: IPdfRef, signal: AbortSignal): Promise<{ width: number; height: number; pixels: Uint8Array } | null>;
     render(options: TPdfPageRenderOptions): IPdfRenderTask;
     cleanup(): void;
 }
@@ -110,7 +110,7 @@ export interface IPdfViewport {
     readonly transform: number[];
     convertToViewportPoint(x: number, y: number): number[];
     convertToPdfPoint(x: number, y: number): number[];
-    clone(options?: {scale?: number; rotation?: number}): IPdfViewport;
+    clone(options?: { scale?: number; rotation?: number }): IPdfViewport;
 }
 
 export interface IPdfAnnotation {

@@ -3,7 +3,7 @@
         v-for="output in outputs"
         :key="`content-${output.metadata.half}`"
         class="content-overlay"
-        :class="{'is-pass-through': passThrough}"
+        :class="{ 'is-pass-through': passThrough }"
         :style="output.style"
         tabindex="0"
         role="group"
@@ -38,7 +38,7 @@
 </template>
 
 <script setup lang="ts">
-import type {TScanCleanupOutputHalf} from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type { TScanCleanupOutputHalf } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import type {
     IScanCleanupContentOverlayOutput,
     TScanCleanupContentHandle,

@@ -1,7 +1,7 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireRequestId} from '@contracts/shared';
-import type {IPdfPrintLayoutReport} from '@contracts/electronApiDocuments';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireRequestId } from '@contracts/shared';
+import type { IPdfPrintLayoutReport } from '@contracts/electronApiDocuments';
 
 const mocks = vi.hoisted(() => ({
     callOrder: [] as string[],
@@ -19,7 +19,7 @@ vi.mock('fs/promises', async (importOriginal) => {
     const actual = await importOriginal<typeof import('fs/promises')>();
     return {
         ...actual,
-        stat: vi.fn(async () => ({size: 128})),
+        stat: vi.fn(async () => ({ size: 128 })),
     };
 });
 vi.mock('@electron/utils/appTempDir', () => ({
@@ -46,14 +46,14 @@ vi.mock('@electron/utils/printHandoff', () => ({
     validatePdfBytesForHandoff: vi.fn(),
 }));
 
-const {handlePrintPdfPath} = await import('@electron/features/documents/main/print');
+const { handlePrintPdfPath } = await import('@electron/features/documents/main/print');
 
 describe('handlePrintPdfPath pre-dialog omitted-annotation reporting', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         mocks.callOrder.length = 0;
         mocks.resolveExistingReadablePdfPath.mockResolvedValue('/tmp/source.pdf');
-        mocks.ensureWorkingCopyMaterialized.mockResolvedValue({physicalWorkingCopyPath: '/tmp/source.pdf'});
+        mocks.ensureWorkingCopyMaterialized.mockResolvedValue({ physicalWorkingCopyPath: '/tmp/source.pdf' });
         mocks.assertPdfPathWithinSizeLimit.mockResolvedValue(undefined);
     });
 
@@ -79,7 +79,7 @@ describe('handlePrintPdfPath pre-dialog omitted-annotation reporting', () => {
         });
         mocks.openNativePrintDialogForPath.mockImplementationOnce(async () => {
             mocks.callOrder.push('openNativePrintDialogForPath');
-            return {success: true};
+            return { success: true };
         });
         const onPrintLayoutReport = vi.fn((_requestId: string, _layoutReport: IPdfPrintLayoutReport) => {
             mocks.callOrder.push('onPrintLayoutReport');
@@ -104,6 +104,6 @@ describe('handlePrintPdfPath pre-dialog omitted-annotation reporting', () => {
         expect(mocks.callOrder).toEqual(['buildPrintablePdfPath', 'onPrintLayoutReport', 'openNativePrintDialogForPath']);
         expect(onPrintLayoutReport).toHaveBeenCalledTimes(1);
         expect(onPrintLayoutReport).toHaveBeenCalledWith(requestId, report);
-        expect(result).toEqual({success: true, layoutReport: report});
+        expect(result).toEqual({ success: true, layoutReport: report });
     });
 });

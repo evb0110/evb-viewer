@@ -1,6 +1,6 @@
-import type {IEditorPaneRect, TEditorLayoutNode, TPaneDirection} from '@contracts/editorPanes';
-import {orderBy} from 'es-toolkit/array';
-import {clamp} from 'es-toolkit/math';
+import type { IEditorPaneRect, TEditorLayoutNode, TPaneDirection } from '@contracts/editorPanes';
+import { orderBy } from 'es-toolkit/array';
+import { clamp } from 'es-toolkit/math';
 
 const DIRECTIONAL_PANE_MIN_SPLIT_RATIO = 0.1;
 
@@ -58,7 +58,7 @@ function getMruRank(paneMru: string[], paneId: string) {
     return index === -1 ? Number.MAX_SAFE_INTEGER : index;
 }
 
-export function findDirectionalPaneId({layout, sourcePaneId, direction, paneMru, wrap = true}: IFindDirectionalPaneIdParams) {
+export function findDirectionalPaneId({ layout, sourcePaneId, direction, paneMru, wrap = true }: IFindDirectionalPaneIdParams) {
     const rects = getPaneRects(layout);
     const sourceRect = rects.find((rect) => rect.paneId === sourcePaneId);
     if (!sourceRect) {

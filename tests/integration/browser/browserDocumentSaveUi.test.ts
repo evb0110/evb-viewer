@@ -1,6 +1,6 @@
-import {PDFDocument} from 'pdf-lib';
-import {describe, expect, it} from 'vitest';
-import type {IBrowserLifecycleTestApi} from './documentLifecycleTestHelpers';
+import { PDFDocument } from 'pdf-lib';
+import { describe, expect, it } from 'vitest';
+import type { IBrowserLifecycleTestApi } from './documentLifecycleTestHelpers';
 import {
     lifecycle,
     waitForOpenFileReady,
@@ -29,7 +29,7 @@ describe('browser document lifecycle UI', () => {
             });
             page = await context.newPage();
             const problems = collectConsoleProblems(page);
-            await page.goto(lifecycle.origin, {waitUntil: 'domcontentloaded'});
+            await page.goto(lifecycle.origin, { waitUntil: 'domcontentloaded' });
             await waitForOpenFileReady(page);
             keepFileChooserInterceptionEnabled(page);
             const pdf = await PDFDocument.create();
@@ -52,7 +52,7 @@ describe('browser document lifecycle UI', () => {
                 mimeType: 'application/pdf',
                 buffer: Buffer.from(await pdf.save()),
             });
-            await page.locator('.page_container--rendered canvas').first().waitFor({timeout: 30000});
+            await page.locator('.page_container--rendered canvas').first().waitFor({ timeout: 30000 });
             const save = async (as: boolean) => {
                 const download = page!.waitForEvent('download');
                 if (as) {
@@ -62,7 +62,7 @@ describe('browser document lifecycle UI', () => {
                             exact: true,
                         })
                         .click();
-                    await page!.getByRole('menuitem', {name: /^Save As/u}).click();
+                    await page!.getByRole('menuitem', { name: /^Save As/u }).click();
                 } else {
                     await page!
                         .getByRole('button', {
@@ -102,7 +102,7 @@ describe('browser document lifecycle UI', () => {
                 .poll(() =>
                     page!.evaluate(() => {
                         const api = Reflect.get(window, '__evbTestApi') as IBrowserLifecycleTestApi;
-                        return api.readActiveWorkspaceStateValues!<{annotationComments: Array<{text: string}>}>([
+                        return api.readActiveWorkspaceStateValues!<{ annotationComments: Array<{ text: string }> }>([
                             'annotationComments',
                         ]).annotationComments.map((note) => note.text);
                     }),
@@ -133,7 +133,7 @@ describe('browser document lifecycle UI', () => {
                 .poll(() =>
                     page!.evaluate(() => {
                         const api = Reflect.get(window, '__evbTestApi') as IBrowserLifecycleTestApi;
-                        return api.readActiveWorkspaceStateValues!<{annotationComments: Array<{text: string}>}>([
+                        return api.readActiveWorkspaceStateValues!<{ annotationComments: Array<{ text: string }> }>([
                             'annotationComments',
                         ]).annotationComments.map((note) => note.text);
                     }),

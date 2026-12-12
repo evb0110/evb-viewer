@@ -1,8 +1,8 @@
-import type {IDjvuConvertResult, IDjvuOpenResult, IDjvuPrintResult, TDocumentOutputJobState} from '@contracts/electronApiDjvu';
-import {getFailureReceipt, isExpectedOutcome} from '@contracts/diagnostics/failureReceipt';
-import {getErrorMessage} from '@app/utils/error';
-import type {TJobId, TRequestId} from '@contracts/shared';
-import {createEpochMs} from '@contracts/timestamps';
+import type { IDjvuConvertResult, IDjvuOpenResult, IDjvuPrintResult, TDocumentOutputJobState } from '@contracts/electronApiDjvu';
+import { getFailureReceipt, isExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
+import { getErrorMessage } from '@app/utils/error';
+import type { TJobId, TRequestId } from '@contracts/shared';
+import { createEpochMs } from '@contracts/timestamps';
 
 const DEFAULT_TERMINAL_JOB_TTL_MS = 60 * 60 * 1_000;
 const DEFAULT_MAX_TERMINAL_JOBS = 64;
@@ -89,8 +89,8 @@ export class BrowserDurableDjvuJobs {
                     return {
                         success: false,
                         error: getErrorMessage(error),
-                        ...(failure === undefined ? {} : {failure}),
-                        ...(expected === undefined ? {} : {expected}),
+                        ...(failure === undefined ? {} : { failure }),
+                        ...(expected === undefined ? {} : { expected }),
                     };
                 })
                 .then((result) => {
@@ -150,7 +150,7 @@ export class BrowserDurableDjvuJobs {
                       jobId,
                       operation: 'djvu-print',
                       status: result.canceled ? 'canceled' : 'failed',
-                      ...(result.error ? {error: result.error} : {}),
+                      ...(result.error ? { error: result.error } : {}),
                       progress,
                       updatedAtMs,
                   },
@@ -247,10 +247,10 @@ export class BrowserDurableDjvuJobs {
                 percent: result.success ? 100 : 0,
             },
             updatedAtMs: createEpochMs(),
-            ...(result.success || !result.error ? {} : {error: result.error}),
-            ...(failure === undefined ? {} : {failure}),
-            ...(expected === undefined ? {} : {expected}),
-            ...('pdfPath' in result && result.pdfPath ? {artifactPath: result.pdfPath} : {}),
+            ...(result.success || !result.error ? {} : { error: result.error }),
+            ...(failure === undefined ? {} : { failure }),
+            ...(expected === undefined ? {} : { expected }),
+            ...('pdfPath' in result && result.pdfPath ? { artifactPath: result.pdfPath } : {}),
         };
     }
 }

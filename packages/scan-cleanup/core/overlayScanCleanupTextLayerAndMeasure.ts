@@ -1,13 +1,13 @@
-import {decodeScanCleanupPageOpsResult} from '@contracts/scan-cleanup/nativeArtifactCodecs';
-import {readFile, stat, writeFile} from 'fs/promises';
-import {join} from 'path';
-import {overlayScanCleanupTextLayer} from '@evb/scan-cleanup/core/assembleCompactScanCleanupPages';
-import type {IScanCleanupTextLayerPlan} from '@evb/scan-cleanup/core/sourceTextLayer';
+import { decodeScanCleanupPageOpsResult } from '@contracts/scan-cleanup/nativeArtifactCodecs';
+import { readFile, stat, writeFile } from 'fs/promises';
+import { join } from 'path';
+import { overlayScanCleanupTextLayer } from '@evb/scan-cleanup/core/assembleCompactScanCleanupPages';
+import type { IScanCleanupTextLayerPlan } from '@evb/scan-cleanup/core/sourceTextLayer';
 import {
     assertScanCleanupCompactSourceBudget,
     type IScanCleanupCompactSourceBudget,
 } from '@evb/scan-cleanup/core/policy/scanCleanupRepresentationPolicy';
-import type {IScanCleanupRepresentationReport} from '@evb/scan-cleanup/core/types';
+import type { IScanCleanupRepresentationReport } from '@evb/scan-cleanup/core/types';
 
 /**
  * Overlays the source text once over the finished output. The batches measured

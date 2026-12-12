@@ -4,13 +4,13 @@ import type {
     TPreparedPdfOptimizeCandidateSave,
     TPreparedPdfOptimizeCopy,
 } from '@contracts/electronApiDocuments';
-import {isPdfOptimizePreset, PDF_OPTIMIZE_SETTINGS_OVERRIDES_SCHEMA} from '@contracts/electronApiDocuments';
-import {captureOptimizeDraftSampleArgs, cancelRequestArgs} from '@contracts/documentsPlatformFeatureSchemas';
-import type {TRequestId} from '@contracts/shared';
-import {getBrowserDocumentFileName} from '@app/platform/browserDocumentStore';
-import {buildPdfSaveTypes} from '@app/platform/browser-api/browserFileAccepts';
-import {getOptimizedPdfName} from '@app/platform/browser-api/browserFileName';
-import {pickSaveTarget} from '@app/platform/browser-api/browserFilePickerAdapter';
+import { isPdfOptimizePreset, PDF_OPTIMIZE_SETTINGS_OVERRIDES_SCHEMA } from '@contracts/electronApiDocuments';
+import { captureOptimizeDraftSampleArgs, cancelRequestArgs } from '@contracts/documentsPlatformFeatureSchemas';
+import type { TRequestId } from '@contracts/shared';
+import { getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
+import { buildPdfSaveTypes } from '@app/platform/browser-api/browserFileAccepts';
+import { getOptimizedPdfName } from '@app/platform/browser-api/browserFileName';
+import { pickSaveTarget } from '@app/platform/browser-api/browserFilePickerAdapter';
 import * as v from 'valibot';
 
 type TPickedSaveTarget = Awaited<ReturnType<typeof pickSaveTarget>>;
@@ -56,7 +56,7 @@ function readOptimizeOptions(options: unknown): IPdfOptimizeOptions {
         throw new Error('Invalid PDF optimize options');
     }
     if (request.settings === undefined) {
-        return {preset: request.preset};
+        return { preset: request.preset };
     }
     const settings = v.safeParse(PDF_OPTIMIZE_SETTINGS_OVERRIDES_SCHEMA, request.settings);
     if (!settings.success) {
@@ -72,10 +72,10 @@ function readOptimizeOptions(options: unknown): IPdfOptimizeOptions {
 function bindOptimizeTarget(target: TPickedSaveTarget): TPreparedPdfOptimizeCopy {
     return async (path, options, requestId, revisionOptions, signal) => {
         const optimizeOptions = readOptimizeOptions(options);
-        const {optimizeBrowserPdfAsCopy} = await loadOptimizer();
+        const { optimizeBrowserPdfAsCopy } = await loadOptimizer();
         return optimizeBrowserPdfAsCopy(path, optimizeOptions, requestId, revisionOptions, {
             target,
-            ...(signal ? {signal} : {}),
+            ...(signal ? { signal } : {}),
         });
     };
 }
@@ -83,7 +83,7 @@ function bindOptimizeTarget(target: TPickedSaveTarget): TPreparedPdfOptimizeCopy
 /** A candidate's save bound to the target picked in the Save Copy gesture. */
 function bindOptimizedCandidateSave(target: TPickedSaveTarget): TPreparedPdfOptimizeCandidateSave {
     return async (path, candidateId, revisionOptions) => {
-        const {saveBrowserOptimizedPdfCandidate} = await loadOptimizer();
+        const { saveBrowserOptimizedPdfCandidate } = await loadOptimizer();
         return saveBrowserOptimizedPdfCandidate(path, candidateId, revisionOptions, target);
     };
 }
@@ -120,7 +120,7 @@ export const browserOptimizeMethods: TBrowserOptimizeMethods = {
         const controller = new AbortController();
         draftCaptures.set(requestId, controller);
         try {
-            const {captureBrowserPdfOptimizeDraftSample} = await loadOptimizer();
+            const { captureBrowserPdfOptimizeDraftSample } = await loadOptimizer();
             return await captureBrowserPdfOptimizeDraftSample(path, pageNumber, revisionToken, controller.signal);
         } catch (error) {
             if (controller.signal.aborted) {
@@ -135,6 +135,6 @@ export const browserOptimizeMethods: TBrowserOptimizeMethods = {
         const [requestId] = v.parse(cancelRequestArgs, args);
         const controller = draftCaptures.get(requestId);
         controller?.abort();
-        return {canceled: controller !== undefined};
+        return { canceled: controller !== undefined };
     },
 };

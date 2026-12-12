@@ -1,19 +1,19 @@
-import type {IPdfViewport} from '@app/types/pdfDocument';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {IOcrWord} from '@contracts/shared';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
+import type { IPdfViewport } from '@app/types/pdfDocument';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { IOcrWord } from '@contracts/shared';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 
 const ocrCapability = vi.hoisted(() => ({
     resolveDocumentOcrAvailability: vi.fn(),
     resolveDocumentOcrPage: vi.fn(),
     resolveDocumentTextCatalog: vi.fn(),
 }));
-const platformApi = createElectronPlatformApiFixture({ocr: ocrCapability});
-vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => platformApi}));
-vi.mock('@app/utils/browserLogger', () => ({BrowserLogger: {warn: vi.fn()}}));
+const platformApi = createElectronPlatformApiFixture({ ocr: ocrCapability });
+vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
+vi.mock('@app/utils/browserLogger', () => ({ BrowserLogger: { warn: vi.fn() } }));
 
 const TEST_DOCUMENT_REVISION = requireDocumentRevisionToken('revision-token');
 
@@ -120,7 +120,7 @@ describe('useOcrTextContent', () => {
                 rangesComplete: true,
             });
 
-        const {useOcrTextContent} = await import('@app/modules/pdf-viewer/runtime/composables/pdf/useOcrTextContent');
+        const { useOcrTextContent } = await import('@app/modules/pdf-viewer/runtime/composables/pdf/useOcrTextContent');
         const reader = useOcrTextContent();
 
         await expect(reader.hasPageOcrData(docRef, rev1, requirePageNumber(2))).resolves.toBe(false);
@@ -152,7 +152,7 @@ describe('useOcrTextContent', () => {
             rangesComplete: true,
         });
 
-        const {useOcrTextContent} = await import('@app/modules/pdf-viewer/runtime/composables/pdf/useOcrTextContent');
+        const { useOcrTextContent } = await import('@app/modules/pdf-viewer/runtime/composables/pdf/useOcrTextContent');
         const reader = useOcrTextContent();
 
         await expect(reader.hasOcrData(docRef, TEST_DOCUMENT_REVISION)).resolves.toBe(true);
@@ -179,7 +179,7 @@ describe('useOcrTextContent', () => {
                 },
             ]),
         );
-        const {useOcrTextContent} = await import('@app/modules/pdf-viewer/runtime/composables/pdf/useOcrTextContent');
+        const { useOcrTextContent } = await import('@app/modules/pdf-viewer/runtime/composables/pdf/useOcrTextContent');
         const textContent = await useOcrTextContent().getOcrTextContent(
             requireDocumentRef('/tmp/mixed.pdf'),
             TEST_DOCUMENT_REVISION,
@@ -263,7 +263,7 @@ describe('useOcrTextContent', () => {
                 ['ara', 'eng'],
             ),
         );
-        const {useOcrTextContent} = await import('@app/modules/pdf-viewer/runtime/composables/pdf/useOcrTextContent');
+        const { useOcrTextContent } = await import('@app/modules/pdf-viewer/runtime/composables/pdf/useOcrTextContent');
         const textContent = await useOcrTextContent().getOcrTextContent(
             requireDocumentRef('/tmp/directions.pdf'),
             TEST_DOCUMENT_REVISION,

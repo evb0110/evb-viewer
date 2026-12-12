@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     buildPageLayoutMetrics,
     getLayoutContentHeight,
@@ -9,10 +9,10 @@ import {
     projectPdfPageMetricForView,
     PDF_PAGE_METRICS_DENSE_LIMIT,
 } from '@app/modules/document-viewer/public';
-import {isSparsePageMetricCollection} from '@app/modules/document-viewer/layout/normalizePageMetrics';
-import {getLeadingSpacerHeightForPage, getTrailingSpacerHeightForPage} from '@app/modules/pdf-viewer/engine/pdfPageLayout';
-import type {IPdfPageMetric} from '@app/types/pdfUi';
-import {requirePageIndex} from '@contracts/pageNumbers';
+import { isSparsePageMetricCollection } from '@app/modules/document-viewer/layout/normalizePageMetrics';
+import { getLeadingSpacerHeightForPage, getTrailingSpacerHeightForPage } from '@app/modules/pdf-viewer/engine/pdfPageLayout';
+import type { IPdfPageMetric } from '@app/types/pdfUi';
+import { requirePageIndex } from '@contracts/pageNumbers';
 
 describe('pdfPageLayout', () => {
     it('builds per-page tops from variable page heights', () => {

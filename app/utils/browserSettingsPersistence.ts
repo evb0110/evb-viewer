@@ -1,4 +1,4 @@
-import {omit} from 'es-toolkit/object';
+import { omit } from 'es-toolkit/object';
 import {
     assertSupportedSettingsSchema,
     decodeUiScalePreference,
@@ -6,13 +6,13 @@ import {
     migrateSettings,
     UnsupportedSettingsSchemaError,
 } from '@contracts/settings';
-import {isRecord} from '@contracts/runtimeGuards';
-import type {ISettingsData, TAppLocale, TAppTheme, TUiScalePreference} from '@contracts/shared';
-import type {TPerformanceMode} from '@contracts/hostResourceProfile';
-import {LOCALE_CODES} from '@i18n-core';
-import {safeDecodeURIComponent} from '@app/utils/browserSafe';
-import {readLocalStorageItem} from '@app/utils/localStorage';
-import {BROWSER_SETTINGS_STORAGE_KEY} from '@app/utils/browserRuntimePersistence';
+import { isRecord } from '@contracts/runtimeGuards';
+import type { ISettingsData, TAppLocale, TAppTheme, TUiScalePreference } from '@contracts/shared';
+import type { TPerformanceMode } from '@contracts/hostResourceProfile';
+import { LOCALE_CODES } from '@i18n-core';
+import { safeDecodeURIComponent } from '@app/utils/browserSafe';
+import { readLocalStorageItem } from '@app/utils/localStorage';
+import { BROWSER_SETTINGS_STORAGE_KEY } from '@app/utils/browserRuntimePersistence';
 import * as v from 'valibot';
 
 export const BROWSER_SETTINGS_COOKIE_KEY = 'evb_viewer_settings';
@@ -80,17 +80,17 @@ const browserSettingsStorageSchema = v.object({
 
 export function isValidLegacyBrowserSettingsPayload(raw: unknown) {
     const payload = parseRawBrowserSettingsPayload(raw);
-    return payload !== null && v.safeParse(legacyBrowserSettingsSchema, payload, {abortEarly: true}).success;
+    return payload !== null && v.safeParse(legacyBrowserSettingsSchema, payload, { abortEarly: true }).success;
 }
 
 export function isValidBrowserSettingsStoragePayload(raw: unknown) {
     const payload = parseRawBrowserSettingsPayload(raw);
-    return payload !== null && v.safeParse(browserSettingsStorageSchema, payload, {abortEarly: true}).success;
+    return payload !== null && v.safeParse(browserSettingsStorageSchema, payload, { abortEarly: true }).success;
 }
 
 export function parseBrowserSettingsStoragePayload(raw: unknown): ISettingsData | null {
     const payload = parseRawBrowserSettingsPayload(raw);
-    if (!payload || !v.safeParse(browserSettingsStorageSchema, payload, {abortEarly: true}).success) {
+    if (!payload || !v.safeParse(browserSettingsStorageSchema, payload, { abortEarly: true }).success) {
         return null;
     }
     return migrateSettings(payload);
@@ -138,7 +138,7 @@ export function parseBrowserSettingsPayload(raw: unknown, fallback: Partial<ISet
     const rawSettings = parseRawBrowserSettingsPayload(raw);
     assertSupportedSettingsSchema(rawSettings);
     const parsed = omitCookieBackedSettingsFields(rawSettings);
-    const normalizedFallback = fallback ? {...fallback} : null;
+    const normalizedFallback = fallback ? { ...fallback } : null;
     if (normalizedFallback && !isAppLocale(normalizedFallback.locale)) {
         delete normalizedFallback.locale;
     }
@@ -226,9 +226,9 @@ export function readBrowserSettingsCookies() {
     return {
         rawSettings,
         fallbackSettings: {
-            ...(locale === undefined ? {} : {locale}),
-            ...(theme === undefined ? {} : {theme}),
-            ...(uiScale === undefined ? {} : {uiScale}),
+            ...(locale === undefined ? {} : { locale }),
+            ...(theme === undefined ? {} : { theme }),
+            ...(uiScale === undefined ? {} : { uiScale }),
         } satisfies Partial<ISettingsData>,
     };
 }

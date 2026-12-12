@@ -1,5 +1,5 @@
-import {range} from 'es-toolkit/math';
-import type {TOcrPageRange} from '@app/utils/ocr/ocrTypes';
+import { range } from 'es-toolkit/math';
+import type { TOcrPageRange } from '@app/utils/ocr/ocrTypes';
 
 /** Keep renderer-side page lists small. Larger contiguous scopes stay scalar. */
 export const OCR_PAGE_SELECTION_EXPANSION_LIMIT = 5_000;
@@ -33,7 +33,7 @@ function mergePageRanges(ranges: IOcrPageScopeRange[]) {
         if (previous && current.firstPage <= previous.lastPage + 1) {
             previous.lastPage = Math.max(previous.lastPage, current.lastPage);
         } else {
-            merged.push({...current});
+            merged.push({ ...current });
         }
     }
     return merged;

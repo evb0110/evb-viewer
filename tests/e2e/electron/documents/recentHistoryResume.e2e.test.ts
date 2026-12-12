@@ -1,9 +1,9 @@
-import {basename} from 'node:path';
-import {rmSync} from 'node:fs';
-import {describe, expect, it, onTestFinished} from 'vitest';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {createMultiPageTextFixturePdf, readPdfPageSnapshots} from '@tests/e2e/electron/helpers/fixtures';
-import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
+import { basename } from 'node:path';
+import { rmSync } from 'node:fs';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { createMultiPageTextFixturePdf, readPdfPageSnapshots } from '@tests/e2e/electron/helpers/fixtures';
+import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
 import {
     getToolbarCurrentPage,
     goToPageViaToolbar,
@@ -43,7 +43,7 @@ async function createWorkspaceTabWithPointer(session: ReturnType<typeof sessionF
     await clickAtSelectorCentre(session.page, '.tab-bar .tab-new');
     await session.page.waitForFunction(
         (count: number) => document.querySelectorAll('.tab-list .tab[data-tab-id]').length === count + 1,
-        {timeout: 10_000},
+        { timeout: 10_000 },
         beforeCount,
     );
     return session.page.$eval('.tab-list .tab.is-active[data-tab-id]', (element) => (element as HTMLElement).dataset.tabId ?? '');
@@ -55,7 +55,7 @@ async function waitForRecentRow(page: ReturnType<typeof sessionFixture.getSessio
             Array.from(document.querySelectorAll<HTMLElement>('.recent-row--data:not(.recent-row--skeleton)')).some(
                 (row) => row.dataset.recentSource === path,
             ),
-        {timeout: 15_000},
+        { timeout: 15_000 },
         sourcePath,
     );
 }
@@ -70,7 +70,7 @@ async function waitForColdRetainedTab(page: ReturnType<typeof sessionFixture.get
                 sourceTab && activeTab?.dataset.tabId === emptyId && document.querySelectorAll('.page_container--rendered').length === 0,
             );
         },
-        {timeout: 20_000},
+        { timeout: 20_000 },
         sourceTabId,
         emptyTabId,
     );
@@ -106,7 +106,7 @@ async function clearRecentHistory(page: ReturnType<typeof sessionFixture.getSess
             !Array.from(document.querySelectorAll<HTMLElement>('.recent-row--data[data-recent-source]')).some(
                 (row) => row.dataset.recentSource === path,
             ),
-        {timeout: 15_000},
+        { timeout: 15_000 },
         sourcePath,
     );
 }
@@ -128,7 +128,7 @@ async function activateTabWithPointer(page: ReturnType<typeof sessionFixture.get
     await page.mouse.click(point!.x, point!.y);
     await page.waitForFunction(
         (targetId: string) => document.querySelector<HTMLElement>('.tab-list .tab.is-active[data-tab-id]')?.dataset.tabId === targetId,
-        {timeout: 5_000},
+        { timeout: 5_000 },
         tabId,
     );
 }
@@ -150,7 +150,7 @@ async function readResumeSurface(page: ReturnType<typeof sessionFixture.getSessi
 async function runResumeAfterClearingHistory() {
     const session = sessionFixture.getSession();
     const fixturePath = await createMultiPageTextFixturePdf(`recent-clear-resume-${Date.now()}.pdf`, 12);
-    onTestFinished(() => rmSync(fixturePath, {force: true}));
+    onTestFinished(() => rmSync(fixturePath, { force: true }));
 
     await setTabMemoryPolicyForE2E(session.page, 'aggressive');
     await openPdfInApp(session.page, fixturePath);
@@ -182,7 +182,7 @@ async function runResumeAfterClearingHistory() {
                 const rect = page?.getBoundingClientRect();
                 return Boolean(page && rect && rect.width > 100 && rect.height > 100 && text.includes('E2E Multi Page Fixture 1/12'));
             },
-            {timeout: 10_000},
+            { timeout: 10_000 },
         )
         .then(() => true)
         .catch(() => false);
@@ -199,12 +199,12 @@ describe('recent history and retained PDF tabs', () => {
         const session = sessionFixture.getSession();
         await setRememberPlaceAsUser(session, true);
         const path = await createMultiPageTextFixturePdf(`recent-dirty-save-close-${Date.now()}.pdf`, 40);
-        onTestFinished(() => rmSync(path, {force: true}));
+        onTestFinished(() => rmSync(path, { force: true }));
         await openPdfInApp(session.page, path);
         await waitForPdfLoaded(session.page);
         await waitForViewerInteractive(session.page);
         await openDocumentSidebarTab(session.page, 'Pages');
-        await clickAsUser(session.page, '.editor-pane.is-active [data-thumbnail-page="1"]', {button: 'right'});
+        await clickAsUser(session.page, '.editor-pane.is-active [data-thumbnail-page="1"]', { button: 'right' });
         await clickFoundAsUser(
             session.page,
             () =>
@@ -212,9 +212,9 @@ describe('recent history and retained PDF tabs', () => {
                     (item) => item.textContent?.toLowerCase().includes('rotate counterclockwise') && item.checkVisibility(),
                 ),
             null,
-            {description: 'rotate page 1 counterclockwise'},
+            { description: 'rotate page 1 counterclockwise' },
         );
-        await session.page.waitForSelector('.tab.is-active.is-dirty', {visible: true});
+        await session.page.waitForSelector('.tab.is-active.is-dirty', { visible: true });
         await waitForPdfLoaded(session.page);
         await goToPageViaToolbar(session.page, 27);
         await waitForToolbarCurrentPage(session.page, 27);
@@ -227,9 +227,9 @@ describe('recent history and retained PDF tabs', () => {
                     (button) => button.textContent?.trim() === 'Save changes',
                 ),
             null,
-            {description: 'save changes and close'},
+            { description: 'save changes and close' },
         );
-        await session.page.waitForSelector('.recent-row--data .recent-open', {visible: true});
+        await session.page.waitForSelector('.recent-row--data .recent-open', { visible: true });
         expect((await readPdfPageSnapshots(path))[0]?.rotation).toBe(270);
         await clickAsUser(session.page, '.recent-row--data .recent-open');
         await waitForPdfLoaded(session.page);

@@ -1,14 +1,14 @@
-import {app, dialog, shell} from 'electron';
-import type {BrowserWindow} from 'electron';
-import {readFile} from 'fs/promises';
-import {join} from 'path';
-import {execFile} from 'node:child_process';
-import {promisify} from 'node:util';
-import {isRecord} from '@contracts/runtimeGuards';
-import {loadSettings, updateSettings} from '@electron/settings';
-import {te} from '@electron/te';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
+import { app, dialog, shell } from 'electron';
+import type { BrowserWindow } from 'electron';
+import { readFile } from 'fs/promises';
+import { join } from 'path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { isRecord } from '@contracts/runtimeGuards';
+import { loadSettings, updateSettings } from '@electron/settings';
+import { te } from '@electron/te';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
 
 const logger = createLogger('defaultViewer');
 const execFileAsync = promisify(execFile);
@@ -44,7 +44,7 @@ async function persistPromptSuppression() {
             if (settings.suppressDefaultViewerPrompt) {
                 return undefined;
             }
-            return {suppressDefaultViewerPrompt: true};
+            return { suppressDefaultViewerPrompt: true };
         });
     } catch (err) {
         logger.error(
@@ -53,7 +53,7 @@ async function persistPromptSuppression() {
                 code: 'MAIN_DEFAULT_VIEWER_PROMPT_FAILED',
                 cause: err,
             },
-            {error: getErrorMessage(err)},
+            { error: getErrorMessage(err) },
         );
     }
 }
@@ -76,7 +76,7 @@ export async function promptSetDefaultViewer(window: BrowserWindow) {
     const BUTTON_DONT_ASK_AGAIN = 1;
     const BUTTON_NOT_NOW = 2;
 
-    const {response} = await dialog.showMessageBox(window, {
+    const { response } = await dialog.showMessageBox(window, {
         type: 'question',
         title: te('dialogs.defaultViewer.title'),
         message: te('dialogs.defaultViewer.message'),
@@ -101,7 +101,7 @@ async function showDefaultAppsInstructions(window: BrowserWindow) {
             await setMacDefaultViewer();
             return;
         } catch (err) {
-            logger.warn('Failed to set macOS default viewer', {error: getErrorMessage(err)});
+            logger.warn('Failed to set macOS default viewer', { error: getErrorMessage(err) });
         }
         await dialog.showMessageBox(window, {
             type: 'info',
@@ -114,18 +114,18 @@ async function showDefaultAppsInstructions(window: BrowserWindow) {
         try {
             await shell.openExternal('ms-settings:defaultapps');
         } catch (err) {
-            logger.warn('Failed to open Windows default apps settings', {error: getErrorMessage(err)});
+            logger.warn('Failed to open Windows default apps settings', { error: getErrorMessage(err) });
             await showWindowsDefaultAppsFallback(window);
         }
     } else {
         try {
-            await execFileAsync('xdg-mime', ['default', LINUX_DESKTOP_ID, ...LINUX_MIME_TYPES], {timeout: 10_000});
+            await execFileAsync('xdg-mime', ['default', LINUX_DESKTOP_ID, ...LINUX_MIME_TYPES], { timeout: 10_000 });
             for (const mimeType of LINUX_MIME_TYPES) {
-                const {stdout} = await execFileAsync('xdg-mime', ['query', 'default', mimeType], {timeout: 10_000});
+                const { stdout } = await execFileAsync('xdg-mime', ['query', 'default', mimeType], { timeout: 10_000 });
                 if (stdout.trim() !== LINUX_DESKTOP_ID) {
                     // Some xdg-utils versions misread quoted Exec paths containing
                     // spaces. Ask GLib before treating that query as a failure.
-                    const {stdout: gioOutput} = await execFileAsync('gio', ['mime', mimeType], {
+                    const { stdout: gioOutput } = await execFileAsync('gio', ['mime', mimeType], {
                         timeout: 10_000,
                         env: {
                             ...process.env,
@@ -140,7 +140,7 @@ async function showDefaultAppsInstructions(window: BrowserWindow) {
             }
             return;
         } catch (err) {
-            logger.warn('Failed to set Linux default viewer', {error: getErrorMessage(err)});
+            logger.warn('Failed to set Linux default viewer', { error: getErrorMessage(err) });
         }
         await dialog.showMessageBox(window, {
             type: 'info',
@@ -169,7 +169,7 @@ async function setMacDefaultViewer() {
             $.LSSetDefaultRoleHandlerForContentType($(type), $.kLSRolesAll, $('${MAC_BUNDLE_ID}'))
         )));
     `;
-    const {stdout} = await execFileAsync('osascript', ['-l', 'JavaScript', '-e', script], {timeout: 10_000});
+    const { stdout } = await execFileAsync('osascript', ['-l', 'JavaScript', '-e', script], { timeout: 10_000 });
     const statuses: unknown = JSON.parse(stdout.trim());
     if (!Array.isArray(statuses) || statuses.some((status) => status !== 0)) {
         throw new Error(`LaunchServices returned ${stdout.trim()}`);

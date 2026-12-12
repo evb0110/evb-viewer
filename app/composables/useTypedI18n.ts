@@ -1,4 +1,4 @@
-import type {TLocale, TTranslateFn} from '@i18n-app';
+import type { TLocale, TTranslateFn } from '@i18n-app';
 import {
     DEFAULT_LOCALE,
     createTypedI18nComposer,

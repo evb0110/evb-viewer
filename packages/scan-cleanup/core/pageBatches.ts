@@ -1,11 +1,11 @@
-import {SCAN_CLEANUP_NATIVE_MANIFEST_MAX_PAGES, SCAN_CLEANUP_STREAMING_BATCH_PAGES} from '@contracts/scan-cleanup/inputLimits';
-import type {TScanCleanupPageScope} from '@evb/scan-cleanup/core/pageScope';
+import { SCAN_CLEANUP_NATIVE_MANIFEST_MAX_PAGES, SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@contracts/scan-cleanup/inputLimits';
+import type { TScanCleanupPageScope } from '@evb/scan-cleanup/core/pageScope';
 
 /**
  * The native protocol admits one bounded manifest at a time. This is a
  * transport and residency budget, not a source-document page limit.
  */
-export {SCAN_CLEANUP_NATIVE_MANIFEST_MAX_PAGES, SCAN_CLEANUP_STREAMING_BATCH_PAGES};
+export { SCAN_CLEANUP_NATIVE_MANIFEST_MAX_PAGES, SCAN_CLEANUP_STREAMING_BATCH_PAGES };
 
 export interface IScanCleanupPageBatch {
     batchIndex: number;
@@ -43,7 +43,7 @@ export function collectScanCleanupPageScopeBatch(pageScope: TScanCleanupPageScop
         return pageScope.slice(batch.startOffset, batch.endOffsetExclusive);
     }
     const startPageNumber = pageScope.startPageNumber + batch.startOffset;
-    return Array.from({length: batch.endOffsetExclusive - batch.startOffset}, (_, index) => startPageNumber + index);
+    return Array.from({ length: batch.endOffsetExclusive - batch.startOffset }, (_, index) => startPageNumber + index);
 }
 
 /** Maps `values` at most `concurrency` at a time; the first failure rejects once every lane settled. */
@@ -54,7 +54,7 @@ export async function mapScanCleanupRasterPages<T, R>(
 ) {
     const results = new Array<R>(values.length);
     let nextIndex = 0;
-    const workers = Array.from({length: Math.min(Math.max(1, concurrency), values.length)}, async () => {
+    const workers = Array.from({ length: Math.min(Math.max(1, concurrency), values.length) }, async () => {
         while (nextIndex < values.length) {
             const index = nextIndex;
             nextIndex += 1;

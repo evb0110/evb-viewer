@@ -1,24 +1,24 @@
-import {tryOnScopeDispose} from '@vueuse/core';
-import type {TDjvuPdfExportStrategy} from '@contracts/electronApiDjvu';
-import type {Ref} from 'vue';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TOpenFileResult} from '@contracts/electronApiDocuments';
-import {usePdfFile, type IPdfFileOptions} from '@app/modules/workspace-shell/composables/usePdfFile';
-import {useDjvu} from '@app/composables/useDjvu';
-import {useRecentFiles} from '@app/composables/useRecentFiles';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import type {IWorkspaceViewerLifecycleHooks} from '@app/modules/workspace-shell/viewers/workspaceViewerAdapterTypes';
-import type {TPdfProjectionReason, IDocumentOpenSurfaceSession} from '@app/modules/document-viewer/public';
-import {didOpenDocument, isOpenFileResultOfKind, type TDocumentOpenOutcome} from '@app/types/documentOpenOutcome';
-import type {IPdfRasterDisplayProfileOpenOptions} from '@app/types/pdfRasterDisplayProfile';
-import {describeDocumentTarget, describeOpenResult} from '@app/modules/workspace-shell/document-sessions/describeDocumentTarget';
+import { tryOnScopeDispose } from '@vueuse/core';
+import type { TDjvuPdfExportStrategy } from '@contracts/electronApiDjvu';
+import type { Ref } from 'vue';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TOpenFileResult } from '@contracts/electronApiDocuments';
+import { usePdfFile, type IPdfFileOptions } from '@app/modules/workspace-shell/composables/usePdfFile';
+import { useDjvu } from '@app/composables/useDjvu';
+import { useRecentFiles } from '@app/composables/useRecentFiles';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import type { IWorkspaceViewerLifecycleHooks } from '@app/modules/workspace-shell/viewers/workspaceViewerAdapterTypes';
+import type { TPdfProjectionReason, IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public';
+import { didOpenDocument, isOpenFileResultOfKind, type TDocumentOpenOutcome } from '@app/types/documentOpenOutcome';
+import type { IPdfRasterDisplayProfileOpenOptions } from '@app/types/pdfRasterDisplayProfile';
+import { describeDocumentTarget, describeOpenResult } from '@app/modules/workspace-shell/document-sessions/describeDocumentTarget';
 import type {
     IWorkspaceDocumentController,
     IWorkspaceOpenRequest,
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import type {IDocumentDirectOpenOptions} from '@app/modules/workspace-shell/composables/document-session/createDocumentOpenFlow';
-import {isDjvuOpenResult} from '@app/modules/workspace-shell/composables/document-session/openPdfAfterPasswordPrompt';
-import {describeDocumentOpenFailure} from '@app/modules/workspace-shell/composables/useWorkspaceFailureSurface';
+import type { IDocumentDirectOpenOptions } from '@app/modules/workspace-shell/composables/document-session/createDocumentOpenFlow';
+import { isDjvuOpenResult } from '@app/modules/workspace-shell/composables/document-session/openPdfAfterPasswordPrompt';
+import { describeDocumentOpenFailure } from '@app/modules/workspace-shell/composables/useWorkspaceFailureSurface';
 
 interface IUseWorkspaceFileLifecycleControllerOptions extends IPdfFileOptions {
     createViewerLifecycleHooks?: () => IWorkspaceViewerLifecycleHooks[];
@@ -67,7 +67,7 @@ function createWorkspaceFileSwitch(deps: {
             await hooks.beforeOpen?.();
         }
         if (!isCurrent()) {
-            return {status: 'cancelled'} satisfies TDocumentOpenOutcome;
+            return { status: 'cancelled' } satisfies TDocumentOpenOutcome;
         }
         const preparedOutcome = await openDocument();
         if (!isCurrent() || preparedOutcome.status === 'stale') {
@@ -85,7 +85,7 @@ function createWorkspaceFileSwitch(deps: {
             deps.onActiveDjvuSourceReleased();
         }
         for (const hooks of deps.getViewerLifecycleHooks()) {
-            await hooks.afterOpen?.(outcome, {previousWorkingCopyPath});
+            await hooks.afterOpen?.(outcome, { previousWorkingCopyPath });
             if (!isCurrent()) {
                 return markOutcomeStale(outcome);
             }
@@ -94,7 +94,7 @@ function createWorkspaceFileSwitch(deps: {
     }
 
     async function closeFileWithViewerLifecycle() {
-        const {identity} = deps.readDocument();
+        const { identity } = deps.readDocument();
         // Only another document's commit replaces the instance; a claim alone does not.
         const isSameDocument = () => deps.readDocument().identity.documentInstanceId === identity.documentInstanceId;
         const hasNewerOpenClaim = () => {
@@ -130,7 +130,7 @@ function createWorkspaceFileSwitch(deps: {
 }
 
 export const useWorkspaceFileLifecycleController = (options: IUseWorkspaceFileLifecycleControllerOptions) => {
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
     const getViewerLifecycleHooks = () => options.createViewerLifecycleHooks?.() ?? [];
     // An open's admitted source, before any page of it is drawn.
     async function admitOpeningSource(source: TDocumentRef, pageCount: () => Promise<number | null>) {
@@ -205,7 +205,7 @@ export const useWorkspaceFileLifecycleController = (options: IUseWorkspaceFileLi
 
     tryOnScopeDispose(cancelDjvuProjection);
 
-    const {loadRecentFiles} = useRecentFiles();
+    const { loadRecentFiles } = useRecentFiles();
 
     async function commitPendingDjvuOpen(outcome: TDocumentOpenOutcome, openTransactionId: string | undefined) {
         BrowserLogger.info('djvu-open-transaction', 'Finalize requested', {
@@ -341,9 +341,9 @@ export const useWorkspaceFileLifecycleController = (options: IUseWorkspaceFileLi
         request: IWorkspaceOpenRequest,
         open: () => Promise<TDocumentOpenOutcome>,
     ): Promise<TDocumentOpenOutcome> {
-        const opened: {outcome: TDocumentOpenOutcome} = {outcome: {status: 'cancelled'}};
+        const opened: { outcome: TDocumentOpenOutcome } = { outcome: { status: 'cancelled' } };
         const presented = await options.runDocumentOpen(request, async () => (opened.outcome = await open()));
-        return presented || !didOpenDocument(opened.outcome) ? opened.outcome : {status: 'cancelled'};
+        return presented || !didOpenDocument(opened.outcome) ? opened.outcome : { status: 'cancelled' };
     }
 
     // A moved tab's document: it brings its own view.
@@ -412,9 +412,9 @@ export const useWorkspaceFileLifecycleController = (options: IUseWorkspaceFileLi
         reloadWorkingCopyIntoHistory: pdfFile.reloadWorkingCopyIntoHistory,
         mapHistoryPage: pdfFile.mapHistoryPage,
         setWorkspaceCommandSink: pdfFile.setWorkspaceCommandSink,
-        ...(pdfFile.repairWorkingCopy ? {repairWorkingCopy: pdfFile.repairWorkingCopy} : {}),
-        ...(pdfFile.optimizeWorkingCopy ? {optimizeWorkingCopy: pdfFile.optimizeWorkingCopy} : {}),
-        ...(pdfFile.optimizeWorkingCopyAsCopy ? {optimizeWorkingCopyAsCopy: pdfFile.optimizeWorkingCopyAsCopy} : {}),
+        ...(pdfFile.repairWorkingCopy ? { repairWorkingCopy: pdfFile.repairWorkingCopy } : {}),
+        ...(pdfFile.optimizeWorkingCopy ? { optimizeWorkingCopy: pdfFile.optimizeWorkingCopy } : {}),
+        ...(pdfFile.optimizeWorkingCopyAsCopy ? { optimizeWorkingCopyAsCopy: pdfFile.optimizeWorkingCopyAsCopy } : {}),
         saveWorkingCopy: pdfFile.saveWorkingCopy,
         trySavePdfNativeMutations: pdfFile.trySavePdfNativeMutations,
         saveWorkingCopyAs: pdfFile.saveWorkingCopyAs,

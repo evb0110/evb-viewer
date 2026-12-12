@@ -1,4 +1,4 @@
-import {isOneOf, isRecord} from '@contracts/runtimeGuards';
+import { isOneOf, isRecord } from '@contracts/runtimeGuards';
 
 /** The writing system of a language's text, which decides what a recognized page may contain. */
 export type TOcrLanguageScript = 'latin' | 'cyrillic' | 'greek' | 'georgian' | 'hebrew' | 'arabic' | 'syriac';
@@ -65,7 +65,7 @@ export function decodeOcrLanguages(value: unknown): IOcrLanguage[] | null {
             code: candidate.code,
             script: candidate.script,
             direction: candidate.direction,
-            ...(candidate.modelState === undefined ? {} : {modelState: candidate.modelState}),
+            ...(candidate.modelState === undefined ? {} : { modelState: candidate.modelState }),
         });
     }
     return languages;

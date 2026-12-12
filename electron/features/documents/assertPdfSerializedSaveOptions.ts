@@ -1,6 +1,6 @@
-import type {IPdfSerializedSaveOptions} from '@contracts/electronApiDocuments';
-import {parseDocumentRevisionToken} from '@contracts/documentRevision';
-import {isRecord} from '@contracts/runtimeGuards';
+import type { IPdfSerializedSaveOptions } from '@contracts/electronApiDocuments';
+import { parseDocumentRevisionToken } from '@contracts/documentRevision';
+import { isRecord } from '@contracts/runtimeGuards';
 
 const PDF_OBJECT_REF_PATTERN = /^\d+\s+\d+\s+R$/u;
 
@@ -31,7 +31,7 @@ export default function assertPdfSerializedSaveOptions(value: unknown, label: st
     }
     return {
         expectedDocumentRevisionToken: parsedToken,
-        ...(Array.isArray(changedObjectRefs) ? {changedObjectRefs: [...new Set(changedObjectRefs as string[])]} : {}),
-        ...(value.workingCopyOnly === true ? {workingCopyOnly: true as const} : {}),
+        ...(Array.isArray(changedObjectRefs) ? { changedObjectRefs: [...new Set(changedObjectRefs as string[])] } : {}),
+        ...(value.workingCopyOnly === true ? { workingCopyOnly: true as const } : {}),
     };
 }

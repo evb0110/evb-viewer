@@ -1,5 +1,5 @@
-import {isRecord} from '@contracts/runtimeGuards';
-import type {IAgentCommandResponse, IAgentWorkspaceSnapshotResponse} from '@contracts/agent';
+import { isRecord } from '@contracts/runtimeGuards';
+import type { IAgentCommandResponse, IAgentWorkspaceSnapshotResponse } from '@contracts/agent';
 import {
     AGENT_COMMAND_CANCEL_REQUEST_SCHEMA,
     AGENT_COMMAND_REQUEST_SCHEMA,
@@ -33,7 +33,7 @@ function defineAgentMethod<
     const TName extends string,
     const TArgs extends TPlatformFeatureSchema<unknown[]>,
     const TResult extends TPlatformFeatureSchema,
->(definition: {name: TName; args: TArgs; result: TResult}) {
+>(definition: { name: TName; args: TArgs; result: TResult }) {
     return {
         kind: 'async',
         ipc: {
@@ -44,7 +44,7 @@ function defineAgentMethod<
             method: definition.name,
             context: 'sender',
         },
-        browser: {method: definition.name},
+        browser: { method: definition.name },
         lazy: 'forwarded',
     } as const;
 }
@@ -142,25 +142,25 @@ export const AGENT_PLATFORM_FEATURE = definePlatformFeature({
         onAssistantEvent: {
             kind: 'event',
             payload: ASSISTANT_EVENT_SCHEMA,
-            browser: {method: 'onAssistantEvent'},
+            browser: { method: 'onAssistantEvent' },
             lazy: 'forwarded',
         },
         onWorkspaceSnapshotRequest: {
             kind: 'event',
             payload: AGENT_WORKSPACE_SNAPSHOT_REQUEST_SCHEMA,
-            browser: {method: 'onWorkspaceSnapshotRequest'},
+            browser: { method: 'onWorkspaceSnapshotRequest' },
             lazy: 'forwarded',
         },
         onCommandCancelRequest: {
             kind: 'event',
             payload: AGENT_COMMAND_CANCEL_REQUEST_SCHEMA,
-            browser: {method: 'onCommandCancelRequest'},
+            browser: { method: 'onCommandCancelRequest' },
             lazy: 'forwarded',
         },
         onCommandRequest: {
             kind: 'event',
             payload: AGENT_COMMAND_REQUEST_SCHEMA,
-            browser: {method: 'onCommandRequest'},
+            browser: { method: 'onCommandRequest' },
             lazy: 'forwarded',
         },
     },

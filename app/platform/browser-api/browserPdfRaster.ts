@@ -1,9 +1,9 @@
-import type {IPdfPage, IPdfViewport, TPdfPageRenderOptions} from '@app/types/pdfDocument';
-import {yieldToBrowser} from '@app/utils/yieldToBrowser';
-import {createPpmRaster, writePpmTile} from '@ocr-core/ppmRaster';
-import {BROWSER_PDF_RENDER_TILE_PX as RENDER_TILE_PX, type IBrowserPdfRasterTiles} from '@contracts/browserPdfRaster';
-import {PDF_POINTS_PER_INCH} from '@pdf-core/imageExportResolution';
-import {normalizePdfPageRotation, normalizePdfUserUnit, resolvePdfRasterDimensions} from '@pdf-core/popplerPageGeometry';
+import type { IPdfPage, IPdfViewport, TPdfPageRenderOptions } from '@app/types/pdfDocument';
+import { yieldToBrowser } from '@app/utils/yieldToBrowser';
+import { createPpmRaster, writePpmTile } from '@ocr-core/ppmRaster';
+import { BROWSER_PDF_RENDER_TILE_PX as RENDER_TILE_PX, type IBrowserPdfRasterTiles } from '@contracts/browserPdfRaster';
+import { PDF_POINTS_PER_INCH } from '@pdf-core/imageExportResolution';
+import { normalizePdfPageRotation, normalizePdfUserUnit, resolvePdfRasterDimensions } from '@pdf-core/popplerPageGeometry';
 
 export interface IBrowserPdfRasterTileInfo {
     tileIndex: number;
@@ -20,8 +20,8 @@ export type TStreamBrowserPdfRasterTilesOptions = Omit<IBrowserPdfRasterOptions,
     tileSizePx?: number;
     channels?: 1 | 3;
 } & (
-        | {onRgbaTile: (tile: IBrowserPdfRasterTileInfo, rgba: Uint8ClampedArray<ArrayBuffer>) => Promise<void> | void}
-        | {onTile: (tile: IBrowserPdfRasterTileInfo, canvas: HTMLCanvasElement) => Promise<void> | void}
+        | { onRgbaTile: (tile: IBrowserPdfRasterTileInfo, rgba: Uint8ClampedArray<ArrayBuffer>) => Promise<void> | void }
+        | { onTile: (tile: IBrowserPdfRasterTileInfo, canvas: HTMLCanvasElement) => Promise<void> | void }
     );
 
 export interface IBrowserPdfRasterOptions {
@@ -89,8 +89,8 @@ export function createBrowserPdfBoxRaster(
 ): IBrowserPdfBoxRaster {
     const viewportOptions =
         box.rotation === undefined
-            ? {scale: dpi / PDF_POINTS_PER_INCH}
-            : {scale: dpi / PDF_POINTS_PER_INCH, rotation: normalizePdfPageRotation(box.rotation)};
+            ? { scale: dpi / PDF_POINTS_PER_INCH }
+            : { scale: dpi / PDF_POINTS_PER_INCH, rotation: normalizePdfPageRotation(box.rotation) };
     const viewport = page.getViewport(viewportOptions);
     const userUnit = normalizePdfUserUnit(box.userUnit ?? viewport.userUnit);
     const corners = [
@@ -110,7 +110,7 @@ export function createBrowserPdfBoxRaster(
             height: region.height,
         };
     }
-    const {widthPx, heightPx} = resolvePdfRasterDimensions(
+    const { widthPx, heightPx } = resolvePdfRasterDimensions(
         {
             widthPoints: box.widthPoints,
             heightPoints: box.heightPoints,
@@ -138,14 +138,14 @@ export async function streamBrowserPdfRasterTiles(
     viewport: IPdfViewport,
     signal: AbortSignal,
     options: TStreamBrowserPdfRasterTilesOptions,
-): Promise<{width: number; height: number; tileCount: number}> {
+): Promise<{ width: number; height: number; tileCount: number }> {
     const region = options.region ?? {
         x: 0,
         y: 0,
         width: Math.max(1, Math.ceil(viewport.width)),
         height: Math.max(1, Math.ceil(viewport.height)),
     };
-    const {width, height} = region;
+    const { width, height } = region;
     const channels = options.channels ?? 3;
     const tileSizePx = options.tileSizePx ?? RENDER_TILE_PX;
     if (!Number.isSafeInteger(tileSizePx) || tileSizePx < 1 || tileSizePx > RENDER_TILE_PX) {
@@ -171,7 +171,7 @@ export async function streamBrowserPdfRasterTiles(
                 signal.throwIfAborted();
                 const tileWidth = Math.min(tileSizePx, width - left);
                 const tileHeight = Math.min(tileSizePx, height - top);
-                const tile = {tileIndex, left, top, tileWidth, tileHeight, width, height};
+                const tile = { tileIndex, left, top, tileWidth, tileHeight, width, height };
                 if (canvas) {
                     canvas.width = tileWidth;
                     canvas.height = tileHeight;
@@ -194,7 +194,7 @@ export async function streamBrowserPdfRasterTiles(
                     transform: [1, 0, 0, 1, -(region.x + left), -(region.y + top)],
                     background: 'rgb(255,255,255)',
                     annotationMode: options.annotationMode,
-                    ...(options.intent === undefined ? {} : {intent: options.intent}),
+                    ...(options.intent === undefined ? {} : { intent: options.intent }),
                     layerPolicy: options.layerPolicy,
                     box: options.box,
                 });
@@ -202,7 +202,7 @@ export async function streamBrowserPdfRasterTiles(
                     void yieldToBrowser().then(continueRender);
                 };
                 const cancel = () => task.cancel();
-                signal.addEventListener('abort', cancel, {once: true});
+                signal.addEventListener('abort', cancel, { once: true });
                 try {
                     await task.promise;
                 } catch (error) {
@@ -251,15 +251,15 @@ export async function renderBrowserPdfRaster(
         width: Math.max(1, Math.ceil(viewport.width)),
         height: Math.max(1, Math.ceil(viewport.height)),
     };
-    const {width, height} = region;
+    const { width, height } = region;
     const channels = options.netpbm === 'gray' ? 1 : 3;
     const transfer = !options.netpbm && typeof OffscreenCanvas !== 'undefined' && typeof createImageBitmap === 'function';
-    const rasterState: {ppm: ReturnType<typeof createPpmRaster> | null} = {ppm: null};
+    const rasterState: { ppm: ReturnType<typeof createPpmRaster> | null } = { ppm: null };
     const tiles: ImageBitmap[] = [];
     try {
         await streamBrowserPdfRasterTiles(page, viewport, signal, {
             annotationMode: options.annotationMode,
-            ...(options.intent === undefined ? {} : {intent: options.intent}),
+            ...(options.intent === undefined ? {} : { intent: options.intent }),
             layerPolicy: options.layerPolicy,
             box: options.box,
             maxPixels: options.maxPixels,

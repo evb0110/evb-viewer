@@ -1,6 +1,6 @@
-import type {IDjvuCapability} from '@contracts/djvuPlatformFeature';
-import {createDjvuWorkerFromPath, searchDjvuWorkerText} from '@app/platform/browser-api/createDjvuWorkerFromPath';
-import {assertBrowserDjvuSource} from '@app/platform/browser-api/browserDjvuConversionPipeline';
+import type { IDjvuCapability } from '@contracts/djvuPlatformFeature';
+import { createDjvuWorkerFromPath, searchDjvuWorkerText } from '@app/platform/browser-api/createDjvuWorkerFromPath';
+import { assertBrowserDjvuSource } from '@app/platform/browser-api/browserDjvuConversionPipeline';
 
 type TBrowserDjvuTextSearchCapability = Pick<IDjvuCapability, 'searchText' | 'cancelTextSearch' | 'onTextSearchProgress'>;
 
@@ -28,11 +28,11 @@ export const browserDjvuTextSearchCapability = {
         const isCurrentSearch = () => activeSearches.get(djvuPath) === abortController;
         let worker: Awaited<ReturnType<typeof createDjvuWorkerFromPath>> | null = null;
         try {
-            worker = await createDjvuWorkerFromPath(djvuPath, {signal: abortController.signal});
+            worker = await createDjvuWorkerFromPath(djvuPath, { signal: abortController.signal });
             return await searchDjvuWorkerText(worker, {
                 requestId: options.requestId,
                 pageCount: options.pageCount,
-                ...(options.resultOffset === undefined ? {} : {resultOffset: options.resultOffset}),
+                ...(options.resultOffset === undefined ? {} : { resultOffset: options.resultOffset }),
                 query,
                 matchOptions: {
                     matchCase: Boolean(options.matchCase),
@@ -60,7 +60,7 @@ export const browserDjvuTextSearchCapability = {
     cancelTextSearch(requestId) {
         const activeSearches = activeSearchesByRequestId.get(requestId);
         if (!activeSearches) {
-            return Promise.resolve({canceled: false});
+            return Promise.resolve({ canceled: false });
         }
         let canceled = false;
         for (const activeSearch of activeSearches.values()) {
@@ -70,7 +70,7 @@ export const browserDjvuTextSearchCapability = {
             }
         }
         activeSearchesByRequestId.delete(requestId);
-        return Promise.resolve({canceled});
+        return Promise.resolve({ canceled });
     },
     onTextSearchProgress(callback) {
         progressListeners.add(callback);

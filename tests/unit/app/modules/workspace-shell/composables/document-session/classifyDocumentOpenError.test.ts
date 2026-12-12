@@ -1,9 +1,9 @@
-import {describe, expect, it} from 'vitest';
-import type {TTranslateFn} from '@i18n-app';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
-import {BrowserQpdfEngineUnavailableError} from '@app/platform/browser-api/browserQpdfEngineClient';
-import {encodeSerializableErrorEnvelope} from '@contracts/serializableError';
+import { describe, expect, it } from 'vitest';
+import type { TTranslateFn } from '@i18n-app';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
+import { BrowserQpdfEngineUnavailableError } from '@app/platform/browser-api/browserQpdfEngineClient';
+import { encodeSerializableErrorEnvelope } from '@contracts/serializableError';
 import {
     classifyDocumentOpenError,
     describeRefusedDocumentOpen,
@@ -14,7 +14,7 @@ describe('classifyDocumentOpenError', () => {
         ['NotAllowedError', 'errors.browser.filePermissionDenied'],
         ['BrowserPageOpsWorkerUnavailableError', 'errors.browser.documentToolsUnavailable'],
     ])('explains a %s browser refusal on screen', (name, key) => {
-        const error = Object.assign(new Error('technical detail'), {name});
+        const error = Object.assign(new Error('technical detail'), { name });
         const t = ((translationKey: string) => translationKey) as TTranslateFn;
         expect(classifyDocumentOpenError(error, null, t)).toBe(key);
     });
@@ -47,7 +47,7 @@ describe('classifyDocumentOpenError', () => {
             maxBytes: 16 * 1024 * 1024,
         };
         const error = new Error(encodeSerializableErrorEnvelope(envelope));
-        const t = ((key: string, parameters?: {limitMiB?: number}) => `${key}:${parameters?.limitMiB}`) as TTranslateFn;
+        const t = ((key: string, parameters?: { limitMiB?: number }) => `${key}:${parameters?.limitMiB}`) as TTranslateFn;
         expect(classifyDocumentOpenError(error, null, t)).toBe('errors.browser.documentTooLarge:16');
     });
 
@@ -85,16 +85,16 @@ describe('classifyDocumentOpenError for a file that is gone', () => {
             fileName: 'gone.pdf',
         };
         const error = new Error(`Error invoking remote method 'dialog:openPdfDirect': Error: ${encodeSerializableErrorEnvelope(refusal)}`);
-        const t = ((key: string, parameters?: {name?: string}) => `${key}:${parameters?.name ?? ''}`) as TTranslateFn;
+        const t = ((key: string, parameters?: { name?: string }) => `${key}:${parameters?.name ?? ''}`) as TTranslateFn;
 
         expect(classifyDocumentOpenError(error, null, t)).toBe('errors.file.openNotFound:gone.pdf');
     });
 
     it.each([
         ['DOMException NotFoundError', new DOMException('handle missing', 'NotFoundError')],
-        ['wrapped NotFoundError cause', new Error('open failed', {cause: new DOMException('gone', 'NotFoundError')})],
+        ['wrapped NotFoundError cause', new Error('open failed', { cause: new DOMException('gone', 'NotFoundError') })],
     ])('classifies structured %s without relying on message regexes', (_label, error) => {
-        const t = ((key: string, parameters?: {name?: string}) => `${key}:${parameters?.name ?? ''}`) as TTranslateFn;
+        const t = ((key: string, parameters?: { name?: string }) => `${key}:${parameters?.name ?? ''}`) as TTranslateFn;
 
         expect(classifyDocumentOpenError(error, requireDocumentRef('/docs/missing.pdf'), t)).toBe('errors.file.openNotFound:missing.pdf');
     });
@@ -108,12 +108,12 @@ describe('classifyDocumentOpenError for a file that is gone', () => {
     it.each([
         [
             'SecurityError cause',
-            new Error('wrapped', {cause: new DOMException('blocked', 'SecurityError')}),
+            new Error('wrapped', { cause: new DOMException('blocked', 'SecurityError') }),
             'errors.browser.filePermissionDenied',
         ],
         [
             'QuotaExceededError cause',
-            new Error('wrapped', {cause: new DOMException('full', 'QuotaExceededError')}),
+            new Error('wrapped', { cause: new DOMException('full', 'QuotaExceededError') }),
             'errors.browser.storageFull',
         ],
     ])('preserves structured browser %s through wrapped causes', (_label, error, expectedKey) => {
@@ -130,7 +130,7 @@ describe('classifyDocumentOpenError for a file that is gone', () => {
         } catch (error) {
             caught = error;
         }
-        const t = ((key: string, parameters?: {name?: string}) => `${key}:${parameters?.name ?? ''}`) as TTranslateFn;
+        const t = ((key: string, parameters?: { name?: string }) => `${key}:${parameters?.name ?? ''}`) as TTranslateFn;
 
         expect(classifyDocumentOpenError(caught, missingRef, t)).toBe('errors.file.openNotFound:gone.pdf');
     });
@@ -150,7 +150,7 @@ describe('describeRefusedDocumentOpen', () => {
         expect(describeRefusedDocumentOpen(error, t)).toEqual({
             message: 'errors.file.invalid',
             fileName: 'damaged.pdf',
-            failure: expect.objectContaining({code: 'RENDERER_PDF_DOCUMENT_LOAD_FAILED'}),
+            failure: expect.objectContaining({ code: 'RENDERER_PDF_DOCUMENT_LOAD_FAILED' }),
         });
     });
 
@@ -164,7 +164,7 @@ describe('describeRefusedDocumentOpen', () => {
         expect(describeRefusedDocumentOpen(refusal, t)).toEqual({
             message: 'errors.file.unsupportedFileType',
             fileName: 'notes.docx',
-            failure: expect.objectContaining({code: 'RENDERER_PDF_DOCUMENT_LOAD_FAILED'}),
+            failure: expect.objectContaining({ code: 'RENDERER_PDF_DOCUMENT_LOAD_FAILED' }),
         });
     });
 });

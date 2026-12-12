@@ -1,8 +1,8 @@
-import {describe, expect, it} from 'vitest';
-import {writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {assertLinuxGlibcBaseline, compareNumericVersions} from '@scripts/release/assert-linux-glibc-baseline.mjs';
-import {createTestTemporaryDirectory} from '@tests/helpers/removeTemporaryDirectory';
+import { describe, expect, it } from 'vitest';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { assertLinuxGlibcBaseline, compareNumericVersions } from '@scripts/release/assert-linux-glibc-baseline.mjs';
+import { createTestTemporaryDirectory } from '@tests/helpers/removeTemporaryDirectory';
 
 describe('Linux glibc release baseline', () => {
     it('orders numeric ABI versions without lexicographic mistakes', () => {
@@ -20,11 +20,11 @@ describe('Linux glibc release baseline', () => {
                 return '';
             }
             const error = new Error('fake readelf rejected malformed ELF');
-            Object.assign(error, {stderr: 'malformed ELF fixture'});
+            Object.assign(error, { stderr: 'malformed ELF fixture' });
             throw error;
         };
 
-        await expect(assertLinuxGlibcBaseline(directory, '2.35', {runReadelf})).rejects.toThrow(
+        await expect(assertLinuxGlibcBaseline(directory, '2.35', { runReadelf })).rejects.toThrow(
             `readelf could not inspect ELF file ${malformedElfPath}: malformed ELF fixture`,
         );
     });

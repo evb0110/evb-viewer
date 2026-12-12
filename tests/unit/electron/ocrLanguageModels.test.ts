@@ -1,17 +1,17 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {createHash} from 'node:crypto';
-import {readFileSync} from 'node:fs';
-import {join} from 'path';
-import {Readable, Writable} from 'node:stream';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'path';
+import { Readable, Writable } from 'node:stream';
 import type * as NodeFs from 'fs';
 import type * as NodeFsPromises from 'node:fs/promises';
 import type * as NodeOs from 'node:os';
-import {OCR_LANGUAGE_MODEL_SHA256, OCR_LANGUAGE_MODEL_BYTES} from '@contracts/ocrLanguages';
-import type {IOcrModelDownloadProgress} from '@contracts/electronApiOcr';
+import { OCR_LANGUAGE_MODEL_SHA256, OCR_LANGUAGE_MODEL_BYTES } from '@contracts/ocrLanguages';
+import type { IOcrModelDownloadProgress } from '@contracts/electronApiOcr';
 
 const tessdataFixtureRoot = join(process.cwd(), 'resources', 'tesseract', 'tessdata');
 // A model is a cache: no durability barrier and no working-copy mutation mark.
-const MODEL_PROMOTION_OPTIONS = {durable: false, markMutationCommitStarted: false};
+const MODEL_PROMOTION_OPTIONS = { durable: false, markMutationCommitStarted: false };
 
 const mocks = vi.hoisted(() => ({
     atomicReplace: vi.fn(),
@@ -44,9 +44,9 @@ const mocks = vi.hoisted(() => ({
     },
 }));
 
-vi.mock('electron', () => ({app: mocks.app}));
-vi.mock('os', () => ({homedir: () => join('/tmp/home')}));
-vi.mock('url', () => ({fileURLToPath: () => mocks.fileUrl}));
+vi.mock('electron', () => ({ app: mocks.app }));
+vi.mock('os', () => ({ homedir: () => join('/tmp/home') }));
+vi.mock('url', () => ({ fileURLToPath: () => mocks.fileUrl }));
 vi.mock('fs', async (importOriginal) => {
     const actual = await importOriginal<typeof NodeFs>();
     return {
@@ -69,11 +69,11 @@ vi.mock('fs/promises', () => ({
     stat: vi.fn(),
     writeFile: (...args: unknown[]) => mocks.writeFile(...args),
 }));
-vi.mock('@electron/utils/createLogger', () => ({createLogger: () => mocks.logger}));
+vi.mock('@electron/utils/createLogger', () => ({ createLogger: () => mocks.logger }));
 // Model promotion goes through `atomicReplace`, whose own tests cover its file
 // steps; here it installs the destination, and a plain rename is left for the seed marker.
-vi.mock('@electron/utils/atomicReplace', () => ({atomicReplace: (...args: unknown[]) => mocks.atomicReplace(...args)}));
-vi.mock('@electron/features/ocr/main/ocrRuntimePolicy', () => ({getOcrRuntimePolicy: () => mocks.getOcrRuntimePolicy()}));
+vi.mock('@electron/utils/atomicReplace', () => ({ atomicReplace: (...args: unknown[]) => mocks.atomicReplace(...args) }));
+vi.mock('@electron/features/ocr/main/ocrRuntimePolicy', () => ({ getOcrRuntimePolicy: () => mocks.getOcrRuntimePolicy() }));
 
 describe('ensureRuntimeTessdataSeeded', () => {
     beforeEach(() => {
@@ -154,18 +154,18 @@ describe('ensureRuntimeTessdataSeeded', () => {
         // A Windows reader holding the old file refuses its replacement on every try.
         mocks.atomicReplace.mockImplementation(async (_source: string, destination: string) => {
             if (destination === rusModelPath && rusLocked) {
-                throw Object.assign(new Error(`EPERM: operation not permitted, rename -> '${destination}'`), {code: 'EPERM'});
+                throw Object.assign(new Error(`EPERM: operation not permitted, rename -> '${destination}'`), { code: 'EPERM' });
             }
             mocks.installedPaths.add(destination);
         });
         mocks.fetch.mockRejectedValue(new Error('the network must not be used'));
 
-        const {ensureTessdataLanguages} = await import('@electron/features/ocr/languageModels');
+        const { ensureTessdataLanguages } = await import('@electron/features/ocr/languageModels');
         await ensureTessdataLanguages(['eng']);
 
         // A download would wait out the retry backoff; drive any timer it sets.
-        vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
-        const locked = expect(ensureTessdataLanguages(['rus'])).rejects.toMatchObject({code: 'EPERM'});
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const locked = expect(ensureTessdataLanguages(['rus'])).rejects.toMatchObject({ code: 'EPERM' });
         await vi.runAllTimersAsync();
         await locked;
         vi.useRealTimers();
@@ -189,9 +189,9 @@ describe('ensureRuntimeTessdataSeeded', () => {
 
     it('validates traineddata headers with a deterministic readability check', async () => {
         mocks.existsSync.mockImplementation((path: string) => path.endsWith('.traineddata'));
-        const {validateTraineddataFile} = await import('@electron/features/ocr/languageModels');
+        const { validateTraineddataFile } = await import('@electron/features/ocr/languageModels');
 
-        expect(validateTraineddataFile(join('/tmp/eng.traineddata'))).toEqual({valid: true});
+        expect(validateTraineddataFile(join('/tmp/eng.traineddata'))).toEqual({ valid: true });
 
         mocks.readSync.mockImplementationOnce((_fd: number, buffer: Buffer) => {
             buffer.writeUInt32LE(1, 0);
@@ -223,7 +223,7 @@ describe('ensureRuntimeTessdataSeeded', () => {
             ino: 1,
         }));
         mocks.createReadStream.mockImplementation(() => Readable.from([modelBytes]));
-        const {getOcrLanguageModelStates} = await import('@electron/features/ocr/languageModels');
+        const { getOcrLanguageModelStates } = await import('@electron/features/ocr/languageModels');
 
         expect((await getOcrLanguageModelStates()).find((language) => language.code === 'eng')?.state).toBe('installed');
         modelBytes = Buffer.from(originalBytes);
@@ -251,12 +251,12 @@ describe('verified model download publication', () => {
         vi.doUnmock('fs/promises');
         vi.doUnmock('@electron/utils/atomicReplace');
         files = await vi.importActual<typeof NodeFsPromises>('node:fs/promises');
-        const {tmpdir} = await vi.importActual<typeof NodeOs>('node:os');
+        const { tmpdir } = await vi.importActual<typeof NodeOs>('node:os');
         runtimeRoot = await files.mkdtemp(join(tmpdir(), 'ocr-model-publication-'));
         modelBytes = engModelBytes;
         mocks.app.isPackaged = true;
         mocks.app.getPath.mockReturnValue(runtimeRoot);
-        mocks.getOcrRuntimePolicy.mockReturnValue({modelDownloadConcurrency: 3});
+        mocks.getOcrRuntimePolicy.mockReturnValue({ modelDownloadConcurrency: 3 });
         resourcesPathDescriptor = Object.getOwnPropertyDescriptor(process, 'resourcesPath');
         Object.defineProperty(process, 'resourcesPath', {
             configurable: true,
@@ -288,21 +288,21 @@ describe('verified model download publication', () => {
             code: 'eng',
             source: 'eng',
         },
-    ] as const)('publishes pinned $code from $source, then uses it offline', async ({code, source}) => {
+    ] as const)('publishes pinned $code from $source, then uses it offline', async ({ code, source }) => {
         let transientFailurePending = code === 'eng';
         vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
             if (
                 url !==
                 `https://raw.githubusercontent.com/evb0110/evb-ocr-models/2fa989c591b7ea28b54d956878ab3a995a319912/${source}.traineddata`
             ) {
-                return new Response(null, {status: 404});
+                return new Response(null, { status: 404 });
             }
             if (init.method === 'HEAD') {
-                return new Response(null, {status: 200});
+                return new Response(null, { status: 200 });
             }
             if (transientFailurePending) {
                 transientFailurePending = false;
-                return new Response(null, {status: 503});
+                return new Response(null, { status: 503 });
             }
             return new Response(
                 new ReadableStream<Uint8Array>({
@@ -313,10 +313,10 @@ describe('verified model download publication', () => {
                 }),
             );
         });
-        const {ensureTessdataLanguages} = await import('@electron/features/ocr/languageModels');
+        const { ensureTessdataLanguages } = await import('@electron/features/ocr/languageModels');
 
         const progress: IOcrModelDownloadProgress[] = [];
-        await ensureTessdataLanguages([code], {onProgress: (update) => progress.push(update)});
+        await ensureTessdataLanguages([code], { onProgress: (update) => progress.push(update) });
         expect(OCR_LANGUAGE_MODEL_BYTES[code]).toBe(modelBytes.length);
         expect(progress[0]).toMatchObject({
             languageCode: code,
@@ -342,7 +342,7 @@ describe('verified model download publication', () => {
         let deliverBody = () => {};
         vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
             if (init.method === 'HEAD') {
-                return new Response(null, {status: 200});
+                return new Response(null, { status: 200 });
             }
             return new Response(
                 new ReadableStream<Uint8Array>({
@@ -356,7 +356,7 @@ describe('verified model download publication', () => {
                 }),
             );
         });
-        const {ensureTessdataLanguages, getOcrLanguageModelStates} = await import('@electron/features/ocr/languageModels');
+        const { ensureTessdataLanguages, getOcrLanguageModelStates } = await import('@electron/features/ocr/languageModels');
         const canceled = new AbortController();
         const firstProgress: IOcrModelDownloadProgress[] = [];
         const secondProgress: IOcrModelDownloadProgress[] = [];
@@ -366,10 +366,10 @@ describe('verified model download publication', () => {
         });
         const firstOutcome = first.catch((error) => error as Error);
         await started.promise;
-        const second = ensureTessdataLanguages(['eng'], {onProgress: (update) => secondProgress.push(update)});
+        const second = ensureTessdataLanguages(['eng'], { onProgress: (update) => secondProgress.push(update) });
         expect((await getOcrLanguageModelStates()).find((language) => language.code === 'eng')?.state).toBe('downloading');
         canceled.abort();
-        expect(await firstOutcome).toMatchObject({name: 'AbortError'});
+        expect(await firstOutcome).toMatchObject({ name: 'AbortError' });
         const progressAtCancel = [...firstProgress];
         deliverBody();
 
@@ -384,11 +384,11 @@ describe('verified model download publication', () => {
         const changedBytes = Buffer.from(modelBytes);
         changedBytes[changedBytes.length - 1]! ^= 1;
         vi.stubGlobal('fetch', async (_url: string, init: RequestInit) =>
-            init.method === 'HEAD' ? new Response(null, {status: 200}) : new Response(new Uint8Array(changedBytes)),
+            init.method === 'HEAD' ? new Response(null, { status: 200 }) : new Response(new Uint8Array(changedBytes)),
         );
-        const {ensureTessdataLanguages} = await import('@electron/features/ocr/languageModels');
+        const { ensureTessdataLanguages } = await import('@electron/features/ocr/languageModels');
 
-        await expect(ensureTessdataLanguages(['eng'])).rejects.toMatchObject({code: 'CHECKSUM_MISMATCH'});
+        await expect(ensureTessdataLanguages(['eng'])).rejects.toMatchObject({ code: 'CHECKSUM_MISMATCH' });
         expect(await files.readdir(join(runtimeRoot, 'tessdata'))).toEqual([]);
     });
 });

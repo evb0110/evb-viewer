@@ -1,4 +1,4 @@
-import {getErrorMessage} from '@app/utils/error';
+import { getErrorMessage } from '@app/utils/error';
 
 const IGNORABLE_RUNTIME_ERROR_MESSAGES = [
     'ResizeObserver loop completed with undelivered notifications.',
@@ -16,7 +16,7 @@ function normalizeRuntimeErrorMessage(value: unknown) {
     }
 
     if (typeof value === 'object' && value !== null && 'message' in value) {
-        return normalizeRuntimeErrorMessage((value as {message?: unknown}).message);
+        return normalizeRuntimeErrorMessage((value as { message?: unknown }).message);
     }
 
     return null;

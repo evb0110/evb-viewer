@@ -1,5 +1,5 @@
-import {createHash} from 'node:crypto';
-import {createReadStream} from 'node:fs';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 
 /** SHA-256 of a whole source file, streamed. */
 export async function sha256ScanCleanupFile(path: string): Promise<string> {

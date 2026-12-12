@@ -1,5 +1,5 @@
-import {canUseBrowserWorker} from '@app/platform/browser-api/browserWorkerClient';
-import {BROWSER_RASTER_IO_WASM_PATH} from '@app/platform/browser-api/browserRasterIoWasm';
+import { canUseBrowserWorker } from '@app/platform/browser-api/browserWorkerClient';
+import { BROWSER_RASTER_IO_WASM_PATH } from '@app/platform/browser-api/browserRasterIoWasm';
 import {
     BROWSER_TIFF_STAGE_COPY_CHUNK_BYTES,
     BROWSER_TIFF_STAGE_ROOT_DIR,
@@ -12,18 +12,18 @@ import {
     type IStagedTiffPageInput,
     type IStagedTiffPart,
 } from '@app/platform/browser-api/browserTiffStage';
-import type {TBrowserTiffExportWorkerRequest, TBrowserTiffExportWorkerResponse} from '@app/platform/browser-api/browserTiffExport.worker';
-import type {IBrowserOutputSink} from '@app/platform/browser-api/browserFilePickerAdapter';
-import {handlePrecompiledWasmModuleMessage, postPrecompiledWasmModules} from '@app/platform/browser/loadWasmWithDeadline';
-import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
-import {resolveBrowserEstimatedMemoryGiB} from '@app/utils/performanceProfile';
-import {yieldToBrowser} from '@app/utils/yieldToBrowser';
-import {getErrorMessage} from '@app/utils/error';
+import type { TBrowserTiffExportWorkerRequest, TBrowserTiffExportWorkerResponse } from '@app/platform/browser-api/browserTiffExport.worker';
+import type { IBrowserOutputSink } from '@app/platform/browser-api/browserFilePickerAdapter';
+import { handlePrecompiledWasmModuleMessage, postPrecompiledWasmModules } from '@app/platform/browser/loadWasmWithDeadline';
+import { toTransferableUint8Array } from '@app/platform/browser/toTransferableUint8Array';
+import { resolveBrowserEstimatedMemoryGiB } from '@app/utils/performanceProfile';
+import { yieldToBrowser } from '@app/utils/yieldToBrowser';
+import { getErrorMessage } from '@app/utils/error';
 
 export interface IBrowserTiffStageClient {
     readonly sessionId: string;
-    appendPage(page: IStagedTiffPageInput): Promise<{completedPart: IStagedTiffPart | null}>;
-    finish(): Promise<{completedPart: IStagedTiffPart | null}>;
+    appendPage(page: IStagedTiffPageInput): Promise<{ completedPart: IStagedTiffPart | null }>;
+    finish(): Promise<{ completedPart: IStagedTiffPart | null }>;
     copyStagedPartToSink(fileName: string, sink: IBrowserOutputSink, signal?: AbortSignal): Promise<number>;
     removePart(fileName: string): Promise<void>;
     dispose(): Promise<void>;
@@ -54,7 +54,7 @@ function abortError(signal?: AbortSignal) {
     return new DOMException('Multi-page TIFF export was canceled.', 'AbortError');
 }
 
-function deserializeWorkerError(response: Extract<TBrowserTiffExportWorkerResponse, {ok: false}>): Error {
+function deserializeWorkerError(response: Extract<TBrowserTiffExportWorkerResponse, { ok: false }>): Error {
     if (response.errorCode === 'tiff-page-workspace-budget-exceeded') {
         const error = new BrowserTiffPageBudgetError(1, 1);
         error.message = response.error;
@@ -91,9 +91,9 @@ export async function copyOpfsStagedTiffPartToSink(
     signal?: AbortSignal,
 ): Promise<number> {
     signal?.throwIfAborted();
-    const stageRoot = await rootDirectory.getDirectoryHandle(BROWSER_TIFF_STAGE_ROOT_DIR, {create: false});
-    const sessionDir = await stageRoot.getDirectoryHandle(sessionId, {create: false});
-    const fileHandle = await sessionDir.getFileHandle(fileName, {create: false});
+    const stageRoot = await rootDirectory.getDirectoryHandle(BROWSER_TIFF_STAGE_ROOT_DIR, { create: false });
+    const sessionDir = await stageRoot.getDirectoryHandle(sessionId, { create: false });
+    const fileHandle = await sessionDir.getFileHandle(fileName, { create: false });
     const file = await fileHandle.getFile();
     const totalSize = file.size;
 
@@ -120,7 +120,7 @@ export async function copyOpfsStagedTiffPartToSink(
 export async function openBrowserTiffStageClient(
     options: IOpenBrowserTiffStageClientOptions = {},
 ): Promise<IBrowserTiffStageClient | null> {
-    const {signal} = options;
+    const { signal } = options;
     signal?.throwIfAborted();
     if (
         typeof WebAssembly === 'undefined' ||
@@ -149,7 +149,7 @@ export async function openBrowserTiffStageClient(
     const pending = new Map<
         number,
         {
-            resolve: (response: Extract<TBrowserTiffExportWorkerResponse, {ok: true}>) => void;
+            resolve: (response: Extract<TBrowserTiffExportWorkerResponse, { ok: true }>) => void;
             reject: (error: Error) => void;
         }
     >();
@@ -208,21 +208,21 @@ export async function openBrowserTiffStageClient(
 
     const send = (
         request:
-            | Omit<Extract<TBrowserTiffExportWorkerRequest, {type: 'start'}>, 'id'>
-            | Omit<Extract<TBrowserTiffExportWorkerRequest, {type: 'append-page'}>, 'id'>
-            | Omit<Extract<TBrowserTiffExportWorkerRequest, {type: 'finish'}>, 'id'>
-            | Omit<Extract<TBrowserTiffExportWorkerRequest, {type: 'remove-part'}>, 'id'>
-            | Omit<Extract<TBrowserTiffExportWorkerRequest, {type: 'cleanup'}>, 'id'>,
+            | Omit<Extract<TBrowserTiffExportWorkerRequest, { type: 'start' }>, 'id'>
+            | Omit<Extract<TBrowserTiffExportWorkerRequest, { type: 'append-page' }>, 'id'>
+            | Omit<Extract<TBrowserTiffExportWorkerRequest, { type: 'finish' }>, 'id'>
+            | Omit<Extract<TBrowserTiffExportWorkerRequest, { type: 'remove-part' }>, 'id'>
+            | Omit<Extract<TBrowserTiffExportWorkerRequest, { type: 'cleanup' }>, 'id'>,
         transfer: Transferable[] = [],
     ) => {
         if (terminated) {
             return Promise.reject(signal?.aborted ? abortError(signal) : new Error('TIFF staging worker has been terminated'));
         }
         const id = nextRequestId++;
-        return new Promise<Extract<TBrowserTiffExportWorkerResponse, {ok: true}>>((resolve, reject) => {
-            pending.set(id, {resolve, reject});
+        return new Promise<Extract<TBrowserTiffExportWorkerResponse, { ok: true }>>((resolve, reject) => {
+            pending.set(id, { resolve, reject });
             try {
-                worker.postMessage({...request, id}, transfer);
+                worker.postMessage({ ...request, id }, transfer);
             } catch (error) {
                 pending.delete(id);
                 reject(error instanceof Error ? error : new Error(String(error)));
@@ -244,7 +244,7 @@ export async function openBrowserTiffStageClient(
             let closeError: unknown = null;
             if (!terminated) {
                 try {
-                    await send({type: 'cleanup'});
+                    await send({ type: 'cleanup' });
                 } catch (error) {
                     closeError = error;
                 } finally {
@@ -277,16 +277,16 @@ export async function openBrowserTiffStageClient(
     };
 
     if (signal) {
-        signal.addEventListener('abort', onAbort, {once: true});
+        signal.addEventListener('abort', onAbort, { once: true });
     }
 
-    let started: Extract<TBrowserTiffExportWorkerResponse, {ok: true}>;
+    let started: Extract<TBrowserTiffExportWorkerResponse, { ok: true }>;
     try {
         started = await send({
             type: 'start',
             payload: {
                 sessionId,
-                ...(options.maxPartByteLength === undefined ? {} : {maxPartByteLength: options.maxPartByteLength}),
+                ...(options.maxPartByteLength === undefined ? {} : { maxPartByteLength: options.maxPartByteLength }),
                 maxPageWorkspaceBytes: options.maxPageWorkspaceBytes ?? resolveDefaultPageWorkspaceBudgetBytes(),
             },
         });
@@ -320,19 +320,19 @@ export async function openBrowserTiffStageClient(
                     payload: {
                         width: page.width,
                         height: page.height,
-                        ...(page.dpiX === undefined ? {} : {dpiX: page.dpiX}),
-                        ...(page.dpiY === undefined ? {} : {dpiY: page.dpiY}),
+                        ...(page.dpiX === undefined ? {} : { dpiX: page.dpiX }),
+                        ...(page.dpiY === undefined ? {} : { dpiY: page.dpiY }),
                         rgba: transferableRgba,
                     },
                 },
                 [transferableRgba.buffer],
             );
-            return {completedPart: response.completedPart ?? null};
+            return { completedPart: response.completedPart ?? null };
         },
         async finish() {
             signal?.throwIfAborted();
-            const response = await send({type: 'finish'});
-            return {completedPart: response.completedPart ?? null};
+            const response = await send({ type: 'finish' });
+            return { completedPart: response.completedPart ?? null };
         },
         async copyStagedPartToSink(fileName, sink, copySignal) {
             const effectiveSignal = signal && copySignal ? AbortSignal.any([signal, copySignal]) : (copySignal ?? signal);
@@ -342,7 +342,7 @@ export async function openBrowserTiffStageClient(
         async removePart(fileName) {
             await send({
                 type: 'remove-part',
-                payload: {fileName},
+                payload: { fileName },
             });
         },
         dispose,

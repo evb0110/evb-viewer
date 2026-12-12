@@ -1,10 +1,10 @@
-import type {Ref} from 'vue';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IDocumentRevisionInfo, TDocumentRevisionToken} from '@contracts/documentRevision';
-import {usePdfSearch} from '@app/modules/pdf-viewer/public';
-import {usePageSearch, type IPageSearchSidebarTabs} from '@app/modules/workspace-shell/composables/usePageSearch';
-import {useSidebarResize} from '@app/modules/workspace-shell/composables/useSidebarResize';
-import type {TPdfSidebarTab} from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
+import type { Ref } from 'vue';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IDocumentRevisionInfo, TDocumentRevisionToken } from '@contracts/documentRevision';
+import { usePdfSearch } from '@app/modules/pdf-viewer/public';
+import { usePageSearch, type IPageSearchSidebarTabs } from '@app/modules/workspace-shell/composables/usePageSearch';
+import { useSidebarResize } from '@app/modules/workspace-shell/composables/useSidebarResize';
+import type { TPdfSidebarTab } from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
 
 interface IWorkspaceSearchSidebarOptions {
     sidebarTabs: IPageSearchSidebarTabs;
@@ -20,7 +20,7 @@ interface IWorkspaceSearchSidebarOptions {
 }
 
 export const useWorkspaceSearchSidebar = (options: IWorkspaceSearchSidebarOptions) => {
-    const {search, goToResult, setResultIndex, clearSearch, ...pdfSearch} = usePdfSearch({
+    const { search, goToResult, setResultIndex, clearSearch, ...pdfSearch } = usePdfSearch({
         documentRevisionToken: options.documentRevisionToken,
     });
 
@@ -42,7 +42,7 @@ export const useWorkspaceSearchSidebar = (options: IWorkspaceSearchSidebarOption
         clearSearch,
     });
 
-    const {effectiveMaxWidth: sidebarMaxWidth, ...sidebarResize} = useSidebarResize({
+    const { effectiveMaxWidth: sidebarMaxWidth, ...sidebarResize } = useSidebarResize({
         showSidebar: options.showSidebar,
         initialWidth: options.initialSidebarWidth,
     });

@@ -1,8 +1,8 @@
-import {isLatinScriptOcrLanguage, type TOcrModelCode} from '@contracts/ocrLanguages';
-import type {IHocrChar, IHocrLine, IHocrPage, THocrBox} from '@ocr-core/hocrReading';
-import {hocrWordText} from '@ocr-core/hocrReading';
-import {readTraineddataWordList} from '@ocr-core/readTraineddataWordList';
-import type {IOcrWordEdit} from '@ocr-core/types';
+import { isLatinScriptOcrLanguage, type TOcrModelCode } from '@contracts/ocrLanguages';
+import type { IHocrChar, IHocrLine, IHocrPage, THocrBox } from '@ocr-core/hocrReading';
+import { hocrWordText } from '@ocr-core/hocrReading';
+import { readTraineddataWordList } from '@ocr-core/readTraineddataWordList';
+import type { IOcrWordEdit } from '@ocr-core/types';
 
 /*
  * Early print, read by three models. The selected language's model reads the
@@ -254,7 +254,7 @@ function alignEntriesTo(line: readonly string[], other: readonly IHocrChar[]): I
     if (distance[rows * width - 1]! > 0.5 * Math.max(line.length, other.length)) {
         return null;
     }
-    const aligned: number[][] = Array.from({length: line.length}, () => []);
+    const aligned: number[][] = Array.from({ length: line.length }, () => []);
     const substituted = new Uint8Array(line.length);
     const hasInsertion = new Uint8Array(line.length);
     let row = line.length;
@@ -349,7 +349,7 @@ export function hasAlignedLongSUnderBaseF(base: readonly IHocrPage[], longS: rea
                             continue;
                         }
                         const characters: string[] = [];
-                        const inWordFTargets: Array<{index: number; wordBox: THocrBox}> = [];
+                        const inWordFTargets: Array<{ index: number; wordBox: THocrBox }> = [];
                         spanWords.forEach((word, wordIndex) => {
                             if (wordIndex > 0) {
                                 characters.push(' ');
@@ -358,7 +358,7 @@ export function hasAlignedLongSUnderBaseF(base: readonly IHocrPage[], longS: rea
                             for (let charIndex = 0; charIndex < letters.length; charIndex++) {
                                 const letter = letters[charIndex]!;
                                 if (letter === 'f' && charIndex < letters.length - 1 && LETTER.test(letters[charIndex + 1]!)) {
-                                    inWordFTargets.push({index: characters.length, wordBox: word.box});
+                                    inWordFTargets.push({ index: characters.length, wordBox: word.box });
                                 }
                                 characters.push(letter);
                             }
@@ -823,7 +823,7 @@ export interface IEarlyPrintReadings {
 export function planEarlyPrintWordEdits(
     readings: IEarlyPrintReadings,
     dictionary: ReadonlySet<string>,
-    options: {latin: boolean},
+    options: { latin: boolean },
 ): IOcrWordEdit[] {
     const baseWords = readings.base.flatMap((line) => line.words.map(hocrWordText));
     const longSWords = readings.longS.flatMap((line) => line.words.map(hocrWordText));

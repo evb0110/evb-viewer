@@ -1,8 +1,8 @@
-import type {TPdfPageDisplayList} from '@contracts/pdfPageDisplayList';
+import type { TPdfPageDisplayList } from '@contracts/pdfPageDisplayList';
 
-import {paintPdfPageImage} from '@app/modules/pdf-viewer/runtime/rendering/paintPdfPageImage';
+import { paintPdfPageImage } from '@app/modules/pdf-viewer/runtime/rendering/paintPdfPageImage';
 
-type TPath = Extract<TPdfPageDisplayList[number], {op: 'paint'}>['path'];
+type TPath = Extract<TPdfPageDisplayList[number], { op: 'paint' }>['path'];
 type TCanvas2DContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
 interface ISavedPaintState {
@@ -47,7 +47,7 @@ function stroke(ctx: TCanvas2DContext, width: number, alpha: number, matrix: num
         if (matrix) {
             ctx.transform(matrix[0]!, matrix[1]!, matrix[2]!, matrix[3]!, 0, 0);
         }
-        const {a, b, c, d} = ctx.getTransform();
+        const { a, b, c, d } = ctx.getTransform();
         const area = Math.abs(a * d - b * c);
         const pen = width || 1;
         const sx = Math.max(width ? 1 : 0, Math.hypot(c, d) / (area * pen));
@@ -151,7 +151,7 @@ export function paintPdfDisplayList(
                     break;
                 case 'save':
                     target.save();
-                    saved.push({width, fillAlpha, strokeAlpha});
+                    saved.push({ width, fillAlpha, strokeAlpha });
                     break;
                 case 'restore': {
                     target.restore();

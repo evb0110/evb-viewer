@@ -1,10 +1,10 @@
-import {describe, expect, it, vi} from 'vitest';
-import type {IOcrWord} from '@contracts/shared';
-import type {IPdfViewport} from '@app/types/pdfDocument';
-import {cast} from '@tests/helpers/cast';
+import { describe, expect, it, vi } from 'vitest';
+import type { IOcrWord } from '@contracts/shared';
+import type { IPdfViewport } from '@app/types/pdfDocument';
+import { cast } from '@tests/helpers/cast';
 
-const {transformOcrWordToViewport} = await import('@app/modules/pdf-viewer/engine/ocr/pdf-word-box-geometry/transformOcrWordToViewport');
-const {transformWordBox} = await import('@app/modules/pdf-viewer/engine/ocr/pdf-word-box-geometry/transformWordBox');
+const { transformOcrWordToViewport } = await import('@app/modules/pdf-viewer/engine/ocr/pdf-word-box-geometry/transformOcrWordToViewport');
+const { transformWordBox } = await import('@app/modules/pdf-viewer/engine/ocr/pdf-word-box-geometry/transformWordBox');
 
 describe('transformOcrWordToViewport', () => {
     const baseWord: IOcrWord = {
@@ -16,7 +16,7 @@ describe('transformOcrWordToViewport', () => {
     };
 
     it('maps OCR pixels through the PDF viewport', () => {
-        const viewport = cast<IPdfViewport>({convertToViewportPoint: vi.fn((x: number, y: number) => [x + 10, y + 20])});
+        const viewport = cast<IPdfViewport>({ convertToViewportPoint: vi.fn((x: number, y: number) => [x + 10, y + 20]) });
 
         expect(
             transformOcrWordToViewport(

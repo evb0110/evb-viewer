@@ -1,6 +1,6 @@
-import type {IFailurePresentation} from '@app/composables/useFailureToast';
-import type {ILiveDiagnosticLease} from '@app/utils/failureReporter';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
+import type { IFailurePresentation } from '@app/composables/useFailureToast';
+import type { ILiveDiagnosticLease } from '@app/utils/failureReporter';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
 
 export interface IRuntimeErrorReport {
     id: string;

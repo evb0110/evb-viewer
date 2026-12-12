@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {isAgentWorkspaceSnapshot} from '@contracts/isAgentWorkspaceSnapshot';
+import { describe, expect, it } from 'vitest';
+import { isAgentWorkspaceSnapshot } from '@contracts/isAgentWorkspaceSnapshot';
 
 function documentFields() {
     return {

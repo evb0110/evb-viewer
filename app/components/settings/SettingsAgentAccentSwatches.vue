@@ -9,7 +9,7 @@
             :key="swatch"
             type="button"
             class="accent-swatch"
-            :style="{backgroundColor: swatch}"
+            :style="{ backgroundColor: swatch }"
             :aria-label="swatch"
             :aria-pressed="selectedColor === swatch"
             @click="emit('select', swatch)"
@@ -18,15 +18,15 @@
 </template>
 
 <script setup lang="ts">
-import {useTypedI18n} from '@app/composables/useTypedI18n';
+import { useTypedI18n } from '@app/composables/useTypedI18n';
 
-const {selectedColor, swatches = ['#2563eb', '#0891b2', '#059669', '#d97706', '#dc2626', '#7c3aed', '#db2777', '#475569']} = defineProps<{
+const { selectedColor, swatches = ['#2563eb', '#0891b2', '#059669', '#d97706', '#dc2626', '#7c3aed', '#db2777', '#475569'] } = defineProps<{
     selectedColor: string | undefined;
     swatches?: readonly string[];
 }>();
 
-const emit = defineEmits<{select: [color: string]}>();
-const {t} = useTypedI18n();
+const emit = defineEmits<{ select: [color: string] }>();
+const { t } = useTypedI18n();
 </script>
 
 <style scoped>

@@ -1,6 +1,6 @@
-import type {IPdfRenderTask, TPdfPageRenderOptions} from '@app/types/pdfDocument';
-import {PDF_PAGE_IMAGE_MAX_PIXELS, type TPdfPageImageResult, type TPdfPageTileRequest} from '@contracts/pdfPageImage';
-import {awaitWithAbort} from '@app/utils/asyncHelpers';
+import type { IPdfRenderTask, TPdfPageRenderOptions } from '@app/types/pdfDocument';
+import { PDF_PAGE_IMAGE_MAX_PIXELS, type TPdfPageImageResult, type TPdfPageTileRequest } from '@contracts/pdfPageImage';
+import { awaitWithAbort } from '@app/utils/asyncHelpers';
 
 export type TPdfTileReader = (request: TPdfPageTileRequest, signal: AbortSignal, multiRegion?: boolean) => Promise<TPdfPageImageResult>;
 type TMatrix = TPdfPageTileRequest['matrix'];
@@ -37,7 +37,7 @@ function captureEdits(plan: TPdfPageRenderOptions['nativeAnnotationAppearance'])
     return {
         documents: pdfs.map(encodeDocument),
         entries: plan.annotations.map((entry) =>
-            'appearanceIndex' in entry ? {...entry, appearanceDocument: entry.appearanceDocument ?? 0} : {...entry},
+            'appearanceIndex' in entry ? { ...entry, appearanceDocument: entry.appearanceDocument ?? 0 } : { ...entry },
         ),
     };
 }
@@ -54,7 +54,7 @@ export function renderPdfPageTiles(
     const signal = AbortSignal.any([lifetime, cancelled.signal]);
     const hiddenAnnotationIds = options.hiddenAnnotationIds ? Array.from(options.hiddenAnnotationIds) : undefined;
     const intent = options.annotationMode === 0 ? 'none' : options.intent === 'print' ? 'print' : 'display';
-    const {box, layerPolicy, rasterTarget} = options;
+    const { box, layerPolicy, rasterTarget } = options;
     const layerIntent = intent === 'none' && options.intent === 'print' ? 'print' : undefined;
     const viewport = options.viewport.transform;
     const matrix = options.transform ? concat(options.transform, viewport) : ([...viewport] as TMatrix);
@@ -67,7 +67,7 @@ export function renderPdfPageTiles(
         if (!target) {
             throw new Error('PDF rendering requires a 2D canvas or raster target');
         }
-        const {width, height} = target;
+        const { width, height } = target;
         if (!(width > 0 && height > 0)) {
             return;
         }
@@ -92,13 +92,13 @@ export function renderPdfPageTiles(
                     matrix: [matrix[0], matrix[1], matrix[2], matrix[3], matrix[4] - x, matrix[5] - y],
                     opaque: true,
                     intent,
-                    ...(layerPolicy ? {layerPolicy} : {}),
-                    ...(layerIntent ? {layerIntent} : {}),
-                    ...(box ? {box} : {}),
-                    ...(hiddenAnnotationIds?.length ? {hiddenAnnotationIds} : {}),
-                    ...(edits ? {edits} : {}),
+                    ...(layerPolicy ? { layerPolicy } : {}),
+                    ...(layerIntent ? { layerIntent } : {}),
+                    ...(box ? { box } : {}),
+                    ...(hiddenAnnotationIds?.length ? { hiddenAnnotationIds } : {}),
+                    ...(edits ? { edits } : {}),
                 };
-                const {pixels} = await awaitWithAbort(read(request, signal, multiRegion), signal);
+                const { pixels } = await awaitWithAbort(read(request, signal, multiRegion), signal);
                 signal.throwIfAborted();
                 if (!pixels || !(pixels.buffer instanceof ArrayBuffer) || pixels.length !== request.width * request.height * 4) {
                     throw new Error('Incomplete PDF page tile');

@@ -1,7 +1,7 @@
-import {execFile} from 'node:child_process';
-import {basename, resolve} from 'node:path';
-import {promisify} from 'node:util';
-import {beforeAll, describe, expect, it} from 'vitest';
+import { execFile } from 'node:child_process';
+import { basename, resolve } from 'node:path';
+import { promisify } from 'node:util';
+import { beforeAll, describe, expect, it } from 'vitest';
 import {
     expandElectronE2ELaneMatrix,
     listRequiredElectronE2ELanes,
@@ -74,21 +74,21 @@ const exec = promisify(execFile);
 async function listCasesForProjects(projects: readonly string[], args: string[]) {
     const vitest = resolve(process.cwd(), 'node_modules/vitest/vitest.mjs');
     const projectArgs = projects.flatMap((project) => ['--project', project]);
-    const {stdout} = await exec(process.execPath, [vitest, 'list', ...projectArgs, ...args, '--json']);
+    const { stdout } = await exec(process.execPath, [vitest, 'list', ...projectArgs, ...args, '--json']);
     return JSON.parse(stdout) as ICollectedCase[];
 }
 
 const SHARDED_LANES = [
-    {lane: 'e2e-annotations', maxGapSeconds: 8, maxShardSeconds: 130},
-    {lane: 'e2e-drawing', maxGapSeconds: 2, maxShardSeconds: 107},
-    {lane: 'e2e-save', maxGapSeconds: 2, maxShardSeconds: 116},
-    {lane: 'e2e-scan-cleanup', maxGapSeconds: 2, maxShardSeconds: 120},
+    { lane: 'e2e-annotations', maxGapSeconds: 8, maxShardSeconds: 130 },
+    { lane: 'e2e-drawing', maxGapSeconds: 2, maxShardSeconds: 107 },
+    { lane: 'e2e-save', maxGapSeconds: 2, maxShardSeconds: 116 },
+    { lane: 'e2e-scan-cleanup', maxGapSeconds: 2, maxShardSeconds: 120 },
 ] as const;
 
 async function runWithConcurrency<T>(tasks: readonly (() => Promise<T>)[], concurrency: number): Promise<T[]> {
     const results = new Array<T>(tasks.length);
     let nextIndex = 0;
-    const workers = Array.from({length: Math.min(concurrency, tasks.length)}, async () => {
+    const workers = Array.from({ length: Math.min(concurrency, tasks.length) }, async () => {
         while (nextIndex < tasks.length) {
             const index = nextIndex;
             nextIndex += 1;
@@ -100,14 +100,14 @@ async function runWithConcurrency<T>(tasks: readonly (() => Promise<T>)[], concu
 }
 
 function twoWorkerSeconds(cases: ICollectedCase[]) {
-    const casesByFile = Map.groupBy(cases, ({file}) => basename(file, '.e2e.test.ts'));
+    const casesByFile = Map.groupBy(cases, ({ file }) => basename(file, '.e2e.test.ts'));
     const durations = [...casesByFile].map(([file, collected]) => {
         const duration = fileSeconds[file] ?? 0;
         const movedCases = movedCaseSecondsByFile[file];
         if (!movedCases) {
             return duration;
         }
-        const caseTimes = collected.map(({name}) => movedCases[name.split(' > ').at(-1)!]);
+        const caseTimes = collected.map(({ name }) => movedCases[name.split(' > ').at(-1)!]);
         const movedSeconds = caseTimes.reduce<number>((sum, time) => sum + (time ?? 0), 0);
         const measuredMovedTotal = Object.values(movedCases).reduce((sum, time) => sum + time, 0);
         return movedSeconds + (caseTimes.includes(undefined) ? duration - measuredMovedTotal : 0);
@@ -121,25 +121,25 @@ function twoWorkerSeconds(cases: ICollectedCase[]) {
 }
 
 describe('Electron E2E lane shards', () => {
-    const collectedByLane = new Map<string, {full: ICollectedCase[]; first: ICollectedCase[]; second: ICollectedCase[]}>();
+    const collectedByLane = new Map<string, { full: ICollectedCase[]; first: ICollectedCase[]; second: ICollectedCase[] }>();
 
     beforeAll(async () => {
-        const laneNames = SHARDED_LANES.map(({lane}) => lane);
+        const laneNames = SHARDED_LANES.map(({ lane }) => lane);
         // Batch all 4 full lane listings into one Vitest cold start and collect the 8 shard
         // listings with bounded concurrency instead of 12 sequential Vitest startups.
-        const tasks: Array<() => Promise<{key: string; cases: ICollectedCase[]}>> = [
-            async () => ({key: 'full', cases: await listCasesForProjects(laneNames, [])}),
+        const tasks: Array<() => Promise<{ key: string; cases: ICollectedCase[] }>> = [
+            async () => ({ key: 'full', cases: await listCasesForProjects(laneNames, []) }),
             ...laneNames.flatMap((lane) => [
-                async () => ({key: `${lane}:1`, cases: await listCasesForProjects([lane], resolveElectronE2EShardArguments(lane, '1'))}),
-                async () => ({key: `${lane}:2`, cases: await listCasesForProjects([lane], resolveElectronE2EShardArguments(lane, '2'))}),
+                async () => ({ key: `${lane}:1`, cases: await listCasesForProjects([lane], resolveElectronE2EShardArguments(lane, '1')) }),
+                async () => ({ key: `${lane}:2`, cases: await listCasesForProjects([lane], resolveElectronE2EShardArguments(lane, '2')) }),
             ]),
         ];
         const results = await runWithConcurrency(tasks, 4);
-        const byKey = new Map(results.map(({key, cases}) => [key, cases]));
+        const byKey = new Map(results.map(({ key, cases }) => [key, cases]));
         const allFull = byKey.get('full') ?? [];
         for (const lane of laneNames) {
             collectedByLane.set(lane, {
-                full: allFull.filter(({projectName}) => projectName === lane),
+                full: allFull.filter(({ projectName }) => projectName === lane),
                 first: byKey.get(`${lane}:1`) ?? [],
                 second: byKey.get(`${lane}:2`) ?? [],
             });
@@ -148,9 +148,9 @@ describe('Electron E2E lane shards', () => {
 
     it.each(SHARDED_LANES)(
         'partitions every collected $lane case and balances the measured files',
-        ({lane, maxGapSeconds, maxShardSeconds}) => {
-            const {full, first, second} = collectedByLane.get(lane)!;
-            const caseIds = (cases: ICollectedCase[]) => cases.map(({file, name}) => `${file}:${name}`).sort();
+        ({ lane, maxGapSeconds, maxShardSeconds }) => {
+            const { full, first, second } = collectedByLane.get(lane)!;
+            const caseIds = (cases: ICollectedCase[]) => cases.map(({ file, name }) => `${file}:${name}`).sort();
             expect(first.length).toBeGreaterThan(0);
             expect(second.length).toBeGreaterThan(0);
             expect(caseIds([...first, ...second])).toEqual(caseIds(full));
@@ -161,7 +161,7 @@ describe('Electron E2E lane shards', () => {
             expect(Math.abs(firstSeconds - secondSeconds)).toBeLessThanOrEqual(maxGapSeconds);
             expect(Math.max(firstSeconds, secondSeconds)).toBeLessThanOrEqual(maxShardSeconds);
 
-            const files = (cases: ICollectedCase[]) => cases.map(({file}) => basename(file, '.e2e.test.ts'));
+            const files = (cases: ICollectedCase[]) => cases.map(({ file }) => basename(file, '.e2e.test.ts'));
             if (lane === 'e2e-scan-cleanup') {
                 expect(files(first)).toContain('scanCleanupInkPlacement');
                 expect(files(second)).toContain('scanCleanupBornDigitalSpreads');
@@ -184,7 +184,7 @@ describe('Electron E2E lane shards', () => {
     });
 
     it('packs all required Electron E2E lanes into 6 duration-balanced cross-lane shards with 100% case coverage and isolated packages', async () => {
-        const requiredLanes = listRequiredElectronE2ELanes().map(({name}) => name);
+        const requiredLanes = listRequiredElectronE2ELanes().map(({ name }) => name);
         const plan = planElectronE2EShards(requiredLanes);
         expect(plan).toHaveLength(6);
 
@@ -226,7 +226,7 @@ describe('Electron E2E lane shards', () => {
             ],
             4,
         );
-        const caseId = ({file, name}: ICollectedCase) => `${file}:${name}`;
+        const caseId = ({ file, name }: ICollectedCase) => `${file}:${name}`;
         const combined = shardCaseLists.flat();
         expect(combined.map(caseId).sort()).toEqual(fullCases!.map(caseId).sort());
         expect(new Set(combined.map(caseId)).size).toBe(fullCases!.length);

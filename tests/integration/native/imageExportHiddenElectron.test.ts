@@ -1,17 +1,17 @@
-import {spawnSync} from 'node:child_process';
-import {existsSync, readFileSync} from 'node:fs';
-import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import esbuild from 'esbuild';
-import {desktopWasmDefines} from '@scripts/desktopWasmManifest.mjs';
-import {copyBuiltImageCombineWorkers} from '@tests/helpers/stageImageCombineWorkers';
+import { desktopWasmDefines } from '@scripts/desktopWasmManifest.mjs';
+import { copyBuiltImageCombineWorkers } from '@tests/helpers/stageImageCombineWorkers';
 
-import {PDFDocument, rgb} from 'pdf-lib';
+import { PDFDocument, rgb } from 'pdf-lib';
 import UTIF from 'utif';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {tryResolvePdfImageCombineHostWasmPath} from '@node-runtime/pdfImageCombineHostWasmRunner';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
+import { tryResolvePdfImageCombineHostWasmPath } from '@node-runtime/pdfImageCombineHostWasmRunner';
 
 import {
     buildElectronExecutablePath,
@@ -66,9 +66,9 @@ async function buildColoredMultiPageFixture(outputPath: string, pageCount: numbe
     for (let i = 0; i < pageCount; i += 1) {
         const page = pdf.addPage([72, 72]);
         const [r, g, b] = palette[i % palette.length]!;
-        page.drawRectangle({x: 0, y: 0, width: 72, height: 72, color: rgb(r, g, b)});
+        page.drawRectangle({ x: 0, y: 0, width: 72, height: 72, color: rgb(r, g, b) });
     }
-    await writeFile(outputPath, await pdf.save({useObjectStreams: false}));
+    await writeFile(outputPath, await pdf.save({ useObjectStreams: false }));
 }
 function buildElectronHarnessSource() {
     return `
@@ -339,12 +339,12 @@ async function ensureHarnessPrepared(): Promise<IPreparedHarness> {
         return preparedHarness;
     }
     const devkitTmp = join(REPO_ROOT, '.devkit', 'tmp');
-    await mkdir(devkitTmp, {recursive: true});
+    await mkdir(devkitTmp, { recursive: true });
     const workRootDir = await mkdtemp(join(devkitTmp, 'p209-image-export-'));
     const fixturesDir = join(workRootDir, 'fixtures');
     const outputsDir = join(workRootDir, 'outputs');
     const oracleDir = join(workRootDir, 'oracle');
-    await Promise.all([mkdir(fixturesDir, {recursive: true}), mkdir(outputsDir, {recursive: true}), mkdir(oracleDir, {recursive: true})]);
+    await Promise.all([mkdir(fixturesDir, { recursive: true }), mkdir(outputsDir, { recursive: true }), mkdir(oracleDir, { recursive: true })]);
 
     const multiPageFixturePath = join(fixturesDir, 'multi-page.pdf');
     const splitTiffFixturePath = join(fixturesDir, 'split-26-pages.pdf');
@@ -378,13 +378,13 @@ async function ensureHarnessPrepared(): Promise<IPreparedHarness> {
             {
                 name: 'observe-native-commands',
                 setup(build) {
-                    build.onResolve({filter: /runNativeToolCommand(\.ts)?$/}, (resolveArgs) => {
+                    build.onResolve({ filter: /runNativeToolCommand(\.ts)?$/ }, (resolveArgs) => {
                         if (resolveArgs.namespace === 'observe-native-tool') {
-                            return {path: runNativeToolCommandPath};
+                            return { path: runNativeToolCommandPath };
                         }
-                        return {path: runNativeToolCommandPath, namespace: 'observe-native-tool'};
+                        return { path: runNativeToolCommandPath, namespace: 'observe-native-tool' };
                     });
-                    build.onLoad({filter: /.*/, namespace: 'observe-native-tool'}, () => ({
+                    build.onLoad({ filter: /.*/, namespace: 'observe-native-tool' }, () => ({
                         contents: `
                             import * as actual from ${JSON.stringify(runNativeToolCommandPath)};
                             export * from ${JSON.stringify(runNativeToolCommandPath)};
@@ -397,13 +397,13 @@ async function ensureHarnessPrepared(): Promise<IPreparedHarness> {
                         loader: 'js',
                     }));
 
-                    build.onResolve({filter: /runNativeCommand(\.ts)?$/}, (resolveArgs) => {
+                    build.onResolve({ filter: /runNativeCommand(\.ts)?$/ }, (resolveArgs) => {
                         if (resolveArgs.namespace === 'observe-native-cmd') {
-                            return {path: runNativeCommandPath};
+                            return { path: runNativeCommandPath };
                         }
-                        return {path: runNativeCommandPath, namespace: 'observe-native-cmd'};
+                        return { path: runNativeCommandPath, namespace: 'observe-native-cmd' };
                     });
-                    build.onLoad({filter: /.*/, namespace: 'observe-native-cmd'}, () => ({
+                    build.onLoad({ filter: /.*/, namespace: 'observe-native-cmd' }, () => ({
                         contents: `
                             import * as actual from ${JSON.stringify(runNativeCommandPath)};
                             export * from ${JSON.stringify(runNativeCommandPath)};
@@ -416,13 +416,13 @@ async function ensureHarnessPrepared(): Promise<IPreparedHarness> {
                         loader: 'js',
                     }));
 
-                    build.onResolve({filter: /pdfRasterHost(\.ts)?$/}, (resolveArgs) => {
+                    build.onResolve({ filter: /pdfRasterHost(\.ts)?$/ }, (resolveArgs) => {
                         if (resolveArgs.namespace === 'observe-raster-host') {
-                            return {path: pdfRasterHostPath};
+                            return { path: pdfRasterHostPath };
                         }
-                        return {path: pdfRasterHostPath, namespace: 'observe-raster-host'};
+                        return { path: pdfRasterHostPath, namespace: 'observe-raster-host' };
                     });
-                    build.onLoad({filter: /.*/, namespace: 'observe-raster-host'}, () => ({
+                    build.onLoad({ filter: /.*/, namespace: 'observe-raster-host' }, () => ({
                         contents: `
                             import * as actual from ${JSON.stringify(pdfRasterHostPath)};
                             export * from ${JSON.stringify(pdfRasterHostPath)};
@@ -451,13 +451,13 @@ async function ensureHarnessPrepared(): Promise<IPreparedHarness> {
                         loader: 'js',
                     }));
 
-                    build.onResolve({filter: /pdfImageCombineHostClient(\.ts)?$/}, (resolveArgs) => {
+                    build.onResolve({ filter: /pdfImageCombineHostClient(\.ts)?$/ }, (resolveArgs) => {
                         if (resolveArgs.namespace === 'observe-host-wasm') {
-                            return {path: hostWasmClientPath};
+                            return { path: hostWasmClientPath };
                         }
-                        return {path: hostWasmClientPath, namespace: 'observe-host-wasm'};
+                        return { path: hostWasmClientPath, namespace: 'observe-host-wasm' };
                     });
-                    build.onLoad({filter: /.*/, namespace: 'observe-host-wasm'}, () => ({
+                    build.onLoad({ filter: /.*/, namespace: 'observe-host-wasm' }, () => ({
                         contents: `
                             import * as actual from ${JSON.stringify(hostWasmClientPath)};
                             export * from ${JSON.stringify(hostWasmClientPath)};
@@ -478,13 +478,13 @@ async function ensureHarnessPrepared(): Promise<IPreparedHarness> {
                         loader: 'js',
                     }));
 
-                    build.onResolve({filter: /atomicReplace(\.ts)?$/}, (resolveArgs) => {
+                    build.onResolve({ filter: /atomicReplace(\.ts)?$/ }, (resolveArgs) => {
                         if (resolveArgs.namespace === 'observe-atomic-replace') {
-                            return {path: atomicReplacePath};
+                            return { path: atomicReplacePath };
                         }
-                        return {path: atomicReplacePath, namespace: 'observe-atomic-replace'};
+                        return { path: atomicReplacePath, namespace: 'observe-atomic-replace' };
                     });
-                    build.onLoad({filter: /.*/, namespace: 'observe-atomic-replace'}, () => ({
+                    build.onLoad({ filter: /.*/, namespace: 'observe-atomic-replace' }, () => ({
                         contents: `
                             import * as actual from ${JSON.stringify(atomicReplacePath)};
                             export * from ${JSON.stringify(atomicReplacePath)};
@@ -523,7 +523,7 @@ async function ensureHarnessPrepared(): Promise<IPreparedHarness> {
         command = hidden.executablePath;
         baseArgs = [];
     } else {
-        const electronBin = buildElectronExecutablePath({rootDir: REPO_ROOT});
+        const electronBin = buildElectronExecutablePath({ rootDir: REPO_ROOT });
         const linuxSandboxArgs = process.platform === 'linux' ? ['--no-sandbox', '--disable-setuid-sandbox'] : [];
         if (process.platform === 'linux' && !process.env.DISPLAY) {
             command = 'xvfb-run';
@@ -558,7 +558,7 @@ async function runHarnessSlice(mode: THarnessMode): Promise<IHarnessOutput> {
     const userDataDir = join(sliceRoot, 'electron-user-data');
     const inputJsonPath = join(sliceRoot, 'harness-input.json');
     const outputJsonPath = join(sliceRoot, 'harness-output.json');
-    await Promise.all([mkdir(sliceRoot, {recursive: true}), mkdir(sliceOutputDir, {recursive: true})]);
+    await Promise.all([mkdir(sliceRoot, { recursive: true }), mkdir(sliceOutputDir, { recursive: true })]);
     const input: IHarnessInput = {
         ...prep.baseInput,
         mode,
@@ -567,7 +567,7 @@ async function runHarnessSlice(mode: THarnessMode): Promise<IHarnessOutput> {
     await writeFile(inputJsonPath, JSON.stringify(input, null, 2), 'utf8');
 
     const pageOpsPath = resolveNativePageOpsPath();
-    const hostCombineWasmPath = tryResolvePdfImageCombineHostWasmPath({projectRoot: REPO_ROOT});
+    const hostCombineWasmPath = tryResolvePdfImageCombineHostWasmPath({ projectRoot: REPO_ROOT });
     const run = spawnSync(prep.command, [...prep.baseArgs, `--user-data-dir=${userDataDir}`, prep.appPath], {
         cwd: REPO_ROOT,
         env: {
@@ -576,8 +576,8 @@ async function runHarnessSlice(mode: THarnessMode): Promise<IHarnessOutput> {
             EVB_AUTOMATION_HIDE_WINDOW: '1',
             EVB_AUTOMATION_USER_DATA_DIR: userDataDir,
             EVB_APP_STATE_DIR: appStateDir,
-            ...(pageOpsPath ? {EVB_PDF_PAGE_OPS_PATH: pageOpsPath} : {}),
-            ...(hostCombineWasmPath ? {EVB_PDF_IMAGE_COMBINE_HOST_WASM_PATH: hostCombineWasmPath} : {}),
+            ...(pageOpsPath ? { EVB_PDF_PAGE_OPS_PATH: pageOpsPath } : {}),
+            ...(hostCombineWasmPath ? { EVB_PDF_IMAGE_COMBINE_HOST_WASM_PATH: hostCombineWasmPath } : {}),
             EVB_P209_HARNESS_INPUT: inputJsonPath,
             EVB_P209_HARNESS_OUTPUT: outputJsonPath,
         },
@@ -598,7 +598,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
     if (preparedHarness?.workRoot) {
-        await rm(preparedHarness.workRoot, {recursive: true, force: true}).catch(() => undefined);
+        await rm(preparedHarness.workRoot, { recursive: true, force: true }).catch(() => undefined);
     }
 });
 

@@ -1,7 +1,7 @@
-import {describe, expect, it} from 'vitest';
-import {resolvePreviewProcessingDpi, resolvePreviewRasterPlan, resolveScanCleanupAnalysisDpi} from '@evb/scan-cleanup/core/detection';
-import {resolveScanCleanupRasterRenderLimits, SCAN_CLEANUP_RASTER_MAX_PIXELS} from '@evb/scan-cleanup/core/rasterValidation';
-import type {IPdfPageSize} from '@evb/scan-cleanup/core/types';
+import { describe, expect, it } from 'vitest';
+import { resolvePreviewProcessingDpi, resolvePreviewRasterPlan, resolveScanCleanupAnalysisDpi } from '@evb/scan-cleanup/core/detection';
+import { resolveScanCleanupRasterRenderLimits, SCAN_CLEANUP_RASTER_MAX_PIXELS } from '@evb/scan-cleanup/core/rasterValidation';
+import type { IPdfPageSize } from '@evb/scan-cleanup/core/types';
 
 function cropPage(pageNumber: number, widthPoints: number, heightPoints: number): IPdfPageSize {
     return {

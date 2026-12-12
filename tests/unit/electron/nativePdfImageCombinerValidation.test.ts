@@ -1,7 +1,7 @@
-import {EventEmitter} from 'node:events';
-import {resolve} from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
+import { EventEmitter } from 'node:events';
+import { resolve } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
 
 const mocks = vi.hoisted(() => {
     return {
@@ -33,8 +33,8 @@ class MockProcess extends EventEmitter {
     readonly kill = vi.fn();
 }
 
-vi.mock('child_process', () => ({spawn: mocks.spawn}));
-vi.mock('@electron/utils/appTempDir', () => ({getAppTempDir: () => '/tmp'}));
+vi.mock('child_process', () => ({ spawn: mocks.spawn }));
+vi.mock('@electron/utils/appTempDir', () => ({ getAppTempDir: () => '/tmp' }));
 vi.mock(import('@electron/utils/processIdentity'), async (importOriginal) => ({
     ...(await importOriginal()),
     getOwnStartTime: async () => null,
@@ -79,7 +79,7 @@ vi.mock('@electron/utils/nativeChildProcess', () => ({
             ...options,
             detached: true,
         }),
-    getNativeChildProcessPid: (proc: {pid?: number}) => Promise.resolve(proc.pid ?? null),
+    getNativeChildProcessPid: (proc: { pid?: number }) => Promise.resolve(proc.pid ?? null),
     getNativeChildProcessTerminationProof: () => undefined,
     terminateDetachedChildProcess: mocks.terminateDetachedChildProcess,
 }));
@@ -119,7 +119,7 @@ describe('host-I/O WASM PDF image combiner output validation', () => {
                 close: vi.fn(async () => undefined),
             };
         });
-        mocks.runHostCombine.mockImplementation(async (options: {outputPath: string; inputPaths?: readonly string[]}) => ({
+        mocks.runHostCombine.mockImplementation(async (options: { outputPath: string; inputPaths?: readonly string[] }) => ({
             outputPath: options.outputPath,
             bytesWritten: mocks.openData.byteLength,
             pageCount: options.inputPaths?.length ?? 1,
@@ -143,14 +143,14 @@ describe('host-I/O WASM PDF image combiner output validation', () => {
     it('rejects when combiner output bytes are not a PDF in enabled test mode', async () => {
         mocks.openData = Buffer.from('not a pdf');
         mocks.readFile.mockResolvedValueOnce(Buffer.from('not a pdf'));
-        const {tryBuildOptimizedPdfWithNativeImageCombiner} = await import('@electron/image/tryCreatePdfWithNativeImageCombiner');
+        const { tryBuildOptimizedPdfWithNativeImageCombiner } = await import('@electron/image/tryCreatePdfWithNativeImageCombiner');
 
         await expect(tryBuildOptimizedPdfWithNativeImageCombiner(['/tmp/input.ppm'], 300)).rejects.toThrow(
             'Native image PDF combine fallback is not allowed in tests',
         );
 
         const outputPath = expect.stringMatching(/^[\\/]tmp[\\/]pdfExport-scope-image-combine-test[\\/].+\.pdf$/u);
-        expect(mocks.warn).toHaveBeenCalledWith('Native image PDF combine produced invalid PDF output', {outputPath});
+        expect(mocks.warn).toHaveBeenCalledWith('Native image PDF combine produced invalid PDF output', { outputPath });
         expect(mocks.rm).toHaveBeenCalledWith(outputPath, {
             force: true,
         });
@@ -167,7 +167,7 @@ describe('host-I/O WASM PDF image combiner output validation', () => {
             'worker was not proven dead within 3000ms',
         );
         mocks.runHostCombine.mockImplementationOnce(
-            async (options: {signal?: AbortSignal; onTerminationProof?: (proof: Promise<boolean>) => void}) => {
+            async (options: { signal?: AbortSignal; onTerminationProof?: (proof: Promise<boolean>) => void }) => {
                 await new Promise((_resolve, reject) => {
                     options.signal?.addEventListener(
                         'abort',
@@ -175,16 +175,16 @@ describe('host-I/O WASM PDF image combiner output validation', () => {
                             options.onTerminationProof?.(termination.promise);
                             reject(unproven);
                         },
-                        {once: true},
+                        { once: true },
                     );
                 });
             },
         );
-        const {tryBuildOptimizedPdfWithNativeImageCombiner} = await import('@electron/image/tryCreatePdfWithNativeImageCombiner');
-        const {getUnprovenNativeTerminationDetail} = await import('@electron/utils/nativeTerminationProof');
+        const { tryBuildOptimizedPdfWithNativeImageCombiner } = await import('@electron/image/tryCreatePdfWithNativeImageCombiner');
+        const { getUnprovenNativeTerminationDetail } = await import('@electron/utils/nativeTerminationProof');
         const controller = new AbortController();
 
-        const pending = tryBuildOptimizedPdfWithNativeImageCombiner(['/tmp/input.ppm'], 300, undefined, {signal: controller.signal});
+        const pending = tryBuildOptimizedPdfWithNativeImageCombiner(['/tmp/input.ppm'], 300, undefined, { signal: controller.signal });
         const result = pending.catch((caught: unknown) => caught);
         await vi.waitFor(() => {
             expect(mocks.runHostCombine).toHaveBeenCalled();
@@ -232,7 +232,7 @@ describe('host-I/O WASM PDF image combiner output validation', () => {
                 close: vi.fn(async () => undefined),
             };
         });
-        const {tryWritePdfWithNativeImageCombiner} = await import('@electron/image/tryCreatePdfWithNativeImageCombiner');
+        const { tryWritePdfWithNativeImageCombiner } = await import('@electron/image/tryCreatePdfWithNativeImageCombiner');
 
         await expect(
             tryWritePdfWithNativeImageCombiner(['/tmp/input.jpg'], '/tmp/output.pdf', {
@@ -283,7 +283,7 @@ describe('host-I/O WASM PDF image combiner output validation', () => {
                 close: vi.fn(async () => undefined),
             };
         });
-        const {tryBuildOptimizedPdfWithNativeImageCombiner, tryWritePdfWithNativeImageCombiner} =
+        const { tryBuildOptimizedPdfWithNativeImageCombiner, tryWritePdfWithNativeImageCombiner } =
             await import('@electron/image/tryCreatePdfWithNativeImageCombiner');
 
         await expect(tryBuildOptimizedPdfWithNativeImageCombiner(['/tmp/input.ppm'], 300)).rejects.toMatchObject({
@@ -295,6 +295,6 @@ describe('host-I/O WASM PDF image combiner output validation', () => {
             name: 'SerializableError',
         });
         expect(mocks.readFile).not.toHaveBeenCalled();
-        expect(mocks.rm).toHaveBeenCalledWith('/tmp/output.pdf', {force: true});
+        expect(mocks.rm).toHaveBeenCalledWith('/tmp/output.pdf', { force: true });
     });
 });

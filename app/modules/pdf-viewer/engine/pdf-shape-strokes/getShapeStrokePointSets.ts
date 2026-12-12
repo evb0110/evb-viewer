@@ -1,4 +1,4 @@
-import type {IShapeAnnotation} from '@app/types/annotations';
+import type { IShapeAnnotation } from '@app/types/annotations';
 
 export function getShapeStrokePointSets(shape: Pick<IShapeAnnotation, 'points' | 'strokes'>) {
     if (shape.strokes && shape.strokes.length > 0) {

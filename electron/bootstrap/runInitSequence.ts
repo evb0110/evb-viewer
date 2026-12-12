@@ -1,19 +1,19 @@
-import type {ILogger} from '@electron/utils/createLogger';
-import {BrowserWindow} from 'electron';
-import type {App, IpcMainEvent, WebContents} from 'electron';
-import {config} from '@electron/config';
-import {getErrorMessage} from '@electron/utils/error';
-import type {IAppUpdateStatus} from '@contracts/updatesPlatformFeature';
-import type {TRendererReportedStartupPhase, TRendererStartupPhase} from '@contracts/windowTabsPlatformFeature';
-import type {ISettingsData} from '@contracts/shared';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {PACKAGED_STARTUP_READY_MARKER} from '@contracts/packagedStartupReadyMarker';
-import {isSecondInstanceLaunch, type ISecondInstanceLaunch} from '@contracts/secondInstanceLaunch';
-import {resolveApplicationVersion} from '@electron/appVersion';
-import {runtimeConfig} from '@electron/runtimeConfig';
-import {setNativeWindowCloseCancelHandler} from '@electron/window';
-import {resetWindowStartupPhase} from '@electron/window/rendererReady';
-import {onWindowClosed} from '@electron/window/onWindowClosed';
+import type { ILogger } from '@electron/utils/createLogger';
+import { BrowserWindow } from 'electron';
+import type { App, IpcMainEvent, WebContents } from 'electron';
+import { config } from '@electron/config';
+import { getErrorMessage } from '@electron/utils/error';
+import type { IAppUpdateStatus } from '@contracts/updatesPlatformFeature';
+import type { TRendererReportedStartupPhase, TRendererStartupPhase } from '@contracts/windowTabsPlatformFeature';
+import type { ISettingsData } from '@contracts/shared';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { PACKAGED_STARTUP_READY_MARKER } from '@contracts/packagedStartupReadyMarker';
+import { isSecondInstanceLaunch, type ISecondInstanceLaunch } from '@contracts/secondInstanceLaunch';
+import { resolveApplicationVersion } from '@electron/appVersion';
+import { runtimeConfig } from '@electron/runtimeConfig';
+import { setNativeWindowCloseCancelHandler } from '@electron/window';
+import { resetWindowStartupPhase } from '@electron/window/rendererReady';
+import { onWindowClosed } from '@electron/window/onWindowClosed';
 import {
     getStartupBackgroundAbortSignal,
     getStartupWorkProfile,
@@ -26,14 +26,14 @@ interface IShutdownCoordinator {
     isGracefulQuitInProgress(): boolean;
     isQuittingAfterCleanup(): boolean;
     isFatalShutdownInProgress(): boolean;
-    requestGracefulQuit(options?: {afterCleanup?: () => void | Promise<void>}): void;
+    requestGracefulQuit(options?: { afterCleanup?: () => void | Promise<void> }): void;
 }
 
 interface IExternalOpenManager {
     queueOpenRequestFromArgs(args: string[], workingDirectory: string): void;
     requestMainWindowForExternalOpen(): void;
     scheduleFlushPendingFiles(): void;
-    claimPendingOpenPaths(options?: {shouldCommit?: () => boolean}): Promise<string[]>;
+    claimPendingOpenPaths(options?: { shouldCommit?: () => boolean }): Promise<string[]>;
     acknowledgeClaimedOpenPaths(failedPaths: string[]): void;
     markAppReady(): void;
     markBootstrapReady(): void;
@@ -76,10 +76,10 @@ export interface IRunInitSequenceOptions {
     allowOpenPaths(paths: string[], webContents: WebContents): void;
     attachHostEnvironmentToWindow(window: BrowserWindow): void;
     broadcastUpdateStatus(status: IAppUpdateStatus): void;
-    cleanupStaleWorkingCopyDirectories(): Promise<{removedDirectories: number}>;
+    cleanupStaleWorkingCopyDirectories(): Promise<{ removedDirectories: number }>;
     cleanupStaleAppTempNamespaces?: () => Promise<number>;
     reapOrphanedManagedNativeProcesses?: () => Promise<unknown>;
-    createWindow(options?: {showStartupPlaceholder?: boolean; waitForInitialRendererReady?: boolean}): Promise<BrowserWindow>;
+    createWindow(options?: { showStartupPlaceholder?: boolean; waitForInitialRendererReady?: boolean }): Promise<BrowserWindow>;
     createAdditionalWindow?: () => Promise<BrowserWindow>;
     devDockBadgeText: string;
     devDockIconPath: string;
@@ -111,7 +111,7 @@ export interface IRunInitSequenceOptions {
     setupAppProtocolHandler(): void;
     setupMenu(): void;
     updateRecentFilesMenu(): void;
-    shouldResetRendererReadyOnNavigation(options: {isMainFrame: boolean; isInPlace: boolean}): boolean;
+    shouldResetRendererReadyOnNavigation(options: { isMainFrame: boolean; isInPlace: boolean }): boolean;
     shutdownCoordinator: IShutdownCoordinator | null;
     sweepStaleDefaultAppTempPdfs(): Promise<unknown>;
     sweepStalePdfAnnotationParseArtifacts?: () => Promise<unknown>;
@@ -137,7 +137,7 @@ function bumpSenderDocumentGeneration(sender: WebContents): number {
 export function createStartupExternalOpenClaimTracker(
     options: Pick<IRunInitSequenceOptions, 'externalOpenManager' | 'logger'>,
 ): IStartupExternalOpenClaimTracker {
-    const claimsBySender = new Map<WebContents, {paths: Set<string>; releaseForegroundSlot: () => void}>();
+    const claimsBySender = new Map<WebContents, { paths: Set<string>; releaseForegroundSlot: () => void }>();
 
     function clearClaim(sender: WebContents) {
         const claim = claimsBySender.get(sender);
@@ -158,7 +158,7 @@ export function createStartupExternalOpenClaimTracker(
 
         const paths = Array.from(claim);
         options.externalOpenManager.acknowledgeClaimedOpenPaths(paths);
-        options.logger.warn('Requeued unacknowledged startup external open paths', {pathCount: paths.length, reason});
+        options.logger.warn('Requeued unacknowledged startup external open paths', { pathCount: paths.length, reason });
     }
 
     function track(sender: WebContents, paths: string[]) {
@@ -211,9 +211,9 @@ export function bootSingleInstance(
     options: Pick<
         IRunInitSequenceOptions,
         'allowMultipleAutomationSessions' | 'externalOpenManager' | 'logger' | 'onPrimaryInstanceReady'
-    > & {app: ISingleInstanceApp},
+    > & { app: ISingleInstanceApp },
 ) {
-    const {allowMultipleAutomationSessions, app, externalOpenManager, logger} = options;
+    const { allowMultipleAutomationSessions, app, externalOpenManager, logger } = options;
 
     if (!allowMultipleAutomationSessions) {
         const singleInstanceLock = app.requestSingleInstanceLock({
@@ -258,13 +258,13 @@ async function bootProtocol(options: IRunInitSequenceOptions) {
 }
 
 async function bootDevDockIcon(options: IRunInitSequenceOptions) {
-    const {app, devDockBadgeText, devDockIconPath, logger} = options;
+    const { app, devDockBadgeText, devDockIconPath, logger } = options;
 
     if (config.automation.noFocus && process.platform === 'darwin') {
         try {
             app.dock?.hide();
         } catch (error) {
-            logger.warn('Failed to hide dock before window creation in automation mode', {errorMessage: getErrorMessage(error)});
+            logger.warn('Failed to hide dock before window creation in automation mode', { errorMessage: getErrorMessage(error) });
         }
         app.hide();
     }
@@ -274,12 +274,12 @@ async function bootDevDockIcon(options: IRunInitSequenceOptions) {
     }
 
     try {
-        const {createDevDockIcon} = await import('@electron/bootstrap/createDevDockIcon');
+        const { createDevDockIcon } = await import('@electron/bootstrap/createDevDockIcon');
         const devDockIcon = createDevDockIcon(devDockIconPath);
         app.dock?.setIcon(devDockIcon ?? devDockIconPath);
         app.dock?.setBadge(devDockBadgeText);
     } catch (error) {
-        logger.warn('Failed to set dock icon', {errorMessage: getErrorMessage(error)});
+        logger.warn('Failed to set dock icon', { errorMessage: getErrorMessage(error) });
     }
 }
 
@@ -288,7 +288,7 @@ function bootAboutPanel(options: IRunInitSequenceOptions) {
     options.app.setAboutPanelOptions({
         applicationName: 'EVB Viewer',
         applicationVersion: appVersion,
-        ...(appVersion.startsWith('0.') ? {version: 'Beta'} : {}),
+        ...(appVersion.startsWith('0.') ? { version: 'Beta' } : {}),
         copyright: 'Copyright \u00A9 2026 Eugene Barsky',
         iconPath: options.aboutIconPath,
         authors: ['Eugene Barsky'],
@@ -338,7 +338,7 @@ function bootIpc(
                         code: 'MAIN_STARTUP_INITIALIZATION_FAILED',
                         cause: error,
                     },
-                    {errorMessage: getErrorMessage(error)},
+                    { errorMessage: getErrorMessage(error) },
                 );
             })
             .finally(() => {
@@ -383,7 +383,7 @@ function bootIpc(
                 getSenderDocumentGeneration(sender) === claimGeneration &&
                 getWindowFromWebContents(sender)?.id === getMainWindow()?.id;
 
-            const paths = await externalOpenManager.claimPendingOpenPaths({shouldCommit: isClaimDocumentCurrent});
+            const paths = await externalOpenManager.claimPendingOpenPaths({ shouldCommit: isClaimDocumentCurrent });
             if (paths.length === 0 || !isClaimDocumentCurrent()) {
                 return [];
             }
@@ -461,7 +461,7 @@ function createPostRendererReadyMaintenanceRunner(options: IRunInitSequenceOptio
                       run: async () => {
                           const removed = await cleanupStaleAppTempNamespaces();
                           if (removed > 0) {
-                              logger.info('Removed stale EVB app temp namespaces', {removed});
+                              logger.info('Removed stale EVB app temp namespaces', { removed });
                           }
                       },
                   },
@@ -516,7 +516,7 @@ function createPostRendererReadyMaintenanceRunner(options: IRunInitSequenceOptio
             run: async () => {
                 const result = await cleanupStaleWorkingCopyDirectories();
                 if (result.removedDirectories > 0) {
-                    logger.info('Removed stale working-copy directories', {removedDirectories: result.removedDirectories});
+                    logger.info('Removed stale working-copy directories', { removedDirectories: result.removedDirectories });
                 }
             },
         },
@@ -669,7 +669,7 @@ function bootWindowLifecycle(options: IRunInitSequenceOptions, startupExternalOp
                         code: 'MAIN_STARTUP_INITIALIZATION_FAILED',
                         cause: error,
                     },
-                    {errorMessage: getErrorMessage(error)},
+                    { errorMessage: getErrorMessage(error) },
                 );
             });
             return;
@@ -680,7 +680,7 @@ function bootWindowLifecycle(options: IRunInitSequenceOptions, startupExternalOp
 }
 
 async function bootMainWindow(options: IRunInitSequenceOptions) {
-    const {app, createWindow, externalOpenManager, logger, logStartupPhase} = options;
+    const { app, createWindow, externalOpenManager, logger, logStartupPhase } = options;
 
     externalOpenManager.markBootstrapReady();
     logStartupPhase('Creating main window');
@@ -696,7 +696,7 @@ async function bootMainWindow(options: IRunInitSequenceOptions) {
                 app.dock.hide();
             }
         } catch (error) {
-            logger.warn('Failed to hide dock in automation mode', {errorMessage: getErrorMessage(error)});
+            logger.warn('Failed to hide dock in automation mode', { errorMessage: getErrorMessage(error) });
         }
         app.hide();
     }
@@ -713,7 +713,7 @@ async function bootUpdates(options: IRunInitSequenceOptions) {
                 code: 'MAIN_STARTUP_INITIALIZATION_FAILED',
                 cause: error,
             },
-            {errorMessage: getErrorMessage(error)},
+            { errorMessage: getErrorMessage(error) },
         );
     }
 }
@@ -729,7 +729,7 @@ function bootMenu(options: IRunInitSequenceOptions) {
                 code: 'MAIN_STARTUP_INITIALIZATION_FAILED',
                 cause: error,
             },
-            {errorMessage: getErrorMessage(error)},
+            { errorMessage: getErrorMessage(error) },
         );
     }
 }
@@ -747,7 +747,7 @@ export async function runInitSequence(options: IRunInitSequenceOptions) {
                 code: 'MAIN_STARTUP_INITIALIZATION_FAILED',
                 cause: error,
             },
-            {errorMessage: getErrorMessage(error)},
+            { errorMessage: getErrorMessage(error) },
         );
     });
     await options.initializeResourceRuntime();
@@ -776,7 +776,7 @@ export async function runInitSequence(options: IRunInitSequenceOptions) {
                     code: 'MAIN_STARTUP_INITIALIZATION_FAILED',
                     cause: error,
                 },
-                {errorMessage: getErrorMessage(error)},
+                { errorMessage: getErrorMessage(error) },
             );
         }
     })().catch((error) => {
@@ -786,7 +786,7 @@ export async function runInitSequence(options: IRunInitSequenceOptions) {
                 code: 'MAIN_STARTUP_INITIALIZATION_FAILED',
                 cause: error,
             },
-            {errorMessage: getErrorMessage(error)},
+            { errorMessage: getErrorMessage(error) },
         );
     });
 }

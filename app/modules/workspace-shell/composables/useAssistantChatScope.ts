@@ -1,7 +1,7 @@
-import type {Ref} from 'vue';
-import type {IAgentAssistantChatScope} from '@contracts/agent';
-import {parseTabId} from '@contracts/windowTabs';
-import {resolveDocumentRefBackend} from '@app/utils/documentRef';
+import type { Ref } from 'vue';
+import type { IAgentAssistantChatScope } from '@contracts/agent';
+import { parseTabId } from '@contracts/windowTabs';
+import { resolveDocumentRefBackend } from '@app/utils/documentRef';
 import type {
     describeTabDocument,
     IWorkspaceDocumentController,
@@ -42,11 +42,11 @@ export const useAssistantChatScope = (options: IUseAssistantChatScopeOptions) =>
             key: documentRef ? `document:${documentBackend ?? 'unknown'}:${documentRef}` : `tab:${tabId}`,
             title: tabDocument.fileName ?? documentRef ?? null,
             tabId,
-            ...(documentSessionKey ? {documentSessionKey} : {}),
-            ...(documentInstanceId ? {documentInstanceId} : {}),
-            ...(documentRef ? {documentRef} : {}),
-            ...(documentBackend === undefined ? {} : {documentBackend}),
-            ...(documentIdentity ? {documentIdentity} : {}),
+            ...(documentSessionKey ? { documentSessionKey } : {}),
+            ...(documentInstanceId ? { documentInstanceId } : {}),
+            ...(documentRef ? { documentRef } : {}),
+            ...(documentBackend === undefined ? {} : { documentBackend }),
+            ...(documentIdentity ? { documentIdentity } : {}),
             commandTarget: session.createCommandTarget(tabId),
         };
     });

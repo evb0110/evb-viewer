@@ -1,7 +1,7 @@
-import {parseDocumentRef} from '@contracts/documentRef';
-import {parseDocumentRevisionToken} from '@contracts/documentRevision';
-import {isRecord} from '@contracts/runtimeGuards';
-import {requireRequestId} from '@contracts/shared';
+import { parseDocumentRef } from '@contracts/documentRef';
+import { parseDocumentRevisionToken } from '@contracts/documentRevision';
+import { isRecord } from '@contracts/runtimeGuards';
+import { requireRequestId } from '@contracts/shared';
 
 type TPreloadArgMapper = (...args: unknown[]) => readonly unknown[];
 
@@ -12,7 +12,7 @@ const SEARCH_REGEX_QUERY_MAX_LENGTH = 512;
 const SEARCH_DOCUMENT_REVISION_TOKEN_MAX_LENGTH = 8_192;
 
 function fixedArityMapper(arity: number): TPreloadArgMapper {
-    return (...args: unknown[]) => Array.from({length: arity}, (_entry, index) => args[index]);
+    return (...args: unknown[]) => Array.from({ length: arity }, (_entry, index) => args[index]);
 }
 
 function normalizeOptionalSearchRequestId(raw: unknown) {
@@ -91,9 +91,9 @@ function mapWarmIndexSearchRequest(pdfPath: unknown, options: unknown) {
     const documentRevision = normalizeOptionalSearchDocumentRevision(opts.documentRevision);
     return {
         pdfPath: normalizeSearchPdfPath(pdfPath),
-        ...(pageCount === undefined ? {} : {pageCount}),
-        ...(requestId === undefined ? {} : {requestId}),
-        ...(documentRevision === undefined ? {} : {documentRevision}),
+        ...(pageCount === undefined ? {} : { pageCount }),
+        ...(requestId === undefined ? {} : { requestId }),
+        ...(documentRevision === undefined ? {} : { documentRevision }),
     };
 }
 
@@ -113,10 +113,10 @@ function mapPdfSearchRequest(pdfPath: unknown, query: unknown, options: unknown)
     return {
         ...mapWarmIndexSearchRequest(pdfPath, opts),
         query,
-        ...(resultOffset === undefined ? {} : {resultOffset}),
-        ...(matchCase === undefined ? {} : {matchCase}),
-        ...(wholeWord === undefined ? {} : {wholeWord}),
-        ...(useRegex === undefined ? {} : {useRegex}),
+        ...(resultOffset === undefined ? {} : { resultOffset }),
+        ...(matchCase === undefined ? {} : { matchCase }),
+        ...(wholeWord === undefined ? {} : { wholeWord }),
+        ...(useRegex === undefined ? {} : { useRegex }),
     };
 }
 

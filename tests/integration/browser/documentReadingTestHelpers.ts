@@ -1,7 +1,7 @@
-import {PDFDocument} from 'pdf-lib';
-import type {Page} from 'playwright';
-import {expect} from 'vitest';
-import {settleActiveOpen} from './documentLifecycleTestHelpers';
+import { PDFDocument } from 'pdf-lib';
+import type { Page } from 'playwright';
+import { expect } from 'vitest';
+import { settleActiveOpen } from './documentLifecycleTestHelpers';
 
 // A six-page portrait PDF whose pages read "<label> page <n>".
 export async function createReadingBook(label: string, name: string) {
@@ -56,6 +56,6 @@ export async function openReadingBook(page: Page, label: string, name: string) {
         .first()
         .click();
     await (await chooser).setFiles(await createReadingBook(label, name));
-    await expect.poll(async () => (await readReadingView(page)).visibleText, {timeout: 30_000}).toBe(`${label} page 1`);
+    await expect.poll(async () => (await readReadingView(page)).visibleText, { timeout: 30_000 }).toBe(`${label} page 1`);
     await settleActiveOpen(page);
 }

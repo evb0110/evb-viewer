@@ -1,4 +1,4 @@
-import type {IHocrPage} from '@ocr-core/hocrReading';
+import type { IHocrPage } from '@ocr-core/hocrReading';
 
 const OCR_DEFAULT_RENDER_DPI = 300;
 const OCR_MIN_RENDER_DPI = 72;
@@ -19,7 +19,7 @@ const SMALL_TEXT_MIN_LIFT_RATIO = 1.25;
  */
 export function resolveSmallTextUpsampleDpi(
     dpi: number,
-    raster: {width: number; height: number},
+    raster: { width: number; height: number },
     pages: readonly IHocrPage[],
 ): number | null {
     if (dpi <= 0 || dpi >= SMALL_TEXT_LOW_DPI_THRESHOLD || raster.width <= 0 || raster.height <= 0) {

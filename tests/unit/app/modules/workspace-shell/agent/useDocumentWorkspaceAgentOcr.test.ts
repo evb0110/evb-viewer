@@ -1,24 +1,24 @@
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import {ref} from 'vue';
-import {describe, expect, it, vi} from 'vitest';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
-import type {TPdfViewMode} from '@contracts/shared';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import { ref } from 'vue';
+import { describe, expect, it, vi } from 'vitest';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IDocumentRevisionInfo } from '@contracts/documentRevision';
+import type { TPdfViewMode } from '@contracts/shared';
 import type {
     IAnnotationCommentSummary,
     IAnnotationInventoryCompleteness,
     TAnnotationCommentsStatus,
     TAnnotationTool,
 } from '@app/types/annotations';
-import type {IAnnotationNoteWindowViewModel} from '@app/types/annotationNoteWindow';
-import type {IOcrPopupAgentExpose} from '@app/types/ocrPopupAgentExpose';
-import type {IWorkspacePdfViewerAgentPort} from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
-import {createDocumentWorkspaceAgent} from '@app/modules/workspace-shell/agent/useDocumentWorkspaceAgent';
+import type { IAnnotationNoteWindowViewModel } from '@app/types/annotationNoteWindow';
+import type { IOcrPopupAgentExpose } from '@app/types/ocrPopupAgentExpose';
+import type { IWorkspacePdfViewerAgentPort } from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
+import { createDocumentWorkspaceAgent } from '@app/modules/workspace-shell/agent/useDocumentWorkspaceAgent';
 import type {
     IUseDocumentWorkspaceAgentOptions,
     TWorkspaceAgentFitMode,
 } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentTypes';
-import {createDefaultWorkspaceViewerCapabilities} from '@app/types/workspaceExpose';
+import { createDefaultWorkspaceViewerCapabilities } from '@app/types/workspaceExpose';
 
 function createAgentOptions(overrides: Partial<IUseDocumentWorkspaceAgentOptions> = {}): IUseDocumentWorkspaceAgentOptions {
     const bookmarkItems = ref<IPdfBookmarkEntry[]>([]);
@@ -53,7 +53,7 @@ function createAgentOptions(overrides: Partial<IUseDocumentWorkspaceAgentOptions
         handleActualSize: vi.fn(),
         handleAnnotationFocusComment: vi.fn(async () => undefined),
         handleAnnotationToolChange: vi.fn(),
-        handleBookmarksChange: vi.fn(({bookmarks}) => {
+        handleBookmarksChange: vi.fn(({ bookmarks }) => {
             bookmarkItems.value = bookmarks;
         }),
         getBookmarksRevision: () => 0,
@@ -89,8 +89,8 @@ function createAgentOptions(overrides: Partial<IUseDocumentWorkspaceAgentOptions
         persistAnnotationNote: vi.fn(() => true),
         ocrPopupOpen: ref(false),
         ocr: {
-            runOcrForAgent: vi.fn(async () => ({ok: true})),
-            cancelOcrForAgent: vi.fn(async () => ({ok: true})),
+            runOcrForAgent: vi.fn(async () => ({ ok: true })),
+            cancelOcrForAgent: vi.fn(async () => ({ ok: true })),
             getAgentOcrSnapshot: vi.fn(() => ({})),
         },
         openConvertDialog: vi.fn(),
@@ -124,11 +124,11 @@ function createAgentOptions(overrides: Partial<IUseDocumentWorkspaceAgentOptions
 
 describe('createDocumentWorkspaceAgent', () => {
     it('passes OCR quality profile through the OCR start action', async () => {
-        const runOcrForAgent = vi.fn<IOcrPopupAgentExpose['runOcrForAgent']>(async () => ({ok: true}));
+        const runOcrForAgent = vi.fn<IOcrPopupAgentExpose['runOcrForAgent']>(async () => ({ ok: true }));
         const handleDropdownOpen = vi.fn();
         const ocr = {
             runOcrForAgent,
-            cancelOcrForAgent: vi.fn(async () => ({ok: true})),
+            cancelOcrForAgent: vi.fn(async () => ({ ok: true })),
             getAgentOcrSnapshot: vi.fn(() => ({})),
         };
         const agent = createDocumentWorkspaceAgent(
@@ -168,13 +168,13 @@ describe('createDocumentWorkspaceAgent', () => {
     });
 
     it('drops invalid OCR tuning inputs before invoking the popup', async () => {
-        const runOcrForAgent = vi.fn<IOcrPopupAgentExpose['runOcrForAgent']>(async () => ({ok: true}));
+        const runOcrForAgent = vi.fn<IOcrPopupAgentExpose['runOcrForAgent']>(async () => ({ ok: true }));
         const ocr = {
             runOcrForAgent,
-            cancelOcrForAgent: vi.fn(async () => ({ok: true})),
+            cancelOcrForAgent: vi.fn(async () => ({ ok: true })),
             getAgentOcrSnapshot: vi.fn(() => ({})),
         };
-        const agent = createDocumentWorkspaceAgent(createAgentOptions({ocr}));
+        const agent = createDocumentWorkspaceAgent(createAgentOptions({ ocr }));
 
         await agent.runAgentAction('ocr.start', {
             qualityProfile: 'stock',
@@ -182,27 +182,27 @@ describe('createDocumentWorkspaceAgent', () => {
             selectedLanguages: ['rus'],
         });
 
-        expect(runOcrForAgent.mock.lastCall?.[0]).toEqual({open: true});
+        expect(runOcrForAgent.mock.lastCall?.[0]).toEqual({ open: true });
     });
 
     it.each([
-        {input: {languages: []}, reason: 'Choose an OCR language to recognize'},
-        {input: {languages: ['hebx']}, reason: 'Unsupported OCR language: hebx'},
-        {input: {languages: ['hebx', 'eng']}, reason: 'Unsupported OCR language: hebx'},
-        {input: {languages: ['eng', 'eng']}, reason: 'Duplicate OCR language: eng'},
+        { input: { languages: [] }, reason: 'Choose an OCR language to recognize' },
+        { input: { languages: ['hebx'] }, reason: 'Unsupported OCR language: hebx' },
+        { input: { languages: ['hebx', 'eng'] }, reason: 'Unsupported OCR language: hebx' },
+        { input: { languages: ['eng', 'eng'] }, reason: 'Duplicate OCR language: eng' },
         {
-            input: {languages: ['eng', 'rus', 'ell', 'heb', 'deu']},
+            input: { languages: ['eng', 'rus', 'ell', 'heb', 'deu'] },
             reason: 'OCR recognition accepts at most 4 languages per request',
         },
-        {input: {pageSegmentationMode: 42}, reason: 'pageSegmentationMode must be one of the output-capable Tesseract modes'},
-        {input: {supersessionPolicy: 'replace-all'}, reason: 'replace-all OCR requires replaceAllAcknowledged=true'},
-    ])('refuses an OCR request desktop and browser OCR would refuse: $reason', async ({input, reason}) => {
-        const runOcrForAgent = vi.fn<IOcrPopupAgentExpose['runOcrForAgent']>(async () => ({ok: true}));
+        { input: { pageSegmentationMode: 42 }, reason: 'pageSegmentationMode must be one of the output-capable Tesseract modes' },
+        { input: { supersessionPolicy: 'replace-all' }, reason: 'replace-all OCR requires replaceAllAcknowledged=true' },
+    ])('refuses an OCR request desktop and browser OCR would refuse: $reason', async ({ input, reason }) => {
+        const runOcrForAgent = vi.fn<IOcrPopupAgentExpose['runOcrForAgent']>(async () => ({ ok: true }));
         const agent = createDocumentWorkspaceAgent(
             createAgentOptions({
                 ocr: {
                     runOcrForAgent,
-                    cancelOcrForAgent: vi.fn(async () => ({ok: true})),
+                    cancelOcrForAgent: vi.fn(async () => ({ ok: true })),
                     getAgentOcrSnapshot: vi.fn(() => ({})),
                 },
             }),
@@ -253,7 +253,7 @@ describe('createDocumentWorkspaceAgent', () => {
         );
 
         const pending = agent.runAgentAction('page_labels.set_ranges', {
-            ranges: [{startPage: 1, style: 'r', prefix: '', startNumber: 1}],
+            ranges: [{ startPage: 1, style: 'r', prefix: '', startNumber: 1 }],
         });
 
         isMutationLocked.value = true;

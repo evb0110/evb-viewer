@@ -1,5 +1,5 @@
-import {resolve} from 'node:path';
-import {describe, expect, it, vi} from 'vitest';
+import { resolve } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 import {
     buildDesktopQpdfInvocation,
     executeDesktopQpdfCommand,
@@ -15,9 +15,9 @@ describe('buildDesktopQpdfInvocation', () => {
         ['CRLF', 'C:\\folder\\in\r\n.pdf', 'D:\\out\\result\r\n.pdf'],
         ['flag and null-device lookalikes', '--check', 'NUL'],
     ])('preserves %s in host slots and repeats just one guest mount', (_name, inputPath, outputPath) => {
-        const command = {command: 'page-subset' as const, inputPath, range: '3,1', outputPath};
+        const command = { command: 'page-subset' as const, inputPath, range: '3,1', outputPath };
         expect(buildDesktopQpdfInvocation(command)).toEqual({
-            inputs: [{hostPath: inputPath, virtualName: '0.pdf', virtualPath: '/in/0.pdf'}],
+            inputs: [{ hostPath: inputPath, virtualName: '0.pdf', virtualPath: '/in/0.pdf' }],
             outputHostPath: outputPath,
             virtualArgs: ['/in/0.pdf', '--pages', '/in/0.pdf', '3,1', '--', '/out/0.pdf'],
         });
@@ -30,15 +30,15 @@ describe('buildDesktopQpdfInvocation', () => {
             primaryInputPath: 'primary.pdf',
             coalesceContents: true,
             pages: [
-                {source: 'file', inputPath: '1-3', range: '2-z'},
-                {source: 'primary', range: '1'},
-                {source: 'file', inputPath: resolve(cwd, '1-3'), range: '1'},
-                {source: 'file', inputPath: '--other.pdf'},
+                { source: 'file', inputPath: '1-3', range: '2-z' },
+                { source: 'primary', range: '1' },
+                { source: 'file', inputPath: resolve(cwd, '1-3'), range: '1' },
+                { source: 'file', inputPath: '--other.pdf' },
             ],
             outputPath: 'sub/result.pdf',
         } as const;
         const invocation = buildDesktopQpdfInvocation(command, cwd);
-        expect(invocation.inputs.map(({hostPath}) => hostPath)).toEqual([
+        expect(invocation.inputs.map(({ hostPath }) => hostPath)).toEqual([
             resolve(cwd, 'primary.pdf'),
             resolve(cwd, '1-3'),
             resolve(cwd, '--other.pdf'),
@@ -69,7 +69,7 @@ describe('buildDesktopQpdfInvocation', () => {
                 outputPath: 'out.pdf',
                 range: '1\r\n--check',
             }),
-        ).toThrow(expect.objectContaining({code: 'invalid-request'}));
+        ).toThrow(expect.objectContaining({ code: 'invalid-request' }));
     });
 });
 
@@ -82,7 +82,7 @@ describe('Desktop qpdf startup bridge', () => {
                 loadQpdfWasmModule(wasmPath),
                 loadQpdfModuleFactory(resolve('public/wasm/evb-qpdf.mjs')),
             ]);
-            const command = {command: 'inspect', inspect: {kind: 'version'}} as const;
+            const command = { command: 'inspect', inspect: { kind: 'version' } } as const;
             const fault = new Error(`Injected ${mode}`);
             const seen: WebAssembly.Instance[] = [];
             const factory = vi.fn<TQpdfEmscriptenFactory>((options) =>
@@ -120,7 +120,7 @@ describe('Desktop qpdf startup bridge', () => {
                     message: expect.stringContaining(fault.message),
                 });
                 const result = await executeDesktopQpdfCommand(module, factory, command);
-                expect(result).toMatchObject({exitCode: 0, stdout: expect.stringContaining('qpdf version')});
+                expect(result).toMatchObject({ exitCode: 0, stdout: expect.stringContaining('qpdf version') });
                 expect(factory).toHaveBeenCalledTimes(2);
                 expect(instantiate).toHaveBeenCalledTimes(2);
                 expect(seen).toHaveLength(mode === 'receiver throw' ? 2 : 1);

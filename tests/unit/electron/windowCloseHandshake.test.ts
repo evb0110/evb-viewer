@@ -1,6 +1,6 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {IpcMainEvent} from 'electron';
-import {CORE_IPC_EVENT_CHANNELS, CORE_IPC_SEND_CHANNELS} from '@electron/platform-ipc/coreContract';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { IpcMainEvent } from 'electron';
+import { CORE_IPC_EVENT_CHANNELS, CORE_IPC_SEND_CHANNELS } from '@electron/platform-ipc/coreContract';
 import {
     attachNativeWindowCloseHandshake,
     AUTOMATION_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_ENV,
@@ -12,17 +12,17 @@ import {
     resolveStartupOpenVisualReadyTimeoutMs,
     STARTUP_OPEN_VISUAL_READY_TIMEOUT_MS,
 } from '@app/modules/workspace-shell/composables/useWorkspaceStartupReadiness';
-import {createRawIpcRegistrationAudit} from '@electron/platform-ipc/rawIpcRegistration';
+import { createRawIpcRegistrationAudit } from '@electron/platform-ipc/rawIpcRegistration';
 
 const resources = vi.hoisted(() => ({
-    copies: new Map<string, {ownerWebContentsId: number}>(),
+    copies: new Map<string, { ownerWebContentsId: number }>(),
     recovery: new Set<number>(),
     discard: vi.fn(async (owner: number) => {
         resources.recovery.delete(owner);
         return `discard-${owner}`;
     }),
 }));
-vi.mock('@electron/workspaceCheckpointStore', () => ({discardWorkspaceCheckpoint: resources.discard}));
+vi.mock('@electron/workspaceCheckpointStore', () => ({ discardWorkspaceCheckpoint: resources.discard }));
 vi.mock('@electron/file-access/documentStore', () => ({
     openDocuments: resources.copies,
     cleanupWorkingCopy: async (path: string, owner: number) => {
@@ -66,7 +66,7 @@ function createHarness(
             handler(...args);
         }
     }
-    const logger = {warn: vi.fn()};
+    const logger = { warn: vi.fn() };
     const rawIpcRegistrationAudit = createRawIpcRegistrationAudit();
 
     const window = {
@@ -140,15 +140,15 @@ function createHarness(
         ipcMain: localIpcMain as never,
         logger,
         rawIpcRegistrationAudit,
-        ...(options.shouldBypass ? {shouldBypass: options.shouldBypass} : {}),
-        ...(options.timeoutMs === undefined ? {} : {timeoutMs: options.timeoutMs}),
+        ...(options.shouldBypass ? { shouldBypass: options.shouldBypass } : {}),
+        ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
     });
 
     return {
         cleanup,
         emitResponse(payload: unknown, sender: unknown = webContents) {
             for (const handler of [...responseHandlers]) {
-                handler({sender} as never, payload);
+                handler({ sender } as never, payload);
             }
         },
         emitWebContentsEvent,
@@ -180,18 +180,18 @@ describe('native window close handshake', () => {
         const harness = createHarness();
         resources.recovery.add(7);
         resources.recovery.add(8);
-        resources.copies.set('current-A', {ownerWebContentsId: 7});
-        resources.copies.set('history-A', {ownerWebContentsId: 7});
-        resources.copies.set('current-B', {ownerWebContentsId: 8});
-        resources.copies.set('transferred', {ownerWebContentsId: 7});
-        harness.window.on('closed', () => resources.copies.set('transferred', {ownerWebContentsId: 8}));
+        resources.copies.set('current-A', { ownerWebContentsId: 7 });
+        resources.copies.set('history-A', { ownerWebContentsId: 7 });
+        resources.copies.set('current-B', { ownerWebContentsId: 8 });
+        resources.copies.set('transferred', { ownerWebContentsId: 7 });
+        harness.window.on('closed', () => resources.copies.set('transferred', { ownerWebContentsId: 8 }));
         const retirement = Promise.withResolvers<string>();
         resources.discard.mockImplementationOnce(async (owner) => {
             await retirement.promise;
             resources.recovery.delete(owner);
             return 'retired';
         });
-        harness.emitWindowEvent('close', {preventDefault: vi.fn()});
+        harness.emitWindowEvent('close', { preventDefault: vi.fn() });
         harness.emitResponse({
             requestId: 'close-request-1',
             decision,
@@ -206,9 +206,9 @@ describe('native window close handshake', () => {
     it('retains bytes and recovery evidence if checkpoint retirement fails', async () => {
         const harness = createHarness();
         resources.recovery.add(7);
-        resources.copies.set('current-A', {ownerWebContentsId: 7});
+        resources.copies.set('current-A', { ownerWebContentsId: 7 });
         resources.discard.mockRejectedValueOnce(new Error('disk failure'));
-        harness.emitWindowEvent('close', {preventDefault: vi.fn()});
+        harness.emitWindowEvent('close', { preventDefault: vi.fn() });
         harness.emitResponse({
             requestId: 'close-request-1',
             decision: 'discard',
@@ -225,11 +225,11 @@ describe('native window close handshake', () => {
 
     it.each(['save', 'discard'] as const)('allows an explicit %s decision to close the window', (decision) => {
         const harness = createHarness();
-        const closeEvent = {preventDefault: vi.fn()};
+        const closeEvent = { preventDefault: vi.fn() };
 
         harness.emitWindowEvent('close', closeEvent);
         expect(closeEvent.preventDefault).toHaveBeenCalledOnce();
-        expect(harness.webContents.send).toHaveBeenCalledWith(CORE_IPC_EVENT_CHANNELS.windowCloseRequest, {requestId: 'close-request-1'});
+        expect(harness.webContents.send).toHaveBeenCalledWith(CORE_IPC_EVENT_CHANNELS.windowCloseRequest, { requestId: 'close-request-1' });
 
         harness.emitResponse({
             requestId: 'close-request-1',
@@ -243,22 +243,22 @@ describe('native window close handshake', () => {
     it('does not leave a one-shot approval armed when another listener vetoes close', () => {
         const harness = createHarness();
         resources.recovery.add(7);
-        resources.copies.set('vetoed', {ownerWebContentsId: 7});
+        resources.copies.set('vetoed', { ownerWebContentsId: 7 });
         harness.window.on('close', (...args: unknown[]) => {
-            const event = args[0] as {preventDefault(): void};
+            const event = args[0] as { preventDefault(): void };
             event.preventDefault();
         });
 
-        harness.emitWindowEvent('close', {preventDefault: vi.fn()});
+        harness.emitWindowEvent('close', { preventDefault: vi.fn() });
         harness.emitResponse({
             requestId: 'close-request-1',
             decision: 'save',
         });
         harness.webContents.send.mockClear();
 
-        harness.emitWindowEvent('close', {preventDefault: vi.fn()});
+        harness.emitWindowEvent('close', { preventDefault: vi.fn() });
 
-        expect(harness.webContents.send).toHaveBeenCalledWith(CORE_IPC_EVENT_CHANNELS.windowCloseRequest, {requestId: 'close-request-2'});
+        expect(harness.webContents.send).toHaveBeenCalledWith(CORE_IPC_EVENT_CHANNELS.windowCloseRequest, { requestId: 'close-request-2' });
         expect(resources.recovery.has(7)).toBe(true);
         expect(resources.copies.has('vetoed')).toBe(true);
         harness.cleanup();
@@ -266,9 +266,9 @@ describe('native window close handshake', () => {
 
     it('never closes on an acknowledgment and ignores one from the wrong sender or request', async () => {
         vi.useFakeTimers();
-        const harness = createHarness({timeoutMs: 25});
+        const harness = createHarness({ timeoutMs: 25 });
 
-        harness.emitWindowEvent('close', {preventDefault: vi.fn()});
+        harness.emitWindowEvent('close', { preventDefault: vi.fn() });
         harness.emitResponse(
             {
                 requestId: 'close-request-1',
@@ -298,19 +298,19 @@ describe('native window close handshake', () => {
         {
             name: 'renderer process loss',
             emit: (harness: ReturnType<typeof createHarness>) =>
-                harness.emitWebContentsEvent('render-process-gone', {}, {reason: 'crashed'}),
+                harness.emitWebContentsEvent('render-process-gone', {}, { reason: 'crashed' }),
         },
         {
             name: 'main-frame replacement',
             emit: (harness: ReturnType<typeof createHarness>) =>
                 harness.emitWebContentsEvent('did-start-navigation', {}, 'app://reload', false, true),
         },
-    ])('settles an acknowledged request on $name without closing', ({emit}) => {
+    ])('settles an acknowledged request on $name without closing', ({ emit }) => {
         const harness = createHarness();
         resources.recovery.add(7);
-        resources.copies.set('interrupted', {ownerWebContentsId: 7});
+        resources.copies.set('interrupted', { ownerWebContentsId: 7 });
 
-        harness.emitWindowEvent('close', {preventDefault: vi.fn()});
+        harness.emitWindowEvent('close', { preventDefault: vi.fn() });
         harness.emitResponse({
             requestId: 'close-request-1',
             status: 'acknowledged',
@@ -324,7 +324,7 @@ describe('native window close handshake', () => {
         expect(resources.recovery.has(7)).toBe(true);
         expect(resources.copies.has('interrupted')).toBe(true);
 
-        harness.emitWindowEvent('close', {preventDefault: vi.fn()});
+        harness.emitWindowEvent('close', { preventDefault: vi.fn() });
         expect(harness.webContents.send).toHaveBeenLastCalledWith(CORE_IPC_EVENT_CHANNELS.windowCloseRequest, {
             requestId: 'close-request-2',
         });
@@ -347,7 +347,7 @@ describe('native window close handshake', () => {
     it('keeps the window open and logs an unavailable renderer decision', () => {
         const harness = createHarness();
 
-        harness.emitWindowEvent('close', {preventDefault: vi.fn()});
+        harness.emitWindowEvent('close', { preventDefault: vi.fn() });
         harness.emitResponse({
             requestId: 'close-request-1',
             status: 'unavailable',
@@ -370,7 +370,7 @@ describe('native window close handshake', () => {
             throw new Error('renderer unavailable');
         });
 
-        const closeEvent = {preventDefault: vi.fn()};
+        const closeEvent = { preventDefault: vi.fn() };
         harness.emitWindowEvent('close', closeEvent);
 
         expect(closeEvent.preventDefault).toHaveBeenCalledOnce();
@@ -382,8 +382,8 @@ describe('native window close handshake', () => {
     });
 
     it('lets coordinated shutdown bypass the user close handshake', () => {
-        const harness = createHarness({shouldBypass: () => true});
-        const closeEvent = {preventDefault: vi.fn()};
+        const harness = createHarness({ shouldBypass: () => true });
+        const closeEvent = { preventDefault: vi.fn() };
 
         harness.emitWindowEvent('close', closeEvent);
 
@@ -395,23 +395,25 @@ describe('native window close handshake', () => {
         expect(NATIVE_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_MS).toBe(10_000);
         expect(resolveNativeWindowCloseHandshakeTimeoutMs(undefined, {}, false)).toBe(10_000);
         expect(
-            resolveNativeWindowCloseHandshakeTimeoutMs(undefined, {[AUTOMATION_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_ENV]: '1500'}, false),
+            resolveNativeWindowCloseHandshakeTimeoutMs(undefined, { [AUTOMATION_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_ENV]: '1500' }, false),
         ).toBe(10_000);
-        expect(resolveNativeWindowCloseHandshakeTimeoutMs(undefined, {[AUTOMATION_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_ENV]: '1500'}, true)).toBe(
-            1_500,
-        );
-        expect(resolveNativeWindowCloseHandshakeTimeoutMs(undefined, {[AUTOMATION_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_ENV]: '50'}, true)).toBe(
+        expect(
+            resolveNativeWindowCloseHandshakeTimeoutMs(undefined, { [AUTOMATION_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_ENV]: '1500' }, true),
+        ).toBe(1_500);
+        expect(resolveNativeWindowCloseHandshakeTimeoutMs(undefined, { [AUTOMATION_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_ENV]: '50' }, true)).toBe(
             10_000,
         );
         expect(
-            resolveNativeWindowCloseHandshakeTimeoutMs(undefined, {[AUTOMATION_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_ENV]: '99999'}, true),
+            resolveNativeWindowCloseHandshakeTimeoutMs(undefined, { [AUTOMATION_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_ENV]: '99999' }, true),
         ).toBe(10_000);
-        expect(resolveNativeWindowCloseHandshakeTimeoutMs(250, {[AUTOMATION_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_ENV]: '1500'}, true)).toBe(250);
+        expect(resolveNativeWindowCloseHandshakeTimeoutMs(250, { [AUTOMATION_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_ENV]: '1500' }, true)).toBe(
+            250,
+        );
 
         expect(STARTUP_OPEN_VISUAL_READY_TIMEOUT_MS).toBe(15_000);
-        expect(resolveStartupOpenVisualReadyTimeoutMs({[AUTOMATION_STARTUP_OPEN_VISUAL_READY_TIMEOUT_KEY]: 1_000}, false)).toBe(15_000);
-        expect(resolveStartupOpenVisualReadyTimeoutMs({[AUTOMATION_STARTUP_OPEN_VISUAL_READY_TIMEOUT_KEY]: 1_000}, true)).toBe(1_000);
-        expect(resolveStartupOpenVisualReadyTimeoutMs({[AUTOMATION_STARTUP_OPEN_VISUAL_READY_TIMEOUT_KEY]: 50}, true)).toBe(15_000);
-        expect(resolveStartupOpenVisualReadyTimeoutMs({[AUTOMATION_STARTUP_OPEN_VISUAL_READY_TIMEOUT_KEY]: 99_999}, true)).toBe(15_000);
+        expect(resolveStartupOpenVisualReadyTimeoutMs({ [AUTOMATION_STARTUP_OPEN_VISUAL_READY_TIMEOUT_KEY]: 1_000 }, false)).toBe(15_000);
+        expect(resolveStartupOpenVisualReadyTimeoutMs({ [AUTOMATION_STARTUP_OPEN_VISUAL_READY_TIMEOUT_KEY]: 1_000 }, true)).toBe(1_000);
+        expect(resolveStartupOpenVisualReadyTimeoutMs({ [AUTOMATION_STARTUP_OPEN_VISUAL_READY_TIMEOUT_KEY]: 50 }, true)).toBe(15_000);
+        expect(resolveStartupOpenVisualReadyTimeoutMs({ [AUTOMATION_STARTUP_OPEN_VISUAL_READY_TIMEOUT_KEY]: 99_999 }, true)).toBe(15_000);
     });
 });

@@ -8,18 +8,29 @@
 //
 // --skip-app-build repackages the last workspace build, for extension-only edits.
 
-import {spawnSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync} from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+    cpSync,
+    existsSync,
+    lstatSync,
+    mkdirSync,
+    readdirSync,
+    readFileSync,
+    readlinkSync,
+    rmSync,
+    statSync,
+    writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
-import {pathToFileURL} from 'node:url';
+import { pathToFileURL } from 'node:url';
 import esbuild from 'esbuild';
-import {promoteCiBrowserWasm} from './promote-ci-browser-wasm.mjs';
-import {assertBrowserWasmMap, BROWSER_WASM_CONTENT_DIRECTORY} from './stage-browser-wasm.mjs';
-import {assertTransferredWasmOutput} from './wasm-transfer.mjs';
-import {describeReleaseVersion} from './lib/release-version.mjs';
-import {assertWasmBinaryAbi} from './lib/wasm-binary-abi.mjs';
-import {REQUIRED_WEB_WASM_ASSETS} from './wasm-artifacts.mjs';
+import { promoteCiBrowserWasm } from './promote-ci-browser-wasm.mjs';
+import { assertBrowserWasmMap, BROWSER_WASM_CONTENT_DIRECTORY } from './stage-browser-wasm.mjs';
+import { assertTransferredWasmOutput } from './wasm-transfer.mjs';
+import { describeReleaseVersion } from './lib/release-version.mjs';
+import { assertWasmBinaryAbi } from './lib/wasm-binary-abi.mjs';
+import { REQUIRED_WEB_WASM_ASSETS } from './wasm-artifacts.mjs';
 
 const projectRoot = path.resolve(import.meta.dirname, '..');
 const extensionSourceRoot = path.join(projectRoot, 'packages/chrome-extension');
@@ -71,7 +82,7 @@ const INLINE_SCRIPT_PATTERN = /<script\b([^>]*)>([\s\S]*?)<\/script>/giu;
 const NON_EXECUTABLE_SCRIPT_TYPE = /\btype\s*=\s*["']?application\/(?:ld\+)?json\b/iu;
 
 /** @param {string} command @param {string[]} args @param {{cwd?: string, env?: NodeJS.ProcessEnv}} [options] */
-function run(command, args, {cwd = projectRoot, env = process.env} = {}) {
+function run(command, args, { cwd = projectRoot, env = process.env } = {}) {
     const result = spawnSync(command, args, {
         cwd,
         env,
@@ -80,7 +91,7 @@ function run(command, args, {cwd = projectRoot, env = process.env} = {}) {
     if (result.error) {
         const code = 'code' in result.error ? String(result.error.code) : '';
         const detail = code === 'ENOENT' ? ': it is not installed' : code ? ` (${code})` : '';
-        throw new Error(`${command} could not run${detail}`, {cause: result.error});
+        throw new Error(`${command} could not run${detail}`, { cause: result.error });
     }
     if (result.status !== 0) {
         throw new Error(`${path.basename(command)} ${args.join(' ')} exited with ${String(result.status)}`);
@@ -90,7 +101,7 @@ function run(command, args, {cwd = projectRoot, env = process.env} = {}) {
 /** @param {string} appVersion @param {boolean} consumeTransfer */
 function buildWorkspace(appVersion, consumeTransfer) {
     run(process.execPath, ['scripts/ensure-wasm-artifacts.mjs'], {
-        env: consumeTransfer ? {...process.env, EVB_CONSUME_WASM_TRANSFER: '1'} : process.env,
+        env: consumeTransfer ? { ...process.env, EVB_CONSUME_WASM_TRANSFER: '1' } : process.env,
     });
     run(process.execPath, ['--import', 'tsx', 'scripts/generateBuildArtifacts.ts']);
     try {
@@ -155,8 +166,8 @@ export function copyWorkspaceOutput(sourceRoot, targetRoot, wasmKeys = new Set()
  * @param {ReadonlyArray<{key: string, sourcePath: string, sha256: string}>} members
  */
 export function assertPackagedWasmAbi(root, members) {
-    const abiBySourcePath = new Map(REQUIRED_WEB_WASM_ASSETS.map(({relativePath, abi}) => [`public/${relativePath}`, abi]));
-    for (const {key, sourcePath, sha256} of members) {
+    const abiBySourcePath = new Map(REQUIRED_WEB_WASM_ASSETS.map(({ relativePath, abi }) => [`public/${relativePath}`, abi]));
+    for (const { key, sourcePath, sha256 } of members) {
         const label = `Chrome extension asset ${key}`;
         let bytes;
         try {
@@ -182,7 +193,7 @@ export function assertPackagedWasmAbi(root, members) {
  */
 export function assertStoreReadableScripts(root) {
     const failures = [];
-    for (const entry of readdirSync(root, {recursive: true, withFileTypes: true})) {
+    for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
         if (!entry.isFile() || !/\.m?js$/u.test(entry.name)) {
             continue;
         }
@@ -225,18 +236,18 @@ function externalizeInlineScripts(htmlPath) {
 
 /** @returns {Promise<Record<string, IExtensionLocaleStrings>>} */
 async function readLocaleStrings() {
-    const {tsImport} = await import('tsx/esm/api');
+    const { tsImport } = await import('tsx/esm/api');
     /** @type {{LOCALE_DEFINITIONS: ReadonlyArray<{code: string, file: string}>}} */
-    const {LOCALE_DEFINITIONS} = await tsImport('../packages/i18n-core/localeDefinitions.ts', import.meta.url);
+    const { LOCALE_DEFINITIONS } = await tsImport('../packages/i18n-core/localeDefinitions.ts', import.meta.url);
     /** @type {Record<string, IExtensionLocaleStrings>} */
     const locales = {};
-    for (const {code, file} of LOCALE_DEFINITIONS) {
+    for (const { code, file } of LOCALE_DEFINITIONS) {
         const chromeLocale = CHROME_LOCALE_BY_APP_LOCALE[code];
         if (!chromeLocale) {
             throw new Error(`No Chrome locale for the app locale ${code}`);
         }
         /** @type {{default: {app: {title: unknown}, browserExtension: {description: unknown, openViewer: unknown}}}} */
-        const {default: messages} = await tsImport(`../packages/i18n-app/messages/${file}`, import.meta.url);
+        const { default: messages } = await tsImport(`../packages/i18n-app/messages/${file}`, import.meta.url);
         const strings = {
             extensionName: messages.app.title,
             extensionDescription: messages.browserExtension.description,
@@ -266,10 +277,10 @@ async function readLocaleStrings() {
 function resolveExtensionVersion() {
     const envVersion = process.env.EVB_APP_VERSION?.trim().replace(/^v/u, '');
     if (!envVersion) {
-        const {version, commitsSinceTag, commit} = describeReleaseVersion(projectRoot);
+        const { version, commitsSinceTag, commit } = describeReleaseVersion(projectRoot);
         return commitsSinceTag === 0
-            ? {appVersion: version, chromeVersion: version}
-            : {appVersion: `${version}+${commit}`, chromeVersion: `${version}.${commitsSinceTag}`};
+            ? { appVersion: version, chromeVersion: version }
+            : { appVersion: `${version}+${commit}`, chromeVersion: `${version}.${commitsSinceTag}` };
     }
     // Chrome takes up to four dot-separated integers; a prerelease tag goes in version_name.
     const release = /^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:$|[-+])/u.exec(envVersion);
@@ -277,11 +288,11 @@ function resolveExtensionVersion() {
     if (!parts) {
         throw new Error(`EVB_APP_VERSION ${envVersion} cannot be a Chrome extension version`);
     }
-    return {appVersion: envVersion, chromeVersion: parts.join('.')};
+    return { appVersion: envVersion, chromeVersion: parts.join('.') };
 }
 
 /** @param {{appVersion: string, chromeVersion: string}} version */
-function createManifest({appVersion, chromeVersion}) {
+function createManifest({ appVersion, chromeVersion }) {
     if (chromeVersion.split('.').some((part) => (part.length > 1 && part.startsWith('0')) || Number(part) > 65_535)) {
         throw new Error(`${chromeVersion} cannot be a Chrome extension version`);
     }
@@ -324,7 +335,7 @@ function assertLoadableNames(root) {
 
 /** @param {string} root */
 function directorySize(root) {
-    return readdirSync(root, {recursive: true})
+    return readdirSync(root, { recursive: true })
         .map((entry) => path.join(root, String(entry)))
         .filter((entry) => statSync(entry).isFile())
         .reduce((total, entry) => total + statSync(entry).size, 0);
@@ -334,7 +345,7 @@ async function main() {
     const version = resolveExtensionVersion();
     const consumeTransfer = !process.argv.includes('--local-wasm');
     if (consumeTransfer) {
-        if (spawnSync('git', ['status', '--porcelain'], {cwd: projectRoot, encoding: 'utf8'}).stdout?.trim()) {
+        if (spawnSync('git', ['status', '--porcelain'], { cwd: projectRoot, encoding: 'utf8' }).stdout?.trim()) {
             throw new Error('Store extension builds require a clean checkout. Use --local-wasm for development.');
         }
         await promoteCiBrowserWasm(projectRoot, projectRoot);
@@ -353,22 +364,22 @@ async function main() {
         force: true,
         recursive: true,
     });
-    mkdirSync(unpackedRoot, {recursive: true});
+    mkdirSync(unpackedRoot, { recursive: true });
     const wasmMembers = assertBrowserWasmMap(projectRoot)
-        .filter(({mv3}) => mv3)
-        .flatMap(({members}) => members);
-    copyWorkspaceOutput(nuxtPublicRoot, unpackedRoot, new Set(wasmMembers.map(({key}) => key)));
+        .filter(({ mv3 }) => mv3)
+        .flatMap(({ members }) => members);
+    copyWorkspaceOutput(nuxtPublicRoot, unpackedRoot, new Set(wasmMembers.map(({ key }) => key)));
     externalizeInlineScripts(path.join(unpackedRoot, 'index.html'));
 
-    cpSync(path.join(extensionSourceRoot, 'static'), unpackedRoot, {recursive: true});
-    cpSync(path.join(extensionSourceRoot, 'icons'), path.join(unpackedRoot, 'icons'), {recursive: true});
+    cpSync(path.join(extensionSourceRoot, 'static'), unpackedRoot, { recursive: true });
+    cpSync(path.join(extensionSourceRoot, 'icons'), path.join(unpackedRoot, 'icons'), { recursive: true });
     await bundleExtensionScripts();
     for (const [locale, strings] of Object.entries(await readLocaleStrings())) {
         const localeRoot = path.join(unpackedRoot, '_locales', locale);
-        mkdirSync(localeRoot, {recursive: true});
+        mkdirSync(localeRoot, { recursive: true });
         writeFileSync(
             path.join(localeRoot, 'messages.json'),
-            `${JSON.stringify(Object.fromEntries(Object.entries(strings).map(([key, message]) => [key, {message}])), null, 4)}\n`,
+            `${JSON.stringify(Object.fromEntries(Object.entries(strings).map(([key, message]) => [key, { message }])), null, 4)}\n`,
         );
     }
     const manifest = createManifest(version);
@@ -381,7 +392,7 @@ async function main() {
     assertPackagedWasmAbi(unpackedRoot, wasmMembers);
 
     const zipPath = path.join(outputRoot, `evb-viewer-chrome-${manifest.version_name ?? manifest.version}.zip`);
-    run('zip', ['-q', '-r', '-X', zipPath, '.'], {cwd: unpackedRoot});
+    run('zip', ['-q', '-r', '-X', zipPath, '.'], { cwd: unpackedRoot });
     console.log(
         `Chrome extension ${manifest.version}: ${path.relative(projectRoot, unpackedRoot)} (${(directorySize(unpackedRoot) / 1_048_576).toFixed(1)} MiB), ${path.relative(projectRoot, zipPath)} (${(statSync(zipPath).size / 1_048_576).toFixed(1)} MiB)`,
     );

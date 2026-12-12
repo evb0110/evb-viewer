@@ -1,11 +1,11 @@
-import type {Page} from 'puppeteer-core';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import type {IPageOpsMetadataSnapshot} from '@contracts/electronApiPageOps';
-import type {IOcrCompleteResult, IOcrSearchablePdfOptions} from '@contracts/electronApiOcr';
-import type {IE2EWindow} from '@tests/e2e/electron/helpers/e2EWindow';
-import {evaluateInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {readWorkspaceStateValues} from '@tests/e2e/electron/helpers/workspaceExpose';
-import {extractPdfDocumentText} from '@electron/features/search/pdfTextExtraction';
+import type { Page } from 'puppeteer-core';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import type { IPageOpsMetadataSnapshot } from '@contracts/electronApiPageOps';
+import type { IOcrCompleteResult, IOcrSearchablePdfOptions } from '@contracts/electronApiOcr';
+import type { IE2EWindow } from '@tests/e2e/electron/helpers/e2EWindow';
+import { evaluateInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import { readWorkspaceStateValues } from '@tests/e2e/electron/helpers/workspaceExpose';
+import { extractPdfDocumentText } from '@electron/features/search/pdfTextExtraction';
 
 /** The OCR request options a test passes into the page; a mapped type so it stays serializable. */
 type TOcrRequestOptions = Pick<IOcrSearchablePdfOptions, 'renderDpi' | 'supersessionPolicy' | 'replaceAllAcknowledged'>;
@@ -35,7 +35,7 @@ export async function assertOcrPdfSemanticOutput(pdfPath: string, expectedText: 
 }
 
 export async function getActiveWorkspaceWorkingCopyPath(page: Page) {
-    const {workingCopyPath} = await readWorkspaceStateValues<{workingCopyPath?: string | null}>(page, ['workingCopyPath']);
+    const { workingCopyPath } = await readWorkspaceStateValues<{ workingCopyPath?: string | null }>(page, ['workingCopyPath']);
     if (typeof workingCopyPath !== 'string' || workingCopyPath.trim().length === 0) {
         throw new Error('workingCopyPath is unavailable on the active workspace');
     }
@@ -86,17 +86,17 @@ export async function runOcrSearchablePdf(
     requestId: string,
     expectedText: string,
     languages = ['eng'],
-    request: {pageNumbers?: readonly number[]; options?: TOcrRequestOptions} = {},
+    request: { pageNumbers?: readonly number[]; options?: TOcrRequestOptions } = {},
 ): Promise<IOcrSearchablePdfResult> {
     const result = await evaluateInPage(
         page,
-        async ({sourcePath, id, recognitionLanguages, pageNumbers, renderDpiOrOptions}) => {
+        async ({ sourcePath, id, recognitionLanguages, pageNumbers, renderDpiOrOptions }) => {
             const api = (
                 window as typeof globalThis &
                     IE2EWindow & {
                         electronAPI?: {
                             ocr?: {
-                                onProgress?: (callback: (progress: {requestId: string}) => void) => () => void;
+                                onProgress?: (callback: (progress: { requestId: string }) => void) => () => void;
                                 onComplete?: (callback: (result: IOcrCompleteResult) => void) => () => void;
                                 createSearchablePdf?: (
                                     sourcePdfPath: string,
@@ -120,7 +120,7 @@ export async function runOcrSearchablePdf(
                 throw new Error('electronAPI.ocr is unavailable');
             }
 
-            const progressEvents: Array<{requestId: string}> = [];
+            const progressEvents: Array<{ requestId: string }> = [];
             let disposeProgress = () => {};
             let disposeComplete = () => {};
 
@@ -141,7 +141,7 @@ export async function runOcrSearchablePdf(
 
                 disposeProgress = ocr.onProgress((progress) => {
                     if (progress.requestId === id) {
-                        progressEvents.push({requestId: progress.requestId});
+                        progressEvents.push({ requestId: progress.requestId });
                     }
                 });
 
@@ -219,7 +219,7 @@ export async function rotatePages(
 ) {
     return evaluateInPage(
         page,
-        async ({workingPath, targetPages, expectedTotalPages, targetAngle, snapshotJson}) => {
+        async ({ workingPath, targetPages, expectedTotalPages, targetAngle, snapshotJson }) => {
             const api = (window as IE2EWindow).electronAPI;
 
             const rotate = api?.pageOps?.rotate;
@@ -231,7 +231,7 @@ export async function rotatePages(
             const snapshot = snapshotJson === null ? undefined : (JSON.parse(snapshotJson) as IPageOpsMetadataSnapshot);
             return rotate(workingPath, targetPages, expectedTotalPages, targetAngle, {
                 expectedDocumentRevisionToken: revision.token,
-                ...(snapshot ? {metadataSnapshot: snapshot} : {}),
+                ...(snapshot ? { metadataSnapshot: snapshot } : {}),
             });
         },
         {

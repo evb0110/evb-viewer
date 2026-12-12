@@ -1,16 +1,16 @@
-import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import path, {join, resolve} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import {describe, expect, it} from 'vitest';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path, { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { describe, expect, it } from 'vitest';
 
 interface IWorkspaceRootsModule {
-    getAllArchitectureRoots: (options?: {projectRoot?: string}) => string[];
-    getFocusedArchitectureRoots: (options?: {projectRoot?: string}) => string[];
-    getWorkspacePackageRoots: (options?: {includeWorkspaceRoot?: boolean; projectRoot?: string}) => string[];
+    getAllArchitectureRoots: (options?: { projectRoot?: string }) => string[];
+    getFocusedArchitectureRoots: (options?: { projectRoot?: string }) => string[];
+    getWorkspacePackageRoots: (options?: { includeWorkspaceRoot?: boolean; projectRoot?: string }) => string[];
 }
 
-const {getAllArchitectureRoots, getFocusedArchitectureRoots, getWorkspacePackageRoots} = (await import(
+const { getAllArchitectureRoots, getFocusedArchitectureRoots, getWorkspacePackageRoots } = (await import(
     pathToFileURL(resolve(process.cwd(), 'scripts/workspace-roots.mjs')).href
 )) as IWorkspaceRootsModule;
 
@@ -20,7 +20,7 @@ async function createTempProject() {
 
 async function writeProjectFile(projectRoot: string, filePath: string, text = '') {
     const absolutePath = join(projectRoot, filePath);
-    await mkdir(path.dirname(absolutePath), {recursive: true});
+    await mkdir(path.dirname(absolutePath), { recursive: true });
     await writeFile(absolutePath, text, 'utf8');
 }
 
@@ -33,18 +33,18 @@ describe('workspace root helpers', () => {
                 'pnpm-workspace.yaml',
                 ['packages:', "  - '.'", "  - 'packages/*'", '  - tools/internal'].join('\n'),
             );
-            await mkdir(join(projectRoot, 'packages', 'beta'), {recursive: true});
-            await mkdir(join(projectRoot, 'packages', 'alpha'), {recursive: true});
-            await mkdir(join(projectRoot, 'tools', 'internal'), {recursive: true});
+            await mkdir(join(projectRoot, 'packages', 'beta'), { recursive: true });
+            await mkdir(join(projectRoot, 'packages', 'alpha'), { recursive: true });
+            await mkdir(join(projectRoot, 'tools', 'internal'), { recursive: true });
 
-            expect(getWorkspacePackageRoots({projectRoot})).toEqual(['packages/alpha', 'packages/beta', 'tools/internal']);
+            expect(getWorkspacePackageRoots({ projectRoot })).toEqual(['packages/alpha', 'packages/beta', 'tools/internal']);
             expect(
                 getWorkspacePackageRoots({
                     includeWorkspaceRoot: true,
                     projectRoot,
                 }),
             ).toEqual(['.', 'packages/alpha', 'packages/beta', 'tools/internal']);
-            expect(getFocusedArchitectureRoots({projectRoot})).toEqual([
+            expect(getFocusedArchitectureRoots({ projectRoot })).toEqual([
                 'app',
                 'electron',
                 'scripts',
@@ -53,7 +53,7 @@ describe('workspace root helpers', () => {
                 'packages/beta',
                 'tools/internal',
             ]);
-            expect(getAllArchitectureRoots({projectRoot})).toEqual([
+            expect(getAllArchitectureRoots({ projectRoot })).toEqual([
                 'app',
                 'electron',
                 'landing',

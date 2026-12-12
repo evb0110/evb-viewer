@@ -1,9 +1,9 @@
-import {decodeManifest, DOCUMENTS_DIR, isDirty, MANIFEST_NAME, STORE_ID_PATTERN} from '@document-store/documentDirectory';
-import {isOpenOnlyManifest} from '@document-store/manifest';
-import type {IStorePort} from '@document-store/storePort';
-import {isErrnoException} from '@contracts/runtimeGuards';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
+import { decodeManifest, DOCUMENTS_DIR, isDirty, MANIFEST_NAME, STORE_ID_PATTERN } from '@document-store/documentDirectory';
+import { isOpenOnlyManifest } from '@document-store/manifest';
+import type { IStorePort } from '@document-store/storePort';
+import { isErrnoException } from '@contracts/runtimeGuards';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
 
 const log = createLogger('workspace-checkpoint-store');
 const UNSHOWN_MANIFEST_READ_CONCURRENCY = 4;
@@ -33,7 +33,7 @@ export async function findUnshownUnsavedDirectories({
         entries = await port.list(DOCUMENTS_DIR);
     } catch (error) {
         if (!(isErrnoException(error) && error.code === 'ENOENT')) {
-            log.warn('Could not scan unshown unsaved documents', {directory: DOCUMENTS_DIR, errorMessage: getErrorMessage(error)});
+            log.warn('Could not scan unshown unsaved documents', { directory: DOCUMENTS_DIR, errorMessage: getErrorMessage(error) });
         }
         return [];
     }
@@ -70,7 +70,7 @@ export async function findUnshownUnsavedDirectories({
         }
     }
 
-    await Promise.all(Array.from({length: workerCount}, () => runWorker()));
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
     const unsaved = candidates.filter((_, index) => isUnsaved[index]);
 
     if (needsSettlement) {

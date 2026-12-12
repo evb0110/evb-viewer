@@ -1,20 +1,20 @@
-import {randomUUID} from 'node:crypto';
-import {copyFileSync, existsSync, mkdirSync, statSync, writeFileSync} from 'node:fs';
-import {basename, dirname, join} from 'node:path';
-import {describe, expect, it} from 'vitest';
-import {sessionDir} from '@scripts/electron-run/electronRunSessionPaths';
-import {readWorkspaceRecoveryRecords} from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
-import {decodeWorkspaceCheckpoint} from '@contracts/workspaceCheckpoint';
-import {createElectronE2ESessionFixture} from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
-import {waitForRendererReady} from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { randomUUID } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { sessionDir } from '@scripts/electron-run/electronRunSessionPaths';
+import { readWorkspaceRecoveryRecords } from '@scripts/electron-run/electronRunWorkspaceCheckpoint';
+import { decodeWorkspaceCheckpoint } from '@contracts/workspaceCheckpoint';
+import { createElectronE2ESessionFixture } from '@tests/e2e/electron/helpers/createElectronE2ESessionFixture';
+import { waitForRendererReady } from '@tests/e2e/electron/helpers/startElectronE2ESession';
 import {
     createLargeScannedFixturePdf,
     createMultiPageTextFixturePdf,
     readPdfPageSnapshots,
     copyProjectFixture,
 } from '@tests/e2e/electron/helpers/fixtures';
-import {evaluateInPage, waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
+import { evaluateInPage, waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
 import {
     openPdfInApp,
     clickVisibleToolbarButton,
@@ -23,9 +23,9 @@ import {
     waitForToolbarCurrentPage,
     waitForViewerInteractive,
 } from '@tests/e2e/electron/helpers/viewerCore';
-import {type IWorkspaceExposeProbeWindow, readWorkspaceStateValues} from '@tests/e2e/electron/helpers/workspaceExpose';
+import { type IWorkspaceExposeProbeWindow, readWorkspaceStateValues } from '@tests/e2e/electron/helpers/workspaceExpose';
 
-const sessionFixture = createElectronE2ESessionFixture({sessionName: () => `e2e-scan-cleanup-required-page-ops-${Date.now()}`});
+const sessionFixture = createElectronE2ESessionFixture({ sessionName: () => `e2e-scan-cleanup-required-page-ops-${Date.now()}` });
 
 async function openCleanup(session: ReturnType<typeof sessionFixture.getSession>) {
     for (const toast of await session.page.$$('button[aria-label="Dismiss"]')) {
@@ -64,7 +64,7 @@ describe('scan cleanup required page ops', () => {
                 () =>
                     document.querySelector('.scan-cleanup-surface')?.getAttribute('data-detection-status') !== 'pending' &&
                     document.querySelector<HTMLButtonElement>('.scan-cleanup-toolbar-primary-action')?.disabled === false,
-                {timeout: 120_000},
+                { timeout: 120_000 },
             );
             await waitForFunctionInPage(
                 session.page,
@@ -80,7 +80,7 @@ describe('scan cleanup required page ops', () => {
                         !/Building cleanup preview|Preview updating|Updating preview|Reading page images/i.test(document.body.innerText)
                     );
                 },
-                {timeout: 120_000},
+                { timeout: 120_000 },
             );
 
             for (const label of [
@@ -100,7 +100,7 @@ describe('scan cleanup required page ops', () => {
                 session.page,
                 (label: string) => [...document.querySelectorAll('[role="option"]')].find((el) => el.textContent?.trim() === label),
                 mode,
-                {description: mode},
+                { description: mode },
             );
 
             for (const label of ['Match page size with other pages']) {
@@ -117,7 +117,7 @@ describe('scan cleanup required page ops', () => {
                         session.page,
                         (text: string) => [...document.querySelectorAll('label')].find((node) => node.textContent?.trim() === text),
                         label,
-                        {description: label},
+                        { description: label },
                     );
                 }
             }
@@ -137,7 +137,7 @@ describe('scan cleanup required page ops', () => {
                     );
                     return (hit === action || action.contains(hit)) && !previewRunning;
                 },
-                {timeout: 120_000},
+                { timeout: 120_000 },
                 actionSelector,
             );
             const action = await session.page.$(actionSelector);
@@ -173,7 +173,7 @@ describe('scan cleanup required page ops', () => {
                         document.body.innerText.includes('evb-pdf-page-ops')
                     );
                 },
-                {timeout: 180_000},
+                { timeout: 180_000 },
                 sourcePath,
             );
             expect(await session.page.evaluate(() => document.body.innerText)).not.toContain('evb-pdf-page-ops');
@@ -213,7 +213,7 @@ describe('scan cleanup completed output recovery', () => {
                 const zoom = document.querySelector('#editor-global-toolbar-host .zoom-controls-display-value')?.textContent?.trim();
                 return Boolean(zoom) && zoom !== before;
             },
-            {timeout: 60_000},
+            { timeout: 60_000 },
             defaultZoom,
         );
         const readingZoom = await readZoom();
@@ -228,12 +228,12 @@ describe('scan cleanup completed output recovery', () => {
                         const tab = checkpoint?.tabs.find((candidate) => candidate.tabId === checkpoint.activeTabId);
                         return tab?.fileName === basename(readerPath) && tab.currentPage === 4 && tab.zoomMode === 'custom';
                     }),
-                {timeout: 60_000},
+                { timeout: 60_000 },
             )
             .toBe(true);
         const outputRoot = join(sessionDir(session.name), 'electron-user-data', 'scan-cleanup', 'output');
         const outputPath = join(outputRoot, randomUUID(), 'recovered — cleaned.pdf');
-        mkdirSync(dirname(outputPath), {recursive: true});
+        mkdirSync(dirname(outputPath), { recursive: true });
         copyFileSync(await createLargeScannedFixturePdf('scan-cleanup-recovered.pdf', 1, 0), outputPath);
         writeFileSync(
             join(outputRoot, '.evb-scan-cleanup-completed-outputs.json'),
@@ -252,13 +252,13 @@ describe('scan cleanup completed output recovery', () => {
                     .map((tab) => tab.getAttribute('aria-selected') === 'true'),
             );
 
-        await session.page.reload({waitUntil: 'domcontentloaded'});
+        await session.page.reload({ waitUntil: 'domcontentloaded' });
         await waitForRendererReady(session.page);
         // The output's tab comes back once; the tab the reader was in stays in front.
         await waitForFunctionInPage(
             session.page,
             () => [...document.querySelectorAll('[role="tab"]')].some((tab) => tab.textContent?.includes('recovered — cleaned.pdf')),
-            {timeout: 60_000},
+            { timeout: 60_000 },
         );
         expect(await readOutputTabs()).toEqual([false]);
         const readReaderTitle = () => session.page.$eval('[role="tab"][aria-selected="true"]', (tab) => tab.textContent?.trim());
@@ -266,12 +266,12 @@ describe('scan cleanup completed output recovery', () => {
 
         // Reloading again, before the reader ever chose it, keeps that one
         // background tab: it was kept, and the output is not brought back twice.
-        await session.page.reload({waitUntil: 'domcontentloaded'});
+        await session.page.reload({ waitUntil: 'domcontentloaded' });
         await waitForRendererReady(session.page);
         await waitForFunctionInPage(
             session.page,
             () => [...document.querySelectorAll('[role="tab"]')].some((tab) => tab.textContent?.includes('recovered — cleaned.pdf')),
-            {timeout: 60_000},
+            { timeout: 60_000 },
         );
         expect(await readOutputTabs()).toEqual([false]);
         expect(await readReaderTitle()).toContain(basename(readerPath));
@@ -295,7 +295,7 @@ describe('scan cleanup completed output recovery', () => {
                     document.querySelector('#editor-global-toolbar-host .zoom-controls-display-value')?.textContent?.trim() === zoom,
                 );
             },
-            {timeout: 60_000},
+            { timeout: 60_000 },
             readingZoom,
         );
 
@@ -307,14 +307,14 @@ describe('scan cleanup completed output recovery', () => {
                     tab.textContent?.includes('recovered — cleaned.pdf'),
                 ),
             undefined,
-            {description: 'recovered output tab'},
+            { description: 'recovered output tab' },
         );
         await waitForFunctionInPage(
             session.page,
             (path: string) =>
                 (window as IWorkspaceExposeProbeWindow).__evbTestApi?.readActiveWorkspaceStateValues?.(['originalPath'])?.originalPath ===
                 path,
-            {timeout: 60_000},
+            { timeout: 60_000 },
             outputPath,
         );
         await waitForPdfLoaded(session.page, 60_000);

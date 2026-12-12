@@ -83,20 +83,20 @@
 </template>
 
 <script setup lang="ts">
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {TPageNumber} from '@contracts/pageNumbers';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
 
 import PdfViewerViewport from '@app/modules/pdf-viewer/components/PdfViewerViewport.vue';
 import PdfRegionSnipOverlay from '@app/modules/pdf-viewer/components/PdfRegionSnipOverlay.vue';
 import PdfCropOverlay from '@app/modules/pdf-viewer/components/PdfCropOverlay.vue';
 import PdfInitialSurfacePlaceholder from '@app/modules/pdf-viewer/components/PdfInitialSurfacePlaceholder.vue';
-import {buildPdfInitialSurfacePlaceholderStyle} from '@app/modules/pdf-viewer/engine/pdf-initial-surface-placeholder/buildPdfInitialSurfacePlaceholderStyle';
-import {buildPdfCommittedOpenPageShellStyle} from '@app/modules/pdf-viewer/engine/pdf-initial-surface-placeholder/buildPdfCommittedOpenPageShellStyle';
-import {shouldApplyPdfOpeningPageFrame} from '@app/modules/pdf-viewer/engine/pdf-initial-surface-placeholder/shouldApplyPdfOpeningPageFrame';
+import { buildPdfInitialSurfacePlaceholderStyle } from '@app/modules/pdf-viewer/engine/pdf-initial-surface-placeholder/buildPdfInitialSurfacePlaceholderStyle';
+import { buildPdfCommittedOpenPageShellStyle } from '@app/modules/pdf-viewer/engine/pdf-initial-surface-placeholder/buildPdfCommittedOpenPageShellStyle';
+import { shouldApplyPdfOpeningPageFrame } from '@app/modules/pdf-viewer/engine/pdf-initial-surface-placeholder/shouldApplyPdfOpeningPageFrame';
 import * as initialPageSkeletonGeometry from '@app/modules/pdf-viewer/runtime/lifecycle/commitPdfInitialPageSkeletonGeometry';
-import {observePdfOpeningPageGeometry} from '@app/modules/pdf-viewer/runtime/lifecycle/observePdfOpeningPageGeometry';
-import type {IPdfViewerProps, IPdfViewerEmit} from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerComponent.types';
-import {usePdfViewerFeatureController} from '@app/modules/pdf-viewer/runtime/usePdfViewerFeatureController';
+import { observePdfOpeningPageGeometry } from '@app/modules/pdf-viewer/runtime/lifecycle/observePdfOpeningPageGeometry';
+import type { IPdfViewerProps, IPdfViewerEmit } from '@app/modules/pdf-viewer/runtime/contracts/pdfViewerComponent.types';
+import { usePdfViewerFeatureController } from '@app/modules/pdf-viewer/runtime/usePdfViewerFeatureController';
 import {
     createDocumentViewerRuntime,
     injectDocumentViewerRuntime,
@@ -200,7 +200,7 @@ const committedInitialPageNumber = computed<TPageNumber>(() =>
 // viewport; this renderer only projects it.
 const openingPageFrame = computed(() => chassisAuthority.openSurface.snapshot.value.openingPageFrame);
 const canonicalOpeningPageStyle = computed(() =>
-    buildPdfCommittedOpenPageShellStyle({pageStyle: getExactPagePlaceholderStyle(committedInitialPageNumber.value)}),
+    buildPdfCommittedOpenPageShellStyle({ pageStyle: getExactPagePlaceholderStyle(committedInitialPageNumber.value) }),
 );
 // A navigation request can supersede page 1 while the same empty-to-document
 // generation is still opening. Keep the generation-fenced frame as the

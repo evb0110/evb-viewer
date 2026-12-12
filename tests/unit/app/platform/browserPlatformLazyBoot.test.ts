@@ -1,7 +1,7 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { requirePageNumber } from '@contracts/pageNumbers';
 
 describe('browserPlatformApi lazy capability loading', () => {
     beforeEach(() => {
@@ -43,14 +43,14 @@ describe('browserPlatformApi lazy capability loading', () => {
         });
         const pickSaveTargetMock = vi.fn(() => {
             requireActivation('pickSaveTarget');
-            return Promise.resolve({canceled: true, fileName: '', handle: null});
+            return Promise.resolve({ canceled: true, fileName: '', handle: null });
         });
         const showDirectoryPickerMock = vi.fn(() => {
             requireActivation('showDirectoryPicker');
             return Promise.reject(new DOMException('Dismissed', 'AbortError'));
         });
         let registeredCaptureHandle: string | null = null;
-        const setCaptureHandleConfigMock = vi.fn((config: {handle: string}) => {
+        const setCaptureHandleConfigMock = vi.fn((config: { handle: string }) => {
             registeredCaptureHandle = config.handle;
         });
         let prepareFrameReached = false;
@@ -62,8 +62,8 @@ describe('browserPlatformApi lazy capability loading', () => {
                 stop: vi.fn(),
                 addEventListener: vi.fn(),
                 removeEventListener: vi.fn(),
-                getSettings: () => ({displaySurface: 'browser', width: 10, height: 10}),
-                getCaptureHandle: () => ({handle: registeredCaptureHandle, origin: 'https://viewer.example'}),
+                getSettings: () => ({ displaySurface: 'browser', width: 10, height: 10 }),
+                getCaptureHandle: () => ({ handle: registeredCaptureHandle, origin: 'https://viewer.example' }),
                 applyConstraints: vi.fn().mockResolvedValue(undefined),
                 cropTo: vi.fn().mockResolvedValue(undefined),
             };
@@ -85,7 +85,7 @@ describe('browserPlatformApi lazy capability loading', () => {
             writeBytesToHandle: vi.fn(),
         }));
         vi.doMock('@app/platform/browser-api/optimizeBrowserPdfAsCopy', () => ({
-            optimizeBrowserPdfAsCopy: vi.fn().mockResolvedValue({canceled: true}),
+            optimizeBrowserPdfAsCopy: vi.fn().mockResolvedValue({ canceled: true }),
         }));
         vi.doMock('@app/platform/browser-api/createBrowserDocumentsFileCapability', () => ({
             createBrowserCombinedPdfFromPaths: vi.fn(),
@@ -98,19 +98,19 @@ describe('browserPlatformApi lazy capability loading', () => {
             repairBrowserWorkingCopy: vi.fn(),
         }));
         vi.stubGlobal('location', new URL('https://viewer.example/'));
-        vi.stubGlobal('window', {showDirectoryPicker: showDirectoryPickerMock});
-        vi.stubGlobal('CropTarget', {fromElement: vi.fn()});
+        vi.stubGlobal('window', { showDirectoryPicker: showDirectoryPickerMock });
+        vi.stubGlobal('CropTarget', { fromElement: vi.fn() });
         vi.stubGlobal('ImageCapture', class {});
         vi.stubGlobal('navigator', {
             language: 'en-US',
             mediaDevices: {
                 setCaptureHandleConfig: setCaptureHandleConfigMock,
-                getSupportedConstraints: () => ({resizeMode: true}),
+                getSupportedConstraints: () => ({ resizeMode: true }),
                 getDisplayMedia: getDisplayMediaMock,
             },
         });
 
-        const {browserPlatformApi} = await import('@app/platform/browserPlatformApi');
+        const { browserPlatformApi } = await import('@app/platform/browserPlatformApi');
         const docRef = requireDocumentRef('browser://documents/a/spec.pdf');
 
         // Helper simulates a click whose transient user activation expires immediately after the synchronous call stack.
@@ -128,8 +128,8 @@ describe('browserPlatformApi lazy capability loading', () => {
         await expect(runWithSyncActivation(() => browserPlatformApi.documentFiles.saveDocxAs(docRef))).resolves.toBeNull();
         await expect(runWithSyncActivation(() => browserPlatformApi.documentFiles.prepareOptimizePdfAsCopy!(docRef))).resolves.toBeNull();
         await expect(
-            runWithSyncActivation(() => browserPlatformApi.documentFiles.optimizePdfAsCopy!(docRef, {preset: 'lossless'})),
-        ).resolves.toEqual({canceled: true});
+            runWithSyncActivation(() => browserPlatformApi.documentFiles.optimizePdfAsCopy!(docRef, { preset: 'lossless' })),
+        ).resolves.toEqual({ canceled: true });
         await expect(runWithSyncActivation(() => browserPlatformApi.pageOps.insert(docRef, 2, 1))).resolves.toEqual({
             success: false,
             canceled: true,
@@ -141,15 +141,15 @@ describe('browserPlatformApi lazy capability loading', () => {
         // Cold image export (1 page -> save picker, multi-page -> directory picker) and TIFF export preserve activation.
         await expect(
             runWithSyncActivation(() => browserPlatformApi.imageExport.exportPdfToImages(docRef, [requirePageNumber(1)])),
-        ).resolves.toEqual({success: false, canceled: true});
+        ).resolves.toEqual({ success: false, canceled: true });
         await expect(
             runWithSyncActivation(() =>
                 browserPlatformApi.imageExport.exportPdfToImages(docRef, [requirePageNumber(1), requirePageNumber(2)]),
             ),
-        ).resolves.toEqual({success: false, canceled: true});
+        ).resolves.toEqual({ success: false, canceled: true });
         await expect(
             runWithSyncActivation(() => browserPlatformApi.imageExport.exportPdfToMultiPageTiff(docRef, [requirePageNumber(1)])),
-        ).resolves.toEqual({success: false, canceled: true});
+        ).resolves.toEqual({ success: false, canceled: true });
         await expect(runWithSyncActivation(() => browserPlatformApi.imageExport.exportPdfToMultiPageTiff(docRef))).resolves.toEqual({
             success: false,
             canceled: true,
@@ -171,7 +171,7 @@ describe('browserPlatformApi lazy capability loading', () => {
                         pixelRatio: 1,
                     },
                     {
-                        target: {isConnected: true} as Element,
+                        target: { isConnected: true } as Element,
                         signal: new AbortController().signal,
                         assertCurrent: () => undefined,
                         prepareFrame: () => {
@@ -195,12 +195,12 @@ describe('browserPlatformApi lazy capability loading', () => {
     it('cancels queued delete, cold insert, and cold extract before page-ops chunk finishes loading without dispatching', async () => {
         const pageOpsImportGate = Promise.withResolvers<void>();
         const pageOpsLoaded = Promise.withResolvers<void>();
-        const pickerFilesGate = Promise.withResolvers<Array<{file: File; handle: null}>>();
-        const saveTargetGate = Promise.withResolvers<{canceled: boolean; fileName: string; handle: null}>();
-        const realDelete = vi.fn().mockResolvedValue({success: true, pageCount: 1});
-        const realInsertFile = vi.fn().mockResolvedValue({success: true, pageCount: 4});
-        const realExtract = vi.fn().mockResolvedValue({success: true, destPath: 'browser://documents/out/extract.pdf'});
-        const realCancelActive = vi.fn().mockResolvedValue({canceled: 0, committing: 0});
+        const pickerFilesGate = Promise.withResolvers<Array<{ file: File; handle: null }>>();
+        const saveTargetGate = Promise.withResolvers<{ canceled: boolean; fileName: string; handle: null }>();
+        const realDelete = vi.fn().mockResolvedValue({ success: true, pageCount: 1 });
+        const realInsertFile = vi.fn().mockResolvedValue({ success: true, pageCount: 4 });
+        const realExtract = vi.fn().mockResolvedValue({ success: true, destPath: 'browser://documents/out/extract.pdf' });
+        const realCancelActive = vi.fn().mockResolvedValue({ canceled: 0, committing: 0 });
 
         vi.doMock('@app/platform/browser-api/browserFilePickerAdapter', () => ({
             BrowserFileWriteOutcomeError: class extends Error {},
@@ -234,7 +234,7 @@ describe('browserPlatformApi lazy capability loading', () => {
             };
         });
 
-        const {browserPlatformApi} = await import('@app/platform/browserPlatformApi');
+        const { browserPlatformApi } = await import('@app/platform/browserPlatformApi');
         const docRef = requireDocumentRef('browser://documents/a/book.pdf');
 
         // Start delete, cold insert (pending picker + import), and cold extract (pending picker + import).
@@ -247,16 +247,16 @@ describe('browserPlatformApi lazy capability loading', () => {
             canceled: 3,
             committing: 0,
         });
-        await expect(deletePromise).resolves.toEqual({success: false, canceled: true});
-        await expect(insertPromise).resolves.toEqual({success: false, canceled: true});
-        await expect(extractPromise).resolves.toEqual({success: false, canceled: true});
+        await expect(deletePromise).resolves.toEqual({ success: false, canceled: true });
+        await expect(insertPromise).resolves.toEqual({ success: false, canceled: true });
+        await expect(extractPromise).resolves.toEqual({ success: false, canceled: true });
 
         // Resolve the pickers and chunk import; none of the canceled operations may dispatch.
-        pickerFilesGate.resolve([{file: new File([new Uint8Array([37, 80, 68, 70])], 'extra.pdf'), handle: null}]);
-        saveTargetGate.resolve({canceled: false, fileName: 'book-extract.pdf', handle: null});
+        pickerFilesGate.resolve([{ file: new File([new Uint8Array([37, 80, 68, 70])], 'extra.pdf'), handle: null }]);
+        saveTargetGate.resolve({ canceled: false, fileName: 'book-extract.pdf', handle: null });
         pageOpsImportGate.resolve();
         await pageOpsLoaded.promise;
-        await expect(browserPlatformApi.pageOps.cancelActive(docRef)).resolves.toEqual({canceled: 0, committing: 0});
+        await expect(browserPlatformApi.pageOps.cancelActive(docRef)).resolves.toEqual({ canceled: 0, committing: 0 });
         expect(realCancelActive).toHaveBeenCalledWith(docRef);
         expect(realDelete).not.toHaveBeenCalled();
         expect(realInsertFile).not.toHaveBeenCalled();
@@ -264,14 +264,14 @@ describe('browserPlatformApi lazy capability loading', () => {
     });
 
     it('forwards getPdfPageDisplayList lazily and rejects pre-aborted signals without loading file capability', async () => {
-        const getPdfPageDisplayList = vi.fn().mockResolvedValue({commands: []});
-        const createFileCapability = vi.fn(() => ({getPdfPageDisplayList}));
+        const getPdfPageDisplayList = vi.fn().mockResolvedValue({ commands: [] });
+        const createFileCapability = vi.fn(() => ({ getPdfPageDisplayList }));
         vi.doMock('@app/platform/browser-api/createBrowserDocumentsFileCapability', () => ({
             createBrowserCombinedPdfFromPaths: vi.fn(),
             createBrowserDocumentsFileCapability: createFileCapability,
         }));
 
-        const {browserPlatformApi} = await import('@app/platform/browserPlatformApi');
+        const { browserPlatformApi } = await import('@app/platform/browserPlatformApi');
         const docRef = requireDocumentRef('browser://documents/a/display.pdf');
         const token = requireDocumentRevisionToken('drt1:lazy-display');
 
@@ -283,7 +283,7 @@ describe('browserPlatformApi lazy capability loading', () => {
                 pageNumber: 1,
                 signal: preAborted.signal,
             }),
-        ).rejects.toMatchObject({name: 'AbortError'});
+        ).rejects.toMatchObject({ name: 'AbortError' });
         expect(createFileCapability).not.toHaveBeenCalled();
 
         await expect(
@@ -291,7 +291,7 @@ describe('browserPlatformApi lazy capability loading', () => {
                 expectedDocumentRevisionToken: token,
                 pageNumber: 2,
             }),
-        ).resolves.toEqual({commands: []});
+        ).resolves.toEqual({ commands: [] });
         expect(createFileCapability).toHaveBeenCalledOnce();
         expect(getPdfPageDisplayList).toHaveBeenCalledWith(docRef, {
             expectedDocumentRevisionToken: token,
@@ -301,17 +301,17 @@ describe('browserPlatformApi lazy capability loading', () => {
 
     it('forwards getPdfPageImage lazily and rejects pre-aborted signals without loading file capability', async () => {
         const samplePixels = new Uint8Array([255, 0, 0, 255]);
-        const getPdfPageImage = vi.fn().mockResolvedValue({pixels: samplePixels});
-        const createFileCapability = vi.fn(() => ({getPdfPageImage}));
+        const getPdfPageImage = vi.fn().mockResolvedValue({ pixels: samplePixels });
+        const createFileCapability = vi.fn(() => ({ getPdfPageImage }));
         vi.doMock('@app/platform/browser-api/createBrowserDocumentsFileCapability', () => ({
             createBrowserCombinedPdfFromPaths: vi.fn(),
             createBrowserDocumentsFileCapability: createFileCapability,
         }));
 
-        const {browserPlatformApi} = await import('@app/platform/browserPlatformApi');
+        const { browserPlatformApi } = await import('@app/platform/browserPlatformApi');
         const docRef = requireDocumentRef('browser://documents/a/image.pdf');
         const token = requireDocumentRevisionToken('drt1:lazy-image');
-        const request = {pageNumber: 1, resource: 'Im0', width: 1, height: 1};
+        const request = { pageNumber: 1, resource: 'Im0', width: 1, height: 1 };
 
         const preAborted = new AbortController();
         preAborted.abort();
@@ -321,7 +321,7 @@ describe('browserPlatformApi lazy capability loading', () => {
                 request,
                 signal: preAborted.signal,
             }),
-        ).rejects.toMatchObject({name: 'AbortError'});
+        ).rejects.toMatchObject({ name: 'AbortError' });
         expect(createFileCapability).not.toHaveBeenCalled();
 
         await expect(
@@ -329,7 +329,7 @@ describe('browserPlatformApi lazy capability loading', () => {
                 expectedDocumentRevisionToken: token,
                 request,
             }),
-        ).resolves.toEqual({pixels: samplePixels});
+        ).resolves.toEqual({ pixels: samplePixels });
         expect(createFileCapability).toHaveBeenCalledOnce();
         expect(getPdfPageImage).toHaveBeenCalledWith(docRef, {
             expectedDocumentRevisionToken: token,
@@ -338,22 +338,22 @@ describe('browserPlatformApi lazy capability loading', () => {
     });
 
     it('forwards getPdfViewerData lazily and rejects pre-aborted signals without loading file capability', async () => {
-        const getPdfViewerData = vi.fn().mockResolvedValue({kind: 'document', pageCount: 2, hasLabels: false, hasDestinations: false});
-        const createFileCapability = vi.fn(() => ({getPdfViewerData}));
+        const getPdfViewerData = vi.fn().mockResolvedValue({ kind: 'document', pageCount: 2, hasLabels: false, hasDestinations: false });
+        const createFileCapability = vi.fn(() => ({ getPdfViewerData }));
         vi.doMock('@app/platform/browser-api/createBrowserDocumentsFileCapability', () => ({
             createBrowserCombinedPdfFromPaths: vi.fn(),
             createBrowserDocumentsFileCapability: createFileCapability,
         }));
 
-        const {browserPlatformApi} = await import('@app/platform/browserPlatformApi');
+        const { browserPlatformApi } = await import('@app/platform/browserPlatformApi');
         const docRef = requireDocumentRef('browser://documents/a/viewer.pdf');
         const token = requireDocumentRevisionToken('drt1:lazy-viewer');
-        const query = {kind: 'document' as const};
+        const query = { kind: 'document' as const };
         const callGetPdfViewerData = (
             browserPlatformApi.documentFiles as unknown as {
                 getPdfViewerData: (
                     path: typeof docRef,
-                    options: {expectedDocumentRevisionToken: typeof token; query: typeof query; signal?: AbortSignal},
+                    options: { expectedDocumentRevisionToken: typeof token; query: typeof query; signal?: AbortSignal },
                 ) => Promise<unknown>;
             }
         ).getPdfViewerData;
@@ -366,7 +366,7 @@ describe('browserPlatformApi lazy capability loading', () => {
                 query,
                 signal: preAborted.signal,
             }),
-        ).rejects.toMatchObject({name: 'AbortError'});
+        ).rejects.toMatchObject({ name: 'AbortError' });
         expect(createFileCapability).not.toHaveBeenCalled();
 
         await expect(
@@ -374,7 +374,7 @@ describe('browserPlatformApi lazy capability loading', () => {
                 expectedDocumentRevisionToken: token,
                 query,
             }),
-        ).resolves.toEqual({kind: 'document', pageCount: 2, hasLabels: false, hasDestinations: false});
+        ).resolves.toEqual({ kind: 'document', pageCount: 2, hasLabels: false, hasDestinations: false });
         expect(createFileCapability).toHaveBeenCalledOnce();
         expect(getPdfViewerData).toHaveBeenCalledWith(docRef, {
             expectedDocumentRevisionToken: token,

@@ -1,21 +1,21 @@
-import {describe, expect, it, vi} from 'vitest';
-import type {IpcRenderer} from 'electron';
-import {isReactive, reactive} from 'vue';
-import type {IScanCleanupOptions} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {requireJobId, requireRequestId} from '@contracts/shared';
+import { describe, expect, it, vi } from 'vitest';
+import type { IpcRenderer } from 'electron';
+import { isReactive, reactive } from 'vue';
+import type { IScanCleanupOptions } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { requireJobId, requireRequestId } from '@contracts/shared';
 import {
     FULL_SCAN_CLEANUP_SUPPORT,
     SCAN_CLEANUP_PLATFORM_FEATURE,
     type IScanCleanupInvokeMap,
 } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
-import {createDefaultScanCleanupSettingsFile} from '@contracts/scan-cleanup/scanCleanupSettings';
-import {createPlatformFeaturePreloadClient} from '@electron/preload/ipcClient';
-import type {TScanCleanupDetectionJobState} from '@contracts/scan-cleanup/ipc';
-import {projectScanCleanupDetectionStateForRenderer} from '@contracts/scan-cleanup/projectScanCleanupDetectionStateForRenderer';
-import {SCAN_CLEANUP_MATCHED_SIZE_REVIEW_SCHEMA} from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
-import {createEpochMs} from '@contracts/timestamps';
+import { createDefaultScanCleanupSettingsFile } from '@contracts/scan-cleanup/scanCleanupSettings';
+import { createPlatformFeaturePreloadClient } from '@electron/preload/ipcClient';
+import type { TScanCleanupDetectionJobState } from '@contracts/scan-cleanup/ipc';
+import { projectScanCleanupDetectionStateForRenderer } from '@contracts/scan-cleanup/projectScanCleanupDetectionStateForRenderer';
+import { SCAN_CLEANUP_MATCHED_SIZE_REVIEW_SCHEMA } from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
+import { createEpochMs } from '@contracts/timestamps';
 import * as v from 'valibot';
 
 const SCAN_CLEANUP_CHANNELS = SCAN_CLEANUP_PLATFORM_FEATURE.invokeChannels;
@@ -60,7 +60,7 @@ const plainOptions: IScanCleanupOptions = {
                     rotationDegrees: 90,
                 },
             },
-            placementOverrides: {left: 'bottom-right'},
+            placementOverrides: { left: 'bottom-right' },
         },
     },
 };
@@ -77,7 +77,7 @@ const documentPrior = {
 
 type TScanCleanupChannel = keyof IScanCleanupInvokeMap;
 
-const responses: {[TChannel in TScanCleanupChannel]: unknown} = {
+const responses: { [TChannel in TScanCleanupChannel]: unknown } = {
     [SCAN_CLEANUP_CHANNELS.getPreviewPageFacts]: {
         status: 'ok',
         inputGeneration: 1,
@@ -152,7 +152,7 @@ describe('scan-cleanup IPC structured-clone contract', () => {
         const reactiveOptions = reactive(structuredClone(plainOptions));
         const documentPriorByPage = reactive(new Map([[2, documentPrior]]));
         const reactiveDocumentPrior = documentPriorByPage.get(2)!;
-        const reactiveOwner = reactive({...owner});
+        const reactiveOwner = reactive({ ...owner });
         expect(isReactive(reactiveDocumentPrior)).toBe(true);
 
         const regressedPreviewPayload = {
@@ -263,7 +263,7 @@ describe('scan cleanup detection state crossing into the renderer', () => {
             consideredCount: 410,
             reason: 'no-safe-cutter' as const,
         };
-        const results = Array.from({length: 2_000}, (_, index) => ({
+        const results = Array.from({ length: 2_000 }, (_, index) => ({
             pageNumber: requirePageNumber(index + 1),
             classification: 'single-uncut-page' as const,
             confidence: 0.4,
@@ -275,23 +275,23 @@ describe('scan cleanup detection state crossing into the renderer', () => {
             layoutDecisionBasis: 'abstention-fallback' as const,
             firstPassConfidence: 0.1,
             cohortConflict,
-            suggestedKeepHalf: {side: 'right' as const, cutterRatio: 0.45},
+            suggestedKeepHalf: { side: 'right' as const, cutterRatio: 0.45 },
         }));
         const matchedSizeReview = v.parse(SCAN_CLEANUP_MATCHED_SIZE_REVIEW_SCHEMA, {
-            identity: {ownerId: 'owner', documentRevision: 'revision', matchedSizeSignature: 'signature'},
+            identity: { ownerId: 'owner', documentRevision: 'revision', matchedSizeSignature: 'signature' },
             appliedPolicy: 'cropped-matched',
             settled: true,
             targetWidthPoints: 471.6,
             targetHeightPoints: 685.9,
             referenceWidthPoints: 446.4,
             referenceHeightPoints: 660.2,
-            entries: [{pageNumber: 3, half: 'whole', axes: 'width', role: 'fitted-to-canvas', widthPoints: 890.2, heightPoints: 660.2}],
+            entries: [{ pageNumber: 3, half: 'whole', axes: 'width', role: 'fitted-to-canvas', widthPoints: 890.2, heightPoints: 660.2 }],
             totalCount: 70,
         });
         const state: TScanCleanupDetectionJobState = {
             jobId: requireJobId('job'),
             status: 'completed',
-            progress: {stage: 'detecting', completedUnits: 2_000, totalUnits: 2_000, percent: 100},
+            progress: { stage: 'detecting', completedUnits: 2_000, totalUnits: 2_000, percent: 100 },
             resultCount: 2_000,
             reviewEvidence: [
                 {
@@ -315,7 +315,7 @@ describe('scan cleanup detection state crossing into the renderer', () => {
             layoutDecisionBasis: 'abstention-fallback',
             firstPassConfidence: 0.1,
             cohortConflict,
-            suggestedKeepHalf: {side: 'right', cutterRatio: 0.45},
+            suggestedKeepHalf: { side: 'right', cutterRatio: 0.45 },
         });
     });
 });

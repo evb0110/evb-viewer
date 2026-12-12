@@ -1,7 +1,7 @@
-import {createViewportAuthority} from '@app/modules/pdf-viewer/runtime/viewport/createViewportAuthority';
-import {createPageNavigationRequest} from '@app/modules/document-viewer/public';
-import type {IPdfViewportIntent} from '@app/modules/pdf-viewer/runtime/viewport/createViewportAuthority';
-import {describe, expect, it, vi} from 'vitest';
+import { createViewportAuthority } from '@app/modules/pdf-viewer/runtime/viewport/createViewportAuthority';
+import { createPageNavigationRequest } from '@app/modules/document-viewer/public';
+import type { IPdfViewportIntent } from '@app/modules/pdf-viewer/runtime/viewport/createViewportAuthority';
+import { describe, expect, it, vi } from 'vitest';
 
 const anchor = {
     page: 1,
@@ -78,7 +78,7 @@ describe('ViewportAuthority', () => {
         expect(events).not.toContain('applied');
         expect(authority.currentPage.value).toBe(1);
         releaseVisual();
-        await expect(pending).resolves.toMatchObject({outcome: 'settled'});
+        await expect(pending).resolves.toMatchObject({ outcome: 'settled' });
         expect(events).toEqual(['metrics', 'visual-requested', 'before-apply', 'applied']);
         expect(authority.currentPage.value).toBe(2);
         expect(authority.pendingTargetPage.value).toBeNull();
@@ -107,7 +107,7 @@ describe('ViewportAuthority', () => {
             },
         });
 
-        await expect(authority.submit(intent('readiness-fallback', 2))).resolves.toMatchObject({outcome: 'settled'});
+        await expect(authority.submit(intent('readiness-fallback', 2))).resolves.toMatchObject({ outcome: 'settled' });
         expect(writes).toEqual(['readiness-fallback']);
         expect(authority.currentPage.value).toBe(2);
     });
@@ -152,10 +152,10 @@ describe('ViewportAuthority', () => {
                 left: 0,
                 top: 700,
             })),
-        ).toEqual({outcome: 'cancelled'});
+        ).toEqual({ outcome: 'cancelled' });
         expect(committed).toEqual([900]);
         releaseVisual();
-        await expect(pending).resolves.toMatchObject({outcome: 'settled'});
+        await expect(pending).resolves.toMatchObject({ outcome: 'settled' });
 
         await expect(authority.submit(ticketedIntent('refused-placement', 4))).resolves.toMatchObject({
             outcome: 'cancelled',
@@ -182,7 +182,7 @@ describe('ViewportAuthority', () => {
             awaitMetrics: (request, signal) =>
                 request.id === 'A'
                     ? new Promise<void>((_resolve, reject) =>
-                          signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), {once: true}),
+                          signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true }),
                       )
                     : Promise.resolve(),
             apply: (request) => {
@@ -194,8 +194,8 @@ describe('ViewportAuthority', () => {
         const stale = authority.submit(intent('A', 30));
         await Promise.resolve();
         const latest = authority.submit(intent('B', 928));
-        await expect(stale).resolves.toMatchObject({outcome: 'cancelled'});
-        await expect(latest).resolves.toMatchObject({outcome: 'settled'});
+        await expect(stale).resolves.toMatchObject({ outcome: 'cancelled' });
+        await expect(latest).resolves.toMatchObject({ outcome: 'settled' });
         expect(writes).toEqual(['B']);
         expect(authority.currentPage.value).toBe(928);
         expect(authority.getTerminalOutcome('A')).toBe('cancelled');
@@ -230,7 +230,7 @@ describe('ViewportAuthority', () => {
             page: 3,
         });
         release();
-        await expect(pending).resolves.toMatchObject({outcome: 'cancelled'});
+        await expect(pending).resolves.toMatchObject({ outcome: 'cancelled' });
         expect(writes).toEqual([]);
         expect(authority.currentPage.value).toBe(1);
         expect(authority.committedAnchor.value?.page).toBe(3);

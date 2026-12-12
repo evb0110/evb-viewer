@@ -1,5 +1,5 @@
-import {createInterface, type Interface as TReadlineInterface} from 'node:readline';
-import {Transform, type Readable} from 'node:stream';
+import { createInterface, type Interface as TReadlineInterface } from 'node:readline';
+import { Transform, type Readable } from 'node:stream';
 
 const SCAN_CLEANUP_STDERR_LIMIT_BYTES = 64 * 1024;
 const SCAN_CLEANUP_PROTOCOL_MAX_LINE_BYTES = 4 * 1024 * 1024;
@@ -84,7 +84,7 @@ export function createScanCleanupSidecarProtocolHandler({
         onProtocolError(protocolError);
         log('warn', `Rejected malformed evb-scan-cleanup NDJSON: ${line.slice(0, 200)}`);
     };
-    const lines = createInterface({input: boundedStdout});
+    const lines = createInterface({ input: boundedStdout });
     boundedStdout.on('error', (error) => failProtocol(error, '[line exceeds protocol limit]'));
     stdout.pipe(boundedStdout);
     return {

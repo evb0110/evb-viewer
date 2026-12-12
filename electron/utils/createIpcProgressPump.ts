@@ -6,7 +6,7 @@ export interface IProgressPumpTarget<TPayload> {
 
 type TIpcProgressReplayMode<TPayload> =
     // Remove internal job retention when every job feature uses the main job registry.
-    | {kind: 'internal'}
+    | { kind: 'internal' }
     | {
           kind: 'external';
           getReplayPayloads: (target: IProgressPumpTarget<TPayload>) => Iterable<TPayload>;
@@ -38,7 +38,7 @@ export function createIpcProgressPump<TPayload>(options: IIpcProgressPumpOptions
     const pendingTargetsByKey = new Map<string, IProgressPumpTarget<TPayload> | null | undefined>();
     const timersByKey = new Map<string, ReturnType<typeof setTimeout>>();
     const retainedByKey = new Map<string, IRetainedProgress<TPayload>>();
-    const replayMode = options.replayMode ?? {kind: 'internal'};
+    const replayMode = options.replayMode ?? { kind: 'internal' };
     const intervalMs = Math.max(0, options.intervalMs ?? DEFAULT_PROGRESS_PUMP_INTERVAL_MS);
     const terminalRetentionMs = Math.max(0, options.terminalRetentionMs ?? DEFAULT_TERMINAL_PROGRESS_RETENTION_MS);
 
@@ -194,7 +194,9 @@ export function createIpcProgressPump<TPayload>(options: IIpcProgressPumpOptions
             return;
         }
         const replayPayloads =
-            replayMode.kind === 'external' ? replayMode.getReplayPayloads(target) : [...retainedByKey.values()].map(({payload}) => payload);
+            replayMode.kind === 'external'
+                ? replayMode.getReplayPayloads(target)
+                : [...retainedByKey.values()].map(({ payload }) => payload);
         for (const payload of replayPayloads) {
             sendToTarget(target, payload);
         }

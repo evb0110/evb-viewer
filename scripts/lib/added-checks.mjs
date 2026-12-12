@@ -13,7 +13,7 @@
 // The commit-msg hook, the pre-push hook, and the CI publication-policy job all run
 // this through `check-publication-policy.mjs`.
 
-import {spawnSync} from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 
 /** @typedef {{file: RegExp, label: string, pattern: RegExp, sourcePattern?: RegExp}} IAddedCheckLinePattern */
 /** @typedef {{label: string, pattern: RegExp}} IAddedCheckFilePattern */
@@ -230,7 +230,7 @@ function findAddedSourceMatch(source, pattern, addedLines) {
 export function findAddedChecks(entries, readAddedLines, readSource) {
     /** @type {string[]} */
     const found = [];
-    for (const {path, status} of entries) {
+    for (const { path, status } of entries) {
         if (status === 'D') {
             continue;
         }
@@ -360,11 +360,11 @@ function changedConfigRules(lines, sign, stylelint) {
                 : null;
         const boundary = !stylelint && scopeIndent >= 0 && indent > scopeIndent ? BOUNDARY_NAME_PATTERN.exec(code) : null;
         if (plugin) {
-            rules.push({key: `plugin:${plugin[1] ?? code}`, line});
+            rules.push({ key: `plugin:${plugin[1] ?? code}`, line });
         } else if (rule) {
-            rules.push({key: `rule:${scopeRecord}:${rule[1] ?? rule[2]}`, line});
+            rules.push({ key: `rule:${scopeRecord}:${rule[1] ?? rule[2]}`, line });
         } else if (boundary || (!stylelint && ADD_ZONE_PATTERN.test(code))) {
-            rules.push({key: boundary?.[1] ?? code.trimEnd(), line});
+            rules.push({ key: boundary?.[1] ?? code.trimEnd(), line });
         }
     }
     return rules;
@@ -376,11 +376,11 @@ function changedConfigRules(lines, sign, stylelint) {
 function addedLinesOf(lines, path) {
     if (usesConfigContext(path)) {
         const stylelint = STYLELINT_CONFIG_PATTERN.test(path);
-        const removed = new Set(changedConfigRules(lines, '-', stylelint).map(({key}) => key));
+        const removed = new Set(changedConfigRules(lines, '-', stylelint).map(({ key }) => key));
         return new Map(
             changedConfigRules(lines, '+', stylelint)
-                .filter(({key}) => !removed.has(key))
-                .map(({line}, index) => [index + 1, line]),
+                .filter(({ key }) => !removed.has(key))
+                .map(({ line }, index) => [index + 1, line]),
         );
     }
     const removedKeys = new Set(
@@ -508,12 +508,12 @@ function parseAddedLinesByPath(diff) {
 function selectLineRulePaths(entries) {
     return entries
         .filter(
-            ({path, status}) =>
+            ({ path, status }) =>
                 status !== 'D' &&
                 !(status === 'A' && ADDED_CHECK_FILE_PATTERNS.some((rule) => rule.pattern.test(path))) &&
                 ADDED_CHECK_LINE_PATTERNS.some((rule) => rule.file.test(path)),
         )
-        .map(({path}) => path);
+        .map(({ path }) => path);
 }
 
 /** @param {string[]} arguments_ @param {string} cwd @param {string} [input] @returns {string | null} */
@@ -589,7 +589,7 @@ export function readCommitMetadata(commits, cwd) {
 function findNewElectronE2ELanes(entries, baseRevision, cwd) {
     /** @type {Set<string>} */
     const candidateLanes = new Set();
-    for (const {path, status} of entries) {
+    for (const { path, status } of entries) {
         if (status !== 'A') {
             continue;
         }

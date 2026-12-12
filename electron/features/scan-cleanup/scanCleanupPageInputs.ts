@@ -1,9 +1,9 @@
-import {randomUUID} from 'node:crypto';
-import {mkdtemp, readFile, rm, stat} from 'node:fs/promises';
-import {join} from 'node:path';
-import {parseDocumentRevisionToken} from '@contracts/documentRevision';
-import {isAbortError} from '@contracts/isAbortError';
-import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { parseDocumentRevisionToken } from '@contracts/documentRevision';
+import { isAbortError } from '@contracts/isAbortError';
+import { getUnprovenNativeTerminationDetail } from '@contracts/nativeErrors';
 import {
     PDF_RASTER_DEFAULT_MAX_AGGREGATE_READ_BYTES,
     PDF_RASTER_DEFAULT_MAX_UNIQUE_RANGE_BYTES,
@@ -23,9 +23,9 @@ import {
     SCAN_CLEANUP_PREVIEW_MAX_PIXELS,
     SCAN_CLEANUP_PREVIEW_MAX_PPM_BYTES,
 } from '@contracts/scan-cleanup/previewPageInput';
-import type {TScanCleanupWarningEvent} from '@contracts/scan-cleanup/nativeProtocolV3';
-import {attachScanCleanupPageOverrideDefaults} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import type {IPlatformMainSenderContext} from '@contracts/platformFeature';
+import type { TScanCleanupWarningEvent } from '@contracts/scan-cleanup/nativeProtocolV3';
+import { attachScanCleanupPageOverrideDefaults } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import type { IPlatformMainSenderContext } from '@contracts/platformFeature';
 import {
     defaultScanCleanupDetectionDependencies,
     type IScanCleanupDetectionService,
@@ -46,7 +46,7 @@ import {
     type IScanCleanupDetectionSubscriber,
     type IScanCleanupNativeDependencies,
 } from '@electron/features/scan-cleanup/scanCleanupRasterRetentionContracts';
-import {logScanCleanupMessage} from '@electron/features/scan-cleanup/scanCleanupRasterRetentionIo';
+import { logScanCleanupMessage } from '@electron/features/scan-cleanup/scanCleanupRasterRetentionIo';
 import {
     assertWorkingCopyRevisionCurrent,
     getWorkingCopyBackingEntry,
@@ -54,12 +54,12 @@ import {
     onDocumentRevisionChanged,
     runWithWorkingCopyReadBacking,
 } from '@electron/file-access/documentStore';
-import {quarantineWorkingCopy} from '@electron/file-access/workingCopyQuarantine';
-import {getCurrentMainOperationCancellationSignal, registerMainOperation} from '@electron/operation-lifecycle/mainOperationLifecycle';
-import {createPdfDerivedView, type IPdfDerivedView} from '@electron/pdf/pdfDerivedView';
-import type {IPdfPageSize, IPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
-import {createBoundedPdfRangeReader, type IBoundedPdfRangeReader} from '@electron/pdf/pdfRasterHost';
-import {createPdfJobDecryptScope} from '@electron/pdf/sourceDpiDetection';
+import { quarantineWorkingCopy } from '@electron/file-access/workingCopyQuarantine';
+import { getCurrentMainOperationCancellationSignal, registerMainOperation } from '@electron/operation-lifecycle/mainOperationLifecycle';
+import { createPdfDerivedView, type IPdfDerivedView } from '@electron/pdf/pdfDerivedView';
+import type { IPdfPageSize, IPdfPageSizeStore } from '@electron/pdf/pdfPageSizes';
+import { createBoundedPdfRangeReader, type IBoundedPdfRangeReader } from '@electron/pdf/pdfRasterHost';
+import { createPdfJobDecryptScope } from '@electron/pdf/sourceDpiDetection';
 import {
     getActiveRendererHeavyWorkRunContext,
     type IActiveRendererHeavyWorkLease,
@@ -67,10 +67,10 @@ import {
     type IRendererHeavyWorkLookupOptions,
     type IRendererHeavyWorkSender,
 } from '@electron/resources/rendererHeavyWork';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import {isSameFileIdentity, readFileIdentity, type IFileIdentity} from '@electron/utils/fileIdentity';
-import {onSenderLifetimeEnd} from '@electron/utils/onSenderLifetimeEnd';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { isSameFileIdentity, readFileIdentity, type IFileIdentity } from '@electron/utils/fileIdentity';
+import { onSenderLifetimeEnd } from '@electron/utils/onSenderLifetimeEnd';
 import {
     resolveScanCleanupPreviewCanvasPlan,
     serializeScanCleanupDocumentCanvasAccumulator,
@@ -79,7 +79,7 @@ import {
     composeScanCleanupHostRasterRoi,
     resolveScanCleanupHostPageGeometry,
 } from '@evb/scan-cleanup/core/policy/scanCleanupPopplerRenderPlan';
-import {PREVIEW_DPI, resolvePagePreviewDpi} from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
+import { PREVIEW_DPI, resolvePagePreviewDpi } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';
 import {
     resolveSourceMrcLayerRejection,
     resolveSourceMrcReuseRejection,
@@ -106,7 +106,7 @@ export interface IScanCleanupPageInputsDependencies {
     runWithReadBacking?: <TResult>(
         sourcePdfPath: string,
         operation: (physicalReadPath: string, assertOriginalUnchanged: () => Promise<void>) => Promise<TResult>,
-        options?: {ownerWebContentsId?: number},
+        options?: { ownerWebContentsId?: number },
     ) => Promise<TResult>;
     createDerivedView?: typeof createPdfDerivedView;
     tryRenderExactOp47P6?: typeof tryRenderScanCleanupExactOp47P6;
@@ -158,7 +158,7 @@ interface ISenderLifetimeRecord {
     readonly stop: () => void;
 }
 
-function linkAbortSignals(signals: ReadonlyArray<AbortSignal | undefined>): {signal: AbortSignal; dispose: () => void} {
+function linkAbortSignals(signals: ReadonlyArray<AbortSignal | undefined>): { signal: AbortSignal; dispose: () => void } {
     const controller = new AbortController();
     const cleanups: Array<() => void> = [];
     for (const source of signals) {
@@ -174,7 +174,7 @@ function linkAbortSignals(signals: ReadonlyArray<AbortSignal | undefined>): {sig
                 controller.abort(source.reason);
             }
         };
-        source.addEventListener('abort', onAbort, {once: true});
+        source.addEventListener('abort', onAbort, { once: true });
         cleanups.push(() => source.removeEventListener('abort', onAbort));
     }
     return {
@@ -198,22 +198,22 @@ function toWirePageSize(pageSize: IPdfPageSize | undefined): IScanCleanupPreview
         widthPoints: pageSize.widthPoints,
         heightPoints: pageSize.heightPoints,
         rotation: pageSize.rotation,
-        ...(pageSize.popplerRotation === undefined ? {} : {popplerRotation: pageSize.popplerRotation}),
-        ...(pageSize.userUnit === undefined ? {} : {userUnit: pageSize.userUnit}),
-        ...(pageSize.mediaXPoints === undefined ? {} : {mediaXPoints: pageSize.mediaXPoints}),
-        ...(pageSize.mediaYPoints === undefined ? {} : {mediaYPoints: pageSize.mediaYPoints}),
-        ...(pageSize.mediaWidthPoints === undefined ? {} : {mediaWidthPoints: pageSize.mediaWidthPoints}),
-        ...(pageSize.mediaHeightPoints === undefined ? {} : {mediaHeightPoints: pageSize.mediaHeightPoints}),
-        ...(pageSize.cropXPoints === undefined ? {} : {cropXPoints: pageSize.cropXPoints}),
-        ...(pageSize.cropYPoints === undefined ? {} : {cropYPoints: pageSize.cropYPoints}),
-        ...(pageSize.cropWidthPoints === undefined ? {} : {cropWidthPoints: pageSize.cropWidthPoints}),
-        ...(pageSize.cropHeightPoints === undefined ? {} : {cropHeightPoints: pageSize.cropHeightPoints}),
-        ...(pageSize.renderBox === undefined ? {} : {renderBox: pageSize.renderBox}),
-        ...(pageSize.allImagesPageAligned === undefined ? {} : {allImagesPageAligned: pageSize.allImagesPageAligned}),
-        ...(pageSize.dominantImageWidthPx === undefined ? {} : {dominantImageWidthPx: pageSize.dominantImageWidthPx}),
-        ...(pageSize.dominantImageHeightPx === undefined ? {} : {dominantImageHeightPx: pageSize.dominantImageHeightPx}),
-        ...(pageSize.dominantImageWidthPoints === undefined ? {} : {dominantImageWidthPoints: pageSize.dominantImageWidthPoints}),
-        ...(pageSize.dominantImageHeightPoints === undefined ? {} : {dominantImageHeightPoints: pageSize.dominantImageHeightPoints}),
+        ...(pageSize.popplerRotation === undefined ? {} : { popplerRotation: pageSize.popplerRotation }),
+        ...(pageSize.userUnit === undefined ? {} : { userUnit: pageSize.userUnit }),
+        ...(pageSize.mediaXPoints === undefined ? {} : { mediaXPoints: pageSize.mediaXPoints }),
+        ...(pageSize.mediaYPoints === undefined ? {} : { mediaYPoints: pageSize.mediaYPoints }),
+        ...(pageSize.mediaWidthPoints === undefined ? {} : { mediaWidthPoints: pageSize.mediaWidthPoints }),
+        ...(pageSize.mediaHeightPoints === undefined ? {} : { mediaHeightPoints: pageSize.mediaHeightPoints }),
+        ...(pageSize.cropXPoints === undefined ? {} : { cropXPoints: pageSize.cropXPoints }),
+        ...(pageSize.cropYPoints === undefined ? {} : { cropYPoints: pageSize.cropYPoints }),
+        ...(pageSize.cropWidthPoints === undefined ? {} : { cropWidthPoints: pageSize.cropWidthPoints }),
+        ...(pageSize.cropHeightPoints === undefined ? {} : { cropHeightPoints: pageSize.cropHeightPoints }),
+        ...(pageSize.renderBox === undefined ? {} : { renderBox: pageSize.renderBox }),
+        ...(pageSize.allImagesPageAligned === undefined ? {} : { allImagesPageAligned: pageSize.allImagesPageAligned }),
+        ...(pageSize.dominantImageWidthPx === undefined ? {} : { dominantImageWidthPx: pageSize.dominantImageWidthPx }),
+        ...(pageSize.dominantImageHeightPx === undefined ? {} : { dominantImageHeightPx: pageSize.dominantImageHeightPx }),
+        ...(pageSize.dominantImageWidthPoints === undefined ? {} : { dominantImageWidthPoints: pageSize.dominantImageWidthPoints }),
+        ...(pageSize.dominantImageHeightPoints === undefined ? {} : { dominantImageHeightPoints: pageSize.dominantImageHeightPoints }),
     };
 }
 
@@ -222,11 +222,11 @@ function defaultAssertRevisionCurrent(sourcePdfPath: string, documentRevision: s
         return Promise.resolve();
     }
     if (!getWorkingCopyBackingEntry(sourcePdfPath, senderId)) {
-        return Promise.reject(Object.assign(new Error('Scan cleanup working copy is not open for this sender'), {code: 'SOURCE_STALE'}));
+        return Promise.reject(Object.assign(new Error('Scan cleanup working copy is not open for this sender'), { code: 'SOURCE_STALE' }));
     }
     const token = parseDocumentRevisionToken(documentRevision);
     if (token === null) {
-        return Promise.reject(Object.assign(new Error('Invalid scan cleanup document revision token'), {code: 'SOURCE_STALE'}));
+        return Promise.reject(Object.assign(new Error('Invalid scan cleanup document revision token'), { code: 'SOURCE_STALE' }));
     }
     return assertWorkingCopyRevisionCurrent(sourcePdfPath, token, senderId);
 }
@@ -235,7 +235,7 @@ function isSourceStaleError(error: unknown): boolean {
     if (!(error instanceof Error)) {
         return false;
     }
-    const code = (error as {code?: unknown}).code;
+    const code = (error as { code?: unknown }).code;
     return (
         code === 'SOURCE_STALE' ||
         code === 'SOURCE_REPLACED' ||
@@ -398,9 +398,9 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                 }
                 retireSender(sender.id, end);
             },
-            {navigation: true},
+            { navigation: true },
         );
-        senderLifetimes.set(sender.id, {sender, stop});
+        senderLifetimes.set(sender.id, { sender, stop });
         if (sender.isDestroyed()) {
             retireSender(sender.id, 'sender-destroyed');
         }
@@ -444,11 +444,11 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
         async getPreviewPageFacts(context, request): Promise<TScanCleanupPreviewPageFactsResult> {
             const invokeSignal = getCurrentMainOperationCancellationSignal();
             if (invokeSignal?.aborted) {
-                return {status: 'unavailable', reason: 'canceled'};
+                return { status: 'unavailable', reason: 'canceled' };
             }
             const activeLease = resolveValidLease(context, request.leaseId, request.leaseGeneration);
             if (activeLease === null) {
-                return {status: 'unavailable', reason: 'lease-expired'};
+                return { status: 'unavailable', reason: 'lease-expired' };
             }
             ensureSenderLifetimeWatch(context.sender);
 
@@ -498,7 +498,7 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                     await assertRevisionCurrent(request.sourcePdfPath, request.documentRevision, context.senderId);
                 } catch (error) {
                     if (isSourceStaleError(error)) {
-                        return {status: 'unavailable', reason: 'source-stale', detail: getErrorMessage(error)};
+                        return { status: 'unavailable', reason: 'source-stale', detail: getErrorMessage(error) };
                     }
                     throw error;
                 }
@@ -552,7 +552,7 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                 const claimId = `scan-cleanup:${String(context.senderId)}:preview-facts:${String(inputGeneration)}`;
                 const normalizedOptions = {
                     ...request.options,
-                    pageOverrides: {...request.options.pageOverrides},
+                    pageOverrides: { ...request.options.pageOverrides },
                 };
                 attachScanCleanupPageOverrideDefaults(
                     normalizedOptions.pageOverrides,
@@ -578,7 +578,7 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                         deferredDocCleanup = null;
                     }
                     if (scratchDir !== null && factsTerminationProven) {
-                        await rm(scratchDir, {recursive: true, force: true}).catch(() => undefined);
+                        await rm(scratchDir, { recursive: true, force: true }).catch(() => undefined);
                     }
                     linked.dispose();
                     mainOp.complete();
@@ -586,11 +586,11 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                     factsRetirement.resolve();
                 };
                 try {
-                    return await runWithScanCleanupMeasurementProbeObserver({trackProbe}, async () => {
+                    return await runWithScanCleanupMeasurementProbeObserver({ trackProbe }, async () => {
                         const plannedRequest = await dependencies.detection.resolvePreviewPagePlan(context.sender, normalizedRequest);
                         signal.throwIfAborted();
                         if (!activeLease.isCurrent()) {
-                            return {status: 'unavailable' as const, reason: 'lease-expired' as const};
+                            return { status: 'unavailable' as const, reason: 'lease-expired' as const };
                         }
 
                         return await runWithReadBacking(
@@ -624,7 +624,7 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                         scratchRoot: scratchDir,
                                         ownerId: `scan-cleanup-preview-facts:${request.requestId}`,
                                         brokerRun: activeLease.brokerRun,
-                                        ...(pageOpsBinary === null ? {} : {pageOpsBinaryPath: pageOpsBinary}),
+                                        ...(pageOpsBinary === null ? {} : { pageOpsBinaryPath: pageOpsBinary }),
                                         log: logScanCleanupMessage,
                                     });
                                     const warningEvents: TScanCleanupWarningEvent[] = [];
@@ -688,7 +688,7 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                                 code: 'matched-canvas-geometry-unmeasured',
                                                 detail,
                                             });
-                                            logger.warn('Scan cleanup preview dropped matched page size', {detail});
+                                            logger.warn('Scan cleanup preview dropped matched page size', { detail });
                                         } else {
                                             logger.debug('Scan cleanup preview kept the 150-DPI geometry fallback', {
                                                 error: getErrorMessage(error),
@@ -815,10 +815,10 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                         factsAdmissionController.signal.aborted ||
                                         inFlightFactsBySender.get(context.senderId) !== inFlightRecord
                                     ) {
-                                        return {status: 'unavailable' as const, reason: 'canceled' as const};
+                                        return { status: 'unavailable' as const, reason: 'canceled' as const };
                                     }
                                     if (!activeLease.isCurrent()) {
-                                        return {status: 'unavailable' as const, reason: 'lease-expired' as const};
+                                        return { status: 'unavailable' as const, reason: 'lease-expired' as const };
                                     }
 
                                     const activeInput: IActiveSenderPreviewInput = {
@@ -849,26 +849,26 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                     };
                                     if (activeLease.signal.aborted) {
                                         onLeaseAbort();
-                                        return {status: 'unavailable' as const, reason: 'lease-expired' as const};
+                                        return { status: 'unavailable' as const, reason: 'lease-expired' as const };
                                     }
-                                    activeLease.signal.addEventListener('abort', onLeaseAbort, {once: true});
+                                    activeLease.signal.addEventListener('abort', onLeaseAbort, { once: true });
 
                                     const selectedBox = pageSize?.renderBox === 'mediabox' ? 'mediabox' : 'cropbox';
                                     return {
                                         status: 'ok' as const,
                                         inputGeneration,
                                         totalPages,
-                                        ...(pageSize === undefined ? {} : {pageSize: toWirePageSize(pageSize)}),
+                                        ...(pageSize === undefined ? {} : { pageSize: toWirePageSize(pageSize) }),
                                         previewDpi,
-                                        ...(pageSourceDpi === undefined ? {} : {pageSourceDpi}),
+                                        ...(pageSourceDpi === undefined ? {} : { pageSourceDpi }),
                                         facingPair,
                                         ...(plannedRequest.pagePlanEvidence === undefined
                                             ? {}
-                                            : {pagePlanEvidence: plannedRequest.pagePlanEvidence}),
+                                            : { pagePlanEvidence: plannedRequest.pagePlanEvidence }),
                                         ...(plannedRequest.sourcePageMetadata === undefined
                                             ? {}
-                                            : {sourcePageMetadata: plannedRequest.sourcePageMetadata}),
-                                        ...(dominantRaster === undefined ? {} : {dominantRaster: {...dominantRaster}}),
+                                            : { sourcePageMetadata: plannedRequest.sourcePageMetadata }),
+                                        ...(dominantRaster === undefined ? {} : { dominantRaster: { ...dominantRaster } }),
                                         selectedBox,
                                         ...(normalizedOptions.matchPageSize && boundedGeometry !== null
                                             ? {
@@ -878,10 +878,10 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                               }
                                             : {}),
                                         rasterizedByMatching,
-                                        ...(sourceDpiCandidate === undefined ? {} : {sourceDpiCandidate}),
+                                        ...(sourceDpiCandidate === undefined ? {} : { sourceDpiCandidate }),
                                         sourceRasterDetected: dominantRaster !== undefined,
                                         warningEvents,
-                                        ...(complexity === undefined ? {} : {complexity}),
+                                        ...(complexity === undefined ? {} : { complexity }),
                                     };
                                 } finally {
                                     const releaseDocResources = async () => {
@@ -895,7 +895,7 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                     }
                                 }
                             },
-                            {ownerWebContentsId: context.senderId},
+                            { ownerWebContentsId: context.senderId },
                         );
                     });
                 } catch (error) {
@@ -912,7 +912,7 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                         };
                     }
                     if (isSourceStaleError(error)) {
-                        return {status: 'unavailable', reason: 'source-stale', detail: getErrorMessage(error)};
+                        return { status: 'unavailable', reason: 'source-stale', detail: getErrorMessage(error) };
                     }
                     throw error;
                 } finally {
@@ -938,11 +938,11 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
         async readPreviewSourcePlane(context, request): Promise<TScanCleanupReadPreviewSourcePlaneResult> {
             const invokeSignal = getCurrentMainOperationCancellationSignal();
             if (invokeSignal?.aborted) {
-                return {kind: request.kind, status: 'unavailable', reason: 'canceled'};
+                return { kind: request.kind, status: 'unavailable', reason: 'canceled' };
             }
             const activeLease = resolveValidLease(context, request.leaseId, request.leaseGeneration);
             if (activeLease === null) {
-                return {kind: request.kind, status: 'unavailable', reason: 'lease-expired'};
+                return { kind: request.kind, status: 'unavailable', reason: 'lease-expired' };
             }
             const activeInput = activeBySender.get(context.senderId);
             if (
@@ -1009,13 +1009,13 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                 return await trackActiveOp(activeInput, async (): Promise<TScanCleanupReadPreviewSourcePlaneResult> => {
                     const initialFence = await checkFence();
                     if (initialFence !== 'ok') {
-                        return {kind: request.kind, status: 'unavailable', reason: initialFence};
+                        return { kind: request.kind, status: 'unavailable', reason: initialFence };
                     }
 
                     if (request.kind === 'mediaViewRange') {
                         const derived = activeInput.derivedView;
                         if (derived === null || derived.viewId !== request.viewId) {
-                            return {kind: 'mediaViewRange', status: 'unavailable', reason: 'view-retired'};
+                            return { kind: 'mediaViewRange', status: 'unavailable', reason: 'view-retired' };
                         }
                         if (request.offset >= derived.byteLength) {
                             throw new RangeError(
@@ -1047,7 +1047,7 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
 
                     if (request.kind === 'exactRaster') {
                         if (activeInput.pageSize === undefined) {
-                            return {kind: 'exactRaster', status: 'declined', reason: 'page-geometry-unavailable'};
+                            return { kind: 'exactRaster', status: 'declined', reason: 'page-geometry-unavailable' };
                         }
                         const plan = resolveScanCleanupHostPageGeometry(activeInput.pageSize, request.physicalDpi, request.renderBox);
                         const composed = composeScanCleanupHostRasterRoi(plan, request.roi);
@@ -1056,7 +1056,7 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                             composed.expectedHeightPx > SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX ||
                             composed.expectedWidthPx * composed.expectedHeightPx > SCAN_CLEANUP_PREVIEW_MAX_PIXELS
                         ) {
-                            return {kind: 'exactRaster', status: 'declined', reason: 'exceeds-preview-pixel-cap'};
+                            return { kind: 'exactRaster', status: 'declined', reason: 'exceeds-preview-pixel-cap' };
                         }
 
                         return await runWithReadBacking(
@@ -1065,7 +1065,11 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                 await assertOriginalUnchanged();
                                 const witness = await readFileIdentity(physicalPath);
                                 if (witness === null || !isSameFileIdentity(witness, activeInput.sourceWitness)) {
-                                    return {kind: 'exactRaster' as const, status: 'unavailable' as const, reason: 'source-stale' as const};
+                                    return {
+                                        kind: 'exactRaster' as const,
+                                        status: 'unavailable' as const,
+                                        reason: 'source-stale' as const,
+                                    };
                                 }
                                 const scratchDir = await mkdtemp(join(nativeDeps.getTempDir(), 'scan-cleanup-exact-'));
                                 const op47OutputPath = join(scratchDir, `page-${String(request.pageNumber)}.ppm`);
@@ -1104,7 +1108,7 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                         await assertOriginalUnchanged();
                                         const postFence = await checkFence();
                                         if (postFence !== 'ok') {
-                                            return {kind: 'exactRaster' as const, status: 'unavailable' as const, reason: postFence};
+                                            return { kind: 'exactRaster' as const, status: 'unavailable' as const, reason: postFence };
                                         }
                                         return {
                                             kind: 'exactRaster' as const,
@@ -1221,11 +1225,11 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                     throw error;
                                 } finally {
                                     if (!keepTempForUnproven) {
-                                        await rm(scratchDir, {recursive: true, force: true}).catch(() => undefined);
+                                        await rm(scratchDir, { recursive: true, force: true }).catch(() => undefined);
                                     }
                                 }
                             },
-                            {ownerWebContentsId: context.senderId},
+                            { ownerWebContentsId: context.senderId },
                         );
                     }
 
@@ -1237,7 +1241,7 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                         nativeDeps.extractMrcLayers === undefined ||
                         resolveSourceMrcReuseRejection(activeInput.pageSize, activeInput.dominantRaster) !== undefined
                     ) {
-                        return {kind: 'mrc', status: 'declined', reason: 'mrc-ineligible'};
+                        return { kind: 'mrc', status: 'declined', reason: 'mrc-ineligible' };
                     }
 
                     // Preflight decoded pixel and dimension budgets before extraction so >4 MP MRC tuples
@@ -1250,7 +1254,7 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                         activeInput.dominantRaster.height > SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX ||
                         estimatedMaskPixels > SCAN_CLEANUP_PREVIEW_MAX_PIXELS
                     ) {
-                        return {kind: 'mrc', status: 'declined', reason: 'mrc-exceeds-preview-pixel-budget'};
+                        return { kind: 'mrc', status: 'declined', reason: 'mrc-exceeds-preview-pixel-budget' };
                     }
 
                     return await runWithReadBacking(
@@ -1259,7 +1263,7 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                             await assertOriginalUnchanged();
                             const witness = await readFileIdentity(physicalPath);
                             if (witness === null || !isSameFileIdentity(witness, activeInput.sourceWitness)) {
-                                return {kind: 'mrc' as const, status: 'unavailable' as const, reason: 'source-stale' as const};
+                                return { kind: 'mrc' as const, status: 'unavailable' as const, reason: 'source-stale' as const };
                             }
                             const scratchDir = await mkdtemp(join(nativeDeps.getTempDir(), 'scan-cleanup-mrc-'));
                             const selectionPath = join(scratchDir, 'source-mrc-selection.png');
@@ -1282,14 +1286,18 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                     },
                                 );
                                 if (extracted === null || resolveSourceMrcLayerRejection(activeInput.pageSize!, extracted) !== undefined) {
-                                    return {kind: 'mrc' as const, status: 'declined' as const, reason: 'mrc-layer-rejected'};
+                                    return { kind: 'mrc' as const, status: 'declined' as const, reason: 'mrc-layer-rejected' };
                                 }
                                 if (
                                     extracted.foregroundWidth > SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX ||
                                     extracted.foregroundHeight > SCAN_CLEANUP_PREVIEW_MAX_DIMENSION_PX ||
                                     extracted.foregroundWidth * extracted.foregroundHeight > SCAN_CLEANUP_PREVIEW_MAX_PIXELS
                                 ) {
-                                    return {kind: 'mrc' as const, status: 'declined' as const, reason: 'mrc-exceeds-preview-pixel-budget'};
+                                    return {
+                                        kind: 'mrc' as const,
+                                        status: 'declined' as const,
+                                        reason: 'mrc-exceeds-preview-pixel-budget',
+                                    };
                                 }
                                 const [selectionStat, backgroundStat] = await Promise.all([
                                     stat(extracted.selectionMaskPath),
@@ -1300,7 +1308,7 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                     backgroundStat.size < 1 ||
                                     selectionStat.size + backgroundStat.size > SCAN_CLEANUP_PREVIEW_MAX_MRC_TOTAL_BYTES
                                 ) {
-                                    return {kind: 'mrc' as const, status: 'declined' as const, reason: 'mrc-exceeds-byte-budget'};
+                                    return { kind: 'mrc' as const, status: 'declined' as const, reason: 'mrc-exceeds-byte-budget' };
                                 }
                                 // Foreground stream bytes used solely as extraction proof stay main-side.
                                 const [selectionBuf, backgroundBuf] = await Promise.all([
@@ -1310,7 +1318,7 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                 await assertOriginalUnchanged();
                                 const postFence = await checkFence();
                                 if (postFence !== 'ok') {
-                                    return {kind: 'mrc' as const, status: 'unavailable' as const, reason: postFence};
+                                    return { kind: 'mrc' as const, status: 'unavailable' as const, reason: postFence };
                                 }
                                 return {
                                     kind: 'mrc' as const,
@@ -1331,11 +1339,11 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                 throw error;
                             } finally {
                                 if (!keepScratchForUnproven) {
-                                    await rm(scratchDir, {recursive: true, force: true}).catch(() => undefined);
+                                    await rm(scratchDir, { recursive: true, force: true }).catch(() => undefined);
                                 }
                             }
                         },
-                        {ownerWebContentsId: context.senderId},
+                        { ownerWebContentsId: context.senderId },
                     );
                 });
             } catch (error) {

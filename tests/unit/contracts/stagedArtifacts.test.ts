@@ -1,13 +1,13 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     createBrowserStoreFileIdentity,
     isBrowserStoreStagedArtifact,
     isTypedStagedArtifact,
     TYPED_STAGED_ARTIFACT_SCHEMA,
 } from '@contracts/stagedArtifacts';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireLeaseId} from '@contracts/shared';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireLeaseId } from '@contracts/shared';
 import * as v from 'valibot';
 
 const SHA256 = 'a'.repeat(64);
@@ -63,7 +63,7 @@ describe('typed staged artifact contracts', () => {
                 revisionToken: 'drt1:browser:other-revision',
             },
         },
-    ])('rejects browser identity with $name', ({fileIdentity}) => {
+    ])('rejects browser identity with $name', ({ fileIdentity }) => {
         const artifact = {
             ...createArtifact(),
             path: BROWSER_DOCUMENT_REF,
@@ -71,7 +71,7 @@ describe('typed staged artifact contracts', () => {
             revision: BROWSER_REVISION,
         };
 
-        expect(v.safeParse(TYPED_STAGED_ARTIFACT_SCHEMA, artifact, {abortEarly: true}).success).toBe(false);
+        expect(v.safeParse(TYPED_STAGED_ARTIFACT_SCHEMA, artifact, { abortEarly: true }).success).toBe(false);
         expect(isBrowserStoreStagedArtifact(artifact)).toBe(false);
     });
 
@@ -83,7 +83,7 @@ describe('typed staged artifact contracts', () => {
             revision: null,
         };
 
-        expect(v.safeParse(TYPED_STAGED_ARTIFACT_SCHEMA, artifact, {abortEarly: true}).success).toBe(false);
+        expect(v.safeParse(TYPED_STAGED_ARTIFACT_SCHEMA, artifact, { abortEarly: true }).success).toBe(false);
         expect(isBrowserStoreStagedArtifact(artifact)).toBe(false);
     });
 
@@ -93,8 +93,8 @@ describe('typed staged artifact contracts', () => {
     });
 
     it.each([
-        {receiptVersion: 3},
-        {sha256: 'not-a-digest'},
+        { receiptVersion: 3 },
+        { sha256: 'not-a-digest' },
         {
             validations: {
                 qpdfCheck: true,
@@ -111,7 +111,7 @@ describe('typed staged artifact contracts', () => {
                     ...createArtifact(),
                     ...override,
                 },
-                {abortEarly: true},
+                { abortEarly: true },
             ).success,
         ).toBe(false);
         expect(

@@ -1,4 +1,7 @@
-import {BROWSER_COMBINE_IMAGE_EXTENSIONS, getBrowserFileExtension as getExtension} from '@app/platform/browser-api/browserPlatformHelpers';
+import {
+    BROWSER_COMBINE_IMAGE_EXTENSIONS,
+    getBrowserFileExtension as getExtension,
+} from '@app/platform/browser-api/browserPlatformHelpers';
 
 function isPdfFileName(fileName: string) {
     return getExtension(fileName) === '.pdf';

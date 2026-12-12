@@ -1,33 +1,33 @@
-import {EventEmitter} from 'node:events';
-import {mkdtemp, rm, truncate, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {createOcrEnginePool} from '@electron/features/ocr/main/ocrEnginePool';
-import {createOcrEngineHost, OcrEngineHostExitError} from '@electron/features/ocr/main/ocrEngineHostClient';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
+import { EventEmitter } from 'node:events';
+import { mkdtemp, rm, truncate, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createOcrEnginePool } from '@electron/features/ocr/main/ocrEnginePool';
+import { createOcrEngineHost, OcrEngineHostExitError } from '@electron/features/ocr/main/ocrEngineHostClient';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
 import * as v from 'valibot';
-import {createOcrPassInitKey, OCR_PASS_PLANS_SCHEMA} from '@contracts/browserOcrEngine';
-import {createTesseractPassPlan} from '@ocr-core/tesseractRecipe';
-import {type TOcrEngineHostEvent, type TOcrEngineHostRequest} from '@electron/features/ocr/main/ocrEngineHostProtocol';
-import {JobBroker} from '@electron/resources/jobBroker';
-import type {TRegisteredHandler} from '@tests/unit/electron/helpers/ipcRegistryHarness';
-import {afterEach, beforeEach, describe, expect, it, onTestFinished, vi} from 'vitest';
-import {OCR_PLATFORM_FEATURE} from '@contracts/ocrPlatformFeature';
-import {AVAILABLE_OCR_LANGUAGE_CODES} from '@contracts/ocrLanguages';
+import { createOcrPassInitKey, OCR_PASS_PLANS_SCHEMA } from '@contracts/browserOcrEngine';
+import { createTesseractPassPlan } from '@ocr-core/tesseractRecipe';
+import { type TOcrEngineHostEvent, type TOcrEngineHostRequest } from '@electron/features/ocr/main/ocrEngineHostProtocol';
+import { JobBroker } from '@electron/resources/jobBroker';
+import type { TRegisteredHandler } from '@tests/unit/electron/helpers/ipcRegistryHarness';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { OCR_PLATFORM_FEATURE } from '@contracts/ocrPlatformFeature';
+import { AVAILABLE_OCR_LANGUAGE_CODES } from '@contracts/ocrLanguages';
 import {
     cancelMainOperationsForClosingWorkingCopy,
     resetMainOperationLifecycleForTests,
     snapshotCancellableWorkingCopyDependents,
     snapshotMainOperations,
 } from '@electron/operation-lifecycle/mainOperationLifecycle';
-import {registerPlatformFeatureHandlers} from '@electron/platform-ipc/validatedIpcRegistrar';
+import { registerPlatformFeatureHandlers } from '@electron/platform-ipc/validatedIpcRegistrar';
 
 const mocks = vi.hoisted(() => ({
     handlers: new Map<string, TRegisteredHandler>(),
     handleOcrCreateSearchablePdfAsync: vi.fn(),
     handleOcrCancel: vi.fn(),
     handleOcrAcknowledgeResultFile: vi.fn(),
-    getPdfPageCount: vi.fn<(path: string, options?: {signal?: AbortSignal}) => Promise<number>>(),
+    getPdfPageCount: vi.fn<(path: string, options?: { signal?: AbortSignal }) => Promise<number>>(),
     getWorkingCopyBackingEntry: vi.fn(),
     readDocumentTextSnapshot: vi.fn(),
     readDocumentTextWindow: vi.fn(),
@@ -39,14 +39,14 @@ const mocks = vi.hoisted(() => ({
 }));
 
 const utility = vi.hoisted(() => ({
-    fork: undefined as unknown as (path: string, args: string[], options: {serviceName?: string}) => unknown,
+    fork: undefined as unknown as (path: string, args: string[], options: { serviceName?: string }) => unknown,
 }));
 
 vi.mock('electron', () => ({
-    app: {isPackaged: false},
-    BrowserWindow: {fromWebContents: vi.fn(() => null)},
-    ipcMain: {handle: vi.fn()},
-    utilityProcess: {fork: (path: string, args: string[], options: {serviceName?: string}) => utility.fork(path, args, options)},
+    app: { isPackaged: false },
+    BrowserWindow: { fromWebContents: vi.fn(() => null) },
+    ipcMain: { handle: vi.fn() },
+    utilityProcess: { fork: (path: string, args: string[], options: { serviceName?: string }) => utility.fork(path, args, options) },
 }));
 vi.mock('@electron/utils/createLogger', () => ({
     createLogger: () => ({
@@ -66,7 +66,7 @@ vi.mock('@electron/file-access/documentStore', async () => {
         readonly code: string;
         readonly retryable: boolean;
 
-        constructor(code: string, message: string, options: {retryable?: boolean} = {}) {
+        constructor(code: string, message: string, options: { retryable?: boolean } = {}) {
             super(message);
             this.name = 'WorkingCopyMaterializationError';
             this.code = code;
@@ -97,7 +97,7 @@ vi.mock('@electron/features/ocr/main/documentText', () => ({
     readDocumentTextWindow: (...args: unknown[]) => mocks.readDocumentTextWindow(...args),
 }));
 
-const {ocrMainBindings} = await import('@electron/features/ocr/mainBindings');
+const { ocrMainBindings } = await import('@electron/features/ocr/mainBindings');
 
 function registerOcrFeatureHandlers() {
     const registrar: Parameters<typeof registerPlatformFeatureHandlers>[0] = {
@@ -150,10 +150,10 @@ describe('OCR platform feature main bindings', () => {
             started: true,
             jobId: 'default-job-id',
         });
-        mocks.handleOcrCancel.mockReturnValue({canceled: true});
-        mocks.handleOcrAcknowledgeResultFile.mockResolvedValue({cleaned: true});
-        mocks.readDocumentTextSnapshot.mockResolvedValue({pages: []});
-        mocks.readDocumentTextWindow.mockResolvedValue({pages: []});
+        mocks.handleOcrCancel.mockReturnValue({ canceled: true });
+        mocks.handleOcrAcknowledgeResultFile.mockResolvedValue({ cleaned: true });
+        mocks.readDocumentTextSnapshot.mockResolvedValue({ pages: [] });
+        mocks.readDocumentTextWindow.mockResolvedValue({ pages: [] });
         registerOcrFeatureHandlers();
     });
 
@@ -162,21 +162,21 @@ describe('OCR platform feature main bindings', () => {
         const physicalPath = '/Users/alice/Documents/source.pdf';
         const revision = 'ocr-revision';
         mocks.requireManagedWorkingCopyPath.mockResolvedValue(logicalPath);
-        mocks.getWorkingCopyBackingEntry.mockReturnValue({backingState: 'lazy-original'});
+        mocks.getWorkingCopyBackingEntry.mockReturnValue({ backingState: 'lazy-original' });
         mocks.runWithWorkingCopyReadBacking.mockImplementation(
             async (
                 logicalRef: string,
                 operation: (physicalReadPath: string) => Promise<unknown>,
-                options: {ownerWebContentsId?: number},
+                options: { ownerWebContentsId?: number },
             ) => {
                 expect(logicalRef).toBe(logicalPath);
-                expect(options).toEqual({ownerWebContentsId: 31});
+                expect(options).toEqual({ ownerWebContentsId: 31 });
                 return operation(physicalPath);
             },
         );
 
         const snapshotHandler = getHandler('ocr:resolveDocumentTextCatalog');
-        await snapshotHandler({sender: createMockSender(31)}, logicalPath, revision, 1);
+        await snapshotHandler({ sender: createMockSender(31) }, logicalPath, revision, 1);
 
         expect(mocks.resolveAllowedReadPath).not.toHaveBeenCalled();
         expect(mocks.resolveAllowedWritePath).toHaveBeenCalledWith(logicalPath);
@@ -198,11 +198,11 @@ describe('OCR platform feature main bindings', () => {
             const signal = args[4] as AbortSignal;
             await readGate;
             signal.throwIfAborted();
-            return {pages: []};
+            return { pages: [] };
         });
 
         const readPromise = getHandler('ocr:resolveDocumentTextCatalog')(
-            {sender: createMockSender(43)},
+            { sender: createMockSender(43) },
             logicalPath,
             'ocr-revision',
             1,
@@ -210,17 +210,17 @@ describe('OCR platform feature main bindings', () => {
         );
         await vi.waitFor(() => expect(mocks.readDocumentTextSnapshot).toHaveBeenCalledTimes(1));
 
-        expect(getHandler('ocr:cancel')({sender: createMockSender(43)}, requestId)).toMatchObject({canceled: true});
+        expect(getHandler('ocr:cancel')({ sender: createMockSender(43) }, requestId)).toMatchObject({ canceled: true });
         const signal = mocks.readDocumentTextSnapshot.mock.calls[0]?.[4] as AbortSignal;
         expect(signal.aborted).toBe(true);
 
         releaseRead?.();
-        await expect(readPromise).rejects.toMatchObject({name: 'AbortError'});
+        await expect(readPromise).rejects.toMatchObject({ name: 'AbortError' });
     });
 
     it('cancels a searchable PDF while its working copy is still preparing, before any OCR job starts', async () => {
         mocks.ensureWorkingCopyMaterialized.mockImplementationOnce(
-            (_path: string, options: {signal: AbortSignal}) =>
+            (_path: string, options: { signal: AbortSignal }) =>
                 new Promise((_resolve, reject) => {
                     options.signal.addEventListener('abort', () => reject(new Error('Working-copy materialization was cancelled')), {
                         once: true,
@@ -233,7 +233,7 @@ describe('OCR platform feature main bindings', () => {
         });
 
         const startPromise = getHandler('ocr:createSearchablePdf')(
-            {sender: createMockSender(51)},
+            { sender: createMockSender(51) },
             '/tmp/working-copy.pdf',
             [
                 {
@@ -245,15 +245,15 @@ describe('OCR platform feature main bindings', () => {
         );
         await vi.waitFor(() => expect(mocks.ensureWorkingCopyMaterialized).toHaveBeenCalledTimes(1));
 
-        expect(getHandler('ocr:cancel')({sender: createMockSender(51)}, 'ocr-cancel-while-preparing')).toMatchObject({canceled: true});
-        await expect(startPromise).resolves.toMatchObject({started: false});
+        expect(getHandler('ocr:cancel')({ sender: createMockSender(51) }, 'ocr-cancel-while-preparing')).toMatchObject({ canceled: true });
+        await expect(startPromise).resolves.toMatchObject({ started: false });
         expect(mocks.handleOcrCreateSearchablePdfAsync).not.toHaveBeenCalled();
     });
 
     it('returns typed invalid-request details for malformed OCR cancel payloads', async () => {
         const handler = getHandler('ocr:cancel');
 
-        const result = (await handler({sender: createMockSender(20)}, '')) as {
+        const result = (await handler({ sender: createMockSender(20) }, '')) as {
             canceled: boolean;
             reason?: string;
             error?: string;
@@ -279,7 +279,7 @@ describe('OCR platform feature main bindings', () => {
         mocks.requireManagedWorkingCopyPath.mockRejectedValue(new Error('not managed'));
 
         const handler = getHandler('ocr:resolveDocumentTextCatalog');
-        await expect(handler({sender: createMockSender(32)}, '/Users/alice/Documents/unmanaged.pdf', 'ocr-revision', 1)).rejects.toThrow(
+        await expect(handler({ sender: createMockSender(32) }, '/Users/alice/Documents/unmanaged.pdf', 'ocr-revision', 1)).rejects.toThrow(
             'sourcePdfPath is not a managed working copy: not managed',
         );
         expect(mocks.runWithWorkingCopyReadBacking).not.toHaveBeenCalled();
@@ -289,7 +289,7 @@ describe('OCR platform feature main bindings', () => {
     it('normalizes searchable PDF OCR options before queuing the worker job', async () => {
         const handler = getHandler('ocr:createSearchablePdf');
         const result = (await handler(
-            {sender: createMockSender(16)},
+            { sender: createMockSender(16) },
             '/tmp/working-copy.pdf',
             [
                 {
@@ -304,7 +304,7 @@ describe('OCR platform feature main bindings', () => {
                 preprocessingMode: 'clean',
                 pageSegmentationMode: 11,
             },
-        )) as {started: boolean};
+        )) as { started: boolean };
 
         expect(result.started).toBe(true);
         expect(mocks.handleOcrCreateSearchablePdfAsync).toHaveBeenCalledWith(
@@ -330,7 +330,7 @@ describe('OCR platform feature main bindings', () => {
     it('rejects invalid searchable PDF OCR options before queuing the worker job', async () => {
         const handler = getHandler('ocr:createSearchablePdf');
         const result = (await handler(
-            {sender: createMockSender(18)},
+            { sender: createMockSender(18) },
             '/tmp/working-copy.pdf',
             [
                 {
@@ -339,7 +339,7 @@ describe('OCR platform feature main bindings', () => {
                 },
             ],
             'job-invalid-options',
-            {pageSegmentationMode: 99},
+            { pageSegmentationMode: 99 },
         )) as {
             started: boolean;
             error?: string;
@@ -361,7 +361,7 @@ describe('OCR platform feature main bindings', () => {
     it('accepts up to 4 languages and rejects requests exceeding 4 languages, including across per-page overrides', async () => {
         const handler = getHandler('ocr:createSearchablePdf');
         const fourLanguageResult = (await handler(
-            {sender: createMockSender(20)},
+            { sender: createMockSender(20) },
             '/tmp/working-copy.pdf',
             {
                 kind: 'all',
@@ -369,12 +369,12 @@ describe('OCR platform feature main bindings', () => {
                 languages: ['heb', 'eng', 'ell', 'rus'],
             },
             'job-four-languages',
-        )) as {started: boolean};
-        expect(fourLanguageResult).toMatchObject({started: true});
+        )) as { started: boolean };
+        expect(fourLanguageResult).toMatchObject({ started: true });
         mocks.handleOcrCreateSearchablePdfAsync.mockClear();
 
         const overCapResult = (await handler(
-            {sender: createMockSender(21)},
+            { sender: createMockSender(21) },
             '/tmp/working-copy.pdf',
             {
                 kind: 'all',
@@ -400,7 +400,7 @@ describe('OCR platform feature main bindings', () => {
         });
 
         const mixedPageResult = (await handler(
-            {sender: createMockSender(22)},
+            { sender: createMockSender(22) },
             '/tmp/working-copy.pdf',
             [
                 {
@@ -434,7 +434,7 @@ describe('OCR platform feature main bindings', () => {
         });
         await expect(
             handler(
-                {sender: createMockSender(23)},
+                { sender: createMockSender(23) },
                 '/tmp/working-copy.pdf',
                 {
                     kind: 'all',
@@ -465,16 +465,16 @@ describe('OCR platform feature main bindings', () => {
         };
 
         await expect(
-            handler({sender: createMockSender(24)}, '/tmp/working-copy.pdf', [{pageNumber: 3, languages: ['eng']}], 'job-past-end'),
+            handler({ sender: createMockSender(24) }, '/tmp/working-copy.pdf', [{ pageNumber: 3, languages: ['eng'] }], 'job-past-end'),
         ).resolves.toMatchObject({
             ...invalidPayload,
             error: 'pages: page 3 is outside the document, which has 2 pages',
         });
         await expect(
             handler(
-                {sender: createMockSender(25)},
+                { sender: createMockSender(25) },
                 '/tmp/working-copy.pdf',
-                {kind: 'range', firstPage: 1, lastPage: 3, languages: ['eng']},
+                { kind: 'range', firstPage: 1, lastPage: 3, languages: ['eng'] },
                 'job-range-past-end',
             ),
         ).resolves.toMatchObject({
@@ -483,11 +483,11 @@ describe('OCR platform feature main bindings', () => {
         });
         await expect(
             handler(
-                {sender: createMockSender(26)},
+                { sender: createMockSender(26) },
                 '/tmp/working-copy.pdf',
                 [
-                    {pageNumber: 1, languages: ['eng']},
-                    {pageNumber: 1, languages: ['eng']},
+                    { pageNumber: 1, languages: ['eng'] },
+                    { pageNumber: 1, languages: ['eng'] },
                 ],
                 'job-duplicate-pages',
             ),
@@ -499,21 +499,21 @@ describe('OCR platform feature main bindings', () => {
 
         await expect(
             handler(
-                {sender: createMockSender(27)},
+                { sender: createMockSender(27) },
                 '/tmp/working-copy.pdf',
                 [
-                    {pageNumber: 2, languages: ['eng']},
-                    {pageNumber: 1, languages: ['eng']},
+                    { pageNumber: 2, languages: ['eng'] },
+                    { pageNumber: 1, languages: ['eng'] },
                 ],
                 'job-last-page',
             ),
-        ).resolves.toMatchObject({started: true});
+        ).resolves.toMatchObject({ started: true });
         expect(mocks.handleOcrCreateSearchablePdfAsync).toHaveBeenCalledWith(
             expect.anything(),
             '/tmp/working-copy.pdf',
             [
-                {pageNumber: 1, languages: ['eng']},
-                {pageNumber: 2, languages: ['eng']},
+                { pageNumber: 1, languages: ['eng'] },
+                { pageNumber: 2, languages: ['eng'] },
             ],
             'job-last-page',
             {},
@@ -526,7 +526,7 @@ describe('OCR platform feature main bindings', () => {
 
         const handler = getHandler('ocr:createSearchablePdf');
         const result = (await handler(
-            {sender: createMockSender(14)},
+            { sender: createMockSender(14) },
             '/tmp/outside.pdf',
             [
                 {
@@ -558,7 +558,7 @@ describe('OCR platform feature main bindings', () => {
 
         const handler = getHandler('ocr:createSearchablePdf');
         const result = (await handler(
-            {sender: createMockSender(19)},
+            { sender: createMockSender(19) },
             '/tmp/working-copy.pdf',
             [
                 {
@@ -598,20 +598,20 @@ describe('OCR platform feature main bindings', () => {
             resolver: 'readDocumentTextWindow',
             args: [1, 1, 1],
         },
-    ] as const)('aborts $channel when its working copy closes mid-read (SRCH-006)', async ({channel, resolver, args}) => {
+    ] as const)('aborts $channel when its working copy closes mid-read (SRCH-006)', async ({ channel, resolver, args }) => {
         const logicalPath = '/tmp/working-copy.pdf';
         let observedSignal: AbortSignal | undefined;
         mocks[resolver].mockImplementation(async (...resolverArgs: unknown[]) => {
             observedSignal = resolverArgs[4] as AbortSignal | undefined;
             expect(snapshotCancellableWorkingCopyDependents(logicalPath)).toHaveLength(1);
             expect(
-                cancelMainOperationsForClosingWorkingCopy(logicalPath, 'working copy closed', {isRegistrationCurrent: () => true}),
+                cancelMainOperationsForClosingWorkingCopy(logicalPath, 'working copy closed', { isRegistrationCurrent: () => true }),
             ).toHaveLength(1);
             observedSignal?.throwIfAborted();
-            return {pages: []};
+            return { pages: [] };
         });
 
-        await expect(getHandler(channel)({sender: createMockSender(41)}, logicalPath, 'ocr-revision', ...args)).rejects.toThrow(
+        await expect(getHandler(channel)({ sender: createMockSender(41) }, logicalPath, 'ocr-revision', ...args)).rejects.toThrow(
             'working copy closed',
         );
         expect(observedSignal?.aborted).toBe(true);
@@ -638,7 +638,7 @@ class FakeLane extends EventEmitter {
         super();
         boundary.workers.push(this);
     }
-    postMessage({id, request}: {id: number; request?: {passes?: Array<{initKey: string}>}}) {
+    postMessage({ id, request }: { id: number; request?: { passes?: Array<{ initKey: string }> } }) {
         // As in Node, a message to an exited worker is dropped without an error.
         if (this.dead) {
             return;
@@ -649,8 +649,8 @@ class FakeLane extends EventEmitter {
             this.emit('message', {
                 id,
                 ok: true,
-                result: {passes: []},
-                ...(wasmMemoryBytes === undefined ? {} : {wasmMemoryBytes}),
+                result: { passes: [] },
+                ...(wasmMemoryBytes === undefined ? {} : { wasmMemoryBytes }),
             }),
         );
     }
@@ -684,7 +684,7 @@ const POOL_CAPACITY = {
 const PAGE_HEAP_BYTES = 192 * MIB + 12;
 /** One page's pass in these languages, as the shared page job plans it. */
 function enginePasses(...languages: string[]) {
-    return [createTesseractPassPlan({outputBase: '/work/out', languages, dpi: 300})];
+    return [createTesseractPassPlan({ outputBase: '/work/out', languages, dpi: 300 })];
 }
 
 describe('OCR engine pool idle shutdown', () => {
@@ -733,8 +733,8 @@ describe('OCR engine pool idle shutdown', () => {
             const reply = Promise.withResolvers<void>();
             boundary.replyGate = reply.promise;
             const warmUps = [
-                pool.run({image: new Uint8Array([0]), passes: enginePasses('fra')}, new AbortController().signal),
-                pool.run({image: new Uint8Array([0]), passes: enginePasses('fra')}, new AbortController().signal),
+                pool.run({ image: new Uint8Array([0]), passes: enginePasses('fra') }, new AbortController().signal),
+                pool.run({ image: new Uint8Array([0]), passes: enginePasses('fra') }, new AbortController().signal),
             ];
             await vi.waitFor(() => expect(boundary.workers).toHaveLength(2));
             reply.resolve();
@@ -745,8 +745,8 @@ describe('OCR engine pool idle shutdown', () => {
             // Each now needs 150 MiB more; together they do not fit.
             await expect(
                 Promise.all([
-                    pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, new AbortController().signal),
-                    pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, new AbortController().signal),
+                    pool.run({ image: new Uint8Array([0]), passes: enginePasses('eng') }, new AbortController().signal),
+                    pool.run({ image: new Uint8Array([0]), passes: enginePasses('eng') }, new AbortController().signal),
                 ]),
             ).resolves.toHaveLength(2);
             expect(broker.getSnapshot().queued).toBe(0);
@@ -774,7 +774,7 @@ describe('OCR engine pool idle shutdown', () => {
             boundary.terminateGate = exit1.promise;
             const abort1 = new AbortController();
             let settled1 = false;
-            const pass1 = pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, abort1.signal).catch((error: unknown) => {
+            const pass1 = pool.run({ image: new Uint8Array([0]), passes: enginePasses('eng') }, abort1.signal).catch((error: unknown) => {
                 settled1 = true;
                 return error;
             });
@@ -795,7 +795,7 @@ describe('OCR engine pool idle shutdown', () => {
             // Wedged exit past exitProofTimeoutMs: rejects with unproven termination and keeps memory charged until exit.
             boundary.terminateGate = exit2.promise;
             const abort2 = new AbortController();
-            const pass2Error = pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, abort2.signal).then(
+            const pass2Error = pool.run({ image: new Uint8Array([0]), passes: enginePasses('eng') }, abort2.signal).then(
                 () => null,
                 (caught: unknown) => caught,
             );
@@ -839,8 +839,8 @@ describe('OCR engine pool initKey affinity', () => {
             // Two pages at once warm two workers, one per language.
             const held = Promise.withResolvers<void>();
             boundary.replyGate = held.promise;
-            const first = pool.run({image: new Uint8Array([0]), passes: [english!]}, new AbortController().signal);
-            const second = pool.run({image: new Uint8Array([0]), passes: [french!]}, new AbortController().signal);
+            const first = pool.run({ image: new Uint8Array([0]), passes: [english!] }, new AbortController().signal);
+            const second = pool.run({ image: new Uint8Array([0]), passes: [french!] }, new AbortController().signal);
             await vi.waitFor(() => expect(boundary.workers.flatMap((worker) => worker.initKeys)).toHaveLength(2));
             held.resolve();
             await Promise.all([first, second]);
@@ -851,10 +851,10 @@ describe('OCR engine pool initKey affinity', () => {
 
             // Both idle: each language goes back to the worker that keeps it warm, whichever idles first.
             for (const pass of [french!, english!, french!, french!, english!]) {
-                await pool.run({image: new Uint8Array([0]), passes: [pass]}, new AbortController().signal);
+                await pool.run({ image: new Uint8Array([0]), passes: [pass] }, new AbortController().signal);
             }
-            expect(frenchWorker.initKeys).toEqual(Array.from({length: 4}, () => french!.initKey));
-            expect(englishWorker.initKeys).toEqual(Array.from({length: 3}, () => english!.initKey));
+            expect(frenchWorker.initKeys).toEqual(Array.from({ length: 4 }, () => french!.initKey));
+            expect(englishWorker.initKeys).toEqual(Array.from({ length: 3 }, () => english!.initKey));
             expect(boundary.workers).toHaveLength(2);
         } finally {
             pool.terminate();
@@ -865,40 +865,40 @@ describe('OCR engine pool initKey affinity', () => {
 describe('createTesseractEngine WASM memory introspection', () => {
     it('keys warm instances by initKey: per-call parameters reuse one, languages and Init variables split them', () => {
         const plan = (overrides: Partial<Parameters<typeof createTesseractPassPlan>[0]> = {}) =>
-            createTesseractPassPlan({outputBase: '/work/out', languages: ['eng'], dpi: 300, ...overrides});
+            createTesseractPassPlan({ outputBase: '/work/out', languages: ['eng'], dpi: 300, ...overrides });
         const base = plan();
 
         // dpi, page segmentation, Sauvola thresholding and character boxes are set on every call of the -r3 CLI.
         for (const runtimeVariant of [
-            plan({dpi: 150}),
-            plan({options: {pageSegmentationMode: 6}}),
-            plan({options: {qualityProfile: 'poor-scan'}}),
-            {...base, runtime: {...base.runtime, hocrCharBoxes: true}},
-            plan({outputBase: '/work/other'}),
+            plan({ dpi: 150 }),
+            plan({ options: { pageSegmentationMode: 6 } }),
+            plan({ options: { qualityProfile: 'poor-scan' } }),
+            { ...base, runtime: { ...base.runtime, hocrCharBoxes: true } },
+            plan({ outputBase: '/work/other' }),
         ]) {
             expect(runtimeVariant.initKey).toBe(base.initKey);
         }
         // Languages, dictionaries and character alternatives (lstm_choice_mode, which SetVariable would not pass on to sub-languages) are Init's.
-        expect(plan({languages: ['fra']}).initKey).not.toBe(base.initKey);
-        expect(plan({languages: ['eng', 'fra']}).initKey).not.toBe(plan({languages: ['fra', 'eng']}).initKey);
-        expect(plan({options: {qualityProfile: 'accurate'}}).initKey).not.toBe(base.initKey);
-        const characters = plan({characters: true});
+        expect(plan({ languages: ['fra'] }).initKey).not.toBe(base.initKey);
+        expect(plan({ languages: ['eng', 'fra'] }).initKey).not.toBe(plan({ languages: ['fra', 'eng'] }).initKey);
+        expect(plan({ options: { qualityProfile: 'accurate' } }).initKey).not.toBe(base.initKey);
+        const characters = plan({ characters: true });
         expect(characters.initKey).not.toBe(base.initKey);
         expect(characters.initVariables).toContainEqual(['lstm_choice_mode', '2']);
-        expect(plan({languages: ['ell']}).models).toEqual(['ell', 'grc']);
-        expect(plan({languages: ['srp']})).toMatchObject({languages: ['srp', '~srp_latn'], models: ['srp']});
+        expect(plan({ languages: ['ell'] }).models).toEqual(['ell', 'grc']);
+        expect(plan({ languages: ['srp'] })).toMatchObject({ languages: ['srp', '~srp_latn'], models: ['srp'] });
         // The contract refuses a plan whose key does not name its Init values, or that sets a per-call variable at Init.
         expect(v.is(OCR_PASS_PLANS_SCHEMA, [base])).toBe(true);
-        expect(v.is(OCR_PASS_PLANS_SCHEMA, [{...base, initKey: plan({languages: ['fra']}).initKey}])).toBe(false);
-        const smuggled = {...base, initVariables: [...base.initVariables, ['thresholding_method', '2'] as [string, string]]};
-        expect(v.is(OCR_PASS_PLANS_SCHEMA, [{...smuggled, initKey: createOcrPassInitKey(smuggled)}])).toBe(false);
-        expect(v.is(OCR_PASS_PLANS_SCHEMA, [{...base, models: ['eng', 'fra']}])).toBe(false);
+        expect(v.is(OCR_PASS_PLANS_SCHEMA, [{ ...base, initKey: plan({ languages: ['fra'] }).initKey }])).toBe(false);
+        const smuggled = { ...base, initVariables: [...base.initVariables, ['thresholding_method', '2'] as [string, string]] };
+        expect(v.is(OCR_PASS_PLANS_SCHEMA, [{ ...smuggled, initKey: createOcrPassInitKey(smuggled) }])).toBe(false);
+        expect(v.is(OCR_PASS_PLANS_SCHEMA, [{ ...base, models: ['eng', 'fra'] }])).toBe(false);
         // Its `-l` list names each pinned language once and excludes only what those languages declare.
         const withLanguages = (pass: typeof base, languages: string[]) => {
-            const changed = {...pass, languages};
-            return {...changed, initKey: createOcrPassInitKey(changed)};
+            const changed = { ...pass, languages };
+            return { ...changed, initKey: createOcrPassInitKey(changed) };
         };
-        const serbian = plan({languages: ['srp']});
+        const serbian = plan({ languages: ['srp'] });
         expect(v.is(OCR_PASS_PLANS_SCHEMA, [serbian])).toBe(true);
         expect(v.is(OCR_PASS_PLANS_SCHEMA, [withLanguages(base, ['eng', 'eng'])])).toBe(false);
         expect(v.is(OCR_PASS_PLANS_SCHEMA, [withLanguages(serbian, ['srp', '~srp_latn', '~srp_latn'])])).toBe(false);
@@ -944,17 +944,17 @@ class FakeUtilityChild extends EventEmitter {
                 this.lanes.add(request.lane);
                 return;
             case 'run': {
-                const {lane, message} = request;
+                const { lane, message } = request;
                 void Promise.resolve(boundary.replyGate).then(() => {
                     if (this.lanes.has(lane)) {
-                        this.send({type: 'reply', lane, reply: {id: message.id, ok: true, result: {passes: []}}});
+                        this.send({ type: 'reply', lane, reply: { id: message.id, ok: true, result: { passes: [] } } });
                     }
                 });
                 return;
             }
             case 'end':
                 if (this.lanes.delete(request.lane)) {
-                    void Promise.resolve().then(() => this.send({type: 'exit', lane: request.lane, code: 1}));
+                    void Promise.resolve().then(() => this.send({ type: 'exit', lane: request.lane, code: 1 }));
                 }
                 return;
             case 'shutdown':
@@ -992,7 +992,7 @@ class FakeUtilityChild extends EventEmitter {
 
 describe('OCR engine utility process', () => {
     const children: FakeUtilityChild[] = [];
-    const workerData = {engineDir: '/app/wasm', tessdataDir: '/models'};
+    const workerData = { engineDir: '/app/wasm', tessdataDir: '/models' };
 
     beforeEach(() => {
         utility.fork = (path, _args, options) => {
@@ -1020,20 +1020,20 @@ describe('OCR engine utility process', () => {
 
     async function createModels() {
         const dir = await mkdtemp(join(tmpdir(), 'ocr-host-models-'));
-        onTestFinished(() => rm(dir, {recursive: true, force: true}));
+        onTestFinished(() => rm(dir, { recursive: true, force: true }));
         await writeFile(join(dir, 'eng.traineddata'), '');
         await truncate(join(dir, 'eng.traineddata'), 40 * MIB);
         return dir;
     }
 
     function runPage(pool: ReturnType<typeof createOcrEnginePool>, signal = new AbortController().signal) {
-        return pool.run({image: new Uint8Array([0]), passes: enginePasses('eng')}, signal);
+        return pool.run({ image: new Uint8Array([0]), passes: enginePasses('eng') }, signal);
     }
 
     it('fails the pages in flight when the utility process dies, frees their memory, and restarts it for the next page', async () => {
         const host = createHost();
         const broker = new JobBroker(POOL_CAPACITY);
-        const pool = createOcrEnginePool({size: () => 2, tessdataDir: await createModels(), startLane: () => host.startLane(), broker});
+        const pool = createOcrEnginePool({ size: () => 2, tessdataDir: await createModels(), startLane: () => host.startLane(), broker });
         try {
             const reply = Promise.withResolvers<void>();
             boundary.replyGate = reply.promise;
@@ -1050,13 +1050,13 @@ describe('OCR engine utility process', () => {
                 expect(error).toBeInstanceOf(Error);
                 expect((error as Error).message).toMatch(/OCR engine process exited unexpectedly \(exit code 134/u);
                 expect((error as Error).cause).toBeInstanceOf(OcrEngineHostExitError);
-                expect((error as Error).cause).toMatchObject({exitCode: 134, pid: children[0]!.pid, code: 'OCR_ENGINE_HOST_EXITED'});
+                expect((error as Error).cause).toMatchObject({ exitCode: 134, pid: children[0]!.pid, code: 'OCR_ENGINE_HOST_EXITED' });
             }
-            expect(broker.getSnapshot()).toMatchObject({active: 0, queued: 0, used: {cpuTokens: 0, estimatedResidentBytes: 0}});
+            expect(broker.getSnapshot()).toMatchObject({ active: 0, queued: 0, used: { cpuTokens: 0, estimatedResidentBytes: 0 } });
 
             reply.resolve();
             boundary.replyGate = undefined;
-            await expect(runPage(pool)).resolves.toEqual({passes: []});
+            await expect(runPage(pool)).resolves.toEqual({ passes: [] });
             expect(children).toHaveLength(2);
         } finally {
             pool.terminate();
@@ -1067,13 +1067,13 @@ describe('OCR engine utility process', () => {
     async function createPagePool(host: ReturnType<typeof createHost>, broker = new JobBroker(POOL_CAPACITY)) {
         return {
             broker,
-            pool: createOcrEnginePool({size: () => 2, tessdataDir: await createModels(), startLane: () => host.startLane(), broker}),
+            pool: createOcrEnginePool({ size: () => 2, tessdataDir: await createModels(), startLane: () => host.startLane(), broker }),
         };
     }
 
     it('fails and ends only the lane whose message main cannot read', async () => {
         const host = createHost();
-        const {pool} = await createPagePool(host);
+        const { pool } = await createPagePool(host);
         try {
             const reply = Promise.withResolvers<void>();
             boundary.replyGate = reply.promise;
@@ -1081,13 +1081,13 @@ describe('OCR engine utility process', () => {
             const other = runPage(pool);
             await vi.waitFor(() => expect(children[0]?.requests.filter((request) => request.type === 'run')).toHaveLength(2));
 
-            children[0]!.emit('message', {type: 'reply', lane: 0, reply: {id: 0, ok: true, result: {passes: 'not passes'}}});
+            children[0]!.emit('message', { type: 'reply', lane: 0, reply: { id: 0, ok: true, result: { passes: 'not passes' } } });
 
             await expect(broken).rejects.toThrow('The OCR engine returned an invalid result');
-            expect(children[0]!.requests).toContainEqual({type: 'end', lane: 0});
+            expect(children[0]!.requests).toContainEqual({ type: 'end', lane: 0 });
             expect(children[0]!.killed).toBe(false);
             reply.resolve();
-            await expect(other).resolves.toEqual({passes: []});
+            await expect(other).resolves.toEqual({ passes: [] });
         } finally {
             pool.terminate();
             host.shutdown();

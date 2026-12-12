@@ -1,4 +1,4 @@
-import {createHash, randomBytes} from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type {
     IAgentCommandExecutionScope,
     IAgentCommandSuccessor,
@@ -9,10 +9,10 @@ import type {
     TAgentCommand,
     TAgentWorkspaceCommandTarget,
 } from '@contracts/agent';
-import type {TDocumentBackend, TDocumentRef} from '@contracts/documentRef';
-import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
-import type {TDocumentInstanceId} from '@contracts/documentInstanceId';
-import type {TTabId} from '@contracts/windowTabs';
+import type { TDocumentBackend, TDocumentRef } from '@contracts/documentRef';
+import type { IDocumentRevisionInfo } from '@contracts/documentRevision';
+import type { TDocumentInstanceId } from '@contracts/documentInstanceId';
+import type { TTabId } from '@contracts/windowTabs';
 
 /** The live document grant of one running assistant turn. */
 export interface IAssistantSessionScopeBinding {
@@ -71,8 +71,8 @@ export function resolveSessionKeyByMcpToken(token: string) {
 function cloneAssistantSessionScopeBinding(binding: IAssistantSessionScopeBinding): IAssistantSessionScopeBinding {
     return {
         ...binding,
-        ...(binding.documentIdentity === null ? {} : {documentIdentity: {...binding.documentIdentity}}),
-        ...(binding.commandTarget === undefined ? {} : {commandTarget: {...binding.commandTarget}}),
+        ...(binding.documentIdentity === null ? {} : { documentIdentity: { ...binding.documentIdentity } }),
+        ...(binding.commandTarget === undefined ? {} : { commandTarget: { ...binding.commandTarget } }),
     };
 }
 
@@ -160,11 +160,11 @@ function toProjectedDocumentReference(tab: IAgentTabSnapshot): IAgentDocumentRef
         paneId: tab.paneId,
         fileName: tab.fileName,
         originalPath: tab.originalPath,
-        ...(tab.originalBackend === undefined ? {} : {originalBackend: tab.originalBackend}),
-        ...(tab.documentSessionKey === undefined ? {} : {documentSessionKey: tab.documentSessionKey}),
-        ...(tab.documentInstanceId === undefined ? {} : {documentInstanceId: tab.documentInstanceId}),
-        ...(tab.documentIdentity === undefined ? {} : {documentIdentity: tab.documentIdentity}),
-        ...(tab.commandTarget === undefined ? {} : {commandTarget: tab.commandTarget}),
+        ...(tab.originalBackend === undefined ? {} : { originalBackend: tab.originalBackend }),
+        ...(tab.documentSessionKey === undefined ? {} : { documentSessionKey: tab.documentSessionKey }),
+        ...(tab.documentInstanceId === undefined ? {} : { documentInstanceId: tab.documentInstanceId }),
+        ...(tab.documentIdentity === undefined ? {} : { documentIdentity: tab.documentIdentity }),
+        ...(tab.commandTarget === undefined ? {} : { commandTarget: tab.commandTarget }),
         kind: tab.kind,
     };
 }
@@ -224,15 +224,15 @@ export function normalizeAssistantMcpCommandResult(
     }
     return {
         ...result,
-        ...('activeTabId' in result ? {activeTabId: binding.tabId} : {}),
-        ...('targetTabId' in result ? {targetTabId: binding.tabId} : {}),
+        ...('activeTabId' in result ? { activeTabId: binding.tabId } : {}),
+        ...('targetTabId' in result ? { targetTabId: binding.tabId } : {}),
     };
 }
 
 export function assertAssistantMcpTabMatchesBinding(
     tab: IAgentTabSnapshot,
     binding: IAssistantSessionScopeBinding,
-    options: {tabIdAlreadyResolved?: boolean} = {},
+    options: { tabIdAlreadyResolved?: boolean } = {},
 ) {
     if (options.tabIdAlreadyResolved !== true && tab.tabId !== binding.tabId) {
         throw new Error('Internal EVB MCP request targeted a different tab than the active assistant turn.');
@@ -259,10 +259,10 @@ export function createAssistantCommandExecutionScope(binding: IAssistantSessionS
         windowId: binding.windowId,
         tabId: binding.tabId,
         documentRef: binding.documentRef,
-        ...(binding.documentBackend === undefined ? {} : {documentBackend: binding.documentBackend}),
+        ...(binding.documentBackend === undefined ? {} : { documentBackend: binding.documentBackend }),
         documentInstanceId: binding.documentInstanceId ?? null,
         documentIdentity: binding.documentIdentity,
-        ...(binding.commandTarget === undefined ? {} : {commandTarget: {...binding.commandTarget}}),
+        ...(binding.commandTarget === undefined ? {} : { commandTarget: { ...binding.commandTarget } }),
     };
 }
 

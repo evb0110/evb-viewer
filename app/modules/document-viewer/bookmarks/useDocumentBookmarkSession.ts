@@ -1,6 +1,6 @@
-import {getErrorMessage} from '@app/utils/error';
-import type {Ref} from 'vue';
-import type {IDocumentPageSource} from '@app/modules/document-viewer/source/documentPageSource';
+import { getErrorMessage } from '@app/utils/error';
+import type { Ref } from 'vue';
+import type { IDocumentPageSource } from '@app/modules/document-viewer/source/documentPageSource';
 import {
     createDocumentBookmarkTree,
     findDocumentBookmark,
@@ -128,7 +128,7 @@ export const useDocumentBookmarkSession = (options: IUseDocumentBookmarkSessionO
             expandedIds.value = new Set();
             void load();
         },
-        {flush: 'post'},
+        { flush: 'post' },
     );
     watch(
         options.isActive,
@@ -139,7 +139,7 @@ export const useDocumentBookmarkSession = (options: IUseDocumentBookmarkSessionO
                 cancel();
             }
         },
-        {immediate: true},
+        { immediate: true },
     );
     onScopeDispose(cancel);
 

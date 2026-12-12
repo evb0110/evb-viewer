@@ -1,6 +1,6 @@
-import {rm, stat, writeFile} from 'fs/promises';
-import {dirname, join} from 'path';
-import {app} from 'electron';
+import { rm, stat, writeFile } from 'fs/promises';
+import { dirname, join } from 'path';
+import { app } from 'electron';
 import * as v from 'valibot';
 import type {
     IPdfOptimizeDiagnostics,
@@ -14,8 +14,8 @@ import {
     PDF_OPTIMIZE_PRESET_SCHEMA,
     PDF_OPTIMIZE_SETTINGS_OVERRIDES_SCHEMA,
 } from '@contracts/electronApiDocuments';
-import type {IRecompressImagesInstructions} from '@contracts/browserPageOpsWriters';
-import type {IPdfValidationResult} from '@contracts/pdfConformance';
+import type { IRecompressImagesInstructions } from '@contracts/browserPageOpsWriters';
+import type { IPdfValidationResult } from '@contracts/pdfConformance';
 import {
     PDF_RASTER_LIMIT_PRESETS,
     type IPdfRasterBox,
@@ -23,9 +23,9 @@ import {
     type TPdfRasterFailureCode,
     type TPdfRasterQuarterRotation,
 } from '@contracts/pdfRasterJob';
-import {isErrnoException} from '@contracts/runtimeGuards';
-import {computePnmByteLength} from '@ocr-core/ppmRaster';
-import {createPdfDerivedView, PdfDerivedViewError, type IPdfDerivedView} from '@electron/pdf/pdfDerivedView';
+import { isErrnoException } from '@contracts/runtimeGuards';
+import { computePnmByteLength } from '@ocr-core/ppmRaster';
+import { createPdfDerivedView, PdfDerivedViewError, type IPdfDerivedView } from '@electron/pdf/pdfDerivedView';
 import {
     estimatePdfRasterPageResources,
     estimatePdfRasterScratchBytes,
@@ -36,24 +36,24 @@ import {
     type IPdfRasterJob,
     type IPdfRasterPageComplexity,
 } from '@electron/pdf/pdfRasterHost';
-import {assertNonEmptyPdfOutput, getPdfPageCount, resolveNativePageOpsPath} from '@electron/features/page-ops/public';
-import {createPdfPageSizeStore, type IPdfPageSize} from '@electron/pdf/pdfPageSizes';
-import {isAbortError} from '@electron/utils/abort';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import {readFileIdentity, type IFileIdentity} from '@electron/utils/fileIdentity';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {writePdfWithNativeImageCombineManifest} from '@electron/image/tryCreatePdfWithNativeImageCombiner';
-import {resolvePdfImageCombineLeaseResources} from '@electron/native-tools/pdfImageCombineBudget';
-import {mainJobBroker} from '@electron/resources/jobBroker';
-import {rewritePdfForOptimize} from '@electron/features/documents/main/pdfSaveAsOptimization';
-import {atomicReplace, makeSiblingTempPath, moveFileToMissingPath} from '@electron/utils/atomicReplace';
-import {assertDestinationWritable} from '@electron/file-access/documentPublication';
-import {parseDocumentRef} from '@contracts/documentRef';
-import type {TRequestId} from '@contracts/shared';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {usingManagedScratchScope} from '@electron/utils/managedScratchTemp';
-import {runtimeConfig} from '@electron/runtimeConfig';
+import { assertNonEmptyPdfOutput, getPdfPageCount, resolveNativePageOpsPath } from '@electron/features/page-ops/public';
+import { createPdfPageSizeStore, type IPdfPageSize } from '@electron/pdf/pdfPageSizes';
+import { isAbortError } from '@electron/utils/abort';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { readFileIdentity, type IFileIdentity } from '@electron/utils/fileIdentity';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+import { writePdfWithNativeImageCombineManifest } from '@electron/image/tryCreatePdfWithNativeImageCombiner';
+import { resolvePdfImageCombineLeaseResources } from '@electron/native-tools/pdfImageCombineBudget';
+import { mainJobBroker } from '@electron/resources/jobBroker';
+import { rewritePdfForOptimize } from '@electron/features/documents/main/pdfSaveAsOptimization';
+import { atomicReplace, makeSiblingTempPath, moveFileToMissingPath } from '@electron/utils/atomicReplace';
+import { assertDestinationWritable } from '@electron/file-access/documentPublication';
+import { parseDocumentRef } from '@contracts/documentRef';
+import type { TRequestId } from '@contracts/shared';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { usingManagedScratchScope } from '@electron/utils/managedScratchTemp';
+import { runtimeConfig } from '@electron/runtimeConfig';
 import {
     classifyPageImages,
     OptimizeAppendChain,
@@ -63,7 +63,7 @@ import {
     type IRecompressImagesReport,
     type IReplacementPage,
 } from '@electron/features/documents/main/pdfOptimizationPasses';
-import {analyzePdfConformanceFile, validatePdfFile} from '@electron/features/documents/main/pdfConformance';
+import { analyzePdfConformanceFile, validatePdfFile } from '@electron/features/documents/main/pdfConformance';
 import {
     LOSSLESS_MAX_BYTE_RATIO,
     PDF_OPTIMIZE_DPI_BOUNDS,
@@ -75,7 +75,7 @@ import {
     type IResolvedPdfOptimizeSettings,
     type TRasterPageEncoding,
 } from '@pdf-core/pdfOptimization';
-import {getPdfLosslessOptimizationSkipReason} from '@pdf-core/pdfConformanceHelpers';
+import { getPdfLosslessOptimizationSkipReason } from '@pdf-core/pdfConformanceHelpers';
 import {
     isFinitePositivePdfBox,
     isPdfRasterWithinLimits,
@@ -196,8 +196,8 @@ export function normalizePdfOptimizeOptions(value: unknown): IPdfOptimizeOptions
     if (!parsed.success) {
         throw new Error('Invalid PDF optimize options');
     }
-    const {preset, settings} = parsed.output;
-    return settings === undefined ? {preset} : {preset, settings};
+    const { preset, settings } = parsed.output;
+    return settings === undefined ? { preset } : { preset, settings };
 }
 
 export function* createPageRanges(pageCount: number, chunkPages = PDF_OPTIMIZE_RENDER_CHUNK_PAGES): Generator<IPdfOptimizePageRange> {
@@ -252,8 +252,8 @@ function emitProgress(context: IOptimizeProgressContext, phase: IPdfOptimizeProg
 
 function signalOptions(context: IOptimizeProgressContext) {
     return {
-        ...(context.signal ? {signal: context.signal} : {}),
-        ...(context.cancelGroup ? {cancelGroup: context.cancelGroup} : {}),
+        ...(context.signal ? { signal: context.signal } : {}),
+        ...(context.cancelGroup ? { cancelGroup: context.cancelGroup } : {}),
     };
 }
 
@@ -274,12 +274,12 @@ export function planOptimizePdfRasterPage(pageSize: IPdfPageSize, dpi: number): 
     const plan = resolvePopplerPageRenderPlan(pageSize, dpi);
     const request = planPdfRasterRequest(pageSize, dpi);
     if (request.kind === 'probe') {
-        return {...request, pageNumber: pageSize.pageNumber, plan};
+        return { ...request, pageNumber: pageSize.pageNumber, plan };
     }
     if (!isPdfRasterWithinLimits(request.widthPx, request.heightPx, PDF_RASTER_LIMIT_PRESETS.optimize)) {
-        return {kind: 'skip', skipReason: 'raster-too-large', pageNumber: pageSize.pageNumber, plan};
+        return { kind: 'skip', skipReason: 'raster-too-large', pageNumber: pageSize.pageNumber, plan };
     }
-    return {...request, pageNumber: pageSize.pageNumber, plan};
+    return { ...request, pageNumber: pageSize.pageNumber, plan };
 }
 
 export interface IOptimizePdfPlannedChunk {
@@ -417,11 +417,11 @@ async function renderPdfRange(
 ): Promise<IRenderedOptimizeRange> {
     const grayscale = raster.encoding.kind === 'black-and-white' || raster.encoding.grayscale;
     if (plannedPages.length === 0) {
-        return {pages: []};
+        return { pages: [] };
     }
 
     const brokerCapacityBytes = mainJobBroker.getSnapshot().capacity.estimatedResidentBytes;
-    const hostPages: Array<Extract<TOptimizePdfRasterPagePlan, {kind: 'render' | 'probe'}>> = [];
+    const hostPages: Array<Extract<TOptimizePdfRasterPagePlan, { kind: 'render' | 'probe' }>> = [];
     let initialMaxPagePixels = 0;
     for (const planned of plannedPages) {
         if (planned.kind === 'skip') {
@@ -460,7 +460,7 @@ async function renderPdfRange(
     }
 
     if (hostPages.length === 0) {
-        return {pages: []};
+        return { pages: [] };
     }
 
     if (!canUsePdfRasterHost()) {
@@ -480,13 +480,13 @@ async function renderPdfRange(
     const openChunkHostJob = (complexity: IPdfRasterPageComplexity) =>
         openPdfRasterJob({
             sourcePath: usesDerivedView ? derivedView.path : inputPath,
-            ...(usesDerivedView ? {derivedView} : expectedSourceWitness === null ? {} : {expectedSourceWitness}),
+            ...(usesDerivedView ? { derivedView } : expectedSourceWitness === null ? {} : { expectedSourceWitness }),
             limitPreset: 'optimize',
             complexity,
             scratchRoot: renderDir,
             ownerId: `pdf-optimize:${context.requestId}`,
             priority: 'user',
-            ...(context.signal === undefined ? {} : {signal: context.signal}),
+            ...(context.signal === undefined ? {} : { signal: context.signal }),
         });
     const cleanupHostOutputsList: Array<() => Promise<void>> = [];
     let hostJob: IPdfRasterJob | null = null;
@@ -519,7 +519,7 @@ async function renderPdfRange(
                     const probed = await hostJob.probePage({
                         page: entry.pageNumber,
                         timeoutMs: PDF_OPTIMIZE_RENDER_TIMEOUT_MS,
-                        ...(context.signal === undefined ? {} : {signal: context.signal}),
+                        ...(context.signal === undefined ? {} : { signal: context.signal }),
                     });
                     const xPoints = probed.view[0];
                     const yPoints = probed.view[1];
@@ -582,7 +582,7 @@ async function renderPdfRange(
                         activeComplexity = probedComplexity;
                         activeLeaseBytes = probedResources.estimatedResidentBytes;
                     }
-                    targetBox = {xPoints, yPoints, widthPoints, heightPoints};
+                    targetBox = { xPoints, yPoints, widthPoints, heightPoints };
                     targetRotation = probed.rotate;
                     targetUserUnit = probed.userUnit;
                     targetPlan = buildProbedOptimizePlan(
@@ -614,7 +614,7 @@ async function renderPdfRange(
                     complexity: buildOptimizeRasterPageComplexity(targetPagePixels),
                     timeoutMs: PDF_OPTIMIZE_RENDER_TIMEOUT_MS,
                     retainedCallerPagesBytes,
-                    ...(context.signal === undefined ? {} : {signal: context.signal}),
+                    ...(context.signal === undefined ? {} : { signal: context.signal }),
                 });
                 renderedInCurrentJob += 1;
                 retainedCallerPagesBytes += rendered.bytes;
@@ -681,7 +681,7 @@ async function renderPdfRange(
                 stage: hostError.stage,
                 reason: hostError.message,
             });
-            return {pages: []};
+            return { pages: [] };
         }
         throw hostError;
     }
@@ -697,7 +697,7 @@ async function renderPdfRange(
               };
     return {
         pages: renderedPages,
-        ...(cleanupHostOutputs === undefined ? {} : {cleanup: cleanupHostOutputs}),
+        ...(cleanupHostOutputs === undefined ? {} : { cleanup: cleanupHostOutputs }),
     };
 }
 
@@ -730,7 +730,7 @@ async function assembleRenderedChunk(
     // mainJobBroker so host-I/O WASM workers stay within broker CPU/memory
     // budgets and report K1 termination proofs to the active lease.
     const capacity = mainJobBroker.getSnapshot().capacity;
-    const {workerCount, resources} = resolvePdfImageCombineLeaseResources({
+    const { workerCount, resources } = resolvePdfImageCombineLeaseResources({
         capacity,
         pageCount: renderedPages.length,
     });
@@ -741,7 +741,7 @@ async function assembleRenderedChunk(
             priority: 'user',
             memoryAdmissionTimeoutMs: null,
             resources,
-            ...(context.signal ? {signal: context.signal} : {}),
+            ...(context.signal ? { signal: context.signal } : {}),
         },
         (brokerRun) =>
             writePdfWithNativeImageCombineManifest(manifestPath, chunkPath, {
@@ -750,7 +750,7 @@ async function assembleRenderedChunk(
                 maxPages: renderedPages.length,
                 outputMode: 'file-backed',
                 onProgress: (progress) => emitProgress(context, 'assembling', assembledBeforeChunk + progress.processed, pageCount),
-                ...(context.signal ? {signal: context.signal} : {}),
+                ...(context.signal ? { signal: context.signal } : {}),
             }),
     );
     if (!ok) {
@@ -782,9 +782,9 @@ export function resolveOptimizePageRenderDpi(resolved: IResolvedPdfOptimizeSetti
 }
 
 /** Groups pages by the DPI they render at, keeping page order within each group. */
-function groupPagesByDpi(pages: ReadonlyArray<{pageSize: IPdfPageSize; dpi: number}>) {
+function groupPagesByDpi(pages: ReadonlyArray<{ pageSize: IPdfPageSize; dpi: number }>) {
     const groups = new Map<number, IPdfPageSize[]>();
-    for (const {pageSize, dpi} of pages) {
+    for (const { pageSize, dpi } of pages) {
         const group = groups.get(dpi);
         if (group) {
             group.push(pageSize);
@@ -804,11 +804,11 @@ async function renderScanPageReplacements(
     inputPath: string,
     tempDir: string,
     pageCount: number,
-    resolved: IResolvedPdfOptimizeSettings & {pageRaster: NonNullable<IResolvedPdfOptimizeSettings['pageRaster']>},
+    resolved: IResolvedPdfOptimizeSettings & { pageRaster: NonNullable<IResolvedPdfOptimizeSettings['pageRaster']> },
     context: IOptimizeProgressContext,
 ): Promise<IReplacementPage[]> {
     const replacements: IReplacementPage[] = [];
-    const {encoding} = resolved.pageRaster;
+    const { encoding } = resolved.pageRaster;
     const expectedSourceWitness = await readFileIdentity(inputPath);
     context.pages = {
         total: pageCount,
@@ -852,13 +852,13 @@ async function renderScanPageReplacements(
                 derivedView = await createPdfDerivedView({
                     kind: 'remove-crop',
                     sourcePath: inputPath,
-                    ...(expectedSourceWitness === null ? {} : {sourceWitness: expectedSourceWitness}),
+                    ...(expectedSourceWitness === null ? {} : { sourceWitness: expectedSourceWitness }),
                     pages: offCropPages,
                     scratchRoot: tempDir,
                     ownerId: `pdf-optimize:${context.requestId}`,
                     priority: 'user',
                     pageOpsBinaryPath: pdfPageOpsBinary,
-                    ...(context.signal === undefined ? {} : {signal: context.signal}),
+                    ...(context.signal === undefined ? {} : { signal: context.signal }),
                 });
             } catch (viewError) {
                 if (isDerivedViewFatalError(viewError, context.signal)) {
@@ -912,9 +912,11 @@ async function renderScanPageReplacements(
             if (rangePageSizes.length !== renderDpiByPage.size) {
                 throw new Error(`PDF optimization received ${rangePageSizes.length} page sizes, expected ${renderDpiByPage.size}`);
             }
-            const groups = groupPagesByDpi(rangePageSizes.map((pageSize) => ({pageSize, dpi: renderDpiByPage.get(pageSize.pageNumber)!})));
+            const groups = groupPagesByDpi(
+                rangePageSizes.map((pageSize) => ({ pageSize, dpi: renderDpiByPage.get(pageSize.pageNumber)! })),
+            );
             for (const [dpi, pageSizes] of groups) {
-                const raster: IOptimizeRasterSettings = {dpi, encoding};
+                const raster: IOptimizeRasterSettings = { dpi, encoding };
                 const plannedPages = pageSizes.map((pageSize) => planOptimizePdfRasterPage(pageSize, dpi));
                 for (const chunk of splitOptimizeRasterPageChunks(plannedPages, dpi, channels)) {
                     const chunkPath = join(tempDir, `chunk-${String(chunk.range.firstPage).padStart(6, '0')}.pdf`);
@@ -1079,7 +1081,7 @@ async function runOptimizePasses(
     let replacedPages: number[] = [];
     const runRecompressPass = async (outputName: string, instructions: IRecompressImagesInstructions) => {
         const output = join(tempDir, outputName);
-        const report = await recompressImages({input: current, output}, instructions, cancellation, chain ?? undefined);
+        const report = await recompressImages({ input: current, output }, instructions, cancellation, chain ?? undefined);
         addRecompressReport(tally, report);
         if (chain) {
             current = chain.inputPath;
@@ -1096,18 +1098,18 @@ async function runOptimizePasses(
                 losslessOnly: true,
                 stripThumbnails: resolved.stripThumbnails,
                 // Thumbnails alone: every page's images stay as they are.
-                ...(resolved.losslessImageOptimization ? {} : {skipPages: Array.from({length: pageCount}, (_, index) => index + 1)}),
+                ...(resolved.losslessImageOptimization ? {} : { skipPages: Array.from({ length: pageCount }, (_, index) => index + 1) }),
             });
         }
     } else {
-        const {pageRaster} = resolved;
+        const { pageRaster } = resolved;
         if (pageRaster !== null && pageCount > 0) {
-            const replacements = await renderScanPageReplacements(inputPath, tempDir, pageCount, {...resolved, pageRaster}, context);
+            const replacements = await renderScanPageReplacements(inputPath, tempDir, pageCount, { ...resolved, pageRaster }, context);
             emitProgress(context, 'compressingImages', pageCount, pageCount);
             if (replacements.length > 0) {
                 const replacedPath = join(tempDir, 'replaced-pages.pdf');
                 replacedPages = await replacePageImages(
-                    {input: current, output: replacedPath},
+                    { input: current, output: replacedPath },
                     replacements,
                     cancellation,
                     chain ?? undefined,
@@ -1127,7 +1129,7 @@ async function runOptimizePasses(
             skipPages: replacedPages,
             colorMode: resolved.imageColorMode,
             recompressFlateImages: resolved.recompressFlateImages,
-            ...(resolved.imageScale < 1 ? {imageScale: resolved.imageScale} : {}),
+            ...(resolved.imageScale < 1 ? { imageScale: resolved.imageScale } : {}),
             stripThumbnails: resolved.stripThumbnails,
         });
         if (resolved.losslessImageOptimization) {
@@ -1145,7 +1147,7 @@ async function runOptimizePasses(
         compressStreams: resolved.qpdf.compressStreams,
         linearize: resolved.qpdf.linearize,
         ...cancellation,
-        ...(chain ? {appendInput: chain.manifest} : {}),
+        ...(chain ? { appendInput: chain.manifest } : {}),
     });
     emitProgress(context, 'validating', pageCount, pageCount);
     const validation = await validatePdfFile(candidatePath, cancellation);
@@ -1164,7 +1166,7 @@ async function runOptimizePasses(
  * analysis proves nothing and refuses too.
  */
 export async function assertPdfOptimizationEligible(inputPath: string, signal: AbortSignal | undefined) {
-    const skipReason = getPdfLosslessOptimizationSkipReason(await analyzePdfConformanceFile(inputPath, signal ? {signal} : {}));
+    const skipReason = getPdfLosslessOptimizationSkipReason(await analyzePdfConformanceFile(inputPath, signal ? { signal } : {}));
     if (skipReason) {
         throw new Error(`Optimize PDF does not rewrite a ${skipReason}: it would no longer be one.`);
     }
@@ -1199,18 +1201,18 @@ export async function optimizePdfCandidateFile(
 ): Promise<IPdfOptimizeCandidateFile> {
     const resolved = resolvePdfOptimizeSettings(normalizePdfOptimizeOptions(options));
     const context: IOptimizeProgressContext = {
-        ...(optimizeOptions.cancelGroup ? {cancelGroup: optimizeOptions.cancelGroup} : {}),
+        ...(optimizeOptions.cancelGroup ? { cancelGroup: optimizeOptions.cancelGroup } : {}),
         requestId: optimizeOptions.requestId,
         preset: resolved.preset,
-        ...(optimizeOptions.signal ? {signal: optimizeOptions.signal} : {}),
-        ...(optimizeOptions.onProgress ? {emit: optimizeOptions.onProgress} : {}),
+        ...(optimizeOptions.signal ? { signal: optimizeOptions.signal } : {}),
+        ...(optimizeOptions.onProgress ? { emit: optimizeOptions.onProgress } : {}),
     };
     const appendExtents = optimizeOptions.appendExtents ?? runtimeConfig.optimizeAppendExtents;
     const scratchRoot = getAppTempDir();
     const simulateCloneMiss = appendExtents === 'simulate-clone-miss';
     const canUseExtents =
         (simulateCloneMiss || (appendExtents === 'pilot' && process.platform === 'linux')) &&
-        (await stat(scratchRoot, {bigint: true})).dev === (await stat(dirname(candidatePath), {bigint: true})).dev;
+        (await stat(scratchRoot, { bigint: true })).dev === (await stat(dirname(candidatePath), { bigint: true })).dev;
     const chain = canUseExtents ? await OptimizeAppendChain.open(inputPath, simulateCloneMiss) : null;
     let keepCandidate = false;
     let ownsCandidate = chain === null;
@@ -1223,11 +1225,11 @@ export async function optimizePdfCandidateFile(
             await chain?.assertSourceUnchanged();
             optimizeOptions.signal?.throwIfAborted();
         };
-        const {passes, optimizedBytes} = await usingManagedScratchScope('pdfExport-scope-', scratchRoot, async (tempDir) => {
+        const { passes, optimizedBytes } = await usingManagedScratchScope('pdfExport-scope-', scratchRoot, async (tempDir) => {
             const validationPath = chain ? join(tempDir, 'optimized.pdf') : candidatePath;
             const passes = await runOptimizePasses(inputPath, validationPath, tempDir, pageCount, resolved, context, chain);
             if (!passes.validation.isValid) {
-                return {passes, optimizedBytes: null};
+                return { passes, optimizedBytes: null };
             }
             const optimizedBytes = (await stat(validationPath)).size;
             if (chain && optimizedBytes < originalBytes) {
@@ -1235,7 +1237,7 @@ export async function optimizePdfCandidateFile(
                 await moveFileToMissingPath(validationPath, candidatePath);
                 ownsCandidate = true;
             }
-            return {passes, optimizedBytes};
+            return { passes, optimizedBytes };
         });
         const result = {
             preset: resolved.preset,
@@ -1246,20 +1248,20 @@ export async function optimizePdfCandidateFile(
             diagnostics: passes.diagnostics,
         };
         if (optimizedBytes === null) {
-            return {...result, outcome: 'invalid', optimizedBytes: null};
+            return { ...result, outcome: 'invalid', optimizedBytes: null };
         }
         if (optimizedBytes >= originalBytes) {
             emitProgress(context, 'complete', 1, 1);
-            return {...result, outcome: 'not-smaller', optimizedBytes};
+            return { ...result, outcome: 'not-smaller', optimizedBytes };
         }
         await assertSourceCurrent();
         await publish?.(assertSourceCurrent);
         emitProgress(context, 'complete', 1, 1);
         keepCandidate = !publish;
-        return {...result, outcome: 'ready', optimizedBytes};
+        return { ...result, outcome: 'ready', optimizedBytes };
     } finally {
         if (ownsCandidate && !keepCandidate) {
-            await rm(candidatePath, {force: true}).catch(() => undefined);
+            await rm(candidatePath, { force: true }).catch(() => undefined);
         }
         await chain?.close();
     }
@@ -1277,7 +1279,7 @@ export async function optimizePdfToFile(
     optimizeOptions: IOptimizePdfToFileOptions,
 ): Promise<IPdfOptimizeResult> {
     const candidatePath = makeSiblingTempPath(outputPath);
-    const {outcome, validation, ...sizes} = await optimizePdfCandidateFile(
+    const { outcome, validation, ...sizes } = await optimizePdfCandidateFile(
         inputPath,
         candidatePath,
         options,
@@ -1292,6 +1294,6 @@ export async function optimizePdfToFile(
             }),
     );
     return outcome === 'ready'
-        ? {...sizes, outcome: 'saved', path: requireDocumentRef(outputPath), validation}
-        : {...sizes, outcome, path: null, validation};
+        ? { ...sizes, outcome: 'saved', path: requireDocumentRef(outputPath), validation }
+        : { ...sizes, outcome, path: null, validation };
 }

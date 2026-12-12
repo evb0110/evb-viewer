@@ -1,16 +1,16 @@
-import {describe, expect, it} from 'vitest';
-import {delay} from 'es-toolkit/promise';
-import type {IElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import type {IE2EWindow} from '@tests/e2e/electron/helpers/e2EWindow';
-import {mkdtempSync, copyFileSync, readFileSync, writeFileSync} from 'node:fs';
-import {rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join, resolve} from 'node:path';
-import {startElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {waitForPdfLoaded} from '@tests/e2e/electron/helpers/viewerCore';
-import {readWorkspaceStateValues} from '@tests/e2e/electron/helpers/workspaceExpose';
-import {createNewWorkspaceTab} from '@tests/e2e/electron/helpers/workspaceTabs';
-import {activateMenuItemAsUser, clickAsUser} from '@tests/e2e/electron/helpers/userInput';
+import { describe, expect, it } from 'vitest';
+import { delay } from 'es-toolkit/promise';
+import type { IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import type { IE2EWindow } from '@tests/e2e/electron/helpers/e2EWindow';
+import { mkdtempSync, copyFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { startElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { waitForPdfLoaded } from '@tests/e2e/electron/helpers/viewerCore';
+import { readWorkspaceStateValues } from '@tests/e2e/electron/helpers/workspaceExpose';
+import { createNewWorkspaceTab } from '@tests/e2e/electron/helpers/workspaceTabs';
+import { activateMenuItemAsUser, clickAsUser } from '@tests/e2e/electron/helpers/userInput';
 
 const HYDRATION_CONSOLE_QUIET_WINDOW_MS = 1_500;
 const STARTUP_PASSWORD_HOLD_MS = 2_000;
@@ -27,19 +27,19 @@ describe('Electron E2E - startup external-open ownership', () => {
         try {
             session = await startElectronE2ESession(`e2e-startup-claim-${Date.now()}`, {
                 initialOpenPaths: [requested],
-                extraEnv: {EVB_E2E_OPEN_DIALOG_PATH: requested},
+                extraEnv: { EVB_E2E_OPEN_DIALOG_PATH: requested },
             });
-            const {page} = session;
+            const { page } = session;
             const passwordInput = '[role="dialog"] input[type="password"]';
-            await page.waitForSelector(passwordInput, {visible: true});
-            await page.screenshot({path: join(directory, 'password-prompt.png')});
+            await page.waitForSelector(passwordInput, { visible: true });
+            await page.screenshot({ path: join(directory, 'password-prompt.png') });
             const holdStartedAt = Date.now();
             // Hold the real password prompt open past startup settlement without
             // sleeping for the full legacy 30 s budget (ownership no longer has
             // a deadline in runInitSequence.ts; readiness default is unit-pinned).
             await delay(STARTUP_PASSWORD_HOLD_MS);
             const heldForMs = Date.now() - holdStartedAt;
-            await page.screenshot({path: join(directory, 'held-password-prompt.png')});
+            await page.screenshot({ path: join(directory, 'held-password-prompt.png') });
             expect(heldForMs).toBeGreaterThanOrEqual(STARTUP_PASSWORD_HOLD_MS - 50);
             expect(
                 await page.evaluate(() => Boolean(document.getElementById('evb-startup-overlay'))),
@@ -72,7 +72,7 @@ describe('Electron E2E - startup external-open ownership', () => {
                     2,
                 ),
             );
-            await page.screenshot({path: join(directory, 'startup-settled.png')});
+            await page.screenshot({ path: join(directory, 'startup-settled.png') });
             console.log(`[startup claim evidence] ${directory}`);
             expect(startup.passwordPrompts, 'one startup request must not prompt again').toBe(0);
             expect(startup.tabs).toHaveLength(1);
@@ -81,8 +81,8 @@ describe('Electron E2E - startup external-open ownership', () => {
 
             // T4: opening the same source in a new tab creates its own document.
             await createNewWorkspaceTab(session);
-            await activateMenuItemAsUser(page, {accelerator: 'CmdOrCtrl+O'});
-            await page.waitForSelector(passwordInput, {visible: true});
+            await activateMenuItemAsUser(page, { accelerator: 'CmdOrCtrl+O' });
+            await page.waitForSelector(passwordInput, { visible: true });
             await clickAsUser(page, passwordInput);
             await page.keyboard.type('frame-secret');
             await page.keyboard.press('Enter');
@@ -109,13 +109,13 @@ describe('Electron E2E - startup external-open ownership', () => {
                     2,
                 ),
             );
-            await page.screenshot({path: join(directory, 'deliberate-open.png')});
+            await page.screenshot({ path: join(directory, 'deliberate-open.png') });
         } catch (error) {
             await session?.captureFailureArtifacts('startup-claim-password-wait');
             throw error;
         } finally {
-            await session?.stop({preserveArtifacts: true});
-            await rm(requested, {force: true});
+            await session?.stop({ preserveArtifacts: true });
+            await rm(requested, { force: true });
         }
     });
 });
@@ -127,7 +127,7 @@ describe.skipIf(process.platform === 'win32')('Electron E2E - literal POSIX quot
         copyFileSync(resolve('tests/fixtures/electron/generated-text.pdf'), requested);
         let session: IElectronE2ESession | null = null;
         try {
-            session = await startElectronE2ESession(`e2e-quoted-startup-${Date.now()}`, {initialOpenPaths: [requested]});
+            session = await startElectronE2ESession(`e2e-quoted-startup-${Date.now()}`, { initialOpenPaths: [requested] });
             await waitForPdfLoaded(session.page, 30_000);
             expect((await readWorkspaceStateValues(session.page, ['originalPath'])).originalPath).toBe(requested);
             const text = await session.page.$eval(
@@ -139,7 +139,7 @@ describe.skipIf(process.platform === 'win32')('Electron E2E - literal POSIX quot
             await session?.captureFailureArtifacts('quoted-cold-launch');
             throw error;
         } finally {
-            await session?.stop({preserveArtifacts: true});
+            await session?.stop({ preserveArtifacts: true });
             await rm(directory, {
                 recursive: true,
                 force: true,

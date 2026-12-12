@@ -1,5 +1,5 @@
-import {readdirSync} from 'node:fs';
-import {fileURLToPath, pathToFileURL} from 'node:url';
+import { readdirSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // Electron E2E lanes are directories. Every directory of tests/e2e/electron
 // except helpers and nightly is a lane of the required CI verdict
@@ -187,7 +187,7 @@ function buildCaseSplitTestNamePattern(caseSplit, part) {
 /** @param {string} lane */
 function listLaneSpecFiles(lane) {
     const directory = `${E2E_ROOT}/${lane.slice('e2e-'.length)}`;
-    const entries = readdirSync(fileURLToPath(new URL(`../${directory}/`, import.meta.url)), {withFileTypes: true});
+    const entries = readdirSync(fileURLToPath(new URL(`../${directory}/`, import.meta.url)), { withFileTypes: true });
     return entries
         .filter((entry) => entry.isFile() && entry.name.endsWith('.e2e.test.ts'))
         .map((entry) => `${directory}/${entry.name}`)
@@ -264,12 +264,12 @@ export function planElectronE2EShards(selectedLanes) {
                 {
                     ...sharedFlags,
                     seconds: splitConfig.partOneSeconds,
-                    caseSplitPart: {suite: splitConfig.suite, cases: splitConfig.cases, part: 1},
+                    caseSplitPart: { suite: splitConfig.suite, cases: splitConfig.cases, part: 1 },
                 },
                 {
                     ...sharedFlags,
                     seconds: splitConfig.partTwoSeconds,
-                    caseSplitPart: {suite: splitConfig.suite, cases: splitConfig.cases, part: 2},
+                    caseSplitPart: { suite: splitConfig.suite, cases: splitConfig.cases, part: 2 },
                 },
             );
         } else {
@@ -280,7 +280,7 @@ export function planElectronE2EShards(selectedLanes) {
         }
     }
 
-    const buckets = Array.from({length: shardCount}, () => ({
+    const buckets = Array.from({ length: shardCount }, () => ({
         units: /** @type {IElectronE2EWorkUnit[]} */ ([]),
         seconds: 0,
         hasCaseSplit: false,
@@ -451,7 +451,7 @@ export function planElectronE2EShards(selectedLanes) {
  * @returns {IElectronE2EMatrixShard[]}
  */
 export function expandElectronE2ELaneMatrix(lanes) {
-    return planElectronE2EShards(lanes).map(({id, label, primaryLane, lanes: shardLanes, aptGroup, needsTessdata, shardSpec}) => ({
+    return planElectronE2EShards(lanes).map(({ id, label, primaryLane, lanes: shardLanes, aptGroup, needsTessdata, shardSpec }) => ({
         id,
         label,
         primaryLane,
@@ -517,7 +517,7 @@ export function resolveElectronE2EShardArguments(lane, shard) {
 
 /** @param {string} directory */
 function listLaneDirectories(directory) {
-    const entries = readdirSync(fileURLToPath(new URL(`../${directory}/`, import.meta.url)), {withFileTypes: true});
+    const entries = readdirSync(fileURLToPath(new URL(`../${directory}/`, import.meta.url)), { withFileTypes: true });
     const strayTest = entries.find((entry) => entry.isFile() && entry.name.endsWith('.e2e.test.ts'));
     if (strayTest) {
         throw new Error(`${directory}/${strayTest.name} is in no lane; move it into a lane directory`);

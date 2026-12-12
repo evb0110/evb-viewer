@@ -1,20 +1,20 @@
-import {searchResultOffsetSchema} from '@contracts/search';
-import {parseDocumentRef} from '@contracts/documentRef';
-import {DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA} from '@contracts/documentOpenErrors';
-import {EXPECTED_OUTCOME_CODES} from '@contracts/diagnostics/failureReceipt';
-import {parsePageNumber} from '@contracts/pageNumbers';
-import type {pdfSearchProgressSchema, pdfSearchResponseSchema} from '@contracts/search';
+import { searchResultOffsetSchema } from '@contracts/search';
+import { parseDocumentRef } from '@contracts/documentRef';
+import { DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA } from '@contracts/documentOpenErrors';
+import { EXPECTED_OUTCOME_CODES } from '@contracts/diagnostics/failureReceipt';
+import { parsePageNumber } from '@contracts/pageNumbers';
+import type { pdfSearchProgressSchema, pdfSearchResponseSchema } from '@contracts/search';
 import {
     DJVU_OUTLINE_MAX_DEPTH,
     DJVU_OUTLINE_MAX_NODES,
     DJVU_OUTLINE_MAX_TITLE_CHARS,
     DJVU_SEARCH_MAX_PAGE_TEXT_CHARS,
 } from '@contracts/djvuResourceLimits';
-import {parseJobId, parseRequestId} from '@contracts/shared';
-import {parseEpochMs} from '@contracts/timestamps';
+import { parseJobId, parseRequestId } from '@contracts/shared';
+import { parseEpochMs } from '@contracts/timestamps';
 import * as v from 'valibot';
 
-export type {TDjvuPdfExportStrategy} from '@contracts/djvuConversionPolicy';
+export type { TDjvuPdfExportStrategy } from '@contracts/djvuConversionPolicy';
 
 const error = 'invalid DjVu payload';
 const nonNegativeSafeInteger = v.pipe(
@@ -100,9 +100,9 @@ export const djvuPageSourceInfoSchema = v.pipe(
         pageNumber: parsePageNumber(value.pageNumber)!,
         pageSize: value.pageSize,
         ...(typeof value.sourceSize === 'number' && Number.isSafeInteger(value.sourceSize) && value.sourceSize >= 0
-            ? {sourceSize: value.sourceSize}
+            ? { sourceSize: value.sourceSize }
             : {}),
-        ...(value.sourceModifiedAt === undefined ? {} : {sourceModifiedAt: value.sourceModifiedAt}),
+        ...(value.sourceModifiedAt === undefined ? {} : { sourceModifiedAt: value.sourceModifiedAt }),
     })),
 );
 export type IDjvuPageSourceInfo = v.InferOutput<typeof djvuPageSourceInfoSchema>;
@@ -161,15 +161,15 @@ export const djvuConvertOptionsSchema = v.pipe(
         error,
     ),
     v.transform((value) => ({
-        ...(value.jobId === undefined ? {} : {jobId: value.jobId}),
-        ...(value.subsample === undefined ? {} : {subsample: value.subsample}),
-        ...(value.preserveBookmarks === undefined ? {} : {preserveBookmarks: value.preserveBookmarks}),
-        ...(value.pdfStrategy === undefined ? {} : {pdfStrategy: value.pdfStrategy}),
+        ...(value.jobId === undefined ? {} : { jobId: value.jobId }),
+        ...(value.subsample === undefined ? {} : { subsample: value.subsample }),
+        ...(value.preserveBookmarks === undefined ? {} : { preserveBookmarks: value.preserveBookmarks }),
+        ...(value.pdfStrategy === undefined ? {} : { pdfStrategy: value.pdfStrategy }),
         ...(typeof value.requestId !== 'string' || value.requestId.trim().length === 0
             ? {}
-            : {requestId: parseRequestId(value.requestId.trim())!}),
-        ...(value.documentRef === undefined ? {} : {documentRef: value.documentRef}),
-        ...(value.hostTier === undefined ? {} : {hostTier: value.hostTier}),
+            : { requestId: parseRequestId(value.requestId.trim())! }),
+        ...(value.documentRef === undefined ? {} : { documentRef: value.documentRef }),
+        ...(value.hostTier === undefined ? {} : { hostTier: value.hostTier }),
     })),
 );
 export type IDjvuConvertOptions = v.InferOutput<typeof djvuConvertOptionsSchema>;
@@ -205,13 +205,13 @@ export const djvuPrintOptionsSchema = v.pipe(
     v.transform((value) => ({
         viewMode: value.viewMode,
         orientation: value.orientation,
-        ...(value.fileName === undefined ? {} : {fileName: value.fileName}),
-        ...(value.pageNumbers === undefined ? {} : {pageNumbers: value.pageNumbers}),
+        ...(value.fileName === undefined ? {} : { fileName: value.fileName }),
+        ...(value.pageNumbers === undefined ? {} : { pageNumbers: value.pageNumbers }),
         ...(typeof value.requestId !== 'string' || value.requestId.trim().length === 0
             ? {}
-            : {requestId: parseRequestId(value.requestId.trim())!}),
-        ...(value.subsample === undefined ? {} : {subsample: value.subsample}),
-        ...(value.pdfStrategy === undefined ? {} : {pdfStrategy: value.pdfStrategy}),
+            : { requestId: parseRequestId(value.requestId.trim())! }),
+        ...(value.subsample === undefined ? {} : { subsample: value.subsample }),
+        ...(value.pdfStrategy === undefined ? {} : { pdfStrategy: value.pdfStrategy }),
     })),
 );
 export type IDjvuPrintOptions = v.InferOutput<typeof djvuPrintOptionsSchema>;
@@ -324,12 +324,12 @@ export const djvuProgressSchema = v.pipe(
         jobId: value.jobId,
         phase: value.phase,
         percent: value.percent,
-        ...(value.requestId === undefined ? {} : {requestId: value.requestId}),
-        ...(value.documentRef === undefined ? {} : {documentRef: value.documentRef}),
-        ...(value.status === undefined ? {} : {status: value.status}),
-        ...(value.current === undefined ? {} : {current: value.current}),
-        ...(value.total === undefined ? {} : {total: value.total}),
-        ...(value.error === undefined ? {} : {error: value.error}),
+        ...(value.requestId === undefined ? {} : { requestId: value.requestId }),
+        ...(value.documentRef === undefined ? {} : { documentRef: value.documentRef }),
+        ...(value.status === undefined ? {} : { status: value.status }),
+        ...(value.current === undefined ? {} : { current: value.current }),
+        ...(value.total === undefined ? {} : { total: value.total }),
+        ...(value.error === undefined ? {} : { error: value.error }),
     })),
 );
 export type IDjvuProgress = v.InferOutput<typeof djvuProgressSchema>;
@@ -371,15 +371,15 @@ export const djvuOpenResultSchema = v.pipe(
     ),
     v.transform((value) => ({
         success: value.success,
-        ...(value.pageCount === undefined ? {} : {pageCount: value.pageCount}),
-        ...(value.pageSourceInfo === undefined ? {} : {pageSourceInfo: value.pageSourceInfo}),
-        ...(value.source === undefined ? {} : {source: value.source}),
-        ...(value.jobId === undefined ? {} : {jobId: value.jobId}),
-        ...(value.requestId === undefined ? {} : {requestId: value.requestId}),
-        ...(value.error === undefined ? {} : {error: value.error}),
-        ...(value.errorEnvelope === undefined ? {} : {errorEnvelope: value.errorEnvelope}),
-        ...(value.failure === undefined ? {} : {failure: value.failure}),
-        ...(value.expected === undefined ? {} : {expected: value.expected}),
+        ...(value.pageCount === undefined ? {} : { pageCount: value.pageCount }),
+        ...(value.pageSourceInfo === undefined ? {} : { pageSourceInfo: value.pageSourceInfo }),
+        ...(value.source === undefined ? {} : { source: value.source }),
+        ...(value.jobId === undefined ? {} : { jobId: value.jobId }),
+        ...(value.requestId === undefined ? {} : { requestId: value.requestId }),
+        ...(value.error === undefined ? {} : { error: value.error }),
+        ...(value.errorEnvelope === undefined ? {} : { errorEnvelope: value.errorEnvelope }),
+        ...(value.failure === undefined ? {} : { failure: value.failure }),
+        ...(value.expected === undefined ? {} : { expected: value.expected }),
     })),
 );
 export type IDjvuOpenResult = v.InferOutput<typeof djvuOpenResultSchema>;
@@ -420,15 +420,15 @@ export const djvuConvertResultSchema = v.pipe(
     ),
     v.transform((value) => ({
         success: value.success,
-        ...(value.pdfPath === undefined ? {} : {pdfPath: value.pdfPath}),
-        ...(value.pageSizes === undefined ? {} : {pageSizes: value.pageSizes}),
-        ...(value.notice === undefined ? {} : {notice: value.notice}),
-        ...(value.jobId === undefined ? {} : {jobId: value.jobId}),
-        ...(value.requestId === undefined ? {} : {requestId: value.requestId}),
-        ...(value.documentRef === undefined ? {} : {documentRef: value.documentRef}),
-        ...(value.error === undefined ? {} : {error: value.error}),
-        ...(value.failure === undefined ? {} : {failure: value.failure}),
-        ...(value.expected === undefined ? {} : {expected: value.expected}),
+        ...(value.pdfPath === undefined ? {} : { pdfPath: value.pdfPath }),
+        ...(value.pageSizes === undefined ? {} : { pageSizes: value.pageSizes }),
+        ...(value.notice === undefined ? {} : { notice: value.notice }),
+        ...(value.jobId === undefined ? {} : { jobId: value.jobId }),
+        ...(value.requestId === undefined ? {} : { requestId: value.requestId }),
+        ...(value.documentRef === undefined ? {} : { documentRef: value.documentRef }),
+        ...(value.error === undefined ? {} : { error: value.error }),
+        ...(value.failure === undefined ? {} : { failure: value.failure }),
+        ...(value.expected === undefined ? {} : { expected: value.expected }),
     })),
 );
 export type IDjvuConvertResult = v.InferOutput<typeof djvuConvertResultSchema>;
@@ -447,10 +447,10 @@ export const djvuPrintResultSchema = v.pipe(
     ),
     v.transform((value) => ({
         success: value.success,
-        ...(value.canceled === undefined ? {} : {canceled: value.canceled}),
-        ...(value.jobId === undefined ? {} : {jobId: value.jobId}),
-        ...(value.error === undefined ? {} : {error: value.error}),
-        ...(value.printablePdfPath === undefined ? {} : {printablePdfPath: value.printablePdfPath}),
+        ...(value.canceled === undefined ? {} : { canceled: value.canceled }),
+        ...(value.jobId === undefined ? {} : { jobId: value.jobId }),
+        ...(value.error === undefined ? {} : { error: value.error }),
+        ...(value.printablePdfPath === undefined ? {} : { printablePdfPath: value.printablePdfPath }),
     })),
 );
 export type IDjvuPrintResult = v.InferOutput<typeof djvuPrintResultSchema>;
@@ -462,7 +462,7 @@ export const djvuJobStartHandleSchema = v.object(
     error,
 );
 export type IDjvuJobStartHandle = v.InferOutput<typeof djvuJobStartHandleSchema>;
-export const djvuCanceledResultSchema = v.object({canceled: v.boolean(error)}, error);
+export const djvuCanceledResultSchema = v.object({ canceled: v.boolean(error) }, error);
 
 export const DJVU_DOCUMENT_OUTPUT_OPERATIONS = ['djvu-convert', 'djvu-open', 'djvu-print'] as const;
 export type TDjvuDocumentOutputOperation = (typeof DJVU_DOCUMENT_OUTPUT_OPERATIONS)[number];
@@ -496,14 +496,14 @@ const djvuJobStateProgressSchema = v.pipe(
         jobId: value.jobId,
         phase: value.phase,
         percent: value.percent,
-        ...(value.requestId === undefined ? {} : {requestId: value.requestId}),
-        ...(value.documentRef === undefined ? {} : {documentRef: value.documentRef}),
-        ...(typeof value.current === 'number' && Number.isFinite(value.current) ? {current: value.current} : {}),
-        ...(typeof value.total === 'number' && Number.isFinite(value.total) ? {total: value.total} : {}),
+        ...(value.requestId === undefined ? {} : { requestId: value.requestId }),
+        ...(value.documentRef === undefined ? {} : { documentRef: value.documentRef }),
+        ...(typeof value.current === 'number' && Number.isFinite(value.current) ? { current: value.current } : {}),
+        ...(typeof value.total === 'number' && Number.isFinite(value.total) ? { total: value.total } : {}),
         ...(value.status === 'running' || value.status === 'success' || value.status === 'canceled' || value.status === 'failed'
-            ? {status: value.status}
+            ? { status: value.status }
             : {}),
-        ...(typeof value.error === 'string' ? {error: value.error} : {}),
+        ...(typeof value.error === 'string' ? { error: value.error } : {}),
     })),
 );
 

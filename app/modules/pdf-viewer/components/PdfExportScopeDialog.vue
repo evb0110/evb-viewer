@@ -51,17 +51,17 @@
 </template>
 
 <script setup lang="ts">
-import {whenever} from '@vueuse/core';
-import {parsePageRangeInput} from '@app/modules/document-viewer/public';
-import {createPageSelectionFromRange} from '@app/utils/pdfPageSelection';
+import { whenever } from '@vueuse/core';
+import { parsePageRangeInput } from '@app/modules/document-viewer/public';
+import { createPageSelectionFromRange } from '@app/utils/pdfPageSelection';
 import PdfPageScopeRadioGroup from '@app/modules/pdf-viewer/components/PdfPageScopeRadioGroup.vue';
-import {usePdfPageScopeSelection, type TPdfPageScope} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfPageScopeSelection';
-import type {TPageSelection} from '@pdf-core/pdfPageSelection';
-import {pageSelectionCount} from '@pdf-core/pdfPageSelection';
+import { usePdfPageScopeSelection, type TPdfPageScope } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfPageScopeSelection';
+import type { TPageSelection } from '@pdf-core/pdfPageSelection';
+import { pageSelectionCount } from '@pdf-core/pdfPageSelection';
 
 type TExportMode = 'images' | 'multipage-tiff';
 
-const open = defineModel<boolean>('open', {required: true});
+const open = defineModel<boolean>('open', { required: true });
 
 const {
     currentPage,
@@ -77,9 +77,9 @@ const {
     selectedPageSelection?: TPageSelection | null | undefined;
 }>();
 
-const emit = defineEmits<{submit: [payload: {pageSelection?: TPageSelection}]}>();
+const emit = defineEmits<{ submit: [payload: { pageSelection?: TPageSelection }] }>();
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 
 const summaryId = useId();
 
@@ -89,7 +89,7 @@ const dialogActionLabel = computed(() => (mode === 'images' ? t('export.exportIm
 
 const rangeSelection = computed(() => createPageSelectionFromRange(parsePageRangeInput(rangeInput.value, totalPages), totalPages));
 
-const {scope, rangeInput, rangeTouched, normalizedSelectedPageSelection, resetScopeForOpen, resolveScopedPageSelection} =
+const { scope, rangeInput, rangeTouched, normalizedSelectedPageSelection, resetScopeForOpen, resolveScopedPageSelection } =
     usePdfPageScopeSelection({
         totalPages: () => totalPages,
         currentPage: () => currentPage,
@@ -105,18 +105,18 @@ const scopeOptions = computed(() => {
     }> = [
         {
             value: 'all',
-            label: t('export.scopeAll', {count: totalPages}),
+            label: t('export.scopeAll', { count: totalPages }),
         },
         {
             value: 'current',
-            label: t('export.scopeCurrent', {page: currentPage}),
+            label: t('export.scopeCurrent', { page: currentPage }),
         },
     ];
 
     if (pageSelectionCount(normalizedSelectedPageSelection.value) > 0) {
         options.push({
             value: 'selected',
-            label: t('export.scopeSelected', {count: pageSelectionCount(normalizedSelectedPageSelection.value)}),
+            label: t('export.scopeSelected', { count: pageSelectionCount(normalizedSelectedPageSelection.value) }),
         });
     }
 
@@ -137,16 +137,16 @@ const rangeError = computed(() =>
 
 const exportSummary = computed(() => {
     if (scope.value === 'all') {
-        return t('export.summaryAll', {count: totalPages});
+        return t('export.summaryAll', { count: totalPages });
     }
     if (scope.value === 'current') {
-        return t('export.summaryCurrent', {page: currentPage});
+        return t('export.summaryCurrent', { page: currentPage });
     }
     if (scope.value === 'selected') {
-        return t('export.summarySelected', {count: pageSelectionCount(normalizedSelectedPageSelection.value)});
+        return t('export.summarySelected', { count: pageSelectionCount(normalizedSelectedPageSelection.value) });
     }
     if (rangeSelection.value) {
-        return t('export.summaryRange', {count: pageSelectionCount(rangeSelection.value)});
+        return t('export.summaryRange', { count: pageSelectionCount(rangeSelection.value) });
     }
     return t('export.summaryRangeHint');
 });
@@ -167,7 +167,7 @@ function handleSubmit() {
         return;
     }
 
-    emit('submit', {...(pageSelection !== undefined ? {pageSelection} : {})});
+    emit('submit', { ...(pageSelection !== undefined ? { pageSelection } : {}) });
     open.value = false;
 }
 

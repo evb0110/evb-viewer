@@ -1,6 +1,6 @@
-import type {TOcrPageTextClassification, TOcrTextSupersessionPolicy} from '@contracts/electronApiOcr';
-import type {IPdfOcrPageTextVisibility} from '@contracts/pdfOcrTextVisibility';
-import {getOcrLanguageScript, type TOcrLanguageScript} from '@contracts/ocrLanguages';
+import type { TOcrPageTextClassification, TOcrTextSupersessionPolicy } from '@contracts/electronApiOcr';
+import type { IPdfOcrPageTextVisibility } from '@contracts/pdfOcrTextVisibility';
+import { getOcrLanguageScript, type TOcrLanguageScript } from '@contracts/ocrLanguages';
 
 // Combining marks belong to the word they sit in: Hebrew points, Arabic
 // harakat and Syriac vowels would otherwise split a vocalized word into

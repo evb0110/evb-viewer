@@ -5,14 +5,14 @@ import {
     type TOcrModelCode,
     withOcrModelSublanguages,
 } from '@contracts/ocrLanguages';
-import type {TOcrScanCleanupMode} from '@contracts/scan-cleanup/ocrPreprocessing';
+import type { TOcrScanCleanupMode } from '@contracts/scan-cleanup/ocrPreprocessing';
 import {
     OCR_ORIENTATION_PREDICTION_SCHEMA,
     OCR_PAGE_LAYOUT_ANALYSIS_SCHEMA,
     OCR_TABLE_GRID_ANALYSIS_SCHEMA,
     OCR_TABLE_WORD_BOX_SCHEMA,
 } from '@contracts/ocrPageLayout';
-import {createBrowserPdfRasterTilesSchema} from '@contracts/browserPdfRaster';
+import { createBrowserPdfRasterTilesSchema } from '@contracts/browserPdfRaster';
 import * as v from 'valibot';
 
 /** Where a pass reads its page and models inside the engine's file system. */
@@ -248,7 +248,7 @@ const passResultSchema = v.object({
     outputs: v.array(bytesSchema),
 });
 
-export const BROWSER_OCR_ENGINE_RESULT_SCHEMA = v.object({passes: v.array(passResultSchema)});
+export const BROWSER_OCR_ENGINE_RESULT_SCHEMA = v.object({ passes: v.array(passResultSchema) });
 
 const finiteSchema = v.pipe(v.number(), v.finite());
 const dimensionSchema = v.pipe(v.number(), v.integer(), v.minValue(1), v.maxValue(BROWSER_OCR_MAX_RASTER_DIMENSION_PX));
@@ -318,12 +318,12 @@ export type IBrowserOcrDetectOrientationResult = v.InferOutput<typeof BROWSER_OC
 export type IBrowserOcrTakeRasterResult = v.InferOutput<typeof BROWSER_OCR_TAKE_RASTER_RESULT_SCHEMA>;
 
 export function parseBrowserOcrEngineRequest(value: unknown) {
-    const parsed = v.safeParse(requestSchema, value, {abortEarly: true});
+    const parsed = v.safeParse(requestSchema, value, { abortEarly: true });
     return parsed.success ? parsed.output : null;
 }
 
 export function parseBrowserOcrReleaseRasterControl(value: unknown) {
-    const parsed = v.safeParse(releaseRasterControlSchema, value, {abortEarly: true});
+    const parsed = v.safeParse(releaseRasterControlSchema, value, { abortEarly: true });
     return parsed.success ? parsed.output : null;
 }
 

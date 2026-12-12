@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {compareVersions} from '@electron/updates/versionCompare';
+import { describe, expect, it } from 'vitest';
+import { compareVersions } from '@electron/updates/versionCompare';
 
 describe('versionCompare', () => {
     it.each([

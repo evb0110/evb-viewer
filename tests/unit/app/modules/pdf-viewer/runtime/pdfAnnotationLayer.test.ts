@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import type {IPdfPage, IPdfViewport} from '@app/types/pdfDocument';
-import type {IPdfLinkService} from '@app/types/pdfLinkService';
-import {createPdfPageViewport} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { IPdfPage, IPdfViewport } from '@app/types/pdfDocument';
+import type { IPdfLinkService } from '@app/types/pdfLinkService';
+import { createPdfPageViewport } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
 import {
     destroyPdfAnnotationLayer,
     renderPdfAnnotationLayer,
@@ -33,13 +33,13 @@ function createMockPage(view: readonly number[] = [0, 0, 600, 800], rotate = 0):
         pageNumber: 1,
         rotate,
         view,
-        getViewport: (options) => createViewport({viewBox: view, scale: options.scale, rotation: options.rotation ?? rotate}),
-        getTextContent: vi.fn(async () => ({items: [], styles: {}, lang: null})),
+        getViewport: (options) => createViewport({ viewBox: view, scale: options.scale, rotation: options.rotation ?? rotate }),
+        getTextContent: vi.fn(async () => ({ items: [], styles: {}, lang: null })),
         streamTextContent: vi.fn(() => new ReadableStream()),
         getAnnotations: vi.fn(async () => []),
         getSourceDpi: vi.fn(async () => undefined),
         getStampImage: vi.fn(async () => null),
-        render: vi.fn(() => ({promise: Promise.resolve(), cancel: vi.fn()})),
+        render: vi.fn(() => ({ promise: Promise.resolve(), cancel: vi.fn() })),
         cleanup: vi.fn(),
     };
 }
@@ -71,7 +71,7 @@ function createLinkService(overrides: Partial<IPdfLinkService> = {}): IPdfLinkSe
     };
 }
 
-function createLayerHost(withInheritedScale = false): {host: HTMLDivElement; div: HTMLDivElement} {
+function createLayerHost(withInheritedScale = false): { host: HTMLDivElement; div: HTMLDivElement } {
     const host = document.createElement('div');
     host.className = 'page_container';
     if (withInheritedScale) {
@@ -83,7 +83,7 @@ function createLayerHost(withInheritedScale = false): {host: HTMLDivElement; div
     div.className = 'annotation-layer annotationLayer';
     host.append(div);
     document.body.append(host);
-    return {host, div};
+    return { host, div };
 }
 
 describe('renderPdfAnnotationLayer', () => {
@@ -93,7 +93,7 @@ describe('renderPdfAnnotationLayer', () => {
     });
 
     it('renders internal, external, named-action, and OCG links and routes callbacks safely', async () => {
-        const {div} = createLayerHost();
+        const { div } = createLayerHost();
         const linkService = createLinkService();
         const annotations: IRenderablePdfAnnotation[] = [
             {
@@ -132,14 +132,14 @@ describe('renderPdfAnnotationLayer', () => {
                 annotationType: 2,
                 subtype: 'Link',
                 rect: [60, 500, 180, 520],
-                setOCGState: {state: ['Toggle', 'ocg-1'], preserveRB: true},
+                setOCGState: { state: ['Toggle', 'ocg-1'], preserveRB: true },
             },
         ];
 
         await renderPdfAnnotationLayer({
             div,
             page: createMockPage(),
-            viewport: createViewport({scale: 1.5, rotation: 0}),
+            viewport: createViewport({ scale: 1.5, rotation: 0 }),
             linkService,
             annotations,
             renderForms: false,
@@ -163,7 +163,7 @@ describe('renderPdfAnnotationLayer', () => {
         expect(internalAnchor.title).toBe('Chapter 2');
         expect(internalAnchor.getAttribute('href')).toBe('#');
 
-        const clickEvent = new MouseEvent('click', {bubbles: true, cancelable: true});
+        const clickEvent = new MouseEvent('click', { bubbles: true, cancelable: true });
         internalAnchor.dispatchEvent(clickEvent);
         expect(clickEvent.defaultPrevented).toBe(true);
         expect(linkService.goToDestination).toHaveBeenCalledTimes(1);
@@ -179,16 +179,16 @@ describe('renderPdfAnnotationLayer', () => {
         expect(mailtoAnchor.hasAttribute('title')).toBe(false);
 
         const actionAnchor = div.querySelector<HTMLAnchorElement>('a[data-element-id="13R"]')!;
-        actionAnchor.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
+        actionAnchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
         expect(linkService.executeNamedAction).toHaveBeenCalledWith('NextPage');
 
         const ocgAnchor = div.querySelector<HTMLAnchorElement>('a[data-element-id="14R"]')!;
-        ocgAnchor.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
-        expect(linkService.executeSetOCGState).toHaveBeenCalledWith({state: ['Toggle', 'ocg-1'], preserveRB: true});
+        ocgAnchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+        expect(linkService.executeSetOCGState).toHaveBeenCalledWith({ state: ['Toggle', 'ocg-1'], preserveRB: true });
     });
 
     it('blocks unsafe URL protocols, unsafe actions, and unsafe hrefs from linkService', async () => {
-        const {div} = createLayerHost();
+        const { div } = createLayerHost();
         const hostileLinkService = createLinkService({
             getDestinationHash: () => 'javascript:alert(1)',
             getAnchorUrl: () => 'data:text/html,<script>alert(1)</script>',
@@ -250,7 +250,7 @@ describe('renderPdfAnnotationLayer', () => {
             expect(anchor).not.toBeNull();
             expect(anchor.hasAttribute('href')).toBe(false);
             expect(anchor.getAttribute('role')).toBeNull();
-            anchor.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
+            anchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
         }
 
         expect(hostileLinkService.addLinkAttributes).not.toHaveBeenCalled();
@@ -261,7 +261,7 @@ describe('renderPdfAnnotationLayer', () => {
     });
 
     it('lets EVB capture-phase drag suppression cancel internal link activation', async () => {
-        const {div} = createLayerHost();
+        const { div } = createLayerHost();
         const linkService = createLinkService();
 
         await renderPdfAnnotationLayer({
@@ -291,14 +291,14 @@ describe('renderPdfAnnotationLayer', () => {
                     event.stopImmediatePropagation();
                 }
             },
-            {capture: true},
+            { capture: true },
         );
 
-        anchor.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
+        anchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
         expect(linkService.goToDestination).not.toHaveBeenCalled();
 
         dragged = false;
-        anchor.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
+        anchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
         expect(linkService.goToDestination).toHaveBeenCalledTimes(1);
     });
 
@@ -346,8 +346,8 @@ describe('renderPdfAnnotationLayer', () => {
                 subtype: 'Highlight',
                 rect: [60, 40, 300, 80],
                 quadPoints: [
-                    {left: 0.1, top: 0.9, width: 0.2, height: 0.025},
-                    {left: 0.3, top: 0.925, width: 0.2, height: 0.025},
+                    { left: 0.1, top: 0.9, width: 0.2, height: 0.025 },
+                    { left: 0.3, top: 0.925, width: 0.2, height: 0.025 },
                 ],
             },
         ];
@@ -405,14 +405,14 @@ describe('renderPdfAnnotationLayer', () => {
     });
 
     it('handles non-zero cropped viewBox, excludes off-crop annotations, and updates rotation/scale in place', async () => {
-        const {div} = createLayerHost();
+        const { div } = createLayerHost();
         const linkService = createLinkService();
         const croppedViewBox = [50, 100, 450, 600]; // 400 x 500
 
         const layer = await renderPdfAnnotationLayer({
             div,
             page: createMockPage(croppedViewBox),
-            viewport: createViewport({viewBox: croppedViewBox, scale: 2, rotation: 90}),
+            viewport: createViewport({ viewBox: croppedViewBox, scale: 2, rotation: 90 }),
             linkService,
             annotations: [
                 {
@@ -456,7 +456,7 @@ describe('renderPdfAnnotationLayer', () => {
         expect(noZoom.style.height).toBe('24px');
 
         // Updating viewport mutates container rotation & dimensions without tearing down DOM nodes.
-        layer.update({viewport: createViewport({viewBox: croppedViewBox, scale: 3, rotation: 270})});
+        layer.update({ viewport: createViewport({ viewBox: croppedViewBox, scale: 3, rotation: 270 }) });
         expect(div.getAttribute('data-main-rotation')).toBe('270');
         expect(div.style.width).toBe('1200px');
         expect(div.style.height).toBe('1500px');
@@ -464,7 +464,7 @@ describe('renderPdfAnnotationLayer', () => {
     });
 
     it('mounts own canvases from annotationCanvasMap without mutating the map and preserves order for form widgets', async () => {
-        const {div} = createLayerHost();
+        const { div } = createLayerHost();
         const linkService = createLinkService();
 
         const stampCanvas = document.createElement('canvas');
@@ -523,7 +523,7 @@ describe('renderPdfAnnotationLayer', () => {
     });
 
     it('respects renderForms=false (EVB default) vs renderForms=true without hidden storage or popup overlays', async () => {
-        const {div} = createLayerHost();
+        const { div } = createLayerHost();
         const linkService = createLinkService();
 
         const annotations: IRenderablePdfAnnotation[] = [
@@ -537,7 +537,7 @@ describe('renderPdfAnnotationLayer', () => {
                 alternativeText: 'Full Name',
                 maxLen: 40,
                 textAlignment: 1,
-                defaultAppearanceData: {fontSize: 12, fontColor: [10, 20, 30]},
+                defaultAppearanceData: { fontSize: 12, fontColor: [10, 20, 30] },
                 rect: [50, 700, 250, 725],
             },
             {
@@ -560,8 +560,8 @@ describe('renderPdfAnnotationLayer', () => {
                 combo: true,
                 fieldValue: 'GB',
                 options: [
-                    {exportValue: 'US', displayValue: 'United States'},
-                    {exportValue: 'GB', displayValue: '<script>United Kingdom</script>'},
+                    { exportValue: 'US', displayValue: 'United States' },
+                    { exportValue: 'GB', displayValue: '<script>United Kingdom</script>' },
                 ],
                 rect: [50, 560, 200, 585],
             },
@@ -589,7 +589,7 @@ describe('renderPdfAnnotationLayer', () => {
                 annotationType: 16,
                 subtype: 'Popup',
                 rect: [50, 350, 250, 420],
-                contentsObj: {str: 'Should not duplicate EVB note window'},
+                contentsObj: { str: 'Should not duplicate EVB note window' },
             },
         ];
 
@@ -616,7 +616,7 @@ describe('renderPdfAnnotationLayer', () => {
         // Push button with destination stays navigable even when renderForms=false.
         const pushButtonAnchor = div.querySelector<HTMLAnchorElement>('[data-annotation-id="btn-nav"] a')!;
         expect(pushButtonAnchor.getAttribute('aria-label')).toBe('Go to cover');
-        pushButtonAnchor.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
+        pushButtonAnchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
         expect(linkService.goToDestination).toHaveBeenCalledWith(['cover']);
 
         // 2) Interactive forms mode: renderForms=true
@@ -651,7 +651,7 @@ describe('renderPdfAnnotationLayer', () => {
     });
 
     it('renders icons, border styles, hidden/noHTML rules, and cleans up callbacks on re-render and destroy', async () => {
-        const {div} = createLayerHost(true);
+        const { div } = createLayerHost(true);
         const linkService = createLinkService();
 
         const layer1 = await renderPdfAnnotationLayer({
@@ -665,8 +665,8 @@ describe('renderPdfAnnotationLayer', () => {
                     annotationType: 2,
                     rect: [50, 700, 150, 720],
                     dest: ['p2'],
-                    color: {0: 255, 1: 0, 2: 0},
-                    borderStyle: {width: 2, style: 2, horizontalCornerRadius: 4, verticalCornerRadius: 4},
+                    color: { 0: 255, 1: 0, 2: 0 },
+                    borderStyle: { width: 2, style: 2, horizontalCornerRadius: 4, verticalCornerRadius: 4 },
                 },
                 {
                     id: 'link-hidden-attr',
@@ -693,7 +693,7 @@ describe('renderPdfAnnotationLayer', () => {
                     annotationType: 1,
                     name: 'Comment',
                     hasAppearance: false,
-                    contentsObj: {str: 'Margin note'},
+                    contentsObj: { str: 'Margin note' },
                     rect: [50, 500, 74, 524],
                 },
                 {
@@ -701,7 +701,7 @@ describe('renderPdfAnnotationLayer', () => {
                     annotationType: 17,
                     name: 'Paperclip',
                     hasAppearance: false,
-                    file: {filename: 'report.csv'},
+                    file: { filename: 'report.csv' },
                     rect: [100, 500, 124, 524],
                 },
             ],
@@ -751,7 +751,7 @@ describe('renderPdfAnnotationLayer', () => {
             renderForms: false,
         });
 
-        staleAnchor.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
+        staleAnchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
         expect(linkService.goToDestination).not.toHaveBeenCalled();
 
         // Calling destroy() on the superseded handle must not wipe out layer2.
@@ -761,7 +761,7 @@ describe('renderPdfAnnotationLayer', () => {
         const freshAnchor = div.querySelector<HTMLAnchorElement>('a[data-element-id="fresh-link"]')!;
         layer2.destroy();
         expect(div.children).toHaveLength(0);
-        freshAnchor.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
+        freshAnchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
         expect(linkService.goToDestination).not.toHaveBeenCalled();
 
         // destroyPdfAnnotationLayer is idempotent.

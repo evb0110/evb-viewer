@@ -1,17 +1,17 @@
-import type {WebContentsPrintOptions} from 'electron';
-import {uniq} from 'es-toolkit/array';
-import {readdir, stat, unlink, writeFile} from 'fs/promises';
-import {basename, extname, join} from 'path';
-import {randomUUID} from 'crypto';
-import {openCommandCancellationScope} from '@electron/native-tools/commandCancellationScope';
-import {registerMainOperation} from '@electron/operation-lifecycle/mainOperationLifecycle';
-import {extractPages} from '@electron/features/page-ops/public';
-import type {IPdfDataPrintOptions, IPdfPathPrintOptions, IPdfPrintLayoutReport} from '@contracts/electronApiDocuments';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import type {IDocumentsSenderIdContext, IDocumentsWindowContext} from '@electron/features/documents/documentsContexts';
-import {resolveExistingReadablePdfPath} from '@electron/features/documents/main/documentFilePathResolution';
-import {ensureWorkingCopyMaterialized} from '@electron/file-access/documentStore';
+import type { WebContentsPrintOptions } from 'electron';
+import { uniq } from 'es-toolkit/array';
+import { readdir, stat, unlink, writeFile } from 'fs/promises';
+import { basename, extname, join } from 'path';
+import { randomUUID } from 'crypto';
+import { openCommandCancellationScope } from '@electron/native-tools/commandCancellationScope';
+import { registerMainOperation } from '@electron/operation-lifecycle/mainOperationLifecycle';
+import { extractPages } from '@electron/features/page-ops/public';
+import type { IPdfDataPrintOptions, IPdfPathPrintOptions, IPdfPrintLayoutReport } from '@contracts/electronApiDocuments';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import type { IDocumentsSenderIdContext, IDocumentsWindowContext } from '@electron/features/documents/documentsContexts';
+import { resolveExistingReadablePdfPath } from '@electron/features/documents/main/documentFilePathResolution';
+import { ensureWorkingCopyMaterialized } from '@electron/file-access/documentStore';
 import {
     assertPdfPathWithinSizeLimit,
     cleanupPrintTempPath,
@@ -21,7 +21,7 @@ import {
     validatePdfBytesForHandoff,
     type IPrintPdfResult,
 } from '@electron/utils/printHandoff';
-import {buildPrintablePdfPath} from '@electron/features/documents/main/buildPrintablePdfPath';
+import { buildPrintablePdfPath } from '@electron/features/documents/main/buildPrintablePdfPath';
 
 const DEFAULT_APP_TEMP_PREFIX = 'open-in-default-app-';
 const PRINT_DATA_TEMP_PREFIX = 'print-data-';
@@ -121,8 +121,8 @@ async function resolveReadablePdfPathForSender(filePath: string, senderId?: numb
     const resolvedPath = await resolveExistingReadablePdfPath(filePath, senderId);
     const materialized = await ensureWorkingCopyMaterialized(resolvedPath, {
         reason: 'print-external',
-        ...(senderId === undefined ? {} : {ownerWebContentsId: senderId}),
-        ...(signal ? {signal} : {}),
+        ...(senderId === undefined ? {} : { ownerWebContentsId: senderId }),
+        ...(signal ? { signal } : {}),
     });
     return materialized.physicalWorkingCopyPath;
 }
@@ -153,8 +153,8 @@ function normalizePdfPathPrintOptions(options?: IPdfPathPrintOptions): IPdfPathP
     return {
         viewMode,
         orientation,
-        ...(pageNumbers ? {pageNumbers} : {}),
-        ...(options?.requestId === undefined ? {} : {requestId: options.requestId}),
+        ...(pageNumbers ? { pageNumbers } : {}),
+        ...(options?.requestId === undefined ? {} : { requestId: options.requestId }),
     };
 }
 
@@ -178,7 +178,7 @@ function getPdfPrintAborterKey(senderId: number | undefined, requestId: string) 
 function registerPdfPrintOperation(context: IDocumentsSenderIdContext, requestId: string | undefined, cancel?: (reason: string) => void) {
     const mainOperation = registerMainOperation({
         kind: 'abortable-work',
-        ...(context.senderId === undefined ? {} : {ownerWebContentsId: context.senderId}),
+        ...(context.senderId === undefined ? {} : { ownerWebContentsId: context.senderId }),
         cancel,
     });
     const aborterKey = requestId === undefined ? null : getPdfPrintAborterKey(context.senderId, requestId);
@@ -196,13 +196,13 @@ function registerPdfPrintOperation(context: IDocumentsSenderIdContext, requestId
     };
 }
 
-export function handleCancelPdfPrint(context: IDocumentsSenderIdContext, requestId: string): Promise<{canceled: boolean}> {
+export function handleCancelPdfPrint(context: IDocumentsSenderIdContext, requestId: string): Promise<{ canceled: boolean }> {
     const abort = activePdfPrintAborters.get(getPdfPrintAborterKey(context.senderId, requestId));
     if (!abort) {
-        return Promise.resolve({canceled: false});
+        return Promise.resolve({ canceled: false });
     }
     abort('PDF print canceled');
-    return Promise.resolve({canceled: true});
+    return Promise.resolve({ canceled: true });
 }
 
 export async function handlePrintPdfData(
@@ -226,7 +226,7 @@ export async function handlePrintPdfData(
         operation.signal.throwIfAborted();
         const onNativeDialogOpened = requestId === undefined ? undefined : () => context.onNativePrintDialogOpened?.(requestId);
         const result = await openNativePrintDialogForPath(ownerWindow, tempPath, {}, fileName, {
-            ...(onNativeDialogOpened ? {onNativeDialogOpened} : {}),
+            ...(onNativeDialogOpened ? { onNativeDialogOpened } : {}),
             signal: operation.signal,
         });
         if (result.success) {
@@ -274,7 +274,7 @@ export async function handlePrintPdfPath(
     const onNativeDialogOpened = requestId === undefined ? undefined : () => context.onNativePrintDialogOpened?.(requestId);
     const normalizedPageNumbers = normalizedOptions.pageNumbers;
     const operationId = randomUUID();
-    const cancellation = openCommandCancellationScope({name: `print-selected-pages:${operationId}`});
+    const cancellation = openCommandCancellationScope({ name: `print-selected-pages:${operationId}` });
     const cancelGroup = cancellation.name;
     const tempPath = buildOpaquePrintTempPath(normalizedPageNumbers ? PRINT_PAGE_TEMP_PREFIX : PRINT_LAYOUT_TEMP_PREFIX, operationId);
     const operation = registerPdfPrintOperation(context, requestId, () => cancellation.cancel());
@@ -315,7 +315,7 @@ export async function handlePrintPdfPath(
             buildNativePathPrintOptions(keepsPages ? normalizedPageNumbers?.length : undefined),
             _fileName,
             {
-                ...(onNativeDialogOpened ? {onNativeDialogOpened} : {}),
+                ...(onNativeDialogOpened ? { onNativeDialogOpened } : {}),
                 signal: operation.signal,
             },
         );
@@ -323,7 +323,7 @@ export async function handlePrintPdfPath(
             shouldRetainTempPdf = true;
             schedulePrintTempCleanup(tempPath);
         }
-        return layoutReport.omittedAnnotationCount > 0 ? {...result, layoutReport} : result;
+        return layoutReport.omittedAnnotationCount > 0 ? { ...result, layoutReport } : result;
     } finally {
         cancellation.close();
         operation.complete();

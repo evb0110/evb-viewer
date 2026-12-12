@@ -1,13 +1,13 @@
-import {execFileSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync} from 'node:fs';
-import {registerHooks} from 'node:module';
-import {tmpdir} from 'node:os';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import {fileURLToPath, pathToFileURL} from 'node:url';
-import {isDeepStrictEqual} from 'node:util';
-import {EVB_ML_SIMD_ORACLE_PATH, SCAN_PRIMITIVES_SIMD_ORACLE_PATH} from './build-scan-primitives-simd-oracle.mjs';
-import {browserWasmCohorts} from './stage-browser-wasm.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
+import { EVB_ML_SIMD_ORACLE_PATH, SCAN_PRIMITIVES_SIMD_ORACLE_PATH } from './build-scan-primitives-simd-oracle.mjs';
+import { browserWasmCohorts } from './stage-browser-wasm.mjs';
 import {
     BROWSER_WASM_PUBLIC_PATHS,
     getPrebuiltWasmPublicPaths,
@@ -56,14 +56,14 @@ const RELEASE_ENTRYPOINTS = [
     'nuxt-output/public/electron/index.html',
 ];
 const RELEASE_RENDERER_WASM_PATHS = ['wasm/evb-pdf-page-ops.wasm', 'wasm/evb-pdf-tile.wasm'];
-const WORKFLOWS = {browser: 'ci.yml', release: 'release.yml'};
+const WORKFLOWS = { browser: 'ci.yml', release: 'release.yml' };
 const SHA = /^[a-f0-9]{40}$/u;
 const SHA256 = /^[a-f0-9]{64}$/u;
 const POSITIVE_INTEGER = /^[1-9][0-9]*$/u;
 
 /** @param {string} cwd @param {string} executable @param {string[]} args @param {{input?: string | Buffer}} [options] */
 function command(cwd, executable, args, options) {
-    return execFileSync(executable, args, {cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, ...options}).trimEnd();
+    return execFileSync(executable, args, { cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, ...options }).trimEnd();
 }
 
 /** @param {string} root @param {string} relative */
@@ -83,7 +83,7 @@ function fileEntry(root, relative) {
         throw new Error(`Transfer member is not a regular file: ${relative}`);
     }
     const bytes = readFileSync(file);
-    return {path: relative, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex')};
+    return { path: relative, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
 }
 
 /** @param {string} relative */
@@ -104,7 +104,7 @@ function isReleaseOutput(relative) {
 
 /** @param {string} root @param {string} directory @returns {string[]} */
 function releaseOutputPaths(root, directory) {
-    return readdirSync(path.join(root, directory), {withFileTypes: true}).flatMap((entry) => {
+    return readdirSync(path.join(root, directory), { withFileTypes: true }).flatMap((entry) => {
         const relative = `${directory}/${entry.name}`;
         if (!entry.isDirectory() && !isReleaseOutput(relative)) {
             return [];
@@ -155,10 +155,10 @@ async function bundledOcr() {
         const runtimeManifestUrl = new URL('./runtimeBinaryManifest.ts', import.meta.url).href;
         [ocrLanguagesModule, runtimeManifestModule] = await Promise.all([import(ocrLanguagesUrl), import(runtimeManifestUrl)]);
     }
-    const {BUNDLED_OCR_LANGUAGE_CODES, OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SHA256} = ocrLanguagesModule;
-    const {TESSDATA_RUNTIME_DATA_ENTRY: source} = runtimeManifestModule;
+    const { BUNDLED_OCR_LANGUAGE_CODES, OCR_LANGUAGE_MODEL_BYTES, OCR_LANGUAGE_MODEL_SHA256 } = ocrLanguagesModule;
+    const { TESSDATA_RUNTIME_DATA_ENTRY: source } = runtimeManifestModule;
     return {
-        source: {bytes: source.archiveBytes, sha256: source.archiveSha256},
+        source: { bytes: source.archiveBytes, sha256: source.archiveSha256 },
         models: BUNDLED_OCR_LANGUAGE_CODES.map((code) => ({
             path: `resources/${source.resourceRoot}/${code}.traineddata`,
             bytes: OCR_LANGUAGE_MODEL_BYTES[code],
@@ -205,7 +205,7 @@ function assertWasmFiles(root, manifest) {
     if (!isDeepStrictEqual(records, manifest.buildIds)) {
         throw new Error('Transferred Cargo WASM build IDs do not match their producer receipt');
     }
-    for (const {id, publicRelativePath} of WASM_ARTIFACTS) {
+    for (const { id, publicRelativePath } of WASM_ARTIFACTS) {
         const record = records?.[id];
         if (
             typeof record?.buildId !== 'string' ||
@@ -233,8 +233,8 @@ export function assertTransferredWasmOutput(sourceRoot, outputRoot) {
         }
         return entry.sha256;
     });
-    for (const {members} of cohorts) {
-        for (const {key, sha256, sourcePath} of members) {
+    for (const { members } of cohorts) {
+        for (const { key, sha256, sourcePath } of members) {
             if (fileEntry(outputRoot, key).sha256 !== sha256) {
                 throw new Error(`Build changed transferred WASM: ${sourcePath} (${key})`);
             }
@@ -244,7 +244,7 @@ export function assertTransferredWasmOutput(sourceRoot, outputRoot) {
 
 /** @param {ITransferManifest} manifest @param {IExpectedTransfer} expected @param {ITransferOcr | null} ocr */
 function assertManifest(manifest, expected, ocr) {
-    const {kind, commit, tree, tag, producer, sourceArchive, recipe, abi, files} = manifest;
+    const { kind, commit, tree, tag, producer, sourceArchive, recipe, abi, files } = manifest;
     if (
         manifest.schemaVersion !== 1 ||
         kind !== expected.kind ||
@@ -327,7 +327,7 @@ function assertManifest(manifest, expected, ocr) {
 
 /** @param {ITransferAttestation[]} attestations @param {ITransferManifest} manifest @param {string} archiveDigest @param {string[]} [requiredSourceRefs] */
 function assertAttestedProducer(attestations, manifest, archiveDigest, requiredSourceRefs) {
-    const {repository, runId, attempt} = manifest.producer;
+    const { repository, runId, attempt } = manifest.producer;
     // The run's last job attests, so its attempt can follow the producer's
     // after "Re-run failed jobs"; it can never precede it.
     const runAttempts = `https://github.com/${repository}/actions/runs/${runId}/attempts/`;
@@ -336,14 +336,14 @@ function assertAttestedProducer(attestations, manifest, archiveDigest, requiredS
         const invocationAttempt = uri.startsWith(runAttempts) ? uri.slice(runAttempts.length) : '';
         return POSITIVE_INTEGER.test(invocationAttempt) && POSITIVE_INTEGER.test(attempt) && Number(invocationAttempt) >= Number(attempt);
     }
-    const matches = attestations.some(({verificationResult}) => {
-        const {signature, statement} = verificationResult;
+    const matches = attestations.some(({ verificationResult }) => {
+        const { signature, statement } = verificationResult;
         const certificate = signature.certificate;
         return (
             attestedByProducerRun(certificate.runInvocationURI) &&
             (!requiredSourceRefs || requiredSourceRefs.includes(certificate.sourceRepositoryRef ?? '')) &&
             (manifest.kind !== 'browser' || certificate.sourceRepositoryDigest === manifest.commit) &&
-            statement.subject.some(({digest}) => digest.sha256 === archiveDigest)
+            statement.subject.some(({ digest }) => digest.sha256 === archiveDigest)
         );
     });
     if (!matches) {
@@ -353,7 +353,7 @@ function assertAttestedProducer(attestations, manifest, archiveDigest, requiredS
 
 /** @param {string} root @param {string} archive @param {TTransferKind} kind @param {string | null} tag */
 export async function packWasmTransfer(root, archive, kind, tag = null) {
-    const {assertWasmAsset} =
+    const { assertWasmAsset } =
         /** @type {{assertWasmAsset: (root: string, label: string, asset: (typeof REQUIRED_WEB_WASM_ASSETS)[number]) => Promise<unknown>}} */ (
             await import(new URL('./check-web-deploy-assets.mjs', import.meta.url).href)
         );
@@ -380,14 +380,14 @@ export async function packWasmTransfer(root, archive, kind, tag = null) {
             runId: process.env.GITHUB_RUN_ID ?? '',
             attempt: process.env.GITHUB_RUN_ATTEMPT ?? '',
         },
-        toolchain: {rustc: command(root, 'rustc', ['-vV']), cargo: command(root, 'cargo', ['-V'])},
+        toolchain: { rustc: command(root, 'rustc', ['-vV']), cargo: command(root, 'cargo', ['-V']) },
         recipe: WASM_ARTIFACTS,
         abi: REQUIRED_WEB_WASM_ASSETS,
         buildIds: readJson(root, RECEIPT),
         sourceArchive: ocr?.source ?? null,
         files,
     });
-    assertManifest(manifest, {kind, commits: [identity.commit], tree: identity.tree, tag}, ocr);
+    assertManifest(manifest, { kind, commits: [identity.commit], tree: identity.tree, tag }, ocr);
     assertWasmFiles(root, manifest);
     const scratch = mkdtempSync(path.join(tmpdir(), 'evb-wasm-pack-'));
     try {
@@ -402,7 +402,7 @@ export async function packWasmTransfer(root, archive, kind, tag = null) {
             },
         );
     } finally {
-        rmSync(scratch, {recursive: true, force: true});
+        rmSync(scratch, { recursive: true, force: true });
     }
 }
 
@@ -447,8 +447,8 @@ export async function restoreWasmTransfer({
         }
     }
     const attestations = pinnedDigest ? null : verify(path.resolve(archive), WORKFLOWS[expected.kind]);
-    const names = command(destination, 'tar', ['-tf', '-'], {input: archiveBytes}).split(/\r?\n/u);
-    const modes = command(destination, 'tar', ['-tvf', '-'], {input: archiveBytes}).split(/\r?\n/u);
+    const names = command(destination, 'tar', ['-tf', '-'], { input: archiveBytes }).split(/\r?\n/u);
+    const modes = command(destination, 'tar', ['-tvf', '-'], { input: archiveBytes }).split(/\r?\n/u);
     if (
         names.length !== modes.length ||
         modes.some((line) => !line.startsWith('-')) ||
@@ -459,7 +459,7 @@ export async function restoreWasmTransfer({
         throw new Error('Transfer archive must contain unique regular files at safe relative paths');
     }
     const manifest = /** @type {ITransferManifest} */ (
-        JSON.parse(command(destination, 'tar', ['-xOf', '-', MANIFEST], {input: archiveBytes}))
+        JSON.parse(command(destination, 'tar', ['-xOf', '-', MANIFEST], { input: archiveBytes }))
     );
     if (attestations) {
         assertAttestedProducer(attestations, manifest, archiveDigest, expected.sourceRefs);
@@ -473,7 +473,7 @@ export async function restoreWasmTransfer({
 
     const scratch = mkdtempSync(path.join(tmpdir(), 'evb-wasm-restore-'));
     try {
-        command(scratch, 'tar', ['-xf', '-', '--no-same-owner', '--no-same-permissions'], {input: archiveBytes});
+        command(scratch, 'tar', ['-xf', '-', '--no-same-owner', '--no-same-permissions'], { input: archiveBytes });
         for (const entry of manifest.files) {
             if (!isDeepStrictEqual(fileEntry(scratch, entry.path), entry)) {
                 throw new Error(`Transfer member digest or size differs: ${entry.path}`);
@@ -483,7 +483,7 @@ export async function restoreWasmTransfer({
         /** @param {string} relative */
         function stage(relative, targetRelative = relative) {
             const target = path.join(destination, targetRelative);
-            mkdirSync(path.dirname(target), {recursive: true});
+            mkdirSync(path.dirname(target), { recursive: true });
             copyFileSync(path.join(scratch, relative), target);
         }
         for (const relative of paths) {
@@ -499,6 +499,6 @@ export async function restoreWasmTransfer({
         writeFileSync(path.join(destination, VERIFIED_WASM_RECEIPT), `${JSON.stringify(manifest)}\n`);
         return manifest;
     } finally {
-        rmSync(scratch, {recursive: true, force: true});
+        rmSync(scratch, { recursive: true, force: true });
     }
 }

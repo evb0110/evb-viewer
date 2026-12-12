@@ -1,20 +1,20 @@
-import {execFileSync, spawnSync} from 'node:child_process';
-import {existsSync} from 'node:fs';
-import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import esbuild from 'esbuild';
-import {desktopWasmDefines} from '@scripts/desktopWasmManifest.mjs';
-import {copyBuiltImageCombineWorkers} from '@tests/helpers/stageImageCombineWorkers';
-import {PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts, rgb} from 'pdf-lib';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import {parsePnmHeader} from '@ocr-core/ppmRaster';
-import {readJpegJfifDensity} from '@pdf-core/addJpegJfifDensity';
-import {resolvePdfPhysicalPageSize} from '@pdf-core/popplerPageGeometry';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {readPdfPageSizeChunks} from '@evb/scan-cleanup/core/pdfPageSizes';
-import {resolveExternalPdfOracle} from '@tests/helpers/externalPdfOracle';
-import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
+import { desktopWasmDefines } from '@scripts/desktopWasmManifest.mjs';
+import { copyBuiltImageCombineWorkers } from '@tests/helpers/stageImageCombineWorkers';
+import { PDFDocument, PDFName, PDFNumber, PDFString, StandardFonts, rgb } from 'pdf-lib';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { parsePnmHeader } from '@ocr-core/ppmRaster';
+import { readJpegJfifDensity } from '@pdf-core/addJpegJfifDensity';
+import { resolvePdfPhysicalPageSize } from '@pdf-core/popplerPageGeometry';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
+import { runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { readPdfPageSizeChunks } from '@evb/scan-cleanup/core/pdfPageSizes';
+import { resolveExternalPdfOracle } from '@tests/helpers/externalPdfOracle';
+import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
 import {
     buildElectronExecutablePath,
     prepareAutomationAppEntry,
@@ -86,9 +86,9 @@ async function buildMultiPagePrintGeometryFixture(outputPath: string) {
     {
         const page = pdf.addPage([200, 300]);
         page.node.set(PDFName.of('UserUnit'), PDFNumber.of(2));
-        page.drawRectangle({x: 10, y: 220, width: 60, height: 60, color: rgb(0.86, 0.08, 0.08)});
-        page.drawRectangle({x: 130, y: 20, width: 60, height: 60, color: rgb(0.08, 0.14, 0.86)});
-        page.drawText('SHEET 1 FIRST', {x: 20, y: 145, size: 16, font, color: rgb(0.1, 0.1, 0.1)});
+        page.drawRectangle({ x: 10, y: 220, width: 60, height: 60, color: rgb(0.86, 0.08, 0.08) });
+        page.drawRectangle({ x: 130, y: 20, width: 60, height: 60, color: rgb(0.08, 0.14, 0.86) });
+        page.drawText('SHEET 1 FIRST', { x: 20, y: 145, size: 16, font, color: rgb(0.1, 0.1, 0.1) });
     }
 
     // Page 2: Negative MediaBox + inset CropBox + Rotate 90 => 192x228 physical pts
@@ -98,9 +98,9 @@ async function buildMultiPagePrintGeometryFixture(outputPath: string) {
         page.setCropBox(-64, -14, 228, 192);
         page.node.set(PDFName.of('Rotate'), PDFNumber.of(90));
         // Raw bottom-left of CropBox [-64..-10, -14..40] rotates 90 CW into TOP-LEFT of upright sheet.
-        page.drawRectangle({x: -64, y: -14, width: 58, height: 58, color: rgb(0.08, 0.14, 0.86)});
+        page.drawRectangle({ x: -64, y: -14, width: 58, height: 58, color: rgb(0.08, 0.14, 0.86) });
         // Off-crop black margin outside CropBox must not bleed.
-        page.drawRectangle({x: -100, y: -50, width: 32, height: 300, color: rgb(0, 0, 0)});
+        page.drawRectangle({ x: -100, y: -50, width: 32, height: 300, color: rgb(0, 0, 0) });
     }
 
     // Page 3: Real /Rotate 90.0 (placeholder 4500 patched in-place) on 240x120 => 120x240 portrait
@@ -108,8 +108,8 @@ async function buildMultiPagePrintGeometryFixture(outputPath: string) {
         const page = pdf.addPage([240, 120]);
         page.node.set(PDFName.of('Rotate'), PDFNumber.of(4500));
         // Raw bottom-left [0..60, 0..60] rotates 90 CW into TOP-LEFT of upright portrait.
-        page.drawRectangle({x: 0, y: 0, width: 60, height: 60, color: rgb(0.86, 0.08, 0.08)});
-        page.drawRectangle({x: 180, y: 60, width: 60, height: 60, color: rgb(0.08, 0.72, 0.14)});
+        page.drawRectangle({ x: 0, y: 0, width: 60, height: 60, color: rgb(0.86, 0.08, 0.08) });
+        page.drawRectangle({ x: 180, y: 60, width: 60, height: 60, color: rgb(0.08, 0.72, 0.14) });
     }
 
     // Page 4: Fractional CropBox [20.5, 30.5, 140.5, 170.5] (120x140 pt)
@@ -117,27 +117,27 @@ async function buildMultiPagePrintGeometryFixture(outputPath: string) {
         const page = pdf.addPage([200, 200]);
         page.setCropBox(20.5, 30.5, 120, 140);
         // Off-crop black stripe in x=0..18 must not bleed into cropped left edge!
-        page.drawRectangle({x: 0, y: 0, width: 18, height: 200, color: rgb(0, 0, 0)});
+        page.drawRectangle({ x: 0, y: 0, width: 18, height: 200, color: rgb(0, 0, 0) });
         // Green mark inside top-left of CropBox: raw x=[26..74], y=[116..164].
-        page.drawRectangle({x: 26, y: 116, width: 48, height: 48, color: rgb(0.08, 0.72, 0.14)});
+        page.drawRectangle({ x: 26, y: 116, width: 48, height: 48, color: rgb(0.08, 0.72, 0.14) });
     }
 
     // Page 5: Disjoint CropBox [250,250,400,400] on MediaBox [0,0,200,200] -> MediaBox 200x200
     {
         const page = pdf.addPage([200, 200]);
         page.setCropBox(250, 250, 150, 150);
-        page.drawRectangle({x: 60, y: 60, width: 80, height: 80, color: rgb(0.08, 0.72, 0.14)});
+        page.drawRectangle({ x: 60, y: 60, width: 80, height: 80, color: rgb(0.08, 0.72, 0.14) });
     }
 
     // Page 6 (last): Landscape 420x280 pt
     {
         const page = pdf.addPage([420, 280]);
-        page.drawRectangle({x: 18, y: 190, width: 80, height: 70, color: rgb(0.08, 0.72, 0.14)});
-        page.drawRectangle({x: 320, y: 20, width: 80, height: 70, color: rgb(0.86, 0.08, 0.08)});
-        page.drawText('SHEET 6 LAST', {x: 130, y: 130, size: 18, font, color: rgb(0.1, 0.1, 0.1)});
+        page.drawRectangle({ x: 18, y: 190, width: 80, height: 70, color: rgb(0.08, 0.72, 0.14) });
+        page.drawRectangle({ x: 320, y: 20, width: 80, height: 70, color: rgb(0.86, 0.08, 0.08) });
+        page.drawText('SHEET 6 LAST', { x: 130, y: 130, size: 18, font, color: rgb(0.1, 0.1, 0.1) });
     }
 
-    const rawBytes = await pdf.save({useObjectStreams: false});
+    const rawBytes = await pdf.save({ useObjectStreams: false });
     const buffer = Buffer.from(rawBytes);
     const placeholder = Buffer.from('/Rotate 4500', 'ascii');
     const replacement = Buffer.from('/Rotate 90.0', 'ascii');
@@ -152,9 +152,9 @@ async function buildInheritedRotateRealZeroFixture(outputPath: string) {
     pdf.catalog.Pages().set(PDFName.of('Rotate'), PDFNumber.of(90));
     const page = pdf.addPage([200, 100]);
     page.node.set(PDFName.of('Rotate'), PDFNumber.of(450));
-    page.drawRectangle({x: 10, y: 50, width: 50, height: 40, color: rgb(0.86, 0.08, 0.08)});
+    page.drawRectangle({ x: 10, y: 50, width: 50, height: 40, color: rgb(0.86, 0.08, 0.08) });
 
-    const rawBytes = await pdf.save({useObjectStreams: false});
+    const rawBytes = await pdf.save({ useObjectStreams: false });
     const buffer = Buffer.from(rawBytes);
     const placeholder = Buffer.from('/Rotate 450', 'ascii');
     const replacement = Buffer.from('/Rotate 0.0', 'ascii');
@@ -195,7 +195,7 @@ async function buildPrintIntentAnnotationsAndOcgFixture(outputPath: string) {
                     Subtype: PDFName.of('Square'),
                     Rect: rect,
                     F: flags,
-                    AP: {N: apStream},
+                    AP: { N: apStream },
                     Contents: PDFString.of(label),
                 }),
             );
@@ -216,8 +216,8 @@ async function buildPrintIntentAnnotationsAndOcgFixture(outputPath: string) {
                 Type: PDFName.of('OCG'),
                 Name: PDFString.of('PrintOnlyLayer'),
                 Usage: {
-                    Print: {PrintState: PDFName.of('ON')},
-                    View: {ViewState: PDFName.of('OFF')},
+                    Print: { PrintState: PDFName.of('ON') },
+                    View: { ViewState: PDFName.of('OFF') },
                 },
             }),
         );
@@ -226,8 +226,8 @@ async function buildPrintIntentAnnotationsAndOcgFixture(outputPath: string) {
                 Type: PDFName.of('OCG'),
                 Name: PDFString.of('ScreenOnlyLayer'),
                 Usage: {
-                    Print: {PrintState: PDFName.of('OFF')},
-                    View: {ViewState: PDFName.of('ON')},
+                    Print: { PrintState: PDFName.of('OFF') },
+                    View: { ViewState: PDFName.of('ON') },
                 },
             }),
         );
@@ -236,8 +236,8 @@ async function buildPrintIntentAnnotationsAndOcgFixture(outputPath: string) {
                 Type: PDFName.of('OCG'),
                 Name: PDFString.of('DefaultOffPrintAsLayer'),
                 Usage: {
-                    Print: {PrintState: PDFName.of('ON')},
-                    View: {ViewState: PDFName.of('OFF')},
+                    Print: { PrintState: PDFName.of('ON') },
+                    View: { ViewState: PDFName.of('OFF') },
                 },
             }),
         );
@@ -293,7 +293,7 @@ async function buildPrintIntentAnnotationsAndOcgFixture(outputPath: string) {
         );
     }
 
-    await writeFile(outputPath, await pdf.save({useObjectStreams: false}));
+    await writeFile(outputPath, await pdf.save({ useObjectStreams: false }));
 }
 
 /**
@@ -306,13 +306,13 @@ async function buildMixedHostAndFallbackFixture(outputPath: string) {
     const pdf = await PDFDocument.create();
 
     const page1 = pdf.addPage([200, 200]);
-    page1.drawRectangle({x: 10, y: 130, width: 60, height: 60, color: rgb(0.86, 0.08, 0.08)});
+    page1.drawRectangle({ x: 10, y: 130, width: 60, height: 60, color: rgb(0.86, 0.08, 0.08) });
 
     const page2 = pdf.addPage([8200, 10]);
     page2.node.set(PDFName.of('UserUnit'), PDFNumber.of(2));
-    page2.drawRectangle({x: 0, y: 0, width: 8200, height: 10, color: rgb(0.08, 0.72, 0.14)});
+    page2.drawRectangle({ x: 0, y: 0, width: 8200, height: 10, color: rgb(0.08, 0.72, 0.14) });
 
-    await writeFile(outputPath, await pdf.save({useObjectStreams: false}));
+    await writeFile(outputPath, await pdf.save({ useObjectStreams: false }));
 }
 
 /**
@@ -324,8 +324,8 @@ async function buildOversizedPrintRefusalFixture(outputPath: string) {
     const pdf = await PDFDocument.create();
     const page = pdf.addPage([13_200, 10]);
     page.node.set(PDFName.of('UserUnit'), PDFNumber.of(2));
-    page.drawRectangle({x: 0, y: 0, width: 13_200, height: 10, color: rgb(0.1, 0.1, 0.1)});
-    await writeFile(outputPath, await pdf.save({useObjectStreams: false}));
+    page.drawRectangle({ x: 0, y: 0, width: 13_200, height: 10, color: rgb(0.1, 0.1, 0.1) });
+    await writeFile(outputPath, await pdf.save({ useObjectStreams: false }));
 }
 
 function renderPdfPageWithPdftoppm(pdfPath: string, pageNumber: number, outPrefix: string, dpi = 72) {
@@ -346,11 +346,11 @@ function parseNetpbm(bytes: Uint8Array) {
         const offset = header.headerBytes + (py * header.width + px) * header.channels;
         if (header.channels === 1) {
             const v = bytes[offset]!;
-            return {r: v, g: v, b: v};
+            return { r: v, g: v, b: v };
         }
-        return {r: bytes[offset]!, g: bytes[offset + 1]!, b: bytes[offset + 2]!};
+        return { r: bytes[offset]!, g: bytes[offset + 1]!, b: bytes[offset + 2]! };
     };
-    return {header, sample};
+    return { header, sample };
 }
 
 function expectDominantColor(sample: IRgbColor, target: 'red' | 'blue' | 'green' | 'magenta' | 'white') {
@@ -410,14 +410,14 @@ describe('W05-raster Cutover 5 (Desktop Print Raster Fallback) hidden-Electron p
         }
 
         const devkitTmp = join(REPO_ROOT, '.devkit', 'tmp');
-        await mkdir(devkitTmp, {recursive: true});
+        await mkdir(devkitTmp, { recursive: true });
         workRoot = await mkdtemp(join(devkitTmp, 'w05-print-cutover-'));
         const fixturesDir = join(workRoot, 'fixtures');
         outputsDir = join(workRoot, 'outputs');
         const appStateDir = join(workRoot, 'app-state');
-        await mkdir(fixturesDir, {recursive: true});
-        await mkdir(outputsDir, {recursive: true});
-        await mkdir(appStateDir, {recursive: true});
+        await mkdir(fixturesDir, { recursive: true });
+        await mkdir(outputsDir, { recursive: true });
+        await mkdir(appStateDir, { recursive: true });
 
         const multiPageGeomPath = join(fixturesDir, 'print-multi-geometry.pdf');
         const inheritedRealZeroPath = join(fixturesDir, 'print-inherited-rot90-real0.pdf');
@@ -499,13 +499,13 @@ describe('W05-raster Cutover 5 (Desktop Print Raster Fallback) hidden-Electron p
                 {
                     name: 'observe-print-pdftoppm',
                     setup(build) {
-                        build.onResolve({filter: /runNativeToolCommand(\.ts)?$/}, (resolveArgs) => {
+                        build.onResolve({ filter: /runNativeToolCommand(\.ts)?$/ }, (resolveArgs) => {
                             if (resolveArgs.namespace === 'observe-print-pdftoppm') {
-                                return {path: runNativeToolCommandPath};
+                                return { path: runNativeToolCommandPath };
                             }
-                            return {path: runNativeToolCommandPath, namespace: 'observe-print-pdftoppm'};
+                            return { path: runNativeToolCommandPath, namespace: 'observe-print-pdftoppm' };
                         });
-                        build.onLoad({filter: /.*/, namespace: 'observe-print-pdftoppm'}, () => ({
+                        build.onLoad({ filter: /.*/, namespace: 'observe-print-pdftoppm' }, () => ({
                             contents: `
                                 import * as actual from ${JSON.stringify(runNativeToolCommandPath)};
                                 export * from ${JSON.stringify(runNativeToolCommandPath)};
@@ -517,13 +517,13 @@ describe('W05-raster Cutover 5 (Desktop Print Raster Fallback) hidden-Electron p
                             resolveDir: REPO_ROOT,
                             loader: 'js',
                         }));
-                        build.onResolve({filter: /pdfRasterHost(\.ts)?$/}, (resolveArgs) => {
+                        build.onResolve({ filter: /pdfRasterHost(\.ts)?$/ }, (resolveArgs) => {
                             if (resolveArgs.namespace === 'observe-print-raster-host') {
-                                return {path: pdfRasterHostPath};
+                                return { path: pdfRasterHostPath };
                             }
-                            return {path: pdfRasterHostPath, namespace: 'observe-print-raster-host'};
+                            return { path: pdfRasterHostPath, namespace: 'observe-print-raster-host' };
                         });
-                        build.onLoad({filter: /.*/, namespace: 'observe-print-raster-host'}, () => ({
+                        build.onLoad({ filter: /.*/, namespace: 'observe-print-raster-host' }, () => ({
                             contents: `
                                 import * as actual from ${JSON.stringify(pdfRasterHostPath)};
                                 export * from ${JSON.stringify(pdfRasterHostPath)};
@@ -563,7 +563,7 @@ describe('W05-raster Cutover 5 (Desktop Print Raster Fallback) hidden-Electron p
             command = hidden.executablePath;
             args = [`--user-data-dir=${userDataDir}`, appEntry.appPath];
         } else {
-            const electronBin = buildElectronExecutablePath({rootDir: REPO_ROOT});
+            const electronBin = buildElectronExecutablePath({ rootDir: REPO_ROOT });
             const linuxSandboxArgs = process.platform === 'linux' ? ['--no-sandbox', '--disable-setuid-sandbox'] : [];
             if (process.platform === 'linux' && !process.env.DISPLAY) {
                 command = 'xvfb-run';
@@ -582,7 +582,7 @@ describe('W05-raster Cutover 5 (Desktop Print Raster Fallback) hidden-Electron p
                 EVB_AUTOMATION_NO_FOCUS: '1',
                 EVB_AUTOMATION_HIDE_WINDOW: '1',
                 EVB_APP_STATE_DIR: appStateDir,
-                ...(pageOpsPath ? {EVB_PDF_PAGE_OPS_PATH: pageOpsPath} : {}),
+                ...(pageOpsPath ? { EVB_PDF_PAGE_OPS_PATH: pageOpsPath } : {}),
                 EVB_W05_PRINT_HARNESS_INPUT: inputJsonPath,
                 EVB_W05_PRINT_HARNESS_OUTPUT: outputJsonPath,
             },
@@ -602,7 +602,7 @@ describe('W05-raster Cutover 5 (Desktop Print Raster Fallback) hidden-Electron p
         uninstallPageOpsQpdfLane?.();
         uninstallPageOpsQpdfLane = null;
         if (workRoot) {
-            await rm(workRoot, {recursive: true, force: true}).catch(() => undefined);
+            await rm(workRoot, { recursive: true, force: true }).catch(() => undefined);
         }
     });
 
@@ -623,7 +623,7 @@ describe('W05-raster Cutover 5 (Desktop Print Raster Fallback) hidden-Electron p
         // Verify Wasm-encoded JPEGs carry valid JFIF 180 DPI metadata!
         for (const jpegName of entry.candidate.jpegFiles) {
             const jpegBytes = await readFile(join(outputsDir, 'multi-page-geometry.candidate-jpegs', jpegName));
-            expect(readJpegJfifDensity(jpegBytes)).toEqual({xDpi: 180, yDpi: 180});
+            expect(readJpegJfifDensity(jpegBytes)).toEqual({ xDpi: 180, yDpi: 180 });
         }
 
         const candPdf = join(outputsDir, 'multi-page-geometry.candidate.pdf');

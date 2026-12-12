@@ -1,9 +1,9 @@
-import {snapLayoutDimension} from '@app/utils/snapLayoutDimension';
-import type {TPageIndex} from '@contracts/pageNumbers';
-import {createLazyIndexedCollection, isLazyIndexedCollection} from '@app/modules/document-viewer/virtualization/pageVirtualization';
-import {DOCUMENT_PAGE_GUTTER_PX} from '@app/modules/document-viewer/layout/documentPageGutterPx';
-import {resolveFitHeightRowScale} from '@app/modules/document-viewer/layout/resolveFitLayout';
-import type {IDocumentViewportWrite, IDocumentViewportWritePort} from '@app/modules/document-viewer/runtime/documentViewportWritePort';
+import { snapLayoutDimension } from '@app/utils/snapLayoutDimension';
+import type { TPageIndex } from '@contracts/pageNumbers';
+import { createLazyIndexedCollection, isLazyIndexedCollection } from '@app/modules/document-viewer/virtualization/pageVirtualization';
+import { DOCUMENT_PAGE_GUTTER_PX } from '@app/modules/document-viewer/layout/documentPageGutterPx';
+import { resolveFitHeightRowScale } from '@app/modules/document-viewer/layout/resolveFitLayout';
+import type { IDocumentViewportWrite, IDocumentViewportWritePort } from '@app/modules/document-viewer/runtime/documentViewportWritePort';
 
 export type TPdfLayoutRowScaleMode = 'uniform' | 'fit-height';
 
@@ -61,7 +61,7 @@ type TLayoutScrollMetrics = Pick<
 > & {
     base: Pick<IPdfPageLayoutBase, 'totalPages' | 'rowHeights' | 'rowHeightPrefixSums' | 'rowStartPages' | 'rowEndPages'>;
 };
-type TDocumentPageHeights = readonly number[] & {readonly sumRange?: (start: number, end: number) => number};
+type TDocumentPageHeights = readonly number[] & { readonly sumRange?: (start: number, end: number) => number };
 
 export const PDF_VIEWER_SCROLL_SEGMENT_MAX_HEIGHT = 8_388_608;
 
@@ -388,7 +388,7 @@ export function createLayoutPhysicalScrollSession() {
             }
             const applied = options.port.apply(options.container, {
                 ...options.write,
-                ...(options.write.top === undefined ? {} : {top: options.write.top - nextOrigin}),
+                ...(options.write.top === undefined ? {} : { top: options.write.top - nextOrigin }),
             });
             if (applied) {
                 options.onApplied?.();

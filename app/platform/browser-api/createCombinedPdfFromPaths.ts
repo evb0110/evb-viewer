@@ -1,5 +1,5 @@
-import {ensurePdfExtension, getExtension, isDjvuFileName, isPdfFileName} from '@app/platform/browser-api/browserFileName';
-import {BROWSER_COMBINE_IMAGE_EXTENSIONS, buildBrowserByteLimitError} from '@app/platform/browser-api/browserPlatformHelpers';
+import { ensurePdfExtension, getExtension, isDjvuFileName, isPdfFileName } from '@app/platform/browser-api/browserFileName';
+import { BROWSER_COMBINE_IMAGE_EXTENSIONS, buildBrowserByteLimitError } from '@app/platform/browser-api/browserPlatformHelpers';
 import {
     BrowserPdfCombineWorkerUnavailableError,
     canUseBrowserPdfCombineWorker,
@@ -7,24 +7,24 @@ import {
     combineBrowserImageFilesIntoStoreFile,
     runBrowserPdfCombineWorkerRequest,
 } from '@app/platform/browser-api/browserPdfCombineWorkerClient';
-import {yieldToBrowser} from '@app/utils/yieldToBrowser';
-import {browserDjvuCapability} from '@app/platform/browser-api/browserDjvuCapability';
-import {runBrowserDjvuConversion} from '@app/platform/browser-api/browserDjvuConversionPipeline';
-import {emitBatchOpenProgress, type IBrowserBatchOpenProgressOptions} from '@app/platform/browser-api/documentsMenuCapability';
-import {browserDocumentStore, getBrowserDocumentFileName} from '@app/platform/browserDocumentStore';
-import {isNativeLegacyDocumentRef, parseDocumentRef} from '@contracts/documentRef';
-import {createJobId} from '@contracts/shared';
-import {PdfCombineCapabilityError} from '@contracts/pdfCombineErrors';
-import {PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS} from '@contracts/pdfCombineOutputPolicy';
-import {createBrowserPdfCombineOutputError} from '@app/platform/browser-api/browserPdfCombineLimits';
+import { yieldToBrowser } from '@app/utils/yieldToBrowser';
+import { browserDjvuCapability } from '@app/platform/browser-api/browserDjvuCapability';
+import { runBrowserDjvuConversion } from '@app/platform/browser-api/browserDjvuConversionPipeline';
+import { emitBatchOpenProgress, type IBrowserBatchOpenProgressOptions } from '@app/platform/browser-api/documentsMenuCapability';
+import { browserDocumentStore, getBrowserDocumentFileName } from '@app/platform/browserDocumentStore';
+import { isNativeLegacyDocumentRef, parseDocumentRef } from '@contracts/documentRef';
+import { createJobId } from '@contracts/shared';
+import { PdfCombineCapabilityError } from '@contracts/pdfCombineErrors';
+import { PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS } from '@contracts/pdfCombineOutputPolicy';
+import { createBrowserPdfCombineOutputError } from '@app/platform/browser-api/browserPdfCombineLimits';
 import {
     BROWSER_PDF_COMBINE_MAX_REQUEST_BYTES,
     canCombineImageFilesFromStore,
     type IBrowserPdfCombineFileInput,
 } from '@contracts/browserPdfCombineWorker';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import type {ICreateStoredDocumentOptions} from '@app/platform/browser/browserDocumentRepository';
-import {writePageStructureDocument} from '@app/platform/browser-api/createBrowserPageOpsCapability';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import type { ICreateStoredDocumentOptions } from '@app/platform/browser/browserDocumentRepository';
+import { writePageStructureDocument } from '@app/platform/browser-api/createBrowserPageOpsCapability';
 
 function throwIfCombineAborted(signal: AbortSignal | undefined) {
     if (signal?.aborted) {
@@ -78,7 +78,7 @@ async function createBrowserPdfFromDjvuForCombine(path: string, signal?: AbortSi
     const cancel = () => {
         void browserDjvuCapability.cancel(jobId);
     };
-    signal?.addEventListener('abort', cancel, {once: true});
+    signal?.addEventListener('abort', cancel, { once: true });
     try {
         let result;
         try {
@@ -145,11 +145,11 @@ async function createBrowserCombineInputPaths(paths: string[], signal?: AbortSig
 export async function createCombinedPdfFromPaths(
     paths: string[],
     progressOptions?: IBrowserBatchOpenProgressOptions,
-    output: ICombinedPdfDocument = {fileName: 'combined.pdf', kind: 'output', retention: 'transient'},
+    output: ICombinedPdfDocument = { fileName: 'combined.pdf', kind: 'output', retention: 'transient' },
 ) {
     throwIfCombineAborted(progressOptions?.signal);
     assertBrowserCombineSources(paths);
-    const {combinePaths, convertedRefs} = await createBrowserCombineInputPaths(paths, progressOptions?.signal);
+    const { combinePaths, convertedRefs } = await createBrowserCombineInputPaths(paths, progressOptions?.signal);
     try {
         return await createCombinedPdfFromPreparedPaths(combinePaths, output, progressOptions);
     } finally {
@@ -171,7 +171,10 @@ function toCombineCapabilityError(error: unknown) {
 
 /** Combines images in memory, in one wasm32 request: their total stays within what one request holds. */
 async function combineImages(paths: string[], signal: AbortSignal | undefined, imagePageWidthPoints?: number) {
-    const imageBytes = (await Promise.all(paths.map((path) => browserDocumentStore.stat(path)))).reduce((total, {size}) => total + size, 0);
+    const imageBytes = (await Promise.all(paths.map((path) => browserDocumentStore.stat(path)))).reduce(
+        (total, { size }) => total + size,
+        0,
+    );
     if (imageBytes > BROWSER_PDF_COMBINE_MAX_REQUEST_BYTES) {
         throw buildBrowserByteLimitError('Combining these images', BROWSER_PDF_COMBINE_MAX_REQUEST_BYTES, 'inputs');
     }
@@ -181,7 +184,7 @@ async function combineImages(paths: string[], signal: AbortSignal | undefined, i
         inputs.push(
             cloneCombineWorkerInput(
                 getBrowserDocumentFileName(path),
-                await browserDocumentStore.read(path, {maxBytes: BROWSER_PDF_COMBINE_MAX_REQUEST_BYTES}),
+                await browserDocumentStore.read(path, { maxBytes: BROWSER_PDF_COMBINE_MAX_REQUEST_BYTES }),
             ),
         );
     }
@@ -190,7 +193,7 @@ async function combineImages(paths: string[], signal: AbortSignal | undefined, i
             'combinePdfs',
             {
                 inputs,
-                ...(imagePageWidthPoints === undefined ? {} : {imagePageWidthPoints}),
+                ...(imagePageWidthPoints === undefined ? {} : { imagePageWidthPoints }),
             },
             signal,
         );
@@ -203,7 +206,7 @@ async function combineImages(paths: string[], signal: AbortSignal | undefined, i
 
 class FileBackedCombineUnavailableError extends Error {}
 
-const PDF_DOCUMENT_OPTIONS = {mimeType: 'application/pdf', saveKind: 'pdf'} as const;
+const PDF_DOCUMENT_OPTIONS = { mimeType: 'application/pdf', saveKind: 'pdf' } as const;
 
 /**
  * Combines the stored images at `paths` into the new stored document `fileName` with the file-backed engine,
@@ -226,7 +229,7 @@ async function combineImagesIntoStoredDocument(
     const inputs: IBrowserPdfCombineFileInput[] = [];
     for (const [index, path] of paths.entries()) {
         throwIfCombineAborted(signal);
-        inputs.push({fileName: fileNames[index]!, blob: await browserDocumentStore.readableBlob(path)});
+        inputs.push({ fileName: fileNames[index]!, blob: await browserDocumentStore.readableBlob(path) });
     }
     const ref = await browserDocumentStore.createStoredDocument(fileName, new Uint8Array(), options);
     try {
@@ -239,9 +242,9 @@ async function combineImagesIntoStoredDocument(
                     throw new FileBackedCombineUnavailableError('This document store keeps no files');
                 }
                 const result = await combineBrowserImageFilesIntoStoreFile(inputs, output, {
-                    ...(signal ? {signal} : {}),
-                    ...(onProgress ? {onProgress} : {}),
-                    ...(imagePageWidthPoints === undefined ? {} : {imagePageWidthPoints}),
+                    ...(signal ? { signal } : {}),
+                    ...(onProgress ? { onProgress } : {}),
+                    ...(imagePageWidthPoints === undefined ? {} : { imagePageWidthPoints }),
                 });
                 if (result.status === 'unavailable') {
                     throw new FileBackedCombineUnavailableError(result.reason);
@@ -251,7 +254,7 @@ async function combineImagesIntoStoredDocument(
                 }
                 return undefined;
             },
-            {imported: true, combineScratch: true},
+            { imported: true, combineScratch: true },
         );
         return ref;
     } catch (error) {
@@ -286,7 +289,9 @@ async function createCombinedPdfFromPreparedPaths(
     }
 
     if (!canUseBrowserPdfCombineWorker()) {
-        throw new PdfCombineCapabilityError('native-unavailable', 'Browser PDF combine worker is unavailable', {operation: 'pdf-combine'});
+        throw new PdfCombineCapabilityError('native-unavailable', 'Browser PDF combine worker is unavailable', {
+            operation: 'pdf-combine',
+        });
     }
 
     const isPdf = (path: string) => isPdfFileName(getBrowserDocumentFileName(path));
@@ -296,8 +301,8 @@ async function createCombinedPdfFromPreparedPaths(
     };
     const images = paths.filter((path) => !isPdf(path));
     const imagePageWidthPoints = progressOptions?.matchImagePageWidths === true ? PDF_COMBINE_MATCHED_IMAGE_PAGE_WIDTH_POINTS : undefined;
-    const {fileName, ...stored} = output;
-    const options = {...stored, ...PDF_DOCUMENT_OPTIONS};
+    const { fileName, ...stored } = output;
+    const options = { ...stored, ...PDF_DOCUMENT_OPTIONS };
     if (images.length === paths.length) {
         // The file-backed engine takes TIFF frames and EXIF-rotated JPEGs in one request, as desktop does.
         const ref = await combineImagesIntoStoredDocument(
@@ -340,7 +345,7 @@ async function createCombinedPdfFromPreparedPaths(
                 const runRef = await combineImagesIntoStoredDocument(
                     run,
                     'combined-images.pdf',
-                    {kind: 'output', retention: 'transient', ...PDF_DOCUMENT_OPTIONS},
+                    { kind: 'output', retention: 'transient', ...PDF_DOCUMENT_OPTIONS },
                     signal,
                     undefined,
                     imagePageWidthPoints,
@@ -357,7 +362,7 @@ async function createCombinedPdfFromPreparedPaths(
         }
         const ref = await browserDocumentStore.createStoredDocument(fileName, new Uint8Array(), options);
         try {
-            await writePageStructureDocument(ref, {kind: 'merge'}, sources, signal);
+            await writePageStructureDocument(ref, { kind: 'merge' }, sources, signal);
         } catch (error) {
             await browserDocumentStore.remove(ref).catch(() => undefined);
             throw error;

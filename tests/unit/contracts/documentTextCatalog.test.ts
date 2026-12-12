@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     decodeDocumentOcrAvailability,
     decodeDocumentOcrPageSnapshot,
@@ -27,11 +27,18 @@ function createPage(words: unknown[]) {
 
 describe('document text catalog page-scoped decoders', () => {
     it('preserves a page decline and rejects contradictory text or geometry', () => {
-        const page = {pageNumber: 1, text: '', source: 'pdf-native', textUnavailable: true, contentDigest: 'digest'};
-        const payload = {documentRevision: DOCUMENT_REVISION, pageCount: 2, firstPage: 1, lastPage: 2, pages: [page], contentDigest: 'all'};
+        const page = { pageNumber: 1, text: '', source: 'pdf-native', textUnavailable: true, contentDigest: 'digest' };
+        const payload = {
+            documentRevision: DOCUMENT_REVISION,
+            pageCount: 2,
+            firstPage: 1,
+            lastPage: 2,
+            pages: [page],
+            contentDigest: 'all',
+        };
         expect(decodeDocumentTextCatalogWindow(payload)).toEqual(payload);
-        for (const extra of [{text: 'text'}, {words: []}, {layout: {regions: []}}, {textUnavailable: 'true'}]) {
-            expect(decodeDocumentTextCatalogWindow({...payload, pages: [{...page, ...extra}]})).toBeNull();
+        for (const extra of [{ text: 'text' }, { words: [] }, { layout: { regions: [] } }, { textUnavailable: 'true' }]) {
+            expect(decodeDocumentTextCatalogWindow({ ...payload, pages: [{ ...page, ...extra }] })).toBeNull();
         }
     });
 
@@ -64,7 +71,7 @@ describe('document text catalog page-scoped decoders', () => {
             decodeDocumentOcrPageSnapshot({
                 documentRevision: DOCUMENT_REVISION,
                 pageCount: 1,
-                page: createPage(Array.from({length: MAX_DOCUMENT_TEXT_CATALOG_PAGE_WORDS + 1}, () => word)),
+                page: createPage(Array.from({ length: MAX_DOCUMENT_TEXT_CATALOG_PAGE_WORDS + 1 }, () => word)),
             }),
         ).toBeNull();
     });
@@ -76,16 +83,16 @@ describe('document text catalog page-scoped decoders', () => {
                 pageCount: 1,
                 firstPage: 1,
                 lastPage: 1,
-                pages: [{...createPage([]), layout: {regions}}],
+                pages: [{ ...createPage([]), layout: { regions } }],
                 contentDigest: 'window-digest',
             });
         const regions = [
-            {columns: [['כותרת']], direction: 'rtl'},
-            {columns: [['ימין'], ['שמאל']], direction: 'rtl'},
-            {columns: [['English']], direction: 'ltr'},
+            { columns: [['כותרת']], direction: 'rtl' },
+            { columns: [['ימין'], ['שמאל']], direction: 'rtl' },
+            { columns: [['English']], direction: 'ltr' },
         ];
         expect(window(regions)?.pages[0]?.layout?.regions).toEqual(regions);
-        expect(window([{columns: [['text']]}])).toBeNull();
-        expect(window([{columns: [['text']], direction: 'ttb'}])).toBeNull();
+        expect(window([{ columns: [['text']] }])).toBeNull();
+        expect(window([{ columns: [['text']], direction: 'ttb' }])).toBeNull();
     });
 });

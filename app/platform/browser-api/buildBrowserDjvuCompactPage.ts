@@ -7,11 +7,11 @@ import {
     measureDjvuCompactRasterStats,
     type TDjvuCompactFidelityPreset,
 } from '@contracts/djvuConversionPolicy';
-import type {IBrowserPdfCombineWasmPageSpec} from '@contracts/browserPdfCombineWorker';
-import {encodePpmP6} from '@djvu-core/djvuPnm';
-import type {IDjvuWorker} from '@app/platform/browser-api/browserDjvuWorkerClient';
-import {toBrowserDjvuDecodeError} from '@app/platform/browser-api/assertBrowserDjvuRasterDimensions';
-import {renderDjvuPageAsPpm, throwIfDjvuCanceled, type IDjvuPageMetrics} from '@app/platform/browser-api/browserDjvuRasterizer';
+import type { IBrowserPdfCombineWasmPageSpec } from '@contracts/browserPdfCombineWorker';
+import { encodePpmP6 } from '@djvu-core/djvuPnm';
+import type { IDjvuWorker } from '@app/platform/browser-api/browserDjvuWorkerClient';
+import { toBrowserDjvuDecodeError } from '@app/platform/browser-api/assertBrowserDjvuRasterDimensions';
+import { renderDjvuPageAsPpm, throwIfDjvuCanceled, type IDjvuPageMetrics } from '@app/platform/browser-api/browserDjvuRasterizer';
 
 export type TBrowserDjvuCompactRoute = 'mask' | 'layered' | 'photo';
 

@@ -1,5 +1,5 @@
-import {type TObserveWasmIdentity} from '@app/platform/browser/wasmEngineIdentity';
-import {getErrorMessage} from '@app/utils/error';
+import { type TObserveWasmIdentity } from '@app/platform/browser/wasmEngineIdentity';
+import { getErrorMessage } from '@app/utils/error';
 import type {
     IBrowserPdfCombineInput,
     IBrowserPdfCombinePageSize,
@@ -7,13 +7,13 @@ import type {
     IBrowserPdfCombineWasmPageSpec,
     TBrowserPdfCombineWasmPageKind,
 } from '@contracts/browserPdfCombineWorker';
-import {getBrowserFileExtension} from '@app/platform/browser-api/browserPlatformHelpers';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {callImageCombineInMemory, loadImageCombineHostWasm} from '@app/platform/browser-api/browserPdfImageCombineHost';
-import type {INativeErrorEnvelope} from '@contracts/nativeErrors';
-import {PDF_COMBINE_OUTPUT_POLICY} from '@contracts/pdfCombineOutputPolicy';
-import {BROWSER_PDF_COMBINE_MAX_IMAGE_PIXELS, BROWSER_PDF_COMBINE_MAX_REQUEST_BYTES} from '@contracts/browserPdfCombineWorker';
-import {createBrowserPdfCombineOutputErrorEnvelope} from '@app/platform/browser-api/browserPdfCombineLimits';
+import { getBrowserFileExtension } from '@app/platform/browser-api/browserPlatformHelpers';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { callImageCombineInMemory, loadImageCombineHostWasm } from '@app/platform/browser-api/browserPdfImageCombineHost';
+import type { INativeErrorEnvelope } from '@contracts/nativeErrors';
+import { PDF_COMBINE_OUTPUT_POLICY } from '@contracts/pdfCombineOutputPolicy';
+import { BROWSER_PDF_COMBINE_MAX_IMAGE_PIXELS, BROWSER_PDF_COMBINE_MAX_REQUEST_BYTES } from '@contracts/browserPdfCombineWorker';
+import { createBrowserPdfCombineOutputErrorEnvelope } from '@app/platform/browser-api/browserPdfCombineLimits';
 
 const REQUEST_MAGIC = 'EPIC';
 const REQUEST_VERSION = 1;
@@ -61,7 +61,7 @@ export type TBrowserPdfCombineWasmOutcome =
           status: 'success';
           data: Uint8Array;
       }
-    | {status: 'unsupported' | 'unavailable'}
+    | { status: 'unsupported' | 'unavailable' }
     | {
           status: 'fatal';
           error: INativeErrorEnvelope;
@@ -161,8 +161,8 @@ function resolveRequestPageSpecs(
         specs.push({
             kind: 'image',
             pageSize,
-            ...(options.jpegQuality === undefined ? {} : {jpegQuality: options.jpegQuality}),
-            ...(options.ppiCap === undefined ? {} : {ppiCap: options.ppiCap}),
+            ...(options.jpegQuality === undefined ? {} : { jpegQuality: options.jpegQuality }),
+            ...(options.ppiCap === undefined ? {} : { ppiCap: options.ppiCap }),
             image: input,
         });
     }
@@ -202,7 +202,7 @@ function resolvePageSpecRequestVersion(pageSpecs: IBrowserPdfCombineWasmPageSpec
 function hasFlatPageSizeOverrides(
     inputs: IBrowserPdfCombineInput[],
     options: ITryCombineImageInputsWasmOptions | undefined,
-): options is ITryCombineImageInputsWasmOptions & {flatPageSizes: ReadonlyArray<IBrowserPdfCombinePageSize | null | undefined>} {
+): options is ITryCombineImageInputsWasmOptions & { flatPageSizes: ReadonlyArray<IBrowserPdfCombinePageSize | null | undefined> } {
     return (
         inputs.length > 0 &&
         Boolean(options?.flatPageSizes && options.flatPageSizes.length >= inputs.length && options.flatPageSizes.some(Boolean))
@@ -513,7 +513,7 @@ function throwIfAborted(signal: AbortSignal | undefined) {
     throw error;
 }
 
-function createWasmRequestTooLargeOutcome(): Extract<TBrowserPdfCombineWasmOutcome, {status: 'fatal'}> {
+function createWasmRequestTooLargeOutcome(): Extract<TBrowserPdfCombineWasmOutcome, { status: 'fatal' }> {
     return {
         status: 'fatal',
         error: {
@@ -531,7 +531,7 @@ export async function tryCombineImageInputsWithWasm(
 ): Promise<TBrowserPdfCombineWasmOutcome> {
     throwIfAborted(signal);
     if (!canUsePdfImageCombineWasm(inputs, options)) {
-        return {status: 'unsupported'};
+        return { status: 'unsupported' };
     }
 
     let estimatedRequestLength: number;
@@ -557,7 +557,7 @@ export async function tryCombineImageInputsWithWasm(
     const tool = await loadImageCombineHostWasm().catch(() => null);
     throwIfAborted(signal);
     if (!tool) {
-        return {status: 'unavailable'};
+        return { status: 'unavailable' };
     }
     await observeIdentity?.(tool.digest);
 

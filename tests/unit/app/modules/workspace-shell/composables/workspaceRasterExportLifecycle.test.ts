@@ -1,12 +1,12 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {effectScope, nextTick, ref, type Ref} from 'vue';
-import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {IImageExportLocal, IImageExportProgress} from '@contracts/imageExportPlatformFeature';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { effectScope, nextTick, ref, type Ref } from 'vue';
+import { requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken, type TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { IImageExportLocal, IImageExportProgress } from '@contracts/imageExportPlatformFeature';
 import type * as PlatformDocuments from '@app/utils/platformDocuments';
-import {useWorkspaceExport} from '@app/modules/workspace-shell/composables/useWorkspaceExport';
-import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import type {IWorkspaceDocumentDriverExportTarget} from '@app/modules/workspace-shell/viewers/workspaceDocumentDriver';
+import { useWorkspaceExport } from '@app/modules/workspace-shell/composables/useWorkspaceExport';
+import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import type { IWorkspaceDocumentDriverExportTarget } from '@app/modules/workspace-shell/viewers/workspaceDocumentDriver';
 
 vi.mock('@app/composables/useTypedI18n', () => ({
     useTypedI18n: () => ({
@@ -32,7 +32,7 @@ vi.mock('@app/utils/platformDocuments', async (importOriginal) => ({
     getImageExportCapability: () => ({
         exportPdfToImages: platform.exportPdfToImages,
         exportPdfToMultiPageTiff: platform.exportPdfToMultiPageTiff,
-        ...(platform.cancelExport ? {cancelExport: platform.cancelExport} : {}),
+        ...(platform.cancelExport ? { cancelExport: platform.cancelExport } : {}),
         onProgress: (listener: (progress: IImageExportProgress) => void) => {
             platform.progressListener = listener;
             return () => {
@@ -46,7 +46,7 @@ vi.mock('@app/utils/platformDocuments', async (importOriginal) => ({
         cleanupFile: platform.cleanupFile,
         createWorkingCopyFromPath: platform.createWorkingCopyFromPath,
         ...(platform.pinDocumentRevision
-            ? {pinDocumentRevision: platform.pinDocumentRevision, releasePinnedDocumentRevision: platform.releasePinnedDocumentRevision}
+            ? { pinDocumentRevision: platform.pinDocumentRevision, releasePinnedDocumentRevision: platform.releasePinnedDocumentRevision }
             : {}),
     }),
 }));
@@ -58,7 +58,7 @@ const REVISION_1 = requireDocumentRevisionToken('revision-1');
 const REVISION_2 = requireDocumentRevisionToken('revision-2');
 
 function useDesktop() {
-    platform.cancelExport = vi.fn(async () => ({canceled: true}));
+    platform.cancelExport = vi.fn(async () => ({ canceled: true }));
     platform.pinDocumentRevision = vi.fn(async () => PINNED);
     platform.releasePinnedDocumentRevision = vi.fn(async () => undefined);
 }
@@ -84,7 +84,7 @@ describe('a raster export', () => {
         exportWorkflow = scope.run(() =>
             useWorkspaceExport({
                 workingCopyPath,
-                exportTargets: {imageTarget: targetRef, multiPageTiffTarget: targetRef},
+                exportTargets: { imageTarget: targetRef, multiPageTiffTarget: targetRef },
                 documentRevisionToken: revision,
                 totalPages: ref(3),
                 hasUnsavedChanges,
@@ -100,17 +100,17 @@ describe('a raster export', () => {
         const finished = Promise.withResolvers<unknown>();
         platformExport.mockReturnValue(finished.promise);
         const exporting = kind === 'images' ? exportWorkflow.handleExportImages(pages) : exportWorkflow.handleExportMultiPageTiff(pages);
-        exportWorkflow.handleExportScopeDialogSubmit({pageNumbers: pages});
+        exportWorkflow.handleExportScopeDialogSubmit({ pageNumbers: pages });
         await vi.waitFor(() => {
             expect(platformExport).toHaveBeenCalledOnce();
         });
-        return {exporting, finished, call: platformExport.mock.calls[0] as TExportCall};
+        return { exporting, finished, call: platformExport.mock.calls[0] as TExportCall };
     }
 
     beforeEach(() => {
-        vi.stubGlobal('useToast', () => ({add: toastAdd}));
+        vi.stubGlobal('useToast', () => ({ add: toastAdd }));
         scope = effectScope();
-        controller = createWorkspaceDocumentController({tabId: 'raster-export'});
+        controller = createWorkspaceDocumentController({ tabId: 'raster-export' });
         workingCopyPath = ref(WORKING_COPY);
         revision = ref(REVISION_1);
         hasUnsavedChanges = ref(false);
@@ -138,49 +138,49 @@ describe('a raster export', () => {
         });
 
         it('pins the revision under a short lease, renders from the pin with the lease released, then releases the pin', async () => {
-            const {exporting, finished, call} = await startExport('images');
+            const { exporting, finished, call } = await startExport('images');
             expect(platform.pinDocumentRevision).toHaveBeenCalledExactlyOnceWith(WORKING_COPY, REVISION_1);
             expect(call.slice(0, 2)).toEqual([PINNED, [1, 2]]);
             // The render holds no lease: Save, Undo and page operations do not wait for it.
             expect(controller.operationLease.activeKind.value).toBeNull();
-            expect(exportWorkflow.runningExport.value).toEqual({kind: 'images', pageCount: 2, phase: 'rendering'});
+            expect(exportWorkflow.runningExport.value).toEqual({ kind: 'images', pageCount: 2, phase: 'rendering' });
             expect(platform.releasePinnedDocumentRevision).not.toHaveBeenCalled();
 
-            finished.resolve({success: true, outputPaths: ['/out/page-1.jpg', '/out/page-2.jpg']});
+            finished.resolve({ success: true, outputPaths: ['/out/page-1.jpg', '/out/page-2.jpg'] });
             await exporting;
             expect(platform.releasePinnedDocumentRevision).toHaveBeenCalledExactlyOnceWith(PINNED);
             expect(exportWorkflow.runningExport.value).toBeNull();
             expect(exportWorkflow.isExportInProgress.value).toBe(false);
-            expect(toastAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({color: 'success', title: 'export.successImages'}));
+            expect(toastAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ color: 'success', title: 'export.successImages' }));
         });
 
         it('lets a turn queued during the render run at once', async () => {
-            const {exporting, finished} = await startExport('images');
+            const { exporting, finished } = await startExport('images');
             await expect(controller.operationLease.runExclusive('save', async () => 'saved')).resolves.toBe('saved');
-            finished.resolve({success: true, outputPaths: []});
+            finished.resolve({ success: true, outputPaths: [] });
             await exporting;
         });
 
         it('keeps the export when the document is edited and saved while it renders', async () => {
-            const {exporting, finished} = await startExport('images');
+            const { exporting, finished } = await startExport('images');
             revision.value = REVISION_2;
             await nextTick();
             expect(platform.cancelExport).not.toHaveBeenCalled();
-            finished.resolve({success: true, outputPaths: ['/out/page-1.jpg', '/out/page-2.jpg']});
+            finished.resolve({ success: true, outputPaths: ['/out/page-1.jpg', '/out/page-2.jpg'] });
             await exporting;
-            expect(toastAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({color: 'success'}));
+            expect(toastAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ color: 'success' }));
         });
 
         it.each(['images', 'multipage-tiff'] as const)('cancels a %s export by its request id and releases the pin', async (kind) => {
-            const {exporting, finished, call} = await startExport(kind);
+            const { exporting, finished, call } = await startExport(kind);
             exportWorkflow.cancelExport();
             expect(platform.cancelExport).toHaveBeenCalledExactlyOnceWith(call[2]);
-            expect(exportWorkflow.runningExport.value).toMatchObject({canceling: true});
+            expect(exportWorkflow.runningExport.value).toMatchObject({ canceling: true });
             // Told once: a second Cancel does nothing more.
             exportWorkflow.cancelExport();
             expect(platform.cancelExport).toHaveBeenCalledOnce();
 
-            finished.resolve({success: false, canceled: true});
+            finished.resolve({ success: false, canceled: true });
             await exporting;
             expect(platform.releasePinnedDocumentRevision).toHaveBeenCalledExactlyOnceWith(PINNED);
             expect(exportWorkflow.runningExport.value).toBeNull();
@@ -188,31 +188,31 @@ describe('a raster export', () => {
         });
 
         it('releases the pin after a failed export and tells the failure', async () => {
-            const {exporting, finished} = await startExport('multipage-tiff');
+            const { exporting, finished } = await startExport('multipage-tiff');
             finished.reject(new Error('Disk full'));
             await exporting;
             expect(platform.releasePinnedDocumentRevision).toHaveBeenCalledExactlyOnceWith(PINNED);
             expect(exportWorkflow.runningExport.value).toBeNull();
             expect(toastAdd).toHaveBeenCalledOnce();
-            expect(toastAdd.mock.calls[0]![0]).toMatchObject({title: 'errors.export.multiPageTiff'});
+            expect(toastAdd.mock.calls[0]![0]).toMatchObject({ title: 'errors.export.multiPageTiff' });
         });
 
         it('cancels the export when its document retires', async () => {
-            const {exporting, finished, call} = await startExport('multipage-tiff');
+            const { exporting, finished, call } = await startExport('multipage-tiff');
             workingCopyPath.value = requireDocumentRef('/managed/other/document.pdf');
             await nextTick();
             expect(platform.cancelExport).toHaveBeenCalledExactlyOnceWith(call[2]);
-            finished.resolve({success: false, canceled: true});
+            finished.resolve({ success: false, canceled: true });
             await exporting;
             expect(platform.releasePinnedDocumentRevision).toHaveBeenCalledExactlyOnceWith(PINNED);
             expect(toastAdd).not.toHaveBeenCalled();
         });
 
         it('cancels the export when its document context is disposed', async () => {
-            const {exporting, finished, call} = await startExport('images');
+            const { exporting, finished, call } = await startExport('images');
             scope.stop();
             expect(platform.cancelExport).toHaveBeenCalledExactlyOnceWith(call[2]);
-            finished.resolve({success: false, canceled: true});
+            finished.resolve({ success: false, canceled: true });
             await exporting;
             expect(platform.releasePinnedDocumentRevision).toHaveBeenCalledExactlyOnceWith(PINNED);
         });
@@ -221,16 +221,16 @@ describe('a raster export', () => {
             hasUnsavedChanges.value = true;
             const saved = Promise.withResolvers<boolean>();
             ensureFresh.mockReturnValueOnce(saved.promise);
-            platform.exportPdfToImages.mockResolvedValue({success: true, outputPaths: []});
+            platform.exportPdfToImages.mockResolvedValue({ success: true, outputPaths: [] });
             const exporting = exportWorkflow.handleExportImages([1]);
-            exportWorkflow.handleExportScopeDialogSubmit({pageNumbers: [1]});
+            exportWorkflow.handleExportScopeDialogSubmit({ pageNumbers: [1] });
             await vi.waitFor(() => {
                 expect(ensureFresh).toHaveBeenCalledOnce();
             });
-            expect(exportWorkflow.runningExport.value).toEqual({kind: 'images', pageCount: 1, phase: 'saving'});
+            expect(exportWorkflow.runningExport.value).toEqual({ kind: 'images', pageCount: 1, phase: 'saving' });
             // The Save commits to the person's file: Cancel is not offered and does nothing.
             exportWorkflow.cancelExport();
-            expect(exportWorkflow.runningExport.value).toEqual({kind: 'images', pageCount: 1, phase: 'saving'});
+            expect(exportWorkflow.runningExport.value).toEqual({ kind: 'images', pageCount: 1, phase: 'saving' });
             expect(platform.pinDocumentRevision).not.toHaveBeenCalled();
 
             hasUnsavedChanges.value = false;
@@ -240,7 +240,7 @@ describe('a raster export', () => {
             });
             await exporting;
             expect(platform.pinDocumentRevision).toHaveBeenCalledOnce();
-            expect(toastAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({color: 'success'}));
+            expect(toastAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ color: 'success' }));
         });
     });
 
@@ -250,7 +250,7 @@ describe('a raster export', () => {
         });
 
         it('pins the document only once the destination is chosen, under a short lease, and removes the copy after', async () => {
-            const {exporting, finished, call} = await startExport('images');
+            const { exporting, finished, call } = await startExport('images');
             const [source, pages, , , local] = call;
             expect(source).toBe(WORKING_COPY);
             expect(pages).toEqual([1, 2]);
@@ -267,13 +267,13 @@ describe('a raster export', () => {
             expect(controller.operationLease.activeKind.value).toBeNull();
             expect(platform.cleanupFile).not.toHaveBeenCalledWith(BROWSER_COPY);
 
-            finished.resolve({success: true, outputPaths: []});
+            finished.resolve({ success: true, outputPaths: [] });
             await exporting;
             expect(platform.cleanupFile).toHaveBeenCalledWith(BROWSER_COPY);
         });
 
         it.each(['images', 'multipage-tiff'] as const)('ends a %s export through its signal and removes the copy', async (kind) => {
-            const {exporting, finished, call} = await startExport(kind);
+            const { exporting, finished, call } = await startExport(kind);
             const local = call[4]!;
             await local.pinSource!();
             exportWorkflow.cancelExport();
@@ -286,8 +286,8 @@ describe('a raster export', () => {
         });
 
         it('leaves nothing to release when the destination picker is canceled', async () => {
-            const {exporting, finished} = await startExport('images');
-            finished.resolve({success: false, canceled: true});
+            const { exporting, finished } = await startExport('images');
+            finished.resolve({ success: false, canceled: true });
             await exporting;
             expect(platform.createWorkingCopyFromPath).not.toHaveBeenCalled();
             expect(platform.cleanupFile).not.toHaveBeenCalled();
@@ -295,7 +295,7 @@ describe('a raster export', () => {
         });
 
         it('passes known totalPages for All Pages without materializing pageNumbers and withholds Cancel once commit starts', async () => {
-            const finished = Promise.withResolvers<{success: boolean; canceled?: boolean; outputPaths?: string[]}>();
+            const finished = Promise.withResolvers<{ success: boolean; canceled?: boolean; outputPaths?: string[] }>();
             platform.exportPdfToImages.mockReturnValueOnce(finished.promise);
             const exporting = exportWorkflow.handleExportImages();
             exportWorkflow.handleExportScopeDialogSubmit({});
@@ -312,16 +312,16 @@ describe('a raster export', () => {
             exportWorkflow.cancelExport();
             expect(local?.signal?.aborted).toBe(false);
 
-            finished.resolve({success: true, outputPaths: []});
+            finished.resolve({ success: true, outputPaths: [] });
             await exporting;
-            expect(toastAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({color: 'success'}));
+            expect(toastAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ color: 'success' }));
         });
     });
 
     it('withholds Cancel when desktop progress reports committing phase', async () => {
         useDesktop();
         createExportWorkflow();
-        const {exporting, finished, call} = await startExport('images');
+        const { exporting, finished, call } = await startExport('images');
         const requestId = call[2]!;
         platform.progressListener!({
             requestId: requestId as IImageExportProgress['requestId'],
@@ -332,23 +332,23 @@ describe('a raster export', () => {
             percent: 100,
             status: 'running',
         });
-        expect(exportWorkflow.runningExport.value).toMatchObject({phase: 'committing', canceling: false});
+        expect(exportWorkflow.runningExport.value).toMatchObject({ phase: 'committing', canceling: false });
         exportWorkflow.cancelExport();
         expect(platform.cancelExport).not.toHaveBeenCalled();
 
-        finished.resolve({success: true, outputPaths: ['/out/page-1.jpg']});
+        finished.resolve({ success: true, outputPaths: ['/out/page-1.jpg'] });
         await exporting;
-        expect(toastAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({color: 'success'}));
+        expect(toastAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ color: 'success' }));
     });
 
     it('reads a DjVu source as it is, since nothing writes it', async () => {
         useDesktop();
-        createExportWorkflow({sourceKind: 'djvu', sourcePath: requireDocumentRef('/books/scan.djvu'), requiresFreshWorkingCopy: false});
-        const {exporting, finished, call} = await startExport('images');
+        createExportWorkflow({ sourceKind: 'djvu', sourcePath: requireDocumentRef('/books/scan.djvu'), requiresFreshWorkingCopy: false });
+        const { exporting, finished, call } = await startExport('images');
         expect(call[0]).toBe('/books/scan.djvu');
         expect(platform.pinDocumentRevision).not.toHaveBeenCalled();
         expect(ensureFresh).not.toHaveBeenCalled();
-        finished.resolve({success: true, outputPaths: []});
+        finished.resolve({ success: true, outputPaths: [] });
         await exporting;
         expect(platform.releasePinnedDocumentRevision).not.toHaveBeenCalled();
     });

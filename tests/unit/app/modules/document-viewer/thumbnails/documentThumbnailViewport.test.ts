@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {resolveDocumentThumbnailRevealScrollTop} from '@app/modules/document-viewer/thumbnails/documentThumbnailViewport';
+import { describe, expect, it } from 'vitest';
+import { resolveDocumentThumbnailRevealScrollTop } from '@app/modules/document-viewer/thumbnails/documentThumbnailViewport';
 
 describe('document thumbnail viewport policy', () => {
     it('centers a distant authoritative page and does not reveal page one first', () => {

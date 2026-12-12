@@ -1,9 +1,9 @@
-import type {IPdfPageLabelRange} from '@contracts/pdfPageLabels';
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import type {Ref} from 'vue';
-import {tryOnScopeDispose} from '@vueuse/core';
-import {isEqual} from 'es-toolkit/predicate';
-import type {IWorkspaceMetadataRecovery} from '@contracts/workspaceCheckpoint';
+import type { IPdfPageLabelRange } from '@contracts/pdfPageLabels';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import type { Ref } from 'vue';
+import { tryOnScopeDispose } from '@vueuse/core';
+import { isEqual } from 'es-toolkit/predicate';
+import type { IWorkspaceMetadataRecovery } from '@contracts/workspaceCheckpoint';
 import {
     createPageLabelModel,
     derivePageLabelRangesFromLabels,
@@ -13,12 +13,12 @@ import {
     PAGE_LABEL_DENSE_READ_MAX_PAGES,
     PAGE_LABEL_SMALL_COMPATIBILITY_MAX_PAGES,
 } from '@app/modules/document-viewer/public';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {runGuardedTask} from '@app/utils/asyncGuard';
-import {readPdfDocumentLoadedRevision} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import {isRecord} from '@contracts/runtimeGuards';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { runGuardedTask } from '@app/utils/asyncGuard';
+import { readPdfDocumentLoadedRevision } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import { isRecord } from '@contracts/runtimeGuards';
 
 export const usePageLabelState = (deps: {
     pdfDocument: Readonly<Ref<IPdfDocument | null>>;
@@ -148,11 +148,11 @@ export const usePageLabelState = (deps: {
             } else if (doc.numPages <= PAGE_LABEL_DENSE_READ_MAX_PAGES) {
                 labels = await doc.getPageLabels();
                 if (labels && (labels.length !== doc.numPages || labels.some((label) => typeof label !== 'string'))) {
-                    BrowserLogger.debug('page-labels', 'Received invalid page labels from PDF document', {pageCount: doc.numPages});
+                    BrowserLogger.debug('page-labels', 'Received invalid page labels from PDF document', { pageCount: doc.numPages });
                     return;
                 }
             } else {
-                BrowserLogger.debug('page-labels', 'Skipped dense page-label read', {pageCount: doc.numPages});
+                BrowserLogger.debug('page-labels', 'Skipped dense page-label read', { pageCount: doc.numPages });
                 return;
             }
 
@@ -305,7 +305,7 @@ export const usePageLabelState = (deps: {
             }
             scheduleSyncPageLabelsFromDocument(doc);
         },
-        {immediate: true},
+        { immediate: true },
     );
 
     watch(totalPages, (nextTotalPages) => {

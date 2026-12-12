@@ -1,7 +1,7 @@
-import {READER_COMMANDS} from '@contracts/readerCommands';
-import type {IReaderCommandSurface, TReaderCommandId, TReaderCommandMap} from '@contracts/readerCommands';
+import { READER_COMMANDS } from '@contracts/readerCommands';
+import type { IReaderCommandSurface, TReaderCommandId, TReaderCommandMap } from '@contracts/readerCommands';
 
-export type {IReaderCommandSurface, TReaderCommandId, TReaderCommandMap} from '@contracts/readerCommands';
+export type { IReaderCommandSurface, TReaderCommandId, TReaderCommandMap } from '@contracts/readerCommands';
 
 const allCommands = Object.fromEntries(READER_COMMANDS.map((command) => [command, true])) as TReaderCommandMap;
 

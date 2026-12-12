@@ -1,5 +1,5 @@
-import type {IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
-import {awaitWithAbort} from '@app/utils/asyncHelpers';
+import type { IPdfDocument, IPdfPage } from '@app/types/pdfDocument';
+import { awaitWithAbort } from '@app/utils/asyncHelpers';
 
 /**
  * Release a page that resolves after its caller has aborted.

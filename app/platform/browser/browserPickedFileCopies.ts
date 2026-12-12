@@ -1,7 +1,7 @@
-import {parseDocumentRef} from '@contracts/documentRef';
-import {browserDocumentRefId} from '@app/platform/browser/browserDocumentRefs';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getErrorMessage} from '@app/utils/error';
+import { parseDocumentRef } from '@contracts/documentRef';
+import { browserDocumentRefId } from '@app/platform/browser/browserDocumentRefs';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getErrorMessage } from '@app/utils/error';
 
 // Chrome on Android lets a site read a picked file only until every tab of the site closes, and offers no "allow on
 // every visit". So Recent Files and restored tabs there show a private copy of each picked file, kept in the origin's
@@ -23,7 +23,7 @@ function holdCopy(key: string) {
     if (!holding) {
         holding = new Promise<void>((granted) => {
             void (
-                navigator.locks?.request(readingLock(key), {mode: 'shared'}, () => {
+                navigator.locks?.request(readingLock(key), { mode: 'shared' }, () => {
                     granted();
                     return new Promise<void>(() => {});
                 }) ?? granted()
@@ -37,7 +37,7 @@ function holdCopy(key: string) {
 /** Runs `drop` on the copies of `key` unless a window reads them. */
 async function unlessRead(key: string, drop: () => Promise<void>) {
     await (navigator.locks
-        ? navigator.locks.request(readingLock(key), {mode: 'exclusive', ifAvailable: true}, (lock) => (lock ? drop() : undefined))
+        ? navigator.locks.request(readingLock(key), { mode: 'exclusive', ifAvailable: true }, (lock) => (lock ? drop() : undefined))
         : drop());
 }
 
@@ -52,11 +52,11 @@ export function keepsPickedFileCopies() {
 }
 
 async function copiesDirectory(create: boolean) {
-    return (await navigator.storage.getDirectory()).getDirectoryHandle(COPIES_DIR, {create});
+    return (await navigator.storage.getDirectory()).getDirectoryHandle(COPIES_DIR, { create });
 }
 
 const entryHandles = (directory: FileSystemDirectoryHandle) =>
-    (directory as FileSystemDirectoryHandle & {values(): AsyncIterable<FileSystemHandle>}).values();
+    (directory as FileSystemDirectoryHandle & { values(): AsyncIterable<FileSystemHandle> }).values();
 
 async function* fileEntries(directory: FileSystemDirectoryHandle) {
     for await (const handle of entryHandles(directory)) {
@@ -73,15 +73,15 @@ export async function readPickedFileCopy(key: string, name: string): Promise<Fil
     }
     // The lock comes first: a copy read without it could be removed while its document reads it.
     await holdCopy(key);
-    let newest: {copy: File; written: number} | null = null;
+    let newest: { copy: File; written: number } | null = null;
     try {
         for await (const handle of fileEntries(await (await copiesDirectory(false)).getDirectoryHandle(key))) {
             const match = COPY_NAME.exec(handle.name);
             const stored = match ? await handle.getFile() : null;
             // The copy written last is the file as last read, whatever modification time it carries.
             if (match && stored?.size === Number(match[1]) && stored.lastModified >= (newest?.written ?? 0)) {
-                const copy = new File([stored], name, {type: decodeURIComponent(match[3] ?? ''), lastModified: Number(match[2])});
-                newest = {copy, written: stored.lastModified};
+                const copy = new File([stored], name, { type: decodeURIComponent(match[3] ?? ''), lastModified: Number(match[2]) });
+                newest = { copy, written: stored.lastModified };
             }
         }
     } catch {
@@ -101,11 +101,11 @@ const refKey = (ref: string) => {
 /** Drops the copies of the files `drops` picks, except those a window reads. */
 async function dropCopies(drops: (key: string) => boolean) {
     const directory = await copiesDirectory(false).catch(() => null);
-    for await (const {name: key} of directory ? entryHandles(directory) : []) {
+    for await (const { name: key } of directory ? entryHandles(directory) : []) {
         if (drops(key)) {
             await unlessRead(key, async () => {
                 copied.delete(key);
-                await directory!.removeEntry(key, {recursive: true}).catch(() => undefined);
+                await directory!.removeEntry(key, { recursive: true }).catch(() => undefined);
             });
         }
     }
@@ -120,8 +120,8 @@ export function keepPickedFileCopy(key: string, file: File) {
     copied.set(key, name);
     // One copy of a file is written at a time, in the order its reads came, so the copy of the last read stays.
     const keep = async () => {
-        const directory = await (await copiesDirectory(true)).getDirectoryHandle(key, {create: true});
-        const target = await directory.getFileHandle(name, {create: true});
+        const directory = await (await copiesDirectory(true)).getDirectoryHandle(key, { create: true });
+        const target = await directory.getFileHandle(name, { create: true });
         if ((await target.getFile()).size !== file.size) {
             // The writable commits on close, so an interrupted copy leaves the earlier one.
             await file.stream().pipeTo(await target.createWritable());
@@ -138,7 +138,7 @@ export function keepPickedFileCopy(key: string, file: File) {
         if (copied.get(key) === name) {
             copied.delete(key);
         }
-        BrowserLogger.warn('browser-publication', 'Could not keep a copy of a picked file', {key, error: getErrorMessage(error)});
+        BrowserLogger.warn('browser-publication', 'Could not keep a copy of a picked file', { key, error: getErrorMessage(error) });
     });
 }
 

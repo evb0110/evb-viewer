@@ -1,22 +1,22 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {computed, ref, shallowRef} from 'vue';
-import {requireDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requirePageIndex} from '@contracts/pageNumbers';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { computed, ref, shallowRef } from 'vue';
+import { requireDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { requirePageIndex } from '@contracts/pageNumbers';
 import type {
     INativePdfMutationProjection,
     IPdfViewerNativeMaterializationRequest,
     IPdfViewerSaveTransactionDescriptors,
     IPdfViewerSaveTransactionResult,
 } from '@app/modules/pdf-viewer/public';
-import type {TDocumentOperationKind} from '@app/types/documentOperationKind';
-import {AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
-import {asAnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import {usePdfViewerSaveTransaction} from '@app/modules/pdf-viewer/runtime/save/usePdfViewerSaveTransaction';
-import {createPrintableSourceDataResolver} from '@app/modules/workspace-shell/composables/createPrintableSourceDataResolver';
-import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {TEST_PDF_SAVE_BYTE_ROUTE_DECISION} from '@tests/unit/app/modules/pdf-viewer/runtime/save/testPdfSaveByteRouteDecision';
+import type { TDocumentOperationKind } from '@app/types/documentOperationKind';
+import { AnnotationApplication } from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import { asAnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import { usePdfViewerSaveTransaction } from '@app/modules/pdf-viewer/runtime/save/usePdfViewerSaveTransaction';
+import { createPrintableSourceDataResolver } from '@app/modules/workspace-shell/composables/createPrintableSourceDataResolver';
+import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { TEST_PDF_SAVE_BYTE_ROUTE_DECISION } from '@tests/unit/app/modules/pdf-viewer/runtime/save/testPdfSaveByteRouteDecision';
 
 const PRINT_FRONTIER_REVISION = requireDocumentRevisionToken('print-frontier-revision');
 const WORKING_COPY_REF = requireDocumentRef('browser://documents/print-working');
@@ -36,7 +36,7 @@ vi.mock('@app/modules/workspace-shell/composables/consumeNativePdfMutationProjec
     consumeNativePdfMutationProjection: mocks.consumeNativePdfMutationProjection,
 }));
 
-vi.mock('@app/utils/documentBytes', () => ({readDocumentBytes: mocks.readDocumentBytes}));
+vi.mock('@app/utils/documentBytes', () => ({ readDocumentBytes: mocks.readDocumentBytes }));
 
 vi.mock('@app/platform/browser-api/public', () => ({
     openBrowserPrintableRevision: mocks.openBrowserPrintableRevision,
@@ -47,7 +47,7 @@ const cloneRefsByProjection: TDocumentRef[] = [];
 let nextCloneIndex = 0;
 
 const PRINT_PROJECTION: INativePdfMutationProjection = {
-    mutations: {updates: []},
+    mutations: { updates: [] },
     noteTextUpdates: [],
     freeTextNotes: [],
     annotationDeletes: [],
@@ -129,7 +129,7 @@ function createResolverHarness(
     const pdfData = shallowRef<Uint8Array | null>(options.pdfData ?? null);
     const pdfViewerRef = shallowRef<IPrintTestViewer | null>(options.viewer ?? null);
     const getSourcePdfData = vi.fn(async () => options.sourceBytes ?? Uint8Array.of(4, 4));
-    const {getPrintableSourceData, createPrintableSourcePath, createPrintableSourceBlob} = createPrintableSourceDataResolver({
+    const { getPrintableSourceData, createPrintableSourcePath, createPrintableSourceBlob } = createPrintableSourceDataResolver({
         hasPendingUnsavedChanges,
         pdfViewerRef,
         workingCopyPath: shallowRef(WORKING_COPY_REF),
@@ -142,7 +142,7 @@ function createResolverHarness(
                 forceWriterSave: false,
             }),
         },
-        ...(options.runWithDocumentOperationLease ? {runWithDocumentOperationLease: options.runWithDocumentOperationLease} : {}),
+        ...(options.runWithDocumentOperationLease ? { runWithDocumentOperationLease: options.runWithDocumentOperationLease } : {}),
     });
 
     return {
@@ -172,7 +172,7 @@ describe('createPrintableSourceDataResolver', () => {
             }
             const snapshot = bytes.slice();
             return {
-                blob: new Blob([snapshot], {type: 'application/pdf'}),
+                blob: new Blob([snapshot], { type: 'application/pdf' }),
                 assertCurrent: async () => {
                     if (clonedBytesByRef.get(ref) !== bytes) {
                         throw new Error('Stale revision');
@@ -192,12 +192,12 @@ describe('createPrintableSourceDataResolver', () => {
     });
 
     it('retains a detached path until print releases it, without holding the document lease or clearing dirty work', async () => {
-        const controller = createWorkspaceDocumentController({tabId: 'tab-print-path'});
+        const controller = createWorkspaceDocumentController({ tabId: 'tab-print-path' });
         const originalBytes = Uint8Array.of(4, 4);
         const printedBytes = Uint8Array.of(9, 8, 7);
         clonedBytesByRef.set(WORKING_COPY_REF, originalBytes);
         const harness = createResolverHarness({
-            viewer: {runSaveTransaction: async () => createTransactionResult(printedBytes)},
+            viewer: { runSaveTransaction: async () => createTransactionResult(printedBytes) },
             runWithDocumentOperationLease: controller.operationLease.runExclusive,
         });
 
@@ -216,10 +216,10 @@ describe('createPrintableSourceDataResolver', () => {
     it('materializes a dirty document under the document operation lease without acknowledging the frontier', async () => {
         const leaseKinds: TDocumentOperationKind[] = [];
         const commitAnnotationSave = vi.fn();
-        const runSaveTransaction = vi.fn(async () => createTransactionResult(Uint8Array.of(3, 2, 1), {commitAnnotationSave}));
+        const runSaveTransaction = vi.fn(async () => createTransactionResult(Uint8Array.of(3, 2, 1), { commitAnnotationSave }));
         const harness = createResolverHarness({
             dirty: true,
-            viewer: {runSaveTransaction},
+            viewer: { runSaveTransaction },
             runWithDocumentOperationLease: async (kind, operation) => {
                 leaseKinds.push(kind);
                 return operation();
@@ -256,7 +256,7 @@ describe('createPrintableSourceDataResolver', () => {
     });
 
     it('releases the lease when the print transaction fails and keeps the failure visible to the caller', async () => {
-        const controller = createWorkspaceDocumentController({tabId: 'tab-print'});
+        const controller = createWorkspaceDocumentController({ tabId: 'tab-print' });
         const transactionError = new Error('Print materialization failed');
         const runSaveTransaction = vi.fn(async () => {
             throw transactionError;
@@ -264,7 +264,7 @@ describe('createPrintableSourceDataResolver', () => {
         const harness = createResolverHarness({
             dirty: true,
             sourceBytes: Uint8Array.of(4),
-            viewer: {runSaveTransaction},
+            viewer: { runSaveTransaction },
             runWithDocumentOperationLease: controller.operationLease.runExclusive,
         });
 
@@ -281,11 +281,11 @@ describe('createPrintableSourceDataResolver', () => {
     // because the CAS baseline hashes `{id, revision, deleted, pageIndex}` and
     // `acknowledgeSave` only advances `persistedRevision`.
     it('opens the print frontier only after the in-flight save acknowledges, and materializes the acknowledged source', async () => {
-        const controller = createWorkspaceDocumentController({tabId: 'tab-print'});
+        const controller = createWorkspaceDocumentController({ tabId: 'tab-print' });
         const application = new AnnotationApplication('print-frontier-document');
         const note = application.store.createNote({
             kind: 'note',
-            identity: {id: asAnnotationId('print-frontier-note')},
+            identity: { id: asAnnotationId('print-frontier-note') },
             pageIndex: requirePageIndex(0),
             revision: 0,
             persistedRevision: -1,
@@ -308,7 +308,7 @@ describe('createPrintableSourceDataResolver', () => {
         const documentBytes = shallowRef(unsavedSourceBytes);
         const events: string[] = [];
         const materializedPersistedRevisions: number[] = [];
-        const {runSaveTransaction} = usePdfViewerSaveTransaction({
+        const { runSaveTransaction } = usePdfViewerSaveTransaction({
             annotationApplication: shallowRef(application),
             documentRevisionToken: computed(() => PRINT_FRONTIER_REVISION),
         });
@@ -321,9 +321,9 @@ describe('createPrintableSourceDataResolver', () => {
         // Working bytes may still be dirty after their annotation frontier
         // was acknowledged by an in-place page mutation.
         const workingBytesDirty = ref(true);
-        const {getPrintableSourceData} = createPrintableSourceDataResolver({
+        const { getPrintableSourceData } = createPrintableSourceDataResolver({
             hasPendingUnsavedChanges: computed(() => application.store.hasChangesSinceSavedBaseline() || workingBytesDirty.value),
-            pdfViewerRef: shallowRef<IPrintTestViewer | null>({runSaveTransaction: runTransaction}),
+            pdfViewerRef: shallowRef<IPrintTestViewer | null>({ runSaveTransaction: runTransaction }),
             workingCopyPath: shallowRef(WORKING_COPY_REF),
             originalPath: shallowRef(ORIGINAL_REF),
             documentRevisionToken: shallowRef(DOCUMENT_REVISION),
@@ -368,7 +368,7 @@ describe('createPrintableSourceDataResolver', () => {
         await flushPendingWork();
         expect(events).toEqual(['transaction-start:persist', 'transaction-settled:persist']);
         expect(materializedPersistedRevisions).toEqual([]);
-        expect(application.store.get(note.identity.id)).toMatchObject({persistedRevision: -1});
+        expect(application.store.get(note.identity.id)).toMatchObject({ persistedRevision: -1 });
 
         durableWriteCompleted.resolve(undefined);
         await save;
@@ -386,7 +386,7 @@ describe('createPrintableSourceDataResolver', () => {
         // The print materialized the acknowledged frontier and the post-ack
         // source bytes, not the pre-acknowledgement snapshot the save owned.
         expect(materializedPersistedRevisions).toEqual([]);
-        expect(application.store.get(note.identity.id)).toMatchObject({persistedRevision: 0});
+        expect(application.store.get(note.identity.id)).toMatchObject({ persistedRevision: 0 });
         expect(application.store.hasChangesSinceSavedBaseline()).toBe(false);
 
         expect(runTransaction).toHaveBeenCalledTimes(2);
@@ -401,7 +401,7 @@ describe('createPrintableSourceDataResolver', () => {
     });
 
     it('keeps a dirty detached snapshot Blob alive until disposed and cleans it up on cancellation without publishing to the source', async () => {
-        const controller = createWorkspaceDocumentController({tabId: 'tab-dirty-blob'});
+        const controller = createWorkspaceDocumentController({ tabId: 'tab-dirty-blob' });
         const originalBytes = Uint8Array.of(1, 2, 3);
         const dirtyBytes = Uint8Array.of(9, 8, 7, 6);
         clonedBytesByRef.set(WORKING_COPY_REF, originalBytes);
@@ -409,7 +409,7 @@ describe('createPrintableSourceDataResolver', () => {
         const harness = createResolverHarness({
             dirty: true,
             viewer: {
-                runSaveTransaction: async () => createTransactionResult(dirtyBytes, {commitAnnotationSave}),
+                runSaveTransaction: async () => createTransactionResult(dirtyBytes, { commitAnnotationSave }),
             },
             runWithDocumentOperationLease: controller.operationLease.runExclusive,
         });
@@ -438,7 +438,7 @@ describe('createPrintableSourceDataResolver', () => {
                 },
             },
         });
-        await expect(canceledHarness.createPrintableSourceBlob({signal: abortController.signal})).resolves.toBeNull();
+        await expect(canceledHarness.createPrintableSourceBlob({ signal: abortController.signal })).resolves.toBeNull();
         expect(clonedBytesByRef.size).toBe(1);
         expect(clonedBytesByRef.get(WORKING_COPY_REF)).toEqual(originalBytes);
         expect(canceledHarness.hasPendingUnsavedChanges.value).toBe(true);
@@ -446,12 +446,12 @@ describe('createPrintableSourceDataResolver', () => {
 
     it('cancels a clean-source print handoff if a new unsaved annotation arrives before handoff', async () => {
         clonedBytesByRef.set(WORKING_COPY_REF, Uint8Array.of(1, 2, 3));
-        const harness = createResolverHarness({dirty: false});
+        const harness = createResolverHarness({ dirty: false });
         const sourceBlob = await harness.createPrintableSourceBlob();
         expect(sourceBlob).not.toBeNull();
         await expect(sourceBlob!.assertCurrent?.()).resolves.toBeUndefined();
 
         harness.hasPendingUnsavedChanges.value = true;
-        await expect(sourceBlob!.assertCurrent?.()).rejects.toMatchObject({name: 'AbortError'});
+        await expect(sourceBlob!.assertCurrent?.()).rejects.toMatchObject({ name: 'AbortError' });
     });
 });

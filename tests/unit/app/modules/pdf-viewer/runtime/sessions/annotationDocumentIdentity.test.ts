@@ -1,36 +1,36 @@
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import {cast} from '@tests/helpers/cast';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import { cast } from '@tests/helpers/cast';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 // @vitest-environment happy-dom
 
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requirePageNumber, requirePageIndex} from '@contracts/pageNumbers';
-import {requireEpochMs} from '@contracts/timestamps';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {computed, createApp, defineComponent, effectScope, h, nextTick, ref, shallowRef, type Ref} from 'vue';
-import {asAnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import type {IPdfPlacedImageFinalizePayload} from '@app/types/pdfImagePlacement';
-import type {TPdfSource} from '@app/types/pdfUi';
-import type {IDocumentsFileIoCapability} from '@contracts/electronApiDocuments';
-import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { requirePageNumber, requirePageIndex } from '@contracts/pageNumbers';
+import { requireEpochMs } from '@contracts/timestamps';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { computed, createApp, defineComponent, effectScope, h, nextTick, ref, shallowRef, type Ref } from 'vue';
+import { asAnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type { IPdfPlacedImageFinalizePayload } from '@app/types/pdfImagePlacement';
+import type { TPdfSource } from '@app/types/pdfUi';
+import type { IDocumentsFileIoCapability } from '@contracts/electronApiDocuments';
+import type { IDocumentRevisionInfo } from '@contracts/documentRevision';
 import {
     createPdfDocumentAnnotations,
     pdfDocumentAnnotationsKey,
     type TPdfDocumentAnnotations,
 } from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
 
-vi.mock('@app/composables/useFailureToast', () => ({useFailureToast: () => ({presentNoticeToast: vi.fn()})}));
+vi.mock('@app/composables/useFailureToast', () => ({ useFailureToast: () => ({ presentNoticeToast: vi.fn() }) }));
 const revisionRead = vi.fn<IDocumentsFileIoCapability['getDocumentRevision']>();
-const electronApi = createElectronPlatformApiFixture({documentFiles: {getDocumentRevision: revisionRead}});
-vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => electronApi}));
+const electronApi = createElectronPlatformApiFixture({ documentFiles: { getDocumentRevision: revisionRead } });
+vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => electronApi }));
 
-const {createPdfAnnotationSession} = await import('@app/modules/pdf-viewer/runtime/sessions/createPdfAnnotationSession');
+const { createPdfAnnotationSession } = await import('@app/modules/pdf-viewer/runtime/sessions/createPdfAnnotationSession');
 
 const lastModified = 1_735_689_600_000;
 
 function createPick(bytes: Uint8Array<ArrayBuffer>) {
-    return new File([bytes], 'shared-name.pdf', {lastModified});
+    return new File([bytes], 'shared-name.pdf', { lastModified });
 }
 
 const mountedSessions: Array<() => void> = [];
@@ -103,12 +103,12 @@ function mountAnnotationSession(
                         start: 1,
                         end: 1,
                     })),
-                    scale: {effectiveScale: computed(() => 1)},
-                    scroll: {updateVisibleRange: vi.fn()},
-                    singlePageScroll: {scrollToPage: vi.fn()},
+                    scale: { effectiveScale: computed(() => 1) },
+                    scroll: { updateVisibleRange: vi.fn() },
+                    singlePageScroll: { scrollToPage: vi.fn() },
                 },
                 rendering: {
-                    attachAnnotationProjection: vi.fn((options: {annotationProjectionReady: Ref<boolean>}) => {
+                    attachAnnotationProjection: vi.fn((options: { annotationProjectionReady: Ref<boolean> }) => {
                         annotationProjectionReady = options.annotationProjectionReady;
                         return vi.fn();
                     }),
@@ -170,7 +170,7 @@ function mountAnnotationSession(
         src,
         pdfDocument,
         loadDocument: async () => {
-            pdfDocument.value = cast<IPdfDocument>({numPages: 1});
+            pdfDocument.value = cast<IPdfDocument>({ numPages: 1 });
             await nextTick();
         },
         /** The document's summaries, as the sidebar lists them. */
@@ -192,7 +192,7 @@ function mountAnnotationSession(
         ingest: (id: string) =>
             activeSession.annotationApplication.value.store.createTextMarkup({
                 kind: 'text-markup',
-                identity: {id: asAnnotationId(id)},
+                identity: { id: asAnnotationId(id) },
                 pageIndex: requirePageIndex(0),
                 revision: 0,
                 persistedRevision: -1,
@@ -229,8 +229,8 @@ describe('annotation document identity', () => {
                 documentRevisionToken: computed(() => null),
             }),
         )!;
-        const left = mountAnnotationSession({annotations}).session;
-        const right = mountAnnotationSession({annotations}).session;
+        const left = mountAnnotationSession({ annotations }).session;
+        const right = mountAnnotationSession({ annotations }).session;
         const box = left.annotationEditorSurface.createTextBoxAt(
             0,
             {
@@ -239,13 +239,13 @@ describe('annotation document identity', () => {
                 width: 0.2,
                 height: 0.1,
             },
-            {text: 'Saved label'},
+            { text: 'Saved label' },
         );
         annotations.application.value.acknowledgeSave(annotations.application.value.beginSave());
         expect(right.hasCanonicalAnnotationChanges()).toBe(false);
         await left.annotationEditorSurface.beginTextEditing(box.identity.id);
         left.annotationEditorSurface.setTextBoxDraftPending(box.identity.id, 'Latest draft');
-        expect(annotations.application.value.store.get(box.identity.id)).toMatchObject({text: 'Saved label'});
+        expect(annotations.application.value.store.get(box.identity.id)).toMatchObject({ text: 'Saved label' });
         expect(left.hasCanonicalAnnotationChanges()).toBe(true);
         expect(right.hasCanonicalAnnotationChanges()).toBe(true);
         left.annotationEditorSurface.endTextEditing(box.identity.id, {
@@ -269,7 +269,7 @@ describe('annotation document identity', () => {
             },
         });
 
-        harness.pdfDocument.value = cast<IPdfDocument>({numPages: 1});
+        harness.pdfDocument.value = cast<IPdfDocument>({ numPages: 1 });
         await nextTick();
         harness.publishReady();
         expect(revisionRead).toHaveBeenCalledWith(requireDocumentRef('/managed/working.pdf'));
@@ -326,7 +326,7 @@ describe('annotation document identity', () => {
     it('separates picks that share a name, a size and a timestamp', async () => {
         const first = createPick(Uint8Array.of(1, 2, 3, 4));
         const second = createPick(Uint8Array.of(5, 6, 7, 8));
-        const harness = mountAnnotationSession({src: first});
+        const harness = mountAnnotationSession({ src: first });
 
         expect(second).toMatchObject({
             name: first.name,
@@ -376,7 +376,7 @@ function imagePlacement(overrides: Partial<IPdfPlacedImageFinalizePayload> = {})
 
 describe('canonical image placement', () => {
     it('creates and replaces images in the same undo history as unsaved text', async () => {
-        const {session} = mountAnnotationSession();
+        const { session } = mountAnnotationSession();
         const store = session.annotationApplication.value.store;
         const text = session.annotationEditorSurface.createTextBoxAt(
             0,
@@ -386,7 +386,7 @@ describe('canonical image placement', () => {
                 width: 0.2,
                 height: 0.1,
             },
-            {text: 'unsaved text'},
+            { text: 'unsaved text' },
         );
         expect(await session.finalizeImagePlacement(imagePlacement())).toBe(true);
         const image = store.list().find((entity) => entity.kind === 'placed-image')!;
@@ -409,12 +409,12 @@ describe('canonical image placement', () => {
         expect(store.list()).toHaveLength(2);
         expect(store.get(image.identity.id)).toMatchObject({
             rotation: 43,
-            image: {dataBase64: 'BAUG'},
+            image: { dataBase64: 'BAUG' },
         });
         await store.undo();
         expect(store.get(image.identity.id)).toMatchObject({
             rotation: 17,
-            image: {dataBase64: 'AQID'},
+            image: { dataBase64: 'AQID' },
         });
         await store.undo();
         expect(store.list().map((entity) => entity.identity.id)).toEqual([text.identity.id]);
@@ -423,15 +423,15 @@ describe('canonical image placement', () => {
         await store.redo();
         await store.redo();
         await store.redo();
-        expect(store.get(text.identity.id)).toMatchObject({text: 'unsaved text'});
+        expect(store.get(text.identity.id)).toMatchObject({ text: 'unsaved text' });
         expect(store.get(image.identity.id)).toMatchObject({
             rotation: 43,
-            image: {dataBase64: 'BAUG'},
+            image: { dataBase64: 'BAUG' },
         });
     });
 
     it.each([90] as const)('uses the draft coordinate rotation when the current view is %i', async (currentViewRotation) => {
-        const {session, viewRotation} = mountAnnotationSession();
+        const { session, viewRotation } = mountAnnotationSession();
         viewRotation.value = currentViewRotation;
         expect(
             await session.finalizeImagePlacement(
@@ -442,7 +442,7 @@ describe('canonical image placement', () => {
             ),
         ).toBe(true);
         const image = session.annotationApplication.value.store.list()[0];
-        expect(image).toMatchObject({rotation: 295});
+        expect(image).toMatchObject({ rotation: 295 });
         if (image?.kind !== 'placed-image') {
             throw new Error('Missing stamp');
         }
@@ -451,7 +451,7 @@ describe('canonical image placement', () => {
     });
 
     it('does not mutate either document when the session changes during image encoding', async () => {
-        const harness = mountAnnotationSession({workingCopyPath: '/managed/first.pdf'});
+        const harness = mountAnnotationSession({ workingCopyPath: '/managed/first.pdf' });
         const oldStore = harness.session.annotationApplication.value.store;
         const finalization = harness.session.finalizeImagePlacement(imagePlacement());
         harness.workingCopyPath.value = '/managed/second.pdf';
@@ -470,7 +470,7 @@ describe('live canonical text box sidebar drafts', () => {
     };
 
     it('restores recovered inline text as unsaved canonical text available to Save', () => {
-        const source = mountAnnotationSession({src: workingSource});
+        const source = mountAnnotationSession({ src: workingSource });
         const surface = source.session.annotationEditorSurface;
         const entity = surface.createTextBoxAt(
             0,
@@ -480,13 +480,13 @@ describe('live canonical text box sidebar drafts', () => {
                 width: 0.2,
                 height: 0.1,
             },
-            {text: 'Canonical'},
+            { text: 'Canonical' },
         );
         surface.beginTextEditing(entity.identity.id);
         surface.setTextBoxDraftPending(entity.identity.id, 'Completed draft');
 
         const recovery = source.session.captureCanonicalAnnotationRecovery();
-        const restored = mountAnnotationSession({src: workingSource});
+        const restored = mountAnnotationSession({ src: workingSource });
         const restoredSurface = restored.session.annotationEditorSurface;
         restored.session.restoreCanonicalAnnotationRecovery(recovery);
 
@@ -508,7 +508,7 @@ describe('live canonical text box sidebar drafts', () => {
     });
 
     it('projects each input and restores canonical text on cancel without mutating history', () => {
-        const {session, comments} = mountAnnotationSession({src: workingSource});
+        const { session, comments } = mountAnnotationSession({ src: workingSource });
         const surface = session.annotationEditorSurface;
         const entity = surface.createTextBoxAt(
             0,
@@ -518,7 +518,7 @@ describe('live canonical text box sidebar drafts', () => {
                 width: 0.2,
                 height: 0.1,
             },
-            {text: 'Original'},
+            { text: 'Original' },
         );
         surface.beginTextEditing(entity.identity.id);
         const epoch = session.annotationApplication.value.store.mutationEpoch;
@@ -530,14 +530,14 @@ describe('live canonical text box sidebar drafts', () => {
         }
         expect(session.annotationApplication.value.listCommentSummaries()[0]?.text).toBe('Original');
         expect(session.annotationApplication.value.store.mutationEpoch).toBe(epoch);
-        surface.endTextEditing(entity.identity.id, {cancelled: true});
+        surface.endTextEditing(entity.identity.id, { cancelled: true });
         expect(recoveredDrafts()).toEqual([]);
         expect(comments()[0]?.text).toBe('Original');
     });
 
     it('drops a draft when the text box is deleted or the document is replaced', async () => {
-        const harness = mountAnnotationSession({src: workingSource});
-        const {session} = harness;
+        const harness = mountAnnotationSession({ src: workingSource });
+        const { session } = harness;
         await harness.loadDocument();
         const surface = session.annotationEditorSurface;
         const entity = surface.createTextBoxAt(
@@ -548,7 +548,7 @@ describe('live canonical text box sidebar drafts', () => {
                 width: 0.2,
                 height: 0.1,
             },
-            {text: 'Original'},
+            { text: 'Original' },
         );
         surface.setTextBoxDraftPending(entity.identity.id, 'Discarded');
         surface.deleteAnnotation(entity.identity.id);
@@ -562,7 +562,7 @@ describe('live canonical text box sidebar drafts', () => {
     });
 });
 
-const selectionGeometry = vi.hoisted(() => ({resolve: vi.fn()}));
+const selectionGeometry = vi.hoisted(() => ({ resolve: vi.fn() }));
 vi.mock('@app/modules/pdf-viewer/runtime/sessions/resolvePdfAnnotationSelectionGeometry', () => ({
     resolvePdfAnnotationSelectionGeometry: (...args: unknown[]) => selectionGeometry.resolve(...args),
 }));

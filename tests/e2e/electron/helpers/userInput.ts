@@ -1,6 +1,6 @@
-import type {ElementHandle, MouseButton, Page} from 'puppeteer-core';
-import type {TApplicationMenuItemQuery} from '@electron/menu';
-import {activateElectronMenuItem} from '@scripts/electron-run/activateElectronMenuItem';
+import type { ElementHandle, MouseButton, Page } from 'puppeteer-core';
+import type { TApplicationMenuItemQuery } from '@electron/menu';
+import { activateElectronMenuItem } from '@scripts/electron-run/activateElectronMenuItem';
 
 // A person can only click what is on top. `element.click()` inside the page
 // skips hit testing, pointer and mouse-down events, focus changes and the
@@ -259,7 +259,7 @@ function waitForTargetProbe<TResult>(
     deadline: number,
     beforeWheel?: string,
 ) {
-    const options = {timeout: Math.max(1, deadline - Date.now())};
+    const options = { timeout: Math.max(1, deadline - Date.now()) };
     return typeof target === 'string' || !('find' in target)
         ? page.waitForFunction(probe, options, target, beforeWheel)
         : page.waitForFunction(foundTargetExpression(probe, target, beforeWheel), options);
@@ -281,7 +281,7 @@ async function waitForPointerStep(page: Page, target: TClickTarget, deadline: nu
         return step;
     } catch (error) {
         const reason = await evaluateTargetProbe(page, target, describeObstruction).catch(() => 'page unavailable');
-        throw new Error(`A person could not click ${describeTarget(target)}: ${reason}`, {cause: error});
+        throw new Error(`A person could not click ${describeTarget(target)}: ${reason}`, { cause: error });
     }
 }
 
@@ -330,7 +330,7 @@ export async function revealForPointer(page: Page, target: TClickTarget, timeout
             const reason = await evaluateTargetProbe(page, target, describeObstruction).catch(() => 'page unavailable');
             throw new Error(
                 `A person could not scroll ${describeTarget(target)} into view: wheel did not move or settle the target; ${reason}`,
-                {cause: error},
+                { cause: error },
             );
         }
     }
@@ -340,9 +340,9 @@ export async function revealForPointer(page: Page, target: TClickTarget, timeout
 export async function clickAsUser(page: Page, target: TClickTarget, options: IClickAsUserOptions = {}) {
     const point = await revealForPointer(page, target, options.timeoutMs);
     await page.mouse.click(point.x, point.y, {
-        ...(options.button ? {button: options.button} : {}),
-        ...(options.count ? {count: options.count} : {}),
-        ...(options.delay ? {delay: options.delay} : {}),
+        ...(options.button ? { button: options.button } : {}),
+        ...(options.count ? { count: options.count } : {}),
+        ...(options.delay ? { delay: options.delay } : {}),
     });
 }
 
@@ -355,7 +355,7 @@ export async function clickFoundAsUser<TArg>(
     page: Page,
     find: (arg: TArg) => Element | null | undefined,
     arg: TArg,
-    options: IClickAsUserOptions & {description: string},
+    options: IClickAsUserOptions & { description: string },
 ) {
     await clickAsUser(
         page,

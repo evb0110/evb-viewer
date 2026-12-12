@@ -1,11 +1,11 @@
-import {createHash, createHmac} from 'node:crypto';
-import {execFileSync} from 'node:child_process';
-import {gzipSync} from 'node:zlib';
-import {mkdir, mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
+import { createHash, createHmac } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { gzipSync } from 'node:zlib';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {parseEnv} from 'node:util';
-import {pick} from 'es-toolkit';
+import { fileURLToPath } from 'node:url';
+import { parseEnv } from 'node:util';
+import { pick } from 'es-toolkit';
 import * as v from 'valibot';
 import {
     EVB_OCR_MODELS_REF,
@@ -15,13 +15,13 @@ import {
     OCR_LANGUAGE_MODEL_SHA256,
     OCR_MODEL_CODES,
 } from '@contracts/ocrLanguages';
-import {getCliErrorMessage} from './lib/cli-error.mjs';
-import {getWebDeployVendorDependencies} from './check-web-deploy-source.mjs';
-import {acquireProductionDeployLock, shouldCopyPrivateDeployPath} from './deployVercelPrivate.mjs';
-import {promoteCiBrowserWasm} from './promote-ci-browser-wasm.mjs';
-import {assertTransferredWasmOutput} from './wasm-transfer.mjs';
-import {BROWSER_WASM_CONTENT_DIRECTORY, BROWSER_WASM_IMMUTABLE_CACHE, readStagedBrowserWasmCohorts} from './stage-browser-wasm.mjs';
-import {resolveViewerAppVersion} from './lib/release-version.mjs';
+import { getCliErrorMessage } from './lib/cli-error.mjs';
+import { getWebDeployVendorDependencies } from './check-web-deploy-source.mjs';
+import { acquireProductionDeployLock, shouldCopyPrivateDeployPath } from './deployVercelPrivate.mjs';
+import { promoteCiBrowserWasm } from './promote-ci-browser-wasm.mjs';
+import { assertTransferredWasmOutput } from './wasm-transfer.mjs';
+import { BROWSER_WASM_CONTENT_DIRECTORY, BROWSER_WASM_IMMUTABLE_CACHE, readStagedBrowserWasmCohorts } from './stage-browser-wasm.mjs';
+import { resolveViewerAppVersion } from './lib/release-version.mjs';
 
 interface IS3RequestOptions {
     body?: string | Buffer<ArrayBuffer>;
@@ -60,7 +60,7 @@ export async function batches<TInput, TOutput>(
     const limit = Math.max(1, Math.min(concurrency, items.length));
     const output = new Array<TOutput>(items.length);
     let nextIndex = 0;
-    const failure: {error: unknown; hasError: boolean} = {
+    const failure: { error: unknown; hasError: boolean } = {
         error: undefined,
         hasError: false,
     };
@@ -84,7 +84,7 @@ export async function batches<TInput, TOutput>(
         }
     }
 
-    await Promise.all(Array.from({length: limit}, () => worker()));
+    await Promise.all(Array.from({ length: limit }, () => worker()));
     if (failure.hasError) {
         throw failure.error;
     }
@@ -100,7 +100,7 @@ function storage(credentials: NodeJS.ProcessEnv) {
     return async (
         method: 'GET' | 'HEAD' | 'PUT' | 'DELETE',
         key: string,
-        {body = '', headers = {}, query = ''}: IS3RequestOptions = {},
+        { body = '', headers = {}, query = '' }: IS3RequestOptions = {},
     ) => {
         const uri = `/${key.split('/').map(encodeURIComponent).join('/')}`;
         const timestamp = new Date().toISOString().replace(/[:-]|\.\d{3}/gu, '');
@@ -148,7 +148,7 @@ function storage(credentials: NodeJS.ProcessEnv) {
 async function sanitizeSource(source: string) {
     const vendors = getWebDeployVendorDependencies(source);
     async function visit(directory: string): Promise<void> {
-        for (const entry of await readdir(directory, {withFileTypes: true})) {
+        for (const entry of await readdir(directory, { withFileTypes: true })) {
             const name = path.join(directory, entry.name);
             if (entry.isDirectory()) {
                 await visit(name);
@@ -164,7 +164,10 @@ async function sanitizeSource(source: string) {
     }
     await visit(source);
     const manifestPath = path.join(source, 'package.json');
-    const manifest = v.parse(v.looseObject({scripts: v.record(v.string(), v.string())}), JSON.parse(await readFile(manifestPath, 'utf8')));
+    const manifest = v.parse(
+        v.looseObject({ scripts: v.record(v.string(), v.string()) }),
+        JSON.parse(await readFile(manifestPath, 'utf8')),
+    );
     delete manifest.scripts.prepare;
     await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
     const registry = path.join(source, 'packages/contracts/ocrLanguages.ts');
@@ -214,8 +217,8 @@ const revalidate = 'no-cache, max-age=0, must-revalidate';
 export function mirrorWasmKeys(root: string) {
     return new Set(
         readStagedBrowserWasmCohorts(root)
-            .filter(({mirror}) => mirror)
-            .flatMap(({members}) => members.map(({key}) => key)),
+            .filter(({ mirror }) => mirror)
+            .flatMap(({ members }) => members.map(({ key }) => key)),
     );
 }
 
@@ -231,7 +234,7 @@ function mirrorObjectHeaders(key: string, immutable = isImmutableBuildKey(key)) 
     return {
         'content-type': contentType(key),
         'cache-control': immutable ? BROWSER_WASM_IMMUTABLE_CACHE : revalidate,
-        ...(encoding ? {'content-encoding': encoding} : {}),
+        ...(encoding ? { 'content-encoding': encoding } : {}),
     };
 }
 
@@ -241,7 +244,7 @@ function mirrorObjectHeaders(key: string, immutable = isImmutableBuildKey(key)) 
  * hashed bundles.
  */
 export function publicVerificationAssets<TAsset extends Pick<IAsset, 'key'>>(assets: readonly TAsset[]) {
-    return assets.filter(({key}) => isImmutableBuildKey(key) || key.endsWith('.wasm'));
+    return assets.filter(({ key }) => isImmutableBuildKey(key) || key.endsWith('.wasm'));
 }
 
 /**
@@ -266,11 +269,11 @@ export async function publishBuild<TAsset extends Pick<IAsset, 'key'>>(
     }
     const files = assets.filter((asset) => asset !== index);
     await batches(
-        files.filter(({key}) => isImmutableBuildKey(key)),
+        files.filter(({ key }) => isImmutableBuildKey(key)),
         upload,
     );
     await batches(
-        files.filter(({key}) => !isImmutableBuildKey(key)),
+        files.filter(({ key }) => !isImmutableBuildKey(key)),
         upload,
     );
     await batches(publicVerificationAssets(files), verify);
@@ -297,7 +300,7 @@ async function publicBytes(url: string) {
 const assetDigest = v.pipe(v.string(), v.regex(/^[a-f0-9]{64}$/u));
 const receiptSchema = v.object({
     index_sha256: assetDigest,
-    dependencies: v.array(v.object({key: v.string(), sha256: assetDigest})),
+    dependencies: v.array(v.object({ key: v.string(), sha256: assetDigest })),
 });
 
 function indexSnapshotKey(sha256: string) {
@@ -323,24 +326,24 @@ export function createMirrorPublisher(s3: ReturnType<typeof storage>, bucket: st
     const verify = async (asset: Pick<IAsset, 'key' | 'sha256'>) =>
         verifyBytes(await publicResponse(`${url}/${asset.key === 'index.html' ? '' : asset.key}`), asset, isImmutableBuildKey(asset.key));
 
-    const put = async ({key, body, sha256}: IAsset, immutable = isImmutableBuildKey(key)) => {
+    const put = async ({ key, body, sha256 }: IAsset, immutable = isImmutableBuildKey(key)) => {
         const headers = mirrorObjectHeaders(key, immutable);
         const objectKey = `${bucket}/${key}`;
         if (immutable) {
             const existing = await s3('GET', objectKey);
             if (existing.ok) {
-                await verifyBytes(existing, {key, sha256}, true);
+                await verifyBytes(existing, { key, sha256 }, true);
                 return;
             }
             await existing.body?.cancel();
         }
         const response = await s3('PUT', objectKey, {
-            body: storedEncoding(key) ? gzipSync(body, {level: 9}) : body,
+            body: storedEncoding(key) ? gzipSync(body, { level: 9 }) : body,
             headers: {
                 ...headers,
                 'x-amz-acl': 'public-read',
                 'x-amz-meta-sha256': sha256,
-                ...(immutable ? {'if-none-match': '*'} : {}),
+                ...(immutable ? { 'if-none-match': '*' } : {}),
             },
         });
         await response.body?.cancel();
@@ -350,7 +353,7 @@ export function createMirrorPublisher(s3: ReturnType<typeof storage>, bucket: st
                 await occupied.body?.cancel();
                 throw new Error(`Immutable PUT conflicted and the object is missing: ${key}`);
             }
-            await verifyBytes(occupied, {key, sha256}, true);
+            await verifyBytes(occupied, { key, sha256 }, true);
         } else if (!response.ok) {
             throw new Error(`Upload failed: ${key}`);
         }
@@ -363,7 +366,7 @@ export function createMirrorPublisher(s3: ReturnType<typeof storage>, bucket: st
         } catch (error) {
             try {
                 if (previous) {
-                    const prior = {key: 'index.html', body: previous, sha256: digest(previous)};
+                    const prior = { key: 'index.html', body: previous, sha256: digest(previous) };
                     await put(prior);
                     await verify(prior);
                 } else {
@@ -372,7 +375,7 @@ export function createMirrorPublisher(s3: ReturnType<typeof storage>, bucket: st
             } catch (restoreError) {
                 throw new Error(
                     `Index update failed: ${getCliErrorMessage(error)}. Restoration failed: ${getCliErrorMessage(restoreError)}.`,
-                    {cause: error},
+                    { cause: error },
                 );
             }
             throw error;
@@ -387,19 +390,19 @@ export function createMirrorPublisher(s3: ReturnType<typeof storage>, bucket: st
             const previous = await get('index.html');
             const previousSha256 = previous ? digest(previous) : null;
             if (previous && previousSha256) {
-                await put({key: indexSnapshotKey(previousSha256), body: previous, sha256: previousSha256}, true);
+                await put({ key: indexSnapshotKey(previousSha256), body: previous, sha256: previousSha256 }, true);
             }
-            await put({...index, key: indexSnapshotKey(index.sha256)}, true);
+            await put({ ...index, key: indexSnapshotKey(index.sha256) }, true);
             const receipt = Buffer.from(
                 JSON.stringify({
                     ...metadata,
                     index_sha256: index.sha256,
                     previous_index_sha256: previousSha256,
-                    dependencies: dependencies.map(({key, sha256}) => ({key, sha256})).sort((a, b) => a.key.localeCompare(b.key)),
+                    dependencies: dependencies.map(({ key, sha256 }) => ({ key, sha256 })).sort((a, b) => a.key.localeCompare(b.key)),
                 }),
             );
             const receiptSha256 = digest(receipt);
-            await put({key: `mirror-cohorts/${receiptSha256}.json`, body: receipt, sha256: receiptSha256}, true);
+            await put({ key: `mirror-cohorts/${receiptSha256}.json`, body: receipt, sha256: receiptSha256 }, true);
             await switchIndex(index, previous);
             return receiptSha256;
         },
@@ -408,13 +411,13 @@ export function createMirrorPublisher(s3: ReturnType<typeof storage>, bucket: st
             if (!receipt || digest(receipt) !== receiptSha256) {
                 throw new Error('Mirror rollback receipt is missing or corrupt.');
             }
-            const {index_sha256: sha256, dependencies} = v.parse(receiptSchema, JSON.parse(receipt.toString()));
+            const { index_sha256: sha256, dependencies } = v.parse(receiptSchema, JSON.parse(receipt.toString()));
             const body = await get(indexSnapshotKey(sha256));
             if (!body || digest(body) !== sha256) {
                 throw new Error('Mirror rollback index is missing or corrupt.');
             }
             await batches(dependencies, verify);
-            await switchIndex({key: 'index.html', body, sha256}, await get('index.html'));
+            await switchIndex({ key: 'index.html', body, sha256 }, await get('index.html'));
         },
     };
 }
@@ -451,10 +454,10 @@ async function deploy() {
     });
     const url = `https://${bucket}.website.yandexcloud.net`;
     const publisher = createMirrorPublisher(s3, bucket, url);
-    const releaseLock = await acquireProductionDeployLock({env: process.env, projectId: `yandex:${bucket}`});
+    const releaseLock = await acquireProductionDeployLock({ env: process.env, projectId: `yandex:${bucket}` });
     async function readMirrorIdentity() {
         const manifest = await publisher.get('mirror-manifest.json');
-        if (!manifest || v.parse(v.object({bucket: v.string()}), JSON.parse(manifest.toString())).bucket !== bucket) {
+        if (!manifest || v.parse(v.object({ bucket: v.string() }), JSON.parse(manifest.toString())).bucket !== bucket) {
             throw new Error('Existing bucket is not a Viewer mirror; refusing to change it.');
         }
         return manifest;
@@ -476,7 +479,7 @@ async function deploy() {
     const sha = command('git', ['rev-parse', 'HEAD']);
     const version = resolveViewerAppVersion(projectRoot);
     const scratchParent = path.join(projectRoot, '.devkit');
-    await mkdir(scratchParent, {recursive: true});
+    await mkdir(scratchParent, { recursive: true });
     const scratch = await mkdtemp(path.join(scratchParent, 'yandex-build-'));
     try {
         const archive = path.join(scratch, 'source.tar');
@@ -485,7 +488,7 @@ async function deploy() {
         command('git', ['archive', '--output', archive, sha]);
         command('tar', ['-xf', archive, '-C', source]);
         await sanitizeSource(source);
-        const {producer} = await promoteCiBrowserWasm(projectRoot, source);
+        const { producer } = await promoteCiBrowserWasm(projectRoot, source);
         const env: NodeJS.ProcessEnv = {
             ...pick(process.env, [
                 'PATH',
@@ -544,7 +547,7 @@ async function deploy() {
         const output = path.join(source, '.vercel/output');
         assertTransferredWasmOutput(source, path.join(output, 'static'));
         const config = v.parse(
-            v.object({routes: v.array(v.object({headers: v.optional(v.record(v.string(), v.string()))}))}),
+            v.object({ routes: v.array(v.object({ headers: v.optional(v.record(v.string(), v.string())) })) }),
             JSON.parse(await readFile(path.join(output, 'config.json'), 'utf8')),
         );
         const security = config.routes.find((route) => route.headers?.['Content-Security-Policy'])?.headers;
@@ -564,7 +567,7 @@ async function deploy() {
         const engineKeys = mirrorWasmKeys(source);
         const assets: IAsset[] = [];
         async function collect(directory: string, prefix = ''): Promise<void> {
-            for (const entry of await readdir(directory, {withFileTypes: true})) {
+            for (const entry of await readdir(directory, { withFileTypes: true })) {
                 const key = `${prefix}${entry.name}`;
                 const name = path.join(directory, entry.name);
                 if (entry.isDirectory()) {
@@ -621,7 +624,7 @@ async function deploy() {
             await s3('PUT', bucket, {
                 query: 'website=',
                 body: xml,
-                headers: {'content-type': 'application/xml'},
+                headers: { 'content-type': 'application/xml' },
             })
         ).body?.cancel();
         await batches(modelData, async (model) => {
@@ -637,7 +640,7 @@ async function deploy() {
             if (body.length !== model.bytes || digest(body) !== model.sha256) {
                 throw new Error(`OCR model integrity mismatch: ${model.key}`);
             }
-            await publisher.put({...model, body}, true);
+            await publisher.put({ ...model, body }, true);
         });
         const metadata = {
             bucket,
@@ -653,13 +656,13 @@ async function deploy() {
             verify: publisher.verify,
             publishIndex: async (index) => {
                 const previousManifest = await readMirrorIdentity();
-                const body = Buffer.from(`${JSON.stringify({...metadata, published_at: new Date().toISOString()}, null, 2)}\n`);
-                await publisher.put({key: 'mirror-manifest.json', body, sha256: digest(body)});
+                const body = Buffer.from(`${JSON.stringify({ ...metadata, published_at: new Date().toISOString() }, null, 2)}\n`);
+                await publisher.put({ key: 'mirror-manifest.json', body, sha256: digest(body) });
                 try {
                     const receipt = await publisher.publishIndex(index, publicVerificationAssets(assets), metadata);
                     console.log(`Yandex rollback receipt: ${receipt}`);
                 } catch (error) {
-                    await publisher.put({key: 'mirror-manifest.json', body: previousManifest, sha256: digest(previousManifest)});
+                    await publisher.put({ key: 'mirror-manifest.json', body: previousManifest, sha256: digest(previousManifest) });
                     throw error;
                 }
             },

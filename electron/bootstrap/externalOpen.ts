@@ -1,10 +1,10 @@
-import {isSupportedOpenPath} from '@electron/utils/documentFileTypes';
-import type {ILogger} from '@electron/utils/createLogger';
-import {access} from 'fs/promises';
-import {isAbsolute, resolve} from 'path';
-import {fileURLToPath} from 'url';
-import {uniq} from 'es-toolkit/array';
-import {getErrorMessage} from '@electron/utils/error';
+import { isSupportedOpenPath } from '@electron/utils/documentFileTypes';
+import type { ILogger } from '@electron/utils/createLogger';
+import { access } from 'fs/promises';
+import { isAbsolute, resolve } from 'path';
+import { fileURLToPath } from 'url';
+import { uniq } from 'es-toolkit/array';
+import { getErrorMessage } from '@electron/utils/error';
 
 const EXTERNAL_OPEN_SINGLETON_BATCH_WINDOW_MS = 100;
 const EXTERNAL_OPEN_MULTI_PATH_BATCH_WINDOW_MS = 800;
@@ -38,7 +38,7 @@ interface ICreateExternalOpenManagerOptions {
 }
 
 type TExternalOpenBatchPhase =
-    | {type: 'idle'}
+    | { type: 'idle' }
     | {
           type: 'singleton';
           deadline: number;
@@ -111,7 +111,7 @@ async function checkPathsExistInOrder(
         }
     }
 
-    await Promise.all(Array.from({length: limit}, () => runWorker()));
+    await Promise.all(Array.from({ length: limit }, () => runWorker()));
     return results;
 }
 
@@ -125,7 +125,7 @@ function normalizeExternalOpenPath(filePath: string) {
     return isAbsolute(filePath) ? filePath : resolve(filePath);
 }
 
-export function createMacOpenFileRouter(options: {logger: ILogger}) {
+export function createMacOpenFileRouter(options: { logger: ILogger }) {
     const pendingPaths: string[] = [];
     let externalOpenManager: IExternalOpenManagerSink | null = null;
 
@@ -137,13 +137,13 @@ export function createMacOpenFileRouter(options: {logger: ILogger}) {
         }
 
         if (!isSupportedOpenPath(normalizedPath)) {
-            options.logger.warn('Ignoring unsupported macOS open-file path', {normalizedPath});
+            options.logger.warn('Ignoring unsupported macOS open-file path', { normalizedPath });
             return;
         }
 
         if (!externalOpenManager) {
             pendingPaths.push(normalizedPath);
-            options.logger.debug('Buffered macOS open-file path before external open manager initialization', {normalizedPath});
+            options.logger.debug('Buffered macOS open-file path before external open manager initialization', { normalizedPath });
             return;
         }
 
@@ -159,7 +159,7 @@ export function createMacOpenFileRouter(options: {logger: ILogger}) {
         }
 
         const bufferedPaths = pendingPaths.splice(0, pendingPaths.length);
-        options.logger.info('Flushing early macOS open-file paths', {pathCount: bufferedPaths.length});
+        options.logger.info('Flushing early macOS open-file paths', { pathCount: bufferedPaths.length });
         externalOpenManager.queueOpenRequest(bufferedPaths);
         externalOpenManager.requestMainWindowForExternalOpen();
     }
@@ -178,7 +178,7 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
     let disposed = false;
     let flushPendingFilesTimer: ReturnType<typeof setTimeout> | null = null;
     let retryPendingFilesTimer: ReturnType<typeof setTimeout> | null = null;
-    let batchPhase: TExternalOpenBatchPhase = {type: 'idle'};
+    let batchPhase: TExternalOpenBatchPhase = { type: 'idle' };
     let externalOpenBootstrapReady = false;
     let ensureWindowForExternalOpenPromise: Promise<void> | null = null;
     let hasHandledInitialExternalOpenDispatch = false;
@@ -257,7 +257,7 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
         for (let index = 0; index < normalizedPaths.length; index += 1) {
             const normalizedPath = normalizedPaths[index]!;
             if (!supportedFlags[index]) {
-                options.logger.warn('Ignoring unsupported external open path', {source, normalizedPath});
+                options.logger.warn('Ignoring unsupported external open path', { source, normalizedPath });
                 settledPaths.push(normalizedPath);
                 continue;
             }
@@ -278,7 +278,7 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
             }
             settledPaths.push(normalizedPath);
             if (status === 'missing') {
-                options.logger.warn('Ignoring missing external open path', {source, normalizedPath});
+                options.logger.warn('Ignoring missing external open path', { source, normalizedPath });
                 continue;
             }
             validPaths.push(normalizedPath);
@@ -340,7 +340,7 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
         }
 
         if (coalescedCount > 0) {
-            options.logger.debug('Coalesced duplicate external open paths', {coalescedCount});
+            options.logger.debug('Coalesced duplicate external open paths', { coalescedCount });
         }
         if (droppedCount > 0) {
             options.logger.warn('External open queue exceeded its limit and dropped the oldest paths', {
@@ -445,7 +445,7 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
         return startupEmptyClaimGracePromise;
     }
 
-    async function claimPendingOpenPaths(claimOptions?: {shouldCommit?: () => boolean}) {
+    async function claimPendingOpenPaths(claimOptions?: { shouldCommit?: () => boolean }) {
         await waitForStartupExternalOpenGraceIfEmpty();
         if (claimOptions?.shouldCommit && !claimOptions.shouldCommit()) {
             return [];
@@ -518,13 +518,13 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
             enqueueExternalOpenPath(path);
         }
         scheduleFlushPendingFiles();
-        options.logger.warn('Requeued failed startup external open paths', {pathCount: normalizedFailedPaths.length});
+        options.logger.warn('Requeued failed startup external open paths', { pathCount: normalizedFailedPaths.length });
     }
 
     function queueOpenRequestFromArgs(args: string[], workingDirectory: string) {
         const parsedPaths = collectSupportedPathsFromArgs(args).map((filePath) => resolve(workingDirectory, filePath));
         if (parsedPaths.length > 0) {
-            options.logger.info('Parsed external open paths', {pathCount: parsedPaths.length, paths: parsedPaths});
+            options.logger.info('Parsed external open paths', { pathCount: parsedPaths.length, paths: parsedPaths });
         }
         queueOpenRequest(parsedPaths);
     }
@@ -580,7 +580,7 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
                         code: 'MAIN_EXTERNAL_OPEN_FAILED',
                         cause: error,
                     },
-                    {errorMessage: getErrorMessage(error)},
+                    { errorMessage: getErrorMessage(error) },
                 );
             } finally {
                 ensureWindowForExternalOpenPromise = null;
@@ -593,7 +593,7 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
             clearTimeout(flushPendingFilesTimer);
             flushPendingFilesTimer = null;
         }
-        batchPhase = {type: 'idle'};
+        batchPhase = { type: 'idle' };
 
         if (disposed || pendingExternalOpenPaths.length === 0) {
             clearRetryPendingFilesTimer();
@@ -630,7 +630,7 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
                 return;
             }
 
-            options.logger.info('Flushing batched external open paths', {pathCount: paths.length});
+            options.logger.info('Flushing batched external open paths', { pathCount: paths.length });
             const dispatched = options.dispatchOpenPaths(paths);
             if (!dispatched) {
                 dispatchFailureCount += 1;
@@ -744,7 +744,7 @@ export function createExternalOpenManager(options: ICreateExternalOpenManagerOpt
         }
         clearRetryPendingFilesTimer();
         finishStartupEmptyClaimGrace();
-        batchPhase = {type: 'idle'};
+        batchPhase = { type: 'idle' };
     }
 
     function dispose() {

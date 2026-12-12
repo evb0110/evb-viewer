@@ -1,22 +1,22 @@
-import {getErrorMessage} from '@contracts/getErrorMessage';
+import { getErrorMessage } from '@contracts/getErrorMessage';
 import assert from 'node:assert/strict';
-import {existsSync, readFileSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {pathToFileURL} from 'node:url';
-import type {ConsoleMessage, Page} from 'puppeteer-core';
-import {delay} from 'es-toolkit/promise';
-import {evaluateInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {callWorkspaceCommand, getWorkspaceToolbarSnapshot} from '@tests/e2e/electron/helpers/workspaceExpose';
-import {sessionLogFilePath} from '@scripts/electron-run/electronRunSessionPaths';
-import {toPdfNavLogEntries, toPdfRenderTraceEntries} from '@scripts/diagnostics/pdfTraceEntryGuards';
-import {type IPdfDiagnosticsContext, runPdfDiagnosticScenario} from '@scripts/diagnostics/runPdfDiagnosticScenario';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import type { ConsoleMessage, Page } from 'puppeteer-core';
+import { delay } from 'es-toolkit/promise';
+import { evaluateInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import { callWorkspaceCommand, getWorkspaceToolbarSnapshot } from '@tests/e2e/electron/helpers/workspaceExpose';
+import { sessionLogFilePath } from '@scripts/electron-run/electronRunSessionPaths';
+import { toPdfNavLogEntries, toPdfRenderTraceEntries } from '@scripts/diagnostics/pdfTraceEntryGuards';
+import { type IPdfDiagnosticsContext, runPdfDiagnosticScenario } from '@scripts/diagnostics/runPdfDiagnosticScenario';
 import {
     installCommittedSurfaceSampler,
     stopCommittedSurfaceSampler,
     summarizeCommittedSurfaceTiming,
 } from '@tests/e2e/electron/helpers/viewerCommittedSurfaceContract';
-import {summarizeArnoldOpenTrace} from '@scripts/diagnostics/summarizeArnoldOpenTrace';
-export {summarizeArnoldOpenTrace} from '@scripts/diagnostics/summarizeArnoldOpenTrace';
+import { summarizeArnoldOpenTrace } from '@scripts/diagnostics/summarizeArnoldOpenTrace';
+export { summarizeArnoldOpenTrace } from '@scripts/diagnostics/summarizeArnoldOpenTrace';
 
 const TARGET_PDF_PATH = process.env.EVB_E2E_ARNOLD_PDF_PATH?.length
     ? process.env.EVB_E2E_ARNOLD_PDF_PATH
@@ -192,7 +192,7 @@ async function serializeConsoleMessage(message: ConsoleMessage, startedAtMs: num
                 try {
                     return await handle.jsonValue();
                 } catch (error) {
-                    return {unserializable: getErrorMessage(error)};
+                    return { unserializable: getErrorMessage(error) };
                 }
             }),
     );
@@ -285,7 +285,7 @@ function formatConsoleEntry(entry: IConsoleLogEntry) {
 
 async function promoteDiagnosticConsoleWarnings(page: Page) {
     await evaluateInPage(page, () => {
-        const diagnosticWindow = window as Window & {__diagnosticWarnAsWarn?: boolean};
+        const diagnosticWindow = window as Window & { __diagnosticWarnAsWarn?: boolean };
         diagnosticWindow.__diagnosticWarnAsWarn = true;
     });
 }
@@ -293,7 +293,7 @@ async function promoteDiagnosticConsoleWarnings(page: Page) {
 async function waitForStableWorkspace(page: Page) {
     await page.waitForFunction(
         () => {
-            const diagnosticWindow = window as Window & {__openFileDirect?: unknown};
+            const diagnosticWindow = window as Window & { __openFileDirect?: unknown };
             const host = document.querySelector<HTMLElement>('.workspace-host');
             const hostRect = host?.getBoundingClientRect();
             return (
@@ -306,7 +306,7 @@ async function waitForStableWorkspace(page: Page) {
                 Boolean(hostRect && hostRect.width > 100 && hostRect.height > 100)
             );
         },
-        {timeout: 30_000},
+        { timeout: 30_000 },
     );
     await delay(1_000);
 }
@@ -349,7 +349,7 @@ async function openPathDirectWithRetry(page: Page, pdfPath: string, progress: IO
     let lastError: string | undefined;
 
     while (Date.now() - startedAtMs < timeoutMs) {
-        const attempt: IOpenAttempt = {startedAtMs: Date.now() - startedAtMs};
+        const attempt: IOpenAttempt = { startedAtMs: Date.now() - startedAtMs };
         progress.attempts.push(attempt);
         try {
             const opened = await openPathDirectOnce(page, pdfPath);
@@ -397,7 +397,7 @@ async function collectOpenSnapshot(page: Page, label: string, startedAtMs: numbe
     const rawSnapshot: unknown = await evaluateInPage(
         page,
         (snapshotLabel: string, nodeStartedAtMs: number) => {
-            const diagnosticWindow = window as Window & {__arnoldDiagnosticOpenResult?: unknown};
+            const diagnosticWindow = window as Window & { __arnoldDiagnosticOpenResult?: unknown };
 
             const rectSnapshot = (element: Element | null) => {
                 if (!element) {
@@ -481,7 +481,7 @@ async function collectOpenSnapshot(page: Page, label: string, startedAtMs: numbe
                     const sampleCanvas = document.createElement('canvas');
                     sampleCanvas.width = sampleSize;
                     sampleCanvas.height = sampleSize;
-                    const sampleContext = sampleCanvas.getContext('2d', {willReadFrequently: true});
+                    const sampleContext = sampleCanvas.getContext('2d', { willReadFrequently: true });
                     if (!sampleContext) {
                         result.error = 'bounded sample canvas context unavailable';
                         return result;
@@ -628,7 +628,7 @@ async function collectOpenSnapshot(page: Page, label: string, startedAtMs: numbe
     );
     const snapshot = rawSnapshot as TArnoldSnapshotWithoutToolbar;
     const toolbarSampleStartedAtMs = Date.now() - startedAtMs;
-    const rawToolbarSnapshot: unknown = await getWorkspaceToolbarSnapshot(page, {requireVisible: true});
+    const rawToolbarSnapshot: unknown = await getWorkspaceToolbarSnapshot(page, { requireVisible: true });
     const toolbarSampleFinishedAtMs = Date.now() - startedAtMs;
     const toolbarSnapshot = rawToolbarSnapshot;
     return {
@@ -919,7 +919,7 @@ async function scrollActiveViewer(page: Page) {
 
         const beforeScrollTop = scroller.scrollTop;
         scroller.scrollTop = beforeScrollTop + 96;
-        scroller.dispatchEvent(new Event('scroll', {bubbles: true}));
+        scroller.dispatchEvent(new Event('scroll', { bubbles: true }));
         window.dispatchEvent(new Event('scroll'));
         return {
             scrolled: true,
@@ -938,7 +938,7 @@ async function collectHighZoomEvidence(page: Page): Promise<IHighZoomEvidence> {
             const viewer = document.querySelector<HTMLElement>('.editor-pane.is-active #pdf-viewer');
             return Boolean(viewer && viewer.scrollWidth > viewer.clientWidth + 20);
         },
-        {timeout: 10_000},
+        { timeout: 10_000 },
     );
     return evaluateInPage(page, () => {
         const viewer = document.querySelector<HTMLElement>('.editor-pane.is-active #pdf-viewer');
@@ -950,7 +950,7 @@ async function collectHighZoomEvidence(page: Page): Promise<IHighZoomEvidence> {
         const hostRect = host?.getBoundingClientRect() ?? null;
         const viewerScrollLeftBefore = viewer.scrollLeft;
         viewer.scrollLeft = Math.min(viewer.scrollWidth - viewer.clientWidth, viewerScrollLeftBefore + 96);
-        viewer.dispatchEvent(new Event('scroll', {bubbles: true}));
+        viewer.dispatchEvent(new Event('scroll', { bubbles: true }));
         return {
             bodyHorizontalOverflow: Math.max(0, document.body.scrollWidth - document.body.clientWidth),
             documentHorizontalOverflow: Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth),
@@ -987,7 +987,7 @@ export const arnoldPdfOpenScenario = {
     prepare: (context: IPdfDiagnosticsContext) => installConsoleCollector(context.page),
     afterDiagnosticsEnabled: async (context: IPdfDiagnosticsContext) => promoteDiagnosticConsoleWarnings(context.page),
     run: async (context: IPdfDiagnosticsContext, consoleCollector: IConsoleCollector) => {
-        const {page, session} = context;
+        const { page, session } = context;
         await waitForStableWorkspace(page);
         await installCommittedSurfaceSampler(page);
         const diagnosticStartedAtMs = Date.now();
@@ -1064,7 +1064,7 @@ export const arnoldPdfOpenScenario = {
     },
     cleanup: async (context: IPdfDiagnosticsContext, consoleCollector: IConsoleCollector) => {
         await evaluateInPage(context.page, () => {
-            delete (window as Window & {__diagnosticWarnAsWarn?: boolean}).__diagnosticWarnAsWarn;
+            delete (window as Window & { __diagnosticWarnAsWarn?: boolean }).__diagnosticWarnAsWarn;
         }).catch(() => {});
         await stopCommittedSurfaceSampler(context.page).catch(() => ({
             errors: [],

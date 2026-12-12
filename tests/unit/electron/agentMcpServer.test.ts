@@ -1,19 +1,19 @@
-import {requireDocumentInstanceId} from '@contracts/documentInstanceId';
-import {ref} from 'vue';
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {createDocumentAgentBookmarks} from '@app/modules/workspace-shell/agent/createDocumentAgentBookmarks';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createServer} from 'node:net';
-import {request as createHttpRequest} from 'node:http';
-import {join} from 'node:path';
-import {tmpdir} from 'node:os';
-import {rm} from 'node:fs/promises';
-import type {IAgentWorkspaceSnapshot, TAgentCommand} from '@contracts/agent';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requirePaneId} from '@contracts/editorPanes';
-import {requireIsoTimestamp} from '@contracts/timestamps';
-import {requireTabId} from '@contracts/windowTabs';
+import { requireDocumentInstanceId } from '@contracts/documentInstanceId';
+import { ref } from 'vue';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { createDocumentAgentBookmarks } from '@app/modules/workspace-shell/agent/createDocumentAgentBookmarks';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createServer } from 'node:net';
+import { request as createHttpRequest } from 'node:http';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { rm } from 'node:fs/promises';
+import type { IAgentWorkspaceSnapshot, TAgentCommand } from '@contracts/agent';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requirePaneId } from '@contracts/editorPanes';
+import { requireIsoTimestamp } from '@contracts/timestamps';
+import { requireTabId } from '@contracts/windowTabs';
 import {
     allocateAssistantTurnGeneration,
     clearAssistantMcpSessionScope,
@@ -21,11 +21,11 @@ import {
     setActiveAssistantMcpSessionScope,
     setAssistantTurnSuccessorListener,
 } from '@electron/features/agent/assistantMcpSessionScope';
-import {requestAgentCommand, requestAgentWorkspaceSnapshot} from '@electron/features/agent/workspaceBridge';
-import {getWindowByIdFromRegistry} from '@electron/window/registry';
-import {requireSessionId} from '@contracts/shared';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {ASSISTANT_MCP_TOKEN_ENV} from '@electron/features/agent/codexAssistantConfig';
+import { requestAgentCommand, requestAgentWorkspaceSnapshot } from '@electron/features/agent/workspaceBridge';
+import { getWindowByIdFromRegistry } from '@electron/window/registry';
+import { requireSessionId } from '@contracts/shared';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { ASSISTANT_MCP_TOKEN_ENV } from '@electron/features/agent/codexAssistantConfig';
 import {
     getLocalMcpCodexRegistrationTransport,
     getLocalMcpSetupSnippets,
@@ -52,7 +52,7 @@ vi.mock('electron', () => ({
         getVersion: () => 'test',
         isPackaged: false,
     },
-    BrowserWindow: {getFocusedWindow: () => null},
+    BrowserWindow: { getFocusedWindow: () => null },
 }));
 
 vi.mock('@electron/window/registry', () => ({
@@ -74,19 +74,19 @@ const mocks = vi.hoisted(() => ({
     },
 }));
 
-vi.mock('@electron/utils/createLogger', () => ({createLogger: () => mocks.logger}));
+vi.mock('@electron/utils/createLogger', () => ({ createLogger: () => mocks.logger }));
 
-const lazyCopy = vi.hoisted(() => ({entered: () => {}}));
+const lazyCopy = vi.hoisted(() => ({ entered: () => {} }));
 
 vi.mock('@electron/file-access/documentStore', async (importOriginal) => ({
     ...(await importOriginal<Record<string, unknown>>()),
     findWorkingCopyPathByOriginalPath: () => '/tmp/lazy.pdf',
     getWorkingCopyBackingEntry: () => ({}),
     // Materialization completes only when the caller aborts, so a lost signal stalls the test.
-    ensureWorkingCopyMaterialized: (_path: string, {signal}: {signal?: AbortSignal}) =>
+    ensureWorkingCopyMaterialized: (_path: string, { signal }: { signal?: AbortSignal }) =>
         new Promise((_resolve, reject) => {
             lazyCopy.entered();
-            signal?.addEventListener('abort', () => reject(signal.reason), {once: true});
+            signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
         }),
 }));
 
@@ -213,8 +213,8 @@ function createOptions() {
             port: 38672,
         },
         getWorkspaceSnapshot: vi.fn(async (_windowId?: number) => workspaceSnapshot),
-        runCommand: vi.fn(async (_command: TAgentCommand, _windowId?: number): Promise<Record<string, unknown>> => ({ok: true})),
-        inspectDocumentText: vi.fn(async ({tab}: IAgentDocumentTextOperationInput<Record<never, never>>) => ({
+        runCommand: vi.fn(async (_command: TAgentCommand, _windowId?: number): Promise<Record<string, unknown>> => ({ ok: true })),
+        inspectDocumentText: vi.fn(async ({ tab }: IAgentDocumentTextOperationInput<Record<never, never>>) => ({
             tabId: tab.tabId,
             textStatus: {
                 status: 'complete',
@@ -226,7 +226,7 @@ function createOptions() {
             },
             recommendations: [],
         })),
-        searchDocument: vi.fn(async ({tab, options}: IAgentDocumentTextOperationInput<IAgentDocumentSearchOptions>) => ({
+        searchDocument: vi.fn(async ({ tab, options }: IAgentDocumentTextOperationInput<IAgentDocumentSearchOptions>) => ({
             tabId: tab.tabId,
             query: options.query,
             results: [
@@ -249,7 +249,7 @@ function createOptions() {
             totalAvailableResults: 1,
             truncated: false,
         })),
-        readDocumentPages: vi.fn(async ({tab, options}: IAgentDocumentTextOperationInput<IAgentDocumentPageReadOptions>) => ({
+        readDocumentPages: vi.fn(async ({ tab, options }: IAgentDocumentTextOperationInput<IAgentDocumentPageReadOptions>) => ({
             tabId: tab.tabId,
             pageCount: 25,
             pages: options.pages.map((page) => ({
@@ -271,7 +271,7 @@ function request(options: TMcpOptions, method: string, params?: Record<string, u
             jsonrpc: '2.0',
             id,
             method,
-            ...(params === undefined ? {} : {params}),
+            ...(params === undefined ? {} : { params }),
         },
         options,
     );
@@ -295,7 +295,7 @@ function runAction(options: TMcpOptions, id: string, input?: Record<string, unkn
         'evb_run_action',
         {
             id,
-            ...(input === undefined ? {} : {input}),
+            ...(input === undefined ? {} : { input }),
             ...extras,
         },
         id,
@@ -310,9 +310,9 @@ describe('processMcpRequest', () => {
     it.each([
         {
             id: 'annotation.create_text_markup',
-            alias: {query: 'Heading'},
-            primary: {text: 'Heading'},
-            missing: {page: 1},
+            alias: { query: 'Heading' },
+            primary: { text: 'Heading' },
+            missing: { page: 1 },
         },
         {
             id: 'annotation.create_shape',
@@ -335,7 +335,7 @@ describe('processMcpRequest', () => {
                 y: 0.2,
             },
         },
-    ])('accepts alias-only $id inputs while refusing missing selectors and unknown fields', async ({id, alias, primary, missing}) => {
+    ])('accepts alias-only $id inputs while refusing missing selectors and unknown fields', async ({ id, alias, primary, missing }) => {
         const options = createOptions();
         options.runCommand.mockImplementation(async (command) => {
             if (command.name !== 'run_action') {
@@ -348,7 +348,7 @@ describe('processMcpRequest', () => {
             };
         });
         for (const input of [alias, primary]) {
-            const response = await runAction(options, id, input, {dryRun: true});
+            const response = await runAction(options, id, input, { dryRun: true });
             expect(response?.error).toBeUndefined();
             expect(response?.result).toMatchObject({
                 structuredContent: {
@@ -366,17 +366,17 @@ describe('processMcpRequest', () => {
                 unexpected: true,
             },
         ]) {
-            const response = await runAction(options, id, input, {dryRun: true});
+            const response = await runAction(options, id, input, { dryRun: true });
             expect(response?.result).toMatchObject({
                 isError: true,
-                structuredContent: {message: expect.stringContaining('did not match its advertised schema')},
+                structuredContent: { message: expect.stringContaining('did not match its advertised schema') },
             });
         }
     });
 
     it.each(['direct', 'wrapped'])('refuses insertion placement fields in %s bookmark updates while preserving additions', async (form) => {
         const options = createOptions();
-        for (const placement of [{parentPath: [0]}, {index: 0}]) {
+        for (const placement of [{ parentPath: [0] }, { index: 0 }]) {
             const entry = {
                 title: 'Renamed',
                 ...placement,
@@ -394,7 +394,7 @@ describe('processMcpRequest', () => {
             const response = await runAction(options, 'bookmarks.update', input);
             expect(response?.result).toMatchObject({
                 isError: true,
-                structuredContent: {message: expect.stringContaining('did not match its advertised schema')},
+                structuredContent: { message: expect.stringContaining('did not match its advertised schema') },
             });
         }
         const update =
@@ -405,7 +405,7 @@ describe('processMcpRequest', () => {
                   }
                 : {
                       path: [1],
-                      bookmark: {title: 'Renamed'},
+                      bookmark: { title: 'Renamed' },
                   };
         for (const [id, input] of [
             ['bookmarks.update', update],
@@ -431,7 +431,7 @@ describe('processMcpRequest', () => {
             ],
         ] as const) {
             const response = await runAction(options, id, input);
-            expect(response?.result).toMatchObject({structuredContent: {ok: true}});
+            expect(response?.result).toMatchObject({ structuredContent: { ok: true } });
             expect(response?.result).not.toHaveProperty('isError', true);
         }
     });
@@ -488,7 +488,7 @@ describe('processMcpRequest', () => {
     });
 
     it('keeps an unbound partial HTTP request unbound when a turn starts', async () => {
-        const {descriptor, token} = await startEmbeddedMcpServer();
+        const { descriptor, token } = await startEmbeddedMcpServer();
         const body = JSON.stringify({
             jsonrpc: '2.0',
             id: 1,
@@ -535,7 +535,7 @@ describe('processMcpRequest', () => {
             documentRef: requireDocumentRef('/tmp/Grammar.pdf'),
             documentIdentity: null,
         });
-        vi.mocked(getWindowByIdFromRegistry).mockReturnValue({id: 42} as never);
+        vi.mocked(getWindowByIdFromRegistry).mockReturnValue({ id: 42 } as never);
         vi.mocked(requestAgentWorkspaceSnapshot).mockResolvedValue(workspaceSnapshot);
         req.end(body.slice(1));
         expect(await response.promise).toContain('No active assistant turn');
@@ -579,7 +579,7 @@ describe('processMcpRequest', () => {
             });
             return true;
         });
-        vi.mocked(getWindowByIdFromRegistry).mockReturnValue({id: 42} as never);
+        vi.mocked(getWindowByIdFromRegistry).mockReturnValue({ id: 42 } as never);
         let saved = false;
         vi.mocked(requestAgentWorkspaceSnapshot).mockImplementation(async () => ({
             ...workspaceSnapshot,
@@ -598,9 +598,9 @@ describe('processMcpRequest', () => {
                 commandTarget: next,
                 documentIdentity: null,
             });
-            return {ok: true};
+            return { ok: true };
         });
-        const {descriptor, token} = await startEmbeddedMcpServer();
+        const { descriptor, token } = await startEmbeddedMcpServer();
         const response = await fetch(descriptor.url, {
             method: 'POST',
             headers: {
@@ -614,7 +614,7 @@ describe('processMcpRequest', () => {
                     method: 'tools/call',
                     params: {
                         name: 'evb_run_action',
-                        arguments: {id: 'file.save'},
+                        arguments: { id: 'file.save' },
                     },
                 },
                 {
@@ -694,7 +694,7 @@ describe('processMcpRequest', () => {
         const tokenB = issueAssistantMcpToken(bindingB.sessionKey);
         setActiveAssistantMcpSessionScope(bindingA);
         setActiveAssistantMcpSessionScope(bindingB);
-        vi.mocked(getWindowByIdFromRegistry).mockReturnValue({id: 42} as never);
+        vi.mocked(getWindowByIdFromRegistry).mockReturnValue({ id: 42 } as never);
         vi.mocked(requestAgentWorkspaceSnapshot).mockResolvedValue(twoTabSnapshot);
         vi.mocked(requestAgentCommand).mockResolvedValue({
             activeTabId: tabB.tabId,
@@ -702,7 +702,7 @@ describe('processMcpRequest', () => {
             ranges: [],
         });
 
-        const {descriptor} = await startEmbeddedMcpServer();
+        const { descriptor } = await startEmbeddedMcpServer();
         const post = async (token: string, body: unknown) => {
             const response = await fetch(descriptor.url, {
                 method: 'POST',
@@ -720,12 +720,12 @@ describe('processMcpRequest', () => {
             jsonrpc: '2.0',
             id: 1,
             method: 'tools/call',
-            params: {name: 'evb_workspace_snapshot', arguments: {}},
+            params: { name: 'evb_workspace_snapshot', arguments: {} },
         });
         expect(snapshotA.result.structuredContent.activeTabId).toBe('tab-1');
-        expect(snapshotA.result.structuredContent.tabs.map((t: {tabId: string}) => t.tabId)).toEqual(['tab-1']);
+        expect(snapshotA.result.structuredContent.tabs.map((t: { tabId: string }) => t.tabId)).toEqual(['tab-1']);
 
-        const resourcesA = await post(tokenA, {jsonrpc: '2.0', id: 2, method: 'resources/list'});
+        const resourcesA = await post(tokenA, { jsonrpc: '2.0', id: 2, method: 'resources/list' });
         expect(JSON.stringify(resourcesA.result.resources)).toContain('tab-1');
         expect(JSON.stringify(resourcesA.result.resources)).not.toContain('tab-2');
 
@@ -734,7 +734,7 @@ describe('processMcpRequest', () => {
             jsonrpc: '2.0',
             id: 3,
             method: 'tools/call',
-            params: {name: 'evb_read_resource', arguments: {uri: 'evb://document/tab-1/page-labels'}},
+            params: { name: 'evb_read_resource', arguments: { uri: 'evb://document/tab-1/page-labels' } },
         });
         expect(labelsA.result.isError).not.toBe(true);
         expect(labelsA.result.structuredContent.contents[0].text).not.toContain('tab-2');
@@ -745,7 +745,7 @@ describe('processMcpRequest', () => {
             jsonrpc: '2.0',
             id: 4,
             method: 'tools/call',
-            params: {name: 'evb_read_resource', arguments: {uri: 'evb://document/tab-2/page-labels'}},
+            params: { name: 'evb_read_resource', arguments: { uri: 'evb://document/tab-2/page-labels' } },
         });
         expect(foreignRead.result.isError).toBe(true);
         expect(requestAgentCommand).not.toHaveBeenCalled();
@@ -755,16 +755,16 @@ describe('processMcpRequest', () => {
             jsonrpc: '2.0',
             id: 5,
             method: 'tools/call',
-            params: {name: 'evb_workspace_snapshot', arguments: {}},
+            params: { name: 'evb_workspace_snapshot', arguments: {} },
         });
         expect(snapshotB.result.structuredContent.activeTabId).toBe('tab-2');
-        expect(snapshotB.result.structuredContent.tabs.map((t: {tabId: string}) => t.tabId)).toEqual(['tab-2']);
+        expect(snapshotB.result.structuredContent.tabs.map((t: { tabId: string }) => t.tabId)).toEqual(['tab-2']);
     });
 
     it('builds authenticated external MCP setup snippets through the stdio proxy transport', async () => {
         vi.stubEnv(ASSISTANT_MCP_TOKEN_ENV, '');
 
-        const {descriptor, launchConfig, token} = await getLocalMcpCodexRegistrationTransport();
+        const { descriptor, launchConfig, token } = await getLocalMcpCodexRegistrationTransport();
         const snippets = await getLocalMcpSetupSnippets();
         const cursorConfig = JSON.parse(snippets.cursor) as {
             mcpServers: Record<
@@ -804,7 +804,7 @@ describe('processMcpRequest', () => {
             callerKind: 'external' as const,
         };
 
-        const initialized = await request(options, 'initialize', {protocolVersion: '2025-11-25'}, 1);
+        const initialized = await request(options, 'initialize', { protocolVersion: '2025-11-25' }, 1);
         const tools = await request(options, 'tools/list', undefined, 2);
 
         expect(JSON.stringify(initialized?.result)).toContain(
@@ -822,12 +822,12 @@ describe('processMcpRequest', () => {
     it('lists capabilities compactly by default and keeps schemas behind full detail or describe', async () => {
         const options = createOptions();
 
-        const compactResponse = await callTool(options, 'evb_list_capabilities', {domain: 'file'});
+        const compactResponse = await callTool(options, 'evb_list_capabilities', { domain: 'file' });
         const fullResponse = await callTool(options, 'evb_list_capabilities', {
             domain: 'file',
             detail: 'full',
         });
-        const describeResponse = await callTool(options, 'evb_describe_capability', {id: 'file.repair_save'});
+        const describeResponse = await callTool(options, 'evb_describe_capability', { id: 'file.repair_save' });
 
         expect(compactResponse?.result).toMatchObject({
             structuredContent: {
@@ -853,7 +853,7 @@ describe('processMcpRequest', () => {
                 capabilities: expect.arrayContaining([
                     expect.objectContaining({
                         id: 'file.repair_save',
-                        inputSchema: expect.objectContaining({additionalProperties: false}),
+                        inputSchema: expect.objectContaining({ additionalProperties: false }),
                     }),
                 ]),
             },
@@ -862,7 +862,7 @@ describe('processMcpRequest', () => {
             structuredContent: {
                 capability: expect.objectContaining({
                     id: 'file.repair_save',
-                    inputSchema: expect.objectContaining({additionalProperties: false}),
+                    inputSchema: expect.objectContaining({ additionalProperties: false }),
                 }),
             },
         });
@@ -872,15 +872,15 @@ describe('processMcpRequest', () => {
         const options = createOptions();
 
         const compactResponse = await callTool(options, 'evb_list_capabilities');
-        const describeAliasResponse = await callTool(options, 'evb_describe_capability', {id: 'page_numbering.preview'});
-        await runAction(options, 'annotation.set_tool', {tool: 'highlight'});
+        const describeAliasResponse = await callTool(options, 'evb_describe_capability', { id: 'page_numbering.preview' });
+        await runAction(options, 'annotation.set_tool', { tool: 'highlight' });
 
         expect(JSON.stringify(compactResponse?.result)).not.toContain('page_numbering.preview');
         expect(JSON.stringify(compactResponse?.result)).not.toContain('annotation.set_tool');
         expect(describeAliasResponse?.result).toMatchObject({
             structuredContent: {
                 requestedId: 'page_numbering.preview',
-                capability: expect.objectContaining({id: 'page_labels.preview'}),
+                capability: expect.objectContaining({ id: 'page_labels.preview' }),
             },
         });
         expect(options.runCommand).toHaveBeenCalledWith(
@@ -888,7 +888,7 @@ describe('processMcpRequest', () => {
                 name: 'run_action',
                 arguments: {
                     id: 'annotation.select_tool',
-                    input: {tool: 'highlight'},
+                    input: { tool: 'highlight' },
                 },
             },
             undefined,
@@ -909,7 +909,7 @@ describe('processMcpRequest', () => {
                 text: 'broken plural',
                 markup: 'underline',
             },
-            {tabId: 'tab-1'},
+            { tabId: 'tab-1' },
         );
 
         expect(response?.error).toBeUndefined();
@@ -965,23 +965,23 @@ describe('processMcpRequest', () => {
                     other.currentPage = command.arguments.page;
                 }
             }
-            return {ok: true};
+            return { ok: true };
         });
         const target = {
             tabId: 'tab-2',
-            ...(id === 'view.go_to_page' ? {page: 9} : {}),
+            ...(id === 'view.go_to_page' ? { page: 9 } : {}),
         };
         const response = await runAction(
             options,
             id,
             {
-                ...(id === 'view.go_to_page' ? {page: 9} : {}),
-                ...(nested ? {tabId: 'tab-2'} : {}),
+                ...(id === 'view.go_to_page' ? { page: 9 } : {}),
+                ...(nested ? { tabId: 'tab-2' } : {}),
             },
             {
                 windowId: 42,
                 dryRun: true,
-                ...(nested ? {} : {tabId: 'tab-2'}),
+                ...(nested ? {} : { tabId: 'tab-2' }),
             },
         );
         expect(response?.result).toMatchObject({
@@ -990,14 +990,14 @@ describe('processMcpRequest', () => {
                 dryRun: true,
                 wouldRun: true,
                 targetTabId: 'tab-2',
-                ...(id === 'view.go_to_page' ? {page: 9} : {}),
+                ...(id === 'view.go_to_page' ? { page: 9 } : {}),
             },
         });
         expect(snapshot.activeTabId).toBe('tab-1');
         expect(other.currentPage).toBe(5);
         expect(options.runCommand).not.toHaveBeenCalled();
 
-        const actual = await runAction(options, id, target, {windowId: 42});
+        const actual = await runAction(options, id, target, { windowId: 42 });
         expect(actual?.result).not.toHaveProperty('isError', true);
         expect(snapshot.activeTabId).toBe('tab-2');
         expect(other.currentPage).toBe(id === 'view.go_to_page' ? 9 : 5);
@@ -1020,7 +1020,7 @@ describe('processMcpRequest', () => {
             ...args,
             dryRun: true,
         });
-        expect(response?.result).toMatchObject({isError: true});
+        expect(response?.result).toMatchObject({ isError: true });
         expect(options.runCommand).not.toHaveBeenCalled();
     });
 
@@ -1030,7 +1030,7 @@ describe('processMcpRequest', () => {
         const writeResponse = await callTool(options, 'evb_read_action', {
             tabId: 'tab-1',
             id: 'bookmarks.apply_plan',
-            input: {entries: []},
+            input: { entries: [] },
         });
         const destructiveResponse = await callTool(options, 'evb_read_action', {
             tabId: 'tab-1',
@@ -1043,11 +1043,11 @@ describe('processMcpRequest', () => {
 
         expect(writeResponse?.result).toMatchObject({
             isError: true,
-            structuredContent: {message: 'Capability bookmarks.apply_plan is write; use evb_run_action for non-read capabilities.'},
+            structuredContent: { message: 'Capability bookmarks.apply_plan is write; use evb_run_action for non-read capabilities.' },
         });
         expect(destructiveResponse?.result).toMatchObject({
             isError: true,
-            structuredContent: {message: 'Capability bookmarks.delete is destructive; use evb_run_action for non-read capabilities.'},
+            structuredContent: { message: 'Capability bookmarks.delete is destructive; use evb_run_action for non-read capabilities.' },
         });
         expect(options.runCommand).not.toHaveBeenCalled();
     });
@@ -1072,7 +1072,7 @@ describe('processMcpRequest', () => {
                 page: 4,
                 region: 'top',
             },
-            {tabId: 'tab-1'},
+            { tabId: 'tab-1' },
         );
 
         expectStructuredCloneable(response);
@@ -1117,11 +1117,11 @@ describe('processMcpRequest', () => {
     });
 
     it('agent Cancel releases a wait for a lazily backed copy before it materializes', async () => {
-        const {searchAgentDocument} = await import('@electron/features/agent/documentText');
+        const { searchAgentDocument } = await import('@electron/features/agent/documentText');
         const entered = Promise.withResolvers<undefined>();
         lazyCopy.entered = () => entered.resolve(undefined);
         const controller = new AbortController();
-        const window = {webContents: {id: 7}} as never;
+        const window = { webContents: { id: 7 } } as never;
         const input = {
             tab: {
                 kind: 'pdf',
@@ -1130,7 +1130,7 @@ describe('processMcpRequest', () => {
                 originalPath: '/tmp/lazy.pdf',
                 totalPages: 1,
             },
-            options: {query: 'needle'},
+            options: { query: 'needle' },
         } as never;
         let settled = false;
         let rejected = false;
@@ -1163,7 +1163,7 @@ describe('processMcpRequest', () => {
         expect(options.readDocumentPages).toHaveBeenCalledWith(
             {
                 tab: workspaceSnapshot.tabs[0],
-                options: {pages: Array.from({length: 25}, (_value, index) => index + 1)},
+                options: { pages: Array.from({ length: 25 }, (_value, index) => index + 1) },
             },
             undefined,
         );
@@ -1189,8 +1189,8 @@ describe('processMcpRequest', () => {
         expect(response?.result).not.toHaveProperty('isError', true);
         expect(options.readDocumentPages).toHaveBeenCalledWith(
             {
-                tab: expect.objectContaining({totalPages: 1000}),
-                options: {pages: Array.from({length: 50}, (_value, index) => index + 1)},
+                tab: expect.objectContaining({ totalPages: 1000 }),
+                options: { pages: Array.from({ length: 50 }, (_value, index) => index + 1) },
             },
             undefined,
         );
@@ -1205,7 +1205,7 @@ describe('processMcpRequest', () => {
                 nextEndPage: 1000,
             },
         });
-        expect((response?.result as {structuredContent?: Record<string, unknown>}).structuredContent).not.toHaveProperty('nextPages');
+        expect((response?.result as { structuredContent?: Record<string, unknown> }).structuredContent).not.toHaveProperty('nextPages');
     });
 
     it('batches sparse document.read_pages and evb_read_document_pages requests over 50 pages and supports follow-up continuation', async () => {
@@ -1219,7 +1219,7 @@ describe('processMcpRequest', () => {
                 },
             ],
         });
-        const firstFifty = Array.from({length: 50}, (_value, index) => index + 1);
+        const firstFifty = Array.from({ length: 50 }, (_value, index) => index + 1);
         const tailPages = [370, 371, 372, 373, 374, 378, 379, 380];
 
         const firstBatch = await callTool(options, 'evb_read_action', {
@@ -1234,7 +1234,7 @@ describe('processMcpRequest', () => {
         expect(options.readDocumentPages).toHaveBeenNthCalledWith(
             1,
             {
-                tab: expect.objectContaining({totalPages: 380}),
+                tab: expect.objectContaining({ totalPages: 380 }),
                 options: {
                     pages: firstFifty,
                     maxCharsPerPage: 6000,
@@ -1253,7 +1253,7 @@ describe('processMcpRequest', () => {
             },
         });
 
-        const nextPages = (firstBatch?.result as {structuredContent?: {nextPages?: number[]}}).structuredContent?.nextPages;
+        const nextPages = (firstBatch?.result as { structuredContent?: { nextPages?: number[] } }).structuredContent?.nextPages;
         const secondBatch = await callTool(options, 'evb_read_document_pages', {
             pages: nextPages,
             maxCharsPerPage: 6000,
@@ -1263,7 +1263,7 @@ describe('processMcpRequest', () => {
         expect(options.readDocumentPages).toHaveBeenNthCalledWith(
             2,
             {
-                tab: expect.objectContaining({totalPages: 380}),
+                tab: expect.objectContaining({ totalPages: 380 }),
                 options: {
                     pages: tailPages,
                     maxCharsPerPage: 6000,
@@ -1294,16 +1294,16 @@ describe('processMcpRequest', () => {
             ],
         });
 
-        const sparsePages = Array.from({length: 120}, (_value, index) => index * 2 + 1);
+        const sparsePages = Array.from({ length: 120 }, (_value, index) => index * 2 + 1);
         const collectedSparse: number[] = [];
-        let sparseArgs: Record<string, unknown> = {pages: sparsePages};
+        let sparseArgs: Record<string, unknown> = { pages: sparsePages };
         for (let batch = 0; batch < 3; batch += 1) {
             const response = await callTool(options, 'evb_read_document_pages', sparseArgs);
             expect(response?.result).not.toHaveProperty('isError', true);
             const structured = (
                 response?.result as {
                     structuredContent: {
-                        pages: Array<{page: number}>;
+                        pages: Array<{ page: number }>;
                         truncated: boolean;
                         remainingPageCount: number;
                         nextPages?: number[];
@@ -1316,7 +1316,7 @@ describe('processMcpRequest', () => {
             if (batch < 2) {
                 expect(structured.truncated).toBe(true);
                 expect(structured.nextPages).toHaveLength(120 - (batch + 1) * 50);
-                sparseArgs = {pages: structured.nextPages};
+                sparseArgs = { pages: structured.nextPages };
             } else {
                 expect(structured.truncated).toBe(false);
                 expect(structured.remainingPageCount).toBe(0);
@@ -1339,7 +1339,7 @@ describe('processMcpRequest', () => {
             const structured = (
                 response?.result as {
                     structuredContent: {
-                        pages: Array<{page: number}>;
+                        pages: Array<{ page: number }>;
                         truncated: boolean;
                         remainingPageCount: number;
                         nextPages?: number[];
@@ -1364,7 +1364,7 @@ describe('processMcpRequest', () => {
                 expect(structured.remainingPageCount).toBe(0);
             }
         }
-        expect(collectedMixed).toEqual([...Array.from({length: 120}, (_value, index) => index + 1), 300]);
+        expect(collectedMixed).toEqual([...Array.from({ length: 120 }, (_value, index) => index + 1), 300]);
     });
 
     it('uses range continuation for large contiguous page lists and falls back to page 1 when currentPage is null', async () => {
@@ -1382,7 +1382,7 @@ describe('processMcpRequest', () => {
 
         const largeList = await callTool(options, 'evb_read_action', {
             id: 'document.read_pages',
-            input: {pages: Array.from({length: 120}, (_value, index) => index + 1)},
+            input: { pages: Array.from({ length: 120 }, (_value, index) => index + 1) },
         });
         expect(largeList?.result).toMatchObject({
             structuredContent: {
@@ -1402,8 +1402,8 @@ describe('processMcpRequest', () => {
         expect(fallbackRead?.result).not.toHaveProperty('isError', true);
         expect(options.readDocumentPages).toHaveBeenLastCalledWith(
             {
-                tab: expect.objectContaining({currentPage: null, totalPages: 200}),
-                options: {pages: [1]},
+                tab: expect.objectContaining({ currentPage: null, totalPages: 200 }),
+                options: { pages: [1] },
             },
             undefined,
         );
@@ -1433,10 +1433,10 @@ describe('processMcpRequest', () => {
         expect(options.searchDocument).toHaveBeenNthCalledWith(
             1,
             {
-                tab: expect.objectContaining({totalPages: 380}),
+                tab: expect.objectContaining({ totalPages: 380 }),
                 options: {
                     query: 'Grammar',
-                    pages: Array.from({length: 100}, (_value, index) => index + 1),
+                    pages: Array.from({ length: 100 }, (_value, index) => index + 1),
                 },
             },
             undefined,
@@ -1451,8 +1451,8 @@ describe('processMcpRequest', () => {
         expect(options.searchDocument).toHaveBeenNthCalledWith(
             2,
             {
-                tab: expect.objectContaining({totalPages: 380}),
-                options: {query: 'Grammar'},
+                tab: expect.objectContaining({ totalPages: 380 }),
+                options: { query: 'Grammar' },
             },
             undefined,
         );
@@ -1475,10 +1475,10 @@ describe('processMcpRequest', () => {
         expect(options.searchDocument).toHaveBeenNthCalledWith(
             3,
             {
-                tab: expect.objectContaining({totalPages: 2400}),
+                tab: expect.objectContaining({ totalPages: 2400 }),
                 options: {
                     query: 'Grammar',
-                    pages: Array.from({length: 2001}, (_value, index) => index + 1),
+                    pages: Array.from({ length: 2001 }, (_value, index) => index + 1),
                 },
             },
             undefined,
@@ -1503,7 +1503,7 @@ describe('processMcpRequest', () => {
         });
         expect(oversizedSubset?.result).toMatchObject({
             isError: true,
-            structuredContent: {message: expect.stringContaining('maximum is 50000 pages')},
+            structuredContent: { message: expect.stringContaining('maximum is 50000 pages') },
         });
     });
 
@@ -1511,7 +1511,9 @@ describe('processMcpRequest', () => {
         const options = createOptions();
         const tools = await request(options, 'tools/list', undefined, 99);
         const readActionTool = (
-            tools?.result as {tools?: Array<{name: string; inputSchema?: {oneOf?: Array<{properties?: {id?: {const?: string}}}>}}>}
+            tools?.result as {
+                tools?: Array<{ name: string; inputSchema?: { oneOf?: Array<{ properties?: { id?: { const?: string } } }> } }>;
+            }
         ).tools?.find((tool) => tool.name === 'evb_read_action');
         const advertisedIds = (readActionTool?.inputSchema?.oneOf ?? [])
             .map((branch) => branch.properties?.id?.const)
@@ -1532,11 +1534,11 @@ describe('processMcpRequest', () => {
             const response = await callTool(options, 'evb_read_action', {
                 id,
                 windowId: 42,
-                input: id === 'document.search' ? {query: 'Grammar'} : {},
+                input: id === 'document.search' ? { query: 'Grammar' } : {},
             });
 
             expect(response?.error).toBeUndefined();
-            expect(response?.result).toMatchObject({structuredContent: {tabId: 'tab-1'}});
+            expect(response?.result).toMatchObject({ structuredContent: { tabId: 'tab-1' } });
             expect(response?.result).not.toHaveProperty('isError', true);
             expect(options.getWorkspaceSnapshot).toHaveBeenCalledWith(42);
             expect(options.getWorkspaceSnapshot).not.toHaveBeenCalledWith(undefined);
@@ -1567,7 +1569,7 @@ describe('processMcpRequest', () => {
             uri,
             windowId: 42,
         });
-        expect(action?.result).toMatchObject({structuredContent: metadata});
+        expect(action?.result).toMatchObject({ structuredContent: metadata });
         expect(action?.result).toMatchObject({
             content: [
                 {
@@ -1600,7 +1602,7 @@ describe('processMcpRequest', () => {
     it('keeps a metadata command scope rejection in the tool error result', async () => {
         const options = createOptions();
         options.runCommand.mockRejectedValue(new Error('Document revision changed before execution.'));
-        const response = await callTool(options, 'evb_read_action', {id: 'bookmarks.read'});
+        const response = await callTool(options, 'evb_read_action', { id: 'bookmarks.read' });
         expect(response?.result).toMatchObject({
             isError: true,
             structuredContent: {
@@ -1672,13 +1674,13 @@ describe('processMcpRequest', () => {
                 getDefaultTabId: () => requireTabId('tab-1'),
             },
             'evb_search_document',
-            {query: 'Heading'},
+            { query: 'Heading' },
         );
 
         expect(response?.result).not.toHaveProperty('isError', true);
         expect(options.searchDocument).toHaveBeenCalledWith(
             expect.objectContaining({
-                tab: expect.objectContaining({tabId: 'tab-1'}),
+                tab: expect.objectContaining({ tabId: 'tab-1' }),
             }),
             undefined,
         );
@@ -1706,24 +1708,24 @@ describe('processMcpRequest', () => {
     it('rejects empty page lists, invalid or over-cap OCR language requests, and nested bookmark placement fields', async () => {
         const options = createOptions();
         for (const [id, input] of [
-            ['document.search', {query: 'Heading', pages: []}],
-            ['document.read_pages', {pages: []}],
-            ['ocr.start', {languages: []}],
-            ['ocr.start', {languages: ['hebx']}],
-            ['ocr.start', {languages: ['hebx', 'eng']}],
-            ['ocr.start', {languages: ['eng', 'eng']}],
-            ['ocr.start', {languages: ['eng', 'rus', 'ell', 'heb', 'deu']}],
-            ['bookmarks.add', {bookmark: {title: 'Ch 1', index: 0}}],
-            ['bookmarks.add', {bookmark: {title: 'Ch 1', parentPath: [0]}}],
+            ['document.search', { query: 'Heading', pages: [] }],
+            ['document.read_pages', { pages: [] }],
+            ['ocr.start', { languages: [] }],
+            ['ocr.start', { languages: ['hebx'] }],
+            ['ocr.start', { languages: ['hebx', 'eng'] }],
+            ['ocr.start', { languages: ['eng', 'eng'] }],
+            ['ocr.start', { languages: ['eng', 'rus', 'ell', 'heb', 'deu'] }],
+            ['bookmarks.add', { bookmark: { title: 'Ch 1', index: 0 } }],
+            ['bookmarks.add', { bookmark: { title: 'Ch 1', parentPath: [0] } }],
         ] as const) {
             const response = await runAction(options, id, input as Record<string, unknown>);
             expect(response?.result).toMatchObject({
                 isError: true,
-                structuredContent: {message: expect.stringContaining('did not match its advertised schema')},
+                structuredContent: { message: expect.stringContaining('did not match its advertised schema') },
             });
         }
 
-        const multilingualResponse = await runAction(options, 'ocr.start', {languages: ['heb', 'eng', 'ell', 'rus']});
+        const multilingualResponse = await runAction(options, 'ocr.start', { languages: ['heb', 'eng', 'ell', 'rus'] });
         expect(multilingualResponse?.result).not.toHaveProperty('isError', true);
     });
 });
@@ -1748,7 +1750,7 @@ describe('bookmark and destructive writes in YOLO mode', () => {
             getBookmarksRevision: () => bookmarksRevision,
             totalPages: ref(3),
             t: (key) => key,
-            handleBookmarksChange: ({bookmarks}) => {
+            handleBookmarksChange: ({ bookmarks }) => {
                 bookmarkItems.value = [...bookmarks];
                 bookmarksRevision += 1;
             },
@@ -1758,7 +1760,7 @@ describe('bookmark and destructive writes in YOLO mode', () => {
             if (command.name !== 'run_action') {
                 throw new Error('Unexpected command');
             }
-            const {id, input = {}, dryRun} = command.arguments;
+            const { id, input = {}, dryRun } = command.arguments;
             if (dryRun) {
                 return {
                     id,
@@ -1766,30 +1768,30 @@ describe('bookmark and destructive writes in YOLO mode', () => {
                 };
             }
             if (id === 'bookmarks.set_tree') {
-                return {...owner.setAgentBookmarkTree(input, id)};
+                return { ...owner.setAgentBookmarkTree(input, id) };
             }
             if (id === 'bookmarks.apply_plan') {
-                return {...owner.applyAgentBookmarkPlan(input, id)};
+                return { ...owner.applyAgentBookmarkPlan(input, id) };
             }
             if (id === 'bookmarks.update') {
-                return {...owner.updateAgentBookmark(input, id)};
+                return { ...owner.updateAgentBookmark(input, id) };
             }
             if (id === 'bookmarks.preview_tree') {
-                return {...owner.previewAgentBookmarkPlan(input, id)};
+                return { ...owner.previewAgentBookmarkPlan(input, id) };
             }
             if (id === 'bookmarks.delete') {
-                return {...owner.deleteAgentBookmark(input, id)};
+                return { ...owner.deleteAgentBookmark(input, id) };
             }
             throw new Error(`Unexpected action ${id}`);
         });
 
-        const preview = await runAction(options, 'bookmarks.preview_tree', {bookmarks: []});
-        expect(preview?.result).toMatchObject({structuredContent: {diff: {removedCount: 2}}});
+        const preview = await runAction(options, 'bookmarks.preview_tree', { bookmarks: [] });
+        expect(preview?.result).toMatchObject({ structuredContent: { diff: { removedCount: 2 } } });
         expect(bookmarkItems.value).toEqual(before);
 
         for (const [id, input] of [
-            ['bookmarks.set_tree', {bookmarks: []}],
-            ['bookmarks.apply_plan', {entries: []}],
+            ['bookmarks.set_tree', { bookmarks: [] }],
+            ['bookmarks.apply_plan', { entries: [] }],
             [
                 'bookmarks.update',
                 {
@@ -1802,7 +1804,7 @@ describe('bookmark and destructive writes in YOLO mode', () => {
                 tabId: 'tab-1',
                 dryRun: true,
             });
-            expect(dryRun?.result).toMatchObject({structuredContent: {dryRun: true}});
+            expect(dryRun?.result).toMatchObject({ structuredContent: { dryRun: true } });
             expect(bookmarkItems.value).toEqual(before);
         }
 

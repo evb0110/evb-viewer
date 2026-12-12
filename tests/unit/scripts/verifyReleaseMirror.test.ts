@@ -1,14 +1,14 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {ASSET_VERIFY_CONCURRENCY, verify, verifyMirrorObjects} from '@scripts/release/verifyReleaseMirror.mjs';
-import {GetObjectCommand, HeadObjectCommand} from '@scripts/release/s3-sigv4-client.mjs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ASSET_VERIFY_CONCURRENCY, verify, verifyMirrorObjects } from '@scripts/release/verifyReleaseMirror.mjs';
+import { GetObjectCommand, HeadObjectCommand } from '@scripts/release/s3-sigv4-client.mjs';
 
 function response(body: unknown, status = 200) {
-    return new Response(JSON.stringify(body), {status});
+    return new Response(JSON.stringify(body), { status });
 }
 
 const mirrorChannel = {
-    release: {tag: 'v1.2.3'},
-    assets: [{name: 'package.deb'}],
+    release: { tag: 'v1.2.3' },
+    assets: [{ name: 'package.deb' }],
 };
 
 function recordDelays() {
@@ -38,15 +38,15 @@ describe('public release mirror verification', () => {
             const requestUrl = url instanceof Request ? url.url : String(url);
             requests.push([requestUrl, init]);
             const value = requestUrl.includes('/releases/latest')
-                ? {tag_name: 'v1.2.3'}
+                ? { tag_name: 'v1.2.3' }
                 : requestUrl.endsWith('/manifest.json')
                   ? {
-                        release: {tag: 'v1.2.3'},
-                        assets: [{name: 'package.deb'}, {name: 'package two.exe'}],
+                        release: { tag: 'v1.2.3' },
+                        assets: [{ name: 'package.deb' }, { name: 'package two.exe' }],
                     }
                   : {
-                        release: {tag: 'v1.2.3'},
-                        assets: [{name: 'package.deb'}, {name: 'package two.exe'}],
+                        release: { tag: 'v1.2.3' },
+                        assets: [{ name: 'package.deb' }, { name: 'package two.exe' }],
                     };
             return response(value);
         };
@@ -55,7 +55,7 @@ describe('public release mirror verification', () => {
             verify('v1.2.3', {
                 repository: 'owner/repo',
                 fetchFn,
-                env: {GH_TOKEN: 'run-token'},
+                env: { GH_TOKEN: 'run-token' },
             }),
         ).resolves.toMatchObject({
             publicRoute: true,
@@ -81,12 +81,12 @@ describe('public release mirror verification', () => {
         const fetchFn: typeof fetch = async (url, init) => {
             const requestUrl = String(url);
             if (requestUrl.endsWith('stable.json')) {
-                return response({release: {tag: 'v1.2.3'}});
+                return response({ release: { tag: 'v1.2.3' } });
             }
             if (requestUrl.endsWith('manifest.json')) {
                 return response({
-                    release: {tag: 'v1.2.3'},
-                    assets: [{name: 'first.deb'}, {name: 'second.exe'}],
+                    release: { tag: 'v1.2.3' },
+                    assets: [{ name: 'first.deb' }, { name: 'second.exe' }],
                 });
             }
             attempts.push([requestUrl, init]);
@@ -97,30 +97,30 @@ describe('public release mirror verification', () => {
             fetchFn,
         });
         if (secondStatus === 200) {
-            await expect(verification).resolves.toMatchObject({publicRoute: true});
+            await expect(verification).resolves.toMatchObject({ publicRoute: true });
         } else {
             await expect(verification).rejects.toThrow('Mirror release asset second.exe returned HTTP 404');
         }
         expect(attempts.map(([url, init]) => [url.split('/').at(-1), init])).toEqual([
-            ['first.deb', {method: 'HEAD'}],
-            ['second.exe', {method: 'HEAD'}],
-            ['second.exe', {headers: {Range: 'bytes=0-0'}}],
+            ['first.deb', { method: 'HEAD' }],
+            ['second.exe', { method: 'HEAD' }],
+            ['second.exe', { headers: { Range: 'bytes=0-0' } }],
         ]);
     });
 
     it('retries a rejected mirror read and then verifies the release', async () => {
-        const {delays, delayFn} = recordDelays();
+        const { delays, delayFn } = recordDelays();
         const requests: string[] = [];
         const fetchFn: typeof fetch = async (url) => {
             const requestUrl = String(url);
             requests.push(requestUrl);
             if (requests.length === 1) {
-                throw new TypeError('fetch failed', {cause: new Error('Connect Timeout Error')});
+                throw new TypeError('fetch failed', { cause: new Error('Connect Timeout Error') });
             }
             return response(mirrorChannel);
         };
 
-        await expect(verifyMirrorObjects({tag: 'v1.2.3', fetchFn, delayFn})).resolves.toMatchObject({publicRoute: true});
+        await expect(verifyMirrorObjects({ tag: 'v1.2.3', fetchFn, delayFn })).resolves.toMatchObject({ publicRoute: true });
         expect(requests).toHaveLength(4);
         expect(requests[0]).toBe(requests[1]);
         expect(delays).toEqual([5_000]);
@@ -131,14 +131,14 @@ describe('public release mirror verification', () => {
     });
 
     it('fails with the network reason after three rejected mirror reads', async () => {
-        const {delays, delayFn} = recordDelays();
+        const { delays, delayFn } = recordDelays();
         const requests: string[] = [];
         const fetchFn: typeof fetch = async (url) => {
             requests.push(String(url));
-            throw new TypeError('fetch failed', {cause: new Error('read ECONNRESET')});
+            throw new TypeError('fetch failed', { cause: new Error('read ECONNRESET') });
         };
 
-        await expect(verifyMirrorObjects({tag: 'v1.2.3', fetchFn, delayFn})).rejects.toThrow(
+        await expect(verifyMirrorObjects({ tag: 'v1.2.3', fetchFn, delayFn })).rejects.toThrow(
             /^GET https:\/\/\S+\/stable\.json failed: fetch failed: read ECONNRESET$/u,
         );
         expect(requests).toHaveLength(3);
@@ -147,7 +147,7 @@ describe('public release mirror verification', () => {
     });
 
     it.each([502, 503, 504])('retries a gateway status from the mirror (status=%s)', async (status) => {
-        const {delays, delayFn} = recordDelays();
+        const { delays, delayFn } = recordDelays();
         let channelReads = 0;
         const fetchFn: typeof fetch = async (url) => {
             if (String(url).endsWith('stable.json')) {
@@ -157,7 +157,7 @@ describe('public release mirror verification', () => {
             return response(mirrorChannel);
         };
 
-        await expect(verifyMirrorObjects({tag: 'v1.2.3', fetchFn, delayFn})).resolves.toMatchObject({publicRoute: true});
+        await expect(verifyMirrorObjects({ tag: 'v1.2.3', fetchFn, delayFn })).resolves.toMatchObject({ publicRoute: true });
         expect(channelReads).toBe(3);
         expect(delays).toEqual([5_000, 15_000]);
         expect(String(stderr.mock.calls[0]?.[0])).toContain(`failed (HTTP ${status}); retrying in 5s (2/3).`);
@@ -166,35 +166,35 @@ describe('public release mirror verification', () => {
     it.each([
         ['a missing channel', response({}, 404), 'returned HTTP 404'],
         ['a server error', response({}, 500), 'returned HTTP 500'],
-        ['a channel naming another tag', response({release: {tag: 'v1.2.2'}}), 'Mirror channel points to v1.2.2, expected v1.2.3'],
+        ['a channel naming another tag', response({ release: { tag: 'v1.2.2' } }), 'Mirror channel points to v1.2.2, expected v1.2.3'],
     ])('fails on %s without retrying', async (_case, channel, message) => {
-        const {delays, delayFn} = recordDelays();
+        const { delays, delayFn } = recordDelays();
         const requests: string[] = [];
         const fetchFn: typeof fetch = async (url) => {
             requests.push(String(url));
             return channel.clone();
         };
 
-        await expect(verifyMirrorObjects({tag: 'v1.2.3', fetchFn, delayFn})).rejects.toThrow(message);
+        await expect(verifyMirrorObjects({ tag: 'v1.2.3', fetchFn, delayFn })).rejects.toThrow(message);
         expect(requests).toHaveLength(1);
         expect(delays).toEqual([]);
         expect(stderr).not.toHaveBeenCalled();
     });
 
     it('parallelizes public asset HEAD checks up to ASSET_VERIFY_CONCURRENCY', async () => {
-        const assetNames = Array.from({length: 16}, (_, index) => `asset-${String(index).padStart(2, '0')}.bin`);
+        const assetNames = Array.from({ length: 16 }, (_, index) => `asset-${String(index).padStart(2, '0')}.bin`);
         let activeHeadRequests = 0;
         let maxActiveHeadRequests = 0;
         const firstBatchGate = Promise.withResolvers<void>();
         const fetchFn: typeof fetch = async (url, init) => {
             const requestUrl = String(url);
             if (requestUrl.endsWith('stable.json')) {
-                return response({release: {tag: 'v1.2.3'}});
+                return response({ release: { tag: 'v1.2.3' } });
             }
             if (requestUrl.endsWith('manifest.json')) {
                 return response({
-                    release: {tag: 'v1.2.3'},
-                    assets: assetNames.map((name) => ({name})),
+                    release: { tag: 'v1.2.3' },
+                    assets: assetNames.map((name) => ({ name })),
                 });
             }
             expect(init?.method).toBe('HEAD');
@@ -208,7 +208,7 @@ describe('public release mirror verification', () => {
             return response({}, 200);
         };
 
-        await expect(verifyMirrorObjects({tag: 'v1.2.3', fetchFn})).resolves.toMatchObject({publicRoute: true, tag: 'v1.2.3'});
+        await expect(verifyMirrorObjects({ tag: 'v1.2.3', fetchFn })).resolves.toMatchObject({ publicRoute: true, tag: 'v1.2.3' });
         expect(ASSET_VERIFY_CONCURRENCY).toBe(8);
         expect(maxActiveHeadRequests).toBe(ASSET_VERIFY_CONCURRENCY);
     });
@@ -217,8 +217,8 @@ describe('public release mirror verification', () => {
         const commands: unknown[] = [];
         const fetchFn: typeof fetch = async () => response({}, 404);
         const manifest = {
-            release: {tag: 'v0.0.0-drill.99'},
-            assets: [{name: 'a.deb'}, {name: 'b.dmg'}],
+            release: { tag: 'v0.0.0-drill.99' },
+            assets: [{ name: 'a.deb' }, { name: 'b.dmg' }],
         };
         const createMirrorClientFn = vi.fn(() => ({
             bucket: 'releases',
@@ -233,7 +233,7 @@ describe('public release mirror verification', () => {
                         };
                     }
                     if (command instanceof HeadObjectCommand) {
-                        return {ContentLength: 10};
+                        return { ContentLength: 10 };
                     }
                     throw new Error(`Unexpected drill command: ${String(command)}`);
                 }),
@@ -247,7 +247,7 @@ describe('public release mirror verification', () => {
                 fetchFn,
                 createMirrorClientFn: createMirrorClientFn as never,
             }),
-        ).resolves.toEqual({publicRoute: false, tag: 'v0.0.0-drill.99'});
+        ).resolves.toEqual({ publicRoute: false, tag: 'v0.0.0-drill.99' });
         expect(commands.filter((command) => command instanceof HeadObjectCommand)).toHaveLength(2);
     });
 });

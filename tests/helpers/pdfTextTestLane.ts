@@ -1,6 +1,6 @@
-import {EventEmitter} from 'node:events';
-import {readFile} from 'node:fs/promises';
-import {setPdfTextLaneFactoryForTests, type TPdfTextLaneFactory} from '@electron/features/search/pdfPageTexts';
+import { EventEmitter } from 'node:events';
+import { readFile } from 'node:fs/promises';
+import { setPdfTextLaneFactoryForTests, type TPdfTextLaneFactory } from '@electron/features/search/pdfPageTexts';
 import {
     extractPdfAppendedPageTextBoxes,
     extractPdfPageTexts,
@@ -13,9 +13,9 @@ import {
     writePdfTextAppendedBoxesBatch,
     type TPdfTextOcrProbeBatchRecord,
 } from '@electron/features/search/pdfTextWorkerProtocol';
-import type {IDesktopEngineLane} from '@electron/utils/desktopEngineHostClient';
-import {getErrorMessage} from '@electron/utils/error';
-import {createWorkerTaskErrorFrame} from '@electron/utils/workerTask';
+import type { IDesktopEngineLane } from '@electron/utils/desktopEngineHostClient';
+import { getErrorMessage } from '@electron/utils/error';
+import { createWorkerTaskErrorFrame } from '@electron/utils/workerTask';
 
 const DEFAULT_WORKER_MAX_PAGE_BYTES = 4 * 1024 * 1024;
 const DEFAULT_WORKER_MAX_BATCH_BYTES = 32 * 1024 * 1024;
@@ -120,9 +120,9 @@ export function createInProcessPdfTextLaneFactory(): TPdfTextLaneFactory {
                     const pageOpsWasmIdentity = optionalNonEmptyString(wd.pageOpsWasmIdentity);
                     const pageOpsWasmSha256 = optionalNonEmptyString(wd.pageOpsWasmSha256);
                     const wasmOptions = {
-                        ...(pageOpsWasmPath === undefined ? {} : {pageOpsWasmPath}),
-                        ...(pageOpsWasmIdentity === undefined ? {} : {pageOpsWasmIdentity}),
-                        ...(pageOpsWasmSha256 === undefined ? {} : {pageOpsWasmSha256}),
+                        ...(pageOpsWasmPath === undefined ? {} : { pageOpsWasmPath }),
+                        ...(pageOpsWasmIdentity === undefined ? {} : { pageOpsWasmIdentity }),
+                        ...(pageOpsWasmSha256 === undefined ? {} : { pageOpsWasmSha256 }),
                     };
 
                     if (wd.op === 'probe-ocr-batch') {
@@ -140,7 +140,7 @@ export function createInProcessPdfTextLaneFactory(): TPdfTextLaneFactory {
                             firstPage,
                             lastPage,
                             maxOutputBytes,
-                            ...(options?.signal === undefined ? {} : {signal: options.signal}),
+                            ...(options?.signal === undefined ? {} : { signal: options.signal }),
                         });
                         if (exited || options?.signal?.aborted) {
                             return;
@@ -148,11 +148,11 @@ export function createInProcessPdfTextLaneFactory(): TPdfTextLaneFactory {
                         const writer = createPdfTextBatchWriter(outputPath, maxResultBytes);
                         try {
                             for (const [pageNumber, result] of data.entries) {
-                                const record: TPdfTextOcrProbeBatchRecord = {kind: 'entry', pageNumber, result};
+                                const record: TPdfTextOcrProbeBatchRecord = { kind: 'entry', pageNumber, result };
                                 writer.writeRecord(record);
                             }
                             for (const message of data.warnings) {
-                                const record: TPdfTextOcrProbeBatchRecord = {kind: 'warning', message};
+                                const record: TPdfTextOcrProbeBatchRecord = { kind: 'warning', message };
                                 writer.writeRecord(record);
                             }
                             const witness = writer.closeAndWitness();
@@ -189,14 +189,14 @@ export function createInProcessPdfTextLaneFactory(): TPdfTextLaneFactory {
                         if (exited || options?.signal?.aborted) {
                             return;
                         }
-                        const {witness, nextPage} = await writePdfTextAppendedBoxesBatch(outputPath, maxResultBytes, async (onPage) => {
+                        const { witness, nextPage } = await writePdfTextAppendedBoxesBatch(outputPath, maxResultBytes, async (onPage) => {
                             await extractPdfAppendedPageTextBoxes({
                                 pdfPath,
                                 ...wasmOptions,
                                 increment,
                                 pageNumbers,
                                 onPage,
-                                ...(options?.signal === undefined ? {} : {signal: options.signal}),
+                                ...(options?.signal === undefined ? {} : { signal: options.signal }),
                             });
                         });
                         if (exited || options?.signal?.aborted) {
@@ -212,7 +212,7 @@ export function createInProcessPdfTextLaneFactory(): TPdfTextLaneFactory {
                                     resultBytes: witness.resultBytes,
                                     resultIdentity: witness.resultIdentity,
                                     pageCount: witness.recordCount,
-                                    ...(nextPage === undefined ? {} : {nextPage}),
+                                    ...(nextPage === undefined ? {} : { nextPage }),
                                 },
                             },
                             {},
@@ -239,8 +239,8 @@ export function createInProcessPdfTextLaneFactory(): TPdfTextLaneFactory {
                         const extractResult = await extractPdfPageTexts(
                             pdfPath,
                             {
-                                ...(firstPage === undefined ? {} : {firstPage}),
-                                ...(lastPage === undefined ? {} : {lastPage}),
+                                ...(firstPage === undefined ? {} : { firstPage }),
+                                ...(lastPage === undefined ? {} : { lastPage }),
                             },
                             (page) => {
                                 if (exited || options?.signal?.aborted) {
@@ -249,7 +249,7 @@ export function createInProcessPdfTextLaneFactory(): TPdfTextLaneFactory {
                                 writer.writeRecord(page);
                                 emitter.emit(
                                     'message',
-                                    {type: 'progress', pageNumber: page.pageNumber, bytesWritten: writer.getBytesWritten()},
+                                    { type: 'progress', pageNumber: page.pageNumber, bytesWritten: writer.getBytesWritten() },
                                     {},
                                 );
                             },
@@ -257,10 +257,10 @@ export function createInProcessPdfTextLaneFactory(): TPdfTextLaneFactory {
                             {
                                 visiblePageOnly: purpose === 'visible-search',
                                 purpose,
-                                ...(pageNumbers === undefined ? {} : {pageNumbers}),
+                                ...(pageNumbers === undefined ? {} : { pageNumbers }),
                                 maxPageBytes,
                                 maxBatchBytes,
-                                ...(maxTotalTextBytes === undefined ? {} : {maxTotalTextBytes}),
+                                ...(maxTotalTextBytes === undefined ? {} : { maxTotalTextBytes }),
                                 ...wasmOptions,
                             },
                         );
@@ -280,7 +280,7 @@ export function createInProcessPdfTextLaneFactory(): TPdfTextLaneFactory {
                                     resultIdentity: witness.resultIdentity,
                                     recordCount: witness.recordCount,
                                     batchLimitReached: extractResult.batchLimitReached,
-                                    ...(extractResult.nextPage === undefined ? {} : {nextPage: extractResult.nextPage}),
+                                    ...(extractResult.nextPage === undefined ? {} : { nextPage: extractResult.nextPage }),
                                 },
                             },
                             {},
@@ -299,7 +299,7 @@ export function createInProcessPdfTextLaneFactory(): TPdfTextLaneFactory {
                             type: 'result',
                             ok: false,
                             error: getErrorMessage(error),
-                            errorFrame: createWorkerTaskErrorFrame(error, {source: 'search:pdf-text-worker'}),
+                            errorFrame: createWorkerTaskErrorFrame(error, { source: 'search:pdf-text-worker' }),
                         },
                         {},
                     );

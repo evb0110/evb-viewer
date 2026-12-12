@@ -1,10 +1,10 @@
-import {normalizePdfAnnotationId} from '@app/utils/pdfAnnotationRefs';
-import type {TPageNumber} from '@contracts/pageNumbers';
-import type {TPdfViewRotation} from '@contracts/shared';
-import type {IPdfLayerRenderResult, IRenderVisiblePagesOptions} from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
-import type {IPdfRasterDemand} from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
-import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
-import type {IPdfAnnotation} from '@app/types/pdfDocument';
+import { normalizePdfAnnotationId } from '@app/utils/pdfAnnotationRefs';
+import type { TPageNumber } from '@contracts/pageNumbers';
+import type { TPdfViewRotation } from '@contracts/shared';
+import type { IPdfLayerRenderResult, IRenderVisiblePagesOptions } from '@app/modules/pdf-viewer/runtime/rendering/pdfRendererTypes';
+import type { IPdfRasterDemand } from '@app/modules/pdf-viewer/engine/pdf-page-raster-scheduler/pdfPageRasterScheduler';
+import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
+import type { IPdfAnnotation } from '@app/types/pdfDocument';
 
 export type TPdfPageRasterState = 'current' | 'absent' | 'in-flight' | 'stale-scale' | 'failed';
 export type TPdfPageLayers = 'none' | 'canvas-only' | 'hydrating' | 'ready' | 'failed';
@@ -30,7 +30,7 @@ export function resolvePdfCommittedRasterQuality(
     intent: IPdfCommittedRasterQuality['intent'],
 ): IPdfCommittedRasterQuality {
     const fallbackPixels = Math.max(0, renderResult.canvas.width * renderResult.canvas.height);
-    const {requestedPixels, grantedPixels, pixelScaleFactor, wasClamped} = renderResult;
+    const { requestedPixels, grantedPixels, pixelScaleFactor, wasClamped } = renderResult;
     const paintsAnnotations = renderResult.paintsAnnotations !== false;
     if (
         typeof requestedPixels !== 'number' ||
@@ -50,7 +50,7 @@ export function resolvePdfCommittedRasterQuality(
             paintsAnnotations,
         };
     }
-    return {requestedPixels, grantedPixels, pixelScaleFactor, wasClamped, intent, paintsAnnotations};
+    return { requestedPixels, grantedPixels, pixelScaleFactor, wasClamped, intent, paintsAnnotations };
 }
 
 interface IPdfRasterTarget {
@@ -130,7 +130,7 @@ export function createPdfPageResources() {
 
     function update(pageNumber: TPageNumber, patch: Partial<IPdfPageResource>) {
         const previous = get(pageNumber);
-        const next = {...previous, ...patch};
+        const next = { ...previous, ...patch };
         // The page's DOM readiness mirrors these layers; nothing else writes it.
         if (next.shown && (next.layers !== previous.layers || next.shown.container !== previous.shown?.container)) {
             next.shown.container.dataset.pageLayerReadiness = next.layers;
@@ -151,7 +151,7 @@ export function createPdfPageResources() {
         resource.hydration?.controller.abort();
         return {
             hydration: null,
-            ...(resource.layers === 'hydrating' ? {layers: 'canvas-only' as const} : {}),
+            ...(resource.layers === 'hydrating' ? { layers: 'canvas-only' as const } : {}),
         };
     }
 
@@ -162,13 +162,13 @@ export function createPdfPageResources() {
             if (get(pageNumber).job === job) {
                 return;
             }
-            update(pageNumber, {job});
+            update(pageNumber, { job });
         },
         setJobState(pageNumber: TPageNumber, job: IPdfRasterJob, rasterState: TPdfPageRasterState) {
             const changed = job.rasterState !== rasterState;
             job.rasterState = rasterState;
             if (changed && get(pageNumber).job === job) {
-                update(pageNumber, {job});
+                update(pageNumber, { job });
             }
         },
         beginRaster(pageNumber: TPageNumber, job: IPdfRasterJob, container: HTMLElement) {
@@ -180,9 +180,9 @@ export function createPdfPageResources() {
                 ...dropHydration(current),
                 // A remounted page shows nothing until its raster publishes;
                 // the same container keeps its old pixels meanwhile.
-                ...(current.shown && current.shown.container !== container ? {shown: null, layers: 'none' as const, text: null} : {}),
+                ...(current.shown && current.shown.container !== container ? { shown: null, layers: 'none' as const, text: null } : {}),
             });
-            logPdfRenderTrace('renderer-single-page-begin', () => ({pageNumber, requestId: job.requestId, targetScale: job.targetScale}));
+            logPdfRenderTrace('renderer-single-page-begin', () => ({ pageNumber, requestId: job.requestId, targetScale: job.targetScale }));
             return true;
         },
         publish(pageNumber: TPageNumber, job: IPdfRasterJob, receipt: IPdfPublicationReceipt) {
@@ -195,7 +195,7 @@ export function createPdfPageResources() {
             update(pageNumber, {
                 job,
                 shown: Object.freeze({
-                    demand: Object.freeze({...job.demand}),
+                    demand: Object.freeze({ ...job.demand }),
                     render: Object.freeze(receipt.render),
                     quality: receipt.quality,
                     container: receipt.container,
@@ -209,13 +209,13 @@ export function createPdfPageResources() {
                 layers: retain ? 'ready' : receipt.layers === 'hydrating' ? 'hydrating' : 'canvas-only',
                 text: retain ? current.text : null,
             });
-            logPdfRenderTrace('renderer-canvas-mounted', () => ({pageNumber, requestId: job.requestId, intent: receipt.quality.intent}));
+            logPdfRenderTrace('renderer-canvas-mounted', () => ({ pageNumber, requestId: job.requestId, intent: receipt.quality.intent }));
             return true;
         },
         beginHydration(pageNumber: TPageNumber): IPdfLayerHydration {
             const current = get(pageNumber);
-            const hydration = {controller: new AbortController()};
-            update(pageNumber, {hydration});
+            const hydration = { controller: new AbortController() };
+            update(pageNumber, { hydration });
             current.hydration?.controller.abort();
             return hydration;
         },
@@ -225,7 +225,7 @@ export function createPdfPageResources() {
             if (current.hydration !== hydration || !current.shown) {
                 return false;
             }
-            update(pageNumber, {layers: 'hydrating', text: null});
+            update(pageNumber, { layers: 'hydrating', text: null });
             return true;
         },
         /** The owner's text layer is mounted and complete. */
@@ -234,7 +234,7 @@ export function createPdfPageResources() {
             if (current.hydration !== hydration || current.layers !== 'hydrating') {
                 return false;
             }
-            update(pageNumber, {text: textLayer});
+            update(pageNumber, { text: textLayer });
             return true;
         },
         settleHydration(pageNumber: TPageNumber, hydration: IPdfLayerHydration, outcome: 'ready' | 'canvas-only' | 'failed') {
@@ -243,17 +243,17 @@ export function createPdfPageResources() {
                 return false;
             }
             if (current.layers !== 'hydrating') {
-                update(pageNumber, {hydration: null});
+                update(pageNumber, { hydration: null });
                 return false;
             }
             const layers = outcome === 'ready' && !current.text ? 'canvas-only' : outcome;
-            update(pageNumber, {hydration: null, layers});
-            logPdfRenderTrace('renderer-layer-hydration-settled', () => ({pageNumber, outcome: layers}));
+            update(pageNumber, { hydration: null, layers });
+            logPdfRenderTrace('renderer-layer-hydration-settled', () => ({ pageNumber, outcome: layers }));
             return true;
         },
         requestTextFirst(pageNumber: TPageNumber, requested: boolean) {
             if (get(pageNumber).textFirst !== requested && (!requested || get(pageNumber).shown)) {
-                update(pageNumber, {textFirst: requested});
+                update(pageNumber, { textFirst: requested });
             }
         },
         /** A new render version: no job survives, and only `restamp` keeps already-authorized pixels current. */
@@ -270,9 +270,9 @@ export function createPdfPageResources() {
                     resource.shown &&
                     !excludedPages.has(pageNumber) &&
                     (previousVersion === undefined || resource.shown.version === previousVersion)
-                        ? Object.freeze({...resource.shown, version, documentToken})
+                        ? Object.freeze({ ...resource.shown, version, documentToken })
                         : resource.shown;
-                update(pageNumber, {...dropHydration(resource), job: null, shown});
+                update(pageNumber, { ...dropHydration(resource), job: null, shown });
             }
         },
         release(pageNumber: TPageNumber) {

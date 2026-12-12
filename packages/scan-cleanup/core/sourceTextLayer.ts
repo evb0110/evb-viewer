@@ -1,10 +1,10 @@
-import type {IScanCleanupTextLayerInstruction} from '@evb/scan-cleanup/core/compactManifest';
-import type {IRenderedCleanupOutputPage} from '@evb/scan-cleanup/core/assembleCompactScanCleanupPages';
-import {type TScanCleanupRunPageOps, assertCanonicalPdfPageSizes, type IPdfPageSize} from '@evb/scan-cleanup/core/types';
-import {resolveScanCleanupMatchedCanvasPlacement} from '@evb/scan-cleanup/core/policy/documentCanvas';
-import {decodePdfOcrTextVisibilityReport} from '@contracts/pdfOcrTextVisibility';
-import type {TScanCleanupSummary} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {requirePageNumber} from '@contracts/pageNumbers';
+import type { IScanCleanupTextLayerInstruction } from '@evb/scan-cleanup/core/compactManifest';
+import type { IRenderedCleanupOutputPage } from '@evb/scan-cleanup/core/assembleCompactScanCleanupPages';
+import { type TScanCleanupRunPageOps, assertCanonicalPdfPageSizes, type IPdfPageSize } from '@evb/scan-cleanup/core/types';
+import { resolveScanCleanupMatchedCanvasPlacement } from '@evb/scan-cleanup/core/policy/documentCanvas';
+import { decodePdfOcrTextVisibilityReport } from '@contracts/pdfOcrTextVisibility';
+import type { TScanCleanupSummary } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { requirePageNumber } from '@contracts/pageNumbers';
 
 /**
  * Inspect only the source pages the geometric plan refused. The job owns the
@@ -46,7 +46,7 @@ export async function inspectScanCleanupSourceTextOmission(input: {
     // existing job owner, including native termination proof.
     const report = await input.runPageOps(
         input.pdfPageOpsBinary,
-        {kind: 'ocrTextVisibility', inputPath: input.pdfPath, pages: input.pages},
+        { kind: 'ocrTextVisibility', inputPath: input.pdfPath, pages: input.pages },
         {
             signal: input.signal,
             commandLabel: 'evb-pdf-page-ops(ocr-text-visibility:scan-cleanup)',
@@ -259,7 +259,7 @@ export function resolveScanCleanupTextLayerInstruction(
                       ],
                   },
               }),
-        ...(metadata.half !== undefined && metadata.half !== 'full' ? {filterToOutputPage: true} : {}),
+        ...(metadata.half !== undefined && metadata.half !== 'full' ? { filterToOutputPage: true } : {}),
     };
 }
 
@@ -278,7 +278,7 @@ function linkOnlyTextLayerInstruction(
         outputPageIndex,
         matrix: [transform?.scale ?? 1, 0, 0, transform?.scale ?? 1, transform?.translateX ?? 0, transform?.translateY ?? 0],
         linkOnly: true,
-        ...(unmappedGeometry ? {unmappedGeometry: true} : {}),
+        ...(unmappedGeometry ? { unmappedGeometry: true } : {}),
     };
 }
 

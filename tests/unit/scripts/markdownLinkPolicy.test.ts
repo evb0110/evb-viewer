@@ -1,10 +1,10 @@
-import {spawnSync} from 'node:child_process';
-import {existsSync, globSync, readFileSync, realpathSync} from 'node:fs';
-import {dirname, extname, isAbsolute, relative, resolve, sep} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {decodeHTML} from 'entities';
-import {marked, type MarkedToken, type Token} from 'marked';
-import {describe, expect, it} from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { existsSync, globSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { decodeHTML } from 'entities';
+import { marked, type MarkedToken, type Token } from 'marked';
+import { describe, expect, it } from 'vitest';
 
 interface IMarkdownLink {
     line: number;
@@ -78,7 +78,7 @@ function parseMarkdown(markdown: string) {
                 anchors.add(slug);
             }
             if (token.type === 'link') {
-                links.push({line: source.slice(0, start).split('\n').length, target: token.href});
+                links.push({ line: source.slice(0, start).split('\n').length, target: token.href });
             } else if (token.type === 'list') {
                 visit(token.items, start, end);
             } else if (token.type === 'table') {
@@ -94,11 +94,11 @@ function parseMarkdown(markdown: string) {
     }
 
     visit(marked.lexer(source), 0, source.length);
-    return {anchors, links};
+    return { anchors, links };
 }
 
 function markdownFiles(root: string) {
-    const git = spawnSync('git', ['ls-files', '-z', '--', '*.md'], {cwd: root, encoding: 'utf8'});
+    const git = spawnSync('git', ['ls-files', '-z', '--', '*.md'], { cwd: root, encoding: 'utf8' });
     if (git.status === 0) {
         return [...new Set(git.stdout.split('\0').filter(Boolean))];
     }
@@ -176,14 +176,14 @@ describe('Markdown link parsing', () => {
         ].join('\n');
 
         expect(parseMarkdown(markdown).links).toEqual([
-            {line: 9, target: 'same.md'},
-            {line: 10, target: 'a file.md'},
-            {line: 12, target: 'a(b).md'},
-            {line: 13, target: 'next.md'},
-            {line: 19, target: 'table.md'},
-            {line: 21, target: 'ref-target.md'},
-            {line: 21, target: 'collapsed.md'},
-            {line: 21, target: 'shortcut.md'},
+            { line: 9, target: 'same.md' },
+            { line: 10, target: 'a file.md' },
+            { line: 12, target: 'a(b).md' },
+            { line: 13, target: 'next.md' },
+            { line: 19, target: 'table.md' },
+            { line: 21, target: 'ref-target.md' },
+            { line: 21, target: 'collapsed.md' },
+            { line: 21, target: 'shortcut.md' },
         ]);
     });
 });
@@ -206,7 +206,7 @@ it('keeps repository Markdown links and heading anchors valid', () => {
     const failures: string[] = [];
     for (const file of files) {
         const source = resolve(root, file);
-        for (const {line, target} of documentAt(source).links) {
+        for (const { line, target } of documentAt(source).links) {
             const problem = linkProblem(root, source, target, (path) => documentAt(path).anchors);
             if (problem) {
                 failures.push(`${file}:${line} ${target} (${problem})`);

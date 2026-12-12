@@ -1,27 +1,27 @@
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 import {
     clearBrowserProtectedSignedOriginal,
     getBrowserProtectedSignedOriginal,
     registerBrowserProtectedSignedOriginal,
     type IBrowserProtectedSignedOriginal,
 } from '@app/platform/browser/browserSignedOriginalProtection';
-import {containsPdfEncryptMarker} from '@pdf-core';
-import {isAbortError} from '@contracts/isAbortError';
-import {isPdfDecryptPassword, PDF_DECRYPT_PASSWORD_MAX_BYTES} from '@contracts/pdfDecryptSchemas';
-import {isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
-import {MAX_DOCUMENT_ALLOCATION_BYTES} from '@contracts/electronApiDocuments';
-import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
-import {buildBrowserByteLimitError} from '@app/platform/browser-api/browserPlatformHelpers';
+import { containsPdfEncryptMarker } from '@pdf-core';
+import { isAbortError } from '@contracts/isAbortError';
+import { isPdfDecryptPassword, PDF_DECRYPT_PASSWORD_MAX_BYTES } from '@contracts/pdfDecryptSchemas';
+import { isBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
+import { MAX_DOCUMENT_ALLOCATION_BYTES } from '@contracts/electronApiDocuments';
+import { runBrowserPageOpsWorkerRequest } from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import { buildBrowserByteLimitError } from '@app/platform/browser-api/browserPlatformHelpers';
 import {
     handleNormalizeBrowserAppendBaseError,
     normalizeBrowserPdfAppendBase,
     probeBrowserPdfSignedOrInconclusive,
 } from '@app/platform/browser-api/browserQpdfEngineClient';
-import {BROWSER_QPDF_MAX_INPUT_BYTES} from '@contracts/browserQpdfEngine';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getErrorMessage} from '@app/utils/error';
+import { BROWSER_QPDF_MAX_INPUT_BYTES } from '@contracts/browserQpdfEngine';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getErrorMessage } from '@app/utils/error';
 
-export {clearBrowserProtectedSignedOriginal, getBrowserProtectedSignedOriginal, type IBrowserProtectedSignedOriginal};
+export { clearBrowserProtectedSignedOriginal, getBrowserProtectedSignedOriginal, type IBrowserProtectedSignedOriginal };
 
 const ENCRYPT_MARKER_SCAN_CHUNK_BYTES = 256 * 1024;
 const ENCRYPT_MARKER_SCAN_OVERLAP_BYTES = 16;
@@ -47,10 +47,10 @@ async function hasPdfEncryptMarkerInBlob(blob: Blob): Promise<boolean> {
 
 function mapDecryptFailure(code: string, message: string) {
     if (code === 'needs-password') {
-        return {outcome: 'needs-password', wasEncrypted: true} as const;
+        return { outcome: 'needs-password', wasEncrypted: true } as const;
     }
     if (code === 'unsupported-filter' || code === 'encrypted') {
-        return {outcome: 'unsupported', wasEncrypted: true} as const;
+        return { outcome: 'unsupported', wasEncrypted: true } as const;
     }
     if (code === 'too-large') {
         throw buildBrowserByteLimitError(
@@ -68,7 +68,7 @@ async function normalizeAppendBase(input: Blob, fileName: string) {
         return null;
     }
     try {
-        const {output} = await normalizeBrowserPdfAppendBase(input);
+        const { output } = await normalizeBrowserPdfAppendBase(input);
         if (output) {
             BrowserLogger.warn('working-copy', 'Rewrote a PDF whose base cannot take an edit');
         }
@@ -79,12 +79,12 @@ async function normalizeAppendBase(input: Blob, fileName: string) {
 }
 
 /** Unlocks the working copy with `password` when encrypted and commits any rewrite. */
-export async function decryptBrowserWorkingCopy(workingPath: string, password?: string, open?: {fileName?: string}) {
+export async function decryptBrowserWorkingCopy(workingPath: string, password?: string, open?: { fileName?: string }) {
     if (password !== undefined && !isPdfDecryptPassword(password)) {
         throw new Error(`PDF password exceeds the ${PDF_DECRYPT_PASSWORD_MAX_BYTES}-byte limit`);
     }
-    const {blob: initialBlob, token} = await browserDocumentStore.readableRevision(workingPath);
-    const decrypt = (source: Blob) => runBrowserPageOpsWorkerRequest('decrypt', {source, password: password ?? ''}, {dedicated: true});
+    const { blob: initialBlob, token } = await browserDocumentStore.readableRevision(workingPath);
+    const decrypt = (source: Blob) => runBrowserPageOpsWorkerRequest('decrypt', { source, password: password ?? '' }, { dedicated: true });
     let res;
     try {
         res = await decrypt(initialBlob);
@@ -93,7 +93,7 @@ export async function decryptBrowserWorkingCopy(workingPath: string, password?: 
             BrowserLogger.warn('working-copy', 'The page-ops engine is unavailable; the PDF opens without append admission', {
                 error: getErrorMessage(error),
             });
-            return {outcome: 'plain', wasEncrypted: false} as const;
+            return { outcome: 'plain', wasEncrypted: false } as const;
         }
         throw error;
     }
@@ -103,7 +103,7 @@ export async function decryptBrowserWorkingCopy(workingPath: string, password?: 
             BrowserLogger.warn('working-copy', 'The page-ops engine is unavailable; the PDF opens without append admission', {
                 error: res.error.message,
             });
-            return {outcome: 'plain', wasEncrypted: false} as const;
+            return { outcome: 'plain', wasEncrypted: false } as const;
         }
         if (
             res.error.code === 'too-large' &&
@@ -119,12 +119,12 @@ export async function decryptBrowserWorkingCopy(workingPath: string, password?: 
                 maybeEncrypted = true;
             }
             if (maybeEncrypted) {
-                return {outcome: 'unsupported', wasEncrypted: true} as const;
+                return { outcome: 'unsupported', wasEncrypted: true } as const;
             }
             BrowserLogger.warn('working-copy', 'The page-ops decrypt probe hit a structural limit; opening without append admission', {
                 error: res.error.message,
             });
-            return {outcome: 'plain', wasEncrypted: false} as const;
+            return { outcome: 'plain', wasEncrypted: false } as const;
         }
         if (res.error.code !== 'corrupt-xref' || open?.fileName === undefined) {
             return mapDecryptFailure(res.error.code, res.error.message);
@@ -153,7 +153,7 @@ export async function decryptBrowserWorkingCopy(workingPath: string, password?: 
     const requiresSaveAsOnFirstSave =
         open?.fileName !== undefined && bytes !== null ? await probeBrowserPdfSignedOrInconclusive(unlocked ?? initialBlob) : false;
     if (bytes) {
-        await browserDocumentStore.write(workingPath, bytes, {expectedDocumentRevisionToken: token, opened: open !== undefined});
+        await browserDocumentStore.write(workingPath, bytes, { expectedDocumentRevisionToken: token, opened: open !== undefined });
     }
     if (requiresSaveAsOnFirstSave) {
         await registerBrowserProtectedSignedOriginal(workingPath);
@@ -161,6 +161,6 @@ export async function decryptBrowserWorkingCopy(workingPath: string, password?: 
     return {
         outcome: res.wasEncrypted ? 'decrypted' : 'plain',
         wasEncrypted: res.wasEncrypted,
-        ...(requiresSaveAsOnFirstSave ? {requiresSaveAsOnFirstSave: true as const} : {}),
+        ...(requiresSaveAsOnFirstSave ? { requiresSaveAsOnFirstSave: true as const } : {}),
     } as const;
 }

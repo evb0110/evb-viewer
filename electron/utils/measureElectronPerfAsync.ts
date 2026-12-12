@@ -1,4 +1,4 @@
-import {createLogger} from '@electron/utils/createLogger';
+import { createLogger } from '@electron/utils/createLogger';
 
 interface IElectronPerfDetails {
     [key: string]: unknown;
@@ -28,7 +28,7 @@ function logElectronPerf(label: string, startedAt: number, thresholdMs: number, 
         label,
         durationMs: Math.round(durationMs * 100) / 100,
         thresholdMs,
-        ...(details === undefined ? {} : {details}),
+        ...(details === undefined ? {} : { details }),
     });
 }
 

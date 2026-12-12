@@ -1,9 +1,9 @@
-import type {BrowserWindow} from 'electron';
-import type {ISearchMatchOptions} from '@pdf-core';
-import {validateSearchQuery} from '@pdf-core';
-import type {IAgentTabSnapshot} from '@contracts/agent';
-import {normalizeOptionalSearchPageCount} from '@contracts/search';
-import type {ISearchIndexCoverage} from '@contracts/searchIndexWire';
+import type { BrowserWindow } from 'electron';
+import type { ISearchMatchOptions } from '@pdf-core';
+import { validateSearchQuery } from '@pdf-core';
+import type { IAgentTabSnapshot } from '@contracts/agent';
+import { normalizeOptionalSearchPageCount } from '@contracts/search';
+import type { ISearchIndexCoverage } from '@contracts/searchIndexWire';
 import {
     ensureSearchIndex,
     pdfSearchDocument,
@@ -14,7 +14,7 @@ import {
     searchPdfPages,
     type IPageText,
 } from '@electron/features/search/public';
-import {assertWorkingCopyRevisionCurrent, getWorkingCopyRevision} from '@electron/file-access/documentStore';
+import { assertWorkingCopyRevisionCurrent, getWorkingCopyRevision } from '@electron/file-access/documentStore';
 
 export interface IAgentDocumentSearchOptions extends ISearchMatchOptions {
     query: string;
@@ -91,7 +91,7 @@ async function resolveAgentDocument(window: BrowserWindow, tab: IAgentTabSnapsho
 }
 
 function buildTextStatus(coverage: ISearchIndexCoverage) {
-    const {pageCount} = coverage;
+    const { pageCount } = coverage;
     const scannedPageCount = Math.min(pageCount, coverage.pagesScanned);
     const textPageCount = Math.min(scannedPageCount, coverage.pagesWritten);
     const scanComplete = !coverage.truncated && coverage.pagesScanned >= pageCount;
@@ -160,7 +160,7 @@ function mapReadPageTextsOrThrow(readPages: readonly IPageText[], requestedPages
         }
         extracted.set(page.pageNumber, page);
     }
-    return requestedPages.map((pageNumber) => extracted.get(pageNumber) ?? {pageNumber, text: ''});
+    return requestedPages.map((pageNumber) => extracted.get(pageNumber) ?? { pageNumber, text: '' });
 }
 
 export async function inspectAgentDocumentText(
@@ -168,8 +168,8 @@ export async function inspectAgentDocumentText(
     input: IAgentDocumentTextOperationInput<Record<never, never>>,
     signal?: AbortSignal,
 ) {
-    const {requestedPath, resolvedPdfPath, document} = await resolveAgentDocument(window, input.tab, signal);
-    const textStatus = buildTextStatus(await ensureSearchIndex(document, signal === undefined ? {} : {signal}));
+    const { requestedPath, resolvedPdfPath, document } = await resolveAgentDocument(window, input.tab, signal);
+    const textStatus = buildTextStatus(await ensureSearchIndex(document, signal === undefined ? {} : { signal }));
     return {
         tabId: input.tab.tabId,
         fileName: input.tab.fileName,
@@ -210,11 +210,11 @@ export async function searchAgentDocument(
                 : `No requested pages are within the document's 1-${pageCount} page range.`,
         );
     }
-    const {requestedPath, resolvedPdfPath, document} = await resolveAgentDocument(window, input.tab, signal);
-    const searchContext = signal === undefined ? {} : {signal};
+    const { requestedPath, resolvedPdfPath, document } = await resolveAgentDocument(window, input.tab, signal);
+    const searchContext = signal === undefined ? {} : { signal };
     const scopedQueryOptions = {
         ...options,
-        ...(pages && pages.length > 0 ? {pages} : {}),
+        ...(pages && pages.length > 0 ? { pages } : {}),
     };
 
     if (pages && pages.length > 0 && pages.length <= MAX_BOUNDED_SEARCH_PAGES) {
@@ -239,7 +239,7 @@ export async function searchAgentDocument(
             };
         }
 
-        const readPages = await readPdfPageTexts(resolvedPdfPath, pages, signal, {visiblePageOnly: true});
+        const readPages = await readPdfPageTexts(resolvedPdfPath, pages, signal, { visiblePageOnly: true });
         const pageTexts = mapReadPageTextsOrThrow(readPages, pages);
         const boundedResponse = await searchPdfPages(document, pageTexts, query, scopedQueryOptions, searchContext);
         const results = boundedResponse.results.slice(0, maxResults);
@@ -287,7 +287,7 @@ function buildPageTextResponse(page: IPageText, maxCharsPerPage: number) {
     return {
         page: page.pageNumber,
         hasText: normalizedText.length > 0,
-        ...(page.textUnavailable ? {textUnavailable: true} : {}),
+        ...(page.textUnavailable ? { textUnavailable: true } : {}),
         textLength: normalizedText.length,
         truncated,
         source: 'direct-pdf' as const,
@@ -300,7 +300,7 @@ export async function readAgentDocumentPages(
     input: IAgentDocumentTextOperationInput<IAgentDocumentPageReadOptions>,
     signal?: AbortSignal,
 ) {
-    const {requestedPath, resolvedPdfPath} = await resolveAgentDocument(window, input.tab, signal);
+    const { requestedPath, resolvedPdfPath } = await resolveAgentDocument(window, input.tab, signal);
     const pageCount = getTabPageCount(input.tab);
     const maxCharsPerPage = normalizePositiveInteger(input.options.maxCharsPerPage, DEFAULT_PAGE_TEXT_CHARS, MAX_PAGE_TEXT_CHARS);
     const requestedPages = Array.from(new Set(input.options.pages.map((page) => Math.trunc(page))))

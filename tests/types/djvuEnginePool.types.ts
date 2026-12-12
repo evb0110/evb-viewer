@@ -1,8 +1,8 @@
-import {renderDjvuPageToImage} from '@electron/features/djvu/main/ddjvuConversion';
-import type {IDjvuEngineDocInfoResult, IDjvuEngineRenderToFileResult} from '@electron/features/djvu/main/djvuEngineProtocol';
-import {runDjvuEngine} from '@electron/features/djvu/main/djvuEnginePool';
-import {detectDjvuHasText} from '@electron/features/djvu/main/textSearch';
-import type {IJobBrokerRunContext} from '@electron/resources/jobBroker';
+import { renderDjvuPageToImage } from '@electron/features/djvu/main/ddjvuConversion';
+import type { IDjvuEngineDocInfoResult, IDjvuEngineRenderToFileResult } from '@electron/features/djvu/main/djvuEngineProtocol';
+import { runDjvuEngine } from '@electron/features/djvu/main/djvuEnginePool';
+import { detectDjvuHasText } from '@electron/features/djvu/main/textSearch';
+import type { IJobBrokerRunContext } from '@electron/resources/jobBroker';
 
 export function verifyDjvuEngineInference(brokerRun: IJobBrokerRunContext) {
     const docInfo: Promise<IDjvuEngineDocInfoResult> = runDjvuEngine(
@@ -10,14 +10,14 @@ export function verifyDjvuEngineInference(brokerRun: IJobBrokerRunContext) {
             type: 'getDocInfo',
             djvuPath: '/tmp/sample.djvu',
         },
-        {memoryAdmissionTimeoutMs: null},
+        { memoryAdmissionTimeoutMs: null },
     );
     const hasText: Promise<boolean> = runDjvuEngine(
         {
             type: 'hasText',
             djvuPath: '/tmp/sample.djvu',
         },
-        {memoryAdmissionTimeoutMs: 20_000},
+        { memoryAdmissionTimeoutMs: 20_000 },
     );
     const rendered: Promise<IDjvuEngineRenderToFileResult> = runDjvuEngine(
         {
@@ -25,9 +25,9 @@ export function verifyDjvuEngineInference(brokerRun: IJobBrokerRunContext) {
             djvuPath: '/tmp/sample.djvu',
             pageNumber: 1,
             outputPath: '/tmp/page-1.ppm',
-            options: {format: 'ppm'},
+            options: { format: 'ppm' },
         },
-        {brokerRun},
+        { brokerRun },
     );
 
     void runDjvuEngine(
@@ -36,7 +36,7 @@ export function verifyDjvuEngineInference(brokerRun: IJobBrokerRunContext) {
             type: 'getPageInfo',
             djvuPath: '/tmp/sample.djvu',
         },
-        {memoryAdmissionTimeoutMs: null},
+        { memoryAdmissionTimeoutMs: null },
     );
 
     void runDjvuEngine(
@@ -46,7 +46,7 @@ export function verifyDjvuEngineInference(brokerRun: IJobBrokerRunContext) {
             djvuPath: '/tmp/sample.djvu',
             pageNumber: 1,
         },
-        {memoryAdmissionTimeoutMs: null},
+        { memoryAdmissionTimeoutMs: null },
     );
 
     void runDjvuEngine(
@@ -56,14 +56,14 @@ export function verifyDjvuEngineInference(brokerRun: IJobBrokerRunContext) {
             // @ts-expect-error excess properties on inline request literals are rejected
             extraField: true,
         },
-        {memoryAdmissionTimeoutMs: null},
+        { memoryAdmissionTimeoutMs: null },
     );
 
     // @ts-expect-error missing memoryAdmissionTimeoutMs without brokerRun is rejected
-    void runDjvuEngine({type: 'getDocInfo', djvuPath: '/tmp/sample.djvu'}, {});
+    void runDjvuEngine({ type: 'getDocInfo', djvuPath: '/tmp/sample.djvu' }, {});
 
     // @ts-expect-error renderDjvuPageToImage requires brokerRun or memoryAdmissionTimeoutMs
-    void renderDjvuPageToImage('/tmp/sample.djvu', '/tmp/page-1.ppm', 1, 'job-1', {format: 'ppm'});
+    void renderDjvuPageToImage('/tmp/sample.djvu', '/tmp/page-1.ppm', 1, 'job-1', { format: 'ppm' });
 
     // @ts-expect-error detectDjvuHasText requires explicit memoryAdmissionTimeoutMs option
     void detectDjvuHasText('/tmp/sample.djvu');

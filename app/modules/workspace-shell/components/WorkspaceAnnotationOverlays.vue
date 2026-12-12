@@ -138,18 +138,18 @@
 </template>
 
 <script setup lang="ts">
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {PdfAnnotationContextMenu} from '@app/modules/pdf-viewer/public/component-exports/pdfAnnotationContextMenu';
-import {PdfAnnotationNoteWindow} from '@app/modules/pdf-viewer/public/component-exports/pdfAnnotationNoteWindow';
-import {PdfPageContextMenu} from '@app/modules/pdf-viewer/public/component-exports/pdfPageContextMenu';
-import {NOTE_WINDOW} from '@app/constants/pdfLayout';
-import type {IAnnotationNoteWindowEntry} from '@app/modules/workspace-shell/annotations/annotationNoteWindowEntry';
-import {createAnnotationOverlayRuntime} from '@app/modules/workspace-shell/annotations/createAnnotationOverlayRuntime';
-import {useDocumentContext} from '@app/modules/workspace-shell/documentContext';
-import {useDocumentViewContext} from '@app/modules/workspace-shell/documentViewContext';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { PdfAnnotationContextMenu } from '@app/modules/pdf-viewer/public/component-exports/pdfAnnotationContextMenu';
+import { PdfAnnotationNoteWindow } from '@app/modules/pdf-viewer/public/component-exports/pdfAnnotationNoteWindow';
+import { PdfPageContextMenu } from '@app/modules/pdf-viewer/public/component-exports/pdfPageContextMenu';
+import { NOTE_WINDOW } from '@app/constants/pdfLayout';
+import type { IAnnotationNoteWindowEntry } from '@app/modules/workspace-shell/annotations/annotationNoteWindowEntry';
+import { createAnnotationOverlayRuntime } from '@app/modules/workspace-shell/annotations/createAnnotationOverlayRuntime';
+import { useDocumentContext } from '@app/modules/workspace-shell/documentContext';
+import { useDocumentViewContext } from '@app/modules/workspace-shell/documentViewContext';
 
-const {visible} = defineProps<{visible: boolean}>();
-const {annotations, file} = useDocumentContext();
+const { visible } = defineProps<{ visible: boolean }>();
+const { annotations, file } = useDocumentContext();
 const {
     tabId,
     pageOps,
@@ -165,13 +165,13 @@ const {
         contextMenuAnnotationLabel,
         contextMenuDeleteActionLabel,
     },
-    pageContextMenu: {pageContextMenu, pageContextMenuStyle},
+    pageContextMenu: { pageContextMenu, pageContextMenuStyle },
     view,
 } = useDocumentViewContext();
-const {sortedAnnotationNoteWindows, annotationNotePositions, updateAnnotationNoteText, bringAnnotationNoteToFront} = annotations;
+const { sortedAnnotationNoteWindows, annotationNotePositions, updateAnnotationNoteText, bringAnnotationNoteToFront } = annotations;
 const annotationViewportRoot = computed(() => view.pdfViewerRef.value?.getViewerContainer?.() ?? null);
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 
 const {
     viewportDomSnapshot,
@@ -249,7 +249,7 @@ const connectorLineItems = computed(() =>
     connectorLines.value.map((line) => ({
         annotationId: line.annotationId,
         path: line.path,
-        style: {'--annotation-note-color': line.color ?? 'var(--ui-warning)'},
+        style: { '--annotation-note-color': line.color ?? 'var(--ui-warning)' },
     })),
 );
 

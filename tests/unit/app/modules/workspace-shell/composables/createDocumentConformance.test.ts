@@ -1,20 +1,22 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {ref} from 'vue';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ref } from 'vue';
 import {
     createDocumentConformance,
     type IPdfConformanceIdleScheduler,
 } from '@app/modules/workspace-shell/composables/document-session/createDocumentConformance';
-import {createDocumentSessionState} from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
-import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken, type IDocumentRevisionInfo} from '@contracts/documentRevision';
-import {requireEpochMs} from '@contracts/timestamps';
-import type {TPdfSaveMode} from '@contracts/pdfConformance';
-import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {createPdfSourceJob} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
+import { createDocumentSessionState } from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
+import { requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken, type IDocumentRevisionInfo } from '@contracts/documentRevision';
+import { requireEpochMs } from '@contracts/timestamps';
+import type { TPdfSaveMode } from '@contracts/pdfConformance';
+import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { createPdfSourceJob } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
 
-const {mockReadPdfConformanceProfile} = vi.hoisted(() => ({mockReadPdfConformanceProfile: vi.fn()}));
+const { mockReadPdfConformanceProfile } = vi.hoisted(() => ({ mockReadPdfConformanceProfile: vi.fn() }));
 
-vi.mock('@app/utils/platformDocuments', () => ({getDocumentPdfCapability: () => ({analyzePdfConformance: mockReadPdfConformanceProfile})}));
+vi.mock('@app/utils/platformDocuments', () => ({
+    getDocumentPdfCapability: () => ({ analyzePdfConformance: mockReadPdfConformanceProfile }),
+}));
 
 const unsignedProfile = {
     isSigned: false,
@@ -76,7 +78,7 @@ function createHarness(path = '/tmp/book.pdf') {
     const documentRef = requireDocumentRef(path);
     const state = createDocumentSessionState({
         isDesktopRuntime: ref(true),
-        document: createWorkspaceDocumentController({tabId: 'tab-1'}),
+        document: createWorkspaceDocumentController({ tabId: 'tab-1' }),
         admitPdfSource: (intent) => createPdfSourceJob(intent, {}),
     });
     state.workingCopyPath.value = documentRef;
@@ -98,7 +100,7 @@ describe('createDocumentConformance', () => {
         ['signed', 'rewrite', true, signedProfile],
         ['inconclusive', 'incremental', true, null],
     ])('requires Save As for %s analysis in %s mode = %s', async (_analysis, mode, forceSaveAs, profile) => {
-        const {conformance, path} = createHarness();
+        const { conformance, path } = createHarness();
         if (profile) {
             mockReadPdfConformanceProfile.mockResolvedValue(profile);
         } else {
@@ -109,13 +111,13 @@ describe('createDocumentConformance', () => {
     });
 
     it('refuses a stale same-path result and separately checks the new revision', async () => {
-        const {conformance, path, state} = createHarness();
+        const { conformance, path, state } = createHarness();
         const oldRead = deferred<typeof unsignedProfile>();
         const currentRead = deferred<typeof unsignedProfile>();
         mockReadPdfConformanceProfile.mockReturnValueOnce(oldRead.promise).mockReturnValueOnce(currentRead.promise);
         state.documentRevisionInfo.value = revisionOf(path, 'drt1:7:1:old');
         const oldSave = conformance.shouldForceSaveAsForWorkingCopy('rewrite', path);
-        const oldRefused = expect(oldSave).rejects.toMatchObject({code: 'STALE_REVISION'});
+        const oldRefused = expect(oldSave).rejects.toMatchObject({ code: 'STALE_REVISION' });
         state.documentRevisionInfo.value = revisionOf(path, 'drt1:7:2:new');
         const currentSave = conformance.shouldForceSaveAsForWorkingCopy('rewrite', path);
         oldRead.resolve(unsignedProfile);
@@ -129,7 +131,7 @@ describe('createDocumentConformance', () => {
     });
 
     it('saves a copy when the current save restrictions cannot be read, even with an older unsigned profile', async () => {
-        const {conformance, path, state} = createHarness();
+        const { conformance, path, state } = createHarness();
         state.pdfConformanceProfile.value = unsignedProfile;
         mockReadPdfConformanceProfile.mockRejectedValue(new Error('current bytes could not be read'));
         await expect(conformance.shouldForceSaveAsForWorkingCopy('rewrite', path)).resolves.toBe(true);

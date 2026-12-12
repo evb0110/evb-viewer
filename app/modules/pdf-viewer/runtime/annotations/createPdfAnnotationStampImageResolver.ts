@@ -1,8 +1,8 @@
-import type {IAnnotationImageReference, IPlacedImageEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import type {TPdfDocumentView} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
-import {formatCompactPdfAnnotationRef} from '@app/utils/pdfAnnotationRefs';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {pageIndexToPageNumber} from '@contracts/pageNumbers';
+import type { IAnnotationImageReference, IPlacedImageEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type { TPdfDocumentView } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSession';
+import { formatCompactPdfAnnotationRef } from '@app/utils/pdfAnnotationRefs';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { pageIndexToPageNumber } from '@contracts/pageNumbers';
 
 // Canvas data URLs contain ASCII base64, so their string length is their byte
 // length. Keep one document's resolved stamp images bounded while letting the
@@ -77,7 +77,7 @@ export function encodeStampImageDataUrl(image: IPdfStampImageData) {
     if (typeof document === 'undefined') {
         return null;
     }
-    const {width, height, pixels} = image;
+    const { width, height, pixels } = image;
     if (
         !Number.isSafeInteger(width) ||
         width <= 0 ||
@@ -126,7 +126,7 @@ function awaitWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T 
         const cleanup = () => {
             signal.removeEventListener('abort', onAbort);
         };
-        signal.addEventListener('abort', onAbort, {once: true});
+        signal.addEventListener('abort', onAbort, { once: true });
         promise.then(
             (value) => {
                 cleanup();
@@ -177,7 +177,7 @@ export function createPdfAnnotationStampImageResolver(documentSession: Pick<TPdf
                         controller.abort();
                     }
                 },
-                {flush: 'sync'},
+                { flush: 'sync' },
             );
             try {
                 lease = await documentSession.leasePage(pageIndexToPageNumber(entity.pageIndex), 'transient-background');
@@ -206,7 +206,10 @@ export function createPdfAnnotationStampImageResolver(documentSession: Pick<TPdf
                 if (controller.signal.aborted) {
                     return null;
                 }
-                BrowserLogger.warn('pdf-annotations', 'Failed to resolve persisted stamp image', {pageNumber: entity.pageIndex + 1, error});
+                BrowserLogger.warn('pdf-annotations', 'Failed to resolve persisted stamp image', {
+                    pageNumber: entity.pageIndex + 1,
+                    error,
+                });
                 return null;
             } finally {
                 stopWatchingDocument();

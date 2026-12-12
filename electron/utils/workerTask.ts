@@ -1,22 +1,22 @@
-import {existsSync} from 'fs';
-import {basename, join} from 'path';
-import {Worker, type ResourceLimits} from 'worker_threads';
-import {isRecord} from '@contracts/runtimeGuards';
-import {parseWorkerTaskErrorFrame, type IWorkerTaskErrorFrame} from '@contracts/workerTaskErrorFrame';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {isAbortError} from '@electron/utils/abort';
-import {getErrorMessage} from '@electron/utils/error';
-import {createLogger} from '@electron/utils/createLogger';
+import { existsSync } from 'fs';
+import { basename, join } from 'path';
+import { Worker, type ResourceLimits } from 'worker_threads';
+import { isRecord } from '@contracts/runtimeGuards';
+import { parseWorkerTaskErrorFrame, type IWorkerTaskErrorFrame } from '@contracts/workerTaskErrorFrame';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { isAbortError } from '@electron/utils/abort';
+import { getErrorMessage } from '@electron/utils/error';
+import { createLogger } from '@electron/utils/createLogger';
 import {
     isDesktopEngineHostDisplacedError,
     isDesktopEngineHostError,
     isDesktopEngineHostExitError,
 } from '@electron/utils/desktopEngineHostProtocol';
-import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
+import { getUnprovenNativeTerminationDetail, markUnprovenNativeTermination } from '@electron/utils/nativeTerminationProof';
 
 const workerTaskLog = createLogger('worker-task');
 
-export type {IWorkerTaskErrorFrame};
+export type { IWorkerTaskErrorFrame };
 
 type TResultWorkerPayload =
     | {
@@ -202,7 +202,7 @@ function parseResultWorkerPayload(payload: unknown): TResultWorkerPayload | null
         return {
             type: 'result',
             ok: true,
-            ...('data' in payload ? {data: payload.data} : {}),
+            ...('data' in payload ? { data: payload.data } : {}),
         };
     }
 
@@ -219,7 +219,7 @@ function parseResultWorkerPayload(payload: unknown): TResultWorkerPayload | null
             type: 'result',
             ok: false,
             error: typeof payload.error === 'string' ? payload.error : (errorFrame?.message ?? 'Worker task failed'),
-            ...(errorFrame === null ? {} : {errorFrame}),
+            ...(errorFrame === null ? {} : { errorFrame }),
         };
     }
 
@@ -280,7 +280,7 @@ function readReasonName(reason: unknown, fallback: string) {
 }
 
 function wrapUnmarkableError(reason: unknown, fallbackMessage: string, fallbackName: string) {
-    const wrapped = new Error(readReasonMessage(reason, fallbackMessage), {cause: reason});
+    const wrapped = new Error(readReasonMessage(reason, fallbackMessage), { cause: reason });
     wrapped.name = readReasonName(reason, fallbackName);
     return wrapped;
 }
@@ -303,7 +303,7 @@ function asMarkableError(reason: unknown, fallbackMessage = 'The operation was a
         }
         return wrapUnmarkableError(reason, fallbackMessage, fallbackName);
     }
-    const error = new Error(typeof reason === 'string' ? reason : fallbackMessage, {cause: reason});
+    const error = new Error(typeof reason === 'string' ? reason : fallbackMessage, { cause: reason });
     error.name = fallbackName;
     return error;
 }
@@ -374,7 +374,7 @@ function toWorkerFailureError(error: unknown, createWorkerError?: (error: unknow
         return isDesktopEngineHostError(error) ? preserveErrorCause(mapped, error) : mapped;
     }
     if (isTypedHostTransportError(error)) {
-        return new WorkerTaskError(createWorkerTaskErrorFrame(error), {cause: error});
+        return new WorkerTaskError(createWorkerTaskErrorFrame(error), { cause: error });
     }
     return toError(error);
 }
@@ -391,13 +391,13 @@ function toStartupFailureError(error: unknown, createStartupError: (message: str
                 message: startupError.message,
                 name: startupError.name,
             },
-            {cause: error},
+            { cause: error },
         );
     }
     return isDesktopEngineHostError(error) ? preserveErrorCause(startupError, error) : startupError;
 }
 
-function createWorkerTaskError(payload: Extract<TResultWorkerPayload, {ok: false}>) {
+function createWorkerTaskError(payload: Extract<TResultWorkerPayload, { ok: false }>) {
     return new WorkerTaskError(
         payload.errorFrame ?? {
             message: payload.error,
@@ -419,7 +419,7 @@ function createWorkerOptions(workerData: unknown, resourceLimits: ResourceLimits
     const workerOptions: {
         workerData: unknown;
         resourceLimits?: ResourceLimits;
-    } = {workerData};
+    } = { workerData };
     if (resourceLimits) {
         workerOptions.resourceLimits = resourceLimits;
     }
@@ -468,7 +468,7 @@ function attachLateWorkerErrorHandler(worker: IWorkerTaskEndpoint, workerPath: s
     });
 }
 
-async function terminateWorkerAfterTask(worker: IWorkerTaskEndpoint, {workerPath, hasExited}: ITerminateWorkerAfterTaskOptions) {
+async function terminateWorkerAfterTask(worker: IWorkerTaskEndpoint, { workerPath, hasExited }: ITerminateWorkerAfterTaskOptions) {
     worker.removeAllListeners('message');
     worker.removeAllListeners('online');
     worker.removeAllListeners('exit');
@@ -569,7 +569,7 @@ interface IAttachWorkerHandlersOptions<T> {
     startedAt: number;
 }
 
-function attachWorkerHandlers<T>({worker, options, resolve, reject, startedAt}: IAttachWorkerHandlersOptions<T>) {
+function attachWorkerHandlers<T>({ worker, options, resolve, reject, startedAt }: IAttachWorkerHandlersOptions<T>) {
     const {
         invalidPayloadMessage,
         createStartupError,
@@ -596,7 +596,7 @@ function attachWorkerHandlers<T>({worker, options, resolve, reject, startedAt}: 
     let firstMessageObserved = false;
 
     // A reply the decoder cannot read, even by throwing, is an invalid result.
-    const decodeReply = (data: unknown): {valid: true; value: T} | {valid: false} => {
+    const decodeReply = (data: unknown): { valid: true; value: T } | { valid: false } => {
         if (decodeResult === undefined) {
             return {
                 valid: true,
@@ -606,13 +606,13 @@ function attachWorkerHandlers<T>({worker, options, resolve, reject, startedAt}: 
         try {
             const decoded = decodeResult(data);
             return decoded === null
-                ? {valid: false}
+                ? { valid: false }
                 : {
                       valid: true,
                       value: decoded as T,
                   };
         } catch {
-            return {valid: false};
+            return { valid: false };
         }
     };
 
@@ -740,7 +740,7 @@ function attachWorkerHandlers<T>({worker, options, resolve, reject, startedAt}: 
         inactivityTimeout.unref();
     };
 
-    options.signal?.addEventListener('abort', handleAbort, {once: true});
+    options.signal?.addEventListener('abort', handleAbort, { once: true });
 
     const timeoutMs = options.timeoutMs;
     if (timeoutMs !== undefined) {
@@ -804,7 +804,7 @@ function attachWorkerHandlers<T>({worker, options, resolve, reject, startedAt}: 
     if (worker.ready !== undefined) {
         void worker.ready.then(markOnline, handleWorkerError);
     } else {
-        (worker as unknown as {once(event: 'online', listener: () => void): unknown}).once('online', markOnline);
+        (worker as unknown as { once(event: 'online', listener: () => void): unknown }).once('online', markOnline);
     }
 
     const handleMessage = (payload: unknown) => {
@@ -899,7 +899,7 @@ function attachWorkerHandlers<T>({worker, options, resolve, reject, startedAt}: 
                 if (!decoded.valid) {
                     const receipt = workerTaskLog.error(
                         'Worker returned an invalid result',
-                        {code: 'MAIN_WORKER_TASK_FAILED'},
+                        { code: 'MAIN_WORKER_TASK_FAILED' },
                         {
                             ...workerLog,
                             elapsedMs: Math.round(performance.now() - startedAt),
@@ -960,7 +960,7 @@ function attachWorkerHandlers<T>({worker, options, resolve, reject, startedAt}: 
         if (hasPendingCancelError) {
             workerTaskLog.info('Worker exited while cancelling', summary);
         } else {
-            receipt = workerTaskLog.error('Worker exited before returning a result', {code: 'MAIN_WORKER_TASK_FAILED'}, summary);
+            receipt = workerTaskLog.error('Worker exited before returning a result', { code: 'MAIN_WORKER_TASK_FAILED' }, summary);
         }
         finalize(() => {
             if (hasPendingCancelError) {
@@ -1015,7 +1015,7 @@ function resolveWorkerEndpoint(options: IRunResultWorkerTaskBaseOptions): IWorke
 export function runResultWorkerTask<T>(options: IDecodedResultWorkerTaskOptions<T>): Promise<T>;
 export function runResultWorkerTask(options: IUnknownResultWorkerTaskOptions): Promise<unknown>;
 export async function runResultWorkerTask<T>(options: TRunResultWorkerTaskOptions<T>): Promise<T | unknown> {
-    const {createStartError, createStartupError} = options;
+    const { createStartError, createStartupError } = options;
     if (options.signal?.aborted) {
         if (options.endpoint !== undefined && typeof options.endpoint !== 'function') {
             void options.endpoint.terminate();
@@ -1045,15 +1045,15 @@ export async function runResultWorkerTask<T>(options: TRunResultWorkerTaskOption
 }
 
 export function startStreamingWorkerTask<T>(
-    options: IDecodedResultWorkerTaskOptions<T> & {createStartupError: (message: string) => Error},
+    options: IDecodedResultWorkerTaskOptions<T> & { createStartupError: (message: string) => Error },
 ): IStreamingWorkerTaskHandle<T>;
 export function startStreamingWorkerTask(
-    options: IUnknownResultWorkerTaskOptions & {createStartupError: (message: string) => Error},
+    options: IUnknownResultWorkerTaskOptions & { createStartupError: (message: string) => Error },
 ): IStreamingWorkerTaskHandle<unknown>;
 export function startStreamingWorkerTask<T>(
-    options: TRunResultWorkerTaskOptions<T> & {createStartupError: (message: string) => Error},
+    options: TRunResultWorkerTaskOptions<T> & { createStartupError: (message: string) => Error },
 ): IStreamingWorkerTaskHandle<T | unknown> {
-    const {workerPath, createStartupError} = options;
+    const { workerPath, createStartupError } = options;
     if (options.signal?.aborted) {
         if (options.endpoint !== undefined && typeof options.endpoint !== 'function') {
             void options.endpoint.terminate();

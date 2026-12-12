@@ -1,8 +1,8 @@
-import {getCliErrorMessage} from './lib/cli-error.mjs';
-import {spawn} from 'node:child_process';
-import {mkdirSync, writeFileSync} from 'node:fs';
+import { getCliErrorMessage } from './lib/cli-error.mjs';
+import { spawn } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import {fileURLToPath, pathToFileURL} from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(currentDir, '..');
@@ -124,7 +124,7 @@ function createLineFilter(write) {
 
 /** @param {string} command @param {string[]} args @param {IBuildSpawnOptions} options @returns {Promise<string>} */
 function run(command, args, options = {}) {
-    const {preserveExistingBuildLog = false, ...spawnOptions} = options;
+    const { preserveExistingBuildLog = false, ...spawnOptions } = options;
 
     return new Promise((resolve, reject) => {
         const child = spawn(command, args, {
@@ -197,7 +197,7 @@ async function runParallelDesktopStrictBuild(strictEnv) {
     let combinedOutput = '';
     const runChecked = async (/** @type {string} */ command, /** @type {string[]} */ args) => {
         try {
-            combinedOutput += await run(command, args, {env: strictEnv});
+            combinedOutput += await run(command, args, { env: strictEnv });
         } catch (error) {
             if (isBuildError(error) && !error.preserveExistingBuildLog && combinedOutput.length > 0) {
                 error.output = `${combinedOutput}${error.output}`;
@@ -217,9 +217,9 @@ async function runParallelDesktopStrictBuild(strictEnv) {
     const electronInvocation = getPnpmInvocation(['run', 'build:electron']);
     const nativeInvocation = getPnpmInvocation(['run', 'build:native']);
     const parallelResults = await Promise.allSettled([
-        run(nuxiInvocation.command, nuxiInvocation.args, {env: strictEnv}),
-        run(electronInvocation.command, electronInvocation.args, {env: strictEnv}),
-        run(nativeInvocation.command, nativeInvocation.args, {env: strictEnv}),
+        run(nuxiInvocation.command, nuxiInvocation.args, { env: strictEnv }),
+        run(electronInvocation.command, electronInvocation.args, { env: strictEnv }),
+        run(nativeInvocation.command, nativeInvocation.args, { env: strictEnv }),
     ]);
     /** @type {unknown[]} */
     const failures = [];
@@ -250,7 +250,7 @@ async function runParallelDesktopStrictBuild(strictEnv) {
 
 /** @param {string[]} [argv] @returns {Promise<void>} */
 async function main(argv = process.argv.slice(2)) {
-    mkdirSync(path.dirname(buildLogPath), {recursive: true});
+    mkdirSync(path.dirname(buildLogPath), { recursive: true });
     const scripts = parseStrictBuildScripts(argv);
     const strictEnv = getStrictBuildEnv();
     let combinedOutput = '';
@@ -260,7 +260,7 @@ async function main(argv = process.argv.slice(2)) {
         try {
             for (const scriptName of scripts) {
                 const buildInvocation = getPnpmInvocation(['run', scriptName]);
-                combinedOutput += await run(buildInvocation.command, buildInvocation.args, {env: strictEnv});
+                combinedOutput += await run(buildInvocation.command, buildInvocation.args, { env: strictEnv });
             }
         } catch (error) {
             if (isBuildError(error) && !error.preserveExistingBuildLog && combinedOutput.length > 0) {
@@ -270,14 +270,14 @@ async function main(argv = process.argv.slice(2)) {
         }
     }
     writeFileSync(buildLogPath, combinedOutput);
-    await run('node', ['scripts/check-build-warnings.mjs', '.tmp/build.log'], {preserveExistingBuildLog: true});
+    await run('node', ['scripts/check-build-warnings.mjs', '.tmp/build.log'], { preserveExistingBuildLog: true });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     /** @param {unknown} error */
     main().catch((error) => {
         if (shouldWriteErrorOutputToBuildLog(error)) {
-            mkdirSync(path.dirname(buildLogPath), {recursive: true});
+            mkdirSync(path.dirname(buildLogPath), { recursive: true });
             writeFileSync(buildLogPath, error.output);
         }
 

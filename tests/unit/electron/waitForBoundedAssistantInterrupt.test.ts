@@ -1,5 +1,5 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {waitForBoundedOperation} from '@node-runtime/waitForBoundedOperation';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { waitForBoundedOperation } from '@node-runtime/waitForBoundedOperation';
 
 afterEach(() => vi.useRealTimers());
 

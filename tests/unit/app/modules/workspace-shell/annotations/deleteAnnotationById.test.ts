@@ -1,8 +1,8 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import type {IAnnotationCommentSummary} from '@app/types/annotations';
-import {deleteAnnotationById} from '@app/modules/workspace-shell/annotations/deleteAnnotationById';
-import {annotationIdForSummary} from '@app/modules/pdf-viewer/public';
-import {BrowserLogger} from '@app/utils/browserLogger';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { IAnnotationCommentSummary } from '@app/types/annotations';
+import { deleteAnnotationById } from '@app/modules/workspace-shell/annotations/deleteAnnotationById';
+import { annotationIdForSummary } from '@app/modules/pdf-viewer/public';
+import { BrowserLogger } from '@app/utils/browserLogger';
 
 vi.mock('@app/utils/browserLogger', () => ({
     BrowserLogger: {

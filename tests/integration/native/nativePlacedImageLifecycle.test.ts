@@ -1,4 +1,4 @@
-import {createHash} from 'node:crypto';
+import { createHash } from 'node:crypto';
 import {
     access,
     mkdtemp,
@@ -6,8 +6,8 @@ import {
     rm,
     writeFile,
 } from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
     PDFArray,
     PDFDict,
@@ -27,13 +27,13 @@ import {
     expect,
     it,
 } from 'vitest';
-import {installPageOpsQpdfTestLane} from '@tests/helpers/pageOpsQpdfTestLane';
-import type {TPdfNativeMutationSetNativeToolPayload} from '@contracts/nativePdfMutations';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {formatCompactPdfAnnotationRef} from '@contracts/pdfAnnotationRefs';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {runDesktopQpdfWasm, shutdownQpdfWasmWorkers} from '@electron/native-tools/qpdfWasmWorkerClient';
-import {runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import { installPageOpsQpdfTestLane } from '@tests/helpers/pageOpsQpdfTestLane';
+import type { TPdfNativeMutationSetNativeToolPayload } from '@contracts/nativePdfMutations';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { formatCompactPdfAnnotationRef } from '@contracts/pdfAnnotationRefs';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/public/nativePageOpsPath';
+import { runDesktopQpdfWasm, shutdownQpdfWasmWorkers } from '@electron/native-tools/qpdfWasmWorkerClient';
+import { runDesktopPageOpsWasm, shutdownPdfPageOpsWorkers } from '@electron/native-tools/pdfPageOpsWorkerClient';
 
 let uninstallPageOpsQpdfLane: (() => void) | null = null;
 
@@ -179,12 +179,12 @@ describe('native placed-image lifecycle integration', () => {
             }, {
                 timeoutMs: NATIVE_LIFECYCLE_TIMEOUT_MS,
             });
-            await runDesktopQpdfWasm({command: 'check', inputPath: pdfPath}, {
+            await runDesktopQpdfWasm({ command: 'check', inputPath: pdfPath }, {
                 timeoutMs: NATIVE_LIFECYCLE_TIMEOUT_MS,
             });
         };
 
-        await runMutation({placedImages: [{
+        await runMutation({ placedImages: [{
             ...imageSource,
             height: 0.2,
             mimeType: 'image/jpeg',
@@ -194,8 +194,8 @@ describe('native placed-image lifecycle integration', () => {
             width: 0.3,
             x: 0.1,
             y: 0.25,
-        }]}, 1);
-        const placedDocument = await PDFDocument.load(await readFile(pdfPath), {updateMetadata: false});
+        }] }, 1);
+        const placedDocument = await PDFDocument.load(await readFile(pdfPath), { updateMetadata: false });
         const placed = inspectPlacedImageGraph(placedDocument);
         expect(placed.name).toBe(stableKey);
         expect(countPlacedImageGraphObjects(placedDocument, stableKey)).toEqual({
@@ -205,7 +205,7 @@ describe('native placed-image lifecycle integration', () => {
             stamps: 1,
         });
 
-        await runMutation({placedImages: [{
+        await runMutation({ placedImages: [{
             ...imageSource,
             annotationId: formatCompactPdfAnnotationRef({
                 generationNumber: placed.stampRef.generationNumber,
@@ -219,8 +219,8 @@ describe('native placed-image lifecycle integration', () => {
             width: 0.2,
             x: 0.55,
             y: 0.4,
-        }]}, 2);
-        const updatedDocument = await PDFDocument.load(await readFile(pdfPath), {updateMetadata: false});
+        }] }, 2);
+        const updatedDocument = await PDFDocument.load(await readFile(pdfPath), { updateMetadata: false });
         const updated = inspectPlacedImageGraph(updatedDocument);
         expect({
             formRef: refTag(updated.formRef),
@@ -241,13 +241,13 @@ describe('native placed-image lifecycle integration', () => {
             stamps: 1,
         });
 
-        await runMutation({deletes: [{
+        await runMutation({ deletes: [{
             generationNumber: updated.stampRef.generationNumber,
             objectNumber: updated.stampRef.objectNumber,
             pageIndex,
             stableKey,
-        }]}, 3);
-        const deletedDocument = await PDFDocument.load(await readFile(pdfPath), {updateMetadata: false});
+        }] }, 3);
+        const deletedDocument = await PDFDocument.load(await readFile(pdfPath), { updateMetadata: false });
         expect(deletedDocument.getPages()[0]!.node.Annots()?.asArray() ?? []).toEqual([]);
         expect(deletedDocument.context.lookupMaybe(updated.stampRef, PDFDict)).toBeUndefined();
         // Appearance resources may be shared and must survive saved-deletion undo.

@@ -1,23 +1,23 @@
-import {createApp as createVueApp, computed, defineComponent, effectScope, ref, shallowRef, h} from 'vue';
-import {onTestFinished, vi} from 'vitest';
-import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
-import {AnnotationApplication} from '@app/modules/pdf-viewer/annotations/annotationApplication';
-import type {IAnnotationEditorSurface} from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
-import {useAnnotationStoreSnapshot} from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
-import {usePdfAnnotationEditorSurface} from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
-import type {ITextBoxEntity, ITextMarkupEntity} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
-import type {TAnnotationTool} from '@app/types/annotations';
-import {requirePageIndex} from '@contracts/pageNumbers';
+import { createApp as createVueApp, computed, defineComponent, effectScope, ref, shallowRef, h } from 'vue';
+import { onTestFinished, vi } from 'vitest';
+import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
+import { AnnotationApplication } from '@app/modules/pdf-viewer/annotations/annotationApplication';
+import type { IAnnotationEditorSurface } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
+import { useAnnotationStoreSnapshot } from '@app/modules/pdf-viewer/runtime/sessions/createPdfDocumentAnnotations';
+import { usePdfAnnotationEditorSurface } from '@app/modules/pdf-viewer/runtime/annotations/usePdfAnnotationEditorSurface';
+import type { ITextBoxEntity, ITextMarkupEntity } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type { TAnnotationTool } from '@app/types/annotations';
+import { requirePageIndex } from '@contracts/pageNumbers';
 
 export function createApp(...args: Parameters<typeof createVueApp>) {
     const app = createVueApp(...args);
-    app.component('UIcon', {render: () => h('span')});
+    app.component('UIcon', { render: () => h('span') });
     app.component(
         'AppTooltip',
         defineComponent({
             inheritAttrs: false,
             setup:
-                (_props, {slots}) =>
+                (_props, { slots }) =>
                 () =>
                     slots.default?.(),
         }),
@@ -29,7 +29,7 @@ export const annotationId = 'reopened-markup' as ITextMarkupEntity['identity']['
 
 export const entity: ITextMarkupEntity = {
     kind: 'text-markup',
-    identity: {id: annotationId},
+    identity: { id: annotationId },
     pageIndex: requirePageIndex(25),
     revision: 2,
     persistedRevision: 2,
@@ -53,7 +53,7 @@ export const entity: ITextMarkupEntity = {
 
 export const createdTextBox: ITextBoxEntity = {
     kind: 'text-box',
-    identity: {id: 'created-text-box' as ITextBoxEntity['identity']['id']},
+    identity: { id: 'created-text-box' as ITextBoxEntity['identity']['id'] },
     pageIndex: requirePageIndex(25),
     revision: 0,
     persistedRevision: -1,

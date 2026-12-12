@@ -1,11 +1,11 @@
-import {useDebounceFn} from '@vueuse/core';
-import {getCurrentInstance, toRaw} from 'vue';
-import {decodeUiScalePreference, normalizeLocale, normalizeTheme, sanitizeSettings} from '@contracts/settings';
-import {getFailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import type {ISettingsData} from '@contracts/shared';
-import type {IPresentedFailureCapture} from '@app/utils/failureReporter';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getErrorMessage} from '@app/utils/error';
+import { useDebounceFn } from '@vueuse/core';
+import { getCurrentInstance, toRaw } from 'vue';
+import { decodeUiScalePreference, normalizeLocale, normalizeTheme, sanitizeSettings } from '@contracts/settings';
+import { getFailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { ISettingsData } from '@contracts/shared';
+import type { IPresentedFailureCapture } from '@app/utils/failureReporter';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getErrorMessage } from '@app/utils/error';
 import {
     BROWSER_LOCALE_COOKIE_KEY,
     BROWSER_SETTINGS_COOKIE_MAX_AGE_SECONDS,
@@ -13,11 +13,11 @@ import {
     BROWSER_UI_SCALE_COOKIE_KEY,
     parseBrowserSettingsPayload,
 } from '@app/utils/browserSettingsPersistence';
-import {getSettingsCapability} from '@app/utils/getSettingsCapability';
-import {getRawElectronPlatformApi} from '@app/utils/electronPlatformBridge';
-import {captureFailureForPresentation, setRendererDiagnosticsPreference} from '@app/utils/failureReporter';
-import {usePlatformHydratedState} from '@app/composables/usePlatformHydratedState';
-import {useTypedI18n} from '@app/composables/useTypedI18n';
+import { getSettingsCapability } from '@app/utils/getSettingsCapability';
+import { getRawElectronPlatformApi } from '@app/utils/electronPlatformBridge';
+import { captureFailureForPresentation, setRendererDiagnosticsPreference } from '@app/utils/failureReporter';
+import { usePlatformHydratedState } from '@app/composables/usePlatformHydratedState';
+import { useTypedI18n } from '@app/composables/useTypedI18n';
 import {
     createSettingsPersistenceQueue,
     type ISettingsPersistenceQueue,
@@ -42,7 +42,7 @@ interface ISettingsSaveError {
 
 interface IAppWithUnmountHook {
     onUnmount?: (cleanup: () => void) => void;
-    vueApp?: {onUnmount?: (cleanup: () => void) => void};
+    vueApp?: { onUnmount?: (cleanup: () => void) => void };
 }
 
 interface ISettingsRuntimeOwner {
@@ -215,7 +215,7 @@ function captureSettingsPersistenceFailure(
 ): IPresentedFailureCapture {
     const existingFailure = getFailureReceipt(error);
     const presentation = existingFailure
-        ? {failure: existingFailure}
+        ? { failure: existingFailure }
         : captureFailureForPresentation({
               code,
               local: {
@@ -244,7 +244,7 @@ export function selectAdoptedSettings(
     for (const key of Object.keys(committed) as Array<keyof ISettingsData>) {
         const withdrawal = key === 'clientDiagnosticsPreference' && committed[key] === 'denied';
         if (withdrawal || (pendingIntent?.has(key) ? pendingIntent.get(key) === committed[key] : current[key] === lastSaved?.[key])) {
-            Object.assign(adopted, {[key]: committed[key]});
+            Object.assign(adopted, { [key]: committed[key] });
         }
     }
     return adopted;
@@ -252,7 +252,7 @@ export function selectAdoptedSettings(
 
 export const useSettings = () => {
     const owner = getSettingsRuntimeOwner();
-    const {locale, setLocale} = useTypedI18n();
+    const { locale, setLocale } = useTypedI18n();
     const colorMode = useColorMode();
     // DO NOT REMOVE these SSR bootstrap cookies: Nuxt reads them on the server
     // to paint the exact locale, theme, and `--app-ui-scale` before hydration.
@@ -419,7 +419,7 @@ export const useSettings = () => {
         } else {
             owner.pendingIntent.set(key, value);
         }
-        Object.assign(settings.value, {[key]: value});
+        Object.assign(settings.value, { [key]: value });
         if (key === 'clientDiagnosticsPreference') {
             setRendererDiagnosticsPreference(value);
         }

@@ -1,8 +1,8 @@
-import {createHash} from 'node:crypto';
-import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {describe, expect, it} from 'vitest';
-import type {IBrowserLifecycleTestApi} from './documentLifecycleTestHelpers';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import type { IBrowserLifecycleTestApi } from './documentLifecycleTestHelpers';
 import {
     openPdfFromChooser,
     readRecoveries,
@@ -16,7 +16,7 @@ describe('browser document lifecycle UI', () => {
     // T2/T4: a surviving linked view keeps the payload paired with retained bytes.
     it('A46 restores an unsaved note after closing its linked recovery carrier', async () => {
         const evidenceDir = resolve(process.env.EVB_A46_EVIDENCE_DIR ?? '.devkit/checks/browser/after', 'carrier');
-        mkdirSync(evidenceDir, {recursive: true});
+        mkdirSync(evidenceDir, { recursive: true });
         const context = await lifecycle.browser.newContext({
             viewport: {
                 width: 1600,
@@ -32,7 +32,7 @@ describe('browser document lifecycle UI', () => {
                 Reflect.set(window, '__evbAutomationNoteUpdateFailureMessage', 'A46 carrier note update rejection'),
             );
             await openPdfFromChooser(page, resolve('tests/fixtures/electron/generated-text.pdf'));
-            await page.locator('.page_container--rendered canvas').first().waitFor({state: 'visible'});
+            await page.locator('.page_container--rendered canvas').first().waitFor({ state: 'visible' });
             await clickCenter(page, '.editor-pane.is-active .tab.is-active[data-tab-id]', 'right');
             await page
                 .getByRole('menuitem', {
@@ -41,7 +41,7 @@ describe('browser document lifecycle UI', () => {
                 })
                 .click();
             await expect.poll(() => page.locator('.editor-pane').count()).toBe(2);
-            await page.locator('.editor-pane').last().locator('.page_container--rendered canvas').first().waitFor({state: 'visible'});
+            await page.locator('.editor-pane').last().locator('.page_container--rendered canvas').first().waitFor({ state: 'visible' });
             const carrier = page.locator('.editor-pane').first();
             await carrier.locator('.tab').first().click();
             await page
@@ -71,13 +71,13 @@ describe('browser document lifecycle UI', () => {
             await expect
                 .poll(async () =>
                     (await readRecoveries(page)).some(
-                        ({checkpoint}) =>
+                        ({ checkpoint }) =>
                             checkpoint.tabs.length === 2 &&
                             checkpoint.tabs[0]?.annotationRecovery?.payload?.drafts.some((value) => value.text === draft),
                     ),
                 )
                 .toBe(true);
-            const before = (await readRecoveries(page)).find(({checkpoint}) => checkpoint.tabs.length === 2)!;
+            const before = (await readRecoveries(page)).find(({ checkpoint }) => checkpoint.tabs.length === 2)!;
             const ref = before.checkpoint.tabs[0]!.workingCopyRef;
             const hash = createHash('sha256').update(Uint8Array.from(before.bytes)).digest('hex');
             observations.push({
@@ -92,20 +92,20 @@ describe('browser document lifecycle UI', () => {
                 })
                 .click();
             await expect.poll(() => page.locator('.editor-pane').count()).toBe(1);
-            await expect.poll(async () => (await readRecoveries(page)).some(({checkpoint}) => checkpoint.tabs.length === 1)).toBe(true);
-            const after = (await readRecoveries(page)).find(({checkpoint}) => checkpoint.tabs.length === 1)!;
+            await expect.poll(async () => (await readRecoveries(page)).some(({ checkpoint }) => checkpoint.tabs.length === 1)).toBe(true);
+            const after = (await readRecoveries(page)).find(({ checkpoint }) => checkpoint.tabs.length === 1)!;
             observations.push({
                 step: 'carrier-closed',
                 checkpoint: after.checkpoint,
             });
             expect(after.checkpoint.tabs[0]!.workingCopyRef).toBe(ref);
             expect(createHash('sha256').update(Uint8Array.from(after.bytes)).digest('hex')).toBe(hash);
-            await page.reload({waitUntil: 'domcontentloaded'});
+            await page.reload({ waitUntil: 'domcontentloaded' });
             await waitForOpenFileReady(page);
-            await page.locator('.page_container--rendered canvas').first().waitFor({state: 'visible'});
+            await page.locator('.page_container--rendered canvas').first().waitFor({ state: 'visible' });
             // The restored draft must be visible, beyond the checkpoint payload.
             await expect.poll(() => input.inputValue()).toBe(draft);
-            await page.screenshot({path: resolve(evidenceDir, 'restored.png')});
+            await page.screenshot({ path: resolve(evidenceDir, 'restored.png') });
             expect(
                 await page
                     .getByRole('button', {
@@ -139,7 +139,7 @@ describe('browser document lifecycle UI', () => {
     // T2: every admitted recovery names the document whose bytes it contains.
     it('A46 rejects a capture after the ordinary tab replaces its document', async () => {
         const evidenceDir = resolve(process.env.EVB_A46_EVIDENCE_DIR ?? '.devkit/checks/browser/after', 'replacement');
-        mkdirSync(evidenceDir, {recursive: true});
+        mkdirSync(evidenceDir, { recursive: true });
         const context = await lifecycle.browser.newContext({
             viewport: {
                 width: 1280,
@@ -151,7 +151,7 @@ describe('browser document lifecycle UI', () => {
         const observations: unknown[] = [];
         try {
             await openPdfFromChooser(page, resolve('tests/fixtures/electron/generated-text.pdf'));
-            await page.locator('.page_container--rendered canvas').first().waitFor({state: 'visible'});
+            await page.locator('.page_container--rendered canvas').first().waitFor({ state: 'visible' });
             const originalTab = await page.locator('.tab.is-active[data-tab-id]').getAttribute('data-tab-id');
             // Hold the window's next recovery record, leaving all document input and bytes real.
             await page.evaluate(() => {
@@ -204,7 +204,7 @@ describe('browser document lifecycle UI', () => {
                     exact: true,
                 })
                 .click();
-            await page.getByRole('menuitem', {name: /^Open File/u}).click();
+            await page.getByRole('menuitem', { name: /^Open File/u }).click();
             await page
                 .getByRole('button', {
                     name: 'Discard changes',
@@ -220,7 +220,7 @@ describe('browser document lifecycle UI', () => {
             });
             await expect.poll(() => page.locator('.tab.is-active[data-tab-id]').textContent()).toContain('a46-replacement.pdf');
             expect(await page.locator('.tab.is-active[data-tab-id]').getAttribute('data-tab-id')).toBe(originalTab);
-            await page.locator('.page_container--rendered canvas').first().waitFor({state: 'visible'});
+            await page.locator('.page_container--rendered canvas').first().waitFor({ state: 'visible' });
             await page
                 .getByRole('button', {
                     name: 'Place a sticky note on the page.',
@@ -262,11 +262,11 @@ describe('browser document lifecycle UI', () => {
             expect(records.length).toBeGreaterThan(0);
             for (const record of records) {
                 for (const tab of record.checkpoint.tabs.filter((candidate) => candidate.isDirty)) {
-                    expect((tab as {fileName?: string}).fileName).toBe('a46-replacement.pdf');
+                    expect((tab as { fileName?: string }).fileName).toBe('a46-replacement.pdf');
                 }
                 expect(record.notes.has('Discarded A note')).toBe(false);
             }
-            await page.reload({waitUntil: 'domcontentloaded'});
+            await page.reload({ waitUntil: 'domcontentloaded' });
             await waitForOpenFileReady(page);
             await page
                 .getByRole('button', {
@@ -284,7 +284,7 @@ describe('browser document lifecycle UI', () => {
                         .inputValue(),
                 )
                 .toBe(replacementNote);
-            await page.screenshot({path: resolve(evidenceDir, 'restored.png')});
+            await page.screenshot({ path: resolve(evidenceDir, 'restored.png') });
             expect(problems).toEqual([]);
         } finally {
             writeFileSync(

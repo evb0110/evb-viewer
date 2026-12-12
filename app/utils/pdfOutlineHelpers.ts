@@ -1,7 +1,7 @@
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import {clamp} from 'es-toolkit/math';
-import {parsePageIndex} from '@contracts/pageNumbers';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import { clamp } from 'es-toolkit/math';
+import { parsePageIndex } from '@contracts/pageNumbers';
 import type {
     IBookmarkItem,
     IBookmarkLocation,
@@ -9,8 +9,8 @@ import type {
     TBookmarkStyleFlagState,
     TCreateBookmarkId,
 } from '@app/types/pdfOutline';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {isRecord} from '@contracts/runtimeGuards';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { isRecord } from '@contracts/runtimeGuards';
 
 interface IRefProxy {
     num: number;
@@ -104,7 +104,7 @@ async function resolveDestinationPageYRatio(pdfDocument: IPdfDocument, page: num
     try {
         const pdfPage = await pdfDocument.getPage(page);
         throwIfAborted(signal);
-        const viewport = pdfPage.getViewport({scale: 1});
+        const viewport = pdfPage.getViewport({ scale: 1 });
         if (!Number.isFinite(viewport.height) || viewport.height <= 0) {
             return null;
         }
@@ -128,7 +128,7 @@ async function resolveDestinationPageYRatio(pdfDocument: IPdfDocument, page: num
         if (signal?.aborted) {
             throwIfAborted(signal);
         }
-        BrowserLogger.debug(OUTLINE_LOG_SECTION, 'Failed to resolve bookmark destination y', {page, error});
+        BrowserLogger.debug(OUTLINE_LOG_SECTION, 'Failed to resolve bookmark destination y', { page, error });
         return null;
     }
 }
@@ -163,7 +163,7 @@ async function resolveDestinationArray(
         if (signal?.aborted) {
             throwIfAborted(signal);
         }
-        BrowserLogger.debug(OUTLINE_LOG_SECTION, 'Failed to resolve named destination', {dest, error});
+        BrowserLogger.debug(OUTLINE_LOG_SECTION, 'Failed to resolve named destination', { dest, error });
         destinationCache?.set(dest, null);
         return null;
     }
@@ -204,7 +204,7 @@ async function resolvePageIndexFromDestinationArray(
         if (signal?.aborted) {
             throwIfAborted(signal);
         }
-        BrowserLogger.debug(OUTLINE_LOG_SECTION, 'Failed to resolve page index by reference', {refKey, error});
+        BrowserLogger.debug(OUTLINE_LOG_SECTION, 'Failed to resolve page index by reference', { refKey, error });
         refIndexCache?.set(refKey, null);
         return null;
     }
@@ -314,7 +314,7 @@ export function buildOutlineFromBookmarkEntries(entries: readonly IPdfBookmarkEn
         const dest = frame.entry.originalDestination
             ? [
                   frame.entry.originalDestination.sourceTarget,
-                  {name: frame.entry.originalDestination.kind},
+                  { name: frame.entry.originalDestination.kind },
                   ...frame.entry.originalDestination.coordinates,
               ]
             : frame.entry.namedDest;
@@ -330,10 +330,10 @@ export function buildOutlineFromBookmarkEntries(entries: readonly IPdfBookmarkEn
             id,
             pageIndex,
             ...(typeof frame.entry.pageYRatio === 'number' && Number.isFinite(frame.entry.pageYRatio)
-                ? {pageYRatio: clamp(frame.entry.pageYRatio, 0, 1)}
+                ? { pageYRatio: clamp(frame.entry.pageYRatio, 0, 1) }
                 : {}),
-            ...(frame.entry.originalAction ? {originalAction: frame.entry.originalAction} : {}),
-            ...(frame.entry.originalNamedDest === undefined ? {} : {originalNamedDest: frame.entry.originalNamedDest}),
+            ...(frame.entry.originalAction ? { originalAction: frame.entry.originalAction } : {}),
+            ...(frame.entry.originalNamedDest === undefined ? {} : { originalNamedDest: frame.entry.originalNamedDest }),
             bold: frame.entry.bold === true,
             italic: frame.entry.italic === true,
             color: normalizeBookmarkColor(frame.entry.color),
@@ -384,7 +384,7 @@ export async function resolveBookmarkDestinationTarget(
     const pageYRatio = await resolveDestinationPageYRatio(pdfDocument, page, destinationArray, signal);
     return {
         page,
-        ...(pageYRatio === null ? {} : {pageYRatio}),
+        ...(pageYRatio === null ? {} : { pageYRatio }),
     };
 }
 
@@ -519,8 +519,8 @@ export function createBookmarkPageIndex(
     getPageIndex: (item: IBookmarkItem) => number | null = (item) => item.pageIndex,
 ): IBookmarkPageIndex {
     const depths = resolveFlattenedBookmarkDepths(flatBookmarks);
-    const itemsById = new Map<string, {readonly item: IBookmarkItem; readonly pageIndex: number | null}>();
-    const winnerRecordByPage = new Map<number, {item: IBookmarkItem; depth: number}>();
+    const itemsById = new Map<string, { readonly item: IBookmarkItem; readonly pageIndex: number | null }>();
+    const winnerRecordByPage = new Map<number, { item: IBookmarkItem; depth: number }>();
 
     for (const item of flatBookmarks) {
         const rawPageIndex = getPageIndex(item);
@@ -572,7 +572,7 @@ export function resolveActiveBookmarkFromPageIndex(
         }
     }
 
-    const {sortedPages, winnerByPage} = index;
+    const { sortedPages, winnerByPage } = index;
     if (sortedPages.length === 0) {
         return null;
     }

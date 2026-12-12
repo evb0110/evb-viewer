@@ -1,8 +1,8 @@
-import {isWasmSha256} from '@contracts/precompiledWasmModule';
-import {BrowserWasmIdentityError, resultRequiresWasmIdentity} from '@app/platform/browser/wasmEngineIdentity';
-import {getBrowserPageOpsWorkerRequestId, isBrowserWorkerResponseEnvelope} from '@contracts/browserPageOpsWorker';
-import {isSerializableErrorEnvelope, SerializableError, type ISerializableErrorEnvelope} from '@contracts/serializableError';
-import type {WasmJob} from '@wasm-runtime/wasmJobTelemetry';
+import { isWasmSha256 } from '@contracts/precompiledWasmModule';
+import { BrowserWasmIdentityError, resultRequiresWasmIdentity } from '@app/platform/browser/wasmEngineIdentity';
+import { getBrowserPageOpsWorkerRequestId, isBrowserWorkerResponseEnvelope } from '@contracts/browserPageOpsWorker';
+import { isSerializableErrorEnvelope, SerializableError, type ISerializableErrorEnvelope } from '@contracts/serializableError';
+import type { WasmJob } from '@wasm-runtime/wasmJobTelemetry';
 
 export interface IPendingBrowserWorkerRequest {
     requestType: string;
@@ -51,7 +51,7 @@ export function settleBrowserWorkerResult<
         clearTimeout(pending.timeoutTimer);
         pending.timeoutTimer = null;
     }
-    const {job} = pending;
+    const { job } = pending;
     job?.merge(typeof response === 'object' && response !== null ? Reflect.get(response, 'telemetry') : undefined);
     const settle = () => {
         job?.begin('releaseMs');

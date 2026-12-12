@@ -1,4 +1,4 @@
-import type {IScanCleanupNormalizedZonePoint} from '@contracts/scan-cleanup/domain';
+import type { IScanCleanupNormalizedZonePoint } from '@contracts/scan-cleanup/domain';
 
 const COORDINATE_EPSILON = 1e-9;
 const AREA_TWICE_EPSILON = 1e-12;
@@ -83,7 +83,7 @@ function findScanCleanupSimplePolygonError(points: readonly IScanCleanupNormaliz
 
     const edges = polygonEdges(points);
     let twiceArea = 0;
-    for (const {start, end} of edges) {
+    for (const { start, end } of edges) {
         twiceArea += start.xNormalized * end.yNormalized - end.xNormalized * start.yNormalized;
     }
     if (Math.abs(twiceArea) <= AREA_TWICE_EPSILON) {

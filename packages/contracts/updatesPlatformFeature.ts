@@ -1,5 +1,5 @@
-import type {TMenuEventCallback, TMenuEventUnsubscribe} from '@contracts/electronApiCommon';
-import {definePlatformFeature, type TFeatureCapability, type TFeatureEventMap, type TFeatureInvokeMap} from '@contracts/platformFeature';
+import type { TMenuEventCallback, TMenuEventUnsubscribe } from '@contracts/electronApiCommon';
+import { definePlatformFeature, type TFeatureCapability, type TFeatureEventMap, type TFeatureInvokeMap } from '@contracts/platformFeature';
 import * as v from 'valibot';
 
 const APP_UPDATE_VERSION_MAX_LENGTH = 128;
@@ -78,12 +78,12 @@ export type TAppUpdateCheckOrigin = IAppUpdateStatus['origin'];
 export type TAppUpdatePhase = IAppUpdateStatus['phase'];
 
 export function decodeAppUpdateStatus(value: unknown): IAppUpdateStatus | null {
-    const result = v.safeParse(appUpdateStatusSchema, value, {abortEarly: true});
+    const result = v.safeParse(appUpdateStatusSchema, value, { abortEarly: true });
     return result.success ? result.output : null;
 }
 
 const noArgs = v.strictTuple([]);
-const startedResult = v.object({started: v.boolean('expected a started result')}, 'expected a started result');
+const startedResult = v.object({ started: v.boolean('expected a started result') }, 'expected a started result');
 const voidResult = v.pipe(
     v.undefined('expected an undefined IPC result'),
     v.transform((): void => undefined),

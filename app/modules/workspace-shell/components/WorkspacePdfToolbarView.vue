@@ -129,23 +129,23 @@
 </template>
 
 <script setup lang="ts">
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TFitMode, TPdfViewMode, TZoomMode} from '@contracts/shared';
-import {PdfPageDropdown} from '@app/modules/pdf-viewer/public/component-exports/pdfPageDropdown';
-import {PdfToolbar} from '@app/modules/pdf-viewer/public/component-exports/pdfToolbar';
-import {PdfZoomDropdown} from '@app/modules/pdf-viewer/public/component-exports/pdfZoomDropdown';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TFitMode, TPdfViewMode, TZoomMode } from '@contracts/shared';
+import { PdfPageDropdown } from '@app/modules/pdf-viewer/public/component-exports/pdfPageDropdown';
+import { PdfToolbar } from '@app/modules/pdf-viewer/public/component-exports/pdfToolbar';
+import { PdfZoomDropdown } from '@app/modules/pdf-viewer/public/component-exports/pdfZoomDropdown';
 import ToolbarButton from '@app/components/ToolbarButton.vue';
-import {useWorkspaceToolbarPageModel} from '@app/modules/workspace-shell/composables/useWorkspaceToolbarPageModel';
-import type {TOcrPopupPresenter} from '@app/modules/ocr-panel/public/runtime';
-import type {IWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
-import type {IDocumentNavigationTicket, TDocumentPageLabelLookup} from '@app/modules/document-viewer/public';
-import {describeScanCleanupTrigger, ScanCleanupScissorsIcon} from '@app/modules/scan-cleanup/public/runtime';
-import {getReaderCommandToolbarIcon} from '@app/utils/readerCommandIcons';
-import type {IReaderCommandSurface} from '@app/utils/readerCommandSurface';
-import {resolveWorkspaceViewerViewMode} from '@app/modules/workspace-shell/viewers/workspaceViewerAdapters';
+import { useWorkspaceToolbarPageModel } from '@app/modules/workspace-shell/composables/useWorkspaceToolbarPageModel';
+import type { TOcrPopupPresenter } from '@app/modules/ocr-panel/public/runtime';
+import type { IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
+import type { IDocumentNavigationTicket, TDocumentPageLabelLookup } from '@app/modules/document-viewer/public';
+import { describeScanCleanupTrigger, ScanCleanupScissorsIcon } from '@app/modules/scan-cleanup/public/runtime';
+import { getReaderCommandToolbarIcon } from '@app/utils/readerCommandIcons';
+import type { IReaderCommandSurface } from '@app/utils/readerCommandSurface';
+import { resolveWorkspaceViewerViewMode } from '@app/modules/workspace-shell/viewers/workspaceViewerAdapters';
 
 const OcrPopup = defineAsyncComponent(() => import('@app/modules/ocr-panel/public').then((componentModule) => componentModule.OcrPopup));
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 // The window keeps this toolbar across documents; the OCR dialog belongs to
 // one document's run, so another document's run gets a dialog of its own.
 const ocrPopupKeys = new WeakMap<TOcrPopupPresenter, number>();
@@ -274,7 +274,7 @@ const viewMode = computed({
     set: (value) => emit('update:viewMode', value),
 });
 const effectiveViewMode = computed(() => resolveWorkspaceViewerViewMode(snapshot.viewerCapabilities, snapshot.viewMode));
-const {currentPage, navigationPage, handleGoToPage} = useWorkspaceToolbarPageModel({
+const { currentPage, navigationPage, handleGoToPage } = useWorkspaceToolbarPageModel({
     sourcePage: () => snapshot.currentPage,
     physicalPage: () => physicalPage ?? snapshot.currentPage,
     navigationTicket: () => navigationTicket,

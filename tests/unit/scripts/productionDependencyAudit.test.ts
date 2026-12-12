@@ -1,5 +1,5 @@
-import {assertProductionAuditIsClean, summarizeProductionAuditReport} from '@scripts/checkProductionDependencyAudit';
-import {describe, expect, it} from 'vitest';
+import { assertProductionAuditIsClean, summarizeProductionAuditReport } from '@scripts/checkProductionDependencyAudit';
+import { describe, expect, it } from 'vitest';
 
 function createAdvisory(moduleName: string, severity: string, patchedVersions: string, versions = ['1.0.0']) {
     return {
@@ -64,7 +64,7 @@ describe('production dependency audit policy', () => {
         expect(
             assertProductionAuditIsClean(
                 createAuditReport({
-                    advisories: {1: createAdvisory('braces', 'high', '<0.0.0')},
+                    advisories: { 1: createAdvisory('braces', 'high', '<0.0.0') },
                     high: 1,
                 }),
                 'root',
@@ -73,13 +73,13 @@ describe('production dependency audit policy', () => {
     });
 
     it('rejects vulnerability counts that the advisory list does not match', () => {
-        expect(() => assertProductionAuditIsClean(createAuditReport({high: 2}), 'root')).toThrow(
+        expect(() => assertProductionAuditIsClean(createAuditReport({ high: 2 }), 'root')).toThrow(
             'root pnpm audit counts 2 vulnerabilities but its advisories list 0.',
         );
         expect(() =>
             assertProductionAuditIsClean(
                 createAuditReport({
-                    advisories: {1: createAdvisory('braces', 'high', '<0.0.0')},
+                    advisories: { 1: createAdvisory('braces', 'high', '<0.0.0') },
                     high: 2,
                 }),
                 'root',
@@ -114,18 +114,18 @@ describe('production dependency audit policy', () => {
     });
 
     it('rejects muted advisories instead of silently accepting exceptions', () => {
-        expect(() => summarizeProductionAuditReport(createAuditReport({muted: [101]}), 'root')).toThrow(
+        expect(() => summarizeProductionAuditReport(createAuditReport({ muted: [101] }), 'root')).toThrow(
             'root pnpm audit report contains 1 muted advisories',
         );
     });
 
     it('rejects malformed or incomplete audit output', () => {
         expect(() => summarizeProductionAuditReport({}, 'root')).toThrow('root pnpm audit report is missing metadata.vulnerabilities.');
-        expect(() => summarizeProductionAuditReport(createAuditReport({high: -1}), 'root')).toThrow(
+        expect(() => summarizeProductionAuditReport(createAuditReport({ high: -1 }), 'root')).toThrow(
             'root pnpm audit report has an invalid high vulnerability count.',
         );
-        expect(() => assertProductionAuditIsClean(createAuditReport({advisories: {1: {patched_versions: '<0.0.0'}}}), 'root')).toThrow(
-            'root pnpm audit report has a malformed advisory.',
-        );
+        expect(() =>
+            assertProductionAuditIsClean(createAuditReport({ advisories: { 1: { patched_versions: '<0.0.0' } } }), 'root'),
+        ).toThrow('root pnpm audit report has a malformed advisory.');
     });
 });

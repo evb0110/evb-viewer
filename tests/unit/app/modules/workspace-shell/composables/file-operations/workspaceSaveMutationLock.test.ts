@@ -1,9 +1,9 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {computed, effectScope, ref} from 'vue';
-import {requireDocumentRef} from '@contracts/documentRef';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { computed, effectScope, ref } from 'vue';
+import { requireDocumentRef } from '@contracts/documentRef';
 import type * as PlatformDocuments from '@app/utils/platformDocuments';
-import {useWorkspaceExport} from '@app/modules/workspace-shell/composables/useWorkspaceExport';
-import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { useWorkspaceExport } from '@app/modules/workspace-shell/composables/useWorkspaceExport';
+import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import {
     createDeferred,
     createDeps,
@@ -17,7 +17,7 @@ vi.mock('@app/utils/platformDocuments', async (importOriginal) => ({
     ...(await importOriginal<typeof PlatformDocuments>()),
     getImageExportCapability: () => ({
         exportPdfToImages: imageExportMocks.exportPdfToImages,
-        cancelExport: async () => ({canceled: true}),
+        cancelExport: async () => ({ canceled: true }),
         onProgress: () => () => undefined,
     }),
     getDocumentWorkingCopyCapability: () => ({
@@ -42,13 +42,13 @@ function createDirtyDocument(overrides: Parameters<typeof createDeps>[0] = {}) {
             didSaveAs: false,
         };
     });
-    const {deps} = createDeps({
+    const { deps } = createDeps({
         workingCopyPath: ref(WORKING_COPY),
         hasPendingUnsavedChanges: computed(() => dirty.value),
         saveWorkingCopy,
         ...overrides,
     });
-    return {deps, dirty, saveWorkingCopy};
+    return { deps, dirty, saveWorkingCopy };
 }
 
 describe('the mutation lock at the Save entry', () => {
@@ -59,9 +59,9 @@ describe('the mutation lock at the Save entry', () => {
 
     it('refuses a Save the user asks for while a job owns the document, and admits one its lease holder runs', async () => {
         const isMutationLocked = ref(true);
-        const controller = createWorkspaceDocumentController({tabId: 'locked-save'});
+        const controller = createWorkspaceDocumentController({ tabId: 'locked-save' });
         const runExclusive = vi.spyOn(controller.operationLease, 'runExclusive');
-        const {deps, saveWorkingCopy} = createDirtyDocument({
+        const { deps, saveWorkingCopy } = createDirtyDocument({
             isMutationLocked,
             runWithDocumentOperationLease: controller.operationLease.runExclusive,
         });
@@ -83,7 +83,7 @@ describe('the mutation lock at the Save entry', () => {
 
     it('admits the Save once the job ends', async () => {
         const isMutationLocked = ref(true);
-        const {deps, saveWorkingCopy} = createDirtyDocument({isMutationLocked});
+        const { deps, saveWorkingCopy } = createDirtyDocument({ isMutationLocked });
         const service = useWorkspaceSaveServiceForTest(deps);
 
         await expect(service.handleSave()).resolves.toBe(false);
@@ -93,16 +93,16 @@ describe('the mutation lock at the Save entry', () => {
     });
 
     it('lets a dirty raster export save first, then leaves Save open while the export renders from its pin', async () => {
-        const controller = createWorkspaceDocumentController({tabId: 'raster-export'});
+        const controller = createWorkspaceDocumentController({ tabId: 'raster-export' });
         const lease = controller.operationLease;
         // The document context locks commits for DOCX export's lease only; a raster export pins and lets go.
         const isMutationLocked = computed(() => lease.activeKind.value === 'docx-export');
-        const {deps, dirty, saveWorkingCopy} = createDirtyDocument({
+        const { deps, dirty, saveWorkingCopy } = createDirtyDocument({
             isMutationLocked,
             runWithDocumentOperationLease: lease.runExclusive,
         });
         const scope = effectScope();
-        const exported = createDeferred<{success: true; outputPaths: string[]}>();
+        const exported = createDeferred<{ success: true; outputPaths: string[] }>();
         imageExportMocks.exportPdfToImages.mockImplementation((source: string) => {
             expect(saveWorkingCopy).toHaveBeenCalledOnce();
             expect(source).toBe(PINNED);
@@ -110,14 +110,14 @@ describe('the mutation lock at the Save entry', () => {
         });
 
         try {
-            const {service, exportWorkflow} = scope.run(() => {
+            const { service, exportWorkflow } = scope.run(() => {
                 const service = useWorkspaceSaveServiceForTest(deps);
                 return {
                     service,
                     exportWorkflow: useWorkspaceExport({
                         workingCopyPath: deps.workingCopyPath,
                         exportTargets: {
-                            imageTarget: ref({sourceKind: 'pdf', sourcePath: WORKING_COPY, requiresFreshWorkingCopy: true}),
+                            imageTarget: ref({ sourceKind: 'pdf', sourcePath: WORKING_COPY, requiresFreshWorkingCopy: true }),
                             multiPageTiffTarget: ref(null),
                         },
                         documentRevisionToken: deps.documentRevisionToken,
@@ -130,7 +130,7 @@ describe('the mutation lock at the Save entry', () => {
             })!;
 
             const exporting = exportWorkflow.handleExportImages([1]);
-            exportWorkflow.handleExportScopeDialogSubmit({pageNumbers: [1]});
+            exportWorkflow.handleExportScopeDialogSubmit({ pageNumbers: [1] });
             await vi.waitFor(() => {
                 expect(imageExportMocks.exportPdfToImages).toHaveBeenCalledOnce();
             });
@@ -142,9 +142,9 @@ describe('the mutation lock at the Save entry', () => {
             dirty.value = true;
             await expect(service.handleSave()).resolves.toBe(true);
             expect(saveWorkingCopy).toHaveBeenCalledTimes(2);
-            expect(exportWorkflow.runningExport.value).toMatchObject({phase: 'rendering'});
+            expect(exportWorkflow.runningExport.value).toMatchObject({ phase: 'rendering' });
 
-            exported.resolve({success: true, outputPaths: []});
+            exported.resolve({ success: true, outputPaths: [] });
             await exporting;
             expect(exportWorkflow.runningExport.value).toBeNull();
         } finally {

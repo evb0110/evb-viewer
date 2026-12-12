@@ -1,12 +1,12 @@
-const {writeFile} = require('node:fs/promises');
-const {pathToFileURL} = require('node:url');
-const {join, dirname} = require('node:path');
+const { writeFile } = require('node:fs/promises');
+const { pathToFileURL } = require('node:url');
+const { join, dirname } = require('node:path');
 const esbuild = require('esbuild');
-const {app} = require('electron');
+const { app } = require('electron');
 
 const [operation, sourcePath, destinationPath, resultPath, controlPath] = process.argv.slice(2);
 const profile = join(dirname(resultPath), 'electron-user-data');
-require('node:fs').mkdirSync(profile, {recursive: true});
+require('node:fs').mkdirSync(profile, { recursive: true });
 app.setPath('userData', profile);
 process.env.EVB_APP_STATE_DIR = join(dirname(resultPath), 'app-state');
 require('node:fs').writeFileSync(`${resultPath}.launch`, `${process.pid}\n`, 'utf8');
@@ -15,7 +15,7 @@ async function main() {
     await app.whenReady();
     await writeFile(`${resultPath}.ready`, `${process.pid}\n`);
     const runtimeDirectory = dirname(resultPath);
-    const {readDesktopWasmPins} = await import('../../../scripts/desktopWasmManifest.mjs');
+    const { readDesktopWasmPins } = await import('../../../scripts/desktopWasmManifest.mjs');
     const bundleOptions = {
         absWorkingDir: process.cwd(),
         alias: Object.fromEntries(
@@ -29,7 +29,7 @@ async function main() {
             ].map(([name, path]) => [name, join(process.cwd(), path)]),
         ),
         bundle: true,
-        define: {__EVB_DESKTOP_WASM_SHA256__: JSON.stringify(readDesktopWasmPins(process.cwd()))},
+        define: { __EVB_DESKTOP_WASM_SHA256__: JSON.stringify(readDesktopWasmPins(process.cwd())) },
         external: ['electron'],
         platform: 'node',
         format: 'esm',
@@ -56,7 +56,7 @@ async function main() {
         }),
         writeFile(join(runtimeDirectory, 'package.json'), '{"type":"module"}\n'),
     ]);
-    const {runHarness} = await import(pathToFileURL(bundlePath).href);
+    const { runHarness } = await import(pathToFileURL(bundlePath).href);
     await writeFile(`${resultPath}.imported`, `${process.pid}\n`);
     await runHarness({
         operation,
@@ -71,7 +71,7 @@ async function main() {
 
 void main()
     .catch(async (error) => {
-        await writeFile(resultPath, JSON.stringify({ok: false, error: String(error)}));
+        await writeFile(resultPath, JSON.stringify({ ok: false, error: String(error) }));
         process.exitCode = 1;
     })
     .finally(() => {

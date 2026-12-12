@@ -1,8 +1,8 @@
-import type {IPdfValidationResult} from '@contracts/pdfConformance';
-import type {ITypedStagedArtifact} from '@contracts/stagedArtifacts';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {isRecord} from '@contracts/runtimeGuards';
-import {parseSessionId, type TSessionId} from '@contracts/shared';
+import type { IPdfValidationResult } from '@contracts/pdfConformance';
+import type { ITypedStagedArtifact } from '@contracts/stagedArtifacts';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { isRecord } from '@contracts/runtimeGuards';
+import { parseSessionId, type TSessionId } from '@contracts/shared';
 
 export const SERIALIZED_PDF_PERSISTENCE_PROTOCOL_VERSION = 1;
 export const PDF_PERSISTENCE_DEFAULT_CHUNK_BYTES = 8 * 1024 * 1024;
@@ -116,7 +116,7 @@ function isPdfPersistenceErrorPhase(value: unknown): value is TPdfPersistenceErr
 }
 
 export function createPdfPersistenceReadyFrame(): IPdfPersistenceReadyFrame {
-    return {type: 'ready'};
+    return { type: 'ready' };
 }
 
 export function createPdfPersistenceAckFrame(seq: number, receivedBytes: number): IPdfPersistenceAckFrame {
@@ -157,14 +157,14 @@ export function createPdfPersistenceChunkFrame(seq: number, bytes: Uint8Array): 
 }
 
 export function createPdfPersistenceCompleteFrame(): IPdfPersistenceCompleteFrame {
-    return {type: 'complete'};
+    return { type: 'complete' };
 }
 
 export function createPdfPersistenceCancelFrame(): IPdfPersistenceCancelFrame {
-    return {type: 'cancel'};
+    return { type: 'cancel' };
 }
 
-export function getPdfPersistenceErrorMessage(payload: Pick<IPdfPersistenceErrorFrame, 'error'> | {error?: string}) {
+export function getPdfPersistenceErrorMessage(payload: Pick<IPdfPersistenceErrorFrame, 'error'> | { error?: string }) {
     return typeof payload.error === 'string' ? payload.error : 'PDF persistence failed';
 }
 
@@ -224,7 +224,7 @@ export function parsePdfPersistenceMainToPreloadFrame(value: unknown): TPdfPersi
             retryable: typeof value.retryable === 'boolean' ? value.retryable : false,
             expected: typeof value.expected === 'boolean' ? value.expected : false,
             error,
-            ...(typeof value.seq === 'number' && Number.isSafeInteger(value.seq) ? {seq: value.seq} : {}),
+            ...(typeof value.seq === 'number' && Number.isSafeInteger(value.seq) ? { seq: value.seq } : {}),
         };
     }
     if (value.type === 'ready') {
@@ -235,7 +235,7 @@ export function parsePdfPersistenceMainToPreloadFrame(value: unknown): TPdfPersi
             type: 'ack',
             seq: value.seq,
             ...(typeof value.receivedBytes === 'number' && Number.isSafeInteger(value.receivedBytes)
-                ? {receivedBytes: value.receivedBytes}
+                ? { receivedBytes: value.receivedBytes }
                 : {}),
         };
     }

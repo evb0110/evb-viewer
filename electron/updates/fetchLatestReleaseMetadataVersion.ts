@@ -1,9 +1,9 @@
-import {session} from 'electron';
-import {decodeLatestReleaseTag} from '@electron/updates/decodeLatestReleaseTag';
-import {normalizeVersion} from '@electron/updates/versionCompare';
-import {isAbortError} from '@electron/utils/abort';
-import type {ILogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
+import { session } from 'electron';
+import { decodeLatestReleaseTag } from '@electron/updates/decodeLatestReleaseTag';
+import { normalizeVersion } from '@electron/updates/versionCompare';
+import { isAbortError } from '@electron/utils/abort';
+import type { ILogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
 
 // Covers Vercel cold start (~4 s) + server catalog/mirror budget (~8.2 s) + network RTT.
 const METADATA_REQUEST_TIMEOUT_MS = 20_000;
@@ -44,11 +44,11 @@ async function readBoundedResponseBody(response: Response) {
     }
 
     const reader = response.body.getReader();
-    const decoder = new TextDecoder('utf-8', {fatal: true});
+    const decoder = new TextDecoder('utf-8', { fatal: true });
     let body = '';
     let receivedBytes = 0;
     for (;;) {
-        const {done, value} = await reader.read();
+        const { done, value } = await reader.read();
         if (done) {
             break;
         }
@@ -57,7 +57,7 @@ async function readBoundedResponseBody(response: Response) {
             await reader.cancel().catch(() => undefined);
             throw new Error('Metadata endpoint exceeded the maximum allowed response size');
         }
-        body += decoder.decode(value, {stream: true});
+        body += decoder.decode(value, { stream: true });
     }
     body += decoder.decode();
     return body;
@@ -89,7 +89,7 @@ async function loadReleaseCohortCookie(metadataUrl: string, logger: IReleaseMeta
         } catch (error) {
             releaseCohortCookie = undefined;
             releaseCohortCookieRetryAt = Date.now() + RELEASE_COHORT_COOKIE_RETRY_DELAY_MS;
-            logger.warn('Unable to load release rollout cookie', {error: getErrorMessage(error)});
+            logger.warn('Unable to load release rollout cookie', { error: getErrorMessage(error) });
         } finally {
             releaseCohortCookieLoadPromise = null;
         }
@@ -131,7 +131,7 @@ async function persistReleaseCohortCookie(value: string, sourceUrl: string, logg
             value,
         });
     } catch (error) {
-        logger.warn('Unable to persist release rollout cookie', {error: getErrorMessage(error)});
+        logger.warn('Unable to persist release rollout cookie', { error: getErrorMessage(error) });
     }
 }
 
@@ -156,13 +156,13 @@ async function fetchRolloutMetadata(url: string, init: RequestInit, logger: IRel
 export async function fetchLatestReleaseMetadataVersion(
     metadataUrl: string,
     logger: IReleaseMetadataLogger,
-    options: {timeoutMs?: number} = {},
+    options: { timeoutMs?: number } = {},
 ) {
     try {
         const response = await fetchRolloutMetadata(
             metadataUrl,
             {
-                headers: {accept: 'application/json'},
+                headers: { accept: 'application/json' },
                 signal: AbortSignal.timeout(options.timeoutMs ?? METADATA_REQUEST_TIMEOUT_MS),
             },
             logger,
@@ -181,6 +181,6 @@ export async function fetchLatestReleaseMetadataVersion(
         if (isAbortError(error)) {
             throw error;
         }
-        throw new Error(`Release rollout metadata failed (${metadataUrl}: ${getErrorMessage(error)})`, {cause: error});
+        throw new Error(`Release rollout metadata failed (${metadataUrl}: ${getErrorMessage(error)})`, { cause: error });
     }
 }

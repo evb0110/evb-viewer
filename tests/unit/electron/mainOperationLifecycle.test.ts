@@ -1,6 +1,6 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {isAbortError} from '@contracts/isAbortError';
-import {getMainOperationErrorEnvelope} from '@contracts/mainOperationErrors';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { isAbortError } from '@contracts/isAbortError';
+import { getMainOperationErrorEnvelope } from '@contracts/mainOperationErrors';
 import {
     beginMainOperationShutdown,
     cancelAllMainOperations,
@@ -18,7 +18,7 @@ import {
 
 // A close that still owns the registration it started on. The ownership check
 // is the caller's, so the lifecycle tests state it explicitly.
-const OWNS_REGISTRATION = {isRegistrationCurrent: () => true};
+const OWNS_REGISTRATION = { isRegistrationCurrent: () => true };
 
 describe('mainOperationLifecycle', () => {
     afterEach(() => {
@@ -118,7 +118,7 @@ describe('mainOperationLifecycle', () => {
     });
 
     it('revokes an owner-bound materialization flight before its staged lease can be reused', () => {
-        const leaseUsable = {value: true};
+        const leaseUsable = { value: true };
         const materialization = registerMainOperation({
             kind: 'abortable-work',
             ownerWebContentsId: 42,
@@ -180,7 +180,7 @@ describe('mainOperationLifecycle', () => {
         operation.markCommitStarted();
 
         cancelAllMainOperations('app shutdown');
-        const drainPromise = drainCriticalMainOperations({timeoutMs: 1000});
+        const drainPromise = drainCriticalMainOperations({ timeoutMs: 1000 });
         await Promise.resolve();
 
         expect(operation.signal.aborted).toBe(false);
@@ -303,7 +303,9 @@ describe('mainOperationLifecycle', () => {
         // waiting. This operation belongs to the replacement, and cancelling it
         // would stop a document nobody asked to close.
         expect(
-            cancelMainOperationsForClosingWorkingCopy('/tmp/closing.pdf', 'Working copy is closing', {isRegistrationCurrent: () => false}),
+            cancelMainOperationsForClosingWorkingCopy('/tmp/closing.pdf', 'Working copy is closing', {
+                isRegistrationCurrent: () => false,
+            }),
         ).toBeNull();
         expect(scanCleanup.signal.aborted).toBe(false);
         expect(scanCleanupCancel).not.toHaveBeenCalled();
@@ -314,7 +316,7 @@ describe('mainOperationLifecycle', () => {
 
         let caught: unknown;
         try {
-            registerMainOperation({kind: 'critical-write'});
+            registerMainOperation({ kind: 'critical-write' });
         } catch (error) {
             caught = error;
         }
@@ -323,7 +325,7 @@ describe('mainOperationLifecycle', () => {
             code: 'shutting-down',
             message: 'Main process is shutting down',
         });
-        await expect(drainCriticalMainOperations({timeoutMs: 50})).resolves.toEqual({
+        await expect(drainCriticalMainOperations({ timeoutMs: 50 })).resolves.toEqual({
             completed: true,
             pending: [],
         });
@@ -331,7 +333,7 @@ describe('mainOperationLifecycle', () => {
     });
 
     it('aborts operations with canonical AbortError identity across shutdown, owner, close, and user cancellations', () => {
-        const shutdownOp = registerMainOperation({kind: 'abortable-work'});
+        const shutdownOp = registerMainOperation({ kind: 'abortable-work' });
         const ownerOp = registerMainOperation({
             kind: 'abortable-work',
             ownerWebContentsId: 19,

@@ -1,23 +1,23 @@
-import {app, BrowserWindow} from 'electron';
-import {join} from 'node:path';
-import type {IpcMainInvokeEvent} from 'electron';
-import {SCAN_CLEANUP_PLATFORM_FEATURE, type IScanCleanupEventMap} from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
-import type {TFeatureMainBindings} from '@contracts/platformFeature';
-import {SCAN_CLEANUP_SETTINGS_FILE_NAME, type IScanCleanupSettingsChange} from '@contracts/scan-cleanup/scanCleanupSettings';
+import { app, BrowserWindow } from 'electron';
+import { join } from 'node:path';
+import type { IpcMainInvokeEvent } from 'electron';
+import { SCAN_CLEANUP_PLATFORM_FEATURE, type IScanCleanupEventMap } from '@contracts/scan-cleanup/scanCleanupPlatformFeature';
+import type { TFeatureMainBindings } from '@contracts/platformFeature';
+import { SCAN_CLEANUP_SETTINGS_FILE_NAME, type IScanCleanupSettingsChange } from '@contracts/scan-cleanup/scanCleanupSettings';
 import {
     createScanCleanupDetectionService,
     defaultScanCleanupDetectionDependencies,
 } from '@electron/features/scan-cleanup/scanCleanupDetectionDependencies';
-import {createScanCleanupPageInputsService} from '@electron/features/scan-cleanup/scanCleanupPageInputs';
+import { createScanCleanupPageInputsService } from '@electron/features/scan-cleanup/scanCleanupPageInputs';
 import {
     createScanCleanupService,
     recoverAndSweepAbandonedScanCleanupScratchDirs,
 } from '@electron/features/scan-cleanup/createScanCleanupService';
-import {createScanCleanupSettingsStore} from '@electron/features/scan-cleanup/createScanCleanupSettingsStore';
-import {shutdownScanCleanupEngineClient} from '@electron/features/scan-cleanup/engine/scanCleanupEngineClient';
-import {getAppTempDir} from '@electron/utils/appTempDir';
-import {createLogger} from '@electron/utils/createLogger';
-import {sendPlatformEvent} from '@electron/utils/sendPlatformEvent';
+import { createScanCleanupSettingsStore } from '@electron/features/scan-cleanup/createScanCleanupSettingsStore';
+import { shutdownScanCleanupEngineClient } from '@electron/features/scan-cleanup/engine/scanCleanupEngineClient';
+import { getAppTempDir } from '@electron/utils/appTempDir';
+import { createLogger } from '@electron/utils/createLogger';
+import { sendPlatformEvent } from '@electron/utils/sendPlatformEvent';
 
 const detectionService = createScanCleanupDetectionService(defaultScanCleanupDetectionDependencies);
 const pageInputsService = createScanCleanupPageInputsService({
@@ -42,14 +42,14 @@ function broadcastGlobalPreferences(change: IScanCleanupSettingsChange) {
             window,
             SCAN_CLEANUP_PLATFORM_FEATURE.eventChannels.onSettingsChanged,
             change,
-            (error) => settingsLogger.debug('Failed to send scan-cleanup settings change', {error: String(error)}),
+            (error) => settingsLogger.debug('Failed to send scan-cleanup settings change', { error: String(error) }),
         );
     }
 }
 
 void Promise.resolve()
-    .then(() => recoverAndSweepAbandonedScanCleanupScratchDirs(getAppTempDir(), {log: (level, message) => logger[level](message)}))
-    .catch((error) => logger.warn('Could not sweep scan-cleanup scratch directories at startup', {error: String(error)}));
+    .then(() => recoverAndSweepAbandonedScanCleanupScratchDirs(getAppTempDir(), { log: (level, message) => logger[level](message) }))
+    .catch((error) => logger.warn('Could not sweep scan-cleanup scratch directories at startup', { error: String(error) }));
 
 let disposePromise: Promise<void> | null = null;
 
@@ -85,4 +85,4 @@ const featureBindings = {
     acknowledgeCompletedOutputs: (outputPaths) => service.acknowledgeCompletedOutputs(outputPaths),
 } satisfies TFeatureMainBindings<typeof SCAN_CLEANUP_PLATFORM_FEATURE, IpcMainInvokeEvent>;
 
-export const scanCleanupMainBindings = Object.assign(featureBindings, {disposeScanCleanupMainBindings});
+export const scanCleanupMainBindings = Object.assign(featureBindings, { disposeScanCleanupMainBindings });

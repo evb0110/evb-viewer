@@ -8,7 +8,7 @@
                 <button
                     type="button"
                     class="status-folder-button"
-                    :class="{'is-actionable': canShowInFolder}"
+                    :class="{ 'is-actionable': canShowInFolder }"
                     :disabled="!canShowInFolder"
                     :aria-label="showInFolderAriaLabel"
                     @click="onShowInFolder"
@@ -49,7 +49,7 @@
                 <button
                     type="button"
                     class="status-save-dot-button"
-                    :class="[saveDotClass, {'is-actionable': canSave}]"
+                    :class="[saveDotClass, { 'is-actionable': canSave }]"
                     :disabled="!canSave"
                     :aria-label="saveDotAriaLabel"
                     @click="onSave"
@@ -62,7 +62,7 @@
 </template>
 
 <script setup lang="ts">
-import {ZOOM} from '@app/constants/pdfLayout';
+import { ZOOM } from '@app/constants/pdfLayout';
 
 defineProps<{
     filePath: string;
@@ -77,9 +77,9 @@ defineProps<{
     canSave: boolean;
 }>();
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 // Digits are tabular, so the largest zoom is the widest value in every locale, wider than the unknown zoom's dash.
-const zoomWidestLabel = computed(() => t('status.zoomValue', {zoom: Math.round(ZOOM.MAX * 100)}));
+const zoomWidestLabel = computed(() => t('status.zoomValue', { zoom: Math.round(ZOOM.MAX * 100) }));
 
 const emit = defineEmits<{
     showInFolder: [];

@@ -1,6 +1,6 @@
-import {lstat, mkdtemp, readdir, rm} from 'node:fs/promises';
-import {join} from 'node:path';
-import {getErrorMessage} from '@contracts/getErrorMessage';
+import { lstat, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { getErrorMessage } from '@contracts/getErrorMessage';
 
 export const SCAN_CLEANUP_SCRATCH_PREFIX = 'scan-cleanup-';
 export const SCAN_CLEANUP_RUN_PREFIX = `${SCAN_CLEANUP_SCRATCH_PREFIX}run-`;
@@ -43,7 +43,7 @@ export interface IScanCleanupScratchSweepOptions {
 
 const defaultFileSystem: IScanCleanupScratchFileSystem = {
     lstat: async (path) => lstat(path),
-    readdir: (path) => readdir(path, {withFileTypes: true}),
+    readdir: (path) => readdir(path, { withFileTypes: true }),
     rm: async (path, options) => rm(path, options),
 };
 

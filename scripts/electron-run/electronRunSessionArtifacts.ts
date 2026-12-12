@@ -1,11 +1,11 @@
-import {existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync} from 'node:fs';
-import {delay} from 'es-toolkit/promise';
-import {safeJsonParse} from '@contracts/safeJsonParse';
-import {isTimeoutError} from '@contracts/isTimeoutError';
-import {DEFAULT_NUXT_PORT} from '@scripts/electron-run/electronRunPortConfig';
-import {SESSION_WAIT_TIMEOUT_MS} from '@scripts/electron-run/electronRunTimeouts';
-import {parseElectronRunCommandResponse, type TElectronRunCommand} from '@scripts/electron-run/electronRunProtocol';
-import {isJsonRecord} from '@scripts/electron-run/isJsonRecord';
+import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { delay } from 'es-toolkit/promise';
+import { safeJsonParse } from '@contracts/safeJsonParse';
+import { isTimeoutError } from '@contracts/isTimeoutError';
+import { DEFAULT_NUXT_PORT } from '@scripts/electron-run/electronRunPortConfig';
+import { SESSION_WAIT_TIMEOUT_MS } from '@scripts/electron-run/electronRunTimeouts';
+import { parseElectronRunCommandResponse, type TElectronRunCommand } from '@scripts/electron-run/electronRunProtocol';
+import { isJsonRecord } from '@scripts/electron-run/isJsonRecord';
 import {
     getCurrentSessionName,
     sessionDir,
@@ -15,8 +15,8 @@ import {
     sessionStartingFilePath,
     sessionsBaseDir,
 } from '@scripts/electron-run/electronRunSessionPaths';
-import {E2E_RUN_ID_ENV} from '@scripts/electron-run/electronRunRunId';
-import {isProcessAlive} from '@scripts/electron-run/electronRunProcessTree';
+import { E2E_RUN_ID_ENV } from '@scripts/electron-run/electronRunRunId';
+import { isProcessAlive } from '@scripts/electron-run/electronRunProcessTree';
 import {
     findSessionOwnedElectronPids,
     inspectProcessIdentity,
@@ -25,8 +25,8 @@ import {
     type IProcessIdentitySnapshot,
     type ISessionProcessIdentityExpectation,
 } from '@scripts/electron-run/electronRunProcessIdentity';
-import {cleanupSessionAppTempIfUnowned, hasWorkspaceRecoveryEvidence} from '@scripts/electron-run/electronRunSessionCleanup';
-import type {ISessionInfo, ISessionStartingInfo} from '@scripts/electron-run/electronRunSessionTypes';
+import { cleanupSessionAppTempIfUnowned, hasWorkspaceRecoveryEvidence } from '@scripts/electron-run/electronRunSessionCleanup';
+import type { ISessionInfo, ISessionStartingInfo } from '@scripts/electron-run/electronRunSessionTypes';
 
 function isPositiveInt(value: unknown): value is number {
     return typeof value === 'number' && Number.isInteger(value) && value > 0;
@@ -316,7 +316,7 @@ export function readSessionLogTail(maxLines = 80) {
 }
 
 export function markSessionStarting(pid: number) {
-    mkdirSync(sessionDir(), {recursive: true});
+    mkdirSync(sessionDir(), { recursive: true });
     writeFileSync(
         sessionStartingFilePath(),
         JSON.stringify({
@@ -543,7 +543,7 @@ export function registerNuxtOwnerProbe(probe: TNuxtOwnerProbe) {
 async function killRecordedStartingProcesses(
     name: string,
     starting: ISessionStartingInfo,
-    options: {killNuxt?: boolean} = {},
+    options: { killNuxt?: boolean } = {},
 ): Promise<number[]> {
     const remaining = new Set(await terminateVerifiedCandidates(collectSessionElectronCandidates(name, null, starting), 800));
 
@@ -621,7 +621,7 @@ export async function cleanupSessionStartingAttempt(
         }
     }
 
-    const remainingPids = await killRecordedStartingProcesses(name, starting, {killNuxt});
+    const remainingPids = await killRecordedStartingProcesses(name, starting, { killNuxt });
     if (remainingPids.length === 0) {
         clearSessionStarting(name);
         return {
@@ -668,7 +668,7 @@ export async function cleanupStaleSessionArtifacts(
 ): Promise<IStaleSessionArtifactsCleanupResult> {
     const info = options.info === undefined ? getSessionInfo(name) : options.info;
     const starting = options.starting === undefined ? getSessionStartingInfo(name) : options.starting;
-    const classificationOptions: IClassifySessionControllerOwnershipOptions = {...options};
+    const classificationOptions: IClassifySessionControllerOwnershipOptions = { ...options };
     // Leave a missing defaulted value undefined so the classifier can inspect
     // the file itself and distinguish a missing artifact from malformed data.
     // An explicit null remains an intentional test/caller override.
@@ -840,12 +840,12 @@ export async function isSessionRunning(name = getCurrentSessionName(), signal?: 
     try {
         const res = await fetch(`http://localhost:${info.port}`, {
             method: 'POST',
-            headers: {'Content-Type': 'application/json'},
+            headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
                 command: 'ping' satisfies TElectronRunCommand,
                 args: [],
             }),
-            ...(signal ? {signal} : {}),
+            ...(signal ? { signal } : {}),
         });
         if (!res.ok) {
             return false;

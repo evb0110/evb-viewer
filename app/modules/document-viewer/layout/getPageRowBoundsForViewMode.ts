@@ -1,8 +1,8 @@
-import type {TPdfViewMode} from '@contracts/shared';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {TPageNumber} from '@contracts/pageNumbers';
+import type { TPdfViewMode } from '@contracts/shared';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
 
-import {clamp} from 'es-toolkit/math';
+import { clamp } from 'es-toolkit/math';
 
 function clampPageNumber(pageNumber: TPageNumber, totalPages: number) {
     return requirePageNumber(clamp(Math.floor(pageNumber), 1, totalPages), totalPages);
@@ -47,13 +47,13 @@ function resolveSpreadRowBounds(pageNumber: TPageNumber, viewMode: TPdfViewMode,
         : resolveFacingFirstSingleRowBounds(clampedPageNumber, totalPages);
 }
 
-export function getPageRowBoundsForViewMode(options: {pageNumber: TPageNumber; viewMode: TPdfViewMode; totalPages: number}) {
+export function getPageRowBoundsForViewMode(options: { pageNumber: TPageNumber; viewMode: TPdfViewMode; totalPages: number }) {
     return resolveSpreadRowBounds(options.pageNumber, options.viewMode, options.totalPages);
 }
 
-export function getPageNumbersForViewMode(options: {pageNumber: TPageNumber; viewMode: TPdfViewMode; totalPages: number}) {
+export function getPageNumbersForViewMode(options: { pageNumber: TPageNumber; viewMode: TPdfViewMode; totalPages: number }) {
     const bounds = getPageRowBoundsForViewMode(options);
-    return Array.from({length: Math.max(0, bounds.end - bounds.start + 1)}, (_, index) =>
+    return Array.from({ length: Math.max(0, bounds.end - bounds.start + 1) }, (_, index) =>
         requirePageNumber(bounds.start + index, options.totalPages),
     );
 }

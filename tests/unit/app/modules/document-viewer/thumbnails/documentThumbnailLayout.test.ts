@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     DEFAULT_DOCUMENT_THUMBNAIL_ASPECT_RATIO,
     DOCUMENT_THUMBNAIL_SCROLL_SEGMENT_MAX_HEIGHT,

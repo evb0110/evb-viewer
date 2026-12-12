@@ -1,5 +1,5 @@
-import {defineConfig} from 'vitest/config';
-import {electronE2ETeardownTimeoutMs, unitSlowTestThresholdMs, vitestProjects} from './vitest.shared.config.ts';
+import { defineConfig } from 'vitest/config';
+import { electronE2ETeardownTimeoutMs, unitSlowTestThresholdMs, vitestProjects } from './vitest.shared.config.ts';
 
 export default defineConfig({
     test: {

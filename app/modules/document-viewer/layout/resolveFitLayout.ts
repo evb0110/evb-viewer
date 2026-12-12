@@ -1,12 +1,12 @@
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {TPdfViewMode, TZoomMode} from '@contracts/shared';
-import type {IPdfPageMetric} from '@app/types/pdfUi';
-import {ZOOM} from '@app/constants/pdfLayout';
-import {DOCUMENT_PAGE_GUTTER_PX} from '@app/modules/document-viewer/layout/documentPageGutterPx';
-import {getPageRowBoundsForViewMode} from '@app/modules/document-viewer/layout/getPageRowBoundsForViewMode';
-import {isSparsePageMetricCollection} from '@app/modules/document-viewer/layout/normalizePageMetrics';
-import {resolveCurrentSpreadBaseWidth} from '@app/modules/document-viewer/layout/resolveCurrentSpreadBaseWidth';
-import {clampDocumentFitScale, clampDocumentManualZoom} from '@app/modules/document-viewer/zoomPolicy';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { TPdfViewMode, TZoomMode } from '@contracts/shared';
+import type { IPdfPageMetric } from '@app/types/pdfUi';
+import { ZOOM } from '@app/constants/pdfLayout';
+import { DOCUMENT_PAGE_GUTTER_PX } from '@app/modules/document-viewer/layout/documentPageGutterPx';
+import { getPageRowBoundsForViewMode } from '@app/modules/document-viewer/layout/getPageRowBoundsForViewMode';
+import { isSparsePageMetricCollection } from '@app/modules/document-viewer/layout/normalizePageMetrics';
+import { resolveCurrentSpreadBaseWidth } from '@app/modules/document-viewer/layout/resolveCurrentSpreadBaseWidth';
+import { clampDocumentFitScale, clampDocumentManualZoom } from '@app/modules/document-viewer/zoomPolicy';
 
 const MIN_FIT_SCALE = ZOOM.MIN;
 const MAX_FIT_SCALE = ZOOM.MAX;
@@ -60,7 +60,7 @@ export function resolveEqualizedFitHeightBaseDimension(options: {
         ? options.metrics.knownIndices.length > 0
             ? options.metrics.knownIndices.map((index) => index + 1)
             : [1]
-        : Array.from({length: options.totalPages}, (_, index) => index + 1);
+        : Array.from({ length: options.totalPages }, (_, index) => index + 1);
 
     for (const pageNumber of samplePages) {
         if (pageNumber < 1 || pageNumber > options.totalPages) {
@@ -146,10 +146,10 @@ export function* iterateCandidateFitRows(options: {
     readonly totalPages: number;
     readonly includeTrailingNeighbor?: boolean;
 }) {
-    const {metrics, viewMode, totalPages} = options;
+    const { metrics, viewMode, totalPages } = options;
     function rowAt(page: number) {
-        const {start, end} = getPageRowBoundsForViewMode({pageNumber: requirePageNumber(page, totalPages), viewMode, totalPages});
-        return {start, end, columns: end - start + 1};
+        const { start, end } = getPageRowBoundsForViewMode({ pageNumber: requirePageNumber(page, totalPages), viewMode, totalPages });
+        return { start, end, columns: end - start + 1 };
     }
     if (!isSparsePageMetricCollection(metrics)) {
         let page = 1;
@@ -215,14 +215,14 @@ export function resolvePdfFitHeightTrackOverflowSummary(options: {
         return {
             alwaysOverflows: false,
             minCriticalAvailableHeight: Number.POSITIVE_INFINITY,
-            ...(uniformRowHeight !== undefined ? {uniformRowHeight} : {}),
+            ...(uniformRowHeight !== undefined ? { uniformRowHeight } : {}),
         };
     }
 
     let alwaysOverflows = false;
     let minCriticalAvailableHeight = Number.POSITIVE_INFINITY;
 
-    for (const row of iterateCandidateFitRows({...options, includeTrailingNeighbor: true})) {
+    for (const row of iterateCandidateFitRows({ ...options, includeTrailingNeighbor: true })) {
         const availableWidth = resolveFitAvailableWidth(options.rawWidth, row.columns, gutter);
         const rowWidth = resolveCurrentSpreadBaseWidth(options.metrics, options.viewMode, options.totalPages, row.start);
         if (!rowWidth || rowWidth <= 0) {
@@ -253,7 +253,7 @@ export function resolvePdfFitHeightTrackOverflowSummary(options: {
     return {
         alwaysOverflows,
         minCriticalAvailableHeight,
-        ...(uniformRowHeight !== undefined ? {uniformRowHeight} : {}),
+        ...(uniformRowHeight !== undefined ? { uniformRowHeight } : {}),
     };
 }
 

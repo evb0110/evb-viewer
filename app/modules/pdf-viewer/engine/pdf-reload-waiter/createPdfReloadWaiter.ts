@@ -1,7 +1,7 @@
-import {until} from '@vueuse/core';
-import type {IDocumentOpenSurfaceSession} from '@app/modules/document-viewer/public';
-import type {IPdfReloadAdmission, TPdfReloadOutcome} from '@app/modules/pdf-viewer/engine/pdf-reload-waiter/pdfReloadWaiterViewer';
-import {BrowserLogger} from '@app/utils/browserLogger';
+import { until } from '@vueuse/core';
+import type { IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public';
+import type { IPdfReloadAdmission, TPdfReloadOutcome } from '@app/modules/pdf-viewer/engine/pdf-reload-waiter/pdfReloadWaiterViewer';
+import { BrowserLogger } from '@app/utils/browserLogger';
 
 const PDF_DOCUMENT_RELOAD_TIMEOUT_MS = 8000;
 const PDF_OPEN_SURFACE_SETTLE_TIMEOUT_MS = 30000;
@@ -30,7 +30,7 @@ interface ICreatePdfReloadWaiterOptions {
  * admission that ends otherwise, or a reload that fails, ends it too.
  */
 export function createPdfReloadWaiter(options: ICreatePdfReloadWaiterOptions) {
-    const {openSurface, admission} = options;
+    const { openSurface, admission } = options;
     const initial = openSurface.snapshot.value;
     const outcome = shallowRef<TPdfReloadOutcome | null>(null);
     void admission?.finished.then((value) => {
@@ -43,7 +43,7 @@ export function createPdfReloadWaiter(options: ICreatePdfReloadWaiterOptions) {
               (ticket) => {
                   readerCommanded ||= ticket !== null && ticket.generation !== initial.generation && ticket.request.source !== 'restore';
               },
-              {flush: 'sync'},
+              { flush: 'sync' },
           )
         : null;
 
@@ -61,7 +61,7 @@ export function createPdfReloadWaiter(options: ICreatePdfReloadWaiterOptions) {
                 ),
                 ended: outcome.value !== null,
             };
-        }).toMatch(({reloaded, ended}) => reloaded || ended, {timeout: PDF_DOCUMENT_RELOAD_TIMEOUT_MS});
+        }).toMatch(({ reloaded, ended }) => reloaded || ended, { timeout: PDF_DOCUMENT_RELOAD_TIMEOUT_MS });
         if (!reload.reloaded) {
             // The operation never reloaded this view, or the view went away first.
             admission?.withdraw();
@@ -93,7 +93,7 @@ export function createPdfReloadWaiter(options: ICreatePdfReloadWaiterOptions) {
                 // Superseded: the reader or a navigation took the view, which shows the new bytes.
                 ended: outcome.value === 'withdrawn' || outcome.value === 'superseded',
             };
-        }).toMatch(({current, ready, ended}) => !current || ready || ended, {timeout: PDF_OPEN_SURFACE_SETTLE_TIMEOUT_MS});
+        }).toMatch(({ current, ready, ended }) => !current || ready || ended, { timeout: PDF_OPEN_SURFACE_SETTLE_TIMEOUT_MS });
         if (!settled.ready && !settled.ended && settled.current) {
             BrowserLogger.warn('loader', 'Timed out waiting for the PDF reload to settle', {
                 timeoutMs: PDF_OPEN_SURFACE_SETTLE_TIMEOUT_MS,
@@ -107,7 +107,7 @@ export function createPdfReloadWaiter(options: ICreatePdfReloadWaiterOptions) {
         try {
             options.resetSearchCache();
         } catch (error) {
-            BrowserLogger.warn('loader', 'Recovered from PDF reload waiter search cache reset failure', {error});
+            BrowserLogger.warn('loader', 'Recovered from PDF reload waiter search cache reset failure', { error });
         }
         if (!admission && options.place && !readerCommanded) {
             await whileCurrent(options.place(), isCurrentReload);
@@ -126,7 +126,7 @@ export function createPdfReloadWaiter(options: ICreatePdfReloadWaiterOptions) {
                         resolve();
                     }
                 },
-                {immediate: true},
+                { immediate: true },
             );
             stop = () => {
                 clearTimeout(timer);

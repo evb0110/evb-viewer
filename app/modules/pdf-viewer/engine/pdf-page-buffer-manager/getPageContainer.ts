@@ -1,4 +1,4 @@
-import type {TPageIndex} from '@contracts/pageNumbers';
+import type { TPageIndex } from '@contracts/pageNumbers';
 
 export function getPageContainer(containerRoot: HTMLElement, pageIndex: TPageIndex) {
     if (pageIndex < 0) {

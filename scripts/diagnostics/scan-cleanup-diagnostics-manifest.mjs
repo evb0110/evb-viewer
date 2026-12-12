@@ -1,4 +1,4 @@
-import {resolve} from 'node:path';
+import { resolve } from 'node:path';
 
 /**
  * One owner for a diagnostics manifest scope.

@@ -1,18 +1,18 @@
-import {getCurrentScope, onScopeDispose} from 'vue';
-import {useIntervalFn} from '@vueuse/core';
-import type {IHostRasterBudgetSnapshot} from '@contracts/hostPlatformFeature';
+import { getCurrentScope, onScopeDispose } from 'vue';
+import { useIntervalFn } from '@vueuse/core';
+import type { IHostRasterBudgetSnapshot } from '@contracts/hostPlatformFeature';
 import {
     createMemoryPressureHysteresis,
     resolveConstrainedHostPressureReserveBytes,
     type IMemoryPressureHysteresis,
     type THostMemoryPressureLevel,
 } from '@contracts/hostResourceProfile';
-import {guardAsync} from '@app/utils/asyncGuard';
-import {getHostCapability} from '@app/utils/getHostCapability';
-import {getSystemCapability} from '@app/utils/getSystemCapability';
-import {resolveWorkspaceMemoryBudget, workspaceSurfaceBudgetController} from '@app/modules/document-viewer/public';
-import {resolveWorkspaceResourcePressureLevel} from '@app/modules/workspace-shell/memory/resolveWorkspaceResourcePressureLevel';
-import {resolvePerformanceProfile} from '@app/utils/performanceProfile';
+import { guardAsync } from '@app/utils/asyncGuard';
+import { getHostCapability } from '@app/utils/getHostCapability';
+import { getSystemCapability } from '@app/utils/getSystemCapability';
+import { resolveWorkspaceMemoryBudget, workspaceSurfaceBudgetController } from '@app/modules/document-viewer/public';
+import { resolveWorkspaceResourcePressureLevel } from '@app/modules/workspace-shell/memory/resolveWorkspaceResourcePressureLevel';
+import { resolvePerformanceProfile } from '@app/utils/performanceProfile';
 
 const MEMORY_SAMPLE_INTERVAL_MS = 2_000;
 
@@ -23,9 +23,9 @@ export const useWorkspaceMemoryPressureMonitor = () => {
     const constrainedReserveBytes = resolveConstrainedHostPressureReserveBytes(constrainedMemoryClass);
     const isConstrainedDesktopHost = constrainedReserveBytes !== null;
     const localHysteresis: IMemoryPressureHysteresis | null =
-        constrainedReserveBytes === null ? null : createMemoryPressureHysteresis({moderateThresholdBytes: constrainedReserveBytes});
+        constrainedReserveBytes === null ? null : createMemoryPressureHysteresis({ moderateThresholdBytes: constrainedReserveBytes });
 
-    const currentBudget = shallowRef(resolveWorkspaceMemoryBudget({performanceProfile}));
+    const currentBudget = shallowRef(resolveWorkspaceMemoryBudget({ performanceProfile }));
     let hostRasterSurfaceBytes: number | undefined;
     let receivedLiveRasterBudgetEvent = false;
     let hostMemoryPressureLevel: THostMemoryPressureLevel | null = null;
@@ -33,7 +33,7 @@ export const useWorkspaceMemoryPressureMonitor = () => {
     let disposed = false;
 
     const applyResolvedBudget = (
-        environment: {totalMemoryBytes: number} | undefined,
+        environment: { totalMemoryBytes: number } | undefined,
         pressureLevel: THostMemoryPressureLevel,
         baseBudget = resolveWorkspaceMemoryBudget({
             environment,
@@ -48,14 +48,14 @@ export const useWorkspaceMemoryPressureMonitor = () => {
         currentBudget.value = resolveWorkspaceMemoryBudget({
             environment,
             performanceProfile,
-            pressure: {level: pressureLevel},
+            pressure: { level: pressureLevel },
             hostRasterSurfaceBytes,
         });
     };
 
     const sample = () => {
         const memoryInfo = getSystemCapability().getMemoryInfo();
-        const environment = memoryInfo ? {totalMemoryBytes: memoryInfo.totalBytes} : undefined;
+        const environment = memoryInfo ? { totalMemoryBytes: memoryInfo.totalBytes } : undefined;
         const baseBudget = resolveWorkspaceMemoryBudget({
             environment,
             performanceProfile,
@@ -84,7 +84,7 @@ export const useWorkspaceMemoryPressureMonitor = () => {
             }
         },
         MEMORY_SAMPLE_INTERVAL_MS,
-        {immediate: !isDocumentHidden()},
+        { immediate: !isDocumentHidden() },
     );
 
     const applyHostRasterBudget = (snapshot: IHostRasterBudgetSnapshot | null) => {

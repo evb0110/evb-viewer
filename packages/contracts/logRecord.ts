@@ -1,4 +1,4 @@
-import {isOneOf, isRecord} from '@contracts/runtimeGuards';
+import { isOneOf, isRecord } from '@contracts/runtimeGuards';
 
 /**
  * One structured log record shared by every EVB sink: the main-process file
@@ -250,7 +250,7 @@ export function toLogData(value: unknown, limits: ILogDataLimits = DEFAULT_LOG_D
     if (isRecord(normalized)) {
         return Object.keys(normalized).length > 0 ? normalized : undefined;
     }
-    return {value: normalized};
+    return { value: normalized };
 }
 
 export function decodeLogRecord(line: string): ILogRecord | null {
@@ -274,15 +274,15 @@ export function decodeLogRecord(line: string): ILogRecord | null {
     ) {
         return null;
     }
-    const optionalString = (key: 'errorId' | 'code') => (typeof value[key] === 'string' ? {[key]: value[key]} : {});
-    const optionalInteger = (key: 'pid' | 'thread' | 'window') => (Number.isSafeInteger(value[key]) ? {[key]: value[key] as number} : {});
+    const optionalString = (key: 'errorId' | 'code') => (typeof value[key] === 'string' ? { [key]: value[key] } : {});
+    const optionalInteger = (key: 'pid' | 'thread' | 'window') => (Number.isSafeInteger(value[key]) ? { [key]: value[key] as number } : {});
     return {
         ts: value.ts,
         level: value.level,
         proc: value.proc,
         scope: value.scope,
         msg: value.msg,
-        ...(isRecord(value.data) ? {data: value.data} : {}),
+        ...(isRecord(value.data) ? { data: value.data } : {}),
         ...optionalString('errorId'),
         ...optionalString('code'),
         ...optionalInteger('pid'),
@@ -359,8 +359,8 @@ export function formatLogRecordLine(record: ILogRecord, options: IFormatLogRecor
     parts.push(decorate('origin', formatLogOrigin(record), record.level));
     parts.push(record.msg.replace(/\r?\n/gu, ' ⏎ '));
     const trailer: TLogData = {
-        ...(record.code ? {code: record.code} : {}),
-        ...(record.errorId ? {errorId: record.errorId} : {}),
+        ...(record.code ? { code: record.code } : {}),
+        ...(record.errorId ? { errorId: record.errorId } : {}),
     };
     const dataText = formatLogData(
         {

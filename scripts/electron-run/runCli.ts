@@ -1,10 +1,10 @@
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {constants, copyFileSync, existsSync, readFileSync, readdirSync, statSync, unlinkSync} from 'node:fs';
-import {join} from 'node:path';
-import {delay} from 'es-toolkit/promise';
-import {safeJsonParse} from '@contracts/safeJsonParse';
-import {sendCommand} from '@scripts/electron-run/sendCommand';
-import {COMMAND_EXECUTION_TIMEOUT_MS} from '@scripts/electron-run/electronRunTimeouts';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { constants, copyFileSync, existsSync, readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { delay } from 'es-toolkit/promise';
+import { safeJsonParse } from '@contracts/safeJsonParse';
+import { sendCommand } from '@scripts/electron-run/sendCommand';
+import { COMMAND_EXECUTION_TIMEOUT_MS } from '@scripts/electron-run/electronRunTimeouts';
 import {
     cleanupStaleSessionArtifacts,
     clearSessionStarting,
@@ -13,16 +13,16 @@ import {
     isSessionRunning,
     listAllSessionNames,
 } from '@scripts/electron-run/electronRunSessionArtifacts';
-import {getCurrentSessionName, sessionFilePath, sessionDir, setCurrentSessionName} from '@scripts/electron-run/electronRunSessionPaths';
-import {isProcessAlive} from '@scripts/electron-run/electronRunProcessTree';
-import {projectRoot} from '@scripts/electron-run/projectRoot';
-import {devSupervisor} from '@scripts/electron-run/devSupervisor';
-import {runDevLogs} from '@scripts/devLogs';
-import {startSessionDetached} from '@scripts/electron-run/startSessionDetached';
-import {recoverSessionRecording} from '@scripts/electron-run/sessionRecording';
-import {prepareRecordingReview} from '@scripts/electron-run/recordingAnalysis';
-import {serveRecordingReview} from '@scripts/electron-run/serveRecordingReview';
-import {stopSession, stopSingleSession} from '@scripts/electron-run/stopSession';
+import { getCurrentSessionName, sessionFilePath, sessionDir, setCurrentSessionName } from '@scripts/electron-run/electronRunSessionPaths';
+import { isProcessAlive } from '@scripts/electron-run/electronRunProcessTree';
+import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { devSupervisor } from '@scripts/electron-run/devSupervisor';
+import { runDevLogs } from '@scripts/devLogs';
+import { startSessionDetached } from '@scripts/electron-run/startSessionDetached';
+import { recoverSessionRecording } from '@scripts/electron-run/sessionRecording';
+import { prepareRecordingReview } from '@scripts/electron-run/recordingAnalysis';
+import { serveRecordingReview } from '@scripts/electron-run/serveRecordingReview';
+import { stopSession, stopSingleSession } from '@scripts/electron-run/stopSession';
 
 const CLI_COMMANDS = [
     'record',
@@ -232,7 +232,7 @@ function inspectLegacySessionFile(kind: TLegacySessionFileKind, filePath: string
 
 function inspectLegacySessionFiles() {
     return legacySessionFilePaths()
-        .map(({kind, filePath}) => inspectLegacySessionFile(kind, filePath))
+        .map(({ kind, filePath }) => inspectLegacySessionFile(kind, filePath))
         .filter((observation): observation is ILegacySessionFileObservation => observation !== null);
 }
 
@@ -317,7 +317,7 @@ function parsePingResult(value: unknown) {
     if (!isRecord(value) || typeof value.uptime !== 'number' || !Number.isFinite(value.uptime)) {
         return null;
     }
-    return {uptime: value.uptime};
+    return { uptime: value.uptime };
 }
 
 function parseHealthResult(value: unknown) {

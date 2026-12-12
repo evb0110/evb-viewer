@@ -1,8 +1,8 @@
-import type {Component, Ref} from 'vue';
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {TDocumentOpenOutcome} from '@app/types/documentOpenOutcome';
-import type {IWorkspaceViewerCapabilities} from '@app/types/workspaceExpose';
-import type {IDocumentSourceActivation} from '@app/modules/workspace-shell/document-sessions/useDocumentSourceSession';
+import type { Component, Ref } from 'vue';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { TDocumentOpenOutcome } from '@app/types/documentOpenOutcome';
+import type { IWorkspaceViewerCapabilities } from '@app/types/workspaceExpose';
+import type { IDocumentSourceActivation } from '@app/modules/workspace-shell/document-sessions/useDocumentSourceSession';
 
 export type TWorkspaceViewerAdapterId = 'pdf' | 'djvu';
 export type TWorkspaceViewerDocumentType = 'pdf' | 'image' | 'djvu';

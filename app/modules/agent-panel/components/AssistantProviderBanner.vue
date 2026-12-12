@@ -2,12 +2,12 @@
     <section
         v-if="instance && instance.state !== 'ready' && statusKey !== dismissedKey"
         class="provider-banner"
-        :class="{'is-checking': instance.state === 'checking'}"
+        :class="{ 'is-checking': instance.state === 'checking' }"
         :role="instance.state === 'checking' ? 'status' : 'alert'"
     >
         <template v-if="instance.state === 'checking'">
             <UIcon name="i-ph-circle-notch" />
-            <span>{{ t('assistant.checkingInstance', {label: instance.label}) }}</span>
+            <span>{{ t('assistant.checkingInstance', { label: instance.label }) }}</span>
             <span
                 v-if="instance.message"
                 class="provider-progress"
@@ -57,17 +57,17 @@
 </template>
 
 <script setup lang="ts">
-import type {IAssistantInstanceStatus} from '@contracts/assistant';
-import {useTypedI18n} from '@app/composables/useTypedI18n';
+import type { IAssistantInstanceStatus } from '@contracts/assistant';
+import { useTypedI18n } from '@app/composables/useTypedI18n';
 
-const {instance, busy = false} = defineProps<{
+const { instance, busy = false } = defineProps<{
     instance: IAssistantInstanceStatus | null;
     busy?: boolean;
 }>();
 const emit = defineEmits<{
     refresh: [];
 }>();
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 // A dismissed status stays hidden until the instance reports something new.
 const dismissedKey = ref<string | null>(null);
 const statusKey = computed(() => (instance ? `${instance.id}:${instance.state}:${instance.message ?? ''}` : null));

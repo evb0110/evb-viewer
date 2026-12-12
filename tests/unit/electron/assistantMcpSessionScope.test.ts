@@ -1,7 +1,7 @@
-import {afterEach, describe, expect, it} from 'vitest';
-import type {IAgentTabSnapshot, IAgentWorkspaceSnapshot, TAgentWorkspaceCommandTarget} from '@contracts/agent';
-import {requireDocumentRef} from '@contracts/documentRef';
-import type {IDocumentRevisionInfo} from '@contracts/documentRevision';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { IAgentTabSnapshot, IAgentWorkspaceSnapshot, TAgentWorkspaceCommandTarget } from '@contracts/agent';
+import { requireDocumentRef } from '@contracts/documentRef';
+import type { IDocumentRevisionInfo } from '@contracts/documentRevision';
 import {
     allocateAssistantTurnGeneration,
     assertAssistantMcpSnapshotMatchesScope,
@@ -14,13 +14,13 @@ import {
     revokeAssistantMcpToken,
     setActiveAssistantMcpSessionScope,
 } from '@electron/features/agent/assistantMcpSessionScope';
-import type {IAssistantSessionScopeBinding} from '@electron/features/agent/assistantMcpSessionScope';
-import {requireDocumentInstanceId} from '@contracts/documentInstanceId';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requireEpochMs, requireIsoTimestamp} from '@contracts/timestamps';
-import {requirePaneId} from '@contracts/editorPanes';
-import {requireSessionId} from '@contracts/shared';
-import {requireTabId} from '@contracts/windowTabs';
+import type { IAssistantSessionScopeBinding } from '@electron/features/agent/assistantMcpSessionScope';
+import { requireDocumentInstanceId } from '@contracts/documentInstanceId';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { requireEpochMs, requireIsoTimestamp } from '@contracts/timestamps';
+import { requirePaneId } from '@contracts/editorPanes';
+import { requireSessionId } from '@contracts/shared';
+import { requireTabId } from '@contracts/windowTabs';
 
 const documentIdentity = {
     version: 1,
@@ -96,9 +96,9 @@ function createSnapshot(tab: IAgentTabSnapshot = createTab()): IAgentWorkspaceSn
                 originalPath: tab.originalPath,
                 kind: tab.kind,
                 documentIdentity: tab.documentIdentity ?? null,
-                ...(tab.documentSessionKey === undefined ? {} : {documentSessionKey: tab.documentSessionKey}),
-                ...(tab.documentInstanceId === undefined ? {} : {documentInstanceId: tab.documentInstanceId}),
-                ...(tab.commandTarget === undefined ? {} : {commandTarget: tab.commandTarget}),
+                ...(tab.documentSessionKey === undefined ? {} : { documentSessionKey: tab.documentSessionKey }),
+                ...(tab.documentInstanceId === undefined ? {} : { documentInstanceId: tab.documentInstanceId }),
+                ...(tab.commandTarget === undefined ? {} : { commandTarget: tab.commandTarget }),
             },
             documentCount: 1,
             recentFileCount: 0,
@@ -144,10 +144,10 @@ describe('assistantMcpSessionScope', () => {
         } satisfies IDocumentRevisionInfo;
 
         expect(() => assertAssistantMcpSnapshotMatchesScope(createSnapshot(), binding)).not.toThrow();
-        expect(() => assertAssistantMcpSnapshotMatchesScope(createSnapshot(createTab({documentIdentity: staleIdentity})), binding)).toThrow(
-            'document changed',
-        );
-        expect(() => assertAssistantMcpSnapshotMatchesScope(createSnapshot(createTab({tabId: requireTabId('tab-b')})), binding)).toThrow(
+        expect(() =>
+            assertAssistantMcpSnapshotMatchesScope(createSnapshot(createTab({ documentIdentity: staleIdentity })), binding),
+        ).toThrow('document changed');
+        expect(() => assertAssistantMcpSnapshotMatchesScope(createSnapshot(createTab({ tabId: requireTabId('tab-b') })), binding)).toThrow(
             'document tab is no longer open',
         );
     });
@@ -186,7 +186,7 @@ describe('assistantMcpSessionScope', () => {
     });
 
     it('projects a multi-tab window snapshot down to only the bound tab even when another tab is active', () => {
-        const tabA = createTab({tabId: requireTabId('tab-a'), fileName: 'a.pdf'});
+        const tabA = createTab({ tabId: requireTabId('tab-a'), fileName: 'a.pdf' });
         const tabB = createTab({
             tabId: requireTabId('tab-b'),
             fileName: 'b.pdf',

@@ -4,7 +4,7 @@ import {
     SEARCH_REGEX_QUERY_MAX_LENGTH,
     SEARCH_REGEX_MAX_EXECUTION_MS,
 } from '@contracts/search';
-import {getErrorMessage} from '@contracts/getErrorMessage';
+import { getErrorMessage } from '@contracts/getErrorMessage';
 import type {
     IAssembledSearchablePageText,
     IPdfSearchUtf16Range,
@@ -13,8 +13,8 @@ import type {
     ISearchablePageTextItem,
     TPdfSearchUtf16Offset,
 } from '@contracts/search';
-import type {IOcrWord} from '@contracts/shared';
-import {buildOcrTextLayerItemText, isLastOcrWordInLine} from '@contracts/ocrText';
+import type { IOcrWord } from '@contracts/shared';
+import { buildOcrTextLayerItemText, isLastOcrWordInLine } from '@contracts/ocrText';
 
 const SEARCH_LINE_HYPHENATION = /\u00AD|-[\p{Zs}\t]*(?:\r\n?|\n)[\p{Zs}\t]*/gu;
 
@@ -132,7 +132,7 @@ function assembleSearchablePageSpans(items: readonly ISearchablePageTextItem[]) 
     const leadingSpaces = new Uint8Array(items.length);
 
     items.forEach((item, itemIndex) => {
-        const {rawStart, leadingSpace} = serializer.appendItem(item);
+        const { rawStart, leadingSpace } = serializer.appendItem(item);
         rawBoundaries[itemIndex] = rawStart;
         leadingSpaces[itemIndex] = leadingSpace;
     });
@@ -211,7 +211,7 @@ function assembleSearchablePageSpans(items: readonly ISearchablePageTextItem[]) 
 export function assembleSearchablePageTextItems(
     items: readonly ISearchablePageTextItem[],
 ): Pick<IAssembledSearchablePageText, 'text' | 'itemOffsets'> {
-    const {text, itemOffsets} = assembleSearchablePageSpans(items);
+    const { text, itemOffsets } = assembleSearchablePageSpans(items);
     return {
         text,
         itemOffsets,
@@ -221,7 +221,7 @@ export function assembleSearchablePageTextItems(
 /** The page text with each character's range in the concatenated item texts. */
 export function assembleSearchablePageText(items: readonly ISearchablePageTextItem[]): IAssembledSearchablePageText {
     const assembled = assembleSearchablePageSpans(items);
-    const {leadingSpaces, rawBoundaries, removed, text} = assembled;
+    const { leadingSpaces, rawBoundaries, removed, text } = assembled;
     const sourceOffsets: IPdfSearchUtf16Range[] = [];
     let span = 0;
     let sourceCursor = 0;
@@ -774,7 +774,7 @@ function normalizeSearchTextWithOffsets(text: string, markFolds: number): INorma
     const compositionPattern = /(?:[\u1100-\u1112][\u1161-\u1175][\u11A8-\u11C2]?|[\uAC00-\uD7A3][\u11A8-\u11C2]|\P{M})\p{M}*|\p{M}+/gu;
     let normalizedBytes = 0;
 
-    for (const {0: source, index: sourceStart} of text.matchAll(compositionPattern)) {
+    for (const { 0: source, index: sourceStart } of text.matchAll(compositionPattern)) {
         const sourceEnd = sourceStart + source.length;
         const normalized = foldSearchMarks(normalizeSearchText(source), markFolds);
         normalizedBytes += normalizedTextByteLength(normalized);

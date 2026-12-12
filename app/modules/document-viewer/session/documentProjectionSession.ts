@@ -1,9 +1,9 @@
-import type {TDocumentRef} from '@contracts/documentRef';
-import type {IDocumentPageSource, IDocumentSourceCapabilities} from '@app/modules/document-viewer/source/documentPageSource';
+import type { TDocumentRef } from '@contracts/documentRef';
+import type { IDocumentPageSource, IDocumentSourceCapabilities } from '@app/modules/document-viewer/source/documentPageSource';
 
 export type TPdfProjectionReason = 'edit' | 'ocr' | 'save-as-pdf' | 'print';
 export type TPdfProjectionState =
-    | {status: 'idle'}
+    | { status: 'idle' }
     | {
           status: 'building';
           reason: TPdfProjectionReason;
@@ -28,7 +28,7 @@ export interface IDocumentProjectionSession {
 }
 
 export interface IPdfProjectionBuilder {
-    build(options: {session: IDocumentProjectionSession; reason: TPdfProjectionReason; signal?: AbortSignal}): Promise<{
+    build(options: { session: IDocumentProjectionSession; reason: TPdfProjectionReason; signal?: AbortSignal }): Promise<{
         documentRef: TDocumentRef;
         source: IDocumentPageSource;
         capabilities: IDocumentSourceCapabilities;
@@ -43,7 +43,7 @@ export function createDocumentProjectionSession(options: {
 }): IDocumentProjectionSession {
     return {
         ...options,
-        projection: {status: 'idle'},
+        projection: { status: 'idle' },
     };
 }
 
@@ -65,7 +65,7 @@ export async function ensurePdfProjection(
         const projection = await builder.build({
             session,
             reason,
-            ...(signal === undefined ? {} : {signal}),
+            ...(signal === undefined ? {} : { signal }),
         });
         signal?.throwIfAborted();
         const previousSource = session.source;

@@ -1,10 +1,10 @@
-import {closeSync, existsSync, mkdirSync, openSync, readdirSync, statSync} from 'node:fs';
-import {join} from 'node:path';
-import {spawn, type ChildProcess} from 'node:child_process';
-import type {Socket} from 'node:net';
-import {delay} from 'es-toolkit/promise';
-import {projectRoot} from '@scripts/electron-run/projectRoot';
-import {DEV_OUTPUT_TEE_STABLE_LOG_DISABLED_ENV} from '@scripts/electron-run/devServerOutputTee';
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { spawn, type ChildProcess } from 'node:child_process';
+import type { Socket } from 'node:net';
+import { delay } from 'es-toolkit/promise';
+import { projectRoot } from '@scripts/electron-run/projectRoot';
+import { DEV_OUTPUT_TEE_STABLE_LOG_DISABLED_ENV } from '@scripts/electron-run/devServerOutputTee';
 import {
     cleanupStaleSessionArtifacts,
     cleanupSessionStartingAttempt,
@@ -14,10 +14,10 @@ import {
     readSessionLogTail,
     waitForSessionReady,
 } from '@scripts/electron-run/electronRunSessionArtifacts';
-import {cleanupSessionAppTempIfUnowned, hasWorkspaceRecoveryEvidence} from '@scripts/electron-run/electronRunSessionCleanup';
-import {getCurrentSessionName, sessionDir, sessionLogFilePath} from '@scripts/electron-run/electronRunSessionPaths';
-import {isProcessAlive, killProcessTree} from '@scripts/electron-run/electronRunProcessTree';
-import {INITIAL_OPEN_PATHS_ENV, normalizeInitialOpenPaths} from '@scripts/electron-run/electronLaunch';
+import { cleanupSessionAppTempIfUnowned, hasWorkspaceRecoveryEvidence } from '@scripts/electron-run/electronRunSessionCleanup';
+import { getCurrentSessionName, sessionDir, sessionLogFilePath } from '@scripts/electron-run/electronRunSessionPaths';
+import { isProcessAlive, killProcessTree } from '@scripts/electron-run/electronRunProcessTree';
+import { INITIAL_OPEN_PATHS_ENV, normalizeInitialOpenPaths } from '@scripts/electron-run/electronLaunch';
 
 const DEV_DETACHED_SESSION_READY_TIMEOUT_MS = 120_000;
 const E2E_DETACHED_SESSION_READY_TIMEOUT_MS = 65_000;
@@ -41,7 +41,7 @@ function isBundledEphemeralEntryFresh(bundledEntry: string) {
     try {
         const bundleMtimeMs = statSync(bundledEntry).mtimeMs;
         const sourceDir = join(projectRoot, 'scripts', 'electron-run');
-        for (const entry of readdirSync(sourceDir, {withFileTypes: true})) {
+        for (const entry of readdirSync(sourceDir, { withFileTypes: true })) {
             if (!entry.isFile() || !entry.name.endsWith('.ts')) {
                 continue;
             }
@@ -131,9 +131,9 @@ export async function startSessionDetached(
         return;
     }
 
-    mkdirSync(sessionDir(), {recursive: true});
+    mkdirSync(sessionDir(), { recursive: true });
     const logFd = openSync(sessionLogFilePath(), 'w');
-    const {args, command} = resolveDetachedSessionLaunch(owner, getCurrentSessionName());
+    const { args, command } = resolveDetachedSessionLaunch(owner, getCurrentSessionName());
     let child: ChildProcess;
     try {
         child = spawn(command, args, {
@@ -153,7 +153,7 @@ export async function startSessionDetached(
                 // must not append the same lines to session.log a second time.
                 [DEV_OUTPUT_TEE_STABLE_LOG_DISABLED_ENV]: '1',
                 ...(options.initialOpenPaths
-                    ? {[INITIAL_OPEN_PATHS_ENV]: JSON.stringify(normalizeInitialOpenPaths(options.initialOpenPaths))}
+                    ? { [INITIAL_OPEN_PATHS_ENV]: JSON.stringify(normalizeInitialOpenPaths(options.initialOpenPaths)) }
                     : {}),
             },
         });

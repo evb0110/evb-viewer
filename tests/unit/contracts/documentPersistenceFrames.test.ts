@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
     PDF_PERSISTENCE_DEFAULT_ACK_TIMEOUT_MS,
     PDF_PERSISTENCE_DEFAULT_CHUNK_BYTES,
@@ -14,8 +14,8 @@ import {
     normalizePdfPersistencePreloadToMainPayload,
     parsePdfPersistenceMainToPreloadFrame,
 } from '@contracts/documentPersistenceFrames';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireLeaseId} from '@contracts/shared';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireLeaseId } from '@contracts/shared';
 
 const validValidation = {
     isValid: true,
@@ -157,11 +157,11 @@ describe('document persistence frame contracts', () => {
                 bytes: new Uint8Array([1]),
             }),
         ).toBe(false);
-        expect(isPdfPersistencePreloadToMainPayload({type: 'future'})).toBe(false);
+        expect(isPdfPersistencePreloadToMainPayload({ type: 'future' })).toBe(false);
     });
 
     it('rejects a chunk with a fractional sequence number', () => {
-        expect(isPdfPersistencePreloadToMainPayload({type: 'chunk', seq: 0.5, bytes: Uint8Array.of(1)})).toBe(false);
+        expect(isPdfPersistencePreloadToMainPayload({ type: 'chunk', seq: 0.5, bytes: Uint8Array.of(1) })).toBe(false);
     });
 
     it.each([
@@ -169,7 +169,7 @@ describe('document persistence frame contracts', () => {
         [65, false],
         [66, false],
     ])('decodes a chunk under %i MessagePort wrappers (accepted=%s)', (depth, accepted) => {
-        const chunk = {type: 'chunk', seq: 0, bytes: Uint8Array.of(1)};
+        const chunk = { type: 'chunk', seq: 0, bytes: Uint8Array.of(1) };
         const normalized = normalizePdfPersistencePreloadToMainPayload(wrapMessageEventPayload(chunk, depth));
         expect(isPdfPersistencePreloadToMainPayload(normalized)).toBe(accepted);
         if (accepted) {
@@ -178,12 +178,12 @@ describe('document persistence frame contracts', () => {
     });
 
     it('retains a complete frame carrying data shaped like a cancel frame', () => {
-        const complete = {type: 'complete', data: {type: 'cancel'}};
+        const complete = { type: 'complete', data: { type: 'cancel' } };
         expect(normalizePdfPersistencePreloadToMainPayload(complete)).toEqual(complete);
     });
 
     it('unwraps Electron MessagePort event wrappers without recursing through cycles', () => {
-        expect(normalizePdfPersistencePreloadToMainPayload(wrapMessageEventPayload({type: 'complete'}, 8))).toEqual({type: 'complete'});
+        expect(normalizePdfPersistencePreloadToMainPayload(wrapMessageEventPayload({ type: 'complete' }, 8))).toEqual({ type: 'complete' });
 
         const cyclicMessage: {
             data: unknown;

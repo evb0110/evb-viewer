@@ -12,7 +12,7 @@
                 <span
                     v-if="menu.comment.color"
                     class="annotation-context-menu-color-swatch"
-                    :style="{background: menu.comment.color}"
+                    :style="{ background: menu.comment.color }"
                 />
                 {{ annotationLabel }}
             </p>
@@ -46,7 +46,7 @@
                         :key="swatch.value"
                         type="button"
                         class="annotation-context-menu-color-button"
-                        :style="{backgroundColor: swatch.value}"
+                        :style="{ backgroundColor: swatch.value }"
                         :aria-label="swatch.value"
                         :aria-pressed="swatch.pressed"
                         @click="updateColor(swatch.value)"
@@ -168,12 +168,12 @@
 
 <script setup lang="ts">
 import PdfContextMenuBase from '@app/modules/pdf-viewer/components/PdfContextMenuBase.vue';
-import type {TAnnotationTool} from '@app/types/annotations';
-import {ANNOTATION_COLOR_SWATCHES} from '@app/constants/pdfColors';
-import {DEFAULT_ANNOTATION_SETTINGS} from '@app/constants/annotationDefaults';
-import {parseCssRgbColor, rgbToHex} from '@app/modules/pdf-viewer/engine/textMarkupColor';
-import type {IAnnotationContextMenuState} from '@app/types/pdfContextMenu';
-import {isNoteEligibleComment} from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
+import type { TAnnotationTool } from '@app/types/annotations';
+import { ANNOTATION_COLOR_SWATCHES } from '@app/constants/pdfColors';
+import { DEFAULT_ANNOTATION_SETTINGS } from '@app/constants/annotationDefaults';
+import { parseCssRgbColor, rgbToHex } from '@app/modules/pdf-viewer/engine/textMarkupColor';
+import type { IAnnotationContextMenuState } from '@app/types/pdfContextMenu';
+import { isNoteEligibleComment } from '@app/modules/pdf-viewer/engine/annotations/annotationRules';
 
 const {
     menu,
@@ -210,7 +210,7 @@ const emit = defineEmits<{
     'paste-image-from-clipboard': [];
 }>();
 
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 
 const EDITABLE_COLOR_SUBTYPES = new Set(['highlight', 'underline', 'strikeout', 'strikethrough', 'squiggly', 'text']);
 

@@ -1,13 +1,13 @@
 // @vitest-environment happy-dom
 
-import {createApp, defineComponent, h, nextTick, ref} from 'vue';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import type {Ref} from 'vue';
-import type {IAgentAssistantImageAttachment} from '@contracts/agent';
-import type {TTranslateFn} from '@i18n-app';
-import {useAssistantImageComposer} from '@app/modules/agent-panel/composables/useAssistantImageComposer';
+import { createApp, defineComponent, h, nextTick, ref } from 'vue';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Ref } from 'vue';
+import type { IAgentAssistantImageAttachment } from '@contracts/agent';
+import type { TTranslateFn } from '@i18n-app';
+import { useAssistantImageComposer } from '@app/modules/agent-panel/composables/useAssistantImageComposer';
 
-const mocks = vi.hoisted(() => ({buildComposerImageAttachments: vi.fn()}));
+const mocks = vi.hoisted(() => ({ buildComposerImageAttachments: vi.fn() }));
 
 vi.mock('@app/modules/agent-panel/utils/assistantImageAttachments', () => ({
     ASSISTANT_IMAGE_SIZE_LIMIT_LABEL: '10 MB',
@@ -31,7 +31,7 @@ function createImage(id: string): IAgentAssistantImageAttachment {
 }
 
 function createFile(name: string) {
-    return new File([new Uint8Array(100)], name, {type: 'image/png'});
+    return new File([new Uint8Array(100)], name, { type: 'image/png' });
 }
 
 function createPasteEvent(files: readonly File[], preventDefault = vi.fn()): ClipboardEvent {
@@ -39,7 +39,7 @@ function createPasteEvent(files: readonly File[], preventDefault = vi.fn()): Cli
     for (const file of files) {
         dataTransfer.items.add(file);
     }
-    const event = new ClipboardEvent('paste', {clipboardData: dataTransfer});
+    const event = new ClipboardEvent('paste', { clipboardData: dataTransfer });
     vi.spyOn(event, 'preventDefault').mockImplementation(preventDefault);
     return event;
 }
@@ -84,7 +84,7 @@ describe('assistant image composer', () => {
                     composerImages: images,
                     t: translate,
                 });
-                return () => h('textarea', {onPaste: composer?.handleComposerPaste});
+                return () => h('textarea', { onPaste: composer?.handleComposerPaste });
             },
         });
         const app = createApp(Harness);
@@ -109,11 +109,11 @@ describe('assistant image composer', () => {
         const firstImage = createImage('first');
         const secondImage = createImage('second');
         mocks.buildComposerImageAttachments
-            .mockImplementationOnce(async ({existingImages}: {existingImages: readonly IAgentAssistantImageAttachment[]}) => {
+            .mockImplementationOnce(async ({ existingImages }: { existingImages: readonly IAgentAssistantImageAttachment[] }) => {
                 expect(existingImages).toEqual([]);
                 return first.promise;
             })
-            .mockImplementationOnce(async ({existingImages}: {existingImages: readonly IAgentAssistantImageAttachment[]}) => {
+            .mockImplementationOnce(async ({ existingImages }: { existingImages: readonly IAgentAssistantImageAttachment[] }) => {
                 expect(existingImages).toEqual([firstImage]);
                 return {
                     images: [...existingImages, secondImage],

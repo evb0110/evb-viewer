@@ -1,7 +1,7 @@
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {parseDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {isRecord} from '@contracts/runtimeGuards';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { parseDocumentRevisionToken, type TDocumentRevisionToken } from '@contracts/documentRevision';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { isRecord } from '@contracts/runtimeGuards';
 import {
     decodeSerializableErrorEnvelope,
     encodeSerializableErrorEnvelope,
@@ -27,9 +27,9 @@ const documentMutationErrorDetailsSchema = v.pipe(
         const expectedRevision = details.expectedRevision === null ? null : parseDocumentRevisionToken(details.expectedRevision);
         const actualRevision = details.actualRevision === null ? null : parseDocumentRevisionToken(details.actualRevision);
         return {
-            ...(documentRef === null ? {} : {documentRef}),
-            ...(expectedRevision !== null || details.expectedRevision === null ? {expectedRevision} : {}),
-            ...(actualRevision !== null || details.actualRevision === null ? {actualRevision} : {}),
+            ...(documentRef === null ? {} : { documentRef }),
+            ...(expectedRevision !== null || details.expectedRevision === null ? { expectedRevision } : {}),
+            ...(actualRevision !== null || details.actualRevision === null ? { actualRevision } : {}),
         };
     }),
 );
@@ -69,31 +69,31 @@ export function encodeDocumentMutationError(payload: IDocumentMutationErrorPaylo
 }
 
 function parseDocumentMutationError(value: unknown): IDocumentMutationErrorPayload | null {
-    const result = v.safeParse(documentMutationErrorEnvelopeSchema, value, {abortEarly: true});
+    const result = v.safeParse(documentMutationErrorEnvelopeSchema, value, { abortEarly: true });
     return result.success ? result.output : null;
 }
 
 function documentMutationErrorDetails(error: Record<string, unknown>) {
     return {
-        ...(error.documentRef === undefined ? {} : {documentRef: error.documentRef}),
-        ...(error.expectedRevision === undefined ? {} : {expectedRevision: error.expectedRevision}),
-        ...(error.actualRevision === undefined ? {} : {actualRevision: error.actualRevision}),
+        ...(error.documentRef === undefined ? {} : { documentRef: error.documentRef }),
+        ...(error.expectedRevision === undefined ? {} : { expectedRevision: error.expectedRevision }),
+        ...(error.actualRevision === undefined ? {} : { actualRevision: error.actualRevision }),
     };
 }
 
 function getDocumentMutationErrorPayloadInternal(error: unknown, seen: Set<object>): IDocumentMutationErrorPayload | null {
     if (error instanceof DocumentMutationError) {
         const details = {
-            ...(error.documentRef === undefined ? {} : {documentRef: error.documentRef}),
-            ...(error.expectedRevision === undefined ? {} : {expectedRevision: error.expectedRevision}),
-            ...(error.actualRevision === undefined ? {} : {actualRevision: error.actualRevision}),
+            ...(error.documentRef === undefined ? {} : { documentRef: error.documentRef }),
+            ...(error.expectedRevision === undefined ? {} : { expectedRevision: error.expectedRevision }),
+            ...(error.actualRevision === undefined ? {} : { actualRevision: error.actualRevision }),
         };
         return (
             decodeSerializableErrorEnvelope(error.message, documentMutationErrorEnvelopeSchema) ??
             parseDocumentMutationError({
                 code: error.code,
                 message: getDefaultDocumentMutationErrorMessage(error.code),
-                ...(Object.keys(details).length === 0 ? {} : {details}),
+                ...(Object.keys(details).length === 0 ? {} : { details }),
             })
         );
     }
@@ -108,7 +108,7 @@ function getDocumentMutationErrorPayloadInternal(error: unknown, seen: Set<objec
                 ? error
                 : {
                       ...error,
-                      ...(Object.keys(legacyDetails).length === 0 ? {} : {details: legacyDetails}),
+                      ...(Object.keys(legacyDetails).length === 0 ? {} : { details: legacyDetails }),
                   },
         );
         if (envelope) {
@@ -151,21 +151,21 @@ export function createStaleRevisionError(payload: {
     message?: string;
 }) {
     const details = {
-        ...(payload.documentRef === undefined ? {} : {documentRef: payload.documentRef}),
-        ...(payload.expectedRevision === undefined ? {} : {expectedRevision: payload.expectedRevision}),
-        ...(payload.actualRevision === undefined ? {} : {actualRevision: payload.actualRevision}),
+        ...(payload.documentRef === undefined ? {} : { documentRef: payload.documentRef }),
+        ...(payload.expectedRevision === undefined ? {} : { expectedRevision: payload.expectedRevision }),
+        ...(payload.actualRevision === undefined ? {} : { actualRevision: payload.actualRevision }),
     };
     return new DocumentMutationError({
         code: 'STALE_REVISION',
         message: payload.message ?? 'Document changed while this edit was being prepared',
-        ...(Object.keys(details).length === 0 ? {} : {details}),
+        ...(Object.keys(details).length === 0 ? {} : { details }),
     });
 }
 
-export function createMissingRevisionError(payload: {documentRef?: TDocumentRef; message?: string}) {
+export function createMissingRevisionError(payload: { documentRef?: TDocumentRef; message?: string }) {
     return new DocumentMutationError({
         code: 'MISSING_REVISION',
         message: payload.message ?? 'Document revision token is required',
-        ...(payload.documentRef === undefined ? {} : {details: {documentRef: payload.documentRef}}),
+        ...(payload.documentRef === undefined ? {} : { details: { documentRef: payload.documentRef } }),
     });
 }

@@ -1,7 +1,7 @@
-import {isCommandCancelGroupCanceled} from '@electron/native-tools/commandCancellationScope';
+import { isCommandCancelGroupCanceled } from '@electron/native-tools/commandCancellationScope';
 import type * as TViMockOriginalModule2 from '@electron/file-access/workingCopyMutationCommitSignal';
 
-import {beforeEach, describe, expect, it, vi} from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
     debug: vi.fn(),
@@ -20,7 +20,7 @@ vi.mock('@electron/utils/createLogger', () => ({
         error: vi.fn(),
     }),
 }));
-vi.mock('@electron/file-access/normalizePathForLookup', () => ({normalizePathForLookup: (path: string) => path.trim().toLowerCase()}));
+vi.mock('@electron/file-access/normalizePathForLookup', () => ({ normalizePathForLookup: (path: string) => path.trim().toLowerCase() }));
 vi.mock('@electron/operation-lifecycle/mainOperationLifecycle', () => ({
     registerMainOperation: (registration: Record<string, unknown>) => {
         mocks.registrations.push(registration);
@@ -46,7 +46,7 @@ vi.mock('@electron/file-access/workingCopyMutationCommitSignal', async (importOr
     ...(await importOriginal_1<typeof TViMockOriginalModule2>()),
     runWithWorkingCopyMutationCommitSignal: (_operation: unknown, callback: () => Promise<unknown>) => callback(),
 }));
-vi.mock('@electron/features/search/public', () => ({getCompactSearchIndexPath: (path: string) => `${path}.compact-index`}));
+vi.mock('@electron/features/search/public', () => ({ getCompactSearchIndexPath: (path: string) => `${path}.compact-index` }));
 
 function deferred<T>() {
     let resolve!: (value: T) => void;
@@ -68,9 +68,9 @@ describe('workingCopyMutationQueue telemetry', () => {
     });
 
     it('keeps its critical write out of working-copy close cancellation', async () => {
-        const {enqueueWorkingCopyMutation} = await import('@electron/file-access/workingCopyMutationQueue');
+        const { enqueueWorkingCopyMutation } = await import('@electron/file-access/workingCopyMutationQueue');
 
-        await enqueueWorkingCopyMutation('/tmp/Book.pdf', async () => undefined, {kind: 'ordinary-write'});
+        await enqueueWorkingCopyMutation('/tmp/Book.pdf', async () => undefined, { kind: 'ordinary-write' });
 
         // The hook exists for shutdown. Closing the document has to drain this
         // write, not abort it, so the registration never opts into the
@@ -86,8 +86,8 @@ describe('workingCopyMutationQueue telemetry', () => {
     });
 
     it('fails a queued stage closed when its renderer owner ends', async () => {
-        const {cancelMainOperationsForOwner} = await import('@electron/operation-lifecycle/mainOperationLifecycle');
-        const {enqueueWorkingCopyMutation} = await import('@electron/file-access/workingCopyMutationQueue');
+        const { cancelMainOperationsForOwner } = await import('@electron/operation-lifecycle/mainOperationLifecycle');
+        const { enqueueWorkingCopyMutation } = await import('@electron/file-access/workingCopyMutationQueue');
         const blocker = deferred<undefined>();
         const secondStage = vi.fn(async () => undefined);
         const first = enqueueWorkingCopyMutation('/tmp/Book.pdf', () => blocker.promise, {
@@ -110,7 +110,7 @@ describe('workingCopyMutationQueue telemetry', () => {
     });
 
     it('cancels the mutation scope and aborts a child joining before the mutation settles', async () => {
-        const {enqueueWorkingCopyMutation} = await import('@electron/file-access/workingCopyMutationQueue');
+        const { enqueueWorkingCopyMutation } = await import('@electron/file-access/workingCopyMutationQueue');
         const pending = Promise.withResolvers<void>();
         const started = Promise.withResolvers<string>();
         const mutation = enqueueWorkingCopyMutation('/tmp/Book.pdf', async (context) => {
@@ -131,7 +131,7 @@ describe('workingCopyMutationQueue telemetry', () => {
     });
 
     it('does not extend a path drain with mutations admitted after it starts', async () => {
-        const {drainWorkingCopyMutations, enqueueWorkingCopyMutation} = await import('@electron/file-access/workingCopyMutationQueue');
+        const { drainWorkingCopyMutations, enqueueWorkingCopyMutation } = await import('@electron/file-access/workingCopyMutationQueue');
         const firstBlocker = deferred<undefined>();
         const secondBlocker = deferred<undefined>();
         const first = enqueueWorkingCopyMutation('/tmp/Book.pdf', () => firstBlocker.promise);

@@ -1,20 +1,20 @@
-import type {IPdfDocument, IPdfPage, IPdfTextContentChunk} from '@app/types/pdfDocument';
-import type {TPdfViewerAnnotation} from '@contracts/pdfViewerAnnotations';
-import type {TPdfViewerData, TPdfViewerQuery} from '@contracts/pdfViewerData';
-import {PDF_PAGE_IMAGE_MAX_PIXELS} from '@contracts/pdfPageImage';
-import {UnsupportedPdfPageTextError} from '@pdf-core/pdfPageText';
-import {awaitWithAbort} from '@app/utils/asyncHelpers';
-import {createPdfPageViewport} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
-import {renderPdfPageTiles, type TPdfTileReader} from './renderPdfPageTiles';
+import type { IPdfDocument, IPdfPage, IPdfTextContentChunk } from '@app/types/pdfDocument';
+import type { TPdfViewerAnnotation } from '@contracts/pdfViewerAnnotations';
+import type { TPdfViewerData, TPdfViewerQuery } from '@contracts/pdfViewerData';
+import { PDF_PAGE_IMAGE_MAX_PIXELS } from '@contracts/pdfPageImage';
+import { UnsupportedPdfPageTextError } from '@pdf-core/pdfPageText';
+import { awaitWithAbort } from '@app/utils/asyncHelpers';
+import { createPdfPageViewport } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
+import { renderPdfPageTiles, type TPdfTileReader } from './renderPdfPageTiles';
 
 // Bound the metadata retained for one page, including repeated indirect
 // references. Each response is limited to 1 MiB at the WASM boundary.
 const MAX_ANNOTATION_BATCHES = 32;
 
-type TPageData = Extract<TPdfViewerData, {kind: 'page'}>;
+type TPageData = Extract<TPdfViewerData, { kind: 'page' }>;
 
 interface IPdfEngineDocumentOptions {
-    info: Extract<TPdfViewerData, {kind: 'document'}>;
+    info: Extract<TPdfViewerData, { kind: 'document' }>;
     controller: AbortController;
     read: (query: TPdfViewerQuery) => Promise<TPdfViewerData>;
     readTile: TPdfTileReader;
@@ -22,19 +22,19 @@ interface IPdfEngineDocumentOptions {
 }
 
 export async function openPdfEngineDocument(options: Omit<IPdfEngineDocumentOptions, 'info'>) {
-    const {signal} = options.controller;
+    const { signal } = options.controller;
     signal.throwIfAborted();
-    const info = await awaitWithAbort(options.read({kind: 'document'}), signal);
+    const info = await awaitWithAbort(options.read({ kind: 'document' }), signal);
     signal.throwIfAborted();
     if (info.kind !== 'document') {
         throw new Error('Cannot read the PDF page tree');
     }
-    return createPdfEngineDocument({...options, info});
+    return createPdfEngineDocument({ ...options, info });
 }
 
 /** One immutable source revision. The page cache does not keep unused page handles alive. */
-export function createPdfEngineDocument({info, controller, read, readTile, onPageCleanup}: IPdfEngineDocumentOptions): IPdfDocument {
-    const {signal} = controller;
+export function createPdfEngineDocument({ info, controller, read, readTile, onPageCleanup }: IPdfEngineDocumentOptions): IPdfDocument {
+    const { signal } = controller;
     const pages = new Map<number, WeakRef<IPdfPage>>();
     const opening = new Map<number, Promise<IPdfPage>>();
 
@@ -46,17 +46,17 @@ export function createPdfEngineDocument({info, controller, read, readTile, onPag
     }
 
     function makePage(data: TPageData): IPdfPage {
-        const {pageNumber, view, rotation, userUnit} = data;
+        const { pageNumber, view, rotation, userUnit } = data;
         const page: IPdfPage = {
             pageNumber,
             view,
             rotate: rotation,
             userUnit,
             getViewport(options) {
-                return createPdfPageViewport({viewBox: view, userUnit, scale: options.scale, rotation: options.rotation ?? rotation});
+                return createPdfPageViewport({ viewBox: view, userUnit, scale: options.scale, rotation: options.rotation ?? rotation });
             },
             async getTextContent(options = {}) {
-                const result = await query({kind: 'text', pageNumber, options});
+                const result = await query({ kind: 'text', pageNumber, options });
                 if (result.kind === 'unsupported') {
                     throw new UnsupportedPdfPageTextError(pageNumber);
                 }
@@ -70,7 +70,7 @@ export function createPdfEngineDocument({info, controller, read, readTile, onPag
                     async pull(stream) {
                         const content = await page.getTextContent(options);
                         if (stream.desiredSize !== null && stream.desiredSize > 0) {
-                            stream.enqueue({...content, last: true});
+                            stream.enqueue({ ...content, last: true });
                             stream.close();
                         }
                     },
@@ -93,7 +93,7 @@ export function createPdfEngineDocument({info, controller, read, readTile, onPag
                         pageNumber,
                         intent,
                         startIndex,
-                        ...(intent === 'display' ? {includeLinkText: true} : {}),
+                        ...(intent === 'display' ? { includeLinkText: true } : {}),
                     });
                     if (result.kind !== 'annotations') {
                         break;
@@ -117,23 +117,23 @@ export function createPdfEngineDocument({info, controller, read, readTile, onPag
                 if (!data.hasStructure) {
                     return null;
                 }
-                const result = await query({kind: 'structure', pageNumber});
+                const result = await query({ kind: 'structure', pageNumber });
                 return result.kind === 'structure' ? result.tree : null;
             },
             async getSourceDpi() {
-                const result = await query({kind: 'sourceDpi', pageNumber});
+                const result = await query({ kind: 'sourceDpi', pageNumber });
                 return result.kind === 'sourceDpi' ? (result.dpi ?? undefined) : undefined;
             },
             async getStampImage(ref, cancellation) {
                 const active = AbortSignal.any([signal, cancellation]);
                 active.throwIfAborted();
-                const stamp = {num: ref.num, gen: ref.gen};
-                const size = await awaitWithAbort(query({kind: 'stampSize', pageNumber, ref: stamp}), active);
+                const stamp = { num: ref.num, gen: ref.gen };
+                const size = await awaitWithAbort(query({ kind: 'stampSize', pageNumber, ref: stamp }), active);
                 if (size.kind !== 'stampSize' || size.width * size.height > PDF_PAGE_IMAGE_MAX_PIXELS) {
                     return null;
                 }
-                const {width, height} = size;
-                const {pixels} = await awaitWithAbort(
+                const { width, height } = size;
+                const { pixels } = await awaitWithAbort(
                     readTile(
                         {
                             pageNumber,
@@ -148,7 +148,7 @@ export function createPdfEngineDocument({info, controller, read, readTile, onPag
                     ),
                     active,
                 );
-                return pixels?.length === width * height * 4 ? {width, height, pixels} : null;
+                return pixels?.length === width * height * 4 ? { width, height, pixels } : null;
             },
             render(options) {
                 return renderPdfPageTiles(pageNumber, options, readTile, signal);
@@ -164,7 +164,7 @@ export function createPdfEngineDocument({info, controller, read, readTile, onPag
     }
 
     async function loadPage(pageNumber: number) {
-        const data = await query({kind: 'page', pageNumber});
+        const data = await query({ kind: 'page', pageNumber });
         if (data.kind !== 'page') {
             throw new Error(`Unable to resolve PDF page ${pageNumber}`);
         }
@@ -204,7 +204,7 @@ export function createPdfEngineDocument({info, controller, read, readTile, onPag
             if (!info.hasLabels) {
                 return null;
             }
-            const result = await query({kind: 'labels'});
+            const result = await query({ kind: 'labels' });
             return result.kind === 'labels' ? result.labels : null;
         },
         async getDestination(name) {
@@ -212,11 +212,11 @@ export function createPdfEngineDocument({info, controller, read, readTile, onPag
             if (!info.hasDestinations) {
                 return null;
             }
-            const result = await query({kind: 'destination', name});
+            const result = await query({ kind: 'destination', name });
             return result.kind === 'destination' ? result.destination : null;
         },
         async getPageIndex(ref) {
-            const result = await query({kind: 'pageIndex', ref: {num: ref.num, gen: ref.gen}});
+            const result = await query({ kind: 'pageIndex', ref: { num: ref.num, gen: ref.gen } });
             if (result.kind !== 'pageIndex' || result.pageIndex === null) {
                 throw new RangeError('Reference does not identify a page in this PDF');
             }

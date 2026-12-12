@@ -1,19 +1,19 @@
-import type {IOverlayTextInstructions} from '@contracts/browserPageOpsWriters';
+import type { IOverlayTextInstructions } from '@contracts/browserPageOpsWriters';
 
 export const SCAN_CLEANUP_LOAD_BUDGET = 512 * 1024 ** 2;
 export const SCAN_CLEANUP_OVERLAY: IOverlayTextInstructions = {
-    pages: [{sourcePageIndex: 0, outputPageIndex: 0, matrix: [1, 0, 0, 1, 0, 0]}],
+    pages: [{ sourcePageIndex: 0, outputPageIndex: 0, matrix: [1, 0, 0, 1, 0, 0] }],
 };
 
 /** A classic-xref PDF with real text. Padding lives in a sparse stream that is outside the page tree. */
-export function scanCleanupLosslessFixture({padding = 0, pageStream = 0, withText = true} = {}) {
-    const segments: {at: number; bytes: Uint8Array<ArrayBuffer>}[] = [];
+export function scanCleanupLosslessFixture({ padding = 0, pageStream = 0, withText = true } = {}) {
+    const segments: { at: number; bytes: Uint8Array<ArrayBuffer> }[] = [];
     const offsets: number[] = [];
     const encoder = new TextEncoder();
     let size = 0;
     function put(text: string) {
         const bytes = encoder.encode(text);
-        segments.push({at: size, bytes});
+        segments.push({ at: size, bytes });
         size += bytes.byteLength;
     }
     function object(id: number, text: string) {
@@ -41,5 +41,5 @@ export function scanCleanupLosslessFixture({padding = 0, pageStream = 0, withTex
             .map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`)
             .join('')}trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`,
     );
-    return {size, segments};
+    return { size, segments };
 }

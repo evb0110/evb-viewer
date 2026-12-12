@@ -1,24 +1,27 @@
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
-import {MemoryStorage} from '@tests/unit/app/platform/browserPlatformTestDoubles';
-import {requireJobId} from '@contracts/shared';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
+import { MemoryStorage } from '@tests/unit/app/platform/browserPlatformTestDoubles';
+import { requireJobId } from '@contracts/shared';
 import type * as TViMockOriginalModule from '@app/modules/document-viewer/public';
 import type * as TDjvuConversionPipelineModule from '@app/platform/browser-api/browserDjvuConversionPipeline';
 import type * as TPageOpsWorkerClientModule from '@app/platform/browser-api/browserPageOpsWorkerClient';
 
-import {computed, ref} from 'vue';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import type {IDjvuPrintOptions} from '@contracts/electronApiDjvu';
-import {DETACHED_ZOOM_ACCESS, type TJobId} from '@contracts/shared';
-import type {TPdfSource} from '@app/types/pdfUi';
-import {createDocumentSessionState} from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
-import {useWorkspaceDocumentDriver, useWorkspaceDocumentDriverBinding} from '@app/modules/workspace-shell/viewers/workspaceDocumentDriver';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
-import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {createPdfSourceJob} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
+import { computed, ref } from 'vue';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import type { IDjvuPrintOptions } from '@contracts/electronApiDjvu';
+import { DETACHED_ZOOM_ACCESS, type TJobId } from '@contracts/shared';
+import type { TPdfSource } from '@app/types/pdfUi';
+import { createDocumentSessionState } from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
+import {
+    useWorkspaceDocumentDriver,
+    useWorkspaceDocumentDriverBinding,
+} from '@app/modules/workspace-shell/viewers/workspaceDocumentDriver';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { createPdfSourceJob } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
 
 const driverMocks = vi.hoisted(() => ({
-    runBrowserDjvuConversion: vi.fn(async (_source: TDocumentRef, _output: TDocumentRef) => ({success: true})),
+    runBrowserDjvuConversion: vi.fn(async (_source: TDocumentRef, _output: TDocumentRef) => ({ success: true })),
     // The page-ops worker's composed print layout (operation 40) in bounded memory, as a store without files takes it.
     layoutPrintFile: vi.fn(async () => ({
         status: 'written' as const,
@@ -33,7 +36,7 @@ const driverMocks = vi.hoisted(() => ({
     cancel: vi.fn(async (_jobId: TJobId) => true),
     cleanupTemp: vi.fn(async (_path: TDocumentRef) => undefined),
     createDocumentProjectionSession: vi.fn((options: unknown) => options),
-    ensurePdfProjection: vi.fn(async (_session: unknown, projection: {build: () => Promise<unknown>}) => projection.build()),
+    ensurePdfProjection: vi.fn(async (_session: unknown, projection: { build: () => Promise<unknown> }) => projection.build()),
     getJobState: vi.fn(async () => ({
         operation: 'djvu-print',
         status: 'handoff',
@@ -44,7 +47,7 @@ const driverMocks = vi.hoisted(() => ({
         canceled: false,
         jobId: 'djvu-print-job',
     })),
-    nativePrintDialogOpenedListener: null as ((event: {requestId: string}) => void) | null,
+    nativePrintDialogOpenedListener: null as ((event: { requestId: string }) => void) | null,
 }));
 
 const platformApi = createElectronPlatformApiFixture({
@@ -55,7 +58,7 @@ const platformApi = createElectronPlatformApiFixture({
         printDjvuPath: driverMocks.printDjvuPath as never,
     },
     documentPdf: {
-        onNativePrintDialogOpened: vi.fn((callback: (event: {requestId: string}) => void) => {
+        onNativePrintDialogOpened: vi.fn((callback: (event: { requestId: string }) => void) => {
             driverMocks.nativePrintDialogOpenedListener = callback;
             return () => {
                 if (driverMocks.nativePrintDialogOpenedListener === callback) {
@@ -79,7 +82,7 @@ vi.mock('@app/platform/browser-api/browserPageOpsWorkerClient', async (importOri
                 : original.runBrowserPageOpsWorkerRequest(type, payload, options)) as typeof original.runBrowserPageOpsWorkerRequest,
     };
 });
-vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => platformApi}));
+vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
 vi.mock('@app/modules/document-viewer/public', async (importOriginal) => ({
     ...(await importOriginal<typeof TViMockOriginalModule>()),
     createDocumentProjectionSession: driverMocks.createDocumentProjectionSession,
@@ -95,7 +98,7 @@ describe('WorkspaceDocumentDriver', () => {
     it('uses the source filename when a PDF has a generic managed working copy', () => {
         const state = createDocumentSessionState({
             isDesktopRuntime: ref(true),
-            document: createWorkspaceDocumentController({tabId: 'tab-1'}),
+            document: createWorkspaceDocumentController({ tabId: 'tab-1' }),
             admitPdfSource: (intent) => createPdfSourceJob(intent, {}),
         });
         state.workingCopyPath.value = requireDocumentRef('/tmp/pdf-work-123/document.pdf');
@@ -133,11 +136,11 @@ describe('WorkspaceDocumentDriver', () => {
                 onNativePrintHandoffStart,
                 signal,
             }),
-        ).resolves.toEqual({status: 'completed'});
+        ).resolves.toEqual({ status: 'completed' });
 
         expect(driverMocks.ensurePdfProjection).toHaveBeenCalledWith(
             expect.anything(),
-            expect.objectContaining({build: expect.any(Function)}),
+            expect.objectContaining({ build: expect.any(Function) }),
             'print',
             signal,
         );
@@ -155,7 +158,7 @@ describe('WorkspaceDocumentDriver', () => {
     });
 
     it('invokes onNativePrintHandoffStart immediately when native print dialog opens for the DjVu print request', async () => {
-        const pendingPrint = Promise.withResolvers<{success: boolean; canceled: boolean; jobId: string}>();
+        const pendingPrint = Promise.withResolvers<{ success: boolean; canceled: boolean; jobId: string }>();
         let observedRequestId: string | undefined;
         driverMocks.printDjvuPath.mockImplementationOnce(async (_path, options) => {
             observedRequestId = options.requestId;
@@ -193,15 +196,15 @@ describe('WorkspaceDocumentDriver', () => {
         });
 
         // Unrelated request IDs do not trigger handoff.
-        driverMocks.nativePrintDialogOpenedListener!({requestId: 'djvu-print-other'});
+        driverMocks.nativePrintDialogOpenedListener!({ requestId: 'djvu-print-other' });
         expect(onNativePrintHandoffStart).not.toHaveBeenCalled();
 
         // Matching request ID notifies handoff immediately while printDjvuPath is still pending.
-        driverMocks.nativePrintDialogOpenedListener!({requestId: observedRequestId!});
+        driverMocks.nativePrintDialogOpenedListener!({ requestId: observedRequestId! });
         expect(onNativePrintHandoffStart).toHaveBeenCalledOnce();
 
-        pendingPrint.resolve({success: true, canceled: false, jobId: 'djvu-print-job'});
-        await expect(runPromise).resolves.toEqual({status: 'completed'});
+        pendingPrint.resolve({ success: true, canceled: false, jobId: 'djvu-print-job' });
+        await expect(runPromise).resolves.toEqual({ status: 'completed' });
         expect(onNativePrintHandoffStart).toHaveBeenCalledOnce();
         expect(driverMocks.nativePrintDialogOpenedListener).toBeNull();
     });
@@ -231,7 +234,7 @@ describe('WorkspaceDocumentDriver', () => {
         const result = driver
             .run({
                 kind: 'prepare-print',
-                request: {orientation: 'auto', viewMode: 'single'},
+                request: { orientation: 'auto', viewMode: 'single' },
                 fileName: 'book.djvu',
                 sourceCapabilities: driver.view.defaultSourceCapabilities!,
                 signal: controller.signal,
@@ -251,14 +254,14 @@ describe('WorkspaceDocumentDriver', () => {
             });
 
             if (failure === 'canceled') {
-                expect(await result).toMatchObject({name: 'AbortError'});
+                expect(await result).toMatchObject({ name: 'AbortError' });
             } else {
-                expect(await result).toMatchObject({message: 'DjVu print completed without an accepted output-service handoff'});
+                expect(await result).toMatchObject({ message: 'DjVu print completed without an accepted output-service handoff' });
             }
             expect(driverMocks.cleanupTemp).toHaveBeenCalledExactlyOnceWith(documentRef);
             expect(onNativePrintHandoffStart).not.toHaveBeenCalled();
         } finally {
-            validation.resolve({operation: 'djvu-print', status: 'failed', artifactPath: documentRef});
+            validation.resolve({ operation: 'djvu-print', status: 'failed', artifactPath: documentRef });
             await result;
         }
     });
@@ -316,14 +319,14 @@ describe('WorkspaceDocumentDriver', () => {
             .catch((error) => error as Error);
         await admitted.promise;
         controller.abort();
-        expect(await result).toMatchObject({name: 'AbortError'});
+        expect(await result).toMatchObject({ name: 'AbortError' });
         expect(dialog).not.toHaveBeenCalled();
     });
 
     it('advertises and forwards equalizePageWidths only for the PDF viewer driver', () => {
         const isDjvuMode = ref(false);
         const djvuSourcePath = ref<TDocumentRef | null>(null);
-        const pdfSrc = ref<TPdfSource | null>({kind: 'path', path: requireDocumentRef('/managed/doc.pdf'), size: 1024});
+        const pdfSrc = ref<TPdfSource | null>({ kind: 'path', path: requireDocumentRef('/managed/doc.pdf'), size: 1024 });
         const workingCopyPath = ref<TDocumentRef | null>(requireDocumentRef('/managed/doc.pdf'));
         const equalizePageWidths = ref(true);
 
@@ -400,8 +403,8 @@ describe('DjVu print layout cancellation storage', () => {
     it('leaves no stored PDF when canceled during layout', async () => {
         vi.stubGlobal('localStorage', new MemoryStorage());
         const storedBefore = browserDocumentStore.openEntries().length;
-        const {prepareBrowserDjvuPrint} = await import('@app/platform/browser-api/prepareBrowserDjvuPrint');
-        const {browserDjvuCapability} = await import('@app/platform/browser-api/browserDjvuCapability');
+        const { prepareBrowserDjvuPrint } = await import('@app/platform/browser-api/prepareBrowserDjvuPrint');
+        const { browserDjvuCapability } = await import('@app/platform/browser-api/browserDjvuCapability');
         const layoutStarted = Promise.withResolvers<undefined>();
         const layout = Promise.withResolvers<{
             status: 'written';
@@ -418,7 +421,7 @@ describe('DjVu print layout cancellation storage', () => {
         driverMocks.runBrowserDjvuConversion.mockImplementationOnce(async (_source, output) => {
             convertedPath = output;
             await browserDocumentStore.write(output, new TextEncoder().encode('%PDF-converted'));
-            return {success: true};
+            return { success: true };
         });
         driverMocks.layoutPrintFile.mockImplementationOnce(() => {
             layoutStarted.resolve(undefined);
@@ -468,7 +471,7 @@ describe('DjVu print layout cancellation storage', () => {
                 warnings: [],
             },
         });
-        expect(await outcome).toMatchObject({name: 'AbortError'});
+        expect(await outcome).toMatchObject({ name: 'AbortError' });
         expect(convertedPath).not.toBeNull();
         expect(printResult).toMatchObject({
             success: false,

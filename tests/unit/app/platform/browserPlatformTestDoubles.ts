@@ -615,7 +615,7 @@ export class FakeLockManager {
                     withdrawn(new DOMException('The lock request was aborted.', 'AbortError'));
                     this.pump(name);
                 };
-                options.signal?.addEventListener('abort', withdraw, {once: true});
+                options.signal?.addEventListener('abort', withdraw, { once: true });
                 queue.push(waiter);
                 this.waiting.set(name, queue);
             });
@@ -631,7 +631,7 @@ export class FakeLockManager {
 
     // fallow-ignore-next-line unused-class-member
     public async query() {
-        return {held: Array.from(this.held.values()).flatMap((locks) => [...locks])};
+        return { held: Array.from(this.held.values()).flatMap((locks) => [...locks]) };
     }
 
     private canGrant(lock: IFakeLock) {

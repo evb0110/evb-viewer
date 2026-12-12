@@ -1,14 +1,14 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {ref} from 'vue';
-import type {TOpenFileResult} from '@contracts/electronApiDocuments';
-import {requireDocumentRef} from '@contracts/documentRef';
-import type {TTranslateFn} from '@i18n-app';
-import {createDocumentSessionState} from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
-import {createDocumentOpenFlow} from '@app/modules/workspace-shell/composables/document-session/createDocumentOpenFlow';
-import {retainDocumentOpenWorkingCopyForRetry} from '@app/modules/workspace-shell/document-sessions/retainDocumentOpenWorkingCopyForRetry';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
-import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {createPdfSourceJob} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ref } from 'vue';
+import type { TOpenFileResult } from '@contracts/electronApiDocuments';
+import { requireDocumentRef } from '@contracts/documentRef';
+import type { TTranslateFn } from '@i18n-app';
+import { createDocumentSessionState } from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
+import { createDocumentOpenFlow } from '@app/modules/workspace-shell/composables/document-session/createDocumentOpenFlow';
+import { retainDocumentOpenWorkingCopyForRetry } from '@app/modules/workspace-shell/document-sessions/retainDocumentOpenWorkingCopyForRetry';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
+import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { createPdfSourceJob } from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
 
 const mocks = vi.hoisted(() => ({
     documentFiles: {
@@ -24,9 +24,9 @@ const mocks = vi.hoisted(() => ({
         openDocumentDirect: vi.fn(),
         openDocumentDirectBatch: vi.fn(),
     },
-    documentPdf: {validatePdfPath: vi.fn()},
-    documentPicker: {openDocumentDialog: vi.fn()},
-    documentRecentFiles: {recentFiles: {get: vi.fn()}},
+    documentPdf: { validatePdfPath: vi.fn() },
+    documentPicker: { openDocumentDialog: vi.fn() },
+    documentRecentFiles: { recentFiles: { get: vi.fn() } },
     performanceProfile: {
         tier: 'medium',
         lowCpu: false,
@@ -48,7 +48,7 @@ vi.mock('@app/composables/useFailureToast', () => ({
         presentFailureToast: vi.fn(),
     }),
 }));
-vi.mock('@app/utils/platform', () => ({getPlatformAPI: () => platformApi}));
+vi.mock('@app/utils/platform', () => ({ getPlatformAPI: () => platformApi }));
 vi.mock('@app/utils/performanceProfile', () => ({
     getPerformanceProfile: () => mocks.performanceProfile,
     resolvePerformanceProfile: () => mocks.performanceProfile,
@@ -59,7 +59,7 @@ function claimEachOpen(
     controller: ReturnType<typeof createWorkspaceDocumentController>,
     flow: ReturnType<typeof createDocumentOpenFlow>,
 ): ReturnType<typeof createDocumentOpenFlow> {
-    const claim = () => controller.claimOpen({kind: 'open', target: null});
+    const claim = () => controller.claimOpen({ kind: 'open', target: null });
     return {
         ...flow,
         openFile: (...args: Parameters<typeof flow.openFile>) => (claim(), flow.openFile(...args)),
@@ -73,7 +73,7 @@ interface IResetHistoryTestOptions {
 }
 
 function createOpenFlowHarness() {
-    const controller = createWorkspaceDocumentController({tabId: 'tab-1'});
+    const controller = createWorkspaceDocumentController({ tabId: 'tab-1' });
     const state = createDocumentSessionState({
         isDesktopRuntime: ref(true),
         document: controller,
@@ -102,7 +102,7 @@ describe('createDocumentOpenFlow restore ownership', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         mocks.documentFiles.readFile.mockResolvedValue(Uint8Array.from([37, 80, 68, 70]));
-        mocks.documentFiles.statFile.mockResolvedValue({size: 4});
+        mocks.documentFiles.statFile.mockResolvedValue({ size: 4 });
         mocks.documentFiles.readFileRange.mockResolvedValue(new Uint8Array());
         mocks.documentFiles.writeFile.mockResolvedValue(true);
         mocks.documentPdf.validatePdfPath.mockResolvedValue({
@@ -117,7 +117,7 @@ describe('createDocumentOpenFlow restore ownership', () => {
     });
 
     it('retains a retryable restore snapshot through failure and releases it after retry success', async () => {
-        const {deps, openFlow} = createOpenFlowHarness();
+        const { deps, openFlow } = createOpenFlowHarness();
         const retryableResult: TOpenFileResult = {
             kind: 'pdf',
             originalPath: requireDocumentRef('/documents/retry.pdf'),
@@ -126,7 +126,7 @@ describe('createDocumentOpenFlow restore ownership', () => {
         retainDocumentOpenWorkingCopyForRetry(retryableResult);
         mocks.documentFiles.readFile.mockRejectedValueOnce(new Error('restore read failed'));
 
-        await expect(openFlow.openFile(retryableResult)).resolves.toMatchObject({status: 'failed'});
+        await expect(openFlow.openFile(retryableResult)).resolves.toMatchObject({ status: 'failed' });
         expect(deps.cleanupAbandonedWorkingCopy).not.toHaveBeenCalledWith('/tmp/retry-snapshot.pdf');
         await expect(openFlow.openFile(retryableResult)).resolves.toMatchObject({
             status: 'opened',

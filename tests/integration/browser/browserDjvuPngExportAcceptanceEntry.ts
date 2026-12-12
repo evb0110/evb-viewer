@@ -1,10 +1,10 @@
 // fallow-ignore-file unused-file -- bundled by browserDjvuPngExportAcceptance.test.ts for Chromium.
 
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
-import {createBrowserImageExportCapability} from '@app/platform/browser-api/createBrowserImageExportCapability';
-import {createDjvuWorkerFromPath, getDjvuWorkerPageSizes} from '@app/platform/browser-api/createDjvuWorkerFromPath';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import {requireRequestId} from '@contracts/shared';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
+import { createBrowserImageExportCapability } from '@app/platform/browser-api/createBrowserImageExportCapability';
+import { createDjvuWorkerFromPath, getDjvuWorkerPageSizes } from '@app/platform/browser-api/createDjvuWorkerFromPath';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import { requireRequestId } from '@contracts/shared';
 
 async function stageDjvuFixture(fixturePath: string) {
     const response = await fetch(fixturePath);
@@ -38,7 +38,7 @@ async function exportDjvuPageAsPng(fixturePath: string, pageNumber: number) {
     const sourcePath = await stageDjvuFixture(fixturePath);
     const directory = await navigator.storage.getDirectory();
     const name = `djvu-png-${crypto.randomUUID()}.png`;
-    const handle = await directory.getFileHandle(name, {create: true});
+    const handle = await directory.getFileHandle(name, { create: true });
     Reflect.set(window, 'showSaveFilePicker', async () => handle);
     try {
         const started = performance.now();
@@ -70,7 +70,7 @@ async function readDjvuReferencePixels(fixturePath: string, pageNumber: number) 
     const worker = await createDjvuWorkerFromPath(sourcePath);
     try {
         const pageSize = (await getDjvuWorkerPageSizes(worker))[pageNumber - 1]!;
-        const rendered = await worker.renderPage(pageNumber, {mode: 'color', pixelFormat: 'rgba'});
+        const rendered = await worker.renderPage(pageNumber, { mode: 'color', pixelFormat: 'rgba' });
         const pixelCount = rendered.width * rendered.height;
         const rgb = new Uint8Array(pixelCount * 3);
         let nonOpaquePixels = 0;

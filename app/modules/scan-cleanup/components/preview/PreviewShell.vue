@@ -9,8 +9,8 @@
         <header class="preview-header">
             <ScanCleanupStableWidthText
                 class="page-label"
-                :text="t('scanCleanup.preview.page', {page: pageNumber, total: totalPages})"
-                :widest="t('scanCleanup.preview.page', {page: totalPages, total: totalPages})"
+                :text="t('scanCleanup.preview.page', { page: pageNumber, total: totalPages })"
+                :widest="t('scanCleanup.preview.page', { page: totalPages, total: totalPages })"
             />
             <div class="preview-controls">
                 <AppTooltip
@@ -57,13 +57,13 @@
                     </AppTooltip>
                     <AppTooltip
                         :disabled="disabled"
-                        :text="t('scanCleanup.preview.toggleZoom', {zoom: previewZoomLabel})"
+                        :text="t('scanCleanup.preview.toggleZoom', { zoom: previewZoomLabel })"
                         usefulness="always"
                     >
                         <button
                             type="button"
                             class="preview-zoom-value"
-                            :aria-label="t('scanCleanup.preview.toggleZoom', {zoom: previewZoomLabel})"
+                            :aria-label="t('scanCleanup.preview.toggleZoom', { zoom: previewZoomLabel })"
                             :disabled="zoomControlsDisabled"
                             @click="toggleFitAndActualSize"
                         >
@@ -186,7 +186,7 @@
                 <div
                     v-if="emptyResultVisible"
                     class="preview-message"
-                    :class="{'is-stale-content': isStalePage}"
+                    :class="{ 'is-stale-content': isStalePage }"
                 >
                     <span>{{ emptyResultMessage }}</span>
                 </div>
@@ -197,13 +197,13 @@
                     <div
                         ref="cutterStage"
                         class="cutter-stage"
-                        :class="{'is-stale-content': isStalePage}"
+                        :class="{ 'is-stale-content': isStalePage }"
                         :style="previewTransformStyle"
                     >
                         <OriginalCanvas
                             v-if="rawLayerVisible"
                             class="preview-comparison-layer"
-                            :class="{'is-visible': originalLayerVisible}"
+                            :class="{ 'is-visible': originalLayerVisible }"
                             :aria-hidden="!originalLayerVisible"
                             :alt="originalAltText"
                             :crop-overlay-styles="losslessCropOverlayStyles"
@@ -215,7 +215,7 @@
                         <CleanedCanvas
                             v-if="cleanedCanvasVisible"
                             class="preview-comparison-layer"
-                            :class="{'is-visible': cleanedLayerVisible}"
+                            :class="{ 'is-visible': cleanedLayerVisible }"
                             :aria-hidden="!cleanedLayerVisible"
                             :active-placement-half="activePlacementHalf"
                             :alt-by-half="cleanedAltByHalf"
@@ -230,7 +230,7 @@
                         >
                             <template
                                 v-if="previewEditsEnabled"
-                                #paper-overlay="{output}"
+                                #paper-overlay="{ output }"
                             >
                                 <PlacementOverlay
                                     :anchors="placementAnchors"
@@ -265,7 +265,7 @@
                     </div>
                     <span
                         class="preview-viewport-caption"
-                        :class="{'is-cleaning': liveStageStatus !== null}"
+                        :class="{ 'is-cleaning': liveStageStatus !== null }"
                         :aria-hidden="viewportCaptionHidden"
                         :data-canvas-notice="viewportCaptionNoticeKind"
                         :data-processing-stage="liveStageStatus?.stage"
@@ -314,7 +314,7 @@
                         name="i-ph-circle-notch"
                         class="size-6 is-spinning"
                     />
-                    <span>{{ t('scanCleanup.preview.loadingPage', {page: pageNumber}) }}</span>
+                    <span>{{ t('scanCleanup.preview.loadingPage', { page: pageNumber }) }}</span>
                 </div>
                 <div
                     v-else-if="loading"
@@ -362,7 +362,7 @@
                     >
                         <div
                             class="cleaned-outputs preview-skeleton-outputs"
-                            :class="{'is-spread': loadingFrames.length > 1}"
+                            :class="{ 'is-spread': loadingFrames.length > 1 }"
                         >
                             <div
                                 v-for="output in loadingFrames"
@@ -388,7 +388,7 @@
                     </div>
                     <span
                         class="preview-viewport-caption"
-                        :class="{'is-cleaning': skeletonLiveStageStatus !== null}"
+                        :class="{ 'is-cleaning': skeletonLiveStageStatus !== null }"
                         :data-processing-stage="skeletonLiveStageStatus?.stage"
                     >
                         <template v-if="skeletonLiveStageStatus !== null">
@@ -509,9 +509,9 @@
 </template>
 
 <script setup lang="ts">
-import {useIntervalFn, useNow, useTimeoutFn} from '@vueuse/core';
-import {SCAN_CLEANUP_DETAIL_REQUEST_DEBOUNCE_MS} from '@app/constants/timeouts';
-import {useWindowDevicePixelRatio} from '@app/composables/useWindowDevicePixelRatio';
+import { useIntervalFn, useNow, useTimeoutFn } from '@vueuse/core';
+import { SCAN_CLEANUP_DETAIL_REQUEST_DEBOUNCE_MS } from '@app/constants/timeouts';
+import { useWindowDevicePixelRatio } from '@app/composables/useWindowDevicePixelRatio';
 import type {
     IScanCleanupManualZones,
     IScanCleanupNormalizedRect,
@@ -528,8 +528,8 @@ import type {
     TScanCleanupPageAlignment,
     TScanCleanupPageRotation,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {CSSProperties, MaybeRefOrGetter} from 'vue';
-import type {IDocumentPageSource} from '@app/modules/document-viewer/public';
+import type { CSSProperties, MaybeRefOrGetter } from 'vue';
+import type { IDocumentPageSource } from '@app/modules/document-viewer/public';
 import ScanCleanupSegmented from '@app/modules/scan-cleanup/components/ScanCleanupSegmented.vue';
 import ScanCleanupStableWidthText from '@app/modules/scan-cleanup/components/ScanCleanupStableWidthText.vue';
 import CleanedCanvas from '@app/modules/scan-cleanup/components/preview/CleanedCanvas.vue';
@@ -549,7 +549,7 @@ import {
     type IScanCleanupDragRect,
     useScanCleanupDragTransaction,
 } from '@app/modules/scan-cleanup/composables/useScanCleanupDragTransaction';
-import {useScanCleanupViewportFrame} from '@app/modules/scan-cleanup/composables/useScanCleanupViewportFrame';
+import { useScanCleanupViewportFrame } from '@app/modules/scan-cleanup/composables/useScanCleanupViewportFrame';
 import {
     cloneScanCleanupZonePolygon,
     type IScanCleanupZoneSelection,
@@ -570,20 +570,24 @@ import {
     transformPreviewSourceHalfRect,
     unrotatePreviewRect,
 } from '@app/modules/scan-cleanup/geometry/coordinates';
-import {SCAN_CLEANUP_MANUAL_SPLIT_MAX, SCAN_CLEANUP_MANUAL_SPLIT_MIN} from '@contracts/scan-cleanup/geometry';
+import { SCAN_CLEANUP_MANUAL_SPLIT_MAX, SCAN_CLEANUP_MANUAL_SPLIT_MIN } from '@contracts/scan-cleanup/geometry';
 import {
     resolvePreviewCutterStyle,
     resolvePreviewFitPlacement,
     resolvePreviewOutputFitSizes,
 } from '@app/modules/scan-cleanup/geometry/viewport';
-import {resolvePreviewMetadataPlacement, toPreviewSourceCropStyle, toPreviewStyleRect} from '@app/modules/scan-cleanup/geometry/placement';
-import {useScanCleanupPreviewFrameOwner} from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewFrameOwner';
-import {useScanCleanupPreviewZoom} from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewZoom';
-import {useScanCleanupPreviewOverlayGeometry} from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewOverlayGeometry';
-import type {IScanCleanupActivityTimeline} from '@app/modules/scan-cleanup/composables/useScanCleanupActivityTimeline';
-import {formatScanCleanupDuration, resolveScanCleanupStageWidestText} from '@app/modules/scan-cleanup/runtime/formatScanCleanupProgress';
-import type {IScanCleanupActivity} from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
-import {scanCleanupSizeReviewJumpText, type IScanCleanupSizeReviewJump} from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
+import {
+    resolvePreviewMetadataPlacement,
+    toPreviewSourceCropStyle,
+    toPreviewStyleRect,
+} from '@app/modules/scan-cleanup/geometry/placement';
+import { useScanCleanupPreviewFrameOwner } from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewFrameOwner';
+import { useScanCleanupPreviewZoom } from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewZoom';
+import { useScanCleanupPreviewOverlayGeometry } from '@app/modules/scan-cleanup/composables/useScanCleanupPreviewOverlayGeometry';
+import type { IScanCleanupActivityTimeline } from '@app/modules/scan-cleanup/composables/useScanCleanupActivityTimeline';
+import { formatScanCleanupDuration, resolveScanCleanupStageWidestText } from '@app/modules/scan-cleanup/runtime/formatScanCleanupProgress';
+import type { IScanCleanupActivity } from '@app/modules/scan-cleanup/runtime/resolveScanCleanupActivity';
+import { scanCleanupSizeReviewJumpText, type IScanCleanupSizeReviewJump } from '@app/modules/scan-cleanup/runtime/describeScanCleanupPage';
 
 interface IUseScanCleanupZoneEditorOptions {
     editing: MaybeRefOrGetter<boolean | undefined>;
@@ -782,9 +786,9 @@ const emit = defineEmits<{
     invalidateDetail: [];
     requestDetail: [viewports: NonNullable<IScanCleanupPreviewRequest['detail']>['viewports']];
 }>();
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const sizeReviewNotice = computed(() =>
-    sizeReviewJump === null ? null : {page: sizeReviewJump.page, ...scanCleanupSizeReviewJumpText(t, sizeReviewJump)},
+    sizeReviewJump === null ? null : { page: sizeReviewJump.page, ...scanCleanupSizeReviewJumpText(t, sizeReviewJump) },
 );
 const previewSurface = ref<HTMLElement | null>(null);
 const cutterStage = ref<HTMLElement | null>(null);
@@ -898,7 +902,7 @@ const {
     disabled: () => disabled === true,
     dragActive: dragTransaction.active,
     formatFitLabel: () => t('scanCleanup.preview.zoomFit'),
-    formatZoomLabel: (zoom) => t('scanCleanup.preview.zoomValue', {zoom}),
+    formatZoomLabel: (zoom) => t('scanCleanup.preview.zoomValue', { zoom }),
     overlayBounds: dragOverlayBounds,
     result: () => presentationResult.value ?? rawResult ?? null,
     surface: previewSurface,
@@ -935,7 +939,7 @@ watch(
             compareHoldApplied.value = held;
         }
     },
-    {flush: 'sync'},
+    { flush: 'sync' },
 );
 const chosenViewMode = computed(() => (lossless ? 'original' : (viewMode ?? 'cleaned')));
 const effectiveViewMode = computed(() => (compareHoldApplied.value ? 'original' : chosenViewMode.value));
@@ -970,7 +974,7 @@ const detailRegionStyles = computed<Partial<Record<TScanCleanupOutputHalf, CSSPr
     for (const output of detailResult?.outputs ?? []) {
         const region = output.metadata.renderRegion;
         if (!region) {
-            styles[output.metadata.half] = {inset: '0'};
+            styles[output.metadata.half] = { inset: '0' };
             continue;
         }
         styles[output.metadata.half] = {
@@ -1068,7 +1072,7 @@ const {
     resume: resumeLiveClock,
 } = useNow({
     controls: true,
-    scheduler: (callback) => useIntervalFn(callback, 1000, {immediate: false}),
+    scheduler: (callback) => useIntervalFn(callback, 1000, { immediate: false }),
 });
 watch(
     () => activity !== null && activity !== undefined,
@@ -1080,7 +1084,7 @@ watch(
             pauseLiveClock();
         }
     },
-    {immediate: true},
+    { immediate: true },
 );
 const widestStageLabel = computed(() => resolveScanCleanupStageWidestText(t));
 const LIVE_STAGE_MIN_DWELL_MS = 1_200;
@@ -1131,7 +1135,7 @@ const liveStageDwellTimer = useTimeoutFn(
         liveStageShownAtMs = latest === null ? 0 : performance.now();
     },
     liveStageDwellDelayMs,
-    {immediate: false},
+    { immediate: false },
 );
 watch(
     [rawLiveStage, () => activity?.step ?? null, () => activity?.run ?? false, canvasNotice],
@@ -1182,7 +1186,7 @@ watch(
             liveStageDwellTimer.start();
         }
     },
-    {immediate: true},
+    { immediate: true },
 );
 const liveStageStatus = computed(() => {
     const currentActivity = activity;
@@ -1214,23 +1218,23 @@ const viewModes = computed(() => [
     {
         value: 'original' as const,
         label: t('scanCleanup.preview.original'),
-        attrs: {'aria-describedby': comparisonHintId},
+        attrs: { 'aria-describedby': comparisonHintId },
     },
     {
         value: 'cleaned' as const,
         label: t('scanCleanup.preview.cleaned'),
-        attrs: {'aria-describedby': comparisonHintId},
+        attrs: { 'aria-describedby': comparisonHintId },
     },
 ]);
 const dragOutputSnapshot = ref<IRenderedScanCleanupOutput[] | null>(null);
 
-const {selectedPictureLayer, selectedZone, updateSelectedPictureLayer, zoneCount, zoneKind} = useScanCleanupZoneEditor({
+const { selectedPictureLayer, selectedZone, updateSelectedPictureLayer, zoneCount, zoneKind } = useScanCleanupZoneEditor({
     editing: () => zoneEditing,
     manualZones: () => manualZones,
     pageNumber: () => pageNumber,
     updateManualZones: (value) => emit('update:manualZones', value),
 });
-const {frame: frozenViewportFrame, placeholderHalves} = useScanCleanupViewportFrame({
+const { frame: frozenViewportFrame, placeholderHalves } = useScanCleanupViewportFrame({
     activeDrag: dragTransaction.active,
     layoutClassification: () => layoutClassification,
     requestedPage: () => pageNumber,
@@ -1450,9 +1454,9 @@ function handlePaneKeydown(event: KeyboardEvent) {
 function captureDragOutputSnapshot() {
     dragOutputSnapshot.value = renderedOutputs.value.map((output) => ({
         ...output,
-        canvasStyle: {...output.canvasStyle},
-        imageStyle: {...output.imageStyle},
-        placement: {...output.placement},
+        canvasStyle: { ...output.canvasStyle },
+        imageStyle: { ...output.imageStyle },
+        placement: { ...output.placement },
     }));
 }
 
@@ -1480,10 +1484,10 @@ const cleanedAltByHalf = computed(() =>
     ),
 );
 const placementLabels = computed(() =>
-    Object.fromEntries(outputHalves.value.map((half) => [half, t('scanCleanup.preview.placement', {half: outputHalfLabel(half)})])),
+    Object.fromEntries(outputHalves.value.map((half) => [half, t('scanCleanup.preview.placement', { half: outputHalfLabel(half) })])),
 );
 const contentGroupLabels = computed(() =>
-    Object.fromEntries(outputHalves.value.map((half) => [half, t('scanCleanup.preview.contentBoxFor', {half: outputHalfLabel(half)})])),
+    Object.fromEntries(outputHalves.value.map((half) => [half, t('scanCleanup.preview.contentBoxFor', { half: outputHalfLabel(half) })])),
 );
 const contentHandleLabels = computed(() =>
     Object.fromEntries(
@@ -1505,7 +1509,7 @@ function startCutterDrag(event: PointerEvent) {
     const transformScale = Math.max(0.001, previewTransformScale.value);
     const canonicalGeometry: ICutterDragGeometry = {
         kind: 'cutter',
-        value: manualSplit ? {...manualSplit} : normalizeManualSplitX(cutterXPx.value, analysisWidth.value, rotation),
+        value: manualSplit ? { ...manualSplit } : normalizeManualSplitX(cutterXPx.value, analysisWidth.value, rotation),
     };
     // The handle is drawn where the cut lands in the shown view, which in
     // Cleaned is the gap between the output pages rather than the source
@@ -1517,7 +1521,7 @@ function startCutterDrag(event: PointerEvent) {
         stageRect,
         fitScale: (sourceFrame.width * transformScale) / Math.max(1, analysisWidth.value),
         update: (pointerEvent, snapshot) => {
-            const {horizontal, mirrored} = originalCutterAxis.value;
+            const { horizontal, mirrored } = originalCutterAxis.value;
             const frameDelta = horizontal
                 ? (pointerEvent.clientY - snapshot.pointerStart.y) / Math.max(0.001, sourceFrame.height * transformScale)
                 : (pointerEvent.clientX - snapshot.pointerStart.x) / snapshot.fitScale / Math.max(1, analysisWidth.value);
@@ -1570,12 +1574,12 @@ function startContentDrag(event: PointerEvent, output: IScanCleanupContentOverla
     if (!output.contentRect || canvasClientRect.width <= 0 || canvasClientRect.height <= 0) {
         return;
     }
-    const startRect = {...output.contentRect};
+    const startRect = { ...output.contentRect };
     const manualContentBox = manualContentBoxes?.[output.metadata.half];
     const canonicalGeometry: IContentDragGeometry = {
         kind: 'content',
         half: output.metadata.half,
-        value: manualContentBox ? {...manualContentBox} : normalizePreviewContentBox(output.metadata, startRect),
+        value: manualContentBox ? { ...manualContentBox } : normalizePreviewContentBox(output.metadata, startRect),
     };
     const stageRect = currentStageRect();
     if (!stageRect) {
@@ -1746,7 +1750,7 @@ function startPlacementDrag(event: PointerEvent, output: IScanCleanupPlacementOv
     if (!matchPageSize || canvasClientRect.width <= 0 || canvasClientRect.height <= 0) {
         return;
     }
-    const {foldClipLeftPx, reference: alignmentReference} = resolveRetainedPlacementGeometry(output);
+    const { foldClipLeftPx, reference: alignmentReference } = resolveRetainedPlacementGeometry(output);
     const initialRetainedLeft = output.placement.left + foldClipLeftPx;
     const canonicalGeometry: IPlacementDragGeometry = {
         kind: 'placement',
@@ -1828,7 +1832,7 @@ function nudgePlacement(event: KeyboardEvent, output: IRenderedScanCleanupOutput
     // `ink` is not on the nine-way compass. A nudge steps off it from the
     // compass position nearest to where the output was actually placed.
     const resolvedInkAlignment = () => {
-        const {foldClipLeftPx, reference} = resolveRetainedPlacementGeometry(output);
+        const { foldClipLeftPx, reference } = resolveRetainedPlacementGeometry(output);
         return alignmentFromOffset(output.placement.left + foldClipLeftPx, output.placement.top, reference);
     };
     const [vertical, horizontal = vertical] = (current === 'ink' ? resolvedInkAlignment() : current).split('-');
@@ -1931,7 +1935,7 @@ const detailRequest = useTimeoutFn(
         }
     },
     SCAN_CLEANUP_DETAIL_REQUEST_DEBOUNCE_MS,
-    {immediate: false},
+    { immediate: false },
 );
 
 // Demand that arose while C was held runs when the hold ends.
@@ -2142,7 +2146,7 @@ const contentOverlayOutputs = computed<IScanCleanupContentOverlayOutput[]>(() =>
         return [
             {
                 ...output,
-                canvasClientRect: {...canvasClientRect},
+                canvasClientRect: { ...canvasClientRect },
                 contentRect,
                 style: toPreviewStyleRect(transformed, output.placement),
             },
@@ -2176,8 +2180,8 @@ const placementOverlayOutputs = computed<IScanCleanupPlacementOverlayOutput[]>((
                 ...output,
                 active,
                 alignment: active ? draft.alignment : (placementOverrides?.[output.metadata.half] ?? alignment),
-                canvasClientRect: {...canvasClientRect},
-                canvasStyle: {inset: '0'},
+                canvasClientRect: { ...canvasClientRect },
+                canvasStyle: { inset: '0' },
                 imageStyle: toPreviewStyleRect(
                     {
                         xPx: 0,
@@ -2202,7 +2206,7 @@ const placementAnchors = computed(() => {
     if (!output) {
         return outerPlacementAnchors;
     }
-    const {reference, retainedWidthPx} = resolveRetainedPlacementGeometry(output);
+    const { reference, retainedWidthPx } = resolveRetainedPlacementGeometry(output);
     return outerPlacementAnchors.map((anchor) => {
         const axes = anchor.alignment.split('-');
         const vertical = axes[0] ?? 'center';
@@ -2235,7 +2239,7 @@ function placementOverlayOutputFor(half: TScanCleanupOutputHalf) {
     return output ? [output] : [];
 }
 // A pending Check crop focus lands once this page's editable frame is drawn.
-watch([previewEditsEnabled, cleanedLayerVisible, contentOverlayOutputs], () => void focusPendingContentBox(), {flush: 'post'});
+watch([previewEditsEnabled, cleanedLayerVisible, contentOverlayOutputs], () => void focusPendingContentBox(), { flush: 'post' });
 watch(
     () => pageNumber,
     () => {

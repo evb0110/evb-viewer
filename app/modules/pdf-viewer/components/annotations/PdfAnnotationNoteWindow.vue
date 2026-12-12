@@ -76,13 +76,13 @@
 </template>
 
 <script setup lang="ts">
-import type {TPageNumber} from '@contracts/pageNumbers';
-import type {CSSProperties} from 'vue';
+import type { TPageNumber } from '@contracts/pageNumbers';
+import type { CSSProperties } from 'vue';
 
-import {useEventListener, useResizeObserver} from '@vueuse/core';
-import type {IAnnotationMarkerRect} from '@app/types/annotations';
-import type {IAnnotationNotePosition} from '@app/types/annotationNoteWindow';
-import {NOTE_WINDOW} from '@app/constants/pdfLayout';
+import { useEventListener, useResizeObserver } from '@vueuse/core';
+import type { IAnnotationMarkerRect } from '@app/types/annotations';
+import type { IAnnotationNotePosition } from '@app/types/annotationNoteWindow';
+import { NOTE_WINDOW } from '@app/constants/pdfLayout';
 import {
     type IAnnotationNoteWindowBounds,
     clampAnnotationNoteWindowPosition,
@@ -93,8 +93,8 @@ import {
     resolveAnnotationNoteWindowPagePosition,
     type IAnnotationNoteWindowPageAnchor,
 } from '@app/modules/pdf-viewer/engine/annotationNoteWindowBounds';
-import {createRafCoalescedCallback} from '@app/utils/createRafCoalescedCallback';
-import {PDF_NATIVE_MUTATION_LIMITS} from '@contracts/nativePdfMutations';
+import { createRafCoalescedCallback } from '@app/utils/createRafCoalescedCallback';
+import { PDF_NATIVE_MUTATION_LIMITS } from '@contracts/nativePdfMutations';
 
 interface IProps {
     annotationId: string;
@@ -137,7 +137,7 @@ const emit = defineEmits<{
     focus: [];
 }>();
 
-const {t, locale} = useTypedI18n();
+const { t, locale } = useTypedI18n();
 
 const NOTE_WINDOW_INITIAL_OFFSET_X = 14;
 const NOTE_WINDOW_INITIAL_OFFSET_Y = 72;
@@ -200,7 +200,7 @@ const timeFormatter = computed(
         }),
 );
 
-const title = computed(() => t('noteWindow.popUpNote', {page: pageNumber}));
+const title = computed(() => t('noteWindow.popUpNote', { page: pageNumber }));
 const authorText = computed(() => {
     const commentAuthor = author?.trim();
     if (commentAuthor) {
@@ -217,7 +217,7 @@ const timestampText = computed(() => {
 });
 
 const windowStyle = computed<CSSProperties>(() => ({
-    ...(color ? {'--annotation-note-color': color} : {}),
+    ...(color ? { '--annotation-note-color': color } : {}),
     left: `${offsetX.value}px`,
     top: `${offsetY.value}px`,
     width: `${width.value}px`,
@@ -235,7 +235,7 @@ async function focusTextInput() {
     if (!input) {
         return;
     }
-    input.focus({preventScroll: true});
+    input.focus({ preventScroll: true });
     const end = input.value.length;
     input.setSelectionRange(end, end);
 }
@@ -508,7 +508,7 @@ useResizeObserver(
             emitPositionUpdate();
         }
     },
-    {box: 'border-box'},
+    { box: 'border-box' },
 );
 
 // The overlay measures connectors from the rendered window. After the mount
@@ -523,7 +523,7 @@ onMounted(async () => {
     await focusTextInput();
     emit('position-applied');
 });
-watch(getCurrentPosition, () => emit('position-applied'), {flush: 'post'});
+watch(getCurrentPosition, () => emit('position-applied'), { flush: 'post' });
 
 onBeforeUnmount(() => {
     clearInitialFocusRepair();

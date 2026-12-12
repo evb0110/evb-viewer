@@ -1,7 +1,7 @@
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {computed} from 'vue';
-import {usePdfViewerMouseInteractions} from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerMouseInteractions';
-import {resetTouchContextMenuTrackingForTests} from '@app/utils/touchContextMenu';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { computed } from 'vue';
+import { usePdfViewerMouseInteractions } from '@app/modules/pdf-viewer/runtime/composables/usePdfViewerMouseInteractions';
+import { resetTouchContextMenuTrackingForTests } from '@app/utils/touchContextMenu';
 
 function createMouseEvent(target: EventTarget | null = null, extras: Record<string, unknown> = {}) {
     const event = new Event('contextmenu') as MouseEvent;
@@ -79,17 +79,17 @@ describe('usePdfViewerMouseInteractions', () => {
             handleViewerContextMenuAnnotation,
         });
 
-        const pointerTouchEvent = createMouseEvent(null, {pointerType: 'touch'});
+        const pointerTouchEvent = createMouseEvent(null, { pointerType: 'touch' });
         interactions.handleViewerContextMenu(pointerTouchEvent);
 
-        const capabilityTouchEvent = createMouseEvent(null, {sourceCapabilities: {firesTouchEvents: true}});
+        const capabilityTouchEvent = createMouseEvent(null, { sourceCapabilities: { firesTouchEvents: true } });
         interactions.handleViewerContextMenu(capabilityTouchEvent);
 
         expect(pointerTouchEvent.preventDefault).not.toHaveBeenCalled();
         expect(capabilityTouchEvent.preventDefault).not.toHaveBeenCalled();
         expect(handleViewerContextMenuAnnotation).not.toHaveBeenCalled();
 
-        const mouseEvent = createMouseEvent(null, {pointerType: 'mouse'});
+        const mouseEvent = createMouseEvent(null, { pointerType: 'mouse' });
         interactions.handleViewerContextMenu(mouseEvent);
 
         expect(mouseEvent.preventDefault).toHaveBeenCalledOnce();

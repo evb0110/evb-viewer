@@ -1,7 +1,7 @@
-import type {IPdfDocument} from '@app/types/pdfDocument';
-import type {ComputedRef, Ref} from 'vue';
-import type {TPdfSource} from '@app/types/pdfUi';
-import type {IDocumentOpenSurfaceSession} from '@app/modules/document-viewer/public';
+import type { IPdfDocument } from '@app/types/pdfDocument';
+import type { ComputedRef, Ref } from 'vue';
+import type { TPdfSource } from '@app/types/pdfUi';
+import type { IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public';
 
 interface IUsePdfViewerLoadingStateOptions {
     src: ComputedRef<TPdfSource | null>;
@@ -22,5 +22,5 @@ export const usePdfViewerLoadingState = (options: IUsePdfViewerLoadingStateOptio
                 options.holdOverlayVisible?.value === true),
     );
 
-    return {isViewerLoadingOverlayVisible};
+    return { isViewerLoadingOverlayVisible };
 };

@@ -14,7 +14,7 @@
                 <UButton
                     type="button"
                     class="document-bookmarks-toolbar__button"
-                    :class="{'is-active': displayMode === option.id}"
+                    :class="{ 'is-active': displayMode === option.id }"
                     color="neutral"
                     variant="ghost"
                     size="sm"
@@ -36,12 +36,12 @@
             <span
                 v-if="isEditMode"
                 class="document-bookmarks-toolbar__slot"
-                :class="{'is-reserved': selectedDeleteCount === 0}"
+                :class="{ 'is-reserved': selectedDeleteCount === 0 }"
                 :inert="selectedDeleteCount === 0"
                 data-testid="bookmarks-remove-selected-slot"
             >
                 <AppTooltip
-                    :text="t('bookmarks.removeSelectedBookmarks', {count: selectedDeleteCount})"
+                    :text="t('bookmarks.removeSelectedBookmarks', { count: selectedDeleteCount })"
                     :delay-duration="800"
                 >
                     <UButton
@@ -52,7 +52,7 @@
                         size="sm"
                         square
                         icon="i-ph-trash"
-                        :aria-label="t('bookmarks.removeSelectedBookmarks', {count: selectedDeleteCount})"
+                        :aria-label="t('bookmarks.removeSelectedBookmarks', { count: selectedDeleteCount })"
                         @click="emit('remove-selected-bookmarks')"
                     />
                 </AppTooltip>
@@ -81,7 +81,7 @@
                 <UButton
                     type="button"
                     class="document-bookmarks-toolbar__button"
-                    :class="{'is-active': isEditMode}"
+                    :class="{ 'is-active': isEditMode }"
                     color="neutral"
                     variant="ghost"
                     size="sm"
@@ -97,7 +97,7 @@
 </template>
 
 <script setup lang="ts">
-import type {TDocumentBookmarkDisplayMode} from '@app/modules/document-viewer/public';
+import type { TDocumentBookmarkDisplayMode } from '@app/modules/document-viewer/public';
 
 const {
     displayMode,
@@ -116,7 +116,7 @@ const emit = defineEmits<{
     'add-root-bookmark': [];
     'remove-selected-bookmarks': [];
 }>();
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const displayModeOptions = computed<
     Array<{
         id: TDocumentBookmarkDisplayMode;

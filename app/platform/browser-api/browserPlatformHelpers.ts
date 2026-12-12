@@ -1,4 +1,4 @@
-import {SerializableError} from '@contracts/serializableError';
+import { SerializableError } from '@contracts/serializableError';
 
 const BROWSER_COMBINE_IMAGE_EXTENSIONS = new Set(['.bmp', '.gif', '.jpeg', '.jpg', '.jp2', '.png', '.tif', '.tiff', '.webp']);
 
@@ -8,7 +8,7 @@ function getBrowserFileExtension(fileName: string) {
     return lastDot >= 0 ? lowerName.slice(lastDot) : '';
 }
 
-function toBrowserOwnedArrayBuffer(bytes: Uint8Array, options: {copy?: boolean} = {}) {
+function toBrowserOwnedArrayBuffer(bytes: Uint8Array, options: { copy?: boolean } = {}) {
     if (!options.copy && bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) {
         return bytes.buffer;
     }
@@ -28,4 +28,4 @@ function buildBrowserByteLimitError(label: string, maxBytes: number, noun: strin
     });
 }
 
-export {BROWSER_COMBINE_IMAGE_EXTENSIONS, buildBrowserByteLimitError, getBrowserFileExtension, toBrowserOwnedArrayBuffer};
+export { BROWSER_COMBINE_IMAGE_EXTENSIONS, buildBrowserByteLimitError, getBrowserFileExtension, toBrowserOwnedArrayBuffer };

@@ -1,30 +1,30 @@
-import {isWasmIntegrityError, WasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
-import {webcrypto} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
-import {dirname} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {hasNativeErrorCode} from '@contracts/nativeErrors';
-import {readPdfPageOpsWasmIdentity, resolvePdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsHost';
+import { isWasmIntegrityError, WasmIntegrityError } from '@node-runtime/verifiedWasmLoader';
+import { webcrypto } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { hasNativeErrorCode } from '@contracts/nativeErrors';
+import { readPdfPageOpsWasmIdentity, resolvePdfPageOpsWasmPath } from '@node-runtime/pdfPageOpsHost';
 import {
     probeDesktopPageOpsRasterCapabilities,
     runDesktopPageOpsWasm,
     type TRunDesktopPageOps,
 } from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {createPdfDerivedView, PdfDerivedViewError, type IPdfDerivedView} from '@electron/pdf/pdfDerivedView';
-import {chainJobBrokerRunContext, type IJobBrokerRunContext, type JobBroker} from '@electron/resources/jobBroker';
-import {runtimeConfig} from '@electron/runtimeConfig';
-import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
-import {getErrorMessage} from '@electron/utils/error';
-import {isSameFileIdentity, readFileIdentity, type IFileIdentity} from '@electron/utils/fileIdentity';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
+import { createPdfDerivedView, PdfDerivedViewError, type IPdfDerivedView } from '@electron/pdf/pdfDerivedView';
+import { chainJobBrokerRunContext, type IJobBrokerRunContext, type JobBroker } from '@electron/resources/jobBroker';
+import { runtimeConfig } from '@electron/runtimeConfig';
+import { abortErrorFromSignal, isAbortError } from '@electron/utils/abort';
+import { getErrorMessage } from '@electron/utils/error';
+import { isSameFileIdentity, readFileIdentity, type IFileIdentity } from '@electron/utils/fileIdentity';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
 import {
     detectSourceDpiDetails as detectCoreSourceDpiDetails,
     type IDetectSourceDpiOptions,
     type TSourceDpiLog,
 } from '@evb/scan-cleanup/core/sourceDpiDetection';
-import {type ISourceDpiDetectionResult, type TPdfEncryptedAccessOutcome, type TScanCleanupRunPageOps} from '@evb/scan-cleanup/core/types';
-export {detectSourceDpiFromPageSizes} from '@evb/scan-cleanup/core/types';
-export type {IDetectSourceDpiOptions, TPdfEncryptedAccessOutcome, TSourceDpiLog};
+import { type ISourceDpiDetectionResult, type TPdfEncryptedAccessOutcome, type TScanCleanupRunPageOps } from '@evb/scan-cleanup/core/types';
+export { detectSourceDpiFromPageSizes } from '@evb/scan-cleanup/core/types';
+export type { IDetectSourceDpiOptions, TPdfEncryptedAccessOutcome, TSourceDpiLog };
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const isPackaged = __dirname.includes('app.asar');
@@ -38,7 +38,7 @@ declare const __EVB_QUALIFIED_PAGE_OPS_RASTER_SHA256__: string | null;
 function resolveDefaultElectronPageOpsWasmPath(): string | null {
     return resolvePdfPageOpsWasmPath({
         currentDir: __dirname,
-        ...(runtimeConfig.pdfPageOpsPath === undefined ? {} : {envOverridePath: runtimeConfig.pdfPageOpsPath}),
+        ...(runtimeConfig.pdfPageOpsPath === undefined ? {} : { envOverridePath: runtimeConfig.pdfPageOpsPath }),
         isPackaged,
     });
 }
@@ -151,7 +151,7 @@ export interface IPdfJobDecryptScopeOptions {
     log?: TSourceDpiLog | undefined;
 }
 
-export type TPdfEncryptedDeclinedOutcome = Exclude<TPdfEncryptedAccessOutcome, {kind: 'plain' | 'decrypted'}>;
+export type TPdfEncryptedDeclinedOutcome = Exclude<TPdfEncryptedAccessOutcome, { kind: 'plain' | 'decrypted' }>;
 
 export interface IPdfJobDecryptScope {
     readonly sourcePath: string;
@@ -163,7 +163,7 @@ export interface IPdfJobDecryptScope {
             brokerRun?: IJobBrokerRunContext | undefined;
         },
     ): Promise<
-        {ok: true; value: T; outcome: TPdfEncryptedAccessOutcome} | {ok: false; outcome: TPdfEncryptedDeclinedOutcome; error: unknown}
+        { ok: true; value: T; outcome: TPdfEncryptedAccessOutcome } | { ok: false; outcome: TPdfEncryptedDeclinedOutcome; error: unknown }
     >;
     dispose(): Promise<void>;
 }
@@ -179,45 +179,45 @@ function isSourceWitnessChangedError(error: unknown): boolean {
 function classifyDecryptFailure(error: unknown, signal?: AbortSignal): TPdfEncryptedDeclinedOutcome {
     const message = getErrorMessage(error);
     if (signal?.aborted || isAbortError(error) || (error instanceof PdfDerivedViewError && error.code === 'CANCELED')) {
-        return {kind: 'canceled', code: 'CANCELED', message};
+        return { kind: 'canceled', code: 'CANCELED', message };
     }
     if (isSourceWitnessChangedError(error)) {
-        return {kind: 'source-replaced', code: 'SOURCE_REPLACED', message};
+        return { kind: 'source-replaced', code: 'SOURCE_REPLACED', message };
     }
     if (error instanceof PdfDerivedViewError) {
         if (error.code === 'needs-password') {
-            return {kind: 'needs-password', code: 'needs-password', message};
+            return { kind: 'needs-password', code: 'needs-password', message };
         }
         if (error.code === 'too-large') {
-            return {kind: 'too-large', code: 'too-large', message};
+            return { kind: 'too-large', code: 'too-large', message };
         }
         if (error.code === 'unsupported-filter') {
-            return {kind: 'unsupported-filter', code: 'unsupported-filter', message};
+            return { kind: 'unsupported-filter', code: 'unsupported-filter', message };
         }
         if (error.code === 'MEMORY_BUDGET_EXCEEDED' || error.code === 'STAGING_DISK_BUDGET') {
-            return {kind: 'budget-exceeded', code: error.code, message};
+            return { kind: 'budget-exceeded', code: error.code, message };
         }
-        return {kind: 'failed', code: error.code, message};
+        return { kind: 'failed', code: error.code, message };
     }
     if (hasNativeErrorCode(error)) {
         if (error.code === 'needs-password') {
-            return {kind: 'needs-password', code: 'needs-password', message};
+            return { kind: 'needs-password', code: 'needs-password', message };
         }
         if (error.code === 'too-large') {
-            return {kind: 'too-large', code: 'too-large', message};
+            return { kind: 'too-large', code: 'too-large', message };
         }
         if (error.code === 'unsupported-filter') {
-            return {kind: 'unsupported-filter', code: 'unsupported-filter', message};
+            return { kind: 'unsupported-filter', code: 'unsupported-filter', message };
         }
         if (error.code === 'corrupt-xref' || error.code === 'io') {
-            return {kind: 'truncated', code: error.code, message};
+            return { kind: 'truncated', code: error.code, message };
         }
-        return {kind: 'failed', code: error.code, message};
+        return { kind: 'failed', code: error.code, message };
     }
     if (/truncat|unexpected eof|eof|xref|startxref|trailer/iu.test(message)) {
-        return {kind: 'truncated', code: 'corrupt-xref', message};
+        return { kind: 'truncated', code: 'corrupt-xref', message };
     }
-    return {kind: 'failed', code: 'DECRYPT_FAILED', message};
+    return { kind: 'failed', code: 'DECRYPT_FAILED', message };
 }
 
 /**
@@ -232,10 +232,10 @@ export function createPdfJobDecryptScope(options: IPdfJobDecryptScopeOptions): I
     const createDerivedView = options.createDerivedView ?? createPdfDerivedView;
     let initialWitness: IFileIdentity | null | undefined = options.sourceWitness;
     let derivedView: IPdfDerivedView | null = null;
-    let currentOutcome: TPdfEncryptedAccessOutcome = {kind: 'plain'};
-    let declined: {outcome: TPdfEncryptedDeclinedOutcome; error: unknown} | null = null;
+    let currentOutcome: TPdfEncryptedAccessOutcome = { kind: 'plain' };
+    let declined: { outcome: TPdfEncryptedDeclinedOutcome; error: unknown } | null = null;
     let decryptAttempt: Promise<
-        {ok: true; view: IPdfDerivedView} | {ok: false; outcome: TPdfEncryptedDeclinedOutcome; error: unknown}
+        { ok: true; view: IPdfDerivedView } | { ok: false; outcome: TPdfEncryptedDeclinedOutcome; error: unknown }
     > | null = null;
     let disposed = false;
 
@@ -252,7 +252,7 @@ export function createPdfJobDecryptScope(options: IPdfJobDecryptScopeOptions): I
             const currentIdentity = await readFileIdentity(options.sourcePath);
             if (!isSameFileIdentity(currentIdentity, initialWitness)) {
                 const err = new PdfDerivedViewError('SOURCE_REPLACED', 'Original PDF source was modified or replaced during batch');
-                currentOutcome = {kind: 'source-replaced', code: 'SOURCE_REPLACED', message: err.message};
+                currentOutcome = { kind: 'source-replaced', code: 'SOURCE_REPLACED', message: err.message };
                 throw err;
             }
         }
@@ -261,12 +261,12 @@ export function createPdfJobDecryptScope(options: IPdfJobDecryptScopeOptions): I
     const ensureDecryptedView = async (
         signal: AbortSignal | undefined,
         callBrokerRun: IJobBrokerRunContext | undefined,
-    ): Promise<{ok: true; view: IPdfDerivedView} | {ok: false; outcome: TPdfEncryptedDeclinedOutcome; error: unknown}> => {
+    ): Promise<{ ok: true; view: IPdfDerivedView } | { ok: false; outcome: TPdfEncryptedDeclinedOutcome; error: unknown }> => {
         if (derivedView !== null) {
-            return {ok: true, view: derivedView};
+            return { ok: true, view: derivedView };
         }
         if (declined !== null) {
-            return {ok: false, ...declined};
+            return { ok: false, ...declined };
         }
         if (decryptAttempt !== null) {
             return decryptAttempt;
@@ -278,15 +278,15 @@ export function createPdfJobDecryptScope(options: IPdfJobDecryptScopeOptions): I
                 const view = await createDerivedView({
                     kind: 'decrypt-empty-password',
                     sourcePath: options.sourcePath,
-                    ...(witness === null ? {} : {sourceWitness: witness}),
-                    ...(options.assertRevisionCurrent === undefined ? {} : {assertRevisionCurrent: options.assertRevisionCurrent}),
-                    ...(options.scratchRoot === undefined ? {} : {scratchRoot: options.scratchRoot}),
-                    ...(options.ownerId === undefined ? {} : {ownerId: options.ownerId}),
-                    ...(effectiveBrokerRun === undefined ? {} : {brokerRun: effectiveBrokerRun}),
-                    ...(options.broker === undefined ? {} : {broker: options.broker}),
-                    ...(options.pageOpsBinaryPath === undefined ? {} : {pageOpsBinaryPath: options.pageOpsBinaryPath}),
-                    ...(options.runPageOps === undefined ? {} : {runPageOps: options.runPageOps}),
-                    ...(signal === undefined ? {} : {signal}),
+                    ...(witness === null ? {} : { sourceWitness: witness }),
+                    ...(options.assertRevisionCurrent === undefined ? {} : { assertRevisionCurrent: options.assertRevisionCurrent }),
+                    ...(options.scratchRoot === undefined ? {} : { scratchRoot: options.scratchRoot }),
+                    ...(options.ownerId === undefined ? {} : { ownerId: options.ownerId }),
+                    ...(effectiveBrokerRun === undefined ? {} : { brokerRun: effectiveBrokerRun }),
+                    ...(options.broker === undefined ? {} : { broker: options.broker }),
+                    ...(options.pageOpsBinaryPath === undefined ? {} : { pageOpsBinaryPath: options.pageOpsBinaryPath }),
+                    ...(options.runPageOps === undefined ? {} : { runPageOps: options.runPageOps }),
+                    ...(signal === undefined ? {} : { signal }),
                 });
                 if (disposed) {
                     await view.dispose().catch(() => undefined);
@@ -297,7 +297,7 @@ export function createPdfJobDecryptScope(options: IPdfJobDecryptScopeOptions): I
                     kind: 'decrypted',
                     encryptionRevision: view.encryptionRevision ?? null,
                 };
-                return {ok: true as const, view};
+                return { ok: true as const, view };
             } catch (decryptError) {
                 if (getUnprovenNativeTerminationDetail(decryptError) !== undefined) {
                     throw decryptError;
@@ -310,14 +310,14 @@ export function createPdfJobDecryptScope(options: IPdfJobDecryptScopeOptions): I
                 if (classified.kind === 'source-replaced') {
                     throw decryptError instanceof PdfDerivedViewError
                         ? decryptError
-                        : new PdfDerivedViewError('SOURCE_REPLACED', classified.message, {cause: decryptError});
+                        : new PdfDerivedViewError('SOURCE_REPLACED', classified.message, { cause: decryptError });
                 }
-                declined = {outcome: classified, error: decryptError};
+                declined = { outcome: classified, error: decryptError };
                 options.log?.(
                     'debug',
                     `D23 empty-password decrypt declined (${classified.kind}: ${classified.message}); inventory remains incomplete`,
                 );
-                return {ok: false as const, outcome: classified, error: decryptError};
+                return { ok: false as const, outcome: classified, error: decryptError };
             }
         })();
         decryptAttempt = attempt;
@@ -351,12 +351,12 @@ export function createPdfJobDecryptScope(options: IPdfJobDecryptScopeOptions): I
             throw error;
         }
         if (signal?.aborted || isAbortError(error)) {
-            currentOutcome = {kind: 'canceled', code: 'CANCELED', message: getErrorMessage(error)};
+            currentOutcome = { kind: 'canceled', code: 'CANCELED', message: getErrorMessage(error) };
             throw error;
         }
         if (isSourceWitnessChangedError(error)) {
-            const replaced = new PdfDerivedViewError('SOURCE_REPLACED', getErrorMessage(error), {cause: error});
-            currentOutcome = {kind: 'source-replaced', code: 'SOURCE_REPLACED', message: replaced.message};
+            const replaced = new PdfDerivedViewError('SOURCE_REPLACED', getErrorMessage(error), { cause: error });
+            currentOutcome = { kind: 'source-replaced', code: 'SOURCE_REPLACED', message: replaced.message };
             throw replaced;
         }
         if (hasNativeErrorCode(error) && (error.code === 'corrupt-xref' || error.code === 'io')) {
@@ -366,8 +366,8 @@ export function createPdfJobDecryptScope(options: IPdfJobDecryptScopeOptions): I
                 message: getErrorMessage(error),
             };
             currentOutcome = outcome;
-            declined = {outcome, error};
-            return {ok: false as const, outcome, error};
+            declined = { outcome, error };
+            return { ok: false as const, outcome, error };
         }
         return null;
     }
@@ -377,7 +377,7 @@ export function createPdfJobDecryptScope(options: IPdfJobDecryptScopeOptions): I
         operation: (effectivePdfPath: string, trackProof: (proof: Promise<boolean>) => void) => Promise<T>,
         signal: AbortSignal | undefined,
     ): Promise<
-        {ok: true; value: T; outcome: TPdfEncryptedAccessOutcome} | {ok: false; outcome: TPdfEncryptedDeclinedOutcome; error: unknown}
+        { ok: true; value: T; outcome: TPdfEncryptedAccessOutcome } | { ok: false; outcome: TPdfEncryptedDeclinedOutcome; error: unknown }
     > => {
         await assertDerivedViewCurrent(view);
         try {
@@ -389,7 +389,7 @@ export function createPdfJobDecryptScope(options: IPdfJobDecryptScopeOptions): I
                 }
             });
             await assertDerivedViewCurrent(view);
-            return {ok: true, value, outcome: currentOutcome};
+            return { ok: true, value, outcome: currentOutcome };
         } catch (error) {
             const failure = handleOperationFailure(error, signal);
             if (failure) {
@@ -411,7 +411,7 @@ export function createPdfJobDecryptScope(options: IPdfJobDecryptScopeOptions): I
             const signal = runOptions?.signal;
             if (signal?.aborted) {
                 const abortErr = abortErrorFromSignal(signal);
-                currentOutcome = {kind: 'canceled', code: 'CANCELED', message: abortErr.message};
+                currentOutcome = { kind: 'canceled', code: 'CANCELED', message: abortErr.message };
                 throw abortErr;
             }
             if (derivedView !== null) {
@@ -419,7 +419,7 @@ export function createPdfJobDecryptScope(options: IPdfJobDecryptScopeOptions): I
             }
             if (declined !== null) {
                 await assertSourceUnchanged();
-                return {ok: false, ...declined};
+                return { ok: false, ...declined };
             }
 
             await ensureInitialWitness();
@@ -427,8 +427,8 @@ export function createPdfJobDecryptScope(options: IPdfJobDecryptScopeOptions): I
             try {
                 const value = await operation(options.sourcePath, () => undefined);
                 await assertSourceUnchanged();
-                currentOutcome = {kind: 'plain'};
-                return {ok: true, value, outcome: currentOutcome};
+                currentOutcome = { kind: 'plain' };
+                return { ok: true, value, outcome: currentOutcome };
             } catch (error) {
                 const failure = handleOperationFailure(error, signal);
                 if (failure) {
@@ -437,7 +437,7 @@ export function createPdfJobDecryptScope(options: IPdfJobDecryptScopeOptions): I
                 if (hasNativeErrorCode(error) && error.code === 'encrypted') {
                     const decrypted = await ensureDecryptedView(signal, runOptions?.brokerRun);
                     if (!decrypted.ok) {
-                        return {ok: false, outcome: decrypted.outcome, error: decrypted.error};
+                        return { ok: false, outcome: decrypted.outcome, error: decrypted.error };
                     }
                     return runOnDerivedView(decrypted.view, operation, signal);
                 }
@@ -462,10 +462,10 @@ export function createPdfJobDecryptScope(options: IPdfJobDecryptScopeOptions): I
 
 function resolveElectronPageOpsWasmPath(options?: IDetectSourceDpiOptions): IDetectSourceDpiOptions | undefined {
     if (options?.pdfPageOpsBinary !== undefined) {
-        return {pdfPageOpsBinary: options.pdfPageOpsBinary};
+        return { pdfPageOpsBinary: options.pdfPageOpsBinary };
     }
     const wasmPath = resolveDefaultElectronPageOpsWasmPath();
-    return wasmPath === null ? undefined : {pdfPageOpsBinary: wasmPath};
+    return wasmPath === null ? undefined : { pdfPageOpsBinary: wasmPath };
 }
 
 function createBrokerBoundRunPageOps(
@@ -530,7 +530,7 @@ function createBrokerBoundRunPageOps(
                     reject(error);
                 },
             };
-            signal?.addEventListener('abort', onAbort, {once: true});
+            signal?.addEventListener('abort', onAbort, { once: true });
             waiters.push(entry);
         });
     };
@@ -546,7 +546,7 @@ function createBrokerBoundRunPageOps(
         waiters.shift()?.grant();
     };
     return async (wasmPath, request, options) => {
-        const {onTerminationProof: innerProof, ...restOptions} = options ?? {};
+        const { onTerminationProof: innerProof, ...restOptions } = options ?? {};
         await acquireSlot(restOptions.signal);
         let slotUnproven = false;
         try {
@@ -639,12 +639,12 @@ export async function detectSourceDpiDetails(
         options?.decryptScope === undefined
             ? createPdfJobDecryptScope({
                   sourcePath: pdfPath,
-                  ...(options?.sourceWitness === undefined ? {} : {sourceWitness: options.sourceWitness}),
-                  ...(options?.scratchRoot === undefined ? {} : {scratchRoot: options.scratchRoot}),
-                  ...(options?.ownerId === undefined ? {} : {ownerId: options.ownerId}),
-                  ...(brokerRun === undefined ? {} : {brokerRun}),
-                  ...(coreOptions?.pdfPageOpsBinary === undefined ? {} : {pageOpsBinaryPath: coreOptions.pdfPageOpsBinary}),
-                  ...(options?.createDerivedView === undefined ? {} : {createDerivedView: options.createDerivedView}),
+                  ...(options?.sourceWitness === undefined ? {} : { sourceWitness: options.sourceWitness }),
+                  ...(options?.scratchRoot === undefined ? {} : { scratchRoot: options.scratchRoot }),
+                  ...(options?.ownerId === undefined ? {} : { ownerId: options.ownerId }),
+                  ...(brokerRun === undefined ? {} : { brokerRun }),
+                  ...(coreOptions?.pdfPageOpsBinary === undefined ? {} : { pageOpsBinaryPath: coreOptions.pdfPageOpsBinary }),
+                  ...(options?.createDerivedView === undefined ? {} : { createDerivedView: options.createDerivedView }),
                   log,
               })
             : null;
@@ -663,8 +663,8 @@ export async function detectSourceDpiDetails(
                     coreOptions,
                 ),
             {
-                ...(signal === undefined ? {} : {signal}),
-                ...(brokerRun === undefined ? {} : {brokerRun}),
+                ...(signal === undefined ? {} : { signal }),
+                ...(brokerRun === undefined ? {} : { brokerRun }),
             },
         );
         if (!outcome.ok) {

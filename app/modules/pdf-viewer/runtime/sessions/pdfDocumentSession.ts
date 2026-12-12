@@ -1,11 +1,11 @@
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {getDocumentMutationErrorPayload} from '@contracts/documentMutationErrors';
-import type {IPdfDocument, IPdfPage, TPdfDocumentPageLeaseRetention} from '@app/types/pdfDocument';
-import {clamp} from 'es-toolkit/math';
-import type {ComputedRef, Ref} from 'vue';
-import type {TaggedUnion} from 'type-fest';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {TDocumentRef} from '@contracts/documentRef';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { getDocumentMutationErrorPayload } from '@contracts/documentMutationErrors';
+import type { IPdfDocument, IPdfPage, TPdfDocumentPageLeaseRetention } from '@app/types/pdfDocument';
+import { clamp } from 'es-toolkit/math';
+import type { ComputedRef, Ref } from 'vue';
+import type { TaggedUnion } from 'type-fest';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { TDocumentRef } from '@contracts/documentRef';
 import {
     getPageIdentityDeltaNextPageCount,
     mapPageNumberThroughPageIdentityDelta,
@@ -15,14 +15,14 @@ import {
     recordPdfDocumentLoadedRevision,
     releasePdfDocumentOriginalAnnotations,
 } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {TPageNumber} from '@contracts/pageNumbers';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import type {IPdfPageMetric, TPdfSource} from '@app/types/pdfUi';
-import {getDocumentFilesCapability} from '@app/utils/platformDocuments';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getPerformanceProfile} from '@app/utils/performanceProfile';
-import {runGuardedTask} from '@app/utils/asyncGuard';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
+import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IPdfPageMetric, TPdfSource } from '@app/types/pdfUi';
+import { getDocumentFilesCapability } from '@app/utils/platformDocuments';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getPerformanceProfile } from '@app/utils/performanceProfile';
+import { runGuardedTask } from '@app/utils/asyncGuard';
 import {
     createDocumentTransitionChannel,
     type IDocumentTransition,
@@ -32,12 +32,16 @@ import {
     markSparsePageMetrics,
     PDF_PAGE_METRICS_DENSE_LIMIT,
 } from '@app/modules/document-viewer/public';
-import {isPathPdfSource} from '@app/modules/pdf-viewer/engine/pdf-document-source/isPathPdfSource';
-import {buildTrustedPdfGeometrySeed} from '@app/modules/pdf-viewer/runtime/lifecycle/buildTrustedPdfGeometrySeed';
-import {commitPdfLoadedOpeningPageGeometry} from '@app/modules/pdf-viewer/runtime/lifecycle/commitPdfLoadedOpeningPageGeometry';
-import {pdfSourcesMatch} from '@app/modules/pdf-viewer/runtime/pdfSourcesMatch';
-import {createPdfSourceJob, settlePdfSourceJob, type IPdfSourceJob} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
-import {pdfDocumentTeardownCoordinator} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentTeardownCoordinator';
+import { isPathPdfSource } from '@app/modules/pdf-viewer/engine/pdf-document-source/isPathPdfSource';
+import { buildTrustedPdfGeometrySeed } from '@app/modules/pdf-viewer/runtime/lifecycle/buildTrustedPdfGeometrySeed';
+import { commitPdfLoadedOpeningPageGeometry } from '@app/modules/pdf-viewer/runtime/lifecycle/commitPdfLoadedOpeningPageGeometry';
+import { pdfSourcesMatch } from '@app/modules/pdf-viewer/runtime/pdfSourcesMatch';
+import {
+    createPdfSourceJob,
+    settlePdfSourceJob,
+    type IPdfSourceJob,
+} from '@app/modules/pdf-viewer/runtime/sessions/pdfDocumentSessionSlot';
+import { pdfDocumentTeardownCoordinator } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentTeardownCoordinator';
 import {
     createPdfDocumentSourceLoader,
     createPdfDocumentPageCache,
@@ -65,7 +69,7 @@ const PDF_FALLBACK_GEOMETRY_CONCURRENCY_LOW_TIER = 4;
 type TPdfDocumentLoadState = TaggedUnion<
     'status',
     {
-        idle: {version: number};
+        idle: { version: number };
         loading: {
             version: number;
             document: IPdfDocument | null;
@@ -209,7 +213,7 @@ const IDLE_PLAN: IPdfDocumentLoadPlan = {
 
 /** A reload for a view whose surface cannot keep its picture through a staged page mutation. */
 function withoutPreservedPresentation(plan: IPdfDocumentLoadPlan): IPdfDocumentLoadPlan {
-    const {rotationDelta: _rotationDelta, ...regularPlan} = plan;
+    const { rotationDelta: _rotationDelta, ...regularPlan } = plan;
     return {
         ...regularPlan,
         isSelectiveReload: false,
@@ -325,7 +329,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                     change.actualRevision !== source.revision &&
                     change.actualRevision === options.documentRevisionToken?.value
                 ) {
-                    activeRasterScheduler?.invalidate({documentFence: activeRasterScheduler.documentFence, reason: 'saved-revision'});
+                    activeRasterScheduler?.invalidate({ documentFence: activeRasterScheduler.documentFence, reason: 'saved-revision' });
                     return createStalePdfDocumentError('Save replaced the PDF revision');
                 }
             }
@@ -584,7 +588,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
         let nextPageNumber = rangeStart;
 
         await Promise.all(
-            Array.from({length: concurrency}, async () => {
+            Array.from({ length: concurrency }, async () => {
                 while (nextPageNumber <= rangeEnd) {
                     const pageNumber = nextPageNumber;
                     nextPageNumber += 1;
@@ -611,7 +615,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
     }
 
     function readPdfPageMetric(page: IPdfPage): IPdfPageMetric {
-        const viewport = page.getViewport({scale: 1});
+        const viewport = page.getViewport({ scale: 1 });
         return {
             width: viewport.width,
             height: viewport.height,
@@ -700,7 +704,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
         const maxConcurrency = lowTier ? PDF_FALLBACK_GEOMETRY_CONCURRENCY_LOW_TIER : PDF_FALLBACK_GEOMETRY_CONCURRENCY_DEFAULT;
         const workerCount = Math.min(maxConcurrency, document.numPages);
         await Promise.all(
-            Array.from({length: workerCount}, async () => {
+            Array.from({ length: workerCount }, async () => {
                 while (nextPage <= document.numPages && isCurrent()) {
                     const pageNumber = nextPage++;
                     let lease: Awaited<ReturnType<typeof pageCache.leaseTransientBackgroundPage>> | null = null;
@@ -739,7 +743,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
             }),
         );
         if (isCurrent() && failedPageCount > 0) {
-            BrowserLogger.warn('pdf-document', 'Unable to measure PDF pages', {failedPageCount, error: firstFailure});
+            BrowserLogger.warn('pdf-document', 'Unable to measure PDF pages', { failedPageCount, error: firstFailure });
         }
         if (!isCurrent()) {
             return;
@@ -805,7 +809,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
         if (rangeReadFailure) {
             BrowserLogger.error('pdf-document', 'Failed to load PDF', error, rangeReadFailure.receipt);
         } else {
-            BrowserLogger.error('pdf-document', 'Failed to load PDF', error, {code: 'RENDERER_PDF_DOCUMENT_LOAD_FAILED'});
+            BrowserLogger.error('pdf-document', 'Failed to load PDF', error, { code: 'RENDERER_PDF_DOCUMENT_LOAD_FAILED' });
         }
         loadState.value = {
             status: 'failed',
@@ -1100,7 +1104,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
             preservePageStructure: isSelectiveReload || preserveVisibleContent,
             preservePageMetrics: isSelectiveReload && stagedMutationMatchesRevision && stagedMutation?.preservePageMetrics === true,
             ...(isSelectiveReload && stagedMutationMatchesRevision && stagedMutation?.rotationDelta !== undefined
-                ? {rotationDelta: stagedMutation.rotationDelta}
+                ? { rotationDelta: stagedMutation.rotationDelta }
                 : {}),
         };
     }
@@ -1128,7 +1132,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
         const began =
             joined.length === 0 ||
             (await new Promise<boolean | null>((resolve, reject) => {
-                stop = watch(views, () => resolve(null), {flush: 'sync'});
+                stop = watch(views, () => resolve(null), { flush: 'sync' });
                 void Promise.all(
                     joined.map((token) =>
                         token.then(
@@ -1151,8 +1155,8 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
     }
 
     async function load(presenting: IPdfDocumentPresentingLoad, isReload: boolean) {
-        const {job} = presenting;
-        const {signal} = job.abort;
+        const { job } = presenting;
+        const { signal } = job.abort;
         presenting.started = true;
         inFlightLoad = presenting;
         try {
@@ -1171,7 +1175,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
             }
             if (!began) {
                 // Every view's surface lost its generation: this source is stale.
-                settlePdfSourceJob(job, {status: 'superseded'});
+                settlePdfSourceJob(job, { status: 'superseded' });
                 return;
             }
 
@@ -1212,7 +1216,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                 views.value.forEach((view) => view.clearPresentedDocument(loaded!.document));
                 loaded = null;
             }
-            settlePdfSourceJob(job, loaded ? {status: 'presented'} : error ? {status: 'failed', error} : {status: 'superseded'});
+            settlePdfSourceJob(job, loaded ? { status: 'presented' } : error ? { status: 'failed', error } : { status: 'superseded' });
         } finally {
             if (inFlightLoad === presenting) {
                 inFlightLoad = null;
@@ -1225,7 +1229,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
 
     /** Starts the admitted job's load behind the lifecycle work before it; a later job or a release skips it. */
     function runJob(job: IPdfSourceJob, isReload: boolean, invalidation: Promise<void> = Promise.resolve()) {
-        const {signal} = job.abort;
+        const { signal } = job.abort;
         if (signal.aborted) {
             return job;
         }
@@ -1245,7 +1249,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                     presentingLoad = null;
                 }
             },
-            {once: true},
+            { once: true },
         );
         runSessionTask(
             () =>
@@ -1261,7 +1265,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                     if (presentingLoad === presenting) {
                         presentingLoad = null;
                     }
-                    settlePdfSourceJob(job, {status: 'failed', error});
+                    settlePdfSourceJob(job, { status: 'failed', error });
                     throw error;
                 }),
             'Failed to load PDF source',
@@ -1271,7 +1275,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
 
     function replaceCurrentJob(job: IPdfSourceJob) {
         if (currentJob !== job && currentJob) {
-            settlePdfSourceJob(currentJob, {status: job.source ? 'superseded' : 'released'});
+            settlePdfSourceJob(currentJob, { status: job.source ? 'superseded' : 'released' });
         }
         return (currentJob = job);
     }
@@ -1306,7 +1310,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                         views.value.forEach((view) => view.clearPresentedDocument());
                     }
                     if (!job.source) {
-                        settlePdfSourceJob(job, {status: 'released'});
+                        settlePdfSourceJob(job, { status: 'released' });
                     }
                 }),
             'Failed to invalidate PDF document session',
@@ -1358,7 +1362,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
     /** No view presents the document any more: release it, as closing its last viewer does. */
     function releaseDocument() {
         if (currentJob) {
-            settlePdfSourceJob(currentJob, {status: 'released'});
+            settlePdfSourceJob(currentJob, { status: 'released' });
         }
         documentLoadToken += 1;
         presentingLoad = null;
@@ -1616,8 +1620,8 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
         pendingPageMutationRevisionSwap = {
             revision,
             invalidatedPages: [...pages],
-            ...(rotationDelta === undefined ? {} : {rotationDelta}),
-            ...(pageIdentityDelta === undefined ? {} : {pageIdentityDelta}),
+            ...(rotationDelta === undefined ? {} : { rotationDelta }),
+            ...(pageIdentityDelta === undefined ? {} : { pageIdentityDelta }),
             preservePageMetrics,
         };
         return true;
@@ -1740,7 +1744,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                     surface?.snapshot.value.identity?.documentId,
                 ],
                 commitLoadedOpeningGeometry,
-                {flush: 'post'},
+                { flush: 'post' },
             );
         }
         function commitLoadedOpeningGeometry() {
@@ -2100,7 +2104,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
              * view that could not stage its own swap is moved too. A removed page
              * reads the page this view staged, or the nearest one that remains.
              */
-            carryAnchorThroughPageMutation<TAnchor extends {page: number}>(anchor: TAnchor | null): TAnchor | null {
+            carryAnchorThroughPageMutation<TAnchor extends { page: number }>(anchor: TAnchor | null): TAnchor | null {
                 const delta = pendingPageMutationRevisionSwap?.pageIdentityDelta;
                 if (!anchor || !delta) {
                     return anchor;
@@ -2216,7 +2220,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                 cleanupWait();
                 reject(signal.reason instanceof Error ? signal.reason : new DOMException('Preview page borrow aborted', 'AbortError'));
             };
-            signal.addEventListener('abort', onAbort, {once: true});
+            signal.addEventListener('abort', onAbort, { once: true });
             stopWatch = watch(
                 loadState,
                 (state) => {
@@ -2233,7 +2237,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                     }
                     observeJob(currentJob);
                 },
-                {immediate: true},
+                { immediate: true },
             );
             if (!done) {
                 observeJob(currentJob);

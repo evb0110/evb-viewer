@@ -1,8 +1,8 @@
-import {requirePageNumber} from '@contracts/pageNumbers';
-import type {TPageNumber} from '@contracts/pageNumbers';
+import { requirePageNumber } from '@contracts/pageNumbers';
+import type { TPageNumber } from '@contracts/pageNumbers';
 
-import type {IPageRange} from '@app/types/pdfUi';
-import {resolveDocumentRasterResidencyPlan, type IDocumentRasterResidencyPlan} from '@app/modules/document-viewer/public';
+import type { IPageRange } from '@app/types/pdfUi';
+import { resolveDocumentRasterResidencyPlan, type IDocumentRasterResidencyPlan } from '@app/modules/document-viewer/public';
 
 export interface IPdfRasterResidencyPlanOptions {
     mountedPages: readonly number[];
@@ -23,13 +23,13 @@ export function resolvePdfRasterResidencyPlan(options: IPdfRasterResidencyPlanOp
     const end = Math.max(start, Math.trunc(options.visibleRange.end));
     const plan = resolveDocumentRasterResidencyPlan({
         mountedPages: options.mountedPages,
-        visiblePages: Array.from({length: end - start + 1}, (_, index) => start + index),
+        visiblePages: Array.from({ length: end - start + 1 }, (_, index) => start + index),
         bufferRadius: options.bufferRadius,
         maxBufferPixels: options.maxBufferPixels,
-        ...(options.preferredDirection === undefined ? {} : {preferredDirection: options.preferredDirection}),
+        ...(options.preferredDirection === undefined ? {} : { preferredDirection: options.preferredDirection }),
         estimatePagePixels: (pageNumber) => options.estimatePagePixels(requirePageNumber(pageNumber)),
     });
-    const {maxPixelsPerBufferSurface, ...residency} = plan;
+    const { maxPixelsPerBufferSurface, ...residency } = plan;
     return {
         ...residency,
         maxPixelsPerBufferCanvas: maxPixelsPerBufferSurface,

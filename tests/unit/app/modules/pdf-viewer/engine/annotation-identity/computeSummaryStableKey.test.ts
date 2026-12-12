@@ -1,6 +1,6 @@
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {describe, expect, it} from 'vitest';
-import {computeSummaryStableKey} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationSummaryIdentity';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { describe, expect, it } from 'vitest';
+import { computeSummaryStableKey } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationSummaryIdentity';
 
 describe('computeSummaryStableKey', () => {
     it('prefers durable pdf-side identity before runtime ids', () => {

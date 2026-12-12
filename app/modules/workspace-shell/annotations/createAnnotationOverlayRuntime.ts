@@ -1,12 +1,12 @@
-import {clamp} from 'es-toolkit/math';
-import {useEventListener, useMutationObserver, useResizeObserver} from '@vueuse/core';
-import type {IAnnotationNotePosition} from '@app/types/annotationNoteWindow';
-import {isTextMarkupSubtype} from '@app/services/pdf/annotationSubtype';
-import {normalizeMarkerRect, escapeCssAttr} from '@app/modules/pdf-viewer/public';
-import {NOTE_WINDOW, resolveNoteWindowAnchorZIndex} from '@app/constants/pdfLayout';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {createRafBurstScheduler} from '@app/modules/workspace-shell/scheduling/createRafBurstScheduler';
-import type {IAnnotationNoteWindowEntry} from '@app/modules/workspace-shell/annotations/annotationNoteWindowEntry';
+import { clamp } from 'es-toolkit/math';
+import { useEventListener, useMutationObserver, useResizeObserver } from '@vueuse/core';
+import type { IAnnotationNotePosition } from '@app/types/annotationNoteWindow';
+import { isTextMarkupSubtype } from '@app/services/pdf/annotationSubtype';
+import { normalizeMarkerRect, escapeCssAttr } from '@app/modules/pdf-viewer/public';
+import { NOTE_WINDOW, resolveNoteWindowAnchorZIndex } from '@app/constants/pdfLayout';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { createRafBurstScheduler } from '@app/modules/workspace-shell/scheduling/createRafBurstScheduler';
+import type { IAnnotationNoteWindowEntry } from '@app/modules/workspace-shell/annotations/annotationNoteWindowEntry';
 
 const INLINE_NOTE_SUBTYPES = new Set(['text', 'note-linked', 'note-inline']);
 const FREE_TEXT_NOTE_SUBTYPES = new Set(['freetext', 'typewriter']);
@@ -406,7 +406,7 @@ function getNoteViewportRect(overlayRoot: HTMLElement | null, annotationId: stri
 }
 
 function getNoteConnectorAnchor(noteRect: INoteViewportRect, marker: IConnectorMarkerPoint) {
-    const {left, top} = noteRect;
+    const { left, top } = noteRect;
     const right = left + noteRect.width;
     const bottom = top + noteRect.height;
     const centerX = left + noteRect.width / 2;
@@ -608,7 +608,7 @@ export function createAnnotationOverlayRuntime(options: IAnnotationOverlayRuntim
             geometryDomTick.value += 1;
         }
     });
-    const requestDomRefresh = (flags: {structure?: boolean; geometry?: boolean}) => {
+    const requestDomRefresh = (flags: { structure?: boolean; geometry?: boolean }) => {
         const nextStructure = Boolean(flags.structure) && hasTrackedNotes.value;
         const nextGeometry = Boolean(flags.geometry) && hasOpenNoteWindows.value;
         if (!nextStructure && !nextGeometry) {
@@ -618,7 +618,7 @@ export function createAnnotationOverlayRuntime(options: IAnnotationOverlayRuntim
         pendingGeometryRefresh ||= nextGeometry;
         indicatorDomRefreshScheduler.request();
     };
-    const refreshViewportDom = () => requestDomRefresh({geometry: true});
+    const refreshViewportDom = () => requestDomRefresh({ geometry: true });
     const handleViewportMutations = (records: MutationRecord[]) => {
         if (!mutationAffectsTrackedPages(records, trackedPageNumbers.value)) {
             return;
@@ -644,7 +644,7 @@ export function createAnnotationOverlayRuntime(options: IAnnotationOverlayRuntim
             }
             connectorLines.value = computeConnectorLines();
         },
-        {flush: 'post'},
+        { flush: 'post' },
     );
 
     function getMinimizedIndicatorStyle(note: IAnnotationNoteWindowEntry) {
@@ -652,7 +652,7 @@ export function createAnnotationOverlayRuntime(options: IAnnotationOverlayRuntim
 
         const markerRect = getNoteMarkerRect(note);
         if (!markerRect) {
-            return {display: 'none'};
+            return { display: 'none' };
         }
         return {
             '--annotation-note-color': note.color ?? 'var(--ui-warning)',
@@ -690,8 +690,8 @@ export function createAnnotationOverlayRuntime(options: IAnnotationOverlayRuntim
     const openNoteWindowTarget = computed(() => (import.meta.client && hasOpenNoteWindows.value ? window : undefined));
     const mutationObserverTarget = computed(() => (hasTrackedNotes.value ? viewportRootElement.value : null));
 
-    useEventListener(openNoteScrollTarget, 'scroll', refreshViewportDom, {passive: true});
-    useEventListener(openNoteWindowTarget, 'resize', refreshViewportDom, {passive: true});
+    useEventListener(openNoteScrollTarget, 'scroll', refreshViewportDom, { passive: true });
+    useEventListener(openNoteWindowTarget, 'resize', refreshViewportDom, { passive: true });
     const resizeTargets = computed<HTMLElement[]>((previous) => {
         if (!hasOpenNoteWindows.value) {
             return [];

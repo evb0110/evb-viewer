@@ -1,22 +1,25 @@
 // @vitest-environment happy-dom
-import {setImmediate as nextEventLoopTurn} from 'node:timers/promises';
-import {describe, expect, it, vi} from 'vitest';
-import {createApp, ref, shallowRef} from 'vue';
-import type {IEditorPaneState, TEditorLayoutNode, TPaneId} from '@contracts/editorPanes';
-import {requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {requireDocumentInstanceId} from '@contracts/documentInstanceId';
-import {requirePaneId} from '@contracts/editorPanes';
-import type {TTabId} from '@contracts/windowTabs';
-import {requireTabId} from '@contracts/windowTabs';
-import type {IWorkspaceCheckpoint} from '@contracts/workspaceCheckpoint';
-import type {IWorkspaceExpose} from '@app/types/workspaceExpose';
-import {createDefaultWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
-import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {createWorkspaceExposeFixture, setTestDocumentDirty} from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
-import {buildWorkspaceCheckpointChangeSignature} from '@app/modules/workspace-shell/checkpoint/buildWorkspaceCheckpointChangeSignature';
-import {buildWorkspaceCheckpoint, WorkspaceCheckpointCaptureError} from '@app/modules/workspace-shell/checkpoint/buildWorkspaceCheckpoint';
-import {useWorkspaceCrashCheckpoint} from '@app/modules/workspace-shell/checkpoint/useWorkspaceCrashCheckpoint';
-import {createElectronPlatformApiFixture} from '@tests/helpers/createElectronPlatformApiFixture';
+import { setImmediate as nextEventLoopTurn } from 'node:timers/promises';
+import { describe, expect, it, vi } from 'vitest';
+import { createApp, ref, shallowRef } from 'vue';
+import type { IEditorPaneState, TEditorLayoutNode, TPaneId } from '@contracts/editorPanes';
+import { requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { requireDocumentInstanceId } from '@contracts/documentInstanceId';
+import { requirePaneId } from '@contracts/editorPanes';
+import type { TTabId } from '@contracts/windowTabs';
+import { requireTabId } from '@contracts/windowTabs';
+import type { IWorkspaceCheckpoint } from '@contracts/workspaceCheckpoint';
+import type { IWorkspaceExpose } from '@app/types/workspaceExpose';
+import { createDefaultWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
+import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { createWorkspaceExposeFixture, setTestDocumentDirty } from '@tests/unit/app/modules/workspace-shell/workspaceTestFixtures';
+import { buildWorkspaceCheckpointChangeSignature } from '@app/modules/workspace-shell/checkpoint/buildWorkspaceCheckpointChangeSignature';
+import {
+    buildWorkspaceCheckpoint,
+    WorkspaceCheckpointCaptureError,
+} from '@app/modules/workspace-shell/checkpoint/buildWorkspaceCheckpoint';
+import { useWorkspaceCrashCheckpoint } from '@app/modules/workspace-shell/checkpoint/useWorkspaceCrashCheckpoint';
+import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 
 function createSession(tabId: string) {
     return createWorkspaceDocumentController({
@@ -45,7 +48,7 @@ function createSignatureOptions() {
     };
     return {
         panes: ref([pane]),
-        tabs: ref([{id: 'tab-a'}, {id: 'tab-b'}]),
+        tabs: ref([{ id: 'tab-a' }, { id: 'tab-b' }]),
         layout: ref<TEditorLayoutNode | null>(null),
         activePaneId: ref<TPaneId | null>(requirePaneId('pane-1')),
         activeTabId: ref<TTabId | null>(requireTabId('tab-a')),
@@ -91,7 +94,7 @@ describe('buildWorkspaceCheckpointChangeSignature', () => {
         expect(afterDirty.tabSignatures.get('tab-b')).toBe(base.tabSignatures.get('tab-b'));
 
         setTestDocumentDirty(session, false);
-        const workspace = {getToolbarSnapshot: createDefaultWorkspaceToolbarSnapshot} as IWorkspaceExpose;
+        const workspace = { getToolbarSnapshot: createDefaultWorkspaceToolbarSnapshot } as IWorkspaceExpose;
         session.attachWorkspace('tab-a', workspace);
         const afterMount = buildWorkspaceCheckpointChangeSignature(options);
         expect(afterMount.tabSignatures.get('tab-a')).not.toBe(base.tabSignatures.get('tab-a'));
@@ -108,7 +111,7 @@ describe('buildWorkspaceCheckpointChangeSignature', () => {
     it('tracks live document refs owned by a mounted workspace', () => {
         const options = createSignatureOptions();
         let originalPath: TDocumentRef | null = null;
-        const workspace = {getToolbarSnapshot: createDefaultWorkspaceToolbarSnapshot} as IWorkspaceExpose;
+        const workspace = { getToolbarSnapshot: createDefaultWorkspaceToolbarSnapshot } as IWorkspaceExpose;
         workspace.getWorkspaceDocumentRefs = () => ({
             sourceRef: originalPath,
             workingCopyRef: null,
@@ -131,7 +134,7 @@ describe('buildWorkspaceCheckpointChangeSignature structure across views', () =>
         const session = options.documentSessionsByTabId.value['tab-a'];
         const base = buildWorkspaceCheckpointChangeSignature(options);
         let workingCopy: TDocumentRef | null = null;
-        const workspace = {getToolbarSnapshot: createDefaultWorkspaceToolbarSnapshot} as IWorkspaceExpose;
+        const workspace = { getToolbarSnapshot: createDefaultWorkspaceToolbarSnapshot } as IWorkspaceExpose;
         workspace.getWorkspaceDocumentRefs = () => ({
             sourceRef: null,
             workingCopyRef: workingCopy,
@@ -160,7 +163,7 @@ describe('buildWorkspaceCheckpointChangeSignature structure across views', () =>
             }).structure,
         ).not.toBe(base.structure);
 
-        options.tabs.value = [{id: 'tab-a'}];
+        options.tabs.value = [{ id: 'tab-a' }];
         expect(buildWorkspaceCheckpointChangeSignature(options).structure).not.toBe(base.structure);
     });
 });
@@ -168,7 +171,7 @@ describe('buildWorkspaceCheckpointChangeSignature structure across views', () =>
 describe('buildWorkspaceCheckpoint', () => {
     it('fails closed when a mounted workspace snapshot cannot be captured', () => {
         const options = createSignatureOptions();
-        const workspace = {getToolbarSnapshot: createDefaultWorkspaceToolbarSnapshot} as IWorkspaceExpose;
+        const workspace = { getToolbarSnapshot: createDefaultWorkspaceToolbarSnapshot } as IWorkspaceExpose;
         workspace.getWorkspaceDocumentRefs = () => {
             throw new Error('snapshot unavailable');
         };
@@ -200,7 +203,7 @@ describe('useWorkspaceCrashCheckpoint', () => {
 
         const saveWorkspaceCheckpoint = vi.fn(async () => true);
         const originalElectronApi = window.electronAPI;
-        window.electronAPI = createElectronPlatformApiFixture({windowTabs: {saveWorkspaceCheckpoint}});
+        window.electronAPI = createElectronPlatformApiFixture({ windowTabs: { saveWorkspaceCheckpoint } });
         let checkpoint!: ReturnType<typeof useWorkspaceCrashCheckpoint>;
         const app = createApp({
             setup() {
@@ -213,7 +216,7 @@ describe('useWorkspaceCrashCheckpoint', () => {
             },
         });
         app.mount(document.createElement('div'));
-        const {persistCheckpointNow} = checkpoint;
+        const { persistCheckpointNow } = checkpoint;
         try {
             // The early guard passed. Only the writer sees the disabled state.
             await persistCheckpointNow();
@@ -223,7 +226,7 @@ describe('useWorkspaceCrashCheckpoint', () => {
             enabled.value = true;
             options.activeTabId.value = requireTabId('tab-b');
             await persistCheckpointNow();
-            expect(saveWorkspaceCheckpoint).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({activeTabId: 'tab-b'}));
+            expect(saveWorkspaceCheckpoint).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ activeTabId: 'tab-b' }));
         } finally {
             app.unmount();
             if (originalElectronApi === undefined) {
@@ -265,14 +268,14 @@ describe('useWorkspaceCrashCheckpoint', () => {
         const writeStarted = Promise.withResolvers<void>();
         const finishWrite = Promise.withResolvers<void>();
         const savedLayouts: IWorkspaceCheckpoint['layout'][] = [];
-        const saveWorkspaceCheckpoint = vi.fn(async ({layout}: IWorkspaceCheckpoint) => {
+        const saveWorkspaceCheckpoint = vi.fn(async ({ layout }: IWorkspaceCheckpoint) => {
             writeStarted.resolve();
             await finishWrite.promise;
             savedLayouts.push(layout);
             return true;
         });
         const originalElectronApi = window.electronAPI;
-        window.electronAPI = createElectronPlatformApiFixture({windowTabs: {saveWorkspaceCheckpoint}});
+        window.electronAPI = createElectronPlatformApiFixture({ windowTabs: { saveWorkspaceCheckpoint } });
         let checkpoint!: ReturnType<typeof useWorkspaceCrashCheckpoint>;
         const app = createApp({
             setup() {
@@ -285,7 +288,7 @@ describe('useWorkspaceCrashCheckpoint', () => {
             },
         });
         app.mount(document.createElement('div'));
-        const {persistCheckpointNow} = checkpoint;
+        const { persistCheckpointNow } = checkpoint;
         try {
             // Change the layout between the two nextTick captures, before the writer resumes.
             const first = persistCheckpointNow();
@@ -318,7 +321,7 @@ describe('useWorkspaceCrashCheckpoint write timing', () => {
     function mountCheckpoint(saveWorkspaceCheckpoint: (checkpoint: IWorkspaceCheckpoint) => Promise<boolean>) {
         const options = createSignatureOptions();
         const originalElectronApi = window.electronAPI;
-        window.electronAPI = createElectronPlatformApiFixture({windowTabs: {saveWorkspaceCheckpoint}});
+        window.electronAPI = createElectronPlatformApiFixture({ windowTabs: { saveWorkspaceCheckpoint } });
         let checkpoint!: ReturnType<typeof useWorkspaceCrashCheckpoint>;
         const app = createApp({
             setup() {
@@ -361,7 +364,7 @@ describe('useWorkspaceCrashCheckpoint write timing', () => {
             }
             return true;
         });
-        const {options, dispose} = mountCheckpoint(saveWorkspaceCheckpoint);
+        const { options, dispose } = mountCheckpoint(saveWorkspaceCheckpoint);
         try {
             await settle();
             options.documentSessionsByTabId.value['tab-a'].assign({
@@ -410,7 +413,7 @@ describe('useWorkspaceCrashCheckpoint write timing', () => {
             }
             return true;
         });
-        const {options, checkpoint, dispose} = mountCheckpoint(saveWorkspaceCheckpoint);
+        const { options, checkpoint, dispose } = mountCheckpoint(saveWorkspaceCheckpoint);
         try {
             // The mount's write is in flight. A newer checkpoint queues behind it.
             await firstStarted.promise;
@@ -420,7 +423,7 @@ describe('useWorkspaceCrashCheckpoint write timing', () => {
             failFirst.resolve();
             await expect(replacing).resolves.toBeUndefined();
             expect(saveWorkspaceCheckpoint).toHaveBeenCalledTimes(2);
-            expect(saveWorkspaceCheckpoint.mock.lastCall?.[0]).toEqual(expect.objectContaining({activeTabId: 'tab-b'}));
+            expect(saveWorkspaceCheckpoint.mock.lastCall?.[0]).toEqual(expect.objectContaining({ activeTabId: 'tab-b' }));
 
             await expect(checkpoint.persistCheckpointNow()).rejects.toThrow('still full');
         } finally {

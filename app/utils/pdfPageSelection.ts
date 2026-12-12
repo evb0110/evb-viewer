@@ -1,7 +1,7 @@
-import {uniq} from 'es-toolkit/array';
-import {range as createRange} from 'es-toolkit/math';
-import type {IPdfPageRange} from '@app/types/pdfUi';
-import type {TPageSelection} from '@pdf-core/pdfPageSelection';
+import { uniq } from 'es-toolkit/array';
+import { range as createRange } from 'es-toolkit/math';
+import type { IPdfPageRange } from '@app/types/pdfUi';
+import type { TPageSelection } from '@pdf-core/pdfPageSelection';
 import {
     createExplicitPageSelection as createCompactExplicitPageSelection,
     createRangePageSelection as createCompactRangePageSelection,

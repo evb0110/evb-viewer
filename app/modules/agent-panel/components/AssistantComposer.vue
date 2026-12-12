@@ -15,7 +15,7 @@
             >
                 <button
                     type="button"
-                    :aria-label="t('assistant.previewImage', {name: image.name})"
+                    :aria-label="t('assistant.previewImage', { name: image.name })"
                     @click="emit('preview', images, image.id)"
                     ><img
                         :src="getAssistantImagePreviewUrl(image)"
@@ -23,7 +23,7 @@
                 /></button>
                 <UButton
                     class="remove-image"
-                    :aria-label="t('assistant.removeImageAttachment', {name: image.name})"
+                    :aria-label="t('assistant.removeImageAttachment', { name: image.name })"
                     icon="i-ph-x"
                     size="xs"
                     color="neutral"
@@ -38,7 +38,7 @@
             :aria-label="t('assistant.documentPlaceholder')"
             :placeholder="inputPlaceholder"
             rows="3"
-            :class="{'is-scrollable': scrollable}"
+            :class="{ 'is-scrollable': scrollable }"
             class="composer-input app-scrollbar"
             @input="handleInput"
             @keydown="handleKeydown"
@@ -74,12 +74,12 @@
 </template>
 
 <script setup lang="ts">
-import {useTextareaAutosize} from '@vueuse/core';
-import type {IAssistantInstanceStatus, IAssistantSelection} from '@contracts/assistant';
-import {getAssistantImagePreviewUrl, type TAssistantComposerImage} from '@app/modules/agent-panel/utils/assistantImageAttachments';
+import { useTextareaAutosize } from '@vueuse/core';
+import type { IAssistantInstanceStatus, IAssistantSelection } from '@contracts/assistant';
+import { getAssistantImagePreviewUrl, type TAssistantComposerImage } from '@app/modules/agent-panel/utils/assistantImageAttachments';
 import AssistantProviderModelPicker from '@app/modules/agent-panel/components/AssistantProviderModelPicker.vue';
-import {useTypedI18n} from '@app/composables/useTypedI18n';
-const {modelValue, images, instances, selection, sendDisabledReason, running, interrupting, hasDocument, error} = defineProps<{
+import { useTypedI18n } from '@app/composables/useTypedI18n';
+const { modelValue, images, instances, selection, sendDisabledReason, running, interrupting, hasDocument, error } = defineProps<{
     modelValue: string;
     images: TAssistantComposerImage[];
     instances: IAssistantInstanceStatus[];
@@ -99,10 +99,10 @@ const emit = defineEmits<{
     preview: [images: TAssistantComposerImage[], id: string];
     select: [selection: IAssistantSelection];
 }>();
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 // The prompt grows with its text and scrolls only once it reaches its maximum height.
 const scrollable = ref(false);
-const {textarea: input} = useTextareaAutosize({
+const { textarea: input } = useTextareaAutosize({
     input: computed(() => modelValue),
     onResize: () => {
         scrollable.value = Boolean(input.value && input.value.scrollHeight > input.value.clientHeight);
@@ -149,9 +149,9 @@ function handleKeydown(event: KeyboardEvent) {
     }
 }
 function focus() {
-    input.value?.focus({preventScroll: true});
+    input.value?.focus({ preventScroll: true });
 }
-const picker = ref<{open: () => void} | null>(null);
+const picker = ref<{ open: () => void } | null>(null);
 onMounted(() => {
     if (hasDocument) {
         focus();

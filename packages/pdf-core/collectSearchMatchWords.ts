@@ -1,5 +1,5 @@
-import type {IOcrWord} from '@contracts/shared';
-import {buildOcrTextLayerItemText, isLastOcrWordInLine} from '@contracts/ocrText';
+import type { IOcrWord } from '@contracts/shared';
+import { buildOcrTextLayerItemText, isLastOcrWordInLine } from '@contracts/ocrText';
 
 interface IPageWithSearchWords {
     text?: string;
@@ -13,7 +13,7 @@ interface IIndexedGlyphBox extends IOcrWord {
     endOffset?: number;
 }
 
-type TWordWithGlyphs = IOcrWord & {chars?: IIndexedGlyphBox[]};
+type TWordWithGlyphs = IOcrWord & { chars?: IIndexedGlyphBox[] };
 
 function getGlyphOffset(value: number | undefined, fallback: number): number {
     return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
@@ -247,7 +247,7 @@ function compareSuffixToNeedle(text: string, suffixPos: number, needle: string):
 }
 
 function maxOccurrenceInSuffixIndex(suffixIndex: ISuffixMaxIndex, needle: string): number {
-    const {text, sa, maxTree, treeSize} = suffixIndex;
+    const { text, sa, maxTree, treeSize } = suffixIndex;
     const length = sa.length;
     if (length === 0) {
         return -1;
@@ -309,7 +309,7 @@ function isValidPageGeometry(page: IPageWithSearchWords): page is IPageWithSearc
     pageWidth: number;
     pageHeight: number;
 } {
-    const {pageWidth, pageHeight} = page;
+    const { pageWidth, pageHeight } = page;
     return Boolean(
         page.words &&
         page.words.length > 0 &&
@@ -374,7 +374,7 @@ function findLogicalWordStart(index: ISearchPageWordIndex, needle: string): numb
 }
 
 function ensureWordIndexUpTo(index: ISearchPageWordIndex, endOffset: number) {
-    const {pageWords, words, starts, ends, prefixMaxStarts, prefixMaxEnds} = index;
+    const { pageWords, words, starts, ends, prefixMaxStarts, prefixMaxEnds } = index;
     while (index.nextWordIndex < pageWords.length) {
         const lastMaxStart = prefixMaxStarts.length > 0 ? prefixMaxStarts[prefixMaxStarts.length - 1]! : Number.NEGATIVE_INFINITY;
         if (lastMaxStart >= endOffset) {
@@ -468,7 +468,7 @@ export function collectSearchMatchWordsFromIndex(
         return undefined;
     }
     ensureWordIndexUpTo(index, endOffset);
-    const {words, starts, ends, prefixMaxStarts, prefixMaxEnds} = index;
+    const { words, starts, ends, prefixMaxStarts, prefixMaxEnds } = index;
     const stopIndex = lowerBoundOffset(prefixMaxStarts, endOffset, words.length);
     const firstIndex = upperBoundOffset(prefixMaxEnds, startOffset, stopIndex);
     const matchWords: IOcrWord[] = [];

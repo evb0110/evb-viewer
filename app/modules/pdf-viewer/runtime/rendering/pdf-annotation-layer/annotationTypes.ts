@@ -1,5 +1,5 @@
-import type {IPdfAnnotation, IPdfPage, IPdfViewport} from '@app/types/pdfDocument';
-import type {IPdfLinkService} from '@app/types/pdfLinkService';
+import type { IPdfAnnotation, IPdfPage, IPdfViewport } from '@app/types/pdfDocument';
+import type { IPdfLinkService } from '@app/types/pdfLinkService';
 
 /**
  * PDF ISO 32000-1 annotation type identifiers aligned with EVB's structural
@@ -84,7 +84,8 @@ export type TAnnotationElementKind =
     | 'widget'
     | 'unknown';
 
-export type TAnnotationColorValue = string | readonly number[] | ArrayLike<number> | {readonly [index: number]: number} | null | undefined;
+export type TAnnotationColorValue =
+    string | readonly number[] | ArrayLike<number> | { readonly [index: number]: number } | null | undefined;
 
 export interface IPdfAnnotationBorderStyle {
     readonly width?: number | undefined;

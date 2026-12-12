@@ -1,8 +1,8 @@
-import {afterEach, describe, expect, it, onTestFinished, vi} from 'vitest';
-import {reactive} from 'vue';
-import type {IScanCleanupPageOverride} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import {createScanCleanupPageOverride} from '@contracts/scan-cleanup/scanCleanupPageOverrides';
-import {DEFAULT_SCAN_CLEANUP_PREFERENCES, toPlainScanCleanupOptions} from '@contracts/scan-cleanup/scanCleanupSettings';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { reactive } from 'vue';
+import type { IScanCleanupPageOverride } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import { createScanCleanupPageOverride } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
+import { DEFAULT_SCAN_CLEANUP_PREFERENCES, toPlainScanCleanupOptions } from '@contracts/scan-cleanup/scanCleanupSettings';
 import {
     adoptScanCleanupDocumentKey,
     copyScanCleanupDocumentPreferences,
@@ -42,8 +42,8 @@ describe('scan cleanup preferences', () => {
         const source = {
             updatedAt: 1,
             outputMode: 'grayscale',
-            overrides: {'1': createScanCleanupPageOverride({outputModeOverride: 'color'})},
-            pageOverrideDefaults: createScanCleanupPageOverride({rotationDegrees: 90}),
+            overrides: { '1': createScanCleanupPageOverride({ outputModeOverride: 'color' }) },
+            pageOverrideDefaults: createScanCleanupPageOverride({ rotationDegrees: 90 }),
             marginsMm: {
                 leftMm: 1,
                 topMm: 2,
@@ -61,7 +61,7 @@ describe('scan cleanup preferences', () => {
         const working = {
             updatedAt: 2,
             outputMode: 'bw',
-            overrides: {'2': createScanCleanupPageOverride({rotationDegrees: 180})},
+            overrides: { '2': createScanCleanupPageOverride({ rotationDegrees: 180 }) },
         };
         const existing = {
             updatedAt: 3,
@@ -101,7 +101,7 @@ describe('scan cleanup preferences', () => {
         });
         // An intentionally reset first entry still wins over the fallback.
         await copyScanCleanupDocumentPreferences(['reset', 'working'], 'reset-saved', storage);
-        expect(entries()['reset-saved']).toEqual({updatedAt: now});
+        expect(entries()['reset-saved']).toEqual({ updatedAt: now });
 
         const before = storage.get(storageKey);
         await copyScanCleanupDocumentPreferences(['source', 'working'], 'existing', storage);
@@ -173,7 +173,7 @@ describe('scan cleanup preferences', () => {
     it('migrates the legacy scalar preference to four equal margins', () => {
         const storage = memoryStorage();
         const legacyMarginKey = `margin${'Mm'}`;
-        storage.set('evb.scanCleanup.settings.v1', JSON.stringify({[legacyMarginKey]: 12}));
+        storage.set('evb.scanCleanup.settings.v1', JSON.stringify({ [legacyMarginKey]: 12 }));
 
         expect(loadScanCleanupPreferences(storage).marginsMm).toEqual({
             leftMm: 12,
@@ -321,11 +321,11 @@ describe('scan cleanup preferences', () => {
                 rightMm: 3,
                 bottomMm: 4,
             },
-            placementOverrides: {left: 'bottom-right'},
+            placementOverrides: { left: 'bottom-right' },
         } satisfies Required<IScanCleanupPageOverride>;
         const expected = createScanCleanupPageOverride(fullyPopulatedFields);
 
-        await saveScanCleanupDocumentPreferences('document-all-fields', {overrides: {'1': expected}}, storage);
+        await saveScanCleanupDocumentPreferences('document-all-fields', { overrides: { '1': expected } }, storage);
         const restored = loadScanCleanupDocumentOverrides('document-all-fields', storage)['1'];
 
         expect(restored).toEqual(expected);
@@ -488,7 +488,7 @@ describe('scan cleanup preferences', () => {
         const legacyKey = '/docs/book.pdf';
         const sourceSha256 = 'a'.repeat(64);
         await saveScanCleanupDocumentOutputMode(legacyKey, 'grayscale', storage);
-        await saveScanCleanupDocumentOverrides(legacyKey, {'2': createScanCleanupPageOverride({rotationDegrees: 90})}, storage);
+        await saveScanCleanupDocumentOverrides(legacyKey, { '2': createScanCleanupPageOverride({ rotationDegrees: 90 }) }, storage);
         const refusedStorage: IScanCleanupPreferenceStorage = {
             get: storage.get,
             set: () => false,
@@ -521,7 +521,7 @@ describe('scan cleanup preferences', () => {
             },
             storage,
         );
-        expect(loadScanCleanupDocumentOverrides('document-a', storage)['2']).toMatchObject({rotationDegrees: 90});
+        expect(loadScanCleanupDocumentOverrides('document-a', storage)['2']).toMatchObject({ rotationDegrees: 90 });
         expect(loadScanCleanupDocumentOverrides('document-b', storage)).toEqual({});
         await resetScanCleanupDocumentOverrides('document-a', storage);
         expect(loadScanCleanupDocumentOverrides('document-a', storage)).toEqual({});

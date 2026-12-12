@@ -1,9 +1,9 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {mkdtempSync, renameSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type * as Fs from 'node:fs';
-import {DEFAULT_SETTINGS} from '@contracts/settings';
+import { DEFAULT_SETTINGS } from '@contracts/settings';
 
 const mocks = vi.hoisted(() => ({
     loadSettings: vi.fn(),
@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
     userDataPath: '/diagnostics-user-data',
 }));
 
-vi.mock('electron', () => ({app: {getPath: () => mocks.userDataPath}}));
+vi.mock('electron', () => ({ app: { getPath: () => mocks.userDataPath } }));
 vi.mock('node:fs', async (importOriginal) => {
     const actual = await importOriginal<typeof Fs>();
     return {
@@ -21,7 +21,7 @@ vi.mock('node:fs', async (importOriginal) => {
             mocks.useRealReadFileSync ? actual.readFileSync(...args) : mocks.readFileSync(...args),
     };
 });
-vi.mock('@electron/settings', () => ({loadSettings: mocks.loadSettings}));
+vi.mock('@electron/settings', () => ({ loadSettings: mocks.loadSettings }));
 
 function settingsPayload(preference: unknown = 'granted') {
     return JSON.stringify({
@@ -40,7 +40,7 @@ describe('synchronous diagnostics preference reader', () => {
     });
 
     it('reads a granted preference directly from the user-data settings file', async () => {
-        const {readDiagnosticsPreferenceSync} = await import('@electron/features/diagnostics/readDiagnosticsPreferenceSync');
+        const { readDiagnosticsPreferenceSync } = await import('@electron/features/diagnostics/readDiagnosticsPreferenceSync');
 
         expect(readDiagnosticsPreferenceSync()).toBe('granted');
         expect(mocks.readFileSync).toHaveBeenCalledWith(join(mocks.userDataPath, 'settings.json'), 'utf-8');
@@ -60,7 +60,7 @@ describe('synchronous diagnostics preference reader', () => {
         ],
     ])('fails closed for %s', async (_caseName, read) => {
         mocks.readFileSync.mockImplementation(read);
-        const {readDiagnosticsPreferenceSync} = await import('@electron/features/diagnostics/readDiagnosticsPreferenceSync');
+        const { readDiagnosticsPreferenceSync } = await import('@electron/features/diagnostics/readDiagnosticsPreferenceSync');
 
         expect(readDiagnosticsPreferenceSync()).toBe('unknown');
     });
@@ -74,7 +74,7 @@ describe('synchronous diagnostics preference reader', () => {
                 futureExtensionKey: 'kept',
             }),
         );
-        const {readCompleteSettingsSync} = await import('@electron/features/diagnostics/readDiagnosticsPreferenceSync');
+        const { readCompleteSettingsSync } = await import('@electron/features/diagnostics/readDiagnosticsPreferenceSync');
 
         const parsed = readCompleteSettingsSync() as Record<string, unknown> | null;
         expect(parsed).not.toBeNull();
@@ -91,7 +91,7 @@ describe('synchronous diagnostics preference reader', () => {
                 clientDiagnosticsPreference: 'granted',
             }),
         );
-        const {readCompleteSettingsSync, readDiagnosticsPreferenceSync} =
+        const { readCompleteSettingsSync, readDiagnosticsPreferenceSync } =
             await import('@electron/features/diagnostics/readDiagnosticsPreferenceSync');
 
         expect(readDiagnosticsPreferenceSync()).toBe('granted');
@@ -131,7 +131,7 @@ describe('synchronous diagnostics preference reader', () => {
             const settingsPath = join(tempDir, 'settings.json');
             writeFileSync(settingsPath, settingsPayload('granted'), 'utf-8');
 
-            const {isStartupSettingsSnapshotCurrent, readCompleteSettingsSync, readStartupSettingsSnapshotSync} =
+            const { isStartupSettingsSnapshotCurrent, readCompleteSettingsSync, readStartupSettingsSnapshotSync } =
                 await import('@electron/features/diagnostics/readDiagnosticsPreferenceSync');
 
             const snapshot = readStartupSettingsSnapshotSync();
@@ -147,7 +147,7 @@ describe('synchronous diagnostics preference reader', () => {
             expect(isStartupSettingsSnapshotCurrent(snapshot!)).toBe(false);
             expect(readCompleteSettingsSync()?.clientDiagnosticsPreference).toBe('denied');
         } finally {
-            rmSync(tempDir, {force: true, recursive: true});
+            rmSync(tempDir, { force: true, recursive: true });
         }
     });
 });

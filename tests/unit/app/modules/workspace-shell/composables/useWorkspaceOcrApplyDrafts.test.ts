@@ -1,29 +1,29 @@
-import type {IPdfBookmarkEntry} from '@contracts/pdfBookmarkEntry';
-import type {IPdfSourceJob, TPdfDocumentAnnotations} from '@app/modules/pdf-viewer/public';
-import type {IOcrSearchablePdfResult} from '@app/utils/ocr/ocrTypes';
-import {afterEach, describe, expect, it, vi} from 'vitest';
-import {effectScope, ref} from 'vue';
-import {createStaleRevisionError} from '@contracts/documentMutationErrors';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken, type IDocumentRevisionInfo} from '@contracts/documentRevision';
-import {requireRequestId} from '@contracts/shared';
-import {requireEpochMs} from '@contracts/timestamps';
-import {requirePageIndex} from '@contracts/pageNumbers';
-import {useMetadataSession} from '@app/modules/workspace-shell/composables/useMetadataSession';
-import {cast} from '@tests/helpers/cast';
+import type { IPdfBookmarkEntry } from '@contracts/pdfBookmarkEntry';
+import type { IPdfSourceJob, TPdfDocumentAnnotations } from '@app/modules/pdf-viewer/public';
+import type { IOcrSearchablePdfResult } from '@app/utils/ocr/ocrTypes';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { effectScope, ref } from 'vue';
+import { createStaleRevisionError } from '@contracts/documentMutationErrors';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken, type IDocumentRevisionInfo } from '@contracts/documentRevision';
+import { requireRequestId } from '@contracts/shared';
+import { requireEpochMs } from '@contracts/timestamps';
+import { requirePageIndex } from '@contracts/pageNumbers';
+import { useMetadataSession } from '@app/modules/workspace-shell/composables/useMetadataSession';
+import { cast } from '@tests/helpers/cast';
 
 const SOURCE = requireDocumentRef('/tmp/ocr-source.pdf');
 const OCR_REVISION = requireDocumentRevisionToken('revision-ocr');
 
 const mocks = vi.hoisted(() => ({
     applyResult: null as null | ((payload: unknown) => Promise<boolean>),
-    acknowledgeResultFile: vi.fn(async () => ({cleaned: true})),
+    acknowledgeResultFile: vi.fn(async () => ({ cleaned: true })),
     replaceWorkingCopyFromPath: vi.fn(async () => undefined),
 }));
 
-vi.mock('@app/composables/useTypedI18n', () => ({useTypedI18n: () => ({t: (key: string) => key})}));
+vi.mock('@app/composables/useTypedI18n', () => ({ useTypedI18n: () => ({ t: (key: string) => key }) }));
 vi.mock('@app/composables/useFailureToast', () => ({
-    useFailureToast: () => ({presentNoticeToast: vi.fn(), presentFailureToast: vi.fn()}),
+    useFailureToast: () => ({ presentNoticeToast: vi.fn(), presentFailureToast: vi.fn() }),
 }));
 vi.mock('@app/utils/platformDocuments', () => ({
     getDocumentFilesCapability: () => ({
@@ -39,22 +39,22 @@ vi.mock('@app/utils/platformDocuments', () => ({
         replaceWorkingCopyFromPath: mocks.replaceWorkingCopyFromPath,
     }),
 }));
-vi.mock('@app/utils/getOcrCapability', () => ({getOcrCapability: () => ({acknowledgeResultFile: mocks.acknowledgeResultFile})}));
-vi.mock('@app/utils/getSearchCapability', () => ({getSearchCapability: () => ({warmIndex: async () => undefined})}));
+vi.mock('@app/utils/getOcrCapability', () => ({ getOcrCapability: () => ({ acknowledgeResultFile: mocks.acknowledgeResultFile }) }));
+vi.mock('@app/utils/getSearchCapability', () => ({ getSearchCapability: () => ({ warmIndex: async () => undefined }) }));
 // The presenter hands the document's apply to the run; this test applies a result as it would.
 vi.mock('@app/modules/ocr-panel/public/runtime', () => ({
-    useOcrPopupPresenter: (options: {applyResult: (payload: unknown) => Promise<boolean>}) => {
+    useOcrPopupPresenter: (options: { applyResult: (payload: unknown) => Promise<boolean> }) => {
         mocks.applyResult = options.applyResult;
         return {};
     },
 }));
-vi.stubGlobal('useToast', () => ({add: vi.fn(), remove: vi.fn()}));
+vi.stubGlobal('useToast', () => ({ add: vi.fn(), remove: vi.fn() }));
 
-const {useWorkspaceDocumentLifecycleEffects} =
+const { useWorkspaceDocumentLifecycleEffects } =
     await import('@app/modules/workspace-shell/composables/useWorkspaceDocumentLifecycleEffects');
 
 function createBookmark(title: string): IPdfBookmarkEntry {
-    return {title, pageIndex: requirePageIndex(0), namedDest: null, bold: false, italic: false, color: null, items: []};
+    return { title, pageIndex: requirePageIndex(0), namedDest: null, bold: false, italic: false, color: null, items: [] };
 }
 
 afterEach(() => {
@@ -74,9 +74,9 @@ describe('OCR apply and the edits made during the run', () => {
         const leaseKinds: string[] = [];
         // The reload opens the searchable PDF, whose own outline and labels are the file's, not the reader's edits.
         const reloadWorkingCopyIntoHistory = vi.fn(async () => {
-            metadata.bookmarkState.handleBookmarksChange({bookmarks: [], dirty: false});
+            metadata.bookmarkState.handleBookmarksChange({ bookmarks: [], dirty: false });
             await metadata.pageLabelState.syncPageLabelsFromDocument(null);
-            return cast<IPdfSourceJob>({finished: Promise.resolve({status: 'presented'})});
+            return cast<IPdfSourceJob>({ finished: Promise.resolve({ status: 'presented' }) });
         });
         scope.run(() =>
             useWorkspaceDocumentLifecycleEffects({
@@ -84,7 +84,10 @@ describe('OCR apply and the edits made during the run', () => {
                 metadata,
                 documentRevisionInfo: ref<IDocumentRevisionInfo | null>(null),
                 documentRevisionToken: ref(requireDocumentRevisionToken('revision-before-ocr')),
-                views: {viewPorts: ref(new Map()), prepareReload: () => ({promise: Promise.resolve(undefined), cancel: () => undefined})},
+                views: {
+                    viewPorts: ref(new Map()),
+                    prepareReload: () => ({ promise: Promise.resolve(undefined), cancel: () => undefined }),
+                },
                 pdfSrc: ref(null),
                 totalPages: ref(1),
                 workingCopyPath,
@@ -123,18 +126,18 @@ describe('OCR apply and the edits made during the run', () => {
             sourceDocumentRevisionToken: requireDocumentRevisionToken('revision-before-ocr'),
             requiresCleanupAck: true,
         };
-        const apply = () => mocks.applyResult!({...result, sourceWorkingCopyPath: SOURCE, sourcePageToRestore: 1});
-        return {scope, metadata, leaseKinds, reloadWorkingCopyIntoHistory, result, apply};
+        const apply = () => mocks.applyResult!({ ...result, sourceWorkingCopyPath: SOURCE, sourcePageToRestore: 1 });
+        return { scope, metadata, leaseKinds, reloadWorkingCopyIntoHistory, result, apply };
     }
 
     it.each(['draft write', 'stale revision'])('releases the staged OCR result once after a failed %s', async (failure) => {
-        const {scope, result, apply} = setup(async () => {
+        const { scope, result, apply } = setup(async () => {
             if (failure === 'draft write') {
                 throw new Error('Document drafts could not be stored for the current revision');
             }
         });
         if (failure === 'stale revision') {
-            mocks.replaceWorkingCopyFromPath.mockRejectedValueOnce(createStaleRevisionError({documentRef: SOURCE}));
+            mocks.replaceWorkingCopyFromPath.mockRejectedValueOnce(createStaleRevisionError({ documentRef: SOURCE }));
         }
         try {
             await expect(apply()).resolves.toBe(false);
@@ -150,12 +153,12 @@ describe('OCR apply and the edits made during the run', () => {
     });
 
     it('keeps a bookmark and page-label edit made while OCR ran through applying the searchable PDF', async () => {
-        const {scope, metadata, leaseKinds, reloadWorkingCopyIntoHistory, result, apply} = setup();
+        const { scope, metadata, leaseKinds, reloadWorkingCopyIntoHistory, result, apply } = setup();
         try {
             // Edits the reader made while recognition ran: the lock leaves drafts open, only commits wait.
             const bookmark = createBookmark('Added during OCR');
-            metadata.bookmarkState.handleBookmarksChange({bookmarks: [bookmark], dirty: true});
-            metadata.pageLabelState.handlePageLabelRangesUpdate([{startPage: 1, style: 'r', prefix: '', startNumber: 1}]);
+            metadata.bookmarkState.handleBookmarksChange({ bookmarks: [bookmark], dirty: true });
+            metadata.pageLabelState.handlePageLabelRangesUpdate([{ startPage: 1, style: 'r', prefix: '', startNumber: 1 }]);
 
             await expect(apply()).resolves.toBe(true);
             expect(mocks.acknowledgeResultFile).toHaveBeenCalledOnce();

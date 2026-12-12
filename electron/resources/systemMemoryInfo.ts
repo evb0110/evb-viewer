@@ -1,4 +1,4 @@
-import type {ISystemMemoryInfo} from '@contracts/systemPlatformFeature';
+import type { ISystemMemoryInfo } from '@contracts/systemPlatformFeature';
 
 export interface IElectronSystemMemoryInfo {
     available?: number | undefined;

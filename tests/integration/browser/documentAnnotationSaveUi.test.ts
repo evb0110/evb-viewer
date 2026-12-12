@@ -1,9 +1,9 @@
-import {createHash} from 'node:crypto';
-import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {PDFDocument, PDFArray, PDFDict, PDFName, PDFString, PDFHexString, StandardFonts} from 'pdf-lib';
-import {freeTextAppearanceFixture} from '@tests/helpers/freeTextAppearanceFixture';
-import {describe, expect, it} from 'vitest';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { PDFDocument, PDFArray, PDFDict, PDFName, PDFString, PDFHexString, StandardFonts } from 'pdf-lib';
+import { freeTextAppearanceFixture } from '@tests/helpers/freeTextAppearanceFixture';
+import { describe, expect, it } from 'vitest';
 import {
     openPdfFromChooser,
     readDownloadBytes,
@@ -16,7 +16,7 @@ import {
 
 describe('browser document lifecycle UI', () => {
     it('paints the saved FreeText background and lettering on the first page shown after Save As', async () => {
-        const page = await lifecycle.browser.newPage({viewport: {width: 900, height: 672}});
+        const page = await lifecycle.browser.newPage({ viewport: { width: 900, height: 672 } });
         const problems = collectConsoleProblems(page);
         try {
             await openPdfFromChooser(page, {
@@ -25,8 +25,8 @@ describe('browser document lifecycle UI', () => {
                 buffer: freeTextAppearanceFixture(),
             });
             await settleActiveOpen(page);
-            await page.getByRole('button', {name: 'Toggle Sidebar', exact: true}).click();
-            await page.getByRole('tab', {name: /Annotations/u}).click();
+            await page.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();
+            await page.getByRole('tab', { name: /Annotations/u }).click();
             await page.locator('.notes-panel [data-tool="select"]').click();
             await page.locator('.pdf-annotation-editor-text-box').dblclick();
             const editor = page.locator('.pdf-annotation-editor-text-box__editor');
@@ -34,11 +34,11 @@ describe('browser document lifecycle UI', () => {
             const replacement = 'Core61 edited text';
             await page.keyboard.insertText(replacement);
             await editor.press('ControlOrMeta+Enter');
-            await editor.waitFor({state: 'hidden'});
+            await editor.waitFor({ state: 'hidden' });
 
             const download = page.waitForEvent('download');
-            await page.getByRole('button', {name: 'Save options', exact: true}).click();
-            await page.getByRole('menuitem', {name: /^Save As/u}).click();
+            await page.getByRole('button', { name: 'Save options', exact: true }).click();
+            await page.getByRole('menuitem', { name: /^Save As/u }).click();
             const saved = await PDFDocument.load(await readDownloadBytes(await download));
             const annotation = saved.getPage(0).node.lookup(PDFName.of('Annots'), PDFArray).lookup(0, PDFDict);
             expect(annotation.lookupMaybe(PDFName.of('Contents'), PDFString, PDFHexString)?.decodeText()).toBe(replacement);
@@ -50,7 +50,7 @@ describe('browser document lifecycle UI', () => {
                 // Inset the annotation's [100, 600, 400, 640] rectangle on its 600 by 800 pt page.
                 const x = node.width / 600;
                 const y = node.height / 800;
-                const {data} = node.getContext('2d')!.getImageData(104 * x, 164 * y, 292 * x, 32 * y);
+                const { data } = node.getContext('2d')!.getImageData(104 * x, 164 * y, 292 * x, 32 * y);
                 let black = 0;
                 let white = 0;
                 for (let i = 0; i < data.length; i += 4) {
@@ -60,7 +60,7 @@ describe('browser document lifecycle UI', () => {
                         white += 1;
                     }
                 }
-                return {black, white, pixels: data.length / 4};
+                return { black, white, pixels: data.length / 4 };
             });
             expect(ink.black).toBeGreaterThan(ink.pixels * 0.8);
             expect(ink.white).toBeGreaterThan(20);
@@ -90,7 +90,7 @@ describe('browser document lifecycle UI', () => {
             );
             const original = 'Editable interoperability text';
             const replacement = 'Replacement survives text-layer publication';
-            const textBox = page.locator('.pdf-annotation-editor-text-box').filter({hasText: original}).first();
+            const textBox = page.locator('.pdf-annotation-editor-text-box').filter({ hasText: original }).first();
             await textBox.waitFor({
                 state: 'visible',
                 timeout: 30_000,
@@ -111,10 +111,10 @@ describe('browser document lifecycle UI', () => {
                     exact: true,
                 })
                 .click();
-            await page.getByRole('menuitem', {name: /^Save As/u}).click();
+            await page.getByRole('menuitem', { name: /^Save As/u }).click();
             const saved = await PDFDocument.load(await readDownloadBytes(await download));
             const annots = saved.getPage(0).node.lookup(PDFName.of('Annots'), PDFArray);
-            const contents = Array.from({length: annots.size()}, (_, index) =>
+            const contents = Array.from({ length: annots.size() }, (_, index) =>
                 annots.lookup(index, PDFDict).lookupMaybe(PDFName.of('Contents'), PDFString, PDFHexString)?.decodeText(),
             );
             expect.soft(selectedAfterPublication).toBe(original);
@@ -141,7 +141,7 @@ describe('browser document lifecycle UI', () => {
         }
         const source = Buffer.from(await pdf.save());
         const evidenceDir = resolve(process.cwd(), `.devkit/lane-b/core/w02/app-${process.pid}`);
-        mkdirSync(evidenceDir, {recursive: true});
+        mkdirSync(evidenceDir, { recursive: true });
         writeFileSync(resolve(evidenceDir, 'source.pdf'), source);
         const observations: unknown[] = [];
         const context = await lifecycle.browser.newContext({
@@ -159,7 +159,7 @@ describe('browser document lifecycle UI', () => {
                 mimeType: 'application/pdf',
                 buffer: source,
             });
-            await page.locator('.page_container--rendered canvas').first().waitFor({state: 'visible'});
+            await page.locator('.page_container--rendered canvas').first().waitFor({ state: 'visible' });
             await page
                 .getByRole('button', {
                     name: 'Place a sticky note on the page.',
@@ -206,7 +206,7 @@ describe('browser document lifecycle UI', () => {
                         initial = recovery;
                         return true;
                     },
-                    {timeout: 15_000},
+                    { timeout: 15_000 },
                 )
                 .toBe(true);
             const initialHash = createHash('sha256').update(Uint8Array.from(initial!.bytes)).digest('hex');
@@ -225,9 +225,9 @@ describe('browser document lifecycle UI', () => {
                 await pageInput.press('Enter');
                 await page
                     .locator(`.page_container[data-page="${String(number)}"] .textLayer`)
-                    .filter({hasText: `Recovery reading page ${String(number)}`})
-                    .waitFor({state: 'visible'});
-                await expect.poll(async () => (await readRecovery()).tab?.currentPage, {timeout: 15_000}).toBe(number);
+                    .filter({ hasText: `Recovery reading page ${String(number)}` })
+                    .waitFor({ state: 'visible' });
+                await expect.poll(async () => (await readRecovery()).tab?.currentPage, { timeout: 15_000 }).toBe(number);
                 const recovery = await readRecovery();
                 const hash = createHash('sha256').update(Uint8Array.from(recovery.bytes)).digest('hex');
                 observations.push({
@@ -251,7 +251,7 @@ describe('browser document lifecycle UI', () => {
                 .click();
             const draft = 'Protected newer draft after reading';
             await input.fill(draft);
-            await expect.poll(async () => Array.from((await readRecovery()).notes), {timeout: 15_000}).toContain(draft);
+            await expect.poll(async () => Array.from((await readRecovery()).notes), { timeout: 15_000 }).toContain(draft);
             // The draft joins the same document's recovery: no new copy of its bytes.
             const edited = await readRecovery();
             expect(edited.tab?.workingCopyRef).toBe(initial!.tab?.workingCopyRef);
@@ -260,9 +260,9 @@ describe('browser document lifecycle UI', () => {
                 ref: edited.tab?.workingCopyRef,
                 drafts: edited.tab?.annotationRecovery?.payload?.drafts,
             });
-            await page.reload({waitUntil: 'domcontentloaded'});
+            await page.reload({ waitUntil: 'domcontentloaded' });
             await waitForOpenFileReady(page);
-            await page.locator('.page_container--rendered canvas').first().waitFor({state: 'visible'});
+            await page.locator('.page_container--rendered canvas').first().waitFor({ state: 'visible' });
             await page
                 .getByRole('button', {
                     name: 'Open Note',
@@ -283,13 +283,13 @@ describe('browser document lifecycle UI', () => {
                     exact: true,
                 })
                 .click();
-            await page.getByRole('menuitem', {name: /^Save As/u}).click();
+            await page.getByRole('menuitem', { name: /^Save As/u }).click();
             const savedPath = resolve(evidenceDir, 'restored.pdf');
             await (await download).saveAs(savedPath);
             const saved = await PDFDocument.load(readFileSync(savedPath));
             expect(saved.getPageCount()).toBe(3);
             const annots = saved.getPage(0).node.lookup(PDFName.of('Annots'), PDFArray);
-            const texts = Array.from({length: annots.size()}, (_, index) =>
+            const texts = Array.from({ length: annots.size() }, (_, index) =>
                 annots.lookup(index, PDFDict).lookupMaybe(PDFName.of('Contents'), PDFString, PDFHexString)?.decodeText(),
             );
             expect(texts).toContain(draft);

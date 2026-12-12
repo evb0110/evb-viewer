@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import type {IClassifyPageImagesReport, IInspectPdfOptimizeReport, IOverlayTextInstructions} from '@contracts/browserPageOpsWriters';
+import type { IClassifyPageImagesReport, IInspectPdfOptimizeReport, IOverlayTextInstructions } from '@contracts/browserPageOpsWriters';
 import type {
     IRecompressImagesInstructions,
     ISplitPagesInstructions,
@@ -7,28 +7,28 @@ import type {
     REPLACE_PAGE_IMAGES_REPORT_SCHEMA,
     SCAN_CLEANUP_PAGE_OPS_REPORT_SCHEMA,
 } from '@contracts/browserPageOpsWriters';
-import type {IPageGeometry} from '@contracts/decodePageGeometry';
+import type { IPageGeometry } from '@contracts/decodePageGeometry';
 import type {
     IPdfNativeMutationSet,
     IPdfNativePlacedImage,
     IPdfNativeTextBoxAppearanceMetadata,
     IPdfNativeTextBoxAppearanceRequest,
 } from '@contracts/electronApiDocuments';
-import type {TNativeErrorCode} from '@contracts/nativeErrors';
-import type {IPdfNativeMutationContinuation, IPdfNativePlacedImageNativeToolPayload} from '@contracts/nativePdfMutations';
-import type {TPdfAppendAdmission} from '@contracts/pdfAppendAdmission';
-import type {PDF_OCR_TEXT_VISIBILITY_REPORT_SCHEMA} from '@contracts/pdfOcrTextVisibility';
-import type {TPdfPageDisplayList} from '@contracts/pdfPageDisplayList';
-import type {TPdfPageImageRequest, TPdfPageImageResult} from '@contracts/pdfPageImage';
-import type {TPdfViewerData, TPdfViewerQuery} from '@contracts/pdfViewerData';
+import type { TNativeErrorCode } from '@contracts/nativeErrors';
+import type { IPdfNativeMutationContinuation, IPdfNativePlacedImageNativeToolPayload } from '@contracts/nativePdfMutations';
+import type { TPdfAppendAdmission } from '@contracts/pdfAppendAdmission';
+import type { PDF_OCR_TEXT_VISIBILITY_REPORT_SCHEMA } from '@contracts/pdfOcrTextVisibility';
+import type { TPdfPageDisplayList } from '@contracts/pdfPageDisplayList';
+import type { TPdfPageImageRequest, TPdfPageImageResult } from '@contracts/pdfPageImage';
+import type { TPdfViewerData, TPdfViewerQuery } from '@contracts/pdfViewerData';
 import type {
     IPdfConformanceFactsWire,
     IPdfPrintLayoutReportWire,
     TPdfDecryptOutcomeWire,
     TPdfNativeSaveReportWire,
 } from '@contracts/pdfPageOpsWire.generated';
-import type {ICropMargins} from '@contracts/shared';
-import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
+import type { ICropMargins } from '@contracts/shared';
+import type { IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
 
 /**
  * Typed Desktop PageOps requests. Each kind names one existing guest operation
@@ -40,7 +40,7 @@ import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
 
 /** Which pages a Scan Cleanup inspection reads, in the compact form the guest takes. */
 export type TScanCleanupInspectSelector =
-    {kind: 'all'} | {kind: 'pages'; pages: readonly number[]} | {kind: 'range'; first: number; last: number};
+    { kind: 'all' } | { kind: 'pages'; pages: readonly number[] } | { kind: 'range'; first: number; last: number };
 
 /** One page of the Desktop OCR text layer: the page and the serialized structured layer file it gets. */
 export interface IDesktopOcrTextLayerPage {
@@ -67,7 +67,7 @@ export interface IScanCleanupRasterInstructions {
     renderBox: 'cropBox' | 'mediaBox';
     includeAnnotations?: boolean;
     nativeSamplesOnly?: boolean;
-    slice?: {x: number; y: number; width: number; height: number};
+    slice?: { x: number; y: number; width: number; height: number };
     maxPixels: number;
 }
 
@@ -134,36 +134,36 @@ export const PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES = 1024 * 1024;
 export const PDF_PAGE_IMAGE_MAX_REPORT_BYTES = 64 * 1024;
 
 export interface IDesktopPageOpsRequestMap {
-    pageGeometry: IInput & {pageNumber: number};
-    readPageDisplayList: IInput & {pageNumber: number};
-    decodePageImage: IInput & {request: TPdfPageImageRequest};
-    readViewerData: IInput & {query: TPdfViewerQuery};
+    pageGeometry: IInput & { pageNumber: number };
+    readPageDisplayList: IInput & { pageNumber: number };
+    decodePageImage: IInput & { request: TPdfPageImageRequest };
+    readViewerData: IInput & { query: TPdfViewerQuery };
     readCatalog: IInput;
     /** A bounded bookmark mutation chunk whose targets the catalog reader resolves. */
-    readCatalogWithMutations: IInput & {mutations: TDesktopPageOpsMutations};
-    conformance: IInput & {strict?: boolean; withMarkers?: boolean};
+    readCatalogWithMutations: IInput & { mutations: TDesktopPageOpsMutations };
+    conformance: IInput & { strict?: boolean; withMarkers?: boolean };
     conformanceMarkers: IInput;
     appendAdmission: IInput;
-    pageSizes: IInputOutput & {metadataOnly?: boolean};
+    pageSizes: IInputOutput & { metadataOnly?: boolean };
     annotationNameIndex: IInputOutput;
     embeddedShapeIndex: IInputOutput;
-    parseAnnotations: IInputOutput & {modifiedAt: string; pages?: readonly number[]};
+    parseAnnotations: IInputOutput & { modifiedAt: string; pages?: readonly number[] };
     ocrTextVisibility: IInput &
         IPageSelection & {
             stripEvbOcrIncrement?: boolean;
             withEvbOcrText?: boolean;
             sessionId?: number;
         };
-    closeOcrTextVisibilitySession: {sessionId: number};
-    classifyPageImages: IInput & {pages?: readonly number[]};
+    closeOcrTextVisibilitySession: { sessionId: number };
+    classifyPageImages: IInput & { pages?: readonly number[] };
     inspectPdfOptimize: IInput;
-    inspectScanCleanupPdf: IInput & {selector: TScanCleanupInspectSelector; sessionId?: number};
-    closeScanCleanupSession: {sessionId: number};
+    inspectScanCleanupPdf: IInput & { selector: TScanCleanupInspectSelector; sessionId?: number };
+    closeScanCleanupSession: { sessionId: number };
     deletePages: IInputOutput & IPageSelection;
     extractPages: IInputOutput & IPageSelection;
     reorderPages: IInputOutput & IPageSelection;
-    insertPages: IInputOutput & {sourcePaths: readonly [string]; afterPage: number};
-    mergePages: IInputOutput & {sourcePaths: readonly string[]};
+    insertPages: IInputOutput & { sourcePaths: readonly [string]; afterPage: number };
+    mergePages: IInputOutput & { sourcePaths: readonly string[] };
     saveMutations: IInputOutput & {
         mutations: TDesktopPageOpsMutations;
         modifiedAt: string;
@@ -171,22 +171,22 @@ export interface IDesktopPageOpsRequestMap {
         /** `in-place` appends onto `inputPath` (which must equal `outputPath`); `staged` writes a sibling and renames. */
         mode: 'staged' | 'in-place';
     };
-    crop: IInputOutput & IPageSelection & {margins: Omit<ICropMargins, 'physical'>; physical?: boolean};
+    crop: IInputOutput & IPageSelection & { margins: Omit<ICropMargins, 'physical'>; physical?: boolean };
     removeCrop: IInputOutput & IPageSelection;
     repairPageTree: IInputOutput;
     /**
      * The password's exact bytes. The worker client transfers its own copy to
      * the worker and both sides zero their copies when the request settles.
      */
-    decrypt: IInputOutput & {passwordBytes?: Uint8Array};
-    ocrTextLayer: IInputOutput & {instructions: {pages: readonly IDesktopOcrTextLayerPage[]}};
-    replacePageImages: IInputOutput & {instructions: IDesktopReplacePageImagesInstructions};
-    recompressImages: IInputOutput & {instructions: IRecompressImagesInstructions};
-    splitPages: IInputOutput & {instructions: ISplitPagesInstructions};
-    overlayText: IInputOutput & {sourcePath: string; instructions: IOverlayTextInstructions};
-    printLayout: IInputOutput & {viewMode: string; orientation: string};
-    textBoxAppearance: {request: IPdfNativeTextBoxAppearanceRequest};
-    extractMrcLayer: IInputOutput & {instructions: IExtractMrcLayerInstructions};
+    decrypt: IInputOutput & { passwordBytes?: Uint8Array };
+    ocrTextLayer: IInputOutput & { instructions: { pages: readonly IDesktopOcrTextLayerPage[] } };
+    replacePageImages: IInputOutput & { instructions: IDesktopReplacePageImagesInstructions };
+    recompressImages: IInputOutput & { instructions: IRecompressImagesInstructions };
+    splitPages: IInputOutput & { instructions: ISplitPagesInstructions };
+    overlayText: IInputOutput & { sourcePath: string; instructions: IOverlayTextInstructions };
+    printLayout: IInputOutput & { viewMode: string; orientation: string };
+    textBoxAppearance: { request: IPdfNativeTextBoxAppearanceRequest };
+    extractMrcLayer: IInputOutput & { instructions: IExtractMrcLayerInstructions };
     renderScanCleanupRaster: IInputOutput & {
         instructions: IScanCleanupRasterInstructions;
         sessionId?: number;
@@ -211,7 +211,7 @@ export interface IDesktopPageOpsRequestMap {
 export type TDesktopPageOpsKind = keyof IDesktopPageOpsRequestMap;
 
 export type TDesktopPageOpsRequest<K extends TDesktopPageOpsKind = TDesktopPageOpsKind> = {
-    [P in K]: {kind: P} & IDesktopPageOpsRequestMap[P];
+    [P in K]: { kind: P } & IDesktopPageOpsRequestMap[P];
 }[K];
 
 interface IWritten {
@@ -233,7 +233,7 @@ export interface IScanCleanupWrittenReport {
 
 export interface IDesktopPageOpsReplyMap {
     pageGeometry: IPageGeometry;
-    readPageDisplayList: {commands: TPdfPageDisplayList | null};
+    readPageDisplayList: { commands: TPdfPageDisplayList | null };
     decodePageImage: TPdfPageImageResult;
     readViewerData: TPdfViewerData;
     /** The catalog record; callers keep only the parts they read. */
@@ -248,19 +248,19 @@ export interface IDesktopPageOpsReplyMap {
     embeddedShapeIndex: IWritten;
     parseAnnotations: IWritten;
     ocrTextVisibility: v.InferOutput<typeof PDF_OCR_TEXT_VISIBILITY_REPORT_SCHEMA>;
-    closeOcrTextVisibilitySession: {closed: true};
+    closeOcrTextVisibilitySession: { closed: true };
     classifyPageImages: IClassifyPageImagesReport;
     inspectPdfOptimize: IInspectPdfOptimizeReport;
     /** The Scan Cleanup inspection record, decoded by the shared inspection parser. */
     inspectScanCleanupPdf: Readonly<Record<string, unknown>>;
-    closeScanCleanupSession: {closed: true};
+    closeScanCleanupSession: { closed: true };
     deletePages: IWritten;
     extractPages: IWritten;
     reorderPages: IWritten;
     insertPages: IWritten;
     mergePages: IWritten;
     /** The save report; callers that need identity bindings decode it with `parseNativePdfSaveReport`. */
-    saveMutations: {report: TPdfNativeSaveReportWire};
+    saveMutations: { report: TPdfNativeSaveReportWire };
     crop: IWritten;
     removeCrop: IWritten;
     repairPageTree: IWritten;
@@ -271,12 +271,12 @@ export interface IDesktopPageOpsReplyMap {
     splitPages: IReportedWrite<v.InferOutput<typeof SCAN_CLEANUP_PAGE_OPS_REPORT_SCHEMA>>;
     overlayText: IReportedWrite<v.InferOutput<typeof SCAN_CLEANUP_PAGE_OPS_REPORT_SCHEMA>>;
     printLayout: IReportedWrite<IPdfPrintLayoutReportWire>;
-    textBoxAppearance: {pdfBytes: Uint8Array; metadata: IPdfNativeTextBoxAppearanceMetadata};
+    textBoxAppearance: { pdfBytes: Uint8Array; metadata: IPdfNativeTextBoxAppearanceMetadata };
     extractMrcLayer: IScanCleanupWrittenReport;
     renderScanCleanupRaster: IScanCleanupWrittenReport;
     extractMrcDecoded: IScanCleanupWrittenReport;
     /** The tuple receipt: `status: 'extracted'` with three verified partial receipts, or the guest's refusal. */
-    extractMrcDecodedTuple: {report: Readonly<Record<string, unknown>>};
+    extractMrcDecodedTuple: { report: Readonly<Record<string, unknown>> };
 }
 
 /** Memory telemetry every reply carries (PW-02a). */
@@ -289,8 +289,8 @@ export interface IDesktopPageOpsReplyMemory extends IWasmLinearMemorySample {
 
 export type TDesktopPageOpsReply<K extends TDesktopPageOpsKind = TDesktopPageOpsKind> = {
     [P in K]:
-        | ({id: number; kind: P; ok: true; data: IDesktopPageOpsReplyMap[P]} & Partial<IDesktopPageOpsReplyMemory>)
-        | ({id: number; kind: P; ok: false; nativeErrorCode?: TNativeErrorCode; error: string} & Partial<IDesktopPageOpsReplyMemory>);
+        | ({ id: number; kind: P; ok: true; data: IDesktopPageOpsReplyMap[P] } & Partial<IDesktopPageOpsReplyMemory>)
+        | ({ id: number; kind: P; ok: false; nativeErrorCode?: TNativeErrorCode; error: string } & Partial<IDesktopPageOpsReplyMemory>);
 }[K];
 
 /** The two engine sessions a Desktop PageOps worker can hold, keyed by request kind. */
@@ -299,21 +299,21 @@ export type TDesktopPageOpsSessionNamespace = 'ocr-visibility' | 'scan-cleanup-i
 /** Where a request's session lives, so the client routes it to the worker that holds it. */
 export function getDesktopPageOpsSessionAffinity(
     request: TDesktopPageOpsRequest,
-): {namespace: TDesktopPageOpsSessionNamespace; sessionId: number; closes: boolean} | null {
+): { namespace: TDesktopPageOpsSessionNamespace; sessionId: number; closes: boolean } | null {
     switch (request.kind) {
         case 'ocrTextVisibility':
-            return request.sessionId === undefined ? null : {namespace: 'ocr-visibility', sessionId: request.sessionId, closes: false};
+            return request.sessionId === undefined ? null : { namespace: 'ocr-visibility', sessionId: request.sessionId, closes: false };
         case 'closeOcrTextVisibilitySession':
-            return {namespace: 'ocr-visibility', sessionId: request.sessionId, closes: true};
+            return { namespace: 'ocr-visibility', sessionId: request.sessionId, closes: true };
         case 'inspectScanCleanupPdf':
         case 'renderScanCleanupRaster':
         case 'extractMrcDecoded':
         case 'extractMrcDecodedTuple':
             return request.sessionId === undefined
                 ? null
-                : {namespace: 'scan-cleanup-inspect', sessionId: request.sessionId, closes: false};
+                : { namespace: 'scan-cleanup-inspect', sessionId: request.sessionId, closes: false };
         case 'closeScanCleanupSession':
-            return {namespace: 'scan-cleanup-inspect', sessionId: request.sessionId, closes: true};
+            return { namespace: 'scan-cleanup-inspect', sessionId: request.sessionId, closes: true };
         default:
             return null;
     }

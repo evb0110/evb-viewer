@@ -1,5 +1,5 @@
-import {isStorageQuotaError} from '@app/utils/storageQuotaError';
-import type {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
+import { isStorageQuotaError } from '@app/utils/storageQuotaError';
+import type { WasmJobCollector } from '@wasm-runtime/wasmJobTelemetry';
 import {
     mountQpdfPositionalFileSystem,
     QPDF_FS_ERRNO,
@@ -10,11 +10,11 @@ import {
     type IWasmSeekableStage,
 } from '@pdf-core/qpdfPositionalFileSystem';
 
-export type {IQpdfFileStream};
+export type { IQpdfFileStream };
 
 /** The part of the Emscripten module's file system a qpdf command uses (`scripts/build-qpdf-wasm.sh`). */
 export interface IQpdfFileSystem extends IQpdfEmscriptenFs {
-    writeFile(path: string, data: Uint8Array, options?: {canOwn: boolean}): void;
+    writeFile(path: string, data: Uint8Array, options?: { canOwn: boolean }): void;
     readFile(path: string): Uint8Array;
     write(stream: IQpdfFileStream, buffer: Uint8Array, offset: number, length: number, position?: number, canOwn?: boolean): number;
     symlink(target: string, path: string): void;
@@ -22,8 +22,8 @@ export interface IQpdfFileSystem extends IQpdfEmscriptenFs {
 
 /** The calls the output stage makes on an origin private file system `FileSystemSyncAccessHandle`. */
 export interface IQpdfSyncAccessHandle {
-    read(buffer: Uint8Array, options: {at: number}): number;
-    write(buffer: Uint8Array, options: {at: number}): number;
+    read(buffer: Uint8Array, options: { at: number }): number;
+    write(buffer: Uint8Array, options: { at: number }): number;
     truncate(size: number): void;
     flush(): void;
     close(): void;
@@ -54,10 +54,10 @@ export function mountQpdfFileOutput(
         } catch (error) {
             if (isStorageQuotaError(error)) {
                 storageError ??= error;
-                throw new QpdfFsHostError(QPDF_FS_ERRNO.ENOSPC, 'The store file is full', {cause: error});
+                throw new QpdfFsHostError(QPDF_FS_ERRNO.ENOSPC, 'The store file is full', { cause: error });
             }
             ioError ??= error;
-            throw new QpdfFsHostError(QPDF_FS_ERRNO.EIO, 'The store file failed', {cause: error});
+            throw new QpdfFsHostError(QPDF_FS_ERRNO.EIO, 'The store file failed', { cause: error });
         }
     };
     const stage: IWasmSeekableStage = {
@@ -65,7 +65,7 @@ export function mountQpdfFileOutput(
         readAt(view, at) {
             let read = 0;
             try {
-                read = storeCall(() => handle.read(view, {at}));
+                read = storeCall(() => handle.read(view, { at }));
                 return read;
             } finally {
                 telemetry?.physicalRead(read);
@@ -75,7 +75,7 @@ export function mountQpdfFileOutput(
         writeAt(view, at) {
             let written = 0;
             try {
-                written = storeCall(() => handle.write(view, {at}));
+                written = storeCall(() => handle.write(view, { at }));
             } finally {
                 telemetry?.physicalWrite(written);
                 telemetry?.hostWrite(written);
@@ -111,7 +111,7 @@ export function mountQpdfFileOutput(
     try {
         // The store file may hold a stopped run's bytes; this run writes it from its start.
         handle.truncate(0);
-        mount = mountQpdfPositionalFileSystem(fs, {mountpoint, entries: [{name, stage}]});
+        mount = mountQpdfPositionalFileSystem(fs, { mountpoint, entries: [{ name, stage }] });
     } catch (error) {
         closed = true;
         release();

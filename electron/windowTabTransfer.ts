@@ -1,24 +1,24 @@
-import type {WebContents} from 'electron';
-import {randomUUID} from 'crypto';
-import {remove} from 'es-toolkit/array';
-import {clamp} from 'es-toolkit/math';
+import type { WebContents } from 'electron';
+import { randomUUID } from 'crypto';
+import { remove } from 'es-toolkit/array';
+import { clamp } from 'es-toolkit/math';
 import type {
     IWindowTabIncomingTransfer,
     IWindowTabTransferAck,
     IWindowTabTransferRequest,
     IWindowTabTransferResult,
 } from '@contracts/windowTabs';
-import {WINDOW_TABS_PLATFORM_FEATURE} from '@contracts/windowTabsPlatformFeature';
-import {createAppWindow} from '@electron/window';
-import {getWindowByIdFromRegistry} from '@electron/window/registry';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
+import { WINDOW_TABS_PLATFORM_FEATURE } from '@contracts/windowTabsPlatformFeature';
+import { createAppWindow } from '@electron/window';
+import { getWindowByIdFromRegistry } from '@electron/window/registry';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
 import {
     commitWorkingCopyTransferAccess,
     grantWorkingCopyTransferAccess,
     revokeWorkingCopyTransferAccess,
 } from '@electron/file-access/documentStore';
-import {allowOpenPath, removeAllowedOpenPath, requireOpenPath} from '@electron/file-access/openPathCapabilities';
+import { allowOpenPath, removeAllowedOpenPath, requireOpenPath } from '@electron/file-access/openPathCapabilities';
 
 const logger = createLogger('windowTabTransfer');
 const DEFAULT_TRANSFER_TIMEOUT_MS = 12_000;
@@ -155,7 +155,7 @@ export class WindowTabTransferBroker {
             targetWindowId: targetWindow.id,
             tab: request.tab,
             payload: request.payload,
-            ...(request.session === undefined ? {} : {session: request.session}),
+            ...(request.session === undefined ? {} : { session: request.session }),
         };
 
         return new Promise<IWindowTabTransferResult>((resolve) => {
@@ -174,9 +174,9 @@ export class WindowTabTransferBroker {
                     'Transfer timed out while waiting for the target window to become ready.',
                 ),
                 payload,
-                ...(pdfSnapshotPath ? {pdfSnapshotPath} : {}),
-                ...(pdfSnapshotRegistrationId === undefined ? {} : {pdfSnapshotRegistrationId}),
-                ...(djvuTargetGrantPath ? {djvuTargetGrantPath} : {}),
+                ...(pdfSnapshotPath ? { pdfSnapshotPath } : {}),
+                ...(pdfSnapshotRegistrationId === undefined ? {} : { pdfSnapshotRegistrationId }),
+                ...(djvuTargetGrantPath ? { djvuTargetGrantPath } : {}),
             });
 
             if (this.readyWindowIds.has(targetWindow.id)) {
@@ -199,7 +199,7 @@ export class WindowTabTransferBroker {
         if (pending.sourceWindowId === windowId && pending.decide) {
             this.finishTransfer(ack.transferId, {
                 success: ack.success,
-                ...(ack.error ? {error: ack.error} : {}),
+                ...(ack.error ? { error: ack.error } : {}),
             });
             return true;
         }
@@ -245,7 +245,7 @@ export class WindowTabTransferBroker {
         }
         this.finishTransfer(ack.transferId, {
             success,
-            ...(success ? {} : {error: error ?? 'Target renderer failed to restore transferred tab.'}),
+            ...(success ? {} : { error: error ?? 'Target renderer failed to restore transferred tab.' }),
         });
         return !ack.success || success;
     }
@@ -425,7 +425,7 @@ export class WindowTabTransferBroker {
             transferId,
             success: result.success,
             targetWindowId: pending.targetWindowId,
-            ...(result.error ? {error: result.error} : {}),
+            ...(result.error ? { error: result.error } : {}),
         });
     }
 

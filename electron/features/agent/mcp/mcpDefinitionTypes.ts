@@ -1,5 +1,5 @@
-import type {IAgentCapabilityDescriptor} from '@contracts/agent';
-import type {GenericSchema} from 'valibot';
+import type { IAgentCapabilityDescriptor } from '@contracts/agent';
+import type { GenericSchema } from 'valibot';
 
 export interface IMcpToolDefinition {
     name: string;

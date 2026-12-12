@@ -40,7 +40,7 @@
             v-if="item.children.length > 0"
             type="button"
             class="document-bookmark-item__toggle"
-            :class="{'pdf-bookmark-item-toggle': editMode}"
+            :class="{ 'pdf-bookmark-item-toggle': editMode }"
             :aria-label="isExpanded ? t('bookmarks.collapse') : t('bookmarks.expand')"
             :aria-expanded="isExpanded"
             @click.stop="emit('toggle-expand', item.id)"
@@ -108,10 +108,10 @@
 </template>
 
 <script setup lang="ts">
-import {whenever} from '@vueuse/core';
-import type {IDocumentBookmarkTreeItem} from '@app/modules/document-viewer/public';
-import type {IBookmarkDropPayload, IBookmarkMenuPayload, TBookmarkDropPosition} from '@app/types/pdfOutline';
-import {getEventCurrentTarget} from '@app/utils/getEventCurrentTarget';
+import { whenever } from '@vueuse/core';
+import type { IDocumentBookmarkTreeItem } from '@app/modules/document-viewer/public';
+import type { IBookmarkDropPayload, IBookmarkMenuPayload, TBookmarkDropPosition } from '@app/types/pdfOutline';
+import { getEventCurrentTarget } from '@app/utils/getEventCurrentTarget';
 
 const {
     item,
@@ -147,19 +147,19 @@ const emit = defineEmits<{
         },
     ];
     'cancel-edit': [];
-    'drag-start': [payload: {id: string}];
+    'drag-start': [payload: { id: string }];
     'drag-hover': [payload: IBookmarkDropPayload];
     'drop-bookmark': [payload: IBookmarkDropPayload];
     'drag-end': [];
 }>();
-const {t} = useTypedI18n();
+const { t } = useTypedI18n();
 const BOOKMARK_DROP_EDGE_ZONE_RATIO = 0.28;
 const titleInputRef = ref<HTMLInputElement | null>(null);
 const editingTitle = ref('');
 const displayTitle = computed(() => item.title || t('bookmarks.untitled'));
 const tooltipText = computed(() => item.tooltip?.trim() || displayTitle.value);
-const rowCssVars = computed(() => ({'--bookmark-depth': String(depth)}));
-const titleColorStyle = computed(() => (item.color ? {'--bookmark-color': item.color} : undefined));
+const rowCssVars = computed(() => ({ '--bookmark-depth': String(depth) }));
+const titleColorStyle = computed(() => (item.color ? { '--bookmark-color': item.color } : undefined));
 
 whenever(
     () => isEditing,
@@ -169,7 +169,7 @@ whenever(
         titleInputRef.value?.focus();
         titleInputRef.value?.select();
     },
-    {immediate: true},
+    { immediate: true },
 );
 
 function activate(event: MouseEvent | KeyboardEvent) {
@@ -227,7 +227,7 @@ function handleDragStart(event: DragEvent) {
     if (event.dataTransfer) {
         event.dataTransfer.effectAllowed = 'move';
     }
-    emit('drag-start', {id: item.id});
+    emit('drag-start', { id: item.id });
 }
 
 function handleDragOver(event: DragEvent) {

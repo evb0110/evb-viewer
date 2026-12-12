@@ -1,14 +1,14 @@
-import {until, whenever} from '@vueuse/core';
-import {resolveVisiblePageLabelsDuringMetadataRefresh} from '@app/modules/pdf-viewer/public';
-import {isDocumentOpenEmptySurfaceTransition, type TDocumentPageLabelLookup} from '@app/modules/document-viewer/public';
-import type {TDocumentContext} from '@app/modules/workspace-shell/documentContext';
-import type {TDocumentViewContext} from '@app/modules/workspace-shell/documentViewContext';
-import {emitAutomationEvent} from '@app/modules/workspace-shell/automation/automationReadinessEvents';
-import {useDocumentOpenVisualSettle} from '@app/modules/workspace-shell/composables/useDocumentOpenVisualSettle';
-import {useDocumentWorkspaceRestoreState} from '@app/modules/workspace-shell/composables/useDocumentWorkspaceRestoreState';
-import {useWorkspaceRestoreTracker} from '@app/modules/workspace-shell/composables/useWorkspaceRestoreTracker';
-import {useWorkspaceSidebarOpenGeneration} from '@app/modules/workspace-shell/composables/useWorkspaceSidebarOpenGeneration';
-import {dispatchStartupOpenVisualReady} from '@app/modules/workspace-shell/composables/useWorkspaceStartupReadiness';
+import { until, whenever } from '@vueuse/core';
+import { resolveVisiblePageLabelsDuringMetadataRefresh } from '@app/modules/pdf-viewer/public';
+import { isDocumentOpenEmptySurfaceTransition, type TDocumentPageLabelLookup } from '@app/modules/document-viewer/public';
+import type { TDocumentContext } from '@app/modules/workspace-shell/documentContext';
+import type { TDocumentViewContext } from '@app/modules/workspace-shell/documentViewContext';
+import { emitAutomationEvent } from '@app/modules/workspace-shell/automation/automationReadinessEvents';
+import { useDocumentOpenVisualSettle } from '@app/modules/workspace-shell/composables/useDocumentOpenVisualSettle';
+import { useDocumentWorkspaceRestoreState } from '@app/modules/workspace-shell/composables/useDocumentWorkspaceRestoreState';
+import { useWorkspaceRestoreTracker } from '@app/modules/workspace-shell/composables/useWorkspaceRestoreTracker';
+import { useWorkspaceSidebarOpenGeneration } from '@app/modules/workspace-shell/composables/useWorkspaceSidebarOpenGeneration';
+import { dispatchStartupOpenVisualReady } from '@app/modules/workspace-shell/composables/useWorkspaceStartupReadiness';
 
 /**
  * What the workspace shows while a document opens, restores or converts:
@@ -16,9 +16,9 @@ import {dispatchStartupOpenVisualReady} from '@app/modules/workspace-shell/compo
  * settled for the tab controller and automation.
  */
 export const useWorkspacePresentation = (document: TDocumentContext, viewContext: TDocumentViewContext) => {
-    const {file, save, history, isOpeningDocument} = document;
-    const {tabId, openSurface, view, search} = viewContext;
-    const {isExternallyRestoring} = useDocumentWorkspaceRestoreState({
+    const { file, save, history, isOpeningDocument } = document;
+    const { tabId, openSurface, view, search } = viewContext;
+    const { isExternallyRestoring } = useDocumentWorkspaceRestoreState({
         tabId,
         workspaceRestoreTracker: useWorkspaceRestoreTracker(),
         initFromStorage: file.initFromStorage,
@@ -46,7 +46,7 @@ export const useWorkspacePresentation = (document: TDocumentContext, viewContext
     const sidebarPresentationEnabled = computed(() => view.showSidebar.value && capabilities.value?.sidebar === true);
     const canToggleSidebar = computed(() => toolbarHasPdf.value && capabilities.value?.sidebar === true && !toolbarDocumentBusy.value);
 
-    const {documentOpenSettled, initialDocumentVisualReady} = useDocumentOpenVisualSettle({
+    const { documentOpenSettled, initialDocumentVisualReady } = useDocumentOpenVisualSettle({
         isLoading: view.isLoading,
         pdfError: file.pdfError,
         djvuError: file.djvuError,
@@ -54,7 +54,7 @@ export const useWorkspacePresentation = (document: TDocumentContext, viewContext
         openSurface,
     });
     const hasOpenError = computed(() => Boolean(file.pdfError.value) || Boolean(file.djvuError.value));
-    const {toolbarShowSidebarForDisplay} = useWorkspaceSidebarOpenGeneration({
+    const { toolbarShowSidebarForDisplay } = useWorkspaceSidebarOpenGeneration({
         sidebarPresentationEnabled,
         isOpeningDocumentForToolbar: isOpeningForToolbar,
         initialDocumentVisualReady,
@@ -84,7 +84,7 @@ export const useWorkspacePresentation = (document: TDocumentContext, viewContext
         () => isPdfIdle.value && capabilities.value?.optimizePdf === true && typeof file.optimizeWorkingCopyAsCopy === 'function',
     );
     const documentMetadataReady = computed(() => toolbarHasPdf.value && view.totalPages.value > 0 && !isOpeningDocumentForDisplay.value);
-    const {pageLabelState} = document.metadata;
+    const { pageLabelState } = document.metadata;
     const toolbarPageLabels = computed<TDocumentPageLabelLookup>(() => {
         if (!documentMetadataReady.value) {
             return null;

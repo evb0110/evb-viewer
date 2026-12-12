@@ -1,9 +1,9 @@
-import {existsSync, readFileSync} from 'node:fs';
-import {getCliErrorMessage} from './lib/cli-error.mjs';
-import {lstat, readdir, readFile} from 'node:fs/promises';
-import {execFileSync} from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { getCliErrorMessage } from './lib/cli-error.mjs';
+import { lstat, readdir, readFile } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
+import { fileURLToPath } from 'node:url';
 import {
     AGENT_INSTRUCTION_FILE_NAMES,
     findAgentInstructionFileName,
@@ -222,7 +222,7 @@ function shouldIncludeTrackedPath(relativePath) {
     return !isExcludedWebDeploySourcePath(segments.at(-1), segments.slice(0, -1).join('/'));
 }
 
-export async function collectWebDeploySourceStats({projectRoot = defaultProjectRoot, trackedOnly = true} = {}) {
+export async function collectWebDeploySourceStats({ projectRoot = defaultProjectRoot, trackedOnly = true } = {}) {
     const vendorDependencies = getWebDeployVendorDependencies(projectRoot);
     const stats = {
         byteLength: 0,
@@ -248,7 +248,7 @@ export async function collectWebDeploySourceStats({projectRoot = defaultProjectR
     }
 
     async function walk(directory, relativeDirectory = '') {
-        const entries = await readdir(directory, {withFileTypes: true});
+        const entries = await readdir(directory, { withFileTypes: true });
 
         for (const dirent of entries) {
             const relativePath = path.posix.join(relativeDirectory, dirent.name);
@@ -325,7 +325,7 @@ const isDirectCliRun = process.argv[1] && path.resolve(process.argv[1]) === path
 // Local gates run against an uncommitted worktree; the tracked-file measurement
 // is the same either way, so only the deploy path insists on a clean snapshot.
 export function parseWebDeploySourceCliOptions(argv) {
-    return {requireCleanTrackedSource: !argv.includes('--allow-dirty')};
+    return { requireCleanTrackedSource: !argv.includes('--allow-dirty') };
 }
 
 if (isDirectCliRun) {

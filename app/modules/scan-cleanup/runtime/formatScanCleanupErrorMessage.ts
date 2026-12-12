@@ -1,7 +1,7 @@
-import {getErrorMessage} from '@app/utils/error';
-import type {IScanCleanupScratchShortfall, TScanCleanupErrorCode} from '@contracts/scan-cleanup/electronApiScanCleanup';
-import type {TTranslationKey} from '@i18n-app';
-import {formatBytes, type IByteSizeFormat} from '@app/utils/formatters';
+import { getErrorMessage } from '@app/utils/error';
+import type { IScanCleanupScratchShortfall, TScanCleanupErrorCode } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type { TTranslationKey } from '@i18n-app';
+import { formatBytes, type IByteSizeFormat } from '@app/utils/formatters';
 
 const SCAN_CLEANUP_ERROR_MESSAGE_KEYS = {
     encrypted: 'scanCleanup.errors.encrypted',
@@ -50,7 +50,7 @@ export function formatScanCleanupErrorMessage(message: string, error: unknown) {
  * the detection session's UI boundary.
  */
 export function formatScanCleanupScratchMessage(format: IByteSizeFormat, shortfall: IScanCleanupScratchShortfall | undefined) {
-    const {t} = format;
+    const { t } = format;
     const headline = t('scanCleanup.errors.insufficientScratch');
     if (shortfall === undefined || shortfall.requiredBytes === null || shortfall.availableBytes === null) {
         return headline;

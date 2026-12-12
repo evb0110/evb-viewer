@@ -1,14 +1,14 @@
-import {realpathSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {BrowserWindow, type WebContents} from 'electron';
-import {prepareLanguageModelsForJob} from '@electron/features/ocr/main/prepareLanguageModelsForJob.modelPrep';
-import {ensureTessdataModels} from '@electron/features/ocr/languageModels';
-import {createOcrQueueFailure, type IOcrQueueStartResult} from '@electron/features/ocr/main/createOcrQueueFailure';
-import type {TOcrPdfPageSelection, TWorkerLog} from '@electron/features/ocr/pipeline/types';
-import {runOcrJob} from '@electron/features/ocr/pipeline/runOcrJob';
-import {resolveOcrPipelinePaths} from '@electron/features/ocr/main/paths';
-import {runOcrEngine, shutdownOcrEnginePool} from '@electron/features/ocr/main/ocrEnginePool';
-import {sendPlatformEvent} from '@electron/utils/sendPlatformEvent';
+import { realpathSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { BrowserWindow, type WebContents } from 'electron';
+import { prepareLanguageModelsForJob } from '@electron/features/ocr/main/prepareLanguageModelsForJob.modelPrep';
+import { ensureTessdataModels } from '@electron/features/ocr/languageModels';
+import { createOcrQueueFailure, type IOcrQueueStartResult } from '@electron/features/ocr/main/createOcrQueueFailure';
+import type { TOcrPdfPageSelection, TWorkerLog } from '@electron/features/ocr/pipeline/types';
+import { runOcrJob } from '@electron/features/ocr/pipeline/runOcrJob';
+import { resolveOcrPipelinePaths } from '@electron/features/ocr/main/paths';
+import { runOcrEngine, shutdownOcrEnginePool } from '@electron/features/ocr/main/ocrEnginePool';
+import { sendPlatformEvent } from '@electron/utils/sendPlatformEvent';
 import type {
     IOcrCancelResult,
     IOcrCompleteResult,
@@ -18,31 +18,31 @@ import type {
     IOcrSearchablePdfOptions,
     TOcrTextSupersessionPolicy,
 } from '@contracts/electronApiOcr';
-import {OCR_COMPLETE_EVENT_CHANNEL, OCR_ERROR_ENVELOPE_SCHEMA, OCR_PROGRESS_EVENT_CHANNEL} from '@contracts/electronApiOcr';
-import {parseRequestId, requireJobId, requireRequestId, type TRequestId} from '@contracts/shared';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {parseDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
+import { OCR_COMPLETE_EVENT_CHANNEL, OCR_ERROR_ENVELOPE_SCHEMA, OCR_PROGRESS_EVENT_CHANNEL } from '@contracts/electronApiOcr';
+import { parseRequestId, requireJobId, requireRequestId, type TRequestId } from '@contracts/shared';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { parseDocumentRevisionToken, type TDocumentRevisionToken } from '@contracts/documentRevision';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
 import * as v from 'valibot';
-import {runDetached} from '@electron/utils/runDetached';
-import {getWorkingCopyBackingEntry, getWorkingCopyRevision} from '@electron/file-access/documentStore';
-import {normalizePathForLookup} from '@electron/file-access/normalizePathForLookup';
-import {removeOcrResultArtifacts} from '@electron/features/ocr/main/removeOcrResultArtifacts';
+import { runDetached } from '@electron/utils/runDetached';
+import { getWorkingCopyBackingEntry, getWorkingCopyRevision } from '@electron/file-access/documentStore';
+import { normalizePathForLookup } from '@electron/file-access/normalizePathForLookup';
+import { removeOcrResultArtifacts } from '@electron/features/ocr/main/removeOcrResultArtifacts';
 import {
     createMainJobRegistry,
     type TMainJobErrorKind,
     type TMainJobSnapshot,
     type TMainJobTerminalSnapshot,
 } from '@electron/operation-lifecycle/createMainJobRegistry';
-import {buildOcrErrorEnvelope} from '@electron/features/ocr/contracts';
-import {getOcrPageSelectionCount} from '@ocr-core/ocrPageSelection';
-import type {IOcrEventMap} from '@contracts/ocrPlatformFeature';
+import { buildOcrErrorEnvelope } from '@electron/features/ocr/contracts';
+import { getOcrPageSelectionCount } from '@ocr-core/ocrPageSelection';
+import type { IOcrEventMap } from '@contracts/ocrPlatformFeature';
 
 const log = createLogger('ocr-ipc');
 const pipelineLog: TWorkerLog = (level, message, data) => {
     if (level === 'error') {
-        log.error(message, {code: 'MAIN_OCR_OPERATION_FAILED'}, data);
+        log.error(message, { code: 'MAIN_OCR_OPERATION_FAILED' }, data);
     } else {
         log[level](message, data);
     }
@@ -53,7 +53,7 @@ function getJobWindow(webContentsId: number) {
 }
 
 function logOcrEventSendFailure(channel: string) {
-    return (err: unknown) => log.debug('Failed to send IPC message', {channel, error: getErrorMessage(err)});
+    return (err: unknown) => log.debug('Failed to send IPC message', { channel, error: getErrorMessage(err) });
 }
 
 const OCR_TERMINAL_EVENT_RETENTION_MS = 30_000;
@@ -89,7 +89,7 @@ interface IOcrJobOutcome {
 
 type TOcrJobSnapshot = TMainJobSnapshot<IOcrRegistryProgress, IOcrJobOutcome, IOcrJobError>;
 type TOcrTerminalSnapshot = TMainJobTerminalSnapshot<IOcrRegistryProgress, IOcrJobOutcome, IOcrJobError>;
-type TOcrCompletedSnapshot = Extract<TOcrJobSnapshot, {status: 'completed'}>;
+type TOcrCompletedSnapshot = Extract<TOcrJobSnapshot, { status: 'completed' }>;
 
 class OcrJobFailure extends Error {
     readonly failure: IOcrJobError;
@@ -107,7 +107,7 @@ interface IOcrManagerContext {
 }
 
 function toOcrActor(context: IOcrManagerContext) {
-    return {sender: context.sender as WebContents};
+    return { sender: context.sender as WebContents };
 }
 
 function canonicalPathKey(path: string) {
@@ -120,7 +120,7 @@ function canonicalPathKey(path: string) {
 }
 
 function isOcrErrorEnvelope(cause: unknown): cause is IOcrErrorEnvelope {
-    return v.safeParse(OCR_ERROR_ENVELOPE_SCHEMA, cause, {abortEarly: true}).success;
+    return v.safeParse(OCR_ERROR_ENVELOPE_SCHEMA, cause, { abortEarly: true }).success;
 }
 
 function createOcrJobError(
@@ -132,8 +132,8 @@ function createOcrJobError(
     return {
         ...envelope,
         errors,
-        ...(diagnostics === undefined ? {} : {diagnostics}),
-        ...(omittedCount === undefined ? {} : {omittedCount}),
+        ...(diagnostics === undefined ? {} : { diagnostics }),
+        ...(omittedCount === undefined ? {} : { omittedCount }),
     };
 }
 
@@ -143,20 +143,20 @@ function toOcrJobError(cause: unknown, kind: TMainJobErrorKind): IOcrJobError {
     }
     if (kind === 'canceled') {
         const message = 'OCR job was cancelled';
-        return createOcrJobError(buildOcrErrorEnvelope('OCR_INTERNAL_ERROR', message, {details: getErrorMessage(cause)}), [message]);
+        return createOcrJobError(buildOcrErrorEnvelope('OCR_INTERNAL_ERROR', message, { details: getErrorMessage(cause) }), [message]);
     }
     const envelope = isOcrErrorEnvelope(cause)
         ? cause
         : buildOcrErrorEnvelope(
               kind === 'duplicate-job-id' ? 'OCR_QUEUE_BACKPRESSURE' : 'OCR_INTERNAL_ERROR',
               getErrorMessage(cause) || 'OCR job failed',
-              {retryable: kind === 'duplicate-job-id'},
+              { retryable: kind === 'duplicate-job-id' },
           );
     return createOcrJobError(envelope, [envelope.message]);
 }
 
 function toPublicOcrProgress(progress: IOcrRegistryProgress): IOcrProgress {
-    const {projection: _projection, ...publicProgress} = progress;
+    const { projection: _projection, ...publicProgress } = progress;
     return publicProgress;
 }
 
@@ -164,13 +164,13 @@ function toCompleteResult(snapshot: TOcrTerminalSnapshot): IOcrCompleteResult {
     if (snapshot.status === 'completed') {
         return snapshot.result.result;
     }
-    const {errors, diagnostics, omittedCount, ...errorEnvelope} = snapshot.error;
+    const { errors, diagnostics, omittedCount, ...errorEnvelope } = snapshot.error;
     return {
         requestId: requireRequestId(snapshot.jobId),
         success: false,
         errors,
-        ...(diagnostics === undefined ? {} : {diagnostics}),
-        ...(omittedCount === undefined ? {} : {omittedCount}),
+        ...(diagnostics === undefined ? {} : { diagnostics }),
+        ...(omittedCount === undefined ? {} : { omittedCount }),
         errorEnvelope,
     };
 }
@@ -415,7 +415,7 @@ export async function handleOcrCreateSearchablePdfAsync(
                 code: 'MAIN_OCR_OPERATION_FAILED',
                 cause: error,
             },
-            {message},
+            { message },
         );
         return createOcrQueueFailure(requestId, message, isOcrErrorEnvelope(error) ? error.code : 'OCR_INTERNAL_ERROR');
     }
@@ -532,13 +532,13 @@ export async function handleOcrAcknowledgeResultFile(
             error: 'Failed to delete pending OCR result file',
         };
     }
-    return {cleaned: true};
+    return { cleaned: true };
 }
 
 export function handleOcrCancel(context: IOcrManagerContext, requestId: TRequestId): IOcrCancelResult {
-    log.info('Cancel requested', {requestId});
+    log.info('Cancel requested', { requestId });
     if (ocrJobs.cancel(requestId, toOcrActor(context), 'explicit cancel request')) {
-        return {canceled: true};
+        return { canceled: true };
     }
     return {
         canceled: false,

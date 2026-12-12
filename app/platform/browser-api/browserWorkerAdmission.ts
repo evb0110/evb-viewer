@@ -1,4 +1,4 @@
-import {BrowserWorkerClientLifecycle, BrowserWorkerResetError} from '@app/platform/browser-api/browserWorkerClientLifecycle';
+import { BrowserWorkerClientLifecycle, BrowserWorkerResetError } from '@app/platform/browser-api/browserWorkerClientLifecycle';
 import {
     DESKTOP_RENDERER_HEAVY_WORK_ENVELOPE_BYTES,
     rendererHeavyWorkClient,
@@ -12,9 +12,9 @@ import {
     readNavigatorBrowserMemoryEnvironment,
     type IBrowserMemoryEnvironment,
 } from '@app/utils/performanceProfile';
-import {HOST_TIER_LOW_CPU_MAX} from '@contracts/hostResourceProfile';
-import type {TRendererHeavyWorkload} from '@contracts/systemPlatformFeature';
-import type {IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
+import { HOST_TIER_LOW_CPU_MAX } from '@contracts/hostResourceProfile';
+import type { TRendererHeavyWorkload } from '@contracts/systemPlatformFeature';
+import type { IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
 
 /** Lanes admitted by resident bytes, including parked WebAssembly memory or compiled modules. */
 export type TBrowserWeightedWorkerCategory = 'ocr' | 'qpdf' | 'pdf-image-combine' | 'djvu' | 'panel-prewarm';
@@ -101,7 +101,7 @@ const MAX_AGGREGATE_HEAVY_WORKERS_DESKTOP = 8;
  * - Desktop Firefox (`deviceMemory === undefined`) and Chromium (`deviceMemory > 4`)
  *   scale up to 8 concurrent heavy workers on high-core workstations.
  */
-export function resolveBrowserHeavyWorkerLimit(environment?: IBrowserMemoryEnvironment & {lowMemory?: boolean}): number {
+export function resolveBrowserHeavyWorkerLimit(environment?: IBrowserMemoryEnvironment & { lowMemory?: boolean }): number {
     const nav = environment ? undefined : readNavigatorBrowserMemoryEnvironment();
     const userAgent = environment?.userAgent ?? nav?.userAgent;
     const maxTouchPoints = environment?.maxTouchPoints ?? nav?.maxTouchPoints ?? 0;
@@ -164,7 +164,7 @@ interface IWeightedDemand {
     resume: IWeightedLane | undefined;
     desktopHold?: IRendererHeavyWorkHold | null;
     /** Set when the queue grants the demand, with what a stale grant restores. */
-    grant?: {lane: IWeightedLane; carried: number; reclaim: (() => void) | undefined};
+    grant?: { lane: IWeightedLane; carried: number; reclaim: (() => void) | undefined };
 }
 
 interface IQueuedWaiter {
@@ -298,7 +298,7 @@ export class BrowserHeavyWorkerAdmission {
             priority === 'batch' ? Math.min(demand.estimateBytes, this.residentCeiling(priority, limit)) : demand.estimateBytes;
         const resume = demand.resume?.state === 'parked' && !demand.resume.quarantined ? demand.resume : undefined;
         const carried = resume?.bytes ?? 0;
-        return {estimate, resume, carried, delta: Math.max(0, estimate - carried)};
+        return { estimate, resume, carried, delta: Math.max(0, estimate - carried) };
     }
 
     private hasReclaimableParkedLane(except?: IWeightedLane) {
@@ -311,7 +311,7 @@ export class BrowserHeavyWorkerAdmission {
     }
 
     private fitsResident(demand: IWeightedDemand, priority: TBrowserHeavyWorkerPriority, limit: number) {
-        const {estimate, carried, delta} = this.residentDelta(demand, priority, limit);
+        const { estimate, carried, delta } = this.residentDelta(demand, priority, limit);
         if (this.activeResidentBytes + this.parkedResidentBytes + delta <= this.residentCeiling(priority, limit)) {
             return true;
         }
@@ -582,9 +582,9 @@ export class BrowserHeavyWorkerAdmission {
      * parks or is released.
      */
     private grantLane(demand: IWeightedDemand, category: TBrowserWeightedWorkerCategory, priority: TBrowserHeavyWorkerPriority) {
-        const {estimate, resume, carried} = this.residentDelta(demand, priority, this.currentLimit());
+        const { estimate, resume, carried } = this.residentDelta(demand, priority, this.currentLimit());
         const lane = resume ?? this.createWeightedLane(category);
-        demand.grant = {lane, carried, reclaim: lane.reclaim};
+        demand.grant = { lane, carried, reclaim: lane.reclaim };
         this.activeCount += 1;
         this.activeByCategory[category] += 1;
         this.activateLane(lane, Math.max(estimate, carried));
@@ -602,13 +602,13 @@ export class BrowserHeavyWorkerAdmission {
     /** Uses only spare batch capacity, with no waiting or eviction to make room. */
     public tryAcquirePanelPrewarm(reclaim: () => void): IBrowserWeightedLaneLease | null {
         const limit = this.currentLimit();
-        const demand: IWeightedDemand = {estimateBytes: BROWSER_PARKED_LANE_FLOOR_BYTES, resume: undefined};
+        const demand: IWeightedDemand = { estimateBytes: BROWSER_PARKED_LANE_FLOOR_BYTES, resume: undefined };
         if (
             this.panelPrewarm ||
             limit <= 1 ||
             this.interactiveQueue.length > 0 ||
             this.batchQueue.length > 0 ||
-            !this.canAdmitWaiter({category: 'panel-prewarm', priority: 'batch', categoryLimit: undefined, weighted: demand}, limit)
+            !this.canAdmitWaiter({ category: 'panel-prewarm', priority: 'batch', categoryLimit: undefined, weighted: demand }, limit)
         ) {
             return null;
         }
@@ -663,7 +663,7 @@ export class BrowserHeavyWorkerAdmission {
     }
 
     private enqueueSlotWaiter(options: IBrowserWorkerAdmissionOptions, desktopHold: IRendererHeavyWorkHold | null): Promise<() => void> {
-        const {category, priority = 'interactive', categoryLimit, signal, createAbortError} = options;
+        const { category, priority = 'interactive', categoryLimit, signal, createAbortError } = options;
         const queue = priority === 'interactive' ? this.interactiveQueue : this.batchQueue;
         return new Promise<() => void>((resolve, reject) => {
             const waiter: IQueuedWaiter = {
@@ -696,12 +696,12 @@ export class BrowserHeavyWorkerAdmission {
             };
             queue.push(waiter);
             this.syncLifecycle();
-            signal?.addEventListener('abort', onAbort, {once: true});
+            signal?.addEventListener('abort', onAbort, { once: true });
         });
     }
 
     public acquire(options: IBrowserWorkerAdmissionOptions): Promise<() => void> {
-        const {category, priority = 'interactive', categoryLimit, signal, createAbortError} = options;
+        const { category, priority = 'interactive', categoryLimit, signal, createAbortError } = options;
         if (signal?.aborted) {
             return Promise.reject(createAbortError ? createAbortError() : defaultAbortError(signal));
         }
@@ -710,18 +710,20 @@ export class BrowserHeavyWorkerAdmission {
             return Promise.resolve(immediate);
         }
         if (this.isDesktopLeaseEnabled()) {
-            return this.desktopLease!.acquire(categoryToRendererHeavyWorkload(category), {signal, createAbortError}).then((desktopHold) => {
-                if (signal?.aborted) {
-                    void desktopHold.release();
-                    throw createAbortError ? createAbortError() : defaultAbortError(signal);
-                }
-                this.yieldActivePanelPrewarm();
-                const limit = this.currentLimit();
-                if (this.canAdmit(category, priority, limit, categoryLimit)) {
-                    return this.claimSlot(category, desktopHold);
-                }
-                return this.enqueueSlotWaiter(options, desktopHold);
-            });
+            return this.desktopLease!.acquire(categoryToRendererHeavyWorkload(category), { signal, createAbortError }).then(
+                (desktopHold) => {
+                    if (signal?.aborted) {
+                        void desktopHold.release();
+                        throw createAbortError ? createAbortError() : defaultAbortError(signal);
+                    }
+                    this.yieldActivePanelPrewarm();
+                    const limit = this.currentLimit();
+                    if (this.canAdmit(category, priority, limit, categoryLimit)) {
+                        return this.claimSlot(category, desktopHold);
+                    }
+                    return this.enqueueSlotWaiter(options, desktopHold);
+                },
+            );
         }
         return this.enqueueSlotWaiter(options, null);
     }
@@ -735,7 +737,7 @@ export class BrowserHeavyWorkerAdmission {
         options: IBrowserWorkerAdmissionOptions,
         task: (release: () => void) => Promise<TResult>,
     ): Promise<TResult> {
-        const {category, priority = 'interactive', categoryLimit, signal, createAbortError} = options;
+        const { category, priority = 'interactive', categoryLimit, signal, createAbortError } = options;
         if (signal?.aborted) {
             return Promise.reject(createAbortError ? createAbortError() : defaultAbortError(signal));
         }
@@ -784,7 +786,7 @@ export class BrowserHeavyWorkerAdmission {
      * caller's turn.
      */
     public tryAcquireLane(request: IBrowserWeightedLaneRequest): IBrowserWeightedLaneLease | null {
-        const {category, priority = 'interactive', categoryLimit, signal, createAbortError, estimateBytes} = request;
+        const { category, priority = 'interactive', categoryLimit, signal, createAbortError, estimateBytes } = request;
         if (signal?.aborted) {
             throw createAbortError ? createAbortError() : defaultAbortError(signal);
         }
@@ -797,17 +799,17 @@ export class BrowserHeavyWorkerAdmission {
             if (hold === null) {
                 return null;
             }
-            const demand: IWeightedDemand = {estimateBytes, resume, desktopHold: hold};
+            const demand: IWeightedDemand = { estimateBytes, resume, desktopHold: hold };
             this.yieldActivePanelPrewarm();
-            if (!this.canAdmitWaiter({category, priority, categoryLimit, weighted: demand}, this.currentLimit())) {
+            if (!this.canAdmitWaiter({ category, priority, categoryLimit, weighted: demand }, this.currentLimit())) {
                 void hold.release();
                 return null;
             }
             return this.grantLane(demand, category, priority).lease;
         }
-        const demand: IWeightedDemand = {estimateBytes, resume};
+        const demand: IWeightedDemand = { estimateBytes, resume };
         this.yieldActivePanelPrewarm();
-        if (!this.canAdmitWaiter({category, priority, categoryLimit, weighted: demand}, this.currentLimit())) {
+        if (!this.canAdmitWaiter({ category, priority, categoryLimit, weighted: demand }, this.currentLimit())) {
             return null;
         }
         return this.grantLane(demand, category, priority).lease;
@@ -817,7 +819,7 @@ export class BrowserHeavyWorkerAdmission {
         request: IBrowserWeightedLaneRequest,
         desktopHold: IRendererHeavyWorkHold | null,
     ): Promise<IBrowserWeightedLaneLease> {
-        const {category, priority = 'interactive', categoryLimit, signal, createAbortError, estimateBytes} = request;
+        const { category, priority = 'interactive', categoryLimit, signal, createAbortError, estimateBytes } = request;
         const abortError = () => (createAbortError ? createAbortError() : defaultAbortError(signal));
         let resume: IWeightedLane | undefined;
         try {
@@ -828,9 +830,9 @@ export class BrowserHeavyWorkerAdmission {
             }
             return Promise.reject(error);
         }
-        const demand: IWeightedDemand = {estimateBytes, resume, desktopHold};
+        const demand: IWeightedDemand = { estimateBytes, resume, desktopHold };
         this.yieldActivePanelPrewarm();
-        if (this.canAdmitWaiter({category, priority, categoryLimit, weighted: demand}, this.currentLimit())) {
+        if (this.canAdmitWaiter({ category, priority, categoryLimit, weighted: demand }, this.currentLimit())) {
             return Promise.resolve(this.grantLane(demand, category, priority).lease);
         }
         const enqueueGeneration = this.resetGeneration;
@@ -880,7 +882,7 @@ export class BrowserHeavyWorkerAdmission {
             };
             queue.push(waiter);
             this.syncLifecycle();
-            signal?.addEventListener('abort', onAbort, {once: true});
+            signal?.addEventListener('abort', onAbort, { once: true });
             // Memory pressure may be relieved by ending an idle lane.
             this.drainQueues();
         }).then(() => {
@@ -917,14 +919,16 @@ export class BrowserHeavyWorkerAdmission {
             return Promise.resolve(immediate);
         }
         if (this.isDesktopLeaseEnabled()) {
-            const {category, signal, createAbortError} = request;
-            return this.desktopLease!.acquire(categoryToRendererHeavyWorkload(category), {signal, createAbortError}).then((desktopHold) => {
-                if (signal?.aborted) {
-                    void desktopHold.release();
-                    throw createAbortError ? createAbortError() : defaultAbortError(signal);
-                }
-                return this.enqueueLaneWaiter(request, desktopHold);
-            });
+            const { category, signal, createAbortError } = request;
+            return this.desktopLease!.acquire(categoryToRendererHeavyWorkload(category), { signal, createAbortError }).then(
+                (desktopHold) => {
+                    if (signal?.aborted) {
+                        void desktopHold.release();
+                        throw createAbortError ? createAbortError() : defaultAbortError(signal);
+                    }
+                    return this.enqueueLaneWaiter(request, desktopHold);
+                },
+            );
         }
         return this.enqueueLaneWaiter(request, null);
     }
@@ -936,7 +940,7 @@ export class BrowserHeavyWorkerAdmission {
     public snapshot(): IBrowserWorkerAdmissionSnapshot {
         return {
             active: this.activeCount,
-            activeByCategory: {...this.activeByCategory},
+            activeByCategory: { ...this.activeByCategory },
             queuedInteractive: this.interactiveQueue.length,
             queuedBatch: this.batchQueue.length,
             limit: this.currentLimit(),

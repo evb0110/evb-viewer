@@ -1,7 +1,7 @@
-import {getErrorMessage} from '@contracts/getErrorMessage';
-import {spawn, type ChildProcess} from 'node:child_process';
-import {DEV_OUTPUT_TEE_DIR_ENV, createDevServerOutputTee} from '@scripts/electron-run/devServerOutputTee';
-import {projectRoot} from '@scripts/electron-run/projectRoot';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { DEV_OUTPUT_TEE_DIR_ENV, createDevServerOutputTee } from '@scripts/electron-run/devServerOutputTee';
+import { projectRoot } from '@scripts/electron-run/projectRoot';
 
 const PNPM_COMMAND = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
 const TSX_COMMAND = process.platform === 'win32' ? 'tsx.cmd' : 'tsx';

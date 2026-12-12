@@ -7,7 +7,7 @@
             <header class="about-header">
                 <p class="about-eyebrow">{{ t('about.eyebrow') }}</p>
                 <h1 id="about-title">{{ t('about.title') }}</h1>
-                <p class="about-version">{{ t('about.version', {version: appVersion}) }}</p>
+                <p class="about-version">{{ t('about.version', { version: appVersion }) }}</p>
             </header>
 
             <div class="about-content">
@@ -87,10 +87,10 @@
 </template>
 
 <script setup lang="ts">
-import {captureFailureForPresentation} from '@app/utils/failureReporter';
-import {useFailureToast} from '@app/composables/useFailureToast';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {getShellCapability} from '@app/utils/getShellCapability';
+import { captureFailureForPresentation } from '@app/utils/failureReporter';
+import { useFailureToast } from '@app/composables/useFailureToast';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { getShellCapability } from '@app/utils/getShellCapability';
 
 const SENTRY_OPEN_SOURCE_URL = 'https://sentry.io/for/open-source/';
 const SENTRY_WORDMARK_PATH = '/sentry-wordmark.svg';
@@ -98,9 +98,9 @@ const LICENSE_URL = 'https://github.com/evb0110/evb-viewer/blob/main/LICENSE';
 const THIRD_PARTY_NOTICES_URL = 'https://github.com/evb0110/evb-viewer/blob/main/THIRD_PARTY_NOTICES.md';
 const appVersion = String(useRuntimeConfig().public.appVersion);
 
-const {t} = useTypedI18n();
-const {presentFailureToast} = useFailureToast();
-const {isDesktopRuntime} = useRuntimeEnvironment();
+const { t } = useTypedI18n();
+const { presentFailureToast } = useFailureToast();
+const { isDesktopRuntime } = useRuntimeEnvironment();
 
 function openExternalLink(event: MouseEvent, url: string) {
     if (!isDesktopRuntime.value) {
@@ -115,14 +115,14 @@ function openExternalLink(event: MouseEvent, url: string) {
             presentFailureToast({
                 ...captureFailureForPresentation({
                     code: 'RENDERER_WORKSPACE_OPERATION_FAILED',
-                    local: {source: 'workspace', message: 'Failed to open external link', cause: error},
+                    local: { source: 'workspace', message: 'Failed to open external link', cause: error },
                 }),
                 title: t('errors.workspace.openExternalLinkFailed'),
             });
         });
 }
 
-useHead(() => ({title: `${t('about.title')} | ${t('app.title')}`}));
+useHead(() => ({ title: `${t('about.title')} | ${t('app.title')}` }));
 </script>
 
 <style scoped>

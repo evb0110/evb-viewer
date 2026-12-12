@@ -1,13 +1,13 @@
-import {BrowserWindow, dialog, type IpcMainInvokeEvent, type WebContents} from 'electron';
-import {isReservedTempPath} from '@electron/utils/pathValidator';
-import {showOpenDocumentDialogForContext} from '@electron/features/documents/public/showOpenDocumentDialogForContext';
-import {basename, extname} from 'path';
-import type {ICropMargins, TRequestId} from '@contracts/shared';
-import {parseDocumentRef} from '@contracts/documentRef';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import {normalizeNonEmptyStringPaths, parseRequestId} from '@contracts/shared';
-import type {TOpenBatchProgressOperation, TOpenDocumentDirectBatchProgress} from '@contracts/electronApiDocuments';
-import {DOCUMENT_OPEN_PLATFORM_FEATURE} from '@contracts/documentsPlatformFeature';
+import { BrowserWindow, dialog, type IpcMainInvokeEvent, type WebContents } from 'electron';
+import { isReservedTempPath } from '@electron/utils/pathValidator';
+import { showOpenDocumentDialogForContext } from '@electron/features/documents/public/showOpenDocumentDialogForContext';
+import { basename, extname } from 'path';
+import type { ICropMargins, TRequestId } from '@contracts/shared';
+import { parseDocumentRef } from '@contracts/documentRef';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import { normalizeNonEmptyStringPaths, parseRequestId } from '@contracts/shared';
+import type { TOpenBatchProgressOperation, TOpenDocumentDirectBatchProgress } from '@contracts/electronApiDocuments';
+import { DOCUMENT_OPEN_PLATFORM_FEATURE } from '@contracts/documentsPlatformFeature';
 import type {
     IPageOpsCommittedResult,
     IPageOpsMutationOptions,
@@ -15,14 +15,14 @@ import type {
     IPageIdentityDelta,
     TPageOpsPageSelection,
 } from '@contracts/electronApiPageOps';
-import type {PAGE_OPS_PLATFORM_FEATURE} from '@contracts/pageOpsPlatformFeature';
-import type {TFeatureMainBindings} from '@contracts/platformFeature';
-import type {IPageMoveRangeSegment} from '@contracts/pageNumbers';
-import {createPageMoveRanges} from '@pdf-core/pdfPageSelection';
-import {te} from '@electron/te';
-import {PDF_COMBINE_SUPPORTED_IMAGE_EXTENSIONS} from '@pdf-core/documentOpenFileTypes';
-import {cropPages, getPageGeometry, removeCropFromPages} from '@electron/features/page-ops/main/crop';
-import {getPdfPageCount, verifyPdfStructureStrict} from '@electron/features/page-ops/main/qpdf';
+import type { PAGE_OPS_PLATFORM_FEATURE } from '@contracts/pageOpsPlatformFeature';
+import type { TFeatureMainBindings } from '@contracts/platformFeature';
+import type { IPageMoveRangeSegment } from '@contracts/pageNumbers';
+import { createPageMoveRanges } from '@pdf-core/pdfPageSelection';
+import { te } from '@electron/te';
+import { PDF_COMBINE_SUPPORTED_IMAGE_EXTENSIONS } from '@pdf-core/documentOpenFileTypes';
+import { cropPages, getPageGeometry, removeCropFromPages } from '@electron/features/page-ops/main/crop';
+import { getPdfPageCount, verifyPdfStructureStrict } from '@electron/features/page-ops/main/qpdf';
 import {
     deletePageRanges,
     extractPageRanges,
@@ -31,8 +31,8 @@ import {
     reorderPages,
     rotatePages,
 } from '@electron/features/page-ops/main/pageStructure';
-import type {TRotationAngle} from '@electron/features/page-ops/main/pageStructure';
-import {resolveAllowedWritePath} from '@electron/utils/pathValidator';
+import type { TRotationAngle } from '@electron/features/page-ops/main/pageStructure';
+import { resolveAllowedWritePath } from '@electron/utils/pathValidator';
 import {
     assertQueuedWorkingCopyMutationPreconditions,
     ensureWorkingCopyDirectory,
@@ -47,16 +47,16 @@ import {
     rewriteDocument,
     runWithWorkingCopyReadBacking,
 } from '@electron/file-access/documentStore';
-import {findSerializableErrorEnvelope} from '@contracts/serializableError';
-import {NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
-import {rewritePdfWithQpdf} from '@electron/pdf/pdfAppendBase';
-import {createLogger} from '@electron/utils/createLogger';
-import {getErrorMessage} from '@electron/utils/error';
-import {readNativePdfCatalogPart} from '@electron/features/page-ops/main/readNativePdfCatalog';
-import {resolveNativePageOpsPath} from '@electron/features/page-ops/main/resolveNativePageOpsPath';
-import {PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA} from '@contracts/pdfBookmarkEntry';
+import { findSerializableErrorEnvelope } from '@contracts/serializableError';
+import { NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';
+import { rewritePdfWithQpdf } from '@electron/pdf/pdfAppendBase';
+import { createLogger } from '@electron/utils/createLogger';
+import { getErrorMessage } from '@electron/utils/error';
+import { readNativePdfCatalogPart } from '@electron/features/page-ops/main/readNativePdfCatalog';
+import { resolveNativePageOpsPath } from '@electron/features/page-ops/main/resolveNativePageOpsPath';
+import { PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA } from '@contracts/pdfBookmarkEntry';
 import * as v from 'valibot';
-import {allowOpenPath, allowOpenPaths, requireOpenPath, type TOpenPath} from '@electron/file-access/openPathCapabilities';
+import { allowOpenPath, allowOpenPaths, requireOpenPath, type TOpenPath } from '@electron/file-access/openPathCapabilities';
 import {
     formatPageRange,
     validatePageDeleteRanges,
@@ -65,17 +65,17 @@ import {
     validatePageNumbers,
     validateReorderPermutation,
 } from '@electron/features/page-ops/domain/pageNumbers';
-import {insertPagesFromSourcePaths} from '@electron/features/page-ops/main/insertPagesFromSourcePaths.service';
-import {assertOpenInputPathCount} from '@electron/features/documents/public/assertOpenInputPathCount';
-import {enqueueWorkingCopyMutation} from '@electron/file-access/workingCopyMutationQueue';
+import { insertPagesFromSourcePaths } from '@electron/features/page-ops/main/insertPagesFromSourcePaths.service';
+import { assertOpenInputPathCount } from '@electron/features/documents/public/assertOpenInputPathCount';
+import { enqueueWorkingCopyMutation } from '@electron/file-access/workingCopyMutationQueue';
 import {
     cancelUserCancellableMainOperations,
     isMainOperationUserCanceled,
     registerMainOperation,
 } from '@electron/operation-lifecycle/mainOperationLifecycle';
-import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import type {IWorkingCopyMutationOperation} from '@electron/file-access/workingCopyMutationQueue';
-import {runWithWorkingCopyMutationCommitSignal} from '@electron/file-access/workingCopyMutationCommitSignal';
+import { runDesktopPageOpsWasm } from '@electron/native-tools/pdfPageOpsWorkerClient';
+import type { IWorkingCopyMutationOperation } from '@electron/file-access/workingCopyMutationQueue';
+import { runWithWorkingCopyMutationCommitSignal } from '@electron/file-access/workingCopyMutationCommitSignal';
 import {
     createCropIdentityDelta,
     createCropRangesIdentityDelta,
@@ -90,11 +90,11 @@ import {
     createRotateIdentityDelta,
     createRotateRangesIdentityDelta,
 } from '@electron/file-access/pageIdentityDelta';
-import {normalizeOptionalIpcRequestId} from '@electron/utils/ipcLimits';
-import {getAutomationSaveDialogPath} from '@electron/utils/dialogDefaultPaths';
-import {createIpcProgressPump} from '@electron/utils/createIpcProgressPump';
-import type {ICreatePdfFromInputPathsProgress} from '@electron/image/pdfConversion';
-import {applyPageMetadataRemap, resolvePageMetadataSourceTargets} from '@electron/features/page-ops/main/pageMetadataRemap';
+import { normalizeOptionalIpcRequestId } from '@electron/utils/ipcLimits';
+import { getAutomationSaveDialogPath } from '@electron/utils/dialogDefaultPaths';
+import { createIpcProgressPump } from '@electron/utils/createIpcProgressPump';
+import type { ICreatePdfFromInputPathsProgress } from '@electron/image/pdfConversion';
+import { applyPageMetadataRemap, resolvePageMetadataSourceTargets } from '@electron/features/page-ops/main/pageMetadataRemap';
 
 const logger = createLogger('page-ops');
 
@@ -198,7 +198,7 @@ function createNativeOperationOptions(operation: IWorkingCopyMutationOperation) 
 // Inside a page operation they write the next revision, which nothing names
 // until the store commits it, so the operation marks its real commit point
 // itself and stays cancellable until then.
-const DEFERRED_COMMIT_SIGNAL = {markCommitStarted: () => undefined};
+const DEFERRED_COMMIT_SIGNAL = { markCommitStarted: () => undefined };
 
 /**
  * Runs one page operation as a rewrite of the document: `mutate` reads its
@@ -231,7 +231,7 @@ async function runPageMutation<T>(input: {
     await assertQueuedWorkingCopyMutationPreconditions(input.ref, input.token);
     const nativeOptions = createNativeOperationOptions(input.operation);
     const entry = requireOpenDocument(input.ref, input.senderId);
-    let committed = null as {value: T; delta: IPageIdentityDelta} | null;
+    let committed = null as { value: T; delta: IPageIdentityDelta } | null;
     const write = () =>
         (input.write ?? rewriteDocument)(
             entry,
@@ -248,7 +248,7 @@ async function runPageMutation<T>(input: {
                     await applyPageMetadataRemap({
                         workingCopyPath: target,
                         delta: mutation.delta,
-                        ...(metadataSnapshot ? {metadataSnapshot} : {}),
+                        ...(metadataSnapshot ? { metadataSnapshot } : {}),
                         ...nativeOptions,
                     });
                 }
@@ -286,7 +286,7 @@ async function runPageMutation<T>(input: {
             ).catch(() => {
                 throw error;
             });
-            logger.debug('Repaired a revision the page engine could not read', {error: getErrorMessage(error)});
+            logger.debug('Repaired a revision the page engine could not read', { error: getErrorMessage(error) });
             try {
                 return await write();
             } catch (retryError) {
@@ -334,7 +334,7 @@ async function resolveInsertTarget(workingCopyPath: unknown, totalPages: unknown
     if (typeof afterPage !== 'number' || !Number.isSafeInteger(afterPage) || afterPage < 0 || afterPage > pageCount) {
         throw new Error('Invalid afterPage');
     }
-    return {ref: await resolveWorkingCopyPath(workingCopyPath, senderId), totalPages: pageCount, afterPage};
+    return { ref: await resolveWorkingCopyPath(workingCopyPath, senderId), totalPages: pageCount, afterPage };
 }
 
 function validateExpectedTotalPages(totalPages: unknown) {
@@ -419,7 +419,7 @@ async function handlePageOpsDeleteRanges(
 async function handlePageOpsExtract(context: IPageOpsOperationContext, workingCopyPath: string, pages: TPageOpsPageSelection) {
     const normalizedWorkingCopyPath = await resolveWorkingCopyPath(workingCopyPath, context.senderId);
     const readDocument = <T>(read: (path: string) => Promise<T>) =>
-        runWithWorkingCopyReadBacking(normalizedWorkingCopyPath, read, {ownerWebContentsId: context.senderId});
+        runWithWorkingCopyReadBacking(normalizedWorkingCopyPath, read, { ownerWebContentsId: context.senderId });
     const actualPageCount = await readDocument((path) => getPdfPageCount(path));
     const ranges = validatePageOpsSelection(pages, actualPageCount, 'extractPages');
 
@@ -487,7 +487,7 @@ async function handlePageOpsReorder(
     options?: IPageOpsMutationOptions,
 ): Promise<IPageOpsCommittedResult> {
     const normalizedWorkingCopyPath = await resolveWorkingCopyPath(workingCopyPath, context.senderId);
-    validatePageNumbers(newOrder, 'reorderPages', {requireUnique: true});
+    validatePageNumbers(newOrder, 'reorderPages', { requireUnique: true });
     validateReorderPermutation(newOrder);
     const expectedDocumentRevisionToken = normalizeExpectedDocumentRevisionToken(options);
 
@@ -698,7 +698,7 @@ async function handlePageOpsInsertFile(
 
 async function commitPageInsert(
     context: IPageOpsOperationContext,
-    {ref, totalPages, afterPage}: Awaited<ReturnType<typeof resolveInsertTarget>>,
+    { ref, totalPages, afterPage }: Awaited<ReturnType<typeof resolveInsertTarget>>,
     trustedSourcePaths: TOpenPath[],
     token: TDocumentRevisionToken | null,
     options: IPageOpsMutationOptions | undefined,
@@ -846,8 +846,9 @@ async function handlePageOpsReadOutline(context: IPageOpsOperationContext, worki
     }
     const bookmarks = await runWithWorkingCopyReadBacking(
         normalizedWorkingCopyPath,
-        (physicalPath) => readNativePdfCatalogPart(binaryPath, physicalPath, 'bookmarks', {commandLabel: 'evb-pdf-page-ops(read-outline)'}),
-        {ownerWebContentsId: context.senderId},
+        (physicalPath) =>
+            readNativePdfCatalogPart(binaryPath, physicalPath, 'bookmarks', { commandLabel: 'evb-pdf-page-ops(read-outline)' }),
+        { ownerWebContentsId: context.senderId },
     );
     return v.parse(v.array(PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA), bookmarks);
 }
@@ -978,7 +979,7 @@ async function handlePageOpsCancelActive(context: IPageOpsOperationContext, work
     };
 }
 
-function createPageOpsOperationContext(context: {sender: WebContents; senderId: number}): IPageOpsOperationContext {
+function createPageOpsOperationContext(context: { sender: WebContents; senderId: number }): IPageOpsOperationContext {
     return {
         ...context,
         parentWindow: BrowserWindow.fromWebContents(context.sender),
@@ -1005,9 +1006,9 @@ export const pageOpsMainBindings = {
             }
             operation.signal.throwIfAborted();
             // The runner bounds the PDF and metadata and normalizes the metadata.
-            const {pdfBytes, metadata} = await runDesktopPageOpsWasm(
+            const { pdfBytes, metadata } = await runDesktopPageOpsWasm(
                 binary,
-                {kind: 'textBoxAppearance', request},
+                { kind: 'textBoxAppearance', request },
                 {
                     signal: operation.signal,
                     timeoutMs: 30_000,
@@ -1015,7 +1016,7 @@ export const pageOpsMainBindings = {
                 },
             );
             operation.signal.throwIfAborted();
-            return {...metadata, data: pdfBytes};
+            return { ...metadata, data: pdfBytes };
         } finally {
             operation.complete();
         }

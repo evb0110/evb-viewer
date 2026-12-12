@@ -1,9 +1,9 @@
-import type {Ref} from 'vue';
-import type {IAnnotationCommentSummary, IAnnotationInventoryCompleteness, TAnnotationCommentsStatus} from '@app/types/annotations';
-import type {IAnnotationNoteWindowViewModel} from '@app/types/annotationNoteWindow';
-import {isNoteEligibleComment, normalizeMarkerRect, annotationIdForSummary} from '@app/modules/pdf-viewer/public';
-import type {TDocumentRef} from '@contracts/documentRef';
-import {parseAgentResourceUri} from '@contracts/agentResourceUri';
+import type { Ref } from 'vue';
+import type { IAnnotationCommentSummary, IAnnotationInventoryCompleteness, TAnnotationCommentsStatus } from '@app/types/annotations';
+import type { IAnnotationNoteWindowViewModel } from '@app/types/annotationNoteWindow';
+import { isNoteEligibleComment, normalizeMarkerRect, annotationIdForSummary } from '@app/modules/pdf-viewer/public';
+import type { TDocumentRef } from '@contracts/documentRef';
+import { parseAgentResourceUri } from '@contracts/agentResourceUri';
 
 interface ICreateDocumentAgentResourcesOptions {
     annotationComments: Ref<IAnnotationCommentSummary[]>;
@@ -39,7 +39,7 @@ interface ICreateDocumentAgentResourcesOptions {
  */
 function toAgentInventoryFields(completeness: IAnnotationInventoryCompleteness | null) {
     if (!completeness) {
-        return {inventoryComplete: null};
+        return { inventoryComplete: null };
     }
 
     return {
@@ -149,7 +149,7 @@ export function createDocumentAgentResources(options: ICreateDocumentAgentResour
         }
 
         if (resourceKind === 'toc' || resourceKind === 'bookmarks') {
-            const {bookmarks, ...snapshot} = createAgentBookmarkSnapshot();
+            const { bookmarks, ...snapshot } = createAgentBookmarkSnapshot();
             return {
                 uri,
                 tabId,
@@ -178,5 +178,5 @@ export function createDocumentAgentResources(options: ICreateDocumentAgentResour
         return createAgentResource(uri);
     }
 
-    return {readAgentResource};
+    return { readAgentResource };
 }

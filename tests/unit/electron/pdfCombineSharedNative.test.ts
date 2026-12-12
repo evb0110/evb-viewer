@@ -1,15 +1,15 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
-import {createTiffBytes} from '../pdf-core/createTiffBytes';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createTiffBytes } from '../pdf-core/createTiffBytes';
 
 const mocks = vi.hoisted(() => {
     let headerPrefix: Uint8Array = new Uint8Array();
-    const fileReads = {bytes: 0};
+    const fileReads = { bytes: 0 };
     const openFileClose = vi.fn();
     const openFileRead = vi.fn(async (buffer: Uint8Array, offset = 0, length = buffer.byteLength, position = 0) => {
         const chunk = headerPrefix.subarray(position, position + length);
         buffer.set(chunk, offset);
         fileReads.bytes += chunk.byteLength;
-        return {bytesRead: chunk.byteLength};
+        return { bytesRead: chunk.byteLength };
     });
     const open = vi.fn(async () => ({
         read: openFileRead,
@@ -40,7 +40,7 @@ vi.mock('fs/promises', () => ({
     stat: mocks.stat,
 }));
 
-const {stageNativeCombineInputs} = await import('@electron/image/pdfCombineShared');
+const { stageNativeCombineInputs } = await import('@electron/image/pdfCombineShared');
 
 describe('native combine input preflight', () => {
     beforeEach(() => {
@@ -101,7 +101,7 @@ describe('TIFF combine preflight', () => {
                         height: 10,
                     },
                 ],
-                {loopLastDirectoryToFirst: true},
+                { loopLastDirectoryToFirst: true },
             ),
             'TIFF page directory is damaged or truncated: /tmp/scan.tif',
         ],

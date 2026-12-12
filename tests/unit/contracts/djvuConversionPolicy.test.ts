@@ -1,12 +1,12 @@
-import {describe, expect, it} from 'vitest';
-import {estimateDjvuPdfConversionSource, evaluateDjvuPdfConversionPolicy} from '@contracts/djvuConversionPolicy';
+import { describe, expect, it } from 'vitest';
+import { estimateDjvuPdfConversionSource, evaluateDjvuPdfConversionPolicy } from '@contracts/djvuConversionPolicy';
 
 describe('djvuConversionPolicy', () => {
     it('blocks full-quality direct PDF export for high-DPI book scans', () => {
         const metrics = {
             pageCount: 564,
             sourceDpi: 600,
-            pageSizes: Array.from({length: 564}, () => ({
+            pageSizes: Array.from({ length: 564 }, () => ({
                 width: 5100,
                 height: 6600,
             })),

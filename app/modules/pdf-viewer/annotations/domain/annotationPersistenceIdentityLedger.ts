@@ -1,4 +1,4 @@
-import type {AnnotationEntity, AnnotationId} from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
+import type { AnnotationEntity, AnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 
 /**
  * What the last acknowledged save wrote for an entity: the revision the file
@@ -31,7 +31,7 @@ export function rebaseAnnotationPersistenceIdentity(identity: AnnotationEntity['
     if (!('pdfRef' in identity)) {
         return identity;
     }
-    const {pdfRef: _retired, ...retained} = identity;
+    const { pdfRef: _retired, ...retained } = identity;
     return retained;
 }
 

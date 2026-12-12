@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {computed, createApp, h, nextTick, ref, shallowRef, type App, type Ref} from 'vue';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import {requireEpochMs} from '@contracts/timestamps';
-import {createWorkspaceDocumentController} from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
-import {EMPTY_SOURCE_CAPABILITIES} from '@app/modules/workspace-shell/document-sessions/useDocumentSourceSession';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { computed, createApp, h, nextTick, ref, shallowRef, type App, type Ref } from 'vue';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import { requireEpochMs } from '@contracts/timestamps';
+import { createWorkspaceDocumentController } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
+import { EMPTY_SOURCE_CAPABILITIES } from '@app/modules/workspace-shell/document-sessions/useDocumentSourceSession';
 import {
     createDocumentContext,
     provideDocumentContextRegistry,
@@ -20,21 +20,21 @@ import {
     syncBlockingCloseToast,
     type IDocumentActivity,
 } from '@app/modules/workspace-shell/documentActivity';
-import type {IOptimizedPdfCandidateSession} from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
-import type {IPdfOptimizeDialogNotice} from '@app/modules/workspace-shell/composables/useDocumentWorkspaceOptimizeDialog';
-import type {IPdfOptimizeProgress} from '@contracts/electronApiDocuments';
-import type {TTranslateFn} from '@i18n-app';
+import type { IOptimizedPdfCandidateSession } from '@app/modules/workspace-shell/composables/file-operations/useWorkspaceSaveService';
+import type { IPdfOptimizeDialogNotice } from '@app/modules/workspace-shell/composables/useDocumentWorkspaceOptimizeDialog';
+import type { IPdfOptimizeProgress } from '@contracts/electronApiDocuments';
+import type { TTranslateFn } from '@i18n-app';
 import * as pageOpsHandlers from '@app/modules/workspace-shell/composables/usePageOpsHandlers';
 import * as workspaceExport from '@app/modules/workspace-shell/composables/useWorkspaceExport';
-import {scanCleanupRun} from '@app/modules/scan-cleanup/public/runtime';
+import { scanCleanupRun } from '@app/modules/scan-cleanup/public/runtime';
 import type * as TWorkspaceDocumentDriverModule from '@app/modules/workspace-shell/viewers/workspaceDocumentDriver';
 import type * as TUseDjvuModule from '@app/composables/useDjvu';
-import {createDefaultWorkspaceViewerCapabilities} from '@app/types/workspaceExpose';
-import {cast} from '@tests/helpers/cast';
+import { createDefaultWorkspaceViewerCapabilities } from '@app/types/workspaceExpose';
+import { cast } from '@tests/helpers/cast';
 
 // Every key reads back with its parameters, plural ones included.
 vi.mock('@app/composables/useTypedI18n', async () => {
-    const {ref: vueRef} = await import('vue');
+    const { ref: vueRef } = await import('vue');
     return {
         useTypedI18n: () => ({
             t: (key: string, params?: unknown) => (params === undefined ? key : `${key}:${JSON.stringify(params)}`),
@@ -43,10 +43,10 @@ vi.mock('@app/composables/useTypedI18n', async () => {
     };
 });
 // The DjVu conversion's state, as the converter reports it.
-const djvuConversion = vi.hoisted(() => ({converting: null as null | {value: boolean}}));
+const djvuConversion = vi.hoisted(() => ({ converting: null as null | { value: boolean } }));
 vi.mock('@app/composables/useDjvu', async (importOriginal) => {
     const actual = await importOriginal<typeof TUseDjvuModule>();
-    const {ref: vueRef, computed: vueComputed} = await import('vue');
+    const { ref: vueRef, computed: vueComputed } = await import('vue');
     return {
         ...actual,
         useDjvu: (...args: Parameters<typeof actual.useDjvu>) => {
@@ -74,10 +74,10 @@ vi.mock('@app/modules/workspace-shell/viewers/workspaceDocumentDriver', async (i
             activeDocumentDriver: computed(() =>
                 cast<TWorkspaceDocumentDriverModule.IWorkspaceDocumentDriver>({
                     id: 'pdf',
-                    source: {kind: 'pdf', path: '/tmp/activity.pdf'},
-                    view: {defaultSourceCapabilities: {...EMPTY_SOURCE_CAPABILITIES, pageEdits: true}},
+                    source: { kind: 'pdf', path: '/tmp/activity.pdf' },
+                    view: { defaultSourceCapabilities: { ...EMPTY_SOURCE_CAPABILITIES, pageEdits: true } },
                     capabilities: createDefaultWorkspaceViewerCapabilities(),
-                    operations: {export: {imageTarget: null, multiPageTiffTarget: null}, print: {path: null}},
+                    operations: { export: { imageTarget: null, multiPageTiffTarget: null }, print: { path: null } },
                 }),
             ),
         }),
@@ -110,16 +110,16 @@ describe('the document activity projection', () => {
     beforeEach(() => {
         const nuxtState = new Map<string, unknown>();
         toastAdd = vi.fn();
-        vi.stubGlobal('useToast', () => ({add: toastAdd, remove: vi.fn(), update: vi.fn()}));
+        vi.stubGlobal('useToast', () => ({ add: toastAdd, remove: vi.fn(), update: vi.fn() }));
         vi.stubGlobal('useState', (key: string, initialValue?: () => unknown) => {
             if (!nuxtState.has(key)) {
                 nuxtState.set(key, shallowRef(initialValue?.()));
             }
             return nuxtState.get(key);
         });
-        vi.stubGlobal('useCookie', (_key: string, options?: {default?: () => unknown}) => shallowRef(options?.default?.() ?? null));
-        vi.stubGlobal('useRuntimeConfig', () => ({public: {analyticsEnabled: false, landingUrl: '', siteUrl: ''}}));
-        vi.stubGlobal('useRoute', () => ({path: '/'}));
+        vi.stubGlobal('useCookie', (_key: string, options?: { default?: () => unknown }) => shallowRef(options?.default?.() ?? null));
+        vi.stubGlobal('useRuntimeConfig', () => ({ public: { analyticsEnabled: false, landingUrl: '', siteUrl: '' } }));
+        vi.stubGlobal('useRoute', () => ({ path: '/' }));
         const createPageOpsHandlers = pageOpsHandlers.usePageOpsHandlers;
         vi.spyOn(pageOpsHandlers, 'usePageOpsHandlers').mockImplementation((deps) => {
             const real = createPageOpsHandlers(deps);
@@ -149,7 +149,7 @@ describe('the document activity projection', () => {
             runningExport = real.runningExport;
             return real;
         });
-        const controller = createWorkspaceDocumentController({tabId: 'activity'});
+        const controller = createWorkspaceDocumentController({ tabId: 'activity' });
         controller.commitFile({
             workingCopyPath: WORKING_COPY,
             originalPath: requireDocumentRef('/documents/activity.pdf'),
@@ -165,7 +165,7 @@ describe('the document activity projection', () => {
         });
         app = createApp({
             setup() {
-                context = createDocumentContext({controller});
+                context = createDocumentContext({ controller });
                 return () => null;
             },
         });
@@ -177,7 +177,7 @@ describe('the document activity projection', () => {
     afterEach(() => {
         app.unmount();
         host.remove();
-        Object.assign(scanCleanupRun, {inFlight: false, ownerDocumentRef: null, activeJobId: null, jobState: null});
+        Object.assign(scanCleanupRun, { inFlight: false, ownerDocumentRef: null, activeJobId: null, jobState: null });
         vi.useRealTimers();
         vi.unstubAllGlobals();
         vi.restoreAllMocks();
@@ -189,9 +189,9 @@ describe('the document activity projection', () => {
     });
 
     it('describes a running page operation with its count, estimate and Cancel, then ends with it', async () => {
-        pageOperation.operation.value = {kind: 'delete', pageCount: 12};
+        pageOperation.operation.value = { kind: 'delete', pageCount: 12 };
         pageOperation.inProgress.value = true;
-        pageOperation.progress.value = {processed: 3, total: 12, percent: 25, elapsedMs: 1000, estimatedRemainingMs: 42_000};
+        pageOperation.progress.value = { processed: 3, total: 12, percent: 25, elapsedMs: 1000, estimatedRemainingMs: 42_000 };
 
         const [activity] = context.documentActivity.value;
         expect(activity).toMatchObject({
@@ -217,7 +217,7 @@ describe('the document activity projection', () => {
 
     it('shows the elapsed time of a page operation that reports no count', async () => {
         vi.useFakeTimers();
-        pageOperation.operation.value = {kind: 'rotate', pageCount: 1, direction: 'cw', rotationDelta: 90};
+        pageOperation.operation.value = { kind: 'rotate', pageCount: 1, direction: 'cw', rotationDelta: 90 };
         pageOperation.inProgress.value = true;
         await nextTick();
         await vi.advanceTimersByTimeAsync(3_000);
@@ -228,10 +228,10 @@ describe('the document activity projection', () => {
         pageOperation.inProgress.value = true;
         await nextTick();
         context.documentActivity.value[0]!.cancel!();
-        pageOperation.lastOutcome.value = {status: 'canceled'} as TPageOps['lastPageOperationOutcome']['value'];
+        pageOperation.lastOutcome.value = { status: 'canceled' } as TPageOps['lastPageOperationOutcome']['value'];
         pageOperation.inProgress.value = false;
         await nextTick();
-        expect(toastAdd).toHaveBeenCalledExactlyOnceWith({color: 'neutral', title: 'pageOps.canceled'});
+        expect(toastAdd).toHaveBeenCalledExactlyOnceWith({ color: 'neutral', title: 'pageOps.canceled' });
 
         // An operation canceled by something other than the person's Cancel is not announced.
         pageOperation.inProgress.value = true;
@@ -242,7 +242,7 @@ describe('the document activity projection', () => {
     });
 
     it('describes a raster export saving first without Cancel, then rendering with Cancel', () => {
-        runningExport.value = {kind: 'images', pageCount: 4, phase: 'saving'};
+        runningExport.value = { kind: 'images', pageCount: 4, phase: 'saving' };
         expect(context.documentActivity.value).toEqual([
             {
                 id: 'raster-export',
@@ -253,7 +253,7 @@ describe('the document activity projection', () => {
                 surface: 'chip',
             },
         ]);
-        runningExport.value = {kind: 'images', pageCount: 4, phase: 'rendering'};
+        runningExport.value = { kind: 'images', pageCount: 4, phase: 'rendering' };
         expect(context.documentActivity.value).toEqual([
             {
                 id: 'raster-export',
@@ -265,7 +265,7 @@ describe('the document activity projection', () => {
                 surface: 'chip',
             },
         ]);
-        runningExport.value = {kind: 'multipage-tiff', pageCount: 4, phase: 'rendering', progressPercent: 9.6};
+        runningExport.value = { kind: 'multipage-tiff', pageCount: 4, phase: 'rendering', progressPercent: 9.6 };
         expect(context.documentActivity.value[0]).toMatchObject({
             label: 'export.statusTiff',
             detail: 'export.pageCount:{"count":4} · activity.percent:{"percent":10}',
@@ -274,11 +274,11 @@ describe('the document activity projection', () => {
 
         // Cancel is told once; the row stays, without Cancel, until the export settles.
         context.documentActivity.value[0]!.cancel!();
-        expect(runningExport.value).toMatchObject({phase: 'rendering', canceling: true});
-        expect(context.documentActivity.value[0]).toMatchObject({detail: 'export.canceling'});
+        expect(runningExport.value).toMatchObject({ phase: 'rendering', canceling: true });
+        expect(context.documentActivity.value[0]).toMatchObject({ detail: 'export.canceling' });
         expect(context.documentActivity.value[0]!.cancel).toBeUndefined();
 
-        runningExport.value = {kind: 'multipage-tiff', pageCount: 4, phase: 'committing', progressPercent: 100};
+        runningExport.value = { kind: 'multipage-tiff', pageCount: 4, phase: 'committing', progressPercent: 100 };
         expect(context.documentActivity.value[0]).toMatchObject({
             label: 'export.statusTiff',
             detail: 'export.pageCount:{"count":4} · activity.percent:{"percent":100}',
@@ -309,12 +309,12 @@ describe('the document activity projection', () => {
     });
 
     it("describes this document's Scan Cleanup run, never another document's", () => {
-        Object.assign(scanCleanupRun, {inFlight: true, ownerDocumentRef: '/managed/other.pdf'});
+        Object.assign(scanCleanupRun, { inFlight: true, ownerDocumentRef: '/managed/other.pdf' });
         expect(context.documentActivity.value).toEqual([]);
 
-        Object.assign(scanCleanupRun, {ownerDocumentRef: WORKING_COPY});
+        Object.assign(scanCleanupRun, { ownerDocumentRef: WORKING_COPY });
         expect(context.documentActivity.value).toEqual([
-            expect.objectContaining({id: 'scan-cleanup', kind: 'scan-cleanup', label: 'scanCleanup.button', surface: 'chip'}),
+            expect.objectContaining({ id: 'scan-cleanup', kind: 'scan-cleanup', label: 'scanCleanup.button', surface: 'chip' }),
         ]);
         expect(context.documentActivity.value[0]!.detail).toBeTruthy();
     });
@@ -354,7 +354,7 @@ describe('the document activity projection', () => {
                 immediate: true,
             },
         ]);
-        const view = {openDropdown: vi.fn((_dropdown: 'ocr') => {})};
+        const view = { openDropdown: vi.fn((_dropdown: 'ocr') => {}) };
         context.documentActivity.value[0]!.open!(view);
         expect(view.openDropdown).toHaveBeenCalledWith('ocr');
     });
@@ -363,7 +363,7 @@ describe('the document activity projection', () => {
         const cancel = vi.spyOn(context.docx, 'cancelDocxExport');
         context.docx.isExportingDocx.value = true;
         expect(context.documentActivity.value).toEqual([
-            {id: 'docx-export', kind: 'docx-export', label: 'export.statusDocx', cancel: expect.any(Function), surface: 'chip'},
+            { id: 'docx-export', kind: 'docx-export', label: 'export.statusDocx', cancel: expect.any(Function), surface: 'chip' },
         ]);
         context.documentActivity.value[0]!.cancel!();
         expect(cancel).toHaveBeenCalledOnce();
@@ -394,7 +394,7 @@ describe('the document activity projection', () => {
 
     it('lists concurrent jobs side by side', () => {
         pageOperation.inProgress.value = true;
-        runningExport.value = {kind: 'images', pageCount: 2, phase: 'rendering'};
+        runningExport.value = { kind: 'images', pageCount: 2, phase: 'rendering' };
         expect(context.documentActivity.value.map((activity) => activity.kind)).toEqual(['page-op', 'raster-export']);
     });
 });
@@ -421,7 +421,7 @@ describe('the Optimize activity', () => {
 
         owner.isOptimizeDialogRunning.value = true;
         owner.optimizeDialogOpen.value = false;
-        owner.optimizeProgress.value = cast<IPdfOptimizeProgress>({phase: 'compressingImages', percent: 42.4});
+        owner.optimizeProgress.value = cast<IPdfOptimizeProgress>({ phase: 'compressingImages', percent: 42.4 });
         const activity = describeOptimizeActivity(owner, t)!;
         expect(activity).toMatchObject({
             id: 'optimize',
@@ -435,7 +435,7 @@ describe('the Optimize activity', () => {
         expect(hasRunningDocumentActivity([activity])).toBe(true);
         activity.cancel!();
         expect(owner.handleCancelOptimize).toHaveBeenCalledOnce();
-        activity.open!({openDropdown: vi.fn()});
+        activity.open!({ openDropdown: vi.fn() });
         expect(owner.openOptimizeDialog).toHaveBeenCalledOnce();
 
         owner.isOptimizeDialogCancelling.value = true;
@@ -446,7 +446,7 @@ describe('the Optimize activity', () => {
 
     it('projects a ready copy with Details only (chip suppresses while the dialog is presented)', () => {
         const owner = createOptimizeOwner();
-        owner.optimizeCandidate.value = cast<IOptimizedPdfCandidateSession>({candidate: {candidateId: 'candidate-1'}});
+        owner.optimizeCandidate.value = cast<IOptimizedPdfCandidateSession>({ candidate: { candidateId: 'candidate-1' } });
         const activity = describeOptimizeActivity(owner, t)!;
         expect(activity).toMatchObject({
             id: 'optimize',
@@ -458,7 +458,7 @@ describe('the Optimize activity', () => {
         });
         expect(activity.cancel).toBeUndefined();
         expect(hasRunningDocumentActivity([activity])).toBe(false);
-        activity.open!({openDropdown: vi.fn()});
+        activity.open!({ openDropdown: vi.fn() });
         expect(owner.openOptimizeDialog).toHaveBeenCalledOnce();
     });
 
@@ -479,7 +479,7 @@ describe('the Optimize activity', () => {
             settled: 'warning',
         });
         expect(activity.cancel).toBeUndefined();
-        activity.open!({openDropdown: vi.fn()});
+        activity.open!({ openDropdown: vi.fn() });
         expect(owner.openOptimizeDialog).toHaveBeenCalledOnce();
     });
 });
@@ -606,19 +606,19 @@ describe('describeBlockingActivity and hasBlockingExportActivity', () => {
     it('treats only active raster and DOCX exports as close-blocking exports', () => {
         expect(
             hasBlockingExportActivity([
-                {id: 'ocr', kind: 'ocr', label: 'ocr.button', surface: 'chip'},
-                {id: 'optimize', kind: 'optimize', label: 'optimizePdf.title', surface: 'chip'},
+                { id: 'ocr', kind: 'ocr', label: 'ocr.button', surface: 'chip' },
+                { id: 'optimize', kind: 'optimize', label: 'optimizePdf.title', surface: 'chip' },
             ]),
         ).toBe(false);
         expect(
-            hasBlockingExportActivity([{id: 'raster-export', kind: 'raster-export', label: 'export.statusImages', surface: 'chip'}]),
+            hasBlockingExportActivity([{ id: 'raster-export', kind: 'raster-export', label: 'export.statusImages', surface: 'chip' }]),
         ).toBe(true);
-        expect(hasBlockingExportActivity([{id: 'docx-export', kind: 'docx-export', label: 'export.statusDocx', surface: 'chip'}])).toBe(
+        expect(hasBlockingExportActivity([{ id: 'docx-export', kind: 'docx-export', label: 'export.statusDocx', surface: 'chip' }])).toBe(
             true,
         );
         expect(
             hasBlockingExportActivity([
-                {id: 'raster-export', kind: 'raster-export', label: 'export.statusImages', surface: 'chip', settled: 'success'},
+                { id: 'raster-export', kind: 'raster-export', label: 'export.statusImages', surface: 'chip', settled: 'success' },
             ]),
         ).toBe(false);
     });
@@ -648,7 +648,7 @@ describe('describeBlockingActivity and hasBlockingExportActivity', () => {
         expect(initial.title).toBe('status.savingChanges');
         expect(initial.actions).toBeUndefined();
 
-        const stop = syncBlockingCloseToast({update}, 'busy-1', () => describeBlockingActivity(session, activity.value, t), t);
+        const stop = syncBlockingCloseToast({ update }, 'busy-1', () => describeBlockingActivity(session, activity.value, t), t);
         try {
             leaseKind.value = null;
             activity.value = [
@@ -665,7 +665,9 @@ describe('describeBlockingActivity and hasBlockingExportActivity', () => {
                 'busy-1',
                 expect.objectContaining({
                     title: 'Exporting images...',
-                    actions: [expect.objectContaining({label: 'notifications.cancelBlockingActivity:{"activity":"Exporting images..."}'})],
+                    actions: [
+                        expect.objectContaining({ label: 'notifications.cancelBlockingActivity:{"activity":"Exporting images..."}' }),
+                    ],
                 }),
             );
 

@@ -44,7 +44,7 @@ export class BrowserWindow {
         once: noop,
         openDevTools: noop,
         send: noop,
-        setWindowOpenHandler: () => ({action: 'deny' as const}),
+        setWindowOpenHandler: () => ({ action: 'deny' as const }),
     };
 
     close = noop;
@@ -65,11 +65,11 @@ export const clipboard = {
     writeText: noop,
 };
 
-export const contextBridge = {exposeInMainWorld: noop};
+export const contextBridge = { exposeInMainWorld: noop };
 
 export const dialog = {
     showErrorBox: noop,
-    showMessageBox: async () => ({response: 0}),
+    showMessageBox: async () => ({ response: 0 }),
     showOpenDialog: async () => ({
         canceled: true,
         filePaths: [],
@@ -108,7 +108,7 @@ export const Menu = {
 
 export function MenuItem(_options: Record<string, unknown> = {}) {}
 
-export const nativeImage = {createFromPath: () => createNativeImage()};
+export const nativeImage = { createFromPath: () => createNativeImage() };
 
 export const screen = {
     getPrimaryDisplay: () => ({
@@ -123,7 +123,7 @@ export const screen = {
 export const session = {
     defaultSession: {
         clearCache: noopAsync,
-        protocol: {registerFileProtocol: noop},
+        protocol: { registerFileProtocol: noop },
         setDisplayMediaRequestHandler: noop,
         setPermissionCheckHandler: noop,
         setPermissionRequestHandler: noop,
@@ -139,4 +139,4 @@ export const shell = {
     showItemInFolder: noop,
 };
 
-export const systemPreferences = {getUserDefault: () => ''};
+export const systemPreferences = { getUserDefault: () => '' };

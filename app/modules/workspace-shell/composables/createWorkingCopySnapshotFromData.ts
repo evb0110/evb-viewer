@@ -1,6 +1,6 @@
-import {IPC_DIRECT_BINARY_PAYLOAD_MAX_BYTES} from '@contracts/electronApiDocuments';
-import type {IDocumentsFileIoCapability, IDocumentsWorkingCopyCapability} from '@contracts/electronApiDocuments';
-import type {TDocumentRef} from '@contracts/documentRef';
+import { IPC_DIRECT_BINARY_PAYLOAD_MAX_BYTES } from '@contracts/electronApiDocuments';
+import type { IDocumentsFileIoCapability, IDocumentsWorkingCopyCapability } from '@contracts/electronApiDocuments';
+import type { TDocumentRef } from '@contracts/documentRef';
 
 type TSnapshotFileCapability = Pick<IDocumentsFileIoCapability, 'getDocumentRevision' | 'savePdfData'>;
 type TSnapshotWorkingCopyCapability = Pick<

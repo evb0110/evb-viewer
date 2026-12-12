@@ -1,6 +1,6 @@
-import type {ComputedRef, Ref} from 'vue';
-import type {IDocumentOpenSurfaceSnapshot} from '@app/modules/document-viewer/public';
-import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
+import type { ComputedRef, Ref } from 'vue';
+import type { IDocumentOpenSurfaceSnapshot } from '@app/modules/document-viewer/public';
+import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
 
 type TReadableRef<T> = ComputedRef<T> | Ref<T>;
 
@@ -85,7 +85,7 @@ export const useWorkspaceSidebarOpenGeneration = (options: IUseWorkspaceSidebarO
                 ready: options.initialDocumentVisualReady.value,
             }));
         },
-        {flush: 'sync'},
+        { flush: 'sync' },
     );
 
     return {

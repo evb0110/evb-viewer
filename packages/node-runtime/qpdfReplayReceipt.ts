@@ -1,7 +1,7 @@
-import {createHash} from 'node:crypto';
-import {access, mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import { createHash } from 'node:crypto';
+import { access, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
     parseReplayReceipt,
     parseReplayReceiptJson,
@@ -9,7 +9,7 @@ import {
     type IQpdfRewriteReplayReceipt,
     type TReplayFixtureId,
 } from '@contracts/diagnostics/replayReceipt';
-import {QPDF_SUCCESS_EXIT_CODES} from '@pdf-core/qpdfCommands';
+import { QPDF_SUCCESS_EXIT_CODES } from '@pdf-core/qpdfCommands';
 import {
     executeDesktopQpdfCommand,
     loadQpdfModuleFactory,
@@ -17,7 +17,7 @@ import {
     resolveDesktopQpdfMjsPath,
     resolveDesktopQpdfWasmPath,
 } from '@node-runtime/qpdfWasmRunner';
-import {isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
+import { isWasmIntegrityError } from '@node-runtime/verifiedWasmLoader';
 
 /**
  * Offline replay of a `replay.v1.json` receipt. It runs only a registered
@@ -89,7 +89,7 @@ function parseReceipt(receipt: unknown): IQpdfRewriteReplayReceipt {
 
 function readExitCode(error: unknown) {
     if (typeof error === 'object' && error !== null) {
-        const exitCode = (error as {exitCode?: unknown}).exitCode;
+        const exitCode = (error as { exitCode?: unknown }).exitCode;
         if (typeof exitCode === 'number' && Number.isSafeInteger(exitCode)) {
             return exitCode;
         }
@@ -158,8 +158,8 @@ export async function replayQpdfReceipt(receipt: unknown, options: IQpdfReplayOp
                 await executeDesktopQpdfCommand(
                     wasmModule,
                     factory,
-                    {command: 'rewrite', inputPath: sourcePath, outputPath},
-                    {allowedExitCodes: QPDF_SUCCESS_EXIT_CODES, commandLabel: 'qpdf replay'},
+                    { command: 'rewrite', inputPath: sourcePath, outputPath },
+                    { allowedExitCodes: QPDF_SUCCESS_EXIT_CODES, commandLabel: 'qpdf replay' },
                 )
             ).exitCode;
         } catch (error) {
@@ -180,6 +180,6 @@ export async function replayQpdfReceipt(receipt: unknown, options: IQpdfReplayOp
             matched: exitCode === parsed.expect.exitCode && output === parsed.expect.output && scratchState === parsed.expect.scratch,
         };
     } finally {
-        await rm(scratch, {force: true, recursive: true});
+        await rm(scratch, { force: true, recursive: true });
     }
 }

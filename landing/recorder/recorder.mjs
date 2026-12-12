@@ -1,11 +1,11 @@
 // Records a real app flow as SVG states plus a manifest for the makeRealFilm composition, in
 // ../.devkit/films/capture where recorder/render.mjs reads them. Each snap() captures the live
 // DOM with dom-to-svg (see capture-dom.js). Adapted from the EVB Player landing films.
-import {createHash} from 'node:crypto';
-import {existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {build} from 'esbuild';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const LANDING = path.resolve(HERE, '..');
@@ -47,7 +47,7 @@ function clean(svg) {
 export function pruneSharedAssets(film) {
     const root = path.join(CAPTURE, 'films', film);
     const used = new Set();
-    for (const variant of readdirSync(root, {withFileTypes: true})) {
+    for (const variant of readdirSync(root, { withFileTypes: true })) {
         if (!variant.isDirectory() || variant.name === 'images' || variant.name === 'fonts') {
             continue;
         }
@@ -80,7 +80,7 @@ export class FilmRecorder {
      * @param {string} film film id, also the folder name under the capture folder's films/
      * @param {{ width?: number, height?: number, qaDir: string, locale: string, theme: string }} options
      */
-    constructor(page, film, {width = 1280, height = 800, qaDir, locale, theme}) {
+    constructor(page, film, { width = 1280, height = 800, qaDir, locale, theme }) {
         this.page = page;
         this.film = film;
         this.locale = locale;
@@ -101,15 +101,15 @@ export class FilmRecorder {
             recursive: true,
             force: true,
         });
-        mkdirSync(this.dir, {recursive: true});
-        mkdirSync(this.qaDir, {recursive: true});
+        mkdirSync(this.dir, { recursive: true });
+        mkdirSync(this.qaDir, { recursive: true });
     }
 
     /** Moves large embedded raster images into shared files (deduplicated by content hash). */
     externalise(svg) {
         // Page images repeat across locales and themes, so they are stored once per film.
         const imageDir = path.join(this.dir, '..', 'images');
-        mkdirSync(imageDir, {recursive: true});
+        mkdirSync(imageDir, { recursive: true });
         return svg.replace(/(href|xlink:href)="data:image\/(png|jpeg|webp);base64,([^"]+)"/g, (all, attr, type, b64) => {
             if (b64.length < 16000) {
                 return all;
@@ -154,11 +154,11 @@ export class FilmRecorder {
      * @param {[number, number, number, number]} [o.focus] camera rect for this state
      * @param {[[number, number, number, number], [number, number, number, number]]} [o.pan] camera pan from/to
      */
-    async snap({dur = 30, fade = 8, transition, cursor, click = false, focus, pan} = {}) {
+    async snap({ dur = 30, fade = 8, transition, cursor, click = false, focus, pan } = {}) {
         const index = this.steps.length;
         const name = `${String(index).padStart(2, '0')}.svg`;
         // Reference screenshot of the untouched page, for review.
-        await this.page.screenshot({path: path.join(this.qaDir, `${String(index).padStart(2, '0')}.png`)}).catch(() => {});
+        await this.page.screenshot({ path: path.join(this.qaDir, `${String(index).padStart(2, '0')}.png`) }).catch(() => {});
         await this.page.evaluate(`${bundle};true`);
         await this.page.evaluate(`${captureDom};true`);
         const result = await this.page.evaluate((opts) => window.__filmCapture(opts), {
@@ -250,8 +250,8 @@ export class FilmRecorder {
         }, wanted);
         // Every variant uses the same font files: store them once per film, named by content.
         const fontDir = path.join(this.dir, '..', 'fonts');
-        mkdirSync(fontDir, {recursive: true});
-        return faces.map(({base64, url, ...face}) => {
+        mkdirSync(fontDir, { recursive: true });
+        return faces.map(({ base64, url, ...face }) => {
             const bytes = Buffer.from(base64, 'base64');
             const file = `${createHash('sha1').update(bytes).digest('hex').slice(0, 12)}${path.extname(new URL(url).pathname) || '.woff2'}`;
             const target = path.join(fontDir, file);
@@ -265,7 +265,7 @@ export class FilmRecorder {
         });
     }
 
-    async save({title}) {
+    async save({ title }) {
         // Italic faces are large; ship them only when a captured state shows italic text.
         const fonts = (await this.collectFonts()).filter((face) => this.italic || face.style === 'normal');
         const manifest = {
@@ -278,7 +278,7 @@ export class FilmRecorder {
             steps: this.steps,
         };
         const out = path.join(CAPTURE, 'manifests', `${this.film}.${this.locale}.${this.theme}.json`);
-        mkdirSync(path.dirname(out), {recursive: true});
+        mkdirSync(path.dirname(out), { recursive: true });
         writeFileSync(out, `${JSON.stringify(manifest, null, 1)}\n`);
         const frames = this.steps.reduce((n, s) => n + s.dur, 0);
         console.log(

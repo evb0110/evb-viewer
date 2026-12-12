@@ -1,4 +1,4 @@
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
 import type {
     IBrowserSearchWorkerRequest,
     IBrowserSearchWorkerRequestMap,
@@ -12,19 +12,19 @@ import {
     BROWSER_SEARCH_WORKER_STARTED_RESPONSE_SCHEMA,
     BROWSER_SEARCH_WORKER_SUCCESS_RESPONSE_SCHEMA,
 } from '@app/platform/browser-api/browserSearchWorker.types';
-import {isRecord} from '@contracts/runtimeGuards';
-import {SEARCH_REGEX_MAX_EXECUTION_MS} from '@contracts/search';
-import {SearchRegexLimitError} from '@pdf-core';
+import { isRecord } from '@contracts/runtimeGuards';
+import { SEARCH_REGEX_MAX_EXECUTION_MS } from '@contracts/search';
+import { SearchRegexLimitError } from '@pdf-core';
 import {
     attachBrowserWorkerFailureReceipt,
     BrowserWorkerClient,
     BrowserWorkerRequestOwner,
     canUseBrowserWorker,
 } from '@app/platform/browser-api/browserWorkerClient';
-import {runWithBrowserWorkerAdmission} from '@app/platform/browser-api/browserWorkerAdmission';
-import {getErrorMessage} from '@app/utils/error';
-import type {TWasmJobTelemetryOutcome} from '@contracts/diagnostics/wasmJobTelemetry';
-import {WasmJob} from '@wasm-runtime/wasmJobTelemetry';
+import { runWithBrowserWorkerAdmission } from '@app/platform/browser-api/browserWorkerAdmission';
+import { getErrorMessage } from '@app/utils/error';
+import type { TWasmJobTelemetryOutcome } from '@contracts/diagnostics/wasmJobTelemetry';
+import { WasmJob } from '@wasm-runtime/wasmJobTelemetry';
 import * as v from 'valibot';
 
 interface IPendingWorkerRequest {
@@ -96,7 +96,7 @@ function decodeSearchWorkerResult<K extends TBrowserSearchWorkerRequestType>(
     type: K,
     data: unknown,
 ): IBrowserSearchWorkerResultMap[K] | null {
-    const result = v.safeParse(BROWSER_SEARCH_WORKER_RESULT_SCHEMAS[type], data, {abortEarly: true});
+    const result = v.safeParse(BROWSER_SEARCH_WORKER_RESULT_SCHEMAS[type], data, { abortEarly: true });
     return result.success ? (result.output as IBrowserSearchWorkerResultMap[K]) : null;
 }
 
@@ -130,7 +130,7 @@ function settleSearchWorkerResponse(
         clearTimeout(timeoutTimer);
         pending.timeoutTimer = null;
     }
-    const {job} = pending;
+    const { job } = pending;
     job?.merge(isRecord(response) ? response.telemetry : undefined);
     const releaseWorker = () => {
         job?.begin('releaseMs');
@@ -138,7 +138,7 @@ function settleSearchWorkerResponse(
         job?.end('releaseMs');
     };
 
-    const status = v.safeParse(BROWSER_SEARCH_WORKER_RESPONSE_STATUS_SCHEMA, response, {abortEarly: true});
+    const status = v.safeParse(BROWSER_SEARCH_WORKER_RESPONSE_STATUS_SCHEMA, response, { abortEarly: true });
     if (!status.success) {
         pending.reject(new Error('Browser search worker returned an invalid response'));
         scheduleIdleWorkerTermination();
@@ -146,7 +146,7 @@ function settleSearchWorkerResponse(
     }
 
     if (status.output.ok) {
-        const result = v.safeParse(BROWSER_SEARCH_WORKER_SUCCESS_RESPONSE_SCHEMA, response, {abortEarly: true});
+        const result = v.safeParse(BROWSER_SEARCH_WORKER_SUCCESS_RESPONSE_SCHEMA, response, { abortEarly: true });
         if (!result.success || result.output.type !== pending.requestType || !pending.resolveData(result.output.data)) {
             pending.reject(new Error('Browser search worker returned an invalid result'));
             releaseWorker();
@@ -157,7 +157,7 @@ function settleSearchWorkerResponse(
     }
 
     job?.markFailure(job.didTrap ? 'trap' : 'native-error');
-    const result = v.safeParse(BROWSER_SEARCH_WORKER_ERROR_RESPONSE_SCHEMA, response, {abortEarly: true});
+    const result = v.safeParse(BROWSER_SEARCH_WORKER_ERROR_RESPONSE_SCHEMA, response, { abortEarly: true });
     const errorMessage =
         result.success && typeof result.output.error === 'string'
             ? result.output.error
@@ -198,7 +198,7 @@ function createBrowserSearchWorkerClient() {
         preloadWasmPaths: () => [browserWasmPath('evb-pdf-search.wasm')],
         createWorker: () => {
             try {
-                return new Worker(new URL('./browserSearch.worker.ts', import.meta.url), {type: 'module'});
+                return new Worker(new URL('./browserSearch.worker.ts', import.meta.url), { type: 'module' });
             } catch (error) {
                 throw reportWorkerFailure(new BrowserSearchWorkerUnavailableError(getErrorMessage(error)));
             }
@@ -263,10 +263,10 @@ export function createBrowserSearchWorkerRequest<K extends TBrowserSearchWorkerR
                     let dispatchPayload = payload;
                     if (!cacheStillValid && (type === 'search' || type === 'index')) {
                         if (type === 'search' && (payload as IBrowserSearchWorkerRequestMap['search']).indexBytes === undefined) {
-                            return Promise.resolve({cacheMiss: true} as IBrowserSearchWorkerResultMap[K]);
+                            return Promise.resolve({ cacheMiss: true } as IBrowserSearchWorkerResultMap[K]);
                         }
                         if (initialDocumentKey !== undefined) {
-                            const {documentKey: _omitted, ...uncachedPayload} = payload as
+                            const { documentKey: _omitted, ...uncachedPayload } = payload as
                                 IBrowserSearchWorkerRequestMap['search'] | IBrowserSearchWorkerRequestMap['index'];
                             dispatchPayload = uncachedPayload as IBrowserSearchWorkerRequestMap[K];
                         }
@@ -285,7 +285,7 @@ export function createBrowserSearchWorkerRequest<K extends TBrowserSearchWorkerR
                             {
                                 requestType: type,
                                 job,
-                                ...(options.matchTimeoutMs === undefined ? {} : {matchTimeoutMs: options.matchTimeoutMs}),
+                                ...(options.matchTimeoutMs === undefined ? {} : { matchTimeoutMs: options.matchTimeoutMs }),
                                 resolveData: (value) => {
                                     const decoded = decodeSearchWorkerResult(type, value);
                                     if (!decoded) {
@@ -304,11 +304,11 @@ export function createBrowserSearchWorkerRequest<K extends TBrowserSearchWorkerR
                         try {
                             const transfer: Transferable[] = [];
                             if (type === 'index') {
-                                const {documentKey, pagesBuffer} = dispatchPayload as IBrowserSearchWorkerRequestMap['index'];
+                                const { documentKey, pagesBuffer } = dispatchPayload as IBrowserSearchWorkerRequestMap['index'];
                                 if (documentKey !== undefined) {
                                     // Evict any older cached revision for this document across all active workers
                                     // before posting the index build (worker message delivery is FIFO).
-                                    browserSearchWorkerOwner.postToActiveWorkers({type: 'evictCache', documentKey});
+                                    browserSearchWorkerOwner.postToActiveWorkers({ type: 'evictCache', documentKey });
                                 }
                                 if (
                                     pagesBuffer.buffer instanceof ArrayBuffer &&
@@ -327,7 +327,7 @@ export function createBrowserSearchWorkerRequest<K extends TBrowserSearchWorkerR
                         }
                     });
                 },
-                options.affinityKey === undefined ? {} : {affinityKey: options.affinityKey},
+                options.affinityKey === undefined ? {} : { affinityKey: options.affinityKey },
             ),
     ).finally(() => {
         pendingSearchAdmissionCancels.delete(requestId);
@@ -352,7 +352,7 @@ export function evictBrowserSearchWorkerCache(documentKey?: string) {
         documentCacheEvictionEpochs.set(documentKey, (documentCacheEvictionEpochs.get(documentKey) ?? 0) + 1);
     }
     browserSearchWorkerOwner.postToActiveWorkers(
-        documentKey === undefined ? {type: 'evictCache'} : {type: 'evictCache', documentKey},
+        documentKey === undefined ? { type: 'evictCache' } : { type: 'evictCache', documentKey },
         documentKey,
     );
 }

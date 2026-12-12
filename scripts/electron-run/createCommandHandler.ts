@@ -1,19 +1,19 @@
-import {join} from 'node:path';
-import {mkdirSync, realpathSync} from 'node:fs';
-import {countBy} from 'es-toolkit/array';
-import {delay} from 'es-toolkit/promise';
-import type {Page} from 'puppeteer-core';
+import { join } from 'node:path';
+import { mkdirSync, realpathSync } from 'node:fs';
+import { countBy } from 'es-toolkit/array';
+import { delay } from 'es-toolkit/promise';
+import type { Page } from 'puppeteer-core';
 import {
     COMMAND_EXECUTION_TIMEOUT_MS,
     OPEN_PDF_READY_TIMEOUT_MS,
     OPEN_PDF_TRIGGER_TIMEOUT_MS,
 } from '@scripts/electron-run/electronRunTimeouts';
-import {resizeElectronWindowContentArea} from '@scripts/electron-run/resizeElectronWindow';
-import {activateElectronMenuItem} from '@scripts/electron-run/activateElectronMenuItem';
-import type {TApplicationMenuItemQuery} from '@electron/menu';
-import {screenshotDirPath} from '@scripts/electron-run/electronRunSessionPaths';
-import type {ISessionState, TDevtoolsEvent} from '@scripts/electron-run/electronRunSessionTypes';
-import type {TElectronRunCommand} from '@scripts/electron-run/electronRunProtocol';
+import { resizeElectronWindowContentArea } from '@scripts/electron-run/resizeElectronWindow';
+import { activateElectronMenuItem } from '@scripts/electron-run/activateElectronMenuItem';
+import type { TApplicationMenuItemQuery } from '@electron/menu';
+import { screenshotDirPath } from '@scripts/electron-run/electronRunSessionPaths';
+import type { ISessionState, TDevtoolsEvent } from '@scripts/electron-run/electronRunSessionTypes';
+import type { TElectronRunCommand } from '@scripts/electron-run/electronRunProtocol';
 
 const DEFAULT_CONSOLE_LIMIT = 50;
 const DEFAULT_DEVTOOLS_LIMIT = 120;
@@ -109,10 +109,10 @@ function parseWindowSizeArgs(args: unknown[]) {
 function parseMenuItemQueryArgs(args: unknown[]): TApplicationMenuItemQuery {
     const value = parseRequiredStringArg(args, 1, 'Usage: activateMenuItem id|accelerator <value>');
     if (args[0] === 'id') {
-        return {id: value};
+        return { id: value };
     }
     if (args[0] === 'accelerator') {
-        return {accelerator: value};
+        return { accelerator: value };
     }
     throw new Error('Usage: activateMenuItem id|accelerator <value>');
 }
@@ -208,7 +208,7 @@ function isErrorDevtoolsEvent(event: TDevtoolsEvent) {
 }
 
 async function handleDevtoolsCommand(context: ICommandContext, args: unknown[]) {
-    const {page, devtoolsEvents} = context.sessionState;
+    const { page, devtoolsEvents } = context.sessionState;
     const section = parseDevtoolsSection(args[0]);
     if (!section) {
         throw new Error('Unknown devtools section. Use summary|console|network|errors|metrics|all');
@@ -292,7 +292,7 @@ async function handleRunCommand(context: ICommandContext, args: unknown[]) {
 }
 
 async function handleClickCommand(context: ICommandContext, args: unknown[]) {
-    const {page} = context.sessionState;
+    const { page } = context.sessionState;
     const selector = parseRequiredStringArg(args, 0, 'No selector provided');
     const timeoutMs = parsePositiveInt(args[1], 8_000, 120_000);
     const targetInfo = await page.evaluate((sel: string) => {
@@ -382,7 +382,7 @@ async function handleClickCommand(context: ICommandContext, args: unknown[]) {
         });
     });
 
-    await page.waitForSelector(selector, {timeout: timeoutMs});
+    await page.waitForSelector(selector, { timeout: timeoutMs });
     await page.click(selector);
     await delay(40);
 
@@ -495,7 +495,7 @@ function describeOpenPdfState(state: IOpenPdfState) {
 }
 
 async function handleOpenPdfCommand(context: ICommandContext, args: unknown[]) {
-    const {page} = context.sessionState;
+    const { page } = context.sessionState;
     const pdfPath = parseRequiredStringArg(args, 0, 'PDF path required');
     const requestedPath = toComparablePath(pdfPath);
     await installPageEvaluationShims(page);
@@ -612,7 +612,7 @@ async function handleOpenPdfCommand(context: ICommandContext, args: unknown[]) {
 }
 
 async function handleHealthCommand(context: ICommandContext) {
-    const {page, consoleMessages, devtoolsEvents} = context.sessionState;
+    const { page, consoleMessages, devtoolsEvents } = context.sessionState;
     const health = await page.evaluate(() => {
         const automationWindow = window as Window & {
             __openFileDirect?: unknown;
@@ -720,7 +720,7 @@ const COMMAND_HANDLERS: Record<Exclude<TElectronRunCommand, 'recording'>, TSessi
     async waitfor(context, args) {
         const selector = parseRequiredStringArg(args, 0, 'No selector provided');
         const timeoutMs = parsePositiveInt(args[1], 10_000, 300_000);
-        await context.sessionState.page.waitForSelector(selector, {timeout: timeoutMs});
+        await context.sessionState.page.waitForSelector(selector, { timeout: timeoutMs });
         return {
             selector,
             found: true,
@@ -756,7 +756,7 @@ const COMMAND_HANDLERS: Record<Exclude<TElectronRunCommand, 'recording'>, TSessi
         };
     },
     async viewport(context) {
-        const {page} = context.sessionState;
+        const { page } = context.sessionState;
         const viewport = page.viewport();
         if (viewport) {
             return {
@@ -789,7 +789,7 @@ function createCommandContext(sessionState: ISessionState): ICommandContext {
     return {
         sessionState,
         async takeScreenshot(name: string, fullPage = false) {
-            mkdirSync(ssDirPath, {recursive: true});
+            mkdirSync(ssDirPath, { recursive: true });
             const filepath = join(ssDirPath, `${sanitizeSnapshotName(name)}.png`);
             await sessionState.page.screenshot({
                 path: filepath,
@@ -810,7 +810,7 @@ export function createCommandHandler(getSessionState: () => ISessionState | null
             if (args[0] === 'mark' && typeof args[1] === 'string') {
                 sessionState.recording?.mark(args[1]);
             }
-            return sessionState.recording?.manifest ?? {status: 'disabled'};
+            return sessionState.recording?.manifest ?? { status: 'disabled' };
         }
         const execute = () => Promise.resolve(COMMAND_HANDLERS[command](createCommandContext(sessionState), args));
         return sessionState.recording ? sessionState.recording.command(command, args, execute) : execute();

@@ -1,15 +1,15 @@
-import {AsyncLocalStorage} from 'node:async_hooks';
-import {appendFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile} from 'fs/promises';
-import {basename, dirname, isAbsolute, join, resolve} from 'path';
-import {createLogger} from '@electron/utils/createLogger';
-import {getOwnStartTime, isRecordedProcessRunning} from '@electron/utils/processIdentity';
-import {fsyncDirectory, fsyncFile} from '@electron/utils/fsyncPath';
-import {getErrorMessage} from '@electron/utils/error';
-import {atomicReplace} from '@electron/utils/atomicReplace';
-import {fileIdentitySchema, isSameFileIdentity, readFileIdentity, type IFileIdentity} from '@electron/utils/fileIdentity';
-import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
-import {keepOriginalBeside} from '@electron/utils/boundedPathComponent';
-import {isErrnoException} from '@contracts/runtimeGuards';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'fs/promises';
+import { basename, dirname, isAbsolute, join, resolve } from 'path';
+import { createLogger } from '@electron/utils/createLogger';
+import { getOwnStartTime, isRecordedProcessRunning } from '@electron/utils/processIdentity';
+import { fsyncDirectory, fsyncFile } from '@electron/utils/fsyncPath';
+import { getErrorMessage } from '@electron/utils/error';
+import { atomicReplace } from '@electron/utils/atomicReplace';
+import { fileIdentitySchema, isSameFileIdentity, readFileIdentity, type IFileIdentity } from '@electron/utils/fileIdentity';
+import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
+import { keepOriginalBeside } from '@electron/utils/boundedPathComponent';
+import { isErrnoException } from '@contracts/runtimeGuards';
 import * as v from 'valibot';
 
 const logger = createLogger('managed-scratch-temp');
@@ -54,7 +54,7 @@ async function readManagedScratchMarker(directoryPath: string) {
 }
 
 export async function createManagedScratchTempDir(prefix: TManagedScratchPrefix, rootPath: string) {
-    await mkdir(rootPath, {recursive: true});
+    await mkdir(rootPath, { recursive: true });
     const rootStat = await lstat(rootPath);
     if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
         throw new Error(`Managed scratch root is not a directory: ${rootPath}`);
@@ -136,7 +136,7 @@ const managedScratchRecordEntrySchema = v.variant('kind', [
         target: absolutePathSchema,
         published: fileIdentitySchema,
     }),
-    v.object({kind: v.literal('complete')}),
+    v.object({ kind: v.literal('complete') }),
 ]);
 
 type TManagedScratchRecordEntry = v.InferOutput<typeof managedScratchRecordEntrySchema>;
@@ -199,7 +199,7 @@ export async function recordManagedScratchPublish(scratchPath: string | null, ta
 }
 
 export async function recordManagedScratchComplete(scratchPath: string | null) {
-    await appendManagedScratchRecord(scratchPath, {kind: 'complete'});
+    await appendManagedScratchRecord(scratchPath, { kind: 'complete' });
     await commitManagedScratchRecord(scratchPath);
 }
 
@@ -230,7 +230,7 @@ export async function settlePublishedTarget(
     const owned = isSameFileIdentity(current, published);
     if (backupPath === null) {
         if (owned) {
-            await rm(target, {force: true});
+            await rm(target, { force: true });
         }
         return null;
     }
@@ -248,12 +248,12 @@ export async function settlePublishedTarget(
         return null;
     }
     if (isSameFileIdentity(current, original)) {
-        await rm(backupPath, {force: true});
+        await rm(backupPath, { force: true });
         return null;
     }
     // A target someone changed after the export keeps that change; its original is kept beside it.
     const keptPath = await keepOriginalBeside(backupPath, target);
-    logger.warn('Kept the original because the file changed after export', {target, keptPath});
+    logger.warn('Kept the original because the file changed after export', { target, keptPath });
     return keptPath;
 }
 
@@ -273,16 +273,16 @@ async function applyManagedScratchRecord(scratchPath: string) {
         if (isErrnoException(error) && error.code === 'ENOENT') {
             return true;
         }
-        logger.warn('Keeping managed scratch record', {recordPath, errorMessage: getErrorMessage(error)});
+        logger.warn('Keeping managed scratch record', { recordPath, errorMessage: getErrorMessage(error) });
         return false;
     }
     const entries = text.split('\n').slice(0, -1).map(parseManagedScratchRecordLine);
     if (!entries.every((entry): entry is TManagedScratchRecordEntry => entry !== null)) {
-        logger.warn('Keeping the entire managed scratch record because a line is unreadable', {recordPath});
+        logger.warn('Keeping the entire managed scratch record because a line is unreadable', { recordPath });
         return false;
     }
     const complete = entries.some((entry) => entry.kind === 'complete');
-    const publishes = new Map<string, Extract<TManagedScratchRecordEntry, {kind: 'publish'}>>();
+    const publishes = new Map<string, Extract<TManagedScratchRecordEntry, { kind: 'publish' }>>();
     const backedUp = new Set<string>();
     for (const entry of entries) {
         if (entry.kind === 'publish') {
@@ -298,17 +298,17 @@ async function applyManagedScratchRecord(scratchPath: string) {
             await action();
         } catch (error) {
             settled = false;
-            logger.warn('Failed to recover file from managed scratch record', {path, errorMessage: getErrorMessage(error)});
+            logger.warn('Failed to recover file from managed scratch record', { path, errorMessage: getErrorMessage(error) });
         }
     };
     for (const entry of entries) {
         if (entry.kind === 'stage' || entry.kind === 'writer') {
             // rm removes the entry itself, never a symlink's target, and fails on a directory.
-            await attempt(entry.path, () => rm(entry.path, {force: true}));
+            await attempt(entry.path, () => rm(entry.path, { force: true }));
         } else if (entry.kind === 'backup') {
             await attempt(entry.path, () =>
                 complete
-                    ? rm(entry.path, {force: true})
+                    ? rm(entry.path, { force: true })
                     : settlePublishedTarget(entry.target, entry.path, entry.original, publishes.get(entry.target)?.published ?? null),
             );
         } else if (entry.kind === 'publish' && !complete && !backedUp.has(entry.target)) {
@@ -316,7 +316,7 @@ async function applyManagedScratchRecord(scratchPath: string) {
         }
     }
     if (settled) {
-        await attempt(recordPath, () => rm(recordPath, {force: true}));
+        await attempt(recordPath, () => rm(recordPath, { force: true }));
     }
     return settled;
 }
@@ -435,7 +435,7 @@ export async function usingManagedScratchScope<T>(
                 }
                 const keepReason = await finalizeManagedScratchDir(scratchPath);
                 if (keepReason !== undefined) {
-                    logger.warn('Keeping managed scratch for the stale sweep', {scratchPath, reason: keepReason});
+                    logger.warn('Keeping managed scratch for the stale sweep', { scratchPath, reason: keepReason });
                 }
             } else if (!scope.unprovable && pendingProofs.length > 0) {
                 logger.warn('Deferring managed scratch removal until termination proof settles', {
@@ -455,7 +455,7 @@ export async function usingManagedScratchScope<T>(
                     }
                     const deferredKeepReason = await finalizeManagedScratchDir(scratchPath);
                     if (deferredKeepReason !== undefined) {
-                        logger.warn('Keeping managed scratch for the stale sweep', {scratchPath, reason: deferredKeepReason});
+                        logger.warn('Keeping managed scratch for the stale sweep', { scratchPath, reason: deferredKeepReason });
                     }
                 })();
                 if (scope.parent !== undefined) {
@@ -463,12 +463,12 @@ export async function usingManagedScratchScope<T>(
                 }
                 void deferredCleanup;
             } else {
-                logger.warn('Keeping managed scratch for the stale sweep', {scratchPath, reason: unprovenTermination});
+                logger.warn('Keeping managed scratch for the stale sweep', { scratchPath, reason: unprovenTermination });
             }
         } else {
             const keepReason = await finalizeManagedScratchDir(scratchPath);
             if (keepReason !== undefined) {
-                logger.warn('Keeping managed scratch for the stale sweep', {scratchPath, reason: keepReason});
+                logger.warn('Keeping managed scratch for the stale sweep', { scratchPath, reason: keepReason });
             }
         }
     }
@@ -525,12 +525,12 @@ export async function sweepStaleManagedScratchTempDirs(
             });
             deletedCount += 1;
         } catch (error) {
-            logger.warn('Failed to remove stale managed scratch directory', {scratchPath, errorMessage: getErrorMessage(error)});
+            logger.warn('Failed to remove stale managed scratch directory', { scratchPath, errorMessage: getErrorMessage(error) });
         }
     }
 
     if (deletedCount > 0) {
-        logger.info('Cleaned up stale managed scratch directories', {deletedCount});
+        logger.info('Cleaned up stale managed scratch directories', { deletedCount });
     }
 
     return deletedCount;

@@ -1,5 +1,5 @@
-import {describe, expect, it} from 'vitest';
-import {DOCUMENT_RECENT_FILES_PLATFORM_FEATURE} from '@contracts/documentsPlatformFeature';
+import { describe, expect, it } from 'vitest';
+import { DOCUMENT_RECENT_FILES_PLATFORM_FEATURE } from '@contracts/documentsPlatformFeature';
 
 describe('documents Recent-files codec', () => {
     const decode =

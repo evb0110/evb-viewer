@@ -1,16 +1,16 @@
-import {createHash} from 'node:crypto';
-import {existsSync, readFileSync} from 'node:fs';
-import {mkdtemp, rm} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {describe, expect, it} from 'vitest';
-import type {Page} from 'puppeteer-core';
-import {startElectronE2ESession} from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import {activateWorkspaceTab} from '@tests/e2e/electron/helpers/workspaceTabs';
-import {clickAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
-import {copyProjectFixture, readPdfPageSnapshots} from '@tests/e2e/electron/helpers/fixtures';
-import {waitForFunctionInPage} from '@tests/e2e/electron/helpers/pageRuntime';
-import {installCommittedSurfaceSampler, stopCommittedSurfaceSampler} from '@tests/e2e/electron/helpers/viewerCommittedSurfaceContract';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import type { Page } from 'puppeteer-core';
+import { startElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
+import { activateWorkspaceTab } from '@tests/e2e/electron/helpers/workspaceTabs';
+import { clickAsUser, clickFoundAsUser } from '@tests/e2e/electron/helpers/userInput';
+import { copyProjectFixture, readPdfPageSnapshots } from '@tests/e2e/electron/helpers/fixtures';
+import { waitForFunctionInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import { installCommittedSurfaceSampler, stopCommittedSurfaceSampler } from '@tests/e2e/electron/helpers/viewerCommittedSurfaceContract';
 import {
     clickVisibleToolbarButton,
     openPdfInApp,
@@ -18,18 +18,18 @@ import {
     waitForPdfLoaded,
     waitForViewerInteractive,
 } from '@tests/e2e/electron/helpers/viewerCore';
-import {readWorkspaceStateValues, waitForWorkspaceToolbarIdle} from '@tests/e2e/electron/helpers/workspaceExpose';
-import {SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR} from '@contracts/scan-cleanup/toolbarSelectors';
+import { readWorkspaceStateValues, waitForWorkspaceToolbarIdle } from '@tests/e2e/electron/helpers/workspaceExpose';
+import { SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR } from '@contracts/scan-cleanup/toolbarSelectors';
 
 describe('scan cleanup completion Save As', () => {
     const startCleanupSession = async (savedPath: string, sourcePath: string) => {
         const session = await startElectronE2ESession(`e2e-scan-cleanup-save-as-${Date.now()}`, {
             clean: true,
             initialOpenPaths: [sourcePath],
-            extraEnv: {EVB_E2E_SAVE_DIALOG_PATH: savedPath},
+            extraEnv: { EVB_E2E_SAVE_DIALOG_PATH: savedPath },
         });
         try {
-            const {page} = session;
+            const { page } = session;
             await waitForPdfLoaded(page, 90_000);
             await waitForViewerInteractive(page, 90_000);
             await clickVisibleToolbarButton(page, 'Scan cleanup');
@@ -43,7 +43,7 @@ describe('scan cleanup completion Save As', () => {
                     const action = document.querySelector<HTMLButtonElement>(primaryActionSelector);
                     return action?.disabled === false && (action.textContent ?? '').includes('Clean up');
                 },
-                {timeout: 120_000},
+                { timeout: 120_000 },
                 SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR,
             );
             await clickAsUser(page, SCAN_CLEANUP_TOOLBAR_PRIMARY_ACTION_SELECTOR);
@@ -53,11 +53,11 @@ describe('scan cleanup completion Save As', () => {
                     Array.from(document.querySelectorAll<HTMLElement>('[data-slot="title"]')).some(
                         (title) => (title.textContent ?? '').trim() === 'Scan cleanup complete',
                     ),
-                {timeout: 180_000},
+                { timeout: 180_000 },
             );
             return session;
         } catch (error) {
-            await session.stop({preserveArtifacts: true});
+            await session.stop({ preserveArtifacts: true });
             throw error;
         }
     };
@@ -69,7 +69,7 @@ describe('scan cleanup completion Save As', () => {
                     .filter((button) => button.textContent?.trim() === 'Save as…' && button.checkVisibility())
                     .at(-1),
             null,
-            {description: 'toast Save As'},
+            { description: 'toast Save As' },
         );
 
     it('refuses a reopened file at the completed output path', async () => {
@@ -90,10 +90,10 @@ describe('scan cleanup completion Save As', () => {
                         (button) => button.textContent?.trim() === 'Discard changes',
                     ),
                 null,
-                {description: 'discard the completed output'},
+                { description: 'discard the completed output' },
             );
             await expect
-                .poll(async () => (await readWorkspaceStateValues(session.page, ['originalPath'])).originalPath, {timeout: 10_000})
+                .poll(async () => (await readWorkspaceStateValues(session.page, ['originalPath'])).originalPath, { timeout: 10_000 })
                 .not.toBe(outputPath);
             await openPdfInApp(session.page, outputPath, 30_000);
             await waitForPdfLoaded(session.page, 30_000);
@@ -108,7 +108,7 @@ describe('scan cleanup completion Save As', () => {
                         ),
                         saved: existsSync(savedPath),
                     }),
-                    {timeout: 10_000},
+                    { timeout: 10_000 },
                 )
                 .toEqual({
                     warned: true,
@@ -152,13 +152,13 @@ describe('scan cleanup completion Save As', () => {
                 });
                 // The continuous oracle starts after the output paints; the
                 // navigation variant also records its intentional tab changes.
-                await installCommittedSurfaceSampler(session.page, {sampleCanvasPixels: true});
+                await installCommittedSurfaceSampler(session.page, { sampleCanvasPixels: true });
                 await clickToastSaveAs(session.page);
                 if (leaveDuringSave) {
                     await waitForFunctionInPage(
                         session.page,
                         () => document.querySelector('.tab.is-active')?.textContent?.includes('saved-from-toast.pdf') === true,
-                        {timeout: 30_000},
+                        { timeout: 30_000 },
                     );
                     await activateWorkspaceTab(session, 0);
                     // Under the aggressive policy the inactive view unmounts. Wait
@@ -169,11 +169,11 @@ describe('scan cleanup completion Save As', () => {
                         () =>
                             document.querySelectorAll('.workspace-host').length === 1 &&
                             document.querySelectorAll('.document-session-host').length === 1,
-                        {timeout: 30_000},
+                        { timeout: 30_000 },
                     );
                     await activateWorkspaceTab(session, 1);
                 }
-                await expect.poll(() => existsSync(savedPath), {timeout: 60_000}).toBe(true);
+                await expect.poll(() => existsSync(savedPath), { timeout: 60_000 }).toBe(true);
                 expect(createHash('sha256').update(readFileSync(savedPath)).digest('hex')).not.toBe(sourceSha);
                 await waitForPdfLoaded(session.page, 30_000);
                 await waitForViewerInteractive(session.page, 30_000);
@@ -186,7 +186,7 @@ describe('scan cleanup completion Save As', () => {
                 const painted = trace.frames.at(-1)?.canvasAuthorityReady === true && trace.frames.at(-1)?.canvasNonblank === true;
                 console.log(
                     'Cleanup output Save As transition:',
-                    JSON.stringify({leaveDuringSave, settlementErrors, blankFrames, recoveryWarning, painted}),
+                    JSON.stringify({ leaveDuringSave, settlementErrors, blankFrames, recoveryWarning, painted }),
                 );
                 expect.soft(settlementErrors, 'Saving a cleaned output must also settle its recovery state').toEqual([]);
                 expect.soft(recoveryWarning, 'Save As must not leave a recovery warning').toBe(false);
@@ -196,8 +196,8 @@ describe('scan cleanup completion Save As', () => {
                     expect.soft(blankFrames, 'Save As must keep the cleaned page visible throughout publication').toEqual([]);
                 }
             } finally {
-                await session?.stop({preserveArtifacts: true});
-                await rm(sourcePath, {force: true});
+                await session?.stop({ preserveArtifacts: true });
+                await rm(sourcePath, { force: true });
                 await rm(scratch, {
                     recursive: true,
                     force: true,

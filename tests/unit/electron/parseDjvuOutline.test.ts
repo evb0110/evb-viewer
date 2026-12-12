@@ -1,12 +1,12 @@
-import {describe, expect, it, vi} from 'vitest';
-import {createDjvuLibreEngine} from '@djvu-core/djvuLibreEngine';
+import { describe, expect, it, vi } from 'vitest';
+import { createDjvuLibreEngine } from '@djvu-core/djvuLibreEngine';
 import {
     buildDjvuPageComponentMap,
     DJVU_OUTLINE_MAX_BYTES,
     normalizeDjvuOutlineTree,
     resolveDjvuOutlineUrlToPageIndex,
 } from '@djvu-core/djvuOutline';
-import type {IDjvuLibreEmscriptenModule, IDjvuOutlineRawItem, TDjvuLibreModuleFactory} from '@djvu-core/djvuLibreTypes';
+import type { IDjvuLibreEmscriptenModule, IDjvuOutlineRawItem, TDjvuLibreModuleFactory } from '@djvu-core/djvuLibreTypes';
 
 describe('djvuOutline', () => {
     it('preserves Unicode and punctuation in bookmark titles', () => {
@@ -127,35 +127,35 @@ describe('djvuOutline', () => {
         for (let depth = 1; depth < 64; depth += 1) {
             [leaf] = leaf!.items;
         }
-        expect(leaf).toMatchObject({title: 'Leaf', pageIndex: 2, items: []});
+        expect(leaf).toMatchObject({ title: 'Leaf', pageIndex: 2, items: [] });
 
-        const deeper = {title: 'Root', url: '#1', children: [node]};
+        const deeper = { title: 'Root', url: '#1', children: [node] };
         expect(() => normalizeDjvuOutlineTree([deeper])).toThrow('DjVu outline nesting is capped at 64');
     });
 
     it('accepts 10,000 flat bookmarks and rejects 10,001', () => {
-        const entries = Array.from({length: 10_000}, (_unused, index) => ({
+        const entries = Array.from({ length: 10_000 }, (_unused, index) => ({
             title: `Entry ${index + 1}`,
             url: '#2',
             children: [],
         }));
         const outline = normalizeDjvuOutlineTree(entries, undefined, 2);
         expect(outline).toHaveLength(10_000);
-        expect(outline.at(-1)).toMatchObject({title: 'Entry 10000', pageIndex: 1});
+        expect(outline.at(-1)).toMatchObject({ title: 'Entry 10000', pageIndex: 1 });
 
-        const extra = {title: 'Extra entry', url: '#1', children: []};
+        const extra = { title: 'Extra entry', url: '#1', children: [] };
         expect(() => normalizeDjvuOutlineTree([...entries, extra], undefined, 2)).toThrow(
             'DjVu outline node count exceeds the supported limit',
         );
     });
 
     it('accepts 1,000,000 UTF-16 units across titles and rejects 1,000,001', () => {
-        const first = {title: '📖'.repeat(250_000), url: '#1', children: []};
-        const second = {title: 'a'.repeat(500_000), url: '#2', children: []};
+        const first = { title: '📖'.repeat(250_000), url: '#1', children: [] };
+        const second = { title: 'a'.repeat(500_000), url: '#2', children: [] };
         const outline = normalizeDjvuOutlineTree([first, second]);
-        expect(outline.map(({title}) => title.length)).toEqual([500_000, 500_000]);
+        expect(outline.map(({ title }) => title.length)).toEqual([500_000, 500_000]);
 
-        const longer = {...second, title: `${second.title}a`};
+        const longer = { ...second, title: `${second.title}a` };
         expect(() => normalizeDjvuOutlineTree([first, longer])).toThrow('DjVu outline text exceeds the supported limit');
     });
 
@@ -191,10 +191,10 @@ describe('djvuOutline', () => {
             }),
         });
 
-        const doc = await engine.openDocument({initBytes: new Uint8Array([0x41, 0x54, 0x26, 0x54])});
+        const doc = await engine.openDocument({ initBytes: new Uint8Array([0x41, 0x54, 0x26, 0x54]) });
         try {
             // 2,000 catalogue entries (~330 KiB): above the former 256 KiB ceiling and within 1 MiB.
-            const bookEntries: IDjvuOutlineRawItem[] = Array.from({length: 2_000}, (_unused, index) => ({
+            const bookEntries: IDjvuOutlineRawItem[] = Array.from({ length: 2_000 }, (_unused, index) => ({
                 title: `Entry ${String(index + 1).padStart(4, '0')} ${'Catalogue description '.repeat(5)}`,
                 url: `#${index + 1}`,
                 children: [],

@@ -1,17 +1,17 @@
-import {createHash} from 'node:crypto';
-import {copyFile, mkdir, readFile, rm, stat, writeFile} from 'node:fs/promises';
-import {dirname} from 'node:path';
-import {execFile} from 'node:child_process';
-import {promisify} from 'node:util';
-import {describe, expect, it} from 'vitest';
-import type {Page} from 'puppeteer-core';
-import type {TPerformanceMode} from '@contracts/hostResourceProfile';
-import {getSessionInfo} from '@scripts/electron-run/electronRunSessionArtifacts';
-import {startConfiguredElectronE2ESession as startConfiguredSession} from '@tests/e2e/electron/helpers/startConfiguredElectronE2ESession';
-import {openAnnotationsTab, openPdfInApp, waitForViewerInteractive} from '@tests/e2e/electron/helpers/viewerCore';
-import {waitForNoOpenNoteWindows} from '@tests/e2e/electron/helpers/viewerAnnotations';
-import {callWorkspaceCommand, waitForSaveFrontierReady, waitForWorkspaceToolbarIdle} from '@tests/e2e/electron/helpers/workspaceExpose';
-import {readPdfAnnotationSummary} from '@tests/e2e/electron/helpers/fixtures';
+import { createHash } from 'node:crypto';
+import { copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { describe, expect, it } from 'vitest';
+import type { Page } from 'puppeteer-core';
+import type { TPerformanceMode } from '@contracts/hostResourceProfile';
+import { getSessionInfo } from '@scripts/electron-run/electronRunSessionArtifacts';
+import { startConfiguredElectronE2ESession as startConfiguredSession } from '@tests/e2e/electron/helpers/startConfiguredElectronE2ESession';
+import { openAnnotationsTab, openPdfInApp, waitForViewerInteractive } from '@tests/e2e/electron/helpers/viewerCore';
+import { waitForNoOpenNoteWindows } from '@tests/e2e/electron/helpers/viewerAnnotations';
+import { callWorkspaceCommand, waitForSaveFrontierReady, waitForWorkspaceToolbarIdle } from '@tests/e2e/electron/helpers/workspaceExpose';
+import { readPdfAnnotationSummary } from '@tests/e2e/electron/helpers/fixtures';
 
 const execFileAsync = promisify(execFile);
 const benchmarkFixture = process.env.EVB_SAVE_PIPELINE_BENCHMARK_FIXTURE;
@@ -44,12 +44,12 @@ async function runSave(page: Page, path: string, text: string, electronPid: numb
         x: 0.27,
         y: 0.28,
     };
-    const created = await callWorkspaceCommand<boolean>(page, 'commentAtPoint', [1, position.x, position.y, {preferTextAnchor: false}]);
+    const created = await callWorkspaceCommand<boolean>(page, 'commentAtPoint', [1, position.x, position.y, { preferTextAnchor: false }]);
     expect(created).toEqual({
         called: true,
         value: true,
     });
-    await page.waitForSelector('textarea.note-window__textarea', {timeout: 20_000});
+    await page.waitForSelector('textarea.note-window__textarea', { timeout: 20_000 });
     await page.evaluate((noteText: string) => {
         const textarea = Array.from(document.querySelectorAll<HTMLTextAreaElement>('textarea.note-window__textarea')).at(-1);
         if (!textarea) {
@@ -64,10 +64,10 @@ async function runSave(page: Page, path: string, text: string, electronPid: numb
                 inputType: 'insertText',
             }),
         );
-        textarea.dispatchEvent(new Event('change', {bubbles: true}));
-        textarea.dispatchEvent(new Event('blur', {bubbles: true}));
+        textarea.dispatchEvent(new Event('change', { bubbles: true }));
+        textarea.dispatchEvent(new Event('blur', { bubbles: true }));
     }, text);
-    await waitForWorkspaceToolbarIdle(page, {timeoutMs: 20_000});
+    await waitForWorkspaceToolbarIdle(page, { timeoutMs: 20_000 });
     await waitForSaveFrontierReady(page);
     const beforeBytes = (await stat(path)).size;
     const timestamp = new Date().toISOString();
@@ -93,7 +93,7 @@ async function runSave(page: Page, path: string, text: string, electronPid: numb
             called: true,
             value: true,
         });
-        await waitForWorkspaceToolbarIdle(page, {timeoutMs: SAVE_TIMEOUT_MS});
+        await waitForWorkspaceToolbarIdle(page, { timeoutMs: SAVE_TIMEOUT_MS });
         await waitForViewerInteractive(page, SAVE_TIMEOUT_MS);
         durationMs = performance.now() - startedAt;
     } finally {
@@ -103,7 +103,7 @@ async function runSave(page: Page, path: string, text: string, electronPid: numb
     const afterBytes = (await stat(path)).size;
     await page.keyboard.press('Escape');
     await waitForNoOpenNoteWindows(page);
-    const closed = await callWorkspaceCommand<boolean>(page, 'handleCloseFileFromUi', [{persist: false}]);
+    const closed = await callWorkspaceCommand<boolean>(page, 'handleCloseFileFromUi', [{ persist: false }]);
     expect(closed).toEqual({
         called: true,
         value: true,
@@ -122,7 +122,7 @@ async function readResidentBytes(pid: number | null) {
         return null;
     }
     try {
-        const {stdout} = await execFileAsync('ps', ['-o', 'rss=', '-p', String(pid)], {encoding: 'utf8'});
+        const { stdout } = await execFileAsync('ps', ['-o', 'rss=', '-p', String(pid)], { encoding: 'utf8' });
         const kib = Number.parseInt(stdout.trim(), 10);
         return Number.isFinite(kib) ? kib * 1024 : null;
     } catch {
@@ -141,7 +141,7 @@ benchmarkDescribe('Electron E2E - save pipeline benchmark', () => {
             const fixturePath = benchmarkFixture!;
             const outputPath = benchmarkOutput!;
             const workingFixture = `${outputPath}.${mode}-${tier}.pdf`;
-            await mkdir(dirname(outputPath), {recursive: true});
+            await mkdir(dirname(outputPath), { recursive: true });
             const inputBytes = (await stat(fixturePath)).size;
             const sourceSemanticReopen = await readPdfAnnotationSummary(fixturePath);
             const session = await startConfiguredSession(`e2e-save-benchmark-${mode}-${tier}-${Date.now()}`, tier, {
@@ -150,12 +150,12 @@ benchmarkDescribe('Electron E2E - save pipeline benchmark', () => {
             try {
                 await session.page.waitForFunction(
                     (expectedTier: TPerformanceMode) => document.documentElement.classList.contains(`performance-tier-${expectedTier}`),
-                    {timeout: SAVE_TIMEOUT_MS},
+                    { timeout: SAVE_TIMEOUT_MS },
                     tier,
                 );
                 const hostProfile = await session.page.evaluate(() => window.electronAPI?.host.getResourceProfile() ?? null);
                 if (hostProfile) {
-                    expect(hostProfile).toMatchObject({tier});
+                    expect(hostProfile).toMatchObject({ tier });
                 }
                 const totalRuns = warmups + iterations;
                 const timings: number[] = [];
@@ -185,7 +185,7 @@ benchmarkDescribe('Electron E2E - save pipeline benchmark', () => {
                         });
                     }
                     if (runFixture !== workingFixture) {
-                        await rm(runFixture, {force: true});
+                        await rm(runFixture, { force: true });
                     }
                 }
                 const outputBytes = await readFile(workingFixture);

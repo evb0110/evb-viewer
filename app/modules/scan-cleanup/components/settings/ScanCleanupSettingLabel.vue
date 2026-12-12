@@ -55,8 +55,8 @@ defineProps<{
     mixed?: boolean;
     overridden?: boolean;
 }>();
-const emit = defineEmits<{reset: []}>();
-const {t} = useTypedI18n();
+const emit = defineEmits<{ reset: [] }>();
+const { t } = useTypedI18n();
 </script>
 
 <style scoped>

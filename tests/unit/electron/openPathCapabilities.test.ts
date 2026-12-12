@@ -1,8 +1,8 @@
-import {EventEmitter} from 'node:events';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'fs';
-import {tmpdir} from 'os';
-import {join, sep} from 'path';
+import { EventEmitter } from 'node:events';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join, sep } from 'path';
 
 interface ITestOwner extends EventEmitter {
     id: number;
@@ -57,7 +57,7 @@ describe('open path capabilities', () => {
         } else {
             process.env.EVB_APP_STATE_DIR = originalAppStateDir;
         }
-        const {resetPathValidatorCachesForTests} = await import('@electron/utils/pathValidator');
+        const { resetPathValidatorCachesForTests } = await import('@electron/utils/pathValidator');
         resetPathValidatorCachesForTests();
         rmSync(tempRoot, {
             force: true,
@@ -73,7 +73,7 @@ describe('open path capabilities', () => {
         const filePath = join(tempRoot, 'opened.pdf');
         writeFileSync(filePath, new Uint8Array([1]));
 
-        const {allowOpenPathForOwnerId, requireOpenPath} = await import('@electron/file-access/openPathCapabilities');
+        const { allowOpenPathForOwnerId, requireOpenPath } = await import('@electron/file-access/openPathCapabilities');
 
         expect(allowOpenPathForOwnerId(filePath)).not.toBeNull();
         expect(() => requireOpenPath(filePath)).not.toThrow();
@@ -87,7 +87,7 @@ describe('open path capabilities', () => {
         const filePath = join(tempRoot, 'exact-percent-%25.pdf ');
         writeFileSync(filePath, new Uint8Array([1]));
 
-        const {allowOpenPathForOwnerId, requireOpenPath} = await import('@electron/file-access/openPathCapabilities');
+        const { allowOpenPathForOwnerId, requireOpenPath } = await import('@electron/file-access/openPathCapabilities');
         expect(allowOpenPathForOwnerId(filePath)).toBe(filePath);
         expect(requireOpenPath(filePath)).toBe(filePath);
     });
@@ -98,7 +98,7 @@ describe('open path capabilities', () => {
         writeFileSync(target, 'document');
         symlinkSync(target, requested);
         const canonical = realpathSync.native(target);
-        const {allowOpenPathForOwnerId, requireOpenPath, removeAllowedOpenPath} =
+        const { allowOpenPathForOwnerId, requireOpenPath, removeAllowedOpenPath } =
             await import('@electron/file-access/openPathCapabilities');
 
         expect(allowOpenPathForOwnerId(requested, 47)).toBe(requested);
@@ -114,7 +114,7 @@ describe('open path capabilities', () => {
         writeFileSync(filePath, new Uint8Array([1]));
 
         const owner = createOwner(42);
-        const {allowOpenPath, requireOpenPath} = await import('@electron/file-access/openPathCapabilities');
+        const { allowOpenPath, requireOpenPath } = await import('@electron/file-access/openPathCapabilities');
 
         expect(allowOpenPath(filePath, owner as never)).not.toBeNull();
         expect(() => requireOpenPath(filePath, owner as never)).not.toThrow();
@@ -129,7 +129,7 @@ describe('open path capabilities', () => {
         writeFileSync(filePath, new Uint8Array([1]));
 
         const owner = createOwner(43);
-        const {allowOpenPath, requireOpenPath} = await import('@electron/file-access/openPathCapabilities');
+        const { allowOpenPath, requireOpenPath } = await import('@electron/file-access/openPathCapabilities');
 
         expect(allowOpenPath(filePath, owner as never)).not.toBeNull();
         triggerRenderProcessGone(owner);
@@ -142,7 +142,7 @@ describe('open path capabilities', () => {
         writeFileSync(filePath, new Uint8Array([1]));
 
         const owner = createOwner(44);
-        const {allowOpenPath, requireOpenPath} = await import('@electron/file-access/openPathCapabilities');
+        const { allowOpenPath, requireOpenPath } = await import('@electron/file-access/openPathCapabilities');
 
         expect(allowOpenPath(filePath, owner as never)).not.toBeNull();
         triggerMainFrameNavigation(owner);
@@ -155,7 +155,7 @@ describe('open path capabilities', () => {
         writeFileSync(filePath, new Uint8Array([1]));
 
         const owner = createOwner(45);
-        const {allowRevealPath, requireOpenPath, requireRevealPath} = await import('@electron/file-access/openPathCapabilities');
+        const { allowRevealPath, requireOpenPath, requireRevealPath } = await import('@electron/file-access/openPathCapabilities');
 
         expect(allowRevealPath(filePath, owner as never)).not.toBeNull();
 
@@ -174,7 +174,7 @@ describe('open path capabilities', () => {
         writeFileSync(secondPath, new Uint8Array([2]));
 
         const owner = createOwner(46);
-        const {allowOpenPath, allowOpenPaths, allowRevealPath, allowRevealPaths, requireOpenPath, requireRevealPath} =
+        const { allowOpenPath, allowOpenPaths, allowRevealPath, allowRevealPaths, requireOpenPath, requireRevealPath } =
             await import('@electron/file-access/openPathCapabilities');
 
         expect(allowOpenPath(filePath, owner as never)).not.toBeNull();
@@ -196,11 +196,11 @@ describe('open path capabilities', () => {
 
     it('refuses open and reveal grants for reserved pinned-revisions files across case spellings and symlinks', async () => {
         process.env.EVB_APP_STATE_DIR = join(tempRoot, 'app-state');
-        const {resetPathValidatorCachesForTests} = await import('@electron/utils/pathValidator');
+        const { resetPathValidatorCachesForTests } = await import('@electron/utils/pathValidator');
         resetPathValidatorCachesForTests();
-        const {getAppTempDirPath} = await import('@electron/utils/appTempDir');
+        const { getAppTempDirPath } = await import('@electron/utils/appTempDir');
         const pinnedDir = join(getAppTempDirPath(), 'pinned-revisions');
-        mkdirSync(pinnedDir, {recursive: true});
+        mkdirSync(pinnedDir, { recursive: true });
         const pinnedFile = join(pinnedDir, 'pin.pdf');
         writeFileSync(pinnedFile, '%PDF-1.4\n');
         const normalFile = join(tempRoot, 'normal.pdf');
@@ -241,11 +241,11 @@ describe('open path capabilities', () => {
 
     it('refuses reading a reserved pin path even if an open grant is forged or already issued', async () => {
         process.env.EVB_APP_STATE_DIR = join(tempRoot, 'app-state');
-        const {resetPathValidatorCachesForTests} = await import('@electron/utils/pathValidator');
+        const { resetPathValidatorCachesForTests } = await import('@electron/utils/pathValidator');
         resetPathValidatorCachesForTests();
-        const {getAppTempDirPath} = await import('@electron/utils/appTempDir');
+        const { getAppTempDirPath } = await import('@electron/utils/appTempDir');
         const pinnedDir = join(getAppTempDirPath(), 'pinned-revisions');
-        mkdirSync(pinnedDir, {recursive: true});
+        mkdirSync(pinnedDir, { recursive: true });
         const pinnedFile = join(pinnedDir, 'forged-grant.pdf');
         writeFileSync(pinnedFile, '%PDF-1.4\n');
 
@@ -262,7 +262,7 @@ describe('open path capabilities', () => {
             requireOpenPath: requireOpenPathMock,
         }));
         try {
-            const {resolveExistingReadableDocumentOrImagePath, resolveExistingReadablePdfPath} =
+            const { resolveExistingReadableDocumentOrImagePath, resolveExistingReadablePdfPath } =
                 await import('@electron/features/documents/main/documentFilePathResolution');
 
             await expect(resolveExistingReadablePdfPath(pinnedFile, 8)).rejects.toThrow('reads only allowed');
@@ -292,10 +292,10 @@ describe('open path capabilities', () => {
         const extractPageRangesMock = vi.fn();
 
         vi.doMock('electron', () => ({
-            app: {getPath: () => tempRoot},
-            BrowserWindow: {fromWebContents: () => null},
-            dialog: {showSaveDialog},
-            webContents: {fromId: () => undefined},
+            app: { getPath: () => tempRoot },
+            BrowserWindow: { fromWebContents: () => null },
+            dialog: { showSaveDialog },
+            webContents: { fromId: () => undefined },
         }));
         vi.doMock('@electron/features/page-ops/main/qpdf', () => ({
             getPdfPageCount: async () => 2,
@@ -319,22 +319,22 @@ describe('open path capabilities', () => {
             resolveAllowedWritePath,
         } = await import('@electron/utils/pathValidator');
         resetPathValidatorCachesForTests();
-        const {getAppTempDirPath} = await import('@electron/utils/appTempDir');
+        const { getAppTempDirPath } = await import('@electron/utils/appTempDir');
         const appTempRoot = getAppTempDirPath();
-        const {documentRevisionToken, openDocumentFromFile, pinOpenDocumentRevision, setDocumentStoreRootForTests} =
+        const { documentRevisionToken, openDocumentFromFile, pinOpenDocumentRevision, setDocumentStoreRootForTests } =
             await import('@electron/file-access/documentStore');
-        const {allowOpenPathForOwnerId} = await import('@electron/file-access/openPathCapabilities');
-        const {pageOpsMainBindings} = await import('@electron/features/page-ops/main/pageOpsMainBindings');
-        const {validateImageExportPath} = await import('@electron/features/image-export/main/export');
+        const { allowOpenPathForOwnerId } = await import('@electron/file-access/openPathCapabilities');
+        const { pageOpsMainBindings } = await import('@electron/features/page-ops/main/pageOpsMainBindings');
+        const { validateImageExportPath } = await import('@electron/features/image-export/main/export');
 
         await setDocumentStoreRootForTests(join(appTempRoot, 'document-store'));
         try {
             const sourcePdf = join(tempRoot, 'source.pdf');
             writeFileSync(sourcePdf, '%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF');
-            const entry = await openDocumentFromFile(sourcePdf, {ownerWebContentsId: 7});
+            const entry = await openDocumentFromFile(sourcePdf, { ownerWebContentsId: 7 });
 
             const pinnedDir = join(appTempRoot, 'pinned-revisions');
-            mkdirSync(pinnedDir, {recursive: true});
+            mkdirSync(pinnedDir, { recursive: true });
             const pinnedFile = join(pinnedDir, 'pin.pdf');
             writeFileSync(pinnedFile, 'original-pin-bytes');
 
@@ -370,7 +370,7 @@ describe('open path capabilities', () => {
                 await expect(pageOpsMainBindings.extract(context, entry.ref, [1])).rejects.toThrow('reserved application directory');
 
                 const pinnedSubDir = join(pinnedDir, 'sub');
-                mkdirSync(pinnedSubDir, {recursive: true});
+                mkdirSync(pinnedSubDir, { recursive: true });
                 const subLink = join(tempRoot, 'sub-link');
                 symlinkSync(pinnedSubDir, subLink);
                 const appSubLink = join(appTempRoot, 'app-sub-link');

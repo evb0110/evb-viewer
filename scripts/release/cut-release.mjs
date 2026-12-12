@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
-import {execFileSync} from 'node:child_process';
-import {fileURLToPath} from 'node:url';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import {listWorkflowRuns} from './github-workflow-run.mjs';
+import { listWorkflowRuns } from './github-workflow-run.mjs';
 import {
     findLatestMatchingRun,
     listSuccessfulMainPushRuns,
@@ -81,7 +81,7 @@ function readLatestStableTag(runCommand) {
 function readMainReleaseTip(runCommand) {
     runCommand('git', ['fetch', '--tags', 'origin', 'main']);
     const mainSha = runCommand('git', ['rev-parse', 'origin/main']);
-    const {lastTag, lastTagSha} = readLatestStableTag(runCommand);
+    const { lastTag, lastTagSha } = readLatestStableTag(runCommand);
     if (!lastTag || !lastTagSha) {
         throw new Error('No stable release tag exists to derive the next version from.');
     }
@@ -106,8 +106,8 @@ function readMainReleaseTip(runCommand) {
  * pending run and cancels superseded pending runs.
  * @param {{runCommand?: typeof run, listWorkflowRunsFn?: typeof listWorkflowRuns}} [options]
  */
-export function assertNoReleaseInFlight({runCommand = run, listWorkflowRunsFn = listWorkflowRuns} = {}) {
-    const runs = listWorkflowRunsFn('release.yml', {runCommand});
+export function assertNoReleaseInFlight({ runCommand = run, listWorkflowRunsFn = listWorkflowRuns } = {}) {
+    const runs = listWorkflowRunsFn('release.yml', { runCommand });
     const activeRun = runs.find((runInfo) => ACTIVE_RELEASE_RUN_STATUSES.has(String(runInfo.status ?? '')));
     if (activeRun) {
         const label = activeRun.displayTitle || `run ${activeRun.databaseId ?? 'unknown'}`;
@@ -126,7 +126,7 @@ export function selectReleaseCandidate({
     gates = readGatesOkConclusion,
 } = {}) {
     const main = runCommand('git', ['rev-parse', 'origin/main']);
-    const {lastTag, lastTagSha} = readLatestStableTag(runCommand);
+    const { lastTag, lastTagSha } = readLatestStableTag(runCommand);
     // The branch-wide run list trails a just-finished run by up to a minute,
     // while the exact-SHA lookup ci-wait uses already reports it, so the tip
     // of main is checked first.
@@ -158,7 +158,7 @@ export function selectReleaseCandidate({
 }
 
 /** @param {'patch'|'minor'|'major'} level @param {ICandidateOptions} [options] */
-export function planRelease(level, {runCommand = run, ...candidateOptions} = {}) {
+export function planRelease(level, { runCommand = run, ...candidateOptions } = {}) {
     if (!LEVELS.has(level)) {
         throw new Error('Expected release level: patch, minor, or major');
     }
@@ -193,7 +193,7 @@ export function planRelease(level, {runCommand = run, ...candidateOptions} = {})
  * @param {'patch'|'minor'|'major'} level
  * @param {{runCommand?: typeof run, listWorkflowRunsFn?: typeof listWorkflowRuns}} [options]
  */
-export function planReleaseCandidate(level, {runCommand = run, listWorkflowRunsFn = listWorkflowRuns} = {}) {
+export function planReleaseCandidate(level, { runCommand = run, listWorkflowRunsFn = listWorkflowRuns } = {}) {
     if (!LEVELS.has(level)) {
         throw new Error('Expected release level: patch, minor, or major');
     }
@@ -201,7 +201,7 @@ export function planReleaseCandidate(level, {runCommand = run, listWorkflowRunsF
         runCommand,
         listWorkflowRunsFn,
     });
-    const {mainSha, lastTag} = readMainReleaseTip(runCommand);
+    const { mainSha, lastTag } = readMainReleaseTip(runCommand);
     const current = releaseVersionParts(lastTag);
     const nextVersion = bumpReleaseVersion(current, level);
     return {
@@ -221,7 +221,7 @@ export function planReleaseCandidate(level, {runCommand = run, listWorkflowRunsF
  * @param {{candidateSha: string, version: string}} candidate
  * @param {{runCommand?: typeof run}} [options]
  */
-export function assertReleaseCandidate({candidateSha, version}, {runCommand = run} = {}) {
+export function assertReleaseCandidate({ candidateSha, version }, { runCommand = run } = {}) {
     if (!SHA_PATTERN.test(candidateSha)) {
         throw new Error(`Invalid release candidate SHA: ${candidateSha}`);
     }
@@ -295,7 +295,7 @@ export async function planReleaseWithWait(
     });
 
     for (let attempt = 1; attempt <= maxWaitAttempts; attempt += 1) {
-        const {mainSha} = readMainReleaseTip(runCommand);
+        const { mainSha } = readMainReleaseTip(runCommand);
 
         let verdict;
         try {
@@ -322,7 +322,7 @@ export async function planReleaseWithWait(
         // Refresh tags after waiting so a concurrent release cannot cause a
         // duplicate or conflicting version bump.
         runCommand('git', ['fetch', '--tags', 'origin', 'main']);
-        const {lastTag: freshLastTag, lastTagSha: freshLastTagSha} = readLatestStableTag(runCommand);
+        const { lastTag: freshLastTag, lastTagSha: freshLastTagSha } = readLatestStableTag(runCommand);
         if (!freshLastTag || !freshLastTagSha) {
             throw new Error('No stable release tag exists to derive the next version from.');
         }
@@ -430,23 +430,23 @@ export async function main(
                 candidateSha: parsed.candidateSha,
                 version: parsed.version,
             },
-            {runCommand},
+            { runCommand },
         );
         return;
     }
-    const {level, preflight, wait, planJson, candidate} = parsed;
+    const { level, preflight, wait, planJson, candidate } = parsed;
     if (candidate) {
-        const plan = planReleaseCandidateFn(level, {runCommand});
+        const plan = planReleaseCandidateFn(level, { runCommand });
         process.stdout.write(`${JSON.stringify(plan)}\n`);
         return;
     }
     if (!preflight && !wait) {
-        assertNoReleaseInFlightFn({runCommand});
+        assertNoReleaseInFlightFn({ runCommand });
     }
-    const plan = wait ? await planReleaseWithWaitFn(level, {runCommand}) : planReleaseFn(level, {runCommand});
+    const plan = wait ? await planReleaseWithWaitFn(level, { runCommand }) : planReleaseFn(level, { runCommand });
     if (planJson) {
         if (preflight) {
-            assertNoReleaseInFlightFn({runCommand});
+            assertNoReleaseInFlightFn({ runCommand });
         }
         process.stdout.write(`${JSON.stringify(plan)}\n`);
         return;

@@ -1,9 +1,9 @@
-import type {Ref} from 'vue';
-import type {IPdfDocument} from '@app/types/pdfDocument';
+import type { Ref } from 'vue';
+import type { IPdfDocument } from '@app/types/pdfDocument';
 // @vitest-environment happy-dom
 
-import {describe, expect, it, vi} from 'vitest';
-import {createApp, effectScope, h, nextTick, queuePostFlushCb, ref, shallowRef} from 'vue';
+import { describe, expect, it, vi } from 'vitest';
+import { createApp, effectScope, h, nextTick, queuePostFlushCb, ref, shallowRef } from 'vue';
 import {
     buildPageLayoutMetrics,
     createPdfViewportGeometryFromLayout,
@@ -12,12 +12,12 @@ import {
     type IPdfPageLayoutMetrics,
     type IPdfSemanticAnchor,
 } from '@app/modules/document-viewer/public';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {usePdfSinglePageNavigationController} from '@app/modules/pdf-viewer/runtime/navigation/usePdfSinglePageNavigationController';
-import {getRequestAnchor} from '@app/modules/pdf-viewer/runtime/navigation/pdfNavigationRequestAnchors';
-import {createTestPdfViewportWritePort} from '@tests/helpers/createTestPdfViewportWritePort';
-import {yieldToBrowser} from '@app/utils/yieldToBrowser';
-import {requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { usePdfSinglePageNavigationController } from '@app/modules/pdf-viewer/runtime/navigation/usePdfSinglePageNavigationController';
+import { getRequestAnchor } from '@app/modules/pdf-viewer/runtime/navigation/pdfNavigationRequestAnchors';
+import { createTestPdfViewportWritePort } from '@tests/helpers/createTestPdfViewportWritePort';
+import { yieldToBrowser } from '@app/utils/yieldToBrowser';
+import { requirePageIndex, requirePageNumber } from '@contracts/pageNumbers';
 
 function requireLayoutPageTop(layout: IPdfPageLayoutMetrics, pageIndex: number) {
     const top = getLayoutPageTop(layout, requirePageIndex(pageIndex));
@@ -43,8 +43,8 @@ describe('usePdfSinglePageNavigationController', () => {
         const scope = effectScope();
         const viewer = document.createElement('div');
         Object.defineProperties(viewer, {
-            clientHeight: {value: 700},
-            clientWidth: {value: 900},
+            clientHeight: { value: 700 },
+            clientWidth: { value: 900 },
             scrollLeft: {
                 value: 0,
                 writable: true,
@@ -67,7 +67,7 @@ describe('usePdfSinglePageNavigationController', () => {
             pages.set(pageNumber, page);
         }
         const layout = buildPageLayoutMetrics({
-            pageMetrics: Array.from({length: 3}, () => ({
+            pageMetrics: Array.from({ length: 3 }, () => ({
                 width: 600,
                 height: 800,
             })),
@@ -98,7 +98,7 @@ describe('usePdfSinglePageNavigationController', () => {
                     viewMode: ref('single'),
                     continuousScroll: ref(true),
                     isLoading: ref(false),
-                    pdfDocument: shallowRef({numPages: 3} as IPdfDocument),
+                    pdfDocument: shallowRef({ numPages: 3 } as IPdfDocument),
                     updateVisibleRange: vi.fn(),
                     renderVisiblePages: async (range) => {
                         pages.get(range.start)!.innerHTML = '<div class="page_canvas"><canvas width="600" height="800"></canvas></div>';
@@ -192,10 +192,10 @@ describe('usePdfSinglePageNavigationController', () => {
         const scope = effectScope();
         const viewer = document.createElement('div');
         Object.defineProperties(viewer, {
-            clientHeight: {value: 700},
-            clientWidth: {value: 900},
-            scrollHeight: {value: 840},
-            scrollWidth: {value: 900},
+            clientHeight: { value: 700 },
+            clientWidth: { value: 900 },
+            scrollHeight: { value: 840 },
+            scrollWidth: { value: 900 },
             scrollLeft: {
                 value: 0,
                 writable: true,
@@ -213,7 +213,7 @@ describe('usePdfSinglePageNavigationController', () => {
             viewer.append(page);
         }
         const layout = buildPageLayoutMetrics({
-            pageMetrics: Array.from({length: 3}, () => ({
+            pageMetrics: Array.from({ length: 3 }, () => ({
                 width: 600,
                 height: 800,
             })),
@@ -240,7 +240,7 @@ describe('usePdfSinglePageNavigationController', () => {
                     viewMode: ref('single'),
                     continuousScroll: ref(false),
                     isLoading: ref(false),
-                    pdfDocument: shallowRef({numPages: 3} as IPdfDocument),
+                    pdfDocument: shallowRef({ numPages: 3 } as IPdfDocument),
                     updateVisibleRange: vi.fn(),
                     renderVisiblePages: vi.fn(async () => true),
                     isPageFreshlyRenderedForNavigation: vi.fn(() => true),
@@ -276,10 +276,10 @@ describe('usePdfSinglePageNavigationController', () => {
         const scope = effectScope();
         const viewer = document.createElement('div');
         Object.defineProperties(viewer, {
-            clientHeight: {value: 700},
-            clientWidth: {value: 900},
-            scrollHeight: {value: 700},
-            scrollWidth: {value: 900},
+            clientHeight: { value: 700 },
+            clientWidth: { value: 900 },
+            scrollHeight: { value: 700 },
+            scrollWidth: { value: 900 },
             scrollLeft: {
                 value: 0,
                 writable: true,
@@ -297,7 +297,7 @@ describe('usePdfSinglePageNavigationController', () => {
             viewer.append(page);
         }
         const layout = buildPageLayoutMetrics({
-            pageMetrics: Array.from({length: 5}, () => ({
+            pageMetrics: Array.from({ length: 5 }, () => ({
                 width: 600,
                 height: 800,
             })),
@@ -327,7 +327,7 @@ describe('usePdfSinglePageNavigationController', () => {
                     viewMode: ref('single'),
                     continuousScroll: ref(false),
                     isLoading: ref(false),
-                    pdfDocument: shallowRef({numPages: 5} as IPdfDocument),
+                    pdfDocument: shallowRef({ numPages: 5 } as IPdfDocument),
                     updateVisibleRange: vi.fn(),
                     renderVisiblePages: vi.fn(async () => true),
                     prepareNavigationLayout: async () => preparation.promise,
@@ -390,10 +390,10 @@ describe('usePdfSinglePageNavigationController', () => {
         const scope = effectScope();
         const viewer = document.createElement('div');
         Object.defineProperties(viewer, {
-            clientHeight: {value: 700},
-            clientWidth: {value: 900},
-            scrollHeight: {value: 1_040},
-            scrollWidth: {value: 900},
+            clientHeight: { value: 700 },
+            clientWidth: { value: 900 },
+            scrollHeight: { value: 1_040 },
+            scrollWidth: { value: 900 },
             scrollLeft: {
                 value: 0,
                 writable: true,
@@ -409,13 +409,13 @@ describe('usePdfSinglePageNavigationController', () => {
             page.dataset.page = String(pageNumber);
             page.innerHTML = '<div class="page_canvas"><canvas width="500" height="1000"></canvas></div>';
             Object.defineProperties(page, {
-                offsetHeight: {value: 1_000},
-                offsetTop: {value: 20},
+                offsetHeight: { value: 1_000 },
+                offsetTop: { value: 20 },
             });
             viewer.append(page);
         }
         const layout = buildPageLayoutMetrics({
-            pageMetrics: Array.from({length: 5}, () => ({
+            pageMetrics: Array.from({ length: 5 }, () => ({
                 width: 500,
                 height: 1_000,
             })),
@@ -441,7 +441,7 @@ describe('usePdfSinglePageNavigationController', () => {
                     viewMode: ref('single'),
                     continuousScroll: ref(false),
                     isLoading: ref(false),
-                    pdfDocument: shallowRef({numPages: 5} as IPdfDocument),
+                    pdfDocument: shallowRef({ numPages: 5 } as IPdfDocument),
                     updateVisibleRange: vi.fn(),
                     renderVisiblePages: vi.fn(async () => true),
                     isPageFreshlyRenderedForNavigation: vi.fn(() => true),
@@ -501,10 +501,10 @@ describe('usePdfSinglePageNavigationController', () => {
         const scope = effectScope();
         const viewer = document.createElement('div');
         Object.defineProperties(viewer, {
-            clientHeight: {value: 700},
-            clientWidth: {value: 900},
-            scrollHeight: {value: 50_000},
-            scrollWidth: {value: 5_000},
+            clientHeight: { value: 700 },
+            clientWidth: { value: 900 },
+            scrollHeight: { value: 50_000 },
+            scrollWidth: { value: 5_000 },
             scrollLeft: {
                 value: 0,
                 writable: true,
@@ -523,7 +523,7 @@ describe('usePdfSinglePageNavigationController', () => {
         }
         const buildLayout = (scale: number, rotated = false) => {
             const layout = buildPageLayoutMetrics({
-                pageMetrics: Array.from({length: 6}, () => ({
+                pageMetrics: Array.from({ length: 6 }, () => ({
                     width: rotated ? 2_400 : 600,
                     height: rotated ? 600 : 2_400,
                 })),
@@ -555,7 +555,7 @@ describe('usePdfSinglePageNavigationController', () => {
                     viewMode: ref('single'),
                     continuousScroll: ref(true),
                     isLoading: ref(false),
-                    pdfDocument: shallowRef({numPages: 6} as IPdfDocument),
+                    pdfDocument: shallowRef({ numPages: 6 } as IPdfDocument),
                     updateVisibleRange: vi.fn(),
                     renderVisiblePages: vi.fn(async () => true),
                     isPageFreshlyRenderedForNavigation: vi.fn(() => true),
@@ -655,7 +655,7 @@ describe('usePdfSinglePageNavigationController', () => {
             cause: 'the view closing',
             outcome: 'cancelled',
         },
-    ] as const)('answers a layout change that $cause took over before its flush without placing it', async ({cause, outcome}) => {
+    ] as const)('answers a layout change that $cause took over before its flush without placing it', async ({ cause, outcome }) => {
         const view = createRelayoutView();
         try {
             await view.readAt(1_200);
@@ -670,7 +670,7 @@ describe('usePdfSinglePageNavigationController', () => {
                 view.scope.stop();
             }
 
-            await expect(receipt).resolves.toEqual({outcome});
+            await expect(receipt).resolves.toEqual({ outcome });
             expect(view.writes.slice(writesBefore).map((write) => write.reason)).not.toContain('relayout');
             if (cause === 'reader input') {
                 expect(view.viewer.scrollTop).toBe(1_200);
@@ -717,7 +717,7 @@ describe('usePdfSinglePageNavigationController', () => {
                         pageYFraction: anchor.pageXFraction,
                     }),
                 ),
-            ).resolves.toEqual({outcome: 'superseded'});
+            ).resolves.toEqual({ outcome: 'superseded' });
             expect(view.controller.viewportAuthority.committedAnchor.value).toMatchObject(turned);
             expect(view.viewer.scrollTop).toBeCloseTo(view.scrollFor(turned).top, 0);
             expect(view.viewer.scrollLeft).toBeCloseTo(view.scrollFor(turned).left, 0);
@@ -739,7 +739,7 @@ describe('usePdfSinglePageNavigationController', () => {
             const sibling = vi.fn();
             queuePostFlushCb(sibling);
 
-            await expect(receipt).resolves.toEqual({outcome: 'cancelled'});
+            await expect(receipt).resolves.toEqual({ outcome: 'cancelled' });
             await nextTick();
             expect(sibling).toHaveBeenCalledOnce();
             expect(errors).toHaveBeenCalledOnce();
@@ -765,10 +765,10 @@ function createRelayoutView(
     const scope = effectScope();
     const viewer = document.createElement('div');
     Object.defineProperties(viewer, {
-        clientHeight: {value: 700},
-        clientWidth: {value: 900},
-        scrollHeight: {value: 50_000},
-        scrollWidth: {value: 5_000},
+        clientHeight: { value: 700 },
+        clientWidth: { value: 900 },
+        scrollHeight: { value: 50_000 },
+        scrollWidth: { value: 5_000 },
         scrollLeft: {
             value: 0,
             writable: true,
@@ -788,12 +788,12 @@ function createRelayoutView(
     const scale = ref(1);
     let rotated = false;
     const root = document.createElement('div');
-    const app = input.renderedScale ? createApp({render: () => h('div', {'data-scale': String(scale.value)})}) : null;
+    const app = input.renderedScale ? createApp({ render: () => h('div', { 'data-scale': String(scale.value) }) }) : null;
     app?.mount(root);
     const renderedScale = () => (root.firstElementChild as HTMLElement | null)?.dataset.scale ?? String(scale.value);
     const buildLayout = () => {
         const layout = buildPageLayoutMetrics({
-            pageMetrics: Array.from({length: 6}, () => ({
+            pageMetrics: Array.from({ length: 6 }, () => ({
                 width: rotated ? 800 : 600,
                 height: rotated ? 600 : 800,
             })),
@@ -823,7 +823,7 @@ function createRelayoutView(
             viewMode: ref('single'),
             continuousScroll: ref(true),
             isLoading,
-            pdfDocument: shallowRef({numPages: 6} as IPdfDocument),
+            pdfDocument: shallowRef({ numPages: 6 } as IPdfDocument),
             updateVisibleRange: () => onVisibleRangeUpdate(),
             renderVisiblePages: input.renderVisiblePages ?? (async () => true),
             isPageFreshlyRenderedForNavigation: (page) => freshPages?.has(page) ?? true,

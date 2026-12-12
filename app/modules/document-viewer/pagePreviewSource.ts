@@ -1,4 +1,4 @@
-import type {IPdfSearchProgress, IPdfSearchResponse, IResolvedSearchMatchOptions, TSearchResultOffset} from '@contracts/search';
+import type { IPdfSearchProgress, IPdfSearchResponse, IResolvedSearchMatchOptions, TSearchResultOffset } from '@contracts/search';
 
 export interface IPreviewPageSize {
     width: number;

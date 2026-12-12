@@ -1,8 +1,8 @@
-import {existsSync, readdirSync} from 'node:fs';
-import {chmod, lstat, readFile, readdir, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
-import {vi} from 'vitest';
-import {sweepStaleManagedScratchTempDirs} from '@electron/utils/managedScratchTemp';
+import { existsSync, readdirSync } from 'node:fs';
+import { chmod, lstat, readFile, readdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { vi } from 'vitest';
+import { sweepStaleManagedScratchTempDirs } from '@electron/utils/managedScratchTemp';
 
 // The names makeSiblingTempPath gives a publication stage.
 export function listStagedNames(folder: string) {
@@ -47,7 +47,7 @@ export async function refuseCompletionAppend(path: string, data: string) {
 // A step a killed process stops at: `stop` never settles, and `reached`
 // resolves once the step runs, so a test waits for the step, not for a clock.
 export function createStopPoint() {
-    const {promise: reached, resolve} = Promise.withResolvers<undefined>();
+    const { promise: reached, resolve } = Promise.withResolvers<undefined>();
     return {
         reached,
         stop: <T = undefined>() => {

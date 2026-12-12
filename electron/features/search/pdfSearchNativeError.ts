@@ -1,4 +1,4 @@
-import type {TNativeErrorCode} from '@contracts/nativeErrors';
+import type { TNativeErrorCode } from '@contracts/nativeErrors';
 
 export class PdfSearchNativeError extends Error {
     readonly code: TNativeErrorCode;

@@ -33,7 +33,7 @@ export function createErrorResponse(id: TJsonRpcId, code: number, message: strin
         error: {
             code,
             message,
-            ...(data === undefined ? {} : {data}),
+            ...(data === undefined ? {} : { data }),
         },
     };
 }

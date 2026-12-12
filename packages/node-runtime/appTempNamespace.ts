@@ -1,6 +1,6 @@
-import {createHash} from 'node:crypto';
-import {homedir} from 'node:os';
-import {isAbsolute, join, win32} from 'node:path';
+import { createHash } from 'node:crypto';
+import { homedir } from 'node:os';
+import { isAbsolute, join, win32 } from 'node:path';
 
 export const APP_TEMP_DIR_NAME = 'evb-viewer';
 // Not an app name: macOS keeps an Electron profile at Application Support/<app

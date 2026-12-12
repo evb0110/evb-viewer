@@ -1,8 +1,8 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import * as v from 'valibot';
-import {openDocumentDirectBatchArgs} from '@contracts/documentsPlatformFeatureSchemas';
-import {NATIVE_ERROR_ENVELOPE_SCHEMA} from '@contracts/nativeErrors';
-import {findSerializableErrorEnvelope} from '@contracts/serializableError';
+import { openDocumentDirectBatchArgs } from '@contracts/documentsPlatformFeatureSchemas';
+import { NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';
+import { findSerializableErrorEnvelope } from '@contracts/serializableError';
 import type * as DocumentDialogCommon from '@electron/features/documents/main/documentDialogCommon';
 
 const mocks = vi.hoisted(() => ({
@@ -47,8 +47,8 @@ vi.mock('@electron/features/documents/main/documentDialogCommon', async (importO
         filePaths: ['/Users/reader/Documents/damaged.pdf'],
     })),
 }));
-vi.mock('@electron/recentFiles', () => ({getRecentFiles: vi.fn(async () => [])}));
-vi.mock('@electron/te', () => ({te: (key: string) => key}));
+vi.mock('@electron/recentFiles', () => ({ getRecentFiles: vi.fn(async () => []) }));
+vi.mock('@electron/te', () => ({ te: (key: string) => key }));
 vi.mock('@electron/utils/createLogger', () => ({
     createLogger: () => ({
         info: vi.fn(),
@@ -100,7 +100,7 @@ describe('direct batch open cancellation', () => {
     });
 
     it('preserves encrypted PDF size failures across direct and batch IPC opens', async () => {
-        const {PdfDecryptTooLargeError} = await import('@electron/file-access/workingCopyDecryption');
+        const { PdfDecryptTooLargeError } = await import('@electron/file-access/workingCopyDecryption');
         const handlers = await import('@electron/features/documents/main/documentOpenHandlers');
         const context = handlerContext(senderContext(7));
         const openAttempts = [
@@ -125,14 +125,14 @@ describe('direct batch open cancellation', () => {
     });
 
     it('sends a picked file the main process refused as its code and name, without tool output', async () => {
-        const {DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA, DocumentOpenRefusalError} = await import('@contracts/documentOpenErrors');
+        const { DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA, DocumentOpenRefusalError } = await import('@contracts/documentOpenErrors');
         const handlers = await import('@electron/features/documents/main/documentOpenHandlers');
         mocks.openInputPaths.mockRejectedValueOnce(
             new DocumentOpenRefusalError(
                 'invalid-pdf',
                 'PDF rewrite failed: qpdf(rewrite) failed with exit code 2. WARNING: ' +
                     '/private/tmp/evb-viewer-u501/pdf-work-1/document.pdf: file is damaged',
-                {fileName: 'damaged.pdf'},
+                { fileName: 'damaged.pdf' },
             ),
         );
 
@@ -151,26 +151,27 @@ describe('direct batch open cancellation', () => {
 
     it('validates matchImagePageWidths at the IPC schema boundary and forwards it to openInputPaths', async () => {
         expect(
-            v.safeParse(openDocumentDirectBatchArgs, [['/tmp/a.png'], 'req-1', {forceCombine: true, matchImagePageWidths: true}]).success,
+            v.safeParse(openDocumentDirectBatchArgs, [['/tmp/a.png'], 'req-1', { forceCombine: true, matchImagePageWidths: true }]).success,
         ).toBe(true);
         expect(
-            v.safeParse(openDocumentDirectBatchArgs, [['/tmp/a.png'], 'req-1', {forceCombine: true, matchImagePageWidths: 'yes'}]).success,
+            v.safeParse(openDocumentDirectBatchArgs, [['/tmp/a.png'], 'req-1', { forceCombine: true, matchImagePageWidths: 'yes' }])
+                .success,
         ).toBe(false);
         expect(
-            v.safeParse(openDocumentDirectBatchArgs, [['/tmp/a.png'], 'req-1', {forceCombine: true, matchImagePageWidths: 1}]).success,
+            v.safeParse(openDocumentDirectBatchArgs, [['/tmp/a.png'], 'req-1', { forceCombine: true, matchImagePageWidths: 1 }]).success,
         ).toBe(false);
 
         const handlers = await import('@electron/features/documents/main/documentOpenHandlers');
         const rawContext = senderContext(7);
         const context = handlerContext(rawContext);
-        await handlers.handleOpenPdfDirectBatch(context, ['/tmp/a.png'], 'req-1', {forceCombine: true, matchImagePageWidths: true});
+        await handlers.handleOpenPdfDirectBatch(context, ['/tmp/a.png'], 'req-1', { forceCombine: true, matchImagePageWidths: true });
         expect(mocks.openInputPaths).toHaveBeenLastCalledWith(
             ['/tmp/a.png'],
-            expect.objectContaining({forceCombine: true, matchImagePageWidths: true}),
+            expect.objectContaining({ forceCombine: true, matchImagePageWidths: true }),
             rawContext.sender,
         );
 
-        await handlers.handleOpenPdfDirectBatch(context, ['/tmp/a.png'], 'req-2', {forceCombine: true});
+        await handlers.handleOpenPdfDirectBatch(context, ['/tmp/a.png'], 'req-2', { forceCombine: true });
         expect(mocks.openInputPaths.mock.calls.at(-1)?.[1]).not.toHaveProperty('matchImagePageWidths');
     });
 });

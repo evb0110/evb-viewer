@@ -1,7 +1,7 @@
-import {describe, expect, it} from 'vitest';
-import type {IAssistantSessionScopeBinding} from '@electron/features/agent/assistantMcpSessionScope';
-import {abortAssistantToolRequestsForBinding} from '@electron/features/agent/mcpServer';
-import {requireTabId} from '@contracts/windowTabs';
+import { describe, expect, it } from 'vitest';
+import type { IAssistantSessionScopeBinding } from '@electron/features/agent/assistantMcpSessionScope';
+import { abortAssistantToolRequestsForBinding } from '@electron/features/agent/mcpServer';
+import { requireTabId } from '@contracts/windowTabs';
 
 function createBinding(sessionKey: string, generation: number, windowId = 1): IAssistantSessionScopeBinding {
     return {

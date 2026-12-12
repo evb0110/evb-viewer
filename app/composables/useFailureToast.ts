@@ -1,10 +1,10 @@
-import {h, type VNode} from 'vue';
+import { h, type VNode } from 'vue';
 import AppFailureToastDescription from '@app/components/AppFailureToastDescription.vue';
-import type {IPresentedFailureCapture} from '@app/utils/failureReporter';
-import {isFailureSeverity, type FailureReceipt} from '@contracts/diagnostics/failureReceipt';
-import {isRecord} from '@contracts/runtimeGuards';
-import {isEpochMs} from '@contracts/timestamps';
-import type {TTranslateFn} from '@i18n-app';
+import type { IPresentedFailureCapture } from '@app/utils/failureReporter';
+import { isFailureSeverity, type FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { isRecord } from '@contracts/runtimeGuards';
+import { isEpochMs } from '@contracts/timestamps';
+import type { TTranslateFn } from '@i18n-app';
 
 export interface IFailureToastAction {
     label: string;
@@ -45,7 +45,7 @@ interface IToastOptions {
     actions?: IFailureToastAction[];
     duration?: number;
     progress?: boolean;
-    ui?: {root?: string};
+    ui?: { root?: string };
     'onUpdate:open'?: (open: boolean) => void;
 }
 
@@ -169,7 +169,7 @@ export function createFailureToastPresenter(
             id: toastId,
             color: 'error',
             icon: TOAST_ICONS.error,
-            ui: {root: 'app-toast-failure'},
+            ui: { root: 'app-toast-failure' },
             title: presentation.title,
             // The reason reads first; the Error ID is a quiet second line for support.
             description: () =>
@@ -180,19 +180,19 @@ export function createFailureToastPresenter(
                 }),
             actions: actions(false),
             duration,
-            ...(presentation.persistent ? {progress: false} : {}),
+            ...(presentation.persistent ? { progress: false } : {}),
         });
     };
 }
 
 export function createNoticeToastPresenter(toast: IFailureToastTarget) {
     return function presentNoticeToast(notice: INoticePresentation) {
-        const {tone, onDismiss, ...options} = notice;
+        const { tone, onDismiss, ...options } = notice;
         toast.add({
             ...options,
             color: tone,
             icon: TOAST_ICONS[tone],
-            ...(onDismiss ? {'onUpdate:open': (open: boolean) => open || onDismiss()} : {}),
+            ...(onDismiss ? { 'onUpdate:open': (open: boolean) => open || onDismiss() } : {}),
         });
     };
 }
@@ -205,7 +205,7 @@ export function createNoticeToastPresenter(toast: IFailureToastTarget) {
  */
 export const useFailureToast = () => {
     const toast = useToast();
-    const {t} = useTypedI18n();
+    const { t } = useTypedI18n();
     const presentFailureToast = createFailureToastPresenter(toast, t);
     const presentNoticeToast = createNoticeToastPresenter(toast);
 

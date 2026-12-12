@@ -51,7 +51,7 @@ function assertPositiveSafeInteger(value: number, label: string) {
  *   sequential chunks without thrashing the xref/page-tree cache.
  */
 export function createAsyncRangeBlockReader(options: IAsyncRangeBlockReaderOptions): IAsyncRangeBlockReader {
-    const {totalLength, maxRangeBytes, fetchRange} = options;
+    const { totalLength, maxRangeBytes, fetchRange } = options;
     assertPositiveSafeInteger(totalLength, 'PDF length');
     assertPositiveSafeInteger(maxRangeBytes, 'PDF maxRangeBytes');
 

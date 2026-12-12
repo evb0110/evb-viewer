@@ -1,10 +1,10 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 const sdk = vi.hoisted(() => ({
     captureException: vi.fn(),
-    client: null as {getOptions: () => {enabled?: boolean}} | null,
+    client: null as { getOptions: () => { enabled?: boolean } } | null,
     init: vi.fn(),
     options: null as null | {
         enabled?: boolean;
@@ -38,7 +38,7 @@ describe('main diagnostics consent', () => {
     beforeEach(() => {
         vi.resetModules();
         vi.doMock('@sentry/electron/main', () => ({
-            IPCMode: {Classic: 1},
+            IPCMode: { Classic: 1 },
             makeElectronTransport: () => ({
                 send: sdk.send,
                 flush: vi.fn(async () => true),
@@ -46,7 +46,7 @@ describe('main diagnostics consent', () => {
             init: (options: NonNullable<typeof sdk.options>) => {
                 sdk.options = options;
                 sdk.init(options);
-                sdk.client = {getOptions: () => options};
+                sdk.client = { getOptions: () => options };
             },
         }));
         sdk.client = null;
@@ -60,18 +60,18 @@ describe('main diagnostics consent', () => {
     afterEach(() => {
         vi.doUnmock('@sentry/electron/main');
         vi.unstubAllGlobals();
-        rmSync(sdk.profilePath, {recursive: true, force: true});
+        rmSync(sdk.profilePath, { recursive: true, force: true });
     });
 
     it.each(['unknown', 'denied'] as const)('never transmits diagnostics while consent is %s', async (preference) => {
         const diagnostics = await importWithDsn();
-        const {captureMainFailure} = await import('@electron/utils/captureMainFailure');
+        const { captureMainFailure } = await import('@electron/utils/captureMainFailure');
         const markerPath = join(sdk.profilePath, 'startup-crash-marker.json');
-        writeFileSync(markerPath, JSON.stringify({name: 'Error', message: 'Previous startup crash'}));
+        writeFileSync(markerPath, JSON.stringify({ name: 'Error', message: 'Previous startup crash' }));
 
         diagnostics.setMainDiagnosticsPreference(preference);
         diagnostics.consumeStartupCrashMarker();
-        captureMainFailure({code: 'MAIN_TEST_FAILURE', message: 'A safe test error'});
+        captureMainFailure({ code: 'MAIN_TEST_FAILURE', message: 'A safe test error' });
         const disarm = diagnostics.installStartupCrashMarker();
         try {
             process.emit('uncaughtExceptionMonitor', new Error('Unconsented startup crash'), 'uncaughtException');
@@ -93,8 +93,8 @@ describe('main diagnostics consent', () => {
         expect(sdk.options?.transport).toBeTypeOf('function');
 
         sdk.send.mockRejectedValueOnce(new Error('offline'));
-        const transport = sdk.options!.transport!({url: 'https://sentry.invalid'});
-        const envelope = {event_id: '0'.repeat(32)};
+        const transport = sdk.options!.transport!({ url: 'https://sentry.invalid' });
+        const envelope = { event_id: '0'.repeat(32) };
         await expect(transport.send(envelope)).rejects.toThrow('offline');
         expect(sdk.send).toHaveBeenCalledOnce();
 
@@ -107,12 +107,12 @@ describe('main diagnostics consent', () => {
         const gate = deferred();
         vi.doMock('@sentry/electron/main', async () => {
             await gate.promise;
-            return {init: sdk.init, IPCMode: {Classic: 1}};
+            return { init: sdk.init, IPCMode: { Classic: 1 } };
         });
         const diagnostics = await importWithDsn();
-        const {captureMainFailure} = await import('@electron/utils/captureMainFailure');
+        const { captureMainFailure } = await import('@electron/utils/captureMainFailure');
         diagnostics.setMainDiagnosticsPreference('granted');
-        captureMainFailure({code: 'MAIN_TEST_FAILURE', message: 'A safe test error'});
+        captureMainFailure({ code: 'MAIN_TEST_FAILURE', message: 'A safe test error' });
         diagnostics.setMainDiagnosticsPreference('denied');
         gate.resolve();
         await vi.dynamicImportSettled();
@@ -135,7 +135,7 @@ describe('main diagnostics consent', () => {
         try {
             const error = new TypeError('Early startup crash');
             process.emit('uncaughtExceptionMonitor', error, 'uncaughtException');
-            expect(JSON.parse(readFileSync(markerPath, 'utf8'))).toEqual({name: error.name, message: error.message, stack: error.stack});
+            expect(JSON.parse(readFileSync(markerPath, 'utf8'))).toEqual({ name: error.name, message: error.message, stack: error.stack });
             expect(sdk.init).not.toHaveBeenCalled();
         } finally {
             disarm();
@@ -151,8 +151,8 @@ describe('main diagnostics consent', () => {
         expect(sdk.captureException).not.toHaveBeenCalled();
         await vi.dynamicImportSettled();
         expect(sdk.captureException).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({name: 'TypeError', message: 'Early startup crash'}),
-            expect.objectContaining({captureContext: expect.objectContaining({tags: {diagnostic_code: 'MAIN_STARTUP_CRASH'}})}),
+            expect.objectContaining({ name: 'TypeError', message: 'Early startup crash' }),
+            expect.objectContaining({ captureContext: expect.objectContaining({ tags: { diagnostic_code: 'MAIN_STARTUP_CRASH' } }) }),
         );
     });
 
@@ -162,7 +162,7 @@ describe('main diagnostics consent', () => {
         });
         const diagnostics = await importWithDsn();
         const markerPath = join(sdk.profilePath, 'startup-crash-marker.json');
-        writeFileSync(markerPath, JSON.stringify({name: 'Error', message: 'Previous startup crash'}));
+        writeFileSync(markerPath, JSON.stringify({ name: 'Error', message: 'Previous startup crash' }));
         diagnostics.setMainDiagnosticsPreference('granted');
         diagnostics.consumeStartupCrashMarker();
         await vi.dynamicImportSettled();
@@ -197,7 +197,7 @@ describe('renderer diagnostics SDK loading', () => {
         const gate = deferred();
         const rendererSdk = {
             captureException: vi.fn(),
-            getClient: vi.fn(() => ({getOptions: () => ({enabled: true})})),
+            getClient: vi.fn(() => ({ getOptions: () => ({ enabled: true }) })),
             init: vi.fn(),
             makeFetchTransport: vi.fn(),
         };

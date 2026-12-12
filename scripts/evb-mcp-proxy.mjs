@@ -217,7 +217,7 @@ async function forwardMessage(message, signal) {
     const headers = {
         accept: 'application/json, text/event-stream',
         'content-type': 'application/json',
-        ...(EVB_MCP_TOKEN ? {authorization: `Bearer ${EVB_MCP_TOKEN}`} : {}),
+        ...(EVB_MCP_TOKEN ? { authorization: `Bearer ${EVB_MCP_TOKEN}` } : {}),
     };
 
     const response = await fetch(EVB_MCP_URL, {
@@ -251,7 +251,7 @@ function getRequestIds(message, parsed = parseJsonPayload(message)) {
         if (request === null || typeof request !== 'object' || !Object.hasOwn(request, 'id')) {
             return [];
         }
-        const {id} = request;
+        const { id } = request;
         return id === null || typeof id === 'string' || typeof id === 'number' ? [id] : [null];
     });
 }

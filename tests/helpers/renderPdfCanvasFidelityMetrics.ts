@@ -1,7 +1,7 @@
-import {readFile} from 'node:fs/promises';
-import {resolve} from 'node:path';
-import {DOMMatrix, ImageData, Path2D, createCanvas} from '@napi-rs/canvas';
-import {isRecord} from '@contracts/runtimeGuards';
+import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { DOMMatrix, ImageData, Path2D, createCanvas } from '@napi-rs/canvas';
+import { isRecord } from '@contracts/runtimeGuards';
 
 interface IPdfCanvasFidelityMetrics {
     darkPixelRatio: number;
@@ -43,14 +43,14 @@ export async function renderPdfCanvasFidelityMetrics(
         standardFontDataUrl: vendoredPdfjsDirectory('node_modules/pdfjs-dist/standard_fonts'),
         useSystemFonts: false,
         useWorkerFetch: false,
-    } satisfies Extract<Parameters<typeof pdfjs.getDocument>[0], {data?: unknown}> & {disableWorker: boolean};
+    } satisfies Extract<Parameters<typeof pdfjs.getDocument>[0], { data?: unknown }> & { disableWorker: boolean };
     const task = pdfjs.getDocument(documentParameters);
     const document = await task.promise;
     try {
         const page = await document.getPage(pageNumber);
         // PDF points are 1/72 inch. Scale 1 therefore compares every fixture at
         // the same physical 72-DPI output size rather than at source pixel size.
-        const viewport = page.getViewport({scale: 1});
+        const viewport = page.getViewport({ scale: 1 });
         const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
         const context = canvas.getContext('2d');
         // PDF.js's public types require browser DOM objects, while its

@@ -1,7 +1,7 @@
-import {execFile} from 'node:child_process';
-import {resolve} from 'node:path';
-import {promisify} from 'node:util';
-import {describe, expect, it} from 'vitest';
+import { execFile } from 'node:child_process';
+import { resolve } from 'node:path';
+import { promisify } from 'node:util';
+import { describe, expect, it } from 'vitest';
 import {
     expandUnitAppShardMatrix,
     listUnitAppTestFiles,
@@ -20,13 +20,13 @@ const exec = promisify(execFile);
 async function listProjectFiles(projects: readonly string[], shard?: number) {
     const vitest = resolve(process.cwd(), 'node_modules/vitest/vitest.mjs');
     const projectArgs = projects.flatMap((project) => ['--project', project]);
-    const env = {...process.env};
+    const env = { ...process.env };
     if (shard === undefined) {
         delete env.EVB_UNIT_APP_SHARD;
     } else {
         env.EVB_UNIT_APP_SHARD = String(shard);
     }
-    const {stdout} = await exec(process.execPath, [vitest, 'list', '--filesOnly', ...projectArgs, '--json'], {env});
+    const { stdout } = await exec(process.execPath, [vitest, 'list', '--filesOnly', ...projectArgs, '--json'], { env });
     return JSON.parse(stdout) as ICollectedFile[];
 }
 
@@ -34,8 +34,8 @@ describe('unit-app shards', () => {
     it('covers the exact unit-core, unit-app, and unit-policy file multiset with zero duplicates or omissions', async () => {
         const matrix = expandUnitAppShardMatrix(true);
         expect(matrix).toEqual([
-            {shard: 1, projects: ['unit-core', 'unit-app', 'unit-policy']},
-            {shard: 2, projects: ['unit-app']},
+            { shard: 1, projects: ['unit-core', 'unit-app', 'unit-policy'] },
+            { shard: 2, projects: ['unit-app'] },
         ]);
 
         const [full, shardOne, shardTwo] = await Promise.all([
@@ -44,7 +44,7 @@ describe('unit-app shards', () => {
             listProjectFiles(matrix[1]!.projects, matrix[1]!.shard),
         ]);
 
-        const toKey = ({file, projectName}: ICollectedFile) => `${projectName}:${file}`;
+        const toKey = ({ file, projectName }: ICollectedFile) => `${projectName}:${file}`;
         const combinedKeys = [...shardOne, ...shardTwo].map(toKey).sort();
         const fullKeys = full.map(toKey).sort();
 
@@ -53,17 +53,17 @@ describe('unit-app shards', () => {
         expect(combinedKeys).toEqual(fullKeys);
         expect(new Set(combinedKeys).size).toBe(fullKeys.length);
 
-        const shardOneProjects = new Set(shardOne.map(({projectName}) => projectName));
-        const shardTwoProjects = new Set(shardTwo.map(({projectName}) => projectName));
+        const shardOneProjects = new Set(shardOne.map(({ projectName }) => projectName));
+        const shardTwoProjects = new Set(shardTwo.map(({ projectName }) => projectName));
         expect(shardOneProjects).toEqual(new Set(['unit-core', 'unit-app', 'unit-policy']));
         expect(shardTwoProjects).toEqual(new Set(['unit-app']));
 
         const fullCoreAndPolicy = full
-            .filter(({projectName}) => projectName !== 'unit-app')
+            .filter(({ projectName }) => projectName !== 'unit-app')
             .map(toKey)
             .sort();
         const shardOneCoreAndPolicy = shardOne
-            .filter(({projectName}) => projectName !== 'unit-app')
+            .filter(({ projectName }) => projectName !== 'unit-app')
             .map(toKey)
             .sort();
         expect(shardOneCoreAndPolicy).toEqual(fullCoreAndPolicy);

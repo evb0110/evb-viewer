@@ -1,4 +1,4 @@
-import {resolveDocumentRasterResidencyPlan} from '@app/modules/document-viewer/rendering/resolveDocumentRasterResidencyPlan';
+import { resolveDocumentRasterResidencyPlan } from '@app/modules/document-viewer/rendering/resolveDocumentRasterResidencyPlan';
 
 export interface IDocumentPageSourceRenderDemandOptions {
     bufferRadius?: number;
@@ -80,7 +80,7 @@ export function resolveDocumentPageSourceRenderDemand(options: IDocumentPageSour
     const mountedPages = options.mountedPages ?? [
         ...new Set(
             visiblePages.flatMap((pageNumber) =>
-                Array.from({length: fallbackRadius * 2 + 1}, (_, index) => normalizePage(pageNumber - fallbackRadius + index, pageCount)),
+                Array.from({ length: fallbackRadius * 2 + 1 }, (_, index) => normalizePage(pageNumber - fallbackRadius + index, pageCount)),
             ),
         ),
     ];
@@ -89,9 +89,9 @@ export function resolveDocumentPageSourceRenderDemand(options: IDocumentPageSour
         visiblePages,
         bufferRadius: options.bufferRadius ?? 1,
         maxBufferPixels: options.maxBufferPixels ?? Number.POSITIVE_INFINITY,
-        ...(options.maximumResidentPages === undefined ? {} : {maximumResidentPages: options.maximumResidentPages}),
-        ...(options.minimumBufferPages === undefined ? {} : {minimumBufferPages: options.minimumBufferPages}),
-        ...(options.preferredDirection === undefined ? {} : {preferredDirection: options.preferredDirection}),
+        ...(options.maximumResidentPages === undefined ? {} : { maximumResidentPages: options.maximumResidentPages }),
+        ...(options.minimumBufferPages === undefined ? {} : { minimumBufferPages: options.minimumBufferPages }),
+        ...(options.preferredDirection === undefined ? {} : { preferredDirection: options.preferredDirection }),
         estimatePagePixels: options.estimatePagePixels ?? (() => 1),
     });
     const bufferPages = plan.bufferPages.toSorted((left, right) => left - right);

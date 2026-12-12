@@ -1,4 +1,4 @@
-import {isBrowserLegacyDocumentRef, type TDocumentRef} from '@contracts/documentRef';
+import { isBrowserLegacyDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import {
     createBrowserStoreFileIdentity,
     isBrowserStoreStagedArtifact,
@@ -6,9 +6,9 @@ import {
     type IStagedArtifactValidations,
     type TBrowserStoreStagedArtifact,
 } from '@contracts/stagedArtifacts';
-import {type IDocumentRevisionInfo} from '@contracts/documentRevision';
+import { type IDocumentRevisionInfo } from '@contracts/documentRevision';
 import * as v from 'valibot';
-import {SerializableError} from '@contracts/serializableError';
+import { SerializableError } from '@contracts/serializableError';
 
 export interface IBrowserStagedArtifactStore {
     getDocumentRevision(ref: TDocumentRef): Promise<IDocumentRevisionInfo>;
@@ -65,7 +65,7 @@ export async function createBrowserStoreStagedArtifact(
         leaseId: options.leaseId,
         revision: revision.token,
     };
-    const artifact = v.safeParse(TYPED_STAGED_ARTIFACT_SCHEMA, candidate, {abortEarly: true});
+    const artifact = v.safeParse(TYPED_STAGED_ARTIFACT_SCHEMA, candidate, { abortEarly: true });
     if (!artifact.success || !isBrowserStoreStagedArtifact(artifact.output)) {
         throw new Error('Invalid browser staged artifact receipt');
     }
@@ -81,9 +81,9 @@ export async function createBrowserStoreStagedArtifact(
 export async function readBrowserStoreStagedArtifact(
     store: IBrowserStagedArtifactStore,
     stagedArtifact: unknown,
-    {maxBytes = Number.POSITIVE_INFINITY, sha256}: {maxBytes?: number; sha256: (blob: Blob) => Promise<string>},
+    { maxBytes = Number.POSITIVE_INFINITY, sha256 }: { maxBytes?: number; sha256: (blob: Blob) => Promise<string> },
 ) {
-    const parsed = v.safeParse(TYPED_STAGED_ARTIFACT_SCHEMA, stagedArtifact, {abortEarly: true});
+    const parsed = v.safeParse(TYPED_STAGED_ARTIFACT_SCHEMA, stagedArtifact, { abortEarly: true });
     if (!parsed.success || !isBrowserStoreStagedArtifact(parsed.output)) {
         throw new Error('Expected a browser-store staged artifact');
     }

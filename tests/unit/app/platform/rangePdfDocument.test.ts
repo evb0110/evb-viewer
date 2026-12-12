@@ -1,9 +1,9 @@
-import {readFileSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
-import type {TRangePdfMainToWorkerMessage, TRangePdfWorkerToMainMessage} from '@app/platform/browser-api/rangePdfProtocol';
-import type {TPdfPageTileRequest} from '@contracts/pdfPageImage';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { browserWasmPath } from '@app/platform/browser/browserWasmAssets';
+import type { TRangePdfMainToWorkerMessage, TRangePdfWorkerToMainMessage } from '@app/platform/browser-api/rangePdfProtocol';
+import type { TPdfPageTileRequest } from '@contracts/pdfPageImage';
 
 const PAGE_OPS_WASM_BYTES = new Uint8Array(readFileSync(resolve(process.cwd(), 'public/wasm/evb-pdf-page-ops.wasm')));
 const TILE_WASM_BYTES = new Uint8Array(readFileSync(resolve(process.cwd(), 'public/wasm/evb-pdf-tile.wasm')));
@@ -24,7 +24,7 @@ interface ICanvasPutCall {
 function createMockCanvasContext(width: number, height: number) {
     const puts: ICanvasPutCall[] = [];
     const context = {
-        canvas: {width, height},
+        canvas: { width, height },
         putImageData(imageData: ImageData, x: number, y: number) {
             puts.push({
                 data: new Uint8ClampedArray(imageData.data),
@@ -35,7 +35,7 @@ function createMockCanvasContext(width: number, height: number) {
             });
         },
     } as unknown as CanvasRenderingContext2D;
-    return {context, puts};
+    return { context, puts };
 }
 
 type TRangeWorkerController = ReturnType<typeof import('@app/platform/browser-api/rangePdf.worker').createRangePdfWorkerController>;
@@ -70,7 +70,7 @@ class InMemoryRangePdfWorker extends EventTarget {
                 if (this.terminated) {
                     return;
                 }
-                this.dispatchEvent(new MessageEvent('message', {data: message}));
+                this.dispatchEvent(new MessageEvent('message', { data: message }));
             });
         }).then((controller) => {
             this.controllerInstance = controller;
@@ -142,7 +142,7 @@ class ScriptedWorker extends EventTarget {
 
     public emitMessage(data: unknown) {
         if (!this.terminated) {
-            this.dispatchEvent(new MessageEvent('message', {data}));
+            this.dispatchEvent(new MessageEvent('message', { data }));
         }
     }
 
@@ -183,16 +183,16 @@ function stubWasmFetchAndGlobals() {
             const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
             fetchedUrls.push(url);
             if (url.endsWith(pageOpsPath)) {
-                return new Response(PAGE_OPS_WASM_BYTES, {headers: {'content-type': 'application/wasm'}});
+                return new Response(PAGE_OPS_WASM_BYTES, { headers: { 'content-type': 'application/wasm' } });
             }
             if (url.endsWith(tilePath)) {
-                return new Response(TILE_WASM_BYTES, {headers: {'content-type': 'application/wasm'}});
+                return new Response(TILE_WASM_BYTES, { headers: { 'content-type': 'application/wasm' } });
             }
-            return new Response('Not found', {status: 404});
+            return new Response('Not found', { status: 404 });
         }),
     );
 
-    return {fetchedUrls};
+    return { fetchedUrls };
 }
 
 describe('openRangePdfDocument (JSPI range worker transport)', () => {
@@ -206,10 +206,10 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
     });
 
     it('opens, queries, and renders real public PDFs via shipped WASM + JSPI without whole-file reads', async () => {
-        const {fetchedUrls} = stubWasmFetchAndGlobals();
+        const { fetchedUrls } = stubWasmFetchAndGlobals();
         const createdWorkers: InMemoryRangePdfWorker[] = [];
-        const {createRangePdfWorkerController} = await import('@app/platform/browser-api/rangePdf.worker');
-        const {openRangePdfDocument} = await import('@app/platform/browser-api/openRangePdfDocument');
+        const { createRangePdfWorkerController } = await import('@app/platform/browser-api/rangePdf.worker');
+        const { openRangePdfDocument } = await import('@app/platform/browser-api/openRangePdfDocument');
 
         vi.stubGlobal(
             'Worker',
@@ -222,7 +222,7 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
         );
 
         const maxRangeBytes = 16_384;
-        const rangeCalls: Array<{offset: number; length: number}> = [];
+        const rangeCalls: Array<{ offset: number; length: number }> = [];
         let activeReads = 0;
         let maxConcurrentReads = 0;
         const openAbort = new AbortController();
@@ -236,7 +236,7 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
                 signal.throwIfAborted();
                 activeReads += 1;
                 maxConcurrentReads = Math.max(maxConcurrentReads, activeReads);
-                rangeCalls.push({offset, length});
+                rangeCalls.push({ offset, length });
                 await Promise.resolve();
                 signal.throwIfAborted();
                 activeReads -= 1;
@@ -247,7 +247,7 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
         try {
             expect(createdWorkers).toHaveLength(1);
             expect(createdWorkers[0]!.url).toBe('https://viewer.test/rangePdf.worker.js');
-            expect(createdWorkers[0]!.options).toEqual({type: 'module'});
+            expect(createdWorkers[0]!.options).toEqual({ type: 'module' });
             expect(document.numPages).toBeGreaterThanOrEqual(1);
             expect(document.destroyed).toBe(false);
 
@@ -256,10 +256,10 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
             expect(bytesAfterOpen).toBeLessThan(COMPLEX49_PDF.byteLength);
 
             const page = await document.getPage(1);
-            const viewport = page.getViewport({scale: 0.5});
+            const viewport = page.getViewport({ scale: 0.5 });
             const width = Math.max(1, Math.floor(viewport.width));
             const height = Math.max(1, Math.floor(viewport.height));
-            const {context, puts} = createMockCanvasContext(width, height);
+            const { context, puts } = createMockCanvasContext(width, height);
 
             const renderTask = page.render({
                 canvas: null,
@@ -317,8 +317,8 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
 
     it('opens a larger PDF without reading the full file during metadata open and page inspection', async () => {
         stubWasmFetchAndGlobals();
-        const {createRangePdfWorkerController} = await import('@app/platform/browser-api/rangePdf.worker');
-        const {openRangePdfDocument} = await import('@app/platform/browser-api/openRangePdfDocument');
+        const { createRangePdfWorkerController } = await import('@app/platform/browser-api/rangePdf.worker');
+        const { openRangePdfDocument } = await import('@app/platform/browser-api/openRangePdfDocument');
 
         vi.stubGlobal(
             'Worker',
@@ -355,8 +355,8 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
     it('uses the default bundled module worker URL when workerUrl is omitted and handles multi-page compound-paint.pdf', async () => {
         stubWasmFetchAndGlobals();
         const createdWorkers: InMemoryRangePdfWorker[] = [];
-        const {createRangePdfWorkerController} = await import('@app/platform/browser-api/rangePdf.worker');
-        const {openRangePdfDocument} = await import('@app/platform/browser-api/openRangePdfDocument');
+        const { createRangePdfWorkerController } = await import('@app/platform/browser-api/rangePdf.worker');
+        const { openRangePdfDocument } = await import('@app/platform/browser-api/openRangePdfDocument');
 
         vi.stubGlobal(
             'Worker',
@@ -382,9 +382,9 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
             expect(createdWorkers[0]!.url).toContain('rangePdf.worker.ts');
             expect(doc.numPages).toBe(5);
             const page = await doc.getPage(1);
-            const viewport = page.getViewport({scale: 1});
-            const {context, puts} = createMockCanvasContext(Math.ceil(viewport.width), Math.ceil(viewport.height));
-            await page.render({canvas: null, canvasContext: context, viewport}).promise;
+            const viewport = page.getViewport({ scale: 1 });
+            const { context, puts } = createMockCanvasContext(Math.ceil(viewport.width), Math.ceil(viewport.height));
+            await page.render({ canvas: null, canvasContext: context, viewport }).promise;
             expect(puts.length).toBeGreaterThan(0);
         } finally {
             await doc.loadingTask.destroy();
@@ -406,8 +406,8 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
             instantiate: NativeWebAssembly.instantiate,
         });
 
-        const {openRangePdfDocument} = await import('@app/platform/browser-api/openRangePdfDocument');
-        const {RangePdfJspiUnavailableError} = await import('@app/platform/browser-api/rangePdfProtocol');
+        const { openRangePdfDocument } = await import('@app/platform/browser-api/openRangePdfDocument');
+        const { RangePdfJspiUnavailableError } = await import('@app/platform/browser-api/rangePdfProtocol');
 
         await expect(
             openRangePdfDocument({
@@ -426,14 +426,14 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
         stubWasmFetchAndGlobals();
         const workerCtor = vi.fn();
         vi.stubGlobal('Worker', workerCtor);
-        const {openRangePdfDocument} = await import('@app/platform/browser-api/openRangePdfDocument');
+        const { openRangePdfDocument } = await import('@app/platform/browser-api/openRangePdfDocument');
         const readRange = async () => new Uint8Array(0);
 
         await expect(
-            openRangePdfDocument({length: 0, maxRangeBytes: 4096, signal: new AbortController().signal, readRange}),
+            openRangePdfDocument({ length: 0, maxRangeBytes: 4096, signal: new AbortController().signal, readRange }),
         ).rejects.toThrow(RangeError);
         await expect(
-            openRangePdfDocument({length: 100, maxRangeBytes: 0, signal: new AbortController().signal, readRange}),
+            openRangePdfDocument({ length: 100, maxRangeBytes: 0, signal: new AbortController().signal, readRange }),
         ).rejects.toThrow(RangeError);
         await expect(
             openRangePdfDocument({
@@ -447,7 +447,7 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
 
         const aborted = new AbortController();
         aborted.abort(new DOMException('pre-aborted', 'AbortError'));
-        await expect(openRangePdfDocument({length: 100, maxRangeBytes: 64, signal: aborted.signal, readRange})).rejects.toThrow(
+        await expect(openRangePdfDocument({ length: 100, maxRangeBytes: 64, signal: aborted.signal, readRange })).rejects.toThrow(
             'pre-aborted',
         );
         expect(workerCtor).not.toHaveBeenCalled();
@@ -461,9 +461,9 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
             class MockScriptedWorker extends ScriptedWorker {
                 public constructor(url: string | URL) {
                     super(url, (worker, message) => {
-                        const msg = message as {type?: string; id?: number};
+                        const msg = message as { type?: string; id?: number };
                         if (msg.type === 'query' && msg.id === 1) {
-                            worker.emitMessage({type: 'range-request', rangeId: 1, offset: 0, length: 64});
+                            worker.emitMessage({ type: 'range-request', rangeId: 1, offset: 0, length: 64 });
                         }
                     });
                     workers.push(this);
@@ -471,7 +471,7 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
             },
         );
 
-        const {openRangePdfDocument} = await import('@app/platform/browser-api/openRangePdfDocument');
+        const { openRangePdfDocument } = await import('@app/platform/browser-api/openRangePdfDocument');
         const abortController = new AbortController();
         let observedRangeSignal: AbortSignal | null = null;
 
@@ -483,7 +483,7 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
                 observedRangeSignal = rangeSignal;
                 queueMicrotask(() => abortController.abort(new DOMException('user canceled', 'AbortError')));
                 return new Promise<Uint8Array<ArrayBuffer>>((_resolve, reject) => {
-                    rangeSignal.addEventListener('abort', () => reject(rangeSignal.reason), {once: true});
+                    rangeSignal.addEventListener('abort', () => reject(rangeSignal.reason), { once: true });
                 });
             },
         });
@@ -503,13 +503,13 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
             class MockScriptedWorker extends ScriptedWorker {
                 public constructor(url: string | URL) {
                     super(url, (worker, message) => {
-                        const msg = message as {type?: string; id?: number; query?: {kind: string}};
+                        const msg = message as { type?: string; id?: number; query?: { kind: string } };
                         if (msg.type === 'query' && msg.query?.kind === 'document') {
                             worker.emitMessage({
                                 type: 'query-result',
                                 id: msg.id!,
                                 ok: true,
-                                data: {kind: 'document', pageCount: 1, hasLabels: false, hasDestinations: false},
+                                data: { kind: 'document', pageCount: 1, hasLabels: false, hasDestinations: false },
                             });
                         } else if (msg.type === 'query' && msg.query?.kind === 'page') {
                             worker.emitMessage({
@@ -519,7 +519,7 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
                                 data: {
                                     kind: 'page',
                                     pageNumber: 1,
-                                    ref: {num: 3, gen: 0},
+                                    ref: { num: 3, gen: 0 },
                                     view: [0, 0, 10, 10],
                                     rotation: 0,
                                     userUnit: 1,
@@ -528,7 +528,7 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
                                 },
                             });
                         } else if (msg.type === 'tile') {
-                            worker.emitMessage({type: 'range-request', rangeId: 1, offset: 0, length: 64});
+                            worker.emitMessage({ type: 'range-request', rangeId: 1, offset: 0, length: 64 });
                         }
                     });
                     workers.push(this);
@@ -536,7 +536,7 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
             },
         );
 
-        const {openRangePdfDocument} = await import('@app/platform/browser-api/openRangePdfDocument');
+        const { openRangePdfDocument } = await import('@app/platform/browser-api/openRangePdfDocument');
         let activeSignal: AbortSignal | null = null;
         let startedResolve: (() => void) | null = null;
         const started = new Promise<void>((resolve) => {
@@ -551,15 +551,15 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
                 activeSignal = signal;
                 startedResolve?.();
                 return new Promise<Uint8Array<ArrayBuffer>>((_resolve, reject) => {
-                    signal.addEventListener('abort', () => reject(signal.reason), {once: true});
+                    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
                 });
             },
         });
 
         const page = await doc.getPage(1);
-        const viewport = page.getViewport({scale: 1});
-        const {context} = createMockCanvasContext(10, 10);
-        const renderTask = page.render({canvas: null, canvasContext: context, viewport});
+        const viewport = page.getViewport({ scale: 1 });
+        const { context } = createMockCanvasContext(10, 10);
+        const renderTask = page.render({ canvas: null, canvasContext: context, viewport });
 
         await started;
         await doc.loadingTask.destroy();
@@ -582,8 +582,8 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
                         const msg = message as {
                             type?: string;
                             id?: number;
-                            query?: {kind: string; pageNumber?: number};
-                            request?: {width: number; height: number};
+                            query?: { kind: string; pageNumber?: number };
+                            request?: { width: number; height: number };
                             rangeId?: number;
                             ok?: boolean;
                             aborted?: boolean;
@@ -593,7 +593,7 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
                                 type: 'query-result',
                                 id: msg.id!,
                                 ok: true,
-                                data: {kind: 'document', pageCount: 1, hasLabels: false, hasDestinations: false},
+                                data: { kind: 'document', pageCount: 1, hasLabels: false, hasDestinations: false },
                             });
                         } else if (msg.type === 'query' && msg.query?.kind === 'page') {
                             worker.emitMessage({
@@ -603,7 +603,7 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
                                 data: {
                                     kind: 'page',
                                     pageNumber: 1,
-                                    ref: {num: 3, gen: 0},
+                                    ref: { num: 3, gen: 0 },
                                     view: [0, 0, 10, 10],
                                     rotation: 0,
                                     userUnit: 1,
@@ -613,10 +613,10 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
                             });
                         } else if (msg.type === 'tile') {
                             if (rangeId === 1) {
-                                worker.emitMessage({type: 'range-request', rangeId: rangeId++, offset: 0, length: 64});
+                                worker.emitMessage({ type: 'range-request', rangeId: rangeId++, offset: 0, length: 64 });
                             } else {
                                 const pixels = new Uint8Array(msg.request!.width * msg.request!.height * 4).fill(128);
-                                worker.emitMessage({type: 'tile-result', id: msg.id!, ok: true, pixels});
+                                worker.emitMessage({ type: 'tile-result', id: msg.id!, ok: true, pixels });
                             }
                         } else if (msg.type === 'range-result' && !msg.ok) {
                             worker.emitMessage({
@@ -633,7 +633,7 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
             },
         );
 
-        const {openRangePdfDocument} = await import('@app/platform/browser-api/openRangePdfDocument');
+        const { openRangePdfDocument } = await import('@app/platform/browser-api/openRangePdfDocument');
         let rangeSignalRef: AbortSignal | null = null;
         let rangeStartedResolve: (() => void) | null = null;
         const rangeStarted = new Promise<void>((resolve) => {
@@ -648,15 +648,15 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
                 rangeSignalRef = signal;
                 rangeStartedResolve?.();
                 return new Promise<Uint8Array<ArrayBuffer>>((_resolve, reject) => {
-                    signal.addEventListener('abort', () => reject(signal.reason), {once: true});
+                    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
                 });
             },
         });
 
         const page = await doc.getPage(1);
-        const viewport = page.getViewport({scale: 1});
+        const viewport = page.getViewport({ scale: 1 });
         const firstCanvas = createMockCanvasContext(10, 10);
-        const task1 = page.render({canvas: null, canvasContext: firstCanvas.context, viewport});
+        const task1 = page.render({ canvas: null, canvasContext: firstCanvas.context, viewport });
 
         await rangeStarted;
         task1.cancel();
@@ -667,7 +667,7 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
 
         // Subsequent render on the same document still succeeds cleanly.
         const secondCanvas = createMockCanvasContext(10, 10);
-        await page.render({canvas: null, canvasContext: secondCanvas.context, viewport}).promise;
+        await page.render({ canvas: null, canvasContext: secondCanvas.context, viewport }).promise;
         expect(secondCanvas.puts).toHaveLength(1);
 
         await doc.loadingTask.destroy();
@@ -676,25 +676,25 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
 
     it('rejects and terminates on invalid worker envelopes, oversized ranges, or concurrent range requests', async () => {
         stubWasmFetchAndGlobals();
-        const cases: Array<{name: string; emit: (worker: ScriptedWorker) => void}> = [
+        const cases: Array<{ name: string; emit: (worker: ScriptedWorker) => void }> = [
             {
                 name: 'oversized range exceeding maxRangeBytes',
-                emit: (worker) => worker.emitMessage({type: 'range-request', rangeId: 1, offset: 0, length: 2048}),
+                emit: (worker) => worker.emitMessage({ type: 'range-request', rangeId: 1, offset: 0, length: 2048 }),
             },
             {
                 name: 'range exceeding document length',
-                emit: (worker) => worker.emitMessage({type: 'range-request', rangeId: 1, offset: 4000, length: 512}),
+                emit: (worker) => worker.emitMessage({ type: 'range-request', rangeId: 1, offset: 4000, length: 512 }),
             },
             {
                 name: 'concurrent second range request',
                 emit: (worker) => {
-                    worker.emitMessage({type: 'range-request', rangeId: 1, offset: 0, length: 64});
-                    worker.emitMessage({type: 'range-request', rangeId: 2, offset: 64, length: 64});
+                    worker.emitMessage({ type: 'range-request', rangeId: 1, offset: 0, length: 64 });
+                    worker.emitMessage({ type: 'range-request', rangeId: 2, offset: 64, length: 64 });
                 },
             },
             {
                 name: 'malformed worker message envelope',
-                emit: (worker) => worker.emitMessage({type: 'bogus', id: 1}),
+                emit: (worker) => worker.emitMessage({ type: 'bogus', id: 1 }),
             },
         ];
 
@@ -705,7 +705,7 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
                 class MockFaultWorker extends ScriptedWorker {
                     public constructor(url: string | URL) {
                         super(url, (worker, message) => {
-                            const msg = message as {type?: string};
+                            const msg = message as { type?: string };
                             if (msg.type === 'query') {
                                 testCase.emit(worker);
                             }
@@ -715,7 +715,7 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
                 },
             );
 
-            const {openRangePdfDocument} = await import('@app/platform/browser-api/openRangePdfDocument');
+            const { openRangePdfDocument } = await import('@app/platform/browser-api/openRangePdfDocument');
             await expect(
                 openRangePdfDocument({
                     length: 4096,
@@ -723,7 +723,7 @@ describe('openRangePdfDocument (JSPI range worker transport)', () => {
                     signal: new AbortController().signal,
                     readRange(_offset, _length, signal) {
                         return new Promise<Uint8Array<ArrayBuffer>>((_resolve, reject) => {
-                            signal.addEventListener('abort', () => reject(signal.reason), {once: true});
+                            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
                         });
                     },
                 }),
@@ -877,16 +877,16 @@ async function createDirectRangeWorkerHarness(
         onRangeRequest?: (offset: number, length: number, rangeId: number) => Promise<Uint8Array<ArrayBuffer>> | Uint8Array<ArrayBuffer>;
     },
 ) {
-    const {createRangePdfWorkerController} = await import('@app/platform/browser-api/rangePdf.worker');
-    const rangeCalls: Array<{offset: number; length: number}> = [];
-    const tileResults = new Map<number, {resolve: (msg: Extract<TRangePdfWorkerToMainMessage, {type: 'tile-result'}>) => void}>();
-    const cleanupResults = new Map<number, {resolve: () => void}>();
+    const { createRangePdfWorkerController } = await import('@app/platform/browser-api/rangePdf.worker');
+    const rangeCalls: Array<{ offset: number; length: number }> = [];
+    const tileResults = new Map<number, { resolve: (msg: Extract<TRangePdfWorkerToMainMessage, { type: 'tile-result' }>) => void }>();
+    const cleanupResults = new Map<number, { resolve: () => void }>();
     let nextId = 1;
 
     const controller = createRangePdfWorkerController(
         (message) => {
             if (message.type === 'range-request') {
-                rangeCalls.push({offset: message.offset, length: message.length});
+                rangeCalls.push({ offset: message.offset, length: message.length });
                 void Promise.resolve()
                     .then(() =>
                         options?.onRangeRequest
@@ -942,29 +942,29 @@ async function createDirectRangeWorkerHarness(
     function sendTile(request: TPdfPageTileRequest): {
         id: number;
         processed: Promise<void>;
-        promise: Promise<Extract<TRangePdfWorkerToMainMessage, {type: 'tile-result'}>>;
+        promise: Promise<Extract<TRangePdfWorkerToMainMessage, { type: 'tile-result' }>>;
     } {
         const id = nextId;
         nextId += 1;
-        const promise = new Promise<Extract<TRangePdfWorkerToMainMessage, {type: 'tile-result'}>>((resolve) => {
-            tileResults.set(id, {resolve});
+        const promise = new Promise<Extract<TRangePdfWorkerToMainMessage, { type: 'tile-result' }>>((resolve) => {
+            tileResults.set(id, { resolve });
         });
-        const processed = controller.handleMessage({type: 'tile', id, request} satisfies TRangePdfMainToWorkerMessage);
-        return {id, promise, processed};
+        const processed = controller.handleMessage({ type: 'tile', id, request } satisfies TRangePdfMainToWorkerMessage);
+        return { id, promise, processed };
     }
 
     function sendCleanup(): Promise<void> {
         const id = nextId;
         nextId += 1;
         const promise = new Promise<void>((resolve) => {
-            cleanupResults.set(id, {resolve});
+            cleanupResults.set(id, { resolve });
         });
-        void controller.handleMessage({type: 'cleanup', id} satisfies TRangePdfMainToWorkerMessage);
+        void controller.handleMessage({ type: 'cleanup', id } satisfies TRangePdfMainToWorkerMessage);
         return promise;
     }
 
     function sendCancel(id: number): void {
-        void controller.handleMessage({type: 'cancel', id} satisfies TRangePdfMainToWorkerMessage);
+        void controller.handleMessage({ type: 'cancel', id } satisfies TRangePdfMainToWorkerMessage);
     }
 
     return {
@@ -1009,8 +1009,8 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
         expect(largePdf.byteLength).toBeGreaterThan(1_800_000);
 
         const createdWorkers: InMemoryRangePdfWorker[] = [];
-        const {createRangePdfWorkerController} = await import('@app/platform/browser-api/rangePdf.worker');
-        const {openRangePdfDocument} = await import('@app/platform/browser-api/openRangePdfDocument');
+        const { createRangePdfWorkerController } = await import('@app/platform/browser-api/rangePdf.worker');
+        const { openRangePdfDocument } = await import('@app/platform/browser-api/openRangePdfDocument');
 
         vi.stubGlobal(
             'Worker',
@@ -1023,14 +1023,14 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
         );
 
         const maxRangeBytes = 256 * 1024;
-        const rangeCalls: Array<{offset: number; length: number}> = [];
+        const rangeCalls: Array<{ offset: number; length: number }> = [];
         const doc = await openRangePdfDocument({
             length: largePdf.byteLength,
             maxRangeBytes,
             signal: new AbortController().signal,
             async readRange(offset, length, signal) {
                 signal.throwIfAborted();
-                rangeCalls.push({offset, length});
+                rangeCalls.push({ offset, length });
                 return largePdf.slice(offset, offset + length);
             },
         });
@@ -1038,23 +1038,23 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
         try {
             const page = await doc.getPage(1);
             const scale600Dpi = 600 / 72;
-            const viewport = page.getViewport({scale: scale600Dpi});
+            const viewport = page.getViewport({ scale: scale600Dpi });
             const tileOffsets = [
-                {x: 0, y: 0, w: 1024, h: 1024},
-                {x: 1024, y: 0, w: 1024, h: 1024},
-                {x: 2048, y: 0, w: 1024, h: 1024},
-                {x: 0, y: 1024, w: 1024, h: 1024},
-                {x: 1024, y: 1024, w: 1024, h: 1024},
-                {x: 4096, y: 5120, w: 1004, h: 1024},
+                { x: 0, y: 0, w: 1024, h: 1024 },
+                { x: 1024, y: 0, w: 1024, h: 1024 },
+                { x: 2048, y: 0, w: 1024, h: 1024 },
+                { x: 0, y: 1024, w: 1024, h: 1024 },
+                { x: 1024, y: 1024, w: 1024, h: 1024 },
+                { x: 4096, y: 5120, w: 1004, h: 1024 },
             ];
 
-            const renderedTiles: Array<{spec: (typeof tileOffsets)[number]; pixels: Uint8Array; elapsedMs: number}> = [];
+            const renderedTiles: Array<{ spec: (typeof tileOffsets)[number]; pixels: Uint8Array; elapsedMs: number }> = [];
             let callsAfterFirstTile = 0;
             let bytesAfterFirstTile = 0;
 
             for (let index = 0; index < tileOffsets.length; index += 1) {
                 const spec = tileOffsets[index]!;
-                const {context, puts} = createMockCanvasContext(spec.w, spec.h);
+                const { context, puts } = createMockCanvasContext(spec.w, spec.h);
                 const startedAt = performance.now();
                 await page.render({
                     canvas: null,
@@ -1068,7 +1068,7 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
 
                 expect(puts).toHaveLength(1);
                 const pixels = new Uint8Array(puts[0]!.data.buffer, puts[0]!.data.byteOffset, puts[0]!.data.byteLength);
-                renderedTiles.push({spec, pixels, elapsedMs});
+                renderedTiles.push({ spec, pixels, elapsedMs });
 
                 if (index === 0) {
                     callsAfterFirstTile = rangeCalls.length;
@@ -1097,7 +1097,7 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
             // Different tiles must carry distinct image content and match fresh calls byte-for-byte.
             expect(Buffer.compare(renderedTiles[0]!.pixels, renderedTiles[1]!.pixels)).not.toBe(0);
             for (const idx of [0, 1, 4, 5]) {
-                const {spec, pixels} = renderedTiles[idx]!;
+                const { spec, pixels } = renderedTiles[idx]!;
                 const fresh = await renderFreshTileReference(largePdf, {
                     pageNumber: 1,
                     width: spec.w,
@@ -1206,7 +1206,7 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
             const res2 = await harness.sendTile(req2).promise;
             expect(res2.ok).toBe(true);
             expect(harness.rangeCalls.length).toBe(callsAfter1);
-            expect(harness.controller.getPageSessionStats()).toMatchObject({opens: 1, hits: 1, disposes: 0});
+            expect(harness.controller.getPageSessionStats()).toMatchObject({ opens: 1, hits: 1, disposes: 0 });
             if (res2.ok) {
                 expect(Buffer.compare(res2.pixels, await renderFreshTileReference(annotatedPdf, req2))).toBe(0);
             }
@@ -1223,36 +1223,36 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
             };
             const res3 = await harness.sendTile(req3).promise;
             expect(res3.ok).toBe(true);
-            expect(harness.controller.getPageSessionStats()).toMatchObject({opens: 2, misses: 2, disposes: 1});
+            expect(harness.controller.getPageSessionStats()).toMatchObject({ opens: 2, misses: 2, disposes: 1 });
             if (res1.ok && res3.ok) {
                 expect(Buffer.compare(res1.pixels, res3.pixels)).not.toBe(0);
                 expect(Buffer.compare(res3.pixels, await renderFreshTileReference(annotatedPdf, req3))).toBe(0);
             }
 
             // 4. Changing intent ('display' -> 'none') hides the annotation and triggers fresh admission.
-            const req4: TPdfPageTileRequest = {...req1, intent: 'none'};
+            const req4: TPdfPageTileRequest = { ...req1, intent: 'none' };
             const res4 = await harness.sendTile(req4).promise;
             expect(res4.ok).toBe(true);
-            expect(harness.controller.getPageSessionStats()).toMatchObject({opens: 3, misses: 3, disposes: 2});
+            expect(harness.controller.getPageSessionStats()).toMatchObject({ opens: 3, misses: 3, disposes: 2 });
             if (res1.ok && res4.ok) {
                 expect(Buffer.compare(res1.pixels, res4.pixels)).not.toBe(0);
                 expect(Buffer.compare(res4.pixels, await renderFreshTileReference(annotatedPdf, req4))).toBe(0);
             }
 
             // 5. Changing hiddenAnnotationIds triggers fresh admission and matches fresh call.
-            const req5: TPdfPageTileRequest = {...req1, hiddenAnnotationIds: ['5R']};
+            const req5: TPdfPageTileRequest = { ...req1, hiddenAnnotationIds: ['5R'] };
             const res5 = await harness.sendTile(req5).promise;
             expect(res5.ok).toBe(true);
-            expect(harness.controller.getPageSessionStats()).toMatchObject({opens: 4, misses: 4, disposes: 3});
+            expect(harness.controller.getPageSessionStats()).toMatchObject({ opens: 4, misses: 4, disposes: 3 });
             if (res4.ok && res5.ok) {
                 expect(Buffer.compare(res5.pixels, res4.pixels)).toBe(0);
             }
 
             // 6. Changing annotationId isolates the annotation and triggers fresh admission.
-            const req6: TPdfPageTileRequest = {...req1, annotationId: '5R'};
+            const req6: TPdfPageTileRequest = { ...req1, annotationId: '5R' };
             const res6 = await harness.sendTile(req6).promise;
             expect(res6.ok).toBe(true);
-            expect(harness.controller.getPageSessionStats()).toMatchObject({opens: 5, misses: 5, disposes: 4});
+            expect(harness.controller.getPageSessionStats()).toMatchObject({ opens: 5, misses: 5, disposes: 4 });
             if (res1.ok && res6.ok) {
                 expect(Buffer.compare(res6.pixels, res1.pixels)).not.toBe(0);
                 expect(Buffer.compare(res6.pixels, await renderFreshTileReference(annotatedPdf, req6))).toBe(0);
@@ -1289,13 +1289,13 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
                 ...req1,
                 edits: {
                     documents: [editDocA],
-                    entries: [{action: 'replace', id: '5R', appearanceDocument: 0, appearanceIndex: 0}],
+                    entries: [{ action: 'replace', id: '5R', appearanceDocument: 0, appearanceIndex: 0 }],
                 },
             };
             const res8a = await harness.sendTile(req8a).promise;
             expect(res8a.ok).toBe(true);
             const callsAfter8a = harness.rangeCalls.length;
-            expect(harness.controller.getPageSessionStats()).toMatchObject({opens: 7, misses: 7, disposes: 6});
+            expect(harness.controller.getPageSessionStats()).toMatchObject({ opens: 7, misses: 7, disposes: 6 });
 
             const req8b: TPdfPageTileRequest = {
                 ...req8a,
@@ -1306,18 +1306,18 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
             const res8b = await harness.sendTile(req8b).promise;
             expect(res8b.ok).toBe(true);
             expect(harness.rangeCalls.length).toBe(callsAfter8a);
-            expect(harness.controller.getPageSessionStats()).toMatchObject({opens: 7, hits: 2});
+            expect(harness.controller.getPageSessionStats()).toMatchObject({ opens: 7, hits: 2 });
 
             const req8c: TPdfPageTileRequest = {
                 ...req1,
                 edits: {
                     documents: [editDocB],
-                    entries: [{action: 'replace', id: '5R', appearanceDocument: 0, appearanceIndex: 0}],
+                    entries: [{ action: 'replace', id: '5R', appearanceDocument: 0, appearanceIndex: 0 }],
                 },
             };
             const res8c = await harness.sendTile(req8c).promise;
             expect(res8c.ok).toBe(true);
-            expect(harness.controller.getPageSessionStats()).toMatchObject({opens: 8, misses: 8, disposes: 7});
+            expect(harness.controller.getPageSessionStats()).toMatchObject({ opens: 8, misses: 8, disposes: 7 });
             if (res8a.ok && res8c.ok) {
                 expect(Buffer.compare(res8a.pixels, res8c.pixels)).not.toBe(0);
                 expect(Buffer.compare(res8c.pixels, await renderFreshTileReference(annotatedPdf, req8c))).toBe(0);
@@ -1325,7 +1325,7 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
         } finally {
             harness.controller.dispose();
         }
-        expect(harness.controller.getPageSessionStats()).toMatchObject({active: false, linearMemoryBytes: 0});
+        expect(harness.controller.getPageSessionStats()).toMatchObject({ active: false, linearMemoryBytes: 0 });
     });
 
     it('disposes prepared sessions on cleanup, idle expiration, per-tile cancel/expired load, and recovers after WASM trap', async () => {
@@ -1342,15 +1342,15 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
         };
 
         // 1. Idle expiration disposes the retained session deterministically and next tile re-opens cleanly.
-        const idleHarness = await createDirectRangeWorkerHarness(pdf, 64 * 1024, {pageSessionIdleTimeoutMs: 25});
-        vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']});
+        const idleHarness = await createDirectRangeWorkerHarness(pdf, 64 * 1024, { pageSessionIdleTimeoutMs: 25 });
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         try {
             const first = await idleHarness.sendTile(baseReq).promise;
             expect(first.ok).toBe(true);
-            expect(idleHarness.controller.getPageSessionStats()).toMatchObject({active: true, opens: 1, disposes: 0});
+            expect(idleHarness.controller.getPageSessionStats()).toMatchObject({ active: true, opens: 1, disposes: 0 });
 
             vi.advanceTimersByTime(24);
-            expect(idleHarness.controller.getPageSessionStats()).toMatchObject({active: true, disposes: 0});
+            expect(idleHarness.controller.getPageSessionStats()).toMatchObject({ active: true, disposes: 0 });
             vi.advanceTimersByTime(1);
             expect(idleHarness.controller.getPageSessionStats()).toMatchObject({
                 active: false,
@@ -1360,7 +1360,7 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
 
             const second = await idleHarness.sendTile(baseReq).promise;
             expect(second.ok).toBe(true);
-            expect(idleHarness.controller.getPageSessionStats()).toMatchObject({active: true, opens: 2});
+            expect(idleHarness.controller.getPageSessionStats()).toMatchObject({ active: true, opens: 2 });
             if (first.ok && second.ok) {
                 expect(Buffer.compare(first.pixels, second.pixels)).toBe(0);
             }
@@ -1409,7 +1409,7 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
             // Worker remains healthy and renders subsequent tiles cleanly.
             const recovered = await cancelHarness.sendTile(baseReq).promise;
             expect(recovered.ok).toBe(true);
-            expect(cancelHarness.controller.getPageSessionStats()).toMatchObject({active: true, opens: 1});
+            expect(cancelHarness.controller.getPageSessionStats()).toMatchObject({ active: true, opens: 1 });
         } finally {
             cancelHarness.controller.dispose();
         }
@@ -1475,10 +1475,10 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
         try {
             const ok1 = await trapHarness.sendTile(baseReq).promise;
             expect(ok1.ok).toBe(true);
-            expect(trapHarness.controller.getPageSessionStats()).toMatchObject({active: true, opens: 1, disposes: 0});
+            expect(trapHarness.controller.getPageSessionStats()).toMatchObject({ active: true, opens: 1, disposes: 0 });
 
             // 2nd render hits the retained session and traps -> session disposed, code === 'too-large'.
-            const trapped = await trapHarness.sendTile({...baseReq, width: 32, height: 32}).promise;
+            const trapped = await trapHarness.sendTile({ ...baseReq, width: 32, height: 32 }).promise;
             expect(trapped.ok).toBe(false);
             if (!trapped.ok) {
                 expect(trapped.code).toBe('too-large');
@@ -1508,15 +1508,15 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
     });
 
     it.each([
-        {imgH: 1600, retainPageOps: true},
-        {imgH: 3072, retainPageOps: false},
+        { imgH: 1600, retainPageOps: true },
+        { imgH: 3072, retainPageOps: false },
     ])(
         'bounds page-ops WASM memory for a 2048×$imgH image and releases tile sessions on cleanup without evicting the xref cache',
-        async ({imgH, retainPageOps}) => {
+        async ({ imgH, retainPageOps }) => {
             stubWasmFetchAndGlobals();
             const createdWorkers: InMemoryRangePdfWorker[] = [];
-            const {createRangePdfWorkerController} = await import('@app/platform/browser-api/rangePdf.worker');
-            const {openRangePdfDocument} = await import('@app/platform/browser-api/openRangePdfDocument');
+            const { createRangePdfWorkerController } = await import('@app/platform/browser-api/rangePdf.worker');
+            const { openRangePdfDocument } = await import('@app/platform/browser-api/openRangePdfDocument');
 
             vi.stubGlobal(
                 'Worker',
@@ -1588,9 +1588,9 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
             });
             try {
                 const page1 = await doc.getPage(1);
-                const vp1 = page1.getViewport({scale: 0.5});
-                const {context: ctx1} = createMockCanvasContext(100, 100);
-                await page1.render({canvas: null, canvasContext: ctx1, viewport: vp1}).promise;
+                const vp1 = page1.getViewport({ scale: 0.5 });
+                const { context: ctx1 } = createMockCanvasContext(100, 100);
+                await page1.render({ canvas: null, canvasContext: ctx1, viewport: vp1 }).promise;
 
                 const afterRender = createdWorkers[0]!.getPageSessionStats()!;
                 expect(afterRender.active).toBe(true);
@@ -1618,8 +1618,8 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
                 // Subsequent page 2 query + render still succeeds cleanly and hits the retained xref cache.
                 const hitsBeforePage2 = createdWorkers[0]!.getCacheStats()!.cacheHits;
                 const page2 = await doc.getPage(2);
-                const {context: ctx2} = createMockCanvasContext(64, 64);
-                await page2.render({canvas: null, canvasContext: ctx2, viewport: page2.getViewport({scale: 0.32})}).promise;
+                const { context: ctx2 } = createMockCanvasContext(64, 64);
+                await page2.render({ canvas: null, canvasContext: ctx2, viewport: page2.getViewport({ scale: 0.32 }) }).promise;
                 expect(createdWorkers[0]!.getCacheStats()!.cacheHits).toBeGreaterThan(hitsBeforePage2);
                 expect(createdWorkers[0]!.getPageSessionStats()!.pageNumber).toBe(2);
                 page2.cleanup();

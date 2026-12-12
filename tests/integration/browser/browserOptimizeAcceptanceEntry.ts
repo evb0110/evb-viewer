@@ -1,11 +1,11 @@
-import {browserDocumentStore} from '@app/platform/browserDocumentStore';
+import { browserDocumentStore } from '@app/platform/browserDocumentStore';
 import {
     cancelBrowserPdfOptimize,
     prepareBrowserOptimizedPdfCandidate,
     saveBrowserOptimizedPdfCandidate,
 } from '@app/platform/browser-api/optimizeBrowserPdfAsCopy';
-import {browserDocumentsMenuCapability} from '@app/platform/browser-api/documentsMenuCapability';
-import {createRequestId} from '@contracts/shared';
+import { browserDocumentsMenuCapability } from '@app/platform/browser-api/documentsMenuCapability';
+import { createRequestId } from '@contracts/shared';
 
 /** A PDF the fixture worker writes into the origin private file system; zeros are holes it never writes. */
 export interface IOptimizeFixtureLayout {
@@ -20,14 +20,14 @@ export interface IOptimizeFixtureLayout {
 
 /** Runs in a dedicated worker: writes the fixture through a sync access handle, holes left by truncation. */
 function writeOptimizeFixture() {
-    self.onmessage = async (event: MessageEvent<{name: string; layout: IOptimizeFixtureLayout}>) => {
-        const {name, layout} = event.data;
+    self.onmessage = async (event: MessageEvent<{ name: string; layout: IOptimizeFixtureLayout }>) => {
+        const { name, layout } = event.data;
         const encoder = new TextEncoder();
-        const parts: Array<{at: number; bytes: Uint8Array}> = [];
+        const parts: Array<{ at: number; bytes: Uint8Array }> = [];
         let position = 0;
         const put = (text: string) => {
             const bytes = encoder.encode(text);
-            parts.push({at: position, bytes});
+            parts.push({ at: position, bytes });
             position += bytes.byteLength;
         };
         const offsets: number[] = [];
@@ -44,7 +44,7 @@ function writeOptimizeFixture() {
         put('%PDF-1.7\n%âãÏÓ\n');
         position += layout.gapBytes;
         put('\n');
-        const jpxIds = Array.from({length: layout.jpxStreams}, (_, index) => 5 + index);
+        const jpxIds = Array.from({ length: layout.jpxStreams }, (_, index) => 5 + index);
         object(1, `<< /Type /Catalog /Pages 2 0 R /EvbData [${jpxIds.map((id) => `${id} 0 R`).join(' ')}] >>`);
         object(2, '<< /Type /Pages /Kids [3 0 R] /Count 1 >>');
         object(3, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << >> /Contents 4 0 R >>');
@@ -65,15 +65,15 @@ function writeOptimizeFixture() {
                 .map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`)
                 .join('')}trailer\n<< /Size ${count} /Root 1 0 R >>\nstartxref\n${xrefAt}\n%%EOF\n`,
         );
-        const file = await (await navigator.storage.getDirectory()).getFileHandle(name, {create: true});
+        const file = await (await navigator.storage.getDirectory()).getFileHandle(name, { create: true });
         const handle = await (
-            file as FileSystemFileHandle & {createSyncAccessHandle(): Promise<FileSystemSyncAccessHandle>}
+            file as FileSystemFileHandle & { createSyncAccessHandle(): Promise<FileSystemSyncAccessHandle> }
         ).createSyncAccessHandle();
         try {
             handle.truncate(0);
             handle.truncate(position);
             for (const part of parts) {
-                handle.write(part.bytes, {at: part.at});
+                handle.write(part.bytes, { at: part.at });
             }
             handle.flush();
             self.postMessage(handle.getSize());
@@ -84,12 +84,12 @@ function writeOptimizeFixture() {
 }
 
 async function createFixture(name: string, layout: IOptimizeFixtureLayout) {
-    const worker = new Worker(URL.createObjectURL(new Blob([`(${writeOptimizeFixture.toString()})()`], {type: 'text/javascript'})));
+    const worker = new Worker(URL.createObjectURL(new Blob([`(${writeOptimizeFixture.toString()})()`], { type: 'text/javascript' })));
     try {
         return await new Promise<number>((resolve, reject) => {
             worker.onmessage = (event) => resolve(event.data as number);
             worker.onerror = (event) => reject(new Error(event.message));
-            worker.postMessage({name, layout});
+            worker.postMessage({ name, layout });
         });
     } finally {
         worker.terminate();
@@ -97,12 +97,12 @@ async function createFixture(name: string, layout: IOptimizeFixtureLayout) {
 }
 
 async function opfsFile(name: string) {
-    return (await navigator.storage.getDirectory()).getFileHandle(name, {create: true});
+    return (await navigator.storage.getDirectory()).getFileHandle(name, { create: true });
 }
 
 const WHOLE_READ_BYTES = 64 * 1024 * 1024;
 /** Reads of a whole Blob of at least `WHOLE_READ_BYTES` the window made since the last `prepare`. */
-const wholeReads: Array<{method: string; size: number}> = [];
+const wholeReads: Array<{ method: string; size: number }> = [];
 for (const method of ['arrayBuffer', 'bytes', 'text', 'stream'] as const) {
     const original = Blob.prototype[method] as (this: Blob) => unknown;
     Object.defineProperty(Blob.prototype, method, {
@@ -110,7 +110,7 @@ for (const method of ['arrayBuffer', 'bytes', 'text', 'stream'] as const) {
         writable: true,
         value(this: Blob) {
             if (this.size >= WHOLE_READ_BYTES) {
-                wholeReads.push({method, size: this.size});
+                wholeReads.push({ method, size: this.size });
             }
             return original.call(this);
         },
@@ -129,8 +129,8 @@ browserDocumentsMenuCapability.onPdfOptimizeProgress((progress) => {
 
 function serializeError(error: unknown) {
     return error instanceof Error
-        ? {name: error.name, message: error.message, code: (error as {code?: unknown}).code ?? null}
-        : {name: 'Error', message: String(error), code: null};
+        ? { name: error.name, message: error.message, code: (error as { code?: unknown }).code ?? null }
+        : { name: 'Error', message: String(error), code: null };
 }
 
 const scenarios = {
@@ -138,7 +138,7 @@ const scenarios = {
     /** A working copy of the OPFS file `name`, opened through its handle as a picked file is: no copy is made. */
     async open(name: string) {
         const handle = await opfsFile(name);
-        const source = await browserDocumentStore.registerFile(await handle.getFile(), {saveHandle: handle});
+        const source = await browserDocumentStore.registerFile(await handle.getFile(), { saveHandle: handle });
         return browserDocumentStore.cloneAsWorkingCopy(source);
     },
     /** The store's document directories, by name: what every run must leave as it found. */
@@ -151,7 +151,7 @@ const scenarios = {
             return [];
         }
         const names: string[] = [];
-        for await (const name of (documents as unknown as {keys(): AsyncIterable<string>}).keys()) {
+        for await (const name of (documents as unknown as { keys(): AsyncIterable<string> }).keys()) {
             names.push(name);
         }
         return names.sort();
@@ -180,7 +180,7 @@ const scenarios = {
               }, 5)
             : null;
         try {
-            const result = await prepareBrowserOptimizedPdfCandidate(ref as never, {preset}, requestId);
+            const result = await prepareBrowserOptimizedPdfCandidate(ref as never, { preset }, requestId);
             return {
                 result,
                 phases: [...phases],
@@ -218,7 +218,7 @@ const scenarios = {
                 wholeReads: [...wholeReads],
             };
         } catch (error) {
-            return {error: serializeError(error), wholeReads: [...wholeReads]};
+            return { error: serializeError(error), wholeReads: [...wholeReads] };
         }
     },
     /** Starts a download of the OPFS file `name`, for readers outside the browser. */

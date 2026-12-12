@@ -1,6 +1,6 @@
-import {readFile, writeFile} from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const TESSDATA_LSTM = 17;
 const TESSDATA_LSTM_UNICHARSET = 21;
@@ -134,7 +134,7 @@ function parseTessdataContainer(bytes: Uint8Array): ITessdataContainer {
         previousOffset = start;
         components.set(i, bytes.subarray(start, end));
     }
-    return {entries, offsets, components};
+    return { entries, offsets, components };
 }
 
 function buildTessdataContainer(entries: number, components: ReadonlyMap<number, Uint8Array>): Uint8Array {
@@ -383,7 +383,7 @@ function parseLstmComponent(lstmBytes: Uint8Array, expectedPrecision: 'f64' | 'f
     if (matrices.length === 0) {
         throw new Error('LSTM component contains no WeightMatrix blocks');
     }
-    return {matrices, totalWeights};
+    return { matrices, totalWeights };
 }
 
 function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {

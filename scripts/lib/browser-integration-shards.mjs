@@ -1,6 +1,6 @@
-import {globSync, statSync} from 'node:fs';
-import {resolve, sep} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import { globSync, statSync } from 'node:fs';
+import { resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const browserSpecsDirectory = 'tests/integration/browser';
 export const BROWSER_SPECS_PATTERN = `${browserSpecsDirectory}/**/*.test.ts`;
@@ -106,9 +106,9 @@ export function isEsbuildOnlyBrowserSpec(file) {
 }
 
 export function listBrowserSpecs() {
-    return globSync(BROWSER_SPECS_PATTERN, {cwd: repoRoot})
+    return globSync(BROWSER_SPECS_PATTERN, { cwd: repoRoot })
         .map((file) => file.split(sep).join('/'))
-        .filter((file) => file !== LANDING_BROWSER_ENTRY_TEST && statSync(resolve(repoRoot, file), {throwIfNoEntry: false})?.isFile())
+        .filter((file) => file !== LANDING_BROWSER_ENTRY_TEST && statSync(resolve(repoRoot, file), { throwIfNoEntry: false })?.isFile())
         .sort();
 }
 
@@ -128,11 +128,11 @@ function packSpecsIntoShards(specs, count) {
     if (!Number.isInteger(count) || count < 1) {
         throw new Error(`Expected a positive integer shard count, got ${String(count)}`);
     }
-    const shards = Array.from({length: count}, () => ({seconds: 0, files: /** @type {string[]} */ ([])}));
-    const weighted = specs.map((file) => ({file, seconds: specDurationSeconds(file)})).sort((a, b) => b.seconds - a.seconds);
+    const shards = Array.from({ length: count }, () => ({ seconds: 0, files: /** @type {string[]} */ ([]) }));
+    const weighted = specs.map((file) => ({ file, seconds: specDurationSeconds(file) })).sort((a, b) => b.seconds - a.seconds);
     // Assign longest files first, with stable ties from the sorted inventory.
     // Filtering afterwards keeps each file on the same shard for scoped PRs.
-    for (const {file, seconds} of weighted) {
+    for (const { file, seconds } of weighted) {
         const shard = shards.reduce((lightest, candidate) => (candidate.seconds < lightest.seconds ? candidate : lightest));
         shard.files.push(file);
         shard.seconds += seconds;

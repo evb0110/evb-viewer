@@ -1,28 +1,28 @@
-import {trackWebEvent} from '@app/utils/trackWebEvent';
-import type {TTranslateFn} from '@i18n-app';
-import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
-import {getFailureReceipt, type ExpectedOutcome} from '@contracts/diagnostics/failureReceipt';
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
-import type {IDocumentDirectOpenRequest, IDocumentsOpenCapability, TOpenFileResult} from '@contracts/electronApiDocuments';
-import type {TDocumentOpenOutcome} from '@app/types/documentOpenOutcome';
-import type {IPdfRasterDisplayProfileOpenOptions} from '@app/types/pdfRasterDisplayProfile';
-import {consumeRegisteredPdfRasterDisplayProfile} from '@app/types/pdfRasterDisplayProfile';
-import type {TPdfSource} from '@app/types/pdfUi';
-import {createRequestId} from '@contracts/shared';
-import {parseEpochMs} from '@contracts/timestamps';
-import {isRecord} from '@contracts/runtimeGuards';
-import {DocumentOpenRefusalError} from '@contracts/documentOpenErrors';
-import type {IDocumentSessionState} from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
-import type {IPdfLoadedState} from '@app/modules/workspace-shell/composables/document-session/createDocumentHistory';
-import type {IPdfConformanceDeferralOptions} from '@app/modules/workspace-shell/composables/document-session/createDocumentConformance';
-import {BrowserLogger} from '@app/utils/browserLogger';
-import {useFailureToast} from '@app/composables/useFailureToast';
-import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
-import {waitForVisualFrames} from '@app/utils/asyncHelpers';
-import {readDocumentBytes} from '@app/utils/documentBytes';
-import {getErrorMessage} from '@app/utils/error';
-import {getPerformanceProfile} from '@app/utils/performanceProfile';
-import {resolveOpenPathSecondaryPerformancePolicy} from '@app/utils/resolveOpenPathSecondaryPerformancePolicy';
+import { trackWebEvent } from '@app/utils/trackWebEvent';
+import type { TTranslateFn } from '@i18n-app';
+import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
+import { getFailureReceipt, type ExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
+import type { TDocumentRevisionToken } from '@contracts/documentRevision';
+import type { IDocumentDirectOpenRequest, IDocumentsOpenCapability, TOpenFileResult } from '@contracts/electronApiDocuments';
+import type { TDocumentOpenOutcome } from '@app/types/documentOpenOutcome';
+import type { IPdfRasterDisplayProfileOpenOptions } from '@app/types/pdfRasterDisplayProfile';
+import { consumeRegisteredPdfRasterDisplayProfile } from '@app/types/pdfRasterDisplayProfile';
+import type { TPdfSource } from '@app/types/pdfUi';
+import { createRequestId } from '@contracts/shared';
+import { parseEpochMs } from '@contracts/timestamps';
+import { isRecord } from '@contracts/runtimeGuards';
+import { DocumentOpenRefusalError } from '@contracts/documentOpenErrors';
+import type { IDocumentSessionState } from '@app/modules/workspace-shell/composables/document-session/documentSessionState';
+import type { IPdfLoadedState } from '@app/modules/workspace-shell/composables/document-session/createDocumentHistory';
+import type { IPdfConformanceDeferralOptions } from '@app/modules/workspace-shell/composables/document-session/createDocumentConformance';
+import { BrowserLogger } from '@app/utils/browserLogger';
+import { useFailureToast } from '@app/composables/useFailureToast';
+import { logPdfRenderTrace } from '@app/utils/pdfRenderTrace';
+import { waitForVisualFrames } from '@app/utils/asyncHelpers';
+import { readDocumentBytes } from '@app/utils/documentBytes';
+import { getErrorMessage } from '@app/utils/error';
+import { getPerformanceProfile } from '@app/utils/performanceProfile';
+import { resolveOpenPathSecondaryPerformancePolicy } from '@app/utils/resolveOpenPathSecondaryPerformancePolicy';
 import {
     getDocumentFilesCapability,
     getDocumentOpenCapability,
@@ -42,15 +42,15 @@ import {
     isPdfPasswordFailureResult,
     type TPdfPasswordFailureResult,
 } from '@app/modules/workspace-shell/composables/document-session/isPdfPasswordFailureResult';
-import {classifyDocumentOpenError} from '@app/modules/workspace-shell/composables/document-session/classifyDocumentOpenError';
-import {useDocumentPasswordPrompt} from '@app/modules/workspace-shell/composables/useDocumentPasswordPrompt';
+import { classifyDocumentOpenError } from '@app/modules/workspace-shell/composables/document-session/classifyDocumentOpenError';
+import { useDocumentPasswordPrompt } from '@app/modules/workspace-shell/composables/useDocumentPasswordPrompt';
 import {
     isDocumentOpenWorkingCopyRetained,
     releaseDocumentOpenWorkingCopyRetention,
     retainDocumentOpenWorkingCopyForRetry,
 } from '@app/modules/workspace-shell/document-sessions/retainDocumentOpenWorkingCopyForRetry';
 
-type TOpenedFileResult = Extract<TOpenFileResult, {kind: 'pdf' | 'djvu'}>;
+type TOpenedFileResult = Extract<TOpenFileResult, { kind: 'pdf' | 'djvu' }>;
 export interface IDocumentDirectOpenOptions extends IPdfRasterDisplayProfileOpenOptions {
     /** False when a session restore reopens a tab it held: Recent Files keeps the reader's last open. */
     recordRecent?: boolean;
@@ -58,8 +58,8 @@ export interface IDocumentDirectOpenOptions extends IPdfRasterDisplayProfileOpen
 
 function readDirectOpenRequest(options: IDocumentDirectOpenOptions, password?: string): IDocumentDirectOpenRequest | undefined {
     const request: IDocumentDirectOpenRequest = {
-        ...(password === undefined ? {} : {password}),
-        ...(options.recordRecent === false ? {recordRecent: false} : {}),
+        ...(password === undefined ? {} : { password }),
+        ...(options.recordRecent === false ? { recordRecent: false } : {}),
     };
     return Object.keys(request).length > 0 ? request : undefined;
 }
@@ -82,7 +82,7 @@ export interface ICreateDocumentOpenFlowDeps {
     readOpenTransactionId: () => string | null;
     /** Empties the views of the document a new one replaces, before its source is published. */
     resetDocumentPresentation: () => void;
-    resetHistory: (options?: {isCurrent?: (() => boolean) | undefined}) => Promise<boolean>;
+    resetHistory: (options?: { isCurrent?: (() => boolean) | undefined }) => Promise<boolean>;
     setOpeningLabel: (label: string | null) => void;
     syncDirtyFromHistory: () => void;
     t: TTranslateFn;
@@ -91,9 +91,9 @@ export interface ICreateDocumentOpenFlowDeps {
 const RECENT_OPEN_LOG_SECTION = 'recent-open';
 
 export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICreateDocumentOpenFlowDeps) {
-    const {maxInMemoryPdfBytes} = resolveOpenPathSecondaryPerformancePolicy(getPerformanceProfile());
-    const {requestPassword, cancelPasswordPrompt, closePasswordPrompt} = useDocumentPasswordPrompt();
-    const {presentNoticeToast} = useFailureToast();
+    const { maxInMemoryPdfBytes } = resolveOpenPathSecondaryPerformancePolicy(getPerformanceProfile());
+    const { requestPassword, cancelPasswordPrompt, closePasswordPrompt } = useDocumentPasswordPrompt();
+    const { presentNoticeToast } = useFailureToast();
     function assertPdfHasBytes(size: number) {
         if (!(size > 0)) {
             throw new DocumentOpenRefusalError('empty-pdf', 'The PDF file is empty (0 bytes)');
@@ -107,7 +107,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
                 : snapshot.byteOffset === 0 && snapshot.byteLength === snapshot.buffer.byteLength
                   ? new Uint8Array(snapshot)
                   : snapshot.slice();
-        return new Blob([ownedSnapshot], {type: 'application/pdf'});
+        return new Blob([ownedSnapshot], { type: 'application/pdf' });
     }
 
     function getLoadedPdfFileSize(nextState: IPdfLoadedState) {
@@ -133,11 +133,11 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
     }
 
     function prepareDjvuOpen(
-        result: Extract<TOpenFileResult, {kind: 'djvu'}>,
+        result: Extract<TOpenFileResult, { kind: 'djvu' }>,
         openMethod: 'picker' | 'preselected' | 'direct' | 'batch',
     ): TDocumentOpenOutcome {
         state.pendingDjvu.value = result.originalPath;
-        BrowserLogger.info(RECENT_OPEN_LOG_SECTION, 'DjVu open prepared', {path: result.originalPath});
+        BrowserLogger.info(RECENT_OPEN_LOG_SECTION, 'DjVu open prepared', { path: result.originalPath });
         trackOpenedDocument(result, openMethod);
         return {
             status: 'prepared',
@@ -171,7 +171,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
         }
         if (state.workingCopyPath.value === targetPath || state.documentRevisionInfo.value?.documentRef === targetPath) {
             state.documentRevisionInfo.value = null;
-            state.commitFile({originalPath: null, workingCopyPath: null, revisionInfo: null, isDjvu: false}, null);
+            state.commitFile({ originalPath: null, workingCopyPath: null, revisionInfo: null, isDjvu: false }, null);
             state.openedWorkingCopyPath.value = null;
             state.pdfData.value = null;
             state.pdfSrc.value = null;
@@ -193,7 +193,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
             RECENT_OPEN_LOG_SECTION,
             'Document open failed',
             data ?? error,
-            getFailureReceipt(error) ?? {code: 'RENDERER_PDF_DOCUMENT_LOAD_FAILED'},
+            getFailureReceipt(error) ?? { code: 'RENDERER_PDF_DOCUMENT_LOAD_FAILED' },
         );
         state.error.value = message;
         state.failurePresentation.value = {
@@ -275,10 +275,10 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
             if (!isCurrentOpenRequest(openRequestId)) {
                 return result
                     ? settleStaleOpenResult(result, 'stale-picker-result')
-                    : ({status: 'cancelled'} satisfies TDocumentOpenOutcome);
+                    : ({ status: 'cancelled' } satisfies TDocumentOpenOutcome);
             }
             if (!result) {
-                return {status: 'cancelled'} satisfies TDocumentOpenOutcome;
+                return { status: 'cancelled' } satisfies TDocumentOpenOutcome;
             }
             if (isPdfPasswordFailureResult(result)) {
                 return await openPdfWithPasswordPrompt(openRequestId, result, preSelected ? 'preselected' : 'picker');
@@ -299,7 +299,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
 
     async function finishPdfOpenResult(
         openRequestId: string | null,
-        result: Extract<TOpenFileResult, {kind: 'pdf'}>,
+        result: Extract<TOpenFileResult, { kind: 'pdf' }>,
         openMethod: 'picker' | 'preselected' | 'direct' | 'batch',
         options: IPdfRasterDisplayProfileOpenOptions = {},
     ) {
@@ -310,7 +310,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
                 id: `kept-original:${originalPath}`,
                 tone: 'warning',
                 title: deps.t('errors.file.recoveryKeptOriginalTitle'),
-                description: deps.t('errors.file.recoveryKeptOriginal', {path: result.keptOriginalPath}),
+                description: deps.t('errors.file.recoveryKeptOriginal', { path: result.keptOriginalPath }),
                 duration: Number.POSITIVE_INFINITY,
                 progress: false,
                 onDismiss: () =>
@@ -407,7 +407,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
             wallTimeMs: Date.now(),
             performanceTimeOrigin: typeof performance === 'undefined' ? null : performance.timeOrigin,
         });
-        BrowserLogger.debug(RECENT_OPEN_LOG_SECTION, 'openFileDirect started', {path});
+        BrowserLogger.debug(RECENT_OPEN_LOG_SECTION, 'openFileDirect started', { path });
         try {
             const openCapabilityStartedAt = performance.now();
             logPdfRenderTrace('pdf-open-capability-start', {
@@ -546,7 +546,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
             deps.setOpeningLabel(null);
             if (!result) {
                 const message = deps.t('errors.file.invalid');
-                recordHandledOpenAbsence(message, {reason: 'null-batch-open-result'});
+                recordHandledOpenAbsence(message, { reason: 'null-batch-open-result' });
                 return {
                     status: 'failed',
                     error: message,
@@ -606,7 +606,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
         // source, before either can yield; only the open's own commit, current as just checked, starts a new document.
         state.commitFile(
             {
-                ...(options?.originalPath ? {originalPath: options.originalPath} : {}),
+                ...(options?.originalPath ? { originalPath: options.originalPath } : {}),
                 workingCopyPath: path,
                 isDjvu: false,
             },
@@ -626,7 +626,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
         deps.clearPdfConformanceProfile();
 
         if (!options?.preserveHistory) {
-            if (!(await deps.resetHistory({isCurrent: options?.isCurrent})) || options?.isCurrent?.() === false) {
+            if (!(await deps.resetHistory({ isCurrent: options?.isCurrent })) || options?.isCurrent?.() === false) {
                 return null;
             }
             deps.syncDirtyFromHistory();
@@ -647,7 +647,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
             }
         }
 
-        deps.deferPdfConformanceProfile(path, {fileSize: getLoadedPdfFileSize(nextState)});
+        deps.deferPdfConformanceProfile(path, { fileSize: getLoadedPdfFileSize(nextState) });
         return job;
     }
 
@@ -675,13 +675,13 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
         return true;
     }
 
-    async function readPdfStateFromPath(path: TDocumentRef, traceContext?: {openRequestId: string | null}): Promise<IPdfLoadedState> {
+    async function readPdfStateFromPath(path: TDocumentRef, traceContext?: { openRequestId: string | null }): Promise<IPdfLoadedState> {
         const statStartedAt = performance.now();
         logPdfRenderTrace('pdf-open-source-stat-start', {
             path,
             ...traceContext,
         });
-        const {size} = await getDocumentFilesCapability().statFile(path);
+        const { size } = await getDocumentFilesCapability().statFile(path);
         logPdfRenderTrace('pdf-open-source-stat-end', {
             path,
             ...traceContext,
@@ -745,13 +745,13 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
             documentFiles.getDocumentRevision(workingPath).catch(() => null),
             documentFiles
                 .statFile(backingPath)
-                .then((stat) => ({path: backingPath, stat}))
+                .then((stat) => ({ path: backingPath, stat }))
                 .catch(() =>
                     backingPath === workingPath
                         ? null
                         : documentFiles
                               .statFile(workingPath)
-                              .then((stat) => ({path: workingPath, stat}))
+                              .then((stat) => ({ path: workingPath, stat }))
                               .catch(() => null),
                 ),
         ]);
@@ -786,7 +786,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
             validationBackingPath?: TDocumentRef;
         },
     ) {
-        const traceContext = {openRequestId: opts.openRequestId};
+        const traceContext = { openRequestId: opts.openRequestId };
         const isCurrent = () => isCurrentOpenRequest(opts.openRequestId);
         // Yield one visual frame so upstream loading indicators (e.g. the
         // workspace host spinner) can paint before the potentially heavy file
@@ -862,11 +862,11 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
         const overlapValidationWithPageLoad = nextState.pdfData === null && !hasValidatedActiveDocument;
         const validationPromise = validatePdfRevision(
             validationRevision,
-            () => getDocumentPdfCapability().validatePdfPath(path, {purpose: 'opening'}),
+            () => getDocumentPdfCapability().validatePdfPath(path, { purpose: 'opening' }),
             'opening',
         );
         const assertValidationAccepted = (validationResult: Awaited<typeof validationPromise>) => {
-            const {validation, cacheResult} = validationResult;
+            const { validation, cacheResult } = validationResult;
             logPdfRenderTrace('pdf-open-validate-end', {
                 path,
                 ...traceContext,
@@ -890,8 +890,8 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
 
         if (overlapValidationWithPageLoad) {
             const settledValidation = validationPromise.then(
-                (value) => ({ok: true as const, value}),
-                (error: unknown) => ({ok: false as const, error}),
+                (value) => ({ ok: true as const, value }),
+                (error: unknown) => ({ ok: false as const, error }),
             );
             const commitStartedAt = performance.now();
             logPdfRenderTrace('pdf-open-state-commit-start', {
@@ -903,7 +903,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
             let job: Awaited<ReturnType<typeof publishLoadedPdfState>>;
             try {
                 job = await publishLoadedPdfState(path, nextState, {
-                    ...(opts.originalPath ? {originalPath: opts.originalPath} : {}),
+                    ...(opts.originalPath ? { originalPath: opts.originalPath } : {}),
                     isCurrent,
                     markDirty: !!opts.markDirty,
                     recoveryDirtyBaseline: opts.recoveryDirtyBaseline === true,
@@ -955,7 +955,7 @@ export function createDocumentOpenFlow(state: IDocumentSessionState, deps: ICrea
             sourceKind: nextState.pdfData ? 'data' : 'path',
         });
         const job = await publishLoadedPdfState(path, nextState, {
-            ...(opts.originalPath ? {originalPath: opts.originalPath} : {}),
+            ...(opts.originalPath ? { originalPath: opts.originalPath } : {}),
             isCurrent,
             markDirty: !!opts.markDirty,
             recoveryDirtyBaseline: opts.recoveryDirtyBaseline === true,
