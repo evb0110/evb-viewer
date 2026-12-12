@@ -37,12 +37,24 @@ panic = "unwind"
 strip = "symbols"
 
 [profile.test]
-opt-level = 1
-# Keep test backtraces without generating full debugger data for every test binary.
-debug = "line-tables-only"
+opt-level = 0
+debug = false
+overflow-checks = true
 
 [profile.test.package."*"]
+opt-level = 2
 debug = false
+
+# Optimized test profile for compute-bound pixel-loop crates (`evb-scan-cleanup`,
+# `scan-primitives`, `evb-ml`) so LLVM auto-vectorizes hot loops while keeping
+# fast parallel codegen and overflow checks.
+[profile.test-fast]
+inherits = "test"
+opt-level = 3
+debug = false
+overflow-checks = true
+lto = false
+codegen-units = 16
 
 # Optimized like release for the scan-cleanup catastrophe oracle, without the
 # single-codegen-unit LTO link that only shipped binaries need.
