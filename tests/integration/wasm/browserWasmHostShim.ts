@@ -7,8 +7,11 @@ export const BROWSER_WASM_ORIGIN = 'https://wasm-parity.test';
 
 /** The Node equivalent of a file-backed Blob with synchronous range reads in a worker. */
 export class SyncBlob extends Blob {
-    public constructor(public readonly rangeBytes: Uint8Array) {
+    public readonly rangeBytes: Uint8Array;
+
+    public constructor(rangeBytes: Uint8Array) {
         super();
+        this.rangeBytes = rangeBytes;
     }
 
     public override get size() {

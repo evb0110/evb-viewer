@@ -35,12 +35,12 @@ interface IRestoreWorkspaceCheckpointOptions {
     onPrimaryTabSettled?: () => void;
 }
 
-const PDF_DOCUMENT_TYPE: TWorkspaceViewerDocumentType = 'pdf';
+const PDF_DOCUMENT_TYPE = 'pdf' satisfies TWorkspaceViewerDocumentType;
 
 export function getRegisteredPdfOpenKind(
     adapter: Pick<IWorkspaceViewerAdapter, 'documentTypes' | 'capabilities'> = getWorkspaceViewerAdapterForDocumentType('pdf'),
 ) {
-    const kind = adapter.documentTypes.find((documentType): documentType is 'pdf' => documentType === PDF_DOCUMENT_TYPE);
+    const kind = adapter.documentTypes.find((documentType) => documentType === PDF_DOCUMENT_TYPE);
     return adapter.capabilities.pdfDocument ? (kind ?? null) : null;
 }
 

@@ -4,6 +4,7 @@ import type { Socket } from 'node:net';
 import { isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
+import { isErrnoException } from '@contracts/runtimeGuards';
 import { resolveNativeProcessSupervisorPath } from '@electron/native-tools/resolveNativeToolsBase';
 
 // Who started a process: its pid and the creation time the OS keeps for it,
@@ -174,7 +175,7 @@ function parseNativeProcessIdentity(line: string | null): IProcessIdentity | nul
             typeof executablePath !== 'string' ||
             !isAbsolute(executablePath) ||
             !Array.isArray(rawArguments) ||
-            !rawArguments.every((arg): arg is string => typeof arg === 'string') ||
+            !rawArguments.every((arg) => typeof arg === 'string') ||
             typeof startTime !== 'string' ||
             startTime.length === 0
         ) {
@@ -229,7 +230,7 @@ export async function readProcessStartTime(pid: number): Promise<string | null> 
     try {
         return readLinuxStartTime(pid);
     } catch (error) {
-        return (error as NodeJS.ErrnoException).code === 'ENOENT' ? '' : null;
+        return isErrnoException(error) && error.code === 'ENOENT' ? '' : null;
     }
 }
 
@@ -246,7 +247,7 @@ export function isProcessAlive(pid: number) {
         process.kill(pid, 0);
         return true;
     } catch (error) {
-        return !(error instanceof Error && (error as NodeJS.ErrnoException).code === 'ESRCH');
+        return !(error instanceof Error && isErrnoException(error) && error.code === 'ESRCH');
     }
 }
 

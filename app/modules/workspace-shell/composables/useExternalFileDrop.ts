@@ -4,7 +4,7 @@ import { classifyDocumentOpenError } from '@app/modules/workspace-shell/composab
 import { getDocumentPickerCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
 import { isSupportedWorkspaceDocumentPath } from '@app/utils/supportedDocumentPaths';
 import { BrowserLogger } from '@app/utils/browserLogger';
-import { getFailureReceipt, type ExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
+import { getFailureReceipt, type IExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
 import { useFailureToast } from '@app/composables/useFailureToast';
 import { isBrowserPlatformActive } from '@app/utils/platform';
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
@@ -96,7 +96,7 @@ async function getDroppedDocumentPaths(
                 BrowserLogger.warn('external-file-drop', 'Dropped file type is unsupported', {
                     kind: 'expected',
                     code: 'unsupported-input',
-                } satisfies ExpectedOutcome);
+                } satisfies IExpectedOutcome);
                 await getDocumentWorkingCopyCapability()
                     .cleanupFile(path)
                     .catch(() => undefined);

@@ -1,6 +1,7 @@
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
+import { assertNever } from '@contracts/assertNever';
 import { WORKER_BUNDLES_BY_ID, type TWorkerBundleId } from '@electron-worker-bundles/electronWorkerBundles.js';
 import { loadVerifiedWasmModule, type TDesktopWasmRole } from '@node-runtime/verifiedWasmLoader';
 import { scanCleanupEngineHostAdapter } from '@electron/features/scan-cleanup/engine/scanCleanupEngineHostAdapter';
@@ -484,5 +485,7 @@ parentPort.on('message', ({ data }) => {
         case 'shutdown':
             shutdownAndExit(0);
             return;
+        default:
+            assertNever(request, 'Unexpected desktop engine host request');
     }
 });

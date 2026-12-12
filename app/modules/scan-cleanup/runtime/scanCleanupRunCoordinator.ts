@@ -4,13 +4,13 @@ import type {
     IScanCleanupStartRequest,
     IScanCleanupScratchShortfall,
     TScanCleanupStartResult as TBridgeScanCleanupStartResult,
-    TScanCleanupJobClosure,
+    IScanCleanupJobClosure,
     TScanCleanupJobState,
     TScanCleanupErrorCode,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import { isScanCleanupJobClosure } from '@contracts/scan-cleanup/ipc';
 import type { TTranslateFn } from '@i18n-app';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { createJobId, parseJobId, type TJobId } from '@contracts/shared';
 import { getScanCleanupCapability } from '@app/utils/getScanCleanupCapability';
 import { BrowserLogger } from '@app/utils/browserLogger';
@@ -91,7 +91,7 @@ interface IScanCleanupRunError {
     ownerId: string;
     sourceDocumentRef: string | null;
     scratchShortfall?: IScanCleanupScratchShortfall;
-    failure?: FailureReceipt;
+    failure?: IFailureReceipt;
 }
 
 const workspaceOwners = new Map<string, () => boolean>();
@@ -177,7 +177,7 @@ export function setScanCleanupRunError(
     errorCode: TScanCleanupErrorCode = 'internal',
     sourceDocumentRef: string | null = scanCleanupRun.ownerDocumentRef,
     documentRevision: string | null = scanCleanupRun.ownerDocumentRevision,
-    failure?: FailureReceipt,
+    failure?: IFailureReceipt,
     scratchShortfall?: IScanCleanupScratchShortfall,
 ) {
     scanCleanupRun.lastError = error
@@ -199,7 +199,7 @@ export function reportScanCleanupRunError(
     sourceDocumentRef: string | null = scanCleanupRun.ownerDocumentRef,
     errorCode: TScanCleanupErrorCode = 'internal',
     sourceDocumentRevision: string | null = scanCleanupRun.ownerDocumentRevision,
-    existingFailure?: FailureReceipt,
+    existingFailure?: IFailureReceipt,
     scratchShortfall?: IScanCleanupScratchShortfall,
 ) {
     const failure =
@@ -822,7 +822,7 @@ async function handleTerminalState(state: TScanCleanupJobState) {
     }
 }
 
-function acceptScanCleanupJobState(state: TScanCleanupJobState | TScanCleanupJobClosure) {
+function acceptScanCleanupJobState(state: TScanCleanupJobState | IScanCleanupJobClosure) {
     if (isScanCleanupJobClosure(state)) {
         if (releaseUnobservedScanCleanupRun(state.jobId, state.status === 'retired')) {
             reportUnobservedScanCleanupRun();

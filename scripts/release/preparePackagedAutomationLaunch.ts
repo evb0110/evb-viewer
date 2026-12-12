@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isErrnoException } from '@contracts/runtimeGuards';
 import {
     buildHeadlessAutomationEnv,
     listMacOSNestedHelperApps,
@@ -174,7 +175,7 @@ function readFolderEntries(folderPath: string) {
     try {
         return readdirSync(folderPath, { withFileTypes: true });
     } catch (error) {
-        if (error instanceof Error && (error as NodeJS.ErrnoException).code === 'ENOENT') {
+        if (isErrnoException(error) && error.code === 'ENOENT') {
             return [];
         }
         console.warn(`Packaged automation could not read ${folderPath} (${describeError(error)}), so copy records there were not removed.`);
@@ -183,8 +184,11 @@ function readFolderEntries(folderPath: string) {
 }
 
 function describeError(error: unknown) {
+    if (isErrnoException(error)) {
+        return String(error.code);
+    }
     if (error instanceof Error) {
-        return (error as NodeJS.ErrnoException).code ?? error.message;
+        return error.message;
     }
     return String(error);
 }

@@ -69,7 +69,8 @@ import {
     PDF_DECRYPT_OUTCOME_SCHEMA_VERSION,
     type TPdfNativeSaveReportWire,
 } from '@contracts/pdfPageOpsWire.generated';
-import { isRecord } from '@contracts/runtimeGuards';
+import { getErrorMessage } from '@contracts/getErrorMessage';
+import { isErrnoException, isRecord } from '@contracts/runtimeGuards';
 import type { IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
 import { randomFillSync, randomUUID } from 'node:crypto';
 import {
@@ -697,7 +698,7 @@ function routePilotFirstAppendSync(
     } catch (error) {
         const sourceDev = fstatSync(chain.baseFd, { bigint: true }).dev;
         if (!isForcedCloneCapabilityMiss(error, sourceDev, statSync(dirname(dstPath), { bigint: true }).dev)) {
-            throw new PdfPageOpsNativeError('io', `Forced clone of the Optimize input failed: ${(error as Error).message}`);
+            throw new PdfPageOpsNativeError('io', `Forced clone of the Optimize input failed: ${getErrorMessage(error)}`);
         }
         if (lstatExists(dstPath)) {
             throw new PdfPageOpsNativeError('io', `Unexpected entry at the Optimize staging path after a clone miss: ${dstPath}`);
@@ -727,7 +728,7 @@ function lstatExists(filePath: string) {
         lstatSync(filePath);
         return true;
     } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        if (isErrnoException(error) && error.code === 'ENOENT') {
             return false;
         }
         throw error;
@@ -1057,7 +1058,7 @@ function renameWithRetrySync(sourcePath: string, targetPath: string) {
             return;
         } catch (error) {
             lastError = error;
-            const code = (error as NodeJS.ErrnoException | undefined)?.code;
+            const code = isErrnoException(error) ? error.code : undefined;
             if (attempt + 1 >= maxAttempts || (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')) {
                 throw error;
             }
@@ -1116,7 +1117,7 @@ export function createPdfPageOpsWasmRunner(
     const copyBuffer = new Uint8Array(COPY_CHUNK_BYTES);
     let tool: INativeWasmStandardExports | null = null;
     let activeIo: IHostIoContext | null = null;
-    let activeOpenSources: Set<number> = new Set();
+    let activeOpenSources = new Set<number>();
     let activeReadCache: HostSourceReadCache | null = null;
     let telemetry: WasmJobCollector | null = null;
 
@@ -1950,7 +1951,7 @@ function assertNotSymlinkTarget(filePath: string, label: string) {
         if (error instanceof PdfPageOpsNativeError) {
             throw error;
         }
-        if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') {
+        if (!isErrnoException(error) || error.code !== 'ENOENT') {
             throw error;
         }
     }
@@ -1969,7 +1970,7 @@ function assertValidTupleOutputTarget(filePath: string, label: string) {
         if (error instanceof PdfPageOpsNativeError) {
             throw error;
         }
-        if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') {
+        if (!isErrnoException(error) || error.code !== 'ENOENT') {
             throw error;
         }
     }

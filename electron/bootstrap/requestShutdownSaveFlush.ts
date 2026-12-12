@@ -35,7 +35,7 @@ export function shutdownSaveFlushRequiresRetryableQuit(summary: IShutdownSaveFlu
 
 function normalizePathList(value: unknown): string[] {
     return Array.isArray(value)
-        ? (value as unknown[]).filter((path): path is string => typeof path === 'string' && path.trim().length > 0)
+        ? (value as unknown[]).filter((path) => typeof path === 'string').filter((path) => path.trim().length > 0)
         : [];
 }
 

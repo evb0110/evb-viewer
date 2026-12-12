@@ -229,10 +229,12 @@ class PdfPersistencePortLifecycle {
     private progressTimer: ReturnType<typeof setTimeout> | undefined;
     private aborted = false;
 
-    public constructor(
-        private readonly port: MessagePort,
-        private readonly limits: ReturnType<typeof assertPersistenceProtocolLimits>,
-    ) {
+    private readonly port: MessagePort;
+    private readonly limits: ReturnType<typeof assertPersistenceProtocolLimits>;
+
+    public constructor(port: MessagePort, limits: ReturnType<typeof assertPersistenceProtocolLimits>) {
+        this.port = port;
+        this.limits = limits;
         this.abortPromise = new Promise<never>((_resolve, reject) => {
             this.rejectAbort = reject;
         });

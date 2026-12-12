@@ -1,11 +1,11 @@
-import {
-    type IPdfPageSize,
-    type IScanCleanupRasterRenderLimits,
-    type IScanCleanupSourceWitness,
-    type TScanCleanupLog,
-    type TScanCleanupRasterLimitPreset,
-    type TScanCleanupRenderPage,
-    type TScanCleanupRenderPageStructured,
+import type {
+    IPdfPageSize,
+    IScanCleanupRasterRenderLimits,
+    IScanCleanupSourceWitness,
+    TScanCleanupLog,
+    TScanCleanupRasterLimitPreset,
+    TScanCleanupRenderPage,
+    TScanCleanupRenderPageStructured,
 } from '@evb/scan-cleanup/core/types';
 import { readPpmDimensions, type TScanCleanupOpenFile } from '@evb/scan-cleanup/core/rasterLayerDimensions';
 import { SCAN_CLEANUP_RASTER_MAX_PIXELS } from '@evb/scan-cleanup/core/policy/scanCleanupRasterPolicy';

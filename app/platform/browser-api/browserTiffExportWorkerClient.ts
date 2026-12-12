@@ -231,7 +231,7 @@ export async function openBrowserTiffStageClient(
     };
 
     const ensureHostOpfsCleanup = async () => {
-        const rootDirectory = (await navigator.storage.getDirectory()) as unknown as ISeekableOpfsDirectoryHandle;
+        const rootDirectory: ISeekableOpfsDirectoryHandle = await navigator.storage.getDirectory();
         await removeOpfsTiffStageSession(rootDirectory, sessionId);
     };
 
@@ -336,7 +336,7 @@ export async function openBrowserTiffStageClient(
         },
         async copyStagedPartToSink(fileName, sink, copySignal) {
             const effectiveSignal = signal && copySignal ? AbortSignal.any([signal, copySignal]) : (copySignal ?? signal);
-            const rootDirectory = (await navigator.storage.getDirectory()) as unknown as ISeekableOpfsDirectoryHandle;
+            const rootDirectory: ISeekableOpfsDirectoryHandle = await navigator.storage.getDirectory();
             return copyOpfsStagedTiffPartToSink(rootDirectory, sessionId, fileName, sink, effectiveSignal);
         },
         async removePart(fileName) {

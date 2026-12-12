@@ -7,7 +7,7 @@ import {
     BROWSER_PRINT_LOAD_SETTLE_DELAY_MS,
     BROWSER_PRINT_LOAD_TIMEOUT_MS,
 } from '@app/constants/timeouts';
-import { getFailureReceipt, type ExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
+import { getFailureReceipt, type IExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
 import { uniq } from 'es-toolkit/array';
 import { createRequestId, type TPdfViewMode, type TRequestId } from '@contracts/shared';
 import type { TPdfSource } from '@app/types/pdfUi';
@@ -307,7 +307,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
             BrowserLogger.warn('workspace-print', 'Print needs an unavailable native backend', {
                 kind: 'expected',
                 code: 'temporarily-unavailable',
-            } satisfies ExpectedOutcome);
+            } satisfies IExpectedOutcome);
             toast.add({
                 color: 'warning',
                 title: t('print.failed'),
@@ -896,7 +896,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
                     BrowserLogger.warn('workspace-print', 'Print selection was rejected', {
                         kind: 'expected',
                         code: 'validation-rejected',
-                    } satisfies ExpectedOutcome);
+                    } satisfies IExpectedOutcome);
                     toast.add({
                         color: 'warning',
                         title: t('print.selectionTooLarge'),

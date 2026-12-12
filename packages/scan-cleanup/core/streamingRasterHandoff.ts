@@ -42,7 +42,7 @@ export interface IRunBoundedRasterProducerConsumerInput<TItem, TStaged> {
     estimateItemBytes: (item: TItem, index: number) => number;
     produce: (item: TItem, index: number, operationSignal: AbortSignal) => Promise<IProducedStagedItem<TStaged>>;
     consumeChunk: (chunk: readonly TStaged[], chunkIndex: number, operationSignal: AbortSignal) => Promise<void>;
-    cleanupStaged: (stagedItems: readonly TStaged[]) => Promise<ICleanupStagedOutcome | void>;
+    cleanupStaged: (stagedItems: readonly TStaged[]) => Promise<ICleanupStagedOutcome | undefined> | Promise<void>;
 }
 
 interface IReadyEntry<TStaged> {

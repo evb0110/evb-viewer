@@ -91,8 +91,26 @@ const MAX_TARGETED_OBJECT_REFS = 128;
 const CANONICAL_OBJECT_REF = /(?:^|\D)(\d+)\s+(\d+)\s+R(?:$|\D)/iu;
 const COMPACT_OBJECT_REF = /(?:^|\D)(\d+)R(\d+)?(?:$|\D)/iu;
 
+function clonePlainValue(value: unknown): unknown {
+    if (value === null || typeof value !== 'object') {
+        return value;
+    }
+    if (Array.isArray(value)) {
+        return value.map((item) => clonePlainValue(item));
+    }
+    const copy: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+        if (entry !== undefined) {
+            copy[key] = clonePlainValue(entry);
+        }
+    }
+    return copy;
+}
+
 function cloneSerializable<T>(value: T): T {
-    return JSON.parse(JSON.stringify(value)) as T;
+    // Plain bookmarks/page-label arrays may arrive wrapped in Vue reactive proxies,
+    // which structuredClone() rejects with DataCloneError.
+    return clonePlainValue(value) as T;
 }
 
 function normalizeObjectRef(value: string | null | undefined) {
@@ -174,7 +192,9 @@ export function buildSerializationPlan(
             Boolean(entity.identity.pdfRef) ||
             (entity.kind === 'shape' && entity.materialized === true),
     );
-    const knownPdfRefs = entities.map((entity) => entity.identity.pdfRef).filter((value): value is string => Boolean(value));
+    const knownPdfRefs = entities.flatMap((entity) =>
+        typeof entity.identity.pdfRef === 'string' && entity.identity.pdfRef.length > 0 ? [entity.identity.pdfRef] : [],
+    );
     // Each entity's earlier step ids, in order: its bind step depends on them.
     const stepIdsByAnnotation = new Map<string, string[]>();
     const steps: IAnnotationMutationStep[] = [];

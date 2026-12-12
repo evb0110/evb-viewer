@@ -29,7 +29,7 @@ export interface IWorkspaceExposeOwners extends Pick<
     | 'readAgentResource'
     | 'readerToolbar'
 > {
-    handleGoToPage: (page: number, options?: IScrollToPageOptions) => IDocumentNavigationTicket | null | void;
+    handleGoToPage: (page: number, options?: IScrollToPageOptions) => IDocumentNavigationTicket | null | undefined;
     ensurePdfProjectionForEdit: () => Promise<boolean>;
     initialVisualReady: Readonly<Ref<boolean>>;
     toolbarHasPdf: Readonly<Ref<boolean>>;

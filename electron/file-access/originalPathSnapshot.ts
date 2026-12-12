@@ -6,7 +6,7 @@ import { readFileChunk } from '@electron/file-access/readFileChunk';
 
 const SAVE_WITNESS_SAMPLE_BYTES = 64 * 1024;
 
-const journalSnapshotSchema = v.object({
+export const journalSnapshotSchema = v.object({
     ctimeNs: v.string(),
     deviceId: v.string(),
     inode: v.string(),

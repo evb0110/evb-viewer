@@ -30,10 +30,10 @@ import type {
 import type { TScanCleanupProgress } from '@contracts/scan-cleanup/progress';
 import type { IScanCleanupPageReviewEvidence } from '@contracts/scan-cleanup/scanCleanupPageReviewEvidence';
 import type { IScanCleanupMatchedSizeReview } from '@contracts/scan-cleanup/scanCleanupMatchedSizeReview';
-import type { TJobId, TRequestId } from '@contracts/shared';
+import { isJobId, type TJobId, type TRequestId } from '@contracts/shared';
 import type { TEpochMs } from '@contracts/timestamps';
 import type { TPageNumber } from '@contracts/pageNumbers';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import * as v from 'valibot';
 import type {
     SCAN_CLEANUP_OWNER_CONTEXT_SCHEMA,
@@ -276,7 +276,9 @@ interface IScanCleanupPreviewWire {
 }
 /** `staleBase`: the host no longer holds the base a detail request named. */
 export type TScanCleanupPreviewWireResult = { canceled: true; staleBase?: true } | IScanCleanupPreviewWire;
-export type IScanCleanupPreviewResult = Omit<IScanCleanupPreviewWire, 'rawImageData'> & { rawImageData: Uint8Array };
+export interface IScanCleanupPreviewResult extends Omit<IScanCleanupPreviewWire, 'rawImageData'> {
+    rawImageData: Uint8Array;
+}
 
 export type IScanCleanupDetectionRequest = v.InferOutput<typeof SCAN_CLEANUP_DETECTION_REQUEST_SCHEMA>;
 
@@ -379,9 +381,12 @@ export type TScanCleanupDetectionJobState = {
  * subscribe or reconnect reply of `null` means retired; a rejected one means
  * disconnected.
  */
-export type TScanCleanupJobClosure = { jobId: TJobId; status: 'retired' | 'disconnected' };
-export function isScanCleanupJobClosure(event: { status: string }): event is TScanCleanupJobClosure {
-    return event.status === 'retired' || event.status === 'disconnected';
+export interface IScanCleanupJobClosure {
+    jobId: TJobId;
+    status: 'retired' | 'disconnected';
+}
+export function isScanCleanupJobClosure(event: { jobId: TJobId; status: string }): event is IScanCleanupJobClosure {
+    return (event.status === 'retired' || event.status === 'disconnected') && isJobId(event.jobId);
 }
 export type TScanCleanupDetectionStartResult =
     { started: true; jobId: TJobId } | ({ started: false; jobId: TJobId } & IScanCleanupJobFailure);
@@ -479,7 +484,7 @@ export type TScanCleanupJobState = {
       }
     | ({
           status: 'failed';
-          failure?: FailureReceipt;
+          failure?: IFailureReceipt;
       } & IScanCleanupJobFailure)
 );
 export type TScanCleanupStartResult =

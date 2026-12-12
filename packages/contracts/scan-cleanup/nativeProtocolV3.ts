@@ -669,9 +669,9 @@ type TSameCodes<TCatalog extends string, TCarried extends string> = [TCatalog] e
         ? true
         : never
     : never;
-const _warningEventCodesMatchCatalog: TSameCodes<TScanCleanupWarningEventCode, TScanCleanupWarningEvent['code']> = true;
 // The stdout validators must accept exactly the shapes the sidecar declares.
 type TSameShape<TLeft, TRight> = [TLeft] extends [TRight] ? ([TRight] extends [TLeft] ? true : never) : never;
+type TAssertContractTrue<TCheck, _TProof extends TCheck> = _TProof;
 type TExpand<T> = T extends infer O ? { [K in keyof O]: O[K] } : never;
 type TStripOptionalUndefined<T> =
     T extends ReadonlyArray<infer U>
@@ -683,27 +683,27 @@ type TStripOptionalUndefined<T> =
                 }
             >
           : T;
-const _outputModeDiagnosticsMatchNative: TSameShape<v.InferOutput<typeof outputModeDiagnostics>, OutputModeDiagnostics> = true;
-const _documentInkPriorMatchesNative: TSameShape<
-    v.InferOutput<typeof NATIVE_SCAN_CLEANUP_DOCUMENT_INK_PRIOR_SCHEMA>,
-    ResolvedDocumentInkPrior
-> = true;
-const _subPageStagesMatchNative: TSameCodes<(typeof SCAN_CLEANUP_SUB_PAGE_STAGES)[number], SubPageStage> = true;
-const _progressStagesMatchNative: TSameCodes<v.InferOutput<typeof progress>['stage'], ProgressStage> = true;
-const _progressKeysMatchNative: TSameCodes<keyof v.InferOutput<typeof progress>, keyof Progress> = true;
-const _progressMatchesNative: TSameShape<
-    Omit<
-        TStripOptionalUndefined<v.InferOutput<typeof progress>>,
-        'pageNumber' | 'alternateView' | 'documentPrior' | 'recommendedOutputMode'
+export type TNativeProtocolV3ContractProofs = [
+    TAssertContractTrue<TSameCodes<TScanCleanupWarningEventCode, TScanCleanupWarningEvent['code']>, true>,
+    TAssertContractTrue<TSameShape<v.InferOutput<typeof outputModeDiagnostics>, OutputModeDiagnostics>, true>,
+    TAssertContractTrue<TSameShape<v.InferOutput<typeof NATIVE_SCAN_CLEANUP_DOCUMENT_INK_PRIOR_SCHEMA>, ResolvedDocumentInkPrior>, true>,
+    TAssertContractTrue<TSameCodes<(typeof SCAN_CLEANUP_SUB_PAGE_STAGES)[number], SubPageStage>, true>,
+    TAssertContractTrue<TSameCodes<v.InferOutput<typeof progress>['stage'], ProgressStage>, true>,
+    TAssertContractTrue<TSameCodes<keyof v.InferOutput<typeof progress>, keyof Progress>, true>,
+    TAssertContractTrue<
+        TSameShape<
+            Omit<
+                TStripOptionalUndefined<v.InferOutput<typeof progress>>,
+                'pageNumber' | 'alternateView' | 'documentPrior' | 'recommendedOutputMode'
+            >,
+            Omit<Progress, 'pageNumber' | 'alternateView' | 'documentPrior' | 'recommendedOutputMode'>
+        >,
+        true
     >,
-    Omit<Progress, 'pageNumber' | 'alternateView' | 'documentPrior' | 'recommendedOutputMode'>
-> = true;
-const _pageStageTimingsMatchNative: TSameShape<TStripOptionalUndefined<v.InferOutput<typeof pageStageTimings>>, PageStageTimings> = true;
-const _resultPayloadMatchesNative: TSameShape<
-    TStripOptionalUndefined<v.InferOutput<typeof resultEnvelope>['result']>,
-    ResultPayload
-> = true;
-const _splitDiagnosticsMatchNative: TSameShape<v.InferOutput<typeof NATIVE_SCAN_CLEANUP_SPLIT_DIAGNOSTICS_SCHEMA>, SplitDiagnostics> = true;
+    TAssertContractTrue<TSameShape<TStripOptionalUndefined<v.InferOutput<typeof pageStageTimings>>, PageStageTimings>, true>,
+    TAssertContractTrue<TSameShape<TStripOptionalUndefined<v.InferOutput<typeof resultEnvelope>['result']>, ResultPayload>, true>,
+    TAssertContractTrue<TSameShape<v.InferOutput<typeof NATIVE_SCAN_CLEANUP_SPLIT_DIAGNOSTICS_SCHEMA>, SplitDiagnostics>, true>,
+];
 
 export const NATIVE_SCAN_CLEANUP_ENVELOPE_SCHEMA = v.pipe(
     v.unknown(),

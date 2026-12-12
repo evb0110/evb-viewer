@@ -89,10 +89,13 @@ describe('browserDjvuCapability routing', () => {
     it('refuses a full-resolution raster the browser canvas cannot allocate', () => {
         // Chromium's measured canvas area limit: 268,435,456 pixels.
         class AreaLimitedCanvas {
-            public constructor(
-                public width: number,
-                public height: number,
-            ) {}
+            public width: number;
+            public height: number;
+
+            public constructor(width: number, height: number) {
+                this.width = width;
+                this.height = height;
+            }
             getContext() {
                 const drawable = this.width * this.height <= 268_435_456;
                 return {

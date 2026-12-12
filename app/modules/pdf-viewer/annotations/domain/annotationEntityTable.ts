@@ -66,7 +66,7 @@ function differingKinds(entity: AnnotationEntity | undefined, saved: ISavedSeman
     const current = entity && !entity.deleted ? entity.kind : null;
     const held = saved && !saved.deleted ? saved.kind : null;
     if (current !== held) {
-        return [current, held].filter((kind): kind is TKind => kind !== null);
+        return [current, held].filter((kind) => kind !== null);
     }
     return current !== null && fingerprintOf(entity!) !== saved!.fingerprint ? [current] : [];
 }

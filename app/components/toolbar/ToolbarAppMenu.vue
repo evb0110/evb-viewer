@@ -539,10 +539,8 @@ const appMenuItems = computed((): TToolbarAppMenuItem[][] => {
     let currentItems: TToolbarAppMenuItem[] = rootGroups.flat();
     const resolvedTrail: string[] = [];
     for (const stepLabel of trail) {
-        const match = currentItems.find(
-            (candidate): candidate is IToolbarAppMenuSubmenuItem => isSubmenuItem(candidate) && candidate.label === stepLabel,
-        );
-        if (!match) {
+        const match = currentItems.find((candidate) => isSubmenuItem(candidate) && candidate.label === stepLabel);
+        if (!match || !isSubmenuItem(match)) {
             return rootGroups.map((group) => toCompactMenuGroup(group, []));
         }
         resolvedTrail.push(match.label);

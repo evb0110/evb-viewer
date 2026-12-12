@@ -595,13 +595,16 @@ function trimIncompleteTrailingUtf8Sequence(bytes: Buffer): Buffer {
 }
 
 class BoundedByteCapture {
+    private readonly maxBytes: number;
     private readonly chunks: Buffer[] = [];
     private current: Buffer | null = null;
     private currentOffset = 0;
     private bytes = 0;
     private truncated = false;
 
-    constructor(private readonly maxBytes: number) {}
+    constructor(maxBytes: number) {
+        this.maxBytes = maxBytes;
+    }
 
     pushByte(rawByte: number | null) {
         if (rawByte === null || this.truncated) {
@@ -744,7 +747,7 @@ function findWasmMemory(instance: WebAssembly.Instance, imports: WebAssembly.Imp
             typeof namespace === 'object' && namespace !== null ? Object.values(namespace) : [],
         ),
     ];
-    return candidates.find((value): value is WebAssembly.Memory => value instanceof WebAssembly.Memory) ?? null;
+    return candidates.find((value) => value instanceof WebAssembly.Memory) ?? null;
 }
 
 /**

@@ -1,4 +1,5 @@
-import { createWasmIdentityObserver } from '@app/platform/browser/wasmEngineIdentity';
+import { createWasmIdentityObserver, type TObserveWasmIdentity } from '@app/platform/browser/wasmEngineIdentity';
+import { assertNever } from '@contracts/assertNever';
 import type {
     IBrowserPageOpsWorkerRequest,
     IBrowserPageOpsWorkerRequestMap,
@@ -24,7 +25,7 @@ import { runWithBrowserWorkerAdmission, type TBrowserHeavyWorkerPriority } from 
 import { BrowserPageOpsWorkerUnavailableError } from '@app/platform/browser-api/browserPageOpsWorkerUnavailableError';
 import { getErrorMessage } from '@app/utils/error';
 import { yieldToBrowser } from '@app/utils/yieldToBrowser';
-import { tryRunBrowserPageOpsWithWasm, type THostFileWriterType } from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
+import { tryRunBrowserPageOpsWithWasm } from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
 import { isAbortError } from '@contracts/isAbortError';
 import { WasmJob } from '@wasm-runtime/wasmJobTelemetry';
 import * as v from 'valibot';
@@ -432,6 +433,75 @@ function isCpuPageOperation(type: TBrowserPageOpsWorkerRequestType) {
     );
 }
 
+type TBrowserPageOpsWorkerRequestPair = {
+    [K in TBrowserPageOpsWorkerRequestType]: { type: K; payload: IBrowserPageOpsWorkerRequestMap[K] };
+}[TBrowserPageOpsWorkerRequestType];
+
+function dispatchBrowserPageOpsWithoutWorker(
+    request: TBrowserPageOpsWorkerRequestPair,
+    yieldAdmitted: () => Promise<void>,
+    observeIdentity?: TObserveWasmIdentity,
+) {
+    switch (request.type) {
+        case 'textBoxAppearance':
+            throw new BrowserPageOpsWorkerUnavailableError('Text appearance generation requires a worker');
+        // Host-file writers and range-backed display-list/image reads need a worker for synchronous range I/O.
+        case 'pageStructure':
+        case 'printAppearances':
+        case 'printLayoutFile':
+        case 'recompressImages':
+        case 'replacePageImages':
+        case 'splitPagesFile':
+        case 'overlayTextFile':
+        case 'readPageDisplayList':
+        case 'decodePageImage':
+        case 'readViewerData':
+            throw new BrowserPageOpsWorkerUnavailableError(`The browser page operation ${request.type} requires a worker`);
+        case 'decrypt':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, yieldAdmitted, observeIdentity);
+        case 'printLayout':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, yieldAdmitted, observeIdentity);
+        case 'repairPageTree':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, yieldAdmitted, observeIdentity);
+        case 'splitPages':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, yieldAdmitted, observeIdentity);
+        case 'renderScanCleanupRaster':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, yieldAdmitted, observeIdentity);
+        case 'extractMrcLayer':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, yieldAdmitted, observeIdentity);
+        case 'extractMrcDecoded':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, yieldAdmitted, observeIdentity);
+        case 'overlayText':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, yieldAdmitted, observeIdentity);
+        case 'readPageSizes':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, yieldAdmitted, observeIdentity);
+        case 'readPageCropStatuses':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, yieldAdmitted, observeIdentity);
+        case 'appendAdmission':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, yieldAdmitted, observeIdentity);
+        case 'ocrTextVisibility':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, yieldAdmitted, observeIdentity);
+        case 'classifyPageImages':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, yieldAdmitted, observeIdentity);
+        case 'inspectPdfOptimize':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, yieldAdmitted, observeIdentity);
+        case 'sha256SourceFile':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, yieldAdmitted, observeIdentity);
+        case 'inspectScanCleanupPdf':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, yieldAdmitted, observeIdentity);
+        case 'getPageGeometry':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, yieldAdmitted, observeIdentity);
+        case 'parseAnnotations':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, yieldAdmitted, observeIdentity);
+        case 'readCatalog':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, yieldAdmitted, observeIdentity);
+        case 'conformance':
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, yieldAdmitted, observeIdentity);
+        default:
+            return assertNever(request);
+    }
+}
+
 async function runBrowserPageOpsWithoutWorker<K extends TBrowserPageOpsWorkerRequestType>(
     type: K,
     payload: IBrowserPageOpsWorkerRequestMap[K],
@@ -441,28 +511,14 @@ async function runBrowserPageOpsWithoutWorker<K extends TBrowserPageOpsWorkerReq
     if (type === 'textBoxAppearance') {
         throw new BrowserPageOpsWorkerUnavailableError('Text appearance generation requires a worker');
     }
-    // Host-file writers and range-backed display-list/image reads need a worker for synchronous range I/O.
-    if (
-        requireWorker ||
-        type === 'pageStructure' ||
-        type === 'printAppearances' ||
-        type === 'printLayoutFile' ||
-        type === 'recompressImages' ||
-        type === 'replacePageImages' ||
-        type === 'splitPagesFile' ||
-        type === 'overlayTextFile' ||
-        type === 'readPageDisplayList' ||
-        type === 'decodePageImage' ||
-        type === 'readViewerData'
-    ) {
+    if (requireWorker) {
         throw new BrowserPageOpsWorkerUnavailableError(`The browser page operation ${type} requires a worker`);
     }
     // Without a worker the engine runs on this thread as one long task, with
     // the same request ceiling as the worker.
     const identity = createWasmIdentityObserver(onEngineIdentity !== undefined);
-    const result = await tryRunBrowserPageOpsWithWasm(
-        type as Exclude<K, THostFileWriterType>,
-        payload as never,
+    const result = await dispatchBrowserPageOpsWithoutWorker(
+        { type, payload } as TBrowserPageOpsWorkerRequestPair,
         yieldAdmitted,
         identity.observe,
     );

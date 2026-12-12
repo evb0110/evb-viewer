@@ -14,6 +14,7 @@ import {
     type ISeekableOpfsDirectoryHandle,
     type IStagedTiffPart,
 } from '@app/platform/browser-api/browserTiffStage';
+import { assertNever } from '@contracts/assertNever';
 import { parsePrecompiledWasmModuleMessage } from '@contracts/precompiledWasmModule';
 import { getErrorMessage } from '@app/utils/error';
 
@@ -179,6 +180,8 @@ async function handleRequest(request: TBrowserTiffExportWorkerRequest): Promise<
             }
             return { id: request.id, ok: true };
         }
+        default:
+            return assertNever(request);
     }
 }
 

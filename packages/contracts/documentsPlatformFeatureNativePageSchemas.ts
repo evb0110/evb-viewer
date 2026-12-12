@@ -147,14 +147,20 @@ export type IPdfNativePageSizesExactOptions = v.InferOutput<typeof PDF_NATIVE_PA
 export type IPdfNativePageGeometryPage = v.InferOutput<typeof PDF_NATIVE_PAGE_GEOMETRY_PAGE_SCHEMA>;
 export type IPdfNativePageGeometry = v.InferOutput<typeof PDF_NATIVE_PAGE_GEOMETRY_SCHEMA>;
 export type IPdfPageDisplayListOptionsWire = v.InferOutput<typeof PDF_PAGE_DISPLAY_LIST_OPTIONS_SCHEMA>;
-export type IPdfPageDisplayListOptions = IPdfPageDisplayListOptionsWire & { signal?: AbortSignal };
+export interface IPdfPageDisplayListOptions extends IPdfPageDisplayListOptionsWire {
+    signal?: AbortSignal;
+}
 export type IPdfPageDisplayListResult = v.InferOutput<typeof PDF_PAGE_DISPLAY_LIST_RESULT_SCHEMA>;
 export type IPdfPageImageOptionsWire = v.InferOutput<typeof PDF_PAGE_IMAGE_OPTIONS_SCHEMA>;
-export type IPdfPageImageOptions = IPdfPageImageOptionsWire & { signal?: AbortSignal };
+export interface IPdfPageImageOptions extends IPdfPageImageOptionsWire {
+    signal?: AbortSignal;
+}
 
 export const PDF_VIEWER_DATA_OPTIONS_SCHEMA = v.object({
     expectedDocumentRevisionToken: documentRevisionTokenSchema,
     query: PDF_VIEWER_QUERY_SCHEMA,
 });
 export type IPdfViewerDataOptionsWire = v.InferOutput<typeof PDF_VIEWER_DATA_OPTIONS_SCHEMA>;
-export type IPdfViewerDataOptions = IPdfViewerDataOptionsWire & { signal?: AbortSignal };
+export interface IPdfViewerDataOptions extends IPdfViewerDataOptionsWire {
+    signal?: AbortSignal;
+}

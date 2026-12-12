@@ -290,7 +290,7 @@ function resolveSelectedOptionValues(fieldValue: IRenderablePdfAnnotation['field
         return new Set([fieldValue]);
     }
     if (Array.isArray(fieldValue)) {
-        return new Set(fieldValue.filter((entry): entry is string => typeof entry === 'string'));
+        return new Set(fieldValue.filter((entry) => typeof entry === 'string'));
     }
     return new Set();
 }

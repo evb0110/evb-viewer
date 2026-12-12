@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isErrnoException } from '@contracts/runtimeGuards';
 import { lstat, open, type FileHandle } from 'node:fs/promises';
 import {
     closeSync,
@@ -347,16 +348,20 @@ export function openAppendExtentChain(manifest: IAppendExtentManifest): IAppendE
  * extend it from its end; anything else is unsupported.
  */
 export class AppendExtentSink {
+    private readonly prefixLen: number;
+    private readonly source: Pick<IAppendExtentChain, 'read'>;
+    readonly tailPath: string;
+    private readonly counters: IExtentIoCounters | null;
     private fd: number | null = null;
     private tailLength = 0;
     private created = false;
 
-    constructor(
-        private readonly prefixLen: number,
-        private readonly source: Pick<IAppendExtentChain, 'read'>,
-        readonly tailPath: string,
-        private readonly counters: IExtentIoCounters | null = null,
-    ) {}
+    constructor(prefixLen: number, source: Pick<IAppendExtentChain, 'read'>, tailPath: string, counters: IExtentIoCounters | null = null) {
+        this.prefixLen = prefixLen;
+        this.source = source;
+        this.tailPath = tailPath;
+        this.counters = counters;
+    }
 
     get length() {
         return this.prefixLen + this.tailLength;
@@ -458,7 +463,7 @@ export class AppendExtentSink {
         try {
             unlinkSync(this.tailPath);
         } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+            if (!isErrnoException(error) || error.code !== 'ENOENT') {
                 throw new AppendExtentError(`Failed to remove an abandoned append extent: ${this.tailPath}`, { cause: error });
             }
         }

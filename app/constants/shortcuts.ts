@@ -147,7 +147,7 @@ export type TShortcutName = keyof typeof SHORTCUTS;
 
 function createShortcutRecord<TValue>(createValue: (name: TShortcutName, def: IShortcutDef) => TValue) {
     const entries = Object.entries(SHORTCUTS).map(([name, def]) => [name, createValue(name as TShortcutName, def)]);
-    return Object.fromEntries(entries) as { [TName in TShortcutName]: TValue };
+    return Object.fromEntries(entries) as Record<TShortcutName, TValue>;
 }
 
 function resolveModifierLabel(m: TModifier, isMac: boolean): string {

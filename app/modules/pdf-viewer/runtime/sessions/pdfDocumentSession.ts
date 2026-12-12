@@ -17,7 +17,7 @@ import {
 } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import type { TPageNumber } from '@contracts/pageNumbers';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import type { IPdfPageMetric, TPdfSource } from '@app/types/pdfUi';
 import { getDocumentFilesCapability } from '@app/utils/platformDocuments';
 import { BrowserLogger } from '@app/utils/browserLogger';
@@ -292,7 +292,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
     let residencyTransitionGeneration = 0;
     let pendingRangeReadFailure: {
         version: number;
-        receipt: FailureReceipt;
+        receipt: IFailureReceipt;
     } | null = null;
 
     // The views that present this document. Residency and every load follow them.
@@ -314,7 +314,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
         getRenderVersion,
         onRangeReadFailure: (error, version) => {
             if (version !== getRenderVersion() || pendingRangeReadFailure?.version === version) {
-                return;
+                return undefined;
             }
             // Save publishes the working-copy revision before it can measure and
             // adopt the new path. A final repaint of the old reader can land in
@@ -343,9 +343,10 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                 };
                 // The pending open rejects with the original failure. Cancelling
                 // it here would make the loader treat it as a superseded open.
-                return;
+                return undefined;
             }
-            return invalidateDocumentAfterRangeReadFailure(error);
+            invalidateDocumentAfterRangeReadFailure(error);
+            return undefined;
         },
     });
 

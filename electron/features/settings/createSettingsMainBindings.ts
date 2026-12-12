@@ -32,7 +32,7 @@ async function applySettingsSavePatch(
     shutdownAssistant: () => Promise<void>,
     diagnosticsConsentRevision: number | undefined,
 ) {
-    let shouldShutdownAssistant = false as boolean;
+    let shouldShutdownAssistant = false;
     await updateSettings(
         (currentSettings: ISettingsData) => {
             const incoming = sanitizeSettings({

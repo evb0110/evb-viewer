@@ -3,7 +3,7 @@ import { basename, join } from 'path';
 import { Worker, type ResourceLimits } from 'worker_threads';
 import { isRecord } from '@contracts/runtimeGuards';
 import { parseWorkerTaskErrorFrame, type IWorkerTaskErrorFrame } from '@contracts/workerTaskErrorFrame';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { isAbortError } from '@electron/utils/abort';
 import { getErrorMessage } from '@electron/utils/error';
 import { createLogger } from '@electron/utils/createLogger';
@@ -33,11 +33,7 @@ type TResultWorkerPayload =
 
 type TResultWorkerDecoder<T> = (data: unknown) => T | null;
 
-/**
- * Structural worker endpoint accepted at the worker-task attach seam. Both a
- * Node `Worker` and a hosted `IDesktopEngineLane` satisfy this contract.
- */
-export interface IWorkerTaskEndpoint {
+interface IWorkerTaskEndpointBase {
     on(event: 'message', listener: (payload: unknown) => void): unknown;
     on(event: 'error', listener: (error: unknown) => void): unknown;
     once(event: 'message', listener: (payload: unknown) => void): unknown;
@@ -46,10 +42,28 @@ export interface IWorkerTaskEndpoint {
     removeAllListeners(event?: 'message' | 'online' | 'exit' | 'error'): unknown;
     postMessage(message: unknown): void;
     terminate(): Promise<unknown>;
-    readonly ready?: Promise<unknown> | undefined;
     readonly failure?: Error | undefined;
     readonly exited?: boolean | undefined;
 }
+
+interface IReadyWorkerTaskEndpoint extends IWorkerTaskEndpointBase {
+    readonly ready: Promise<unknown>;
+}
+
+interface IOnlineWorkerTaskEndpoint extends IWorkerTaskEndpointBase {
+    readonly ready?: undefined;
+    once(event: 'message', listener: (payload: unknown) => void): unknown;
+    once(event: 'online', listener: () => void): unknown;
+    once(event: 'error', listener: (error: unknown) => void): unknown;
+    once(event: 'exit', listener: (code: number) => void): unknown;
+}
+
+/**
+ * Structural worker endpoint accepted at the worker-task attach seam. Both a
+ * Node `Worker` and a hosted `IDesktopEngineLane` satisfy this contract.
+ */
+export type TWorkerTaskEndpoint = IReadyWorkerTaskEndpoint | IOnlineWorkerTaskEndpoint;
+export type IWorkerTaskEndpoint = TWorkerTaskEndpoint;
 
 interface IRunResultWorkerTaskBaseOptions {
     workerPath: string;
@@ -232,9 +246,9 @@ function parseResultWorkerPayload(payload: unknown): TResultWorkerPayload | null
 // runtime-report stream two entries, keyed by different sources and messages so
 // they dedupe apart, for a single fault. Wrappers ask this before deciding their
 // own severity.
-const reportedWorkerTaskErrors = new WeakMap<object, FailureReceipt>();
+const reportedWorkerTaskErrors = new WeakMap<object, IFailureReceipt>();
 
-function markWorkerTaskErrorReported<T>(error: T, receipt: FailureReceipt | undefined): T {
+function markWorkerTaskErrorReported<T>(error: T, receipt: IFailureReceipt | undefined): T {
     if (typeof error === 'object' && error !== null && receipt !== undefined) {
         reportedWorkerTaskErrors.set(error, receipt);
     }
@@ -245,7 +259,7 @@ export function getWorkerTaskFailureReceipt(error: unknown) {
     return typeof error === 'object' && error !== null ? reportedWorkerTaskErrors.get(error) : undefined;
 }
 
-export function rememberWorkerTaskFailureReceipt(error: unknown, receipt: FailureReceipt | undefined) {
+export function rememberWorkerTaskFailureReceipt(error: unknown, receipt: IFailureReceipt | undefined) {
     markWorkerTaskErrorReported(error, receipt);
     return receipt;
 }
@@ -774,7 +788,7 @@ function attachWorkerHandlers<T>({ worker, options, resolve, reject, startedAt }
         };
         // A worker torn down by a cancellation already in flight is expected to
         // die noisily; the cancellation is the outcome, so it is not an app error.
-        let receipt: FailureReceipt | undefined;
+        let receipt: IFailureReceipt | undefined;
         if (hasPendingCancelError) {
             workerTaskLog.info('Worker emitted an error while cancelling', summary);
         } else {
@@ -804,7 +818,7 @@ function attachWorkerHandlers<T>({ worker, options, resolve, reject, startedAt }
     if (worker.ready !== undefined) {
         void worker.ready.then(markOnline, handleWorkerError);
     } else {
-        (worker as unknown as { once(event: 'online', listener: () => void): unknown }).once('online', markOnline);
+        worker.once('online', markOnline);
     }
 
     const handleMessage = (payload: unknown) => {
@@ -956,7 +970,7 @@ function attachWorkerHandlers<T>({ worker, options, resolve, reject, startedAt }
             online,
             elapsedMs: Math.round(performance.now() - startedAt),
         };
-        let receipt: FailureReceipt | undefined;
+        let receipt: IFailureReceipt | undefined;
         if (hasPendingCancelError) {
             workerTaskLog.info('Worker exited while cancelling', summary);
         } else {

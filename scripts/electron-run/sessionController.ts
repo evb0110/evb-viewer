@@ -610,7 +610,7 @@ export async function startControlledSession(forceClean = false, options: IStart
         try {
             const cleanupResult = await cleanupSessionStartingAttempt();
             if (!cleanupResult.completed) {
-                throw new Error(cleanupResult.reason ?? 'Failed-start startup cleanup was retained.');
+                throw new Error(cleanupResult.reason ?? 'Failed-start startup cleanup was retained.', { cause: error });
             }
         } finally {
             try {

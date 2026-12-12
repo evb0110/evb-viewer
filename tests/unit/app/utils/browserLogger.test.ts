@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { requireEpochMs } from '@contracts/timestamps';
 
-function createTestReceipt(eventId = '0123456789abcdef0123456789abcdef'): FailureReceipt {
+function createTestReceipt(eventId = '0123456789abcdef0123456789abcdef'): IFailureReceipt {
     return {
         eventId: eventId,
         code: 'UNCLASSIFIED_RENDERER_ERROR',

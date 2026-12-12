@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import type { FailureReceipt, FailureSeverity } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt, TFailureSeverity } from '@contracts/diagnostics/failureReceipt';
 import { createEpochMs } from '@contracts/timestamps';
 
 export interface IMainFailureInput {
     code: string;
     message: string;
     cause?: unknown;
-    severity?: FailureSeverity;
+    severity?: TFailureSeverity;
 }
 
 export type TMainFailureCaptureSender = (
@@ -14,7 +14,7 @@ export type TMainFailureCaptureSender = (
     hint: {
         event_id: string;
         captureContext: {
-            level: FailureSeverity;
+            level: TFailureSeverity;
             tags: { diagnostic_code: string };
             fingerprint: string[];
         };
@@ -99,7 +99,7 @@ export function setMainFailureCaptureState(value: 'unknown' | 'denied' | 'grante
  * client and nothing is sent; the returned Error ID is still the one the UI
  * shows. Safe to import from worker bundles: it does not touch Electron.
  */
-export function captureMainFailure(input: IMainFailureInput): FailureReceipt {
+export function captureMainFailure(input: IMainFailureInput): IFailureReceipt {
     const severity = input.severity ?? 'error';
     const eventId = randomUUID().replaceAll('-', '');
     if (preference === 'granted' && pendingLoad !== null) {

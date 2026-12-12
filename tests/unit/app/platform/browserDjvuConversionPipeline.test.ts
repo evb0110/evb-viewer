@@ -9,7 +9,7 @@ import {
 } from '@app/platform/browser-api/browserDjvuConversionPipeline';
 import { runJob } from '@app/utils/jobs/runJob';
 import { browserDocumentStore } from '@app/platform/browserDocumentStore';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { requireDocumentRef } from '@contracts/documentRef';
 import { createRequestId, requireJobId } from '@contracts/shared';
 import { requireEpochMs } from '@contracts/timestamps';
@@ -57,8 +57,8 @@ vi.mock('@app/platform/browser-api/browserDjvuRasterizer', () => ({
     },
 }));
 
-const browserFailure: FailureReceipt = {
-    eventId: '0123456789abcdef0123456789abcdef' as FailureReceipt['eventId'],
+const browserFailure: IFailureReceipt = {
+    eventId: '0123456789abcdef0123456789abcdef' as IFailureReceipt['eventId'],
     code: 'UNCLASSIFIED_RENDERER_ERROR',
     occurredAt: requireEpochMs(1),
     severity: 'error',

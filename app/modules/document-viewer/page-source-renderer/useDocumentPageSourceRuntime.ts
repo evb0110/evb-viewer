@@ -10,6 +10,7 @@ import { useTypedI18n } from '@app/composables/useTypedI18n';
 import { useResizeObserver, useTimeoutFn } from '@vueuse/core';
 import { DOCUMENT_SOURCE_INACTIVE_LEASE_GRACE_MS } from '@app/constants/timeouts';
 import { clamp } from 'es-toolkit/math';
+import { assertNever } from '@contracts/assertNever';
 import { isAbortError } from '@contracts/isAbortError';
 import type { IPdfSemanticAnchor } from '@contracts/recentReadingView';
 import type { IZoomStateAccess } from '@contracts/shared';
@@ -644,7 +645,7 @@ export const useDocumentPageSourceRuntime = (options: {
     });
     function ensureExactPageMetric(
         activeSource: IDocumentPageSource,
-        generation: number,
+        _generation: number,
         pageNumber: number,
         signal: AbortSignal,
         isCurrent: () => boolean,
@@ -1353,6 +1354,9 @@ export const useDocumentPageSourceRuntime = (options: {
                 return applyRestoreTransition(transition);
             case 'settle':
                 scheduleRender.schedule();
+                break;
+            default:
+                assertNever(transition.kind);
         }
     });
     transitions.start();

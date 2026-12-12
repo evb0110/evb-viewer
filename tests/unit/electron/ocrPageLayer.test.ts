@@ -40,15 +40,25 @@ function hexBytes(hex: string) {
 function sharedCaseBytes(sharedCase: ISharedLayerCase) {
     const marker = JSON.stringify('__EVB_SHARED_CASE_EDIT__');
     const encoder = new TextEncoder();
-    const layer = JSON.parse(FIXTURE) as Record<string, any>;
+    const layer = JSON.parse(FIXTURE) as Record<string, unknown>;
     let edit: Uint8Array | undefined;
     if (sharedCase.path) {
         const key = sharedCase.path.at(-1)!;
-        const parent = sharedCase.path.slice(0, -1).reduce<Record<string | number, any>>((value, step) => value[step], layer);
+        const parent = sharedCase.path.slice(0, -1).reduce<Record<string | number, unknown>>((value, step) => {
+            const next = value[step];
+            if (typeof next !== 'object' || next === null) {
+                throw new Error(`Expected container at ${String(step)}`);
+            }
+            return next as Record<string | number, unknown>;
+        }, layer);
         if (sharedCase.omit) {
-            delete parent[key];
+            Reflect.deleteProperty(parent, key);
         } else if (sharedCase.repeat !== undefined) {
-            parent[key] = Array.from({ length: sharedCase.repeat }, () => parent[key][0]);
+            const current = parent[key];
+            if (!Array.isArray(current)) {
+                throw new Error(`Expected array at ${String(key)}`);
+            }
+            parent[key] = Array.from({ length: sharedCase.repeat }, () => current[0]);
         } else {
             edit =
                 sharedCase.valueSource !== undefined

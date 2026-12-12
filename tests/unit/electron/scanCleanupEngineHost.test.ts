@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { link, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { Worker } from 'node:worker_threads';
+import type { Worker } from 'node:worker_threads';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     getScanCleanupScratchOwnerPid,
@@ -107,12 +107,13 @@ class InProcessScanCleanupUtilityChild extends EventEmitter implements IDesktopE
     readonly pid = 41_000;
     private readonly lanes = new Map<number, { controller: IDesktopEngineGroupLaneInstance; exited: boolean }>();
     private exited = false;
+    private readonly adapter: IDesktopEngineGroupAdapter;
+    private readonly bundleDir: string;
 
-    constructor(
-        private readonly adapter: IDesktopEngineGroupAdapter,
-        private readonly bundleDir: string,
-    ) {
+    constructor(adapter: IDesktopEngineGroupAdapter, bundleDir: string) {
         super();
+        this.adapter = adapter;
+        this.bundleDir = bundleDir;
     }
 
     private emitEvent(event: TDesktopEngineHostEvent): void {

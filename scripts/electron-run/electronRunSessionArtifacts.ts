@@ -121,11 +121,24 @@ function normalizeSessionInfo(raw: ISessionInfo): ISessionInfo {
     };
 }
 
+function isPositiveIntArray(value: unknown): value is number[] {
+    return Array.isArray(value) && value.every(isPositiveInt);
+}
+
 function isSessionStartingInfo(value: unknown): value is ISessionStartingInfo {
     if (!isJsonRecord(value)) {
         return false;
     }
-    return isPositiveInt(value.pid) && isPositiveInt(value.startedAt);
+    return (
+        isPositiveInt(value.pid) &&
+        isPositiveInt(value.startedAt) &&
+        isPositiveIntArray(value.electronPids) &&
+        isPositiveIntArray(value.cdpPorts) &&
+        (value.electronUserDataDir === null || typeof value.electronUserDataDir === 'string') &&
+        isNullablePositiveInt(value.nuxtPid) &&
+        isNullablePositiveInt(value.nuxtPort) &&
+        (value.runId === undefined || value.runId === null || typeof value.runId === 'string')
+    );
 }
 
 function normalizeSessionStartingInfo(raw: ISessionStartingInfo): ISessionStartingInfo {

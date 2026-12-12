@@ -177,7 +177,7 @@ function readPages(host: HTMLElement): IViewerInvariantPage[] {
                 viewRotation: Number.parseInt(editorLayer?.dataset.viewRotation ?? '0', 10) || 0,
             };
         })
-        .filter((page): page is IViewerInvariantPage => page !== null)
+        .filter((page) => page !== null)
         .sort((left, right) => left.pageNumber - right.pageNumber);
 }
 
@@ -204,7 +204,7 @@ function readOverlays(host: HTMLElement): IViewerInvariantOverlay[] {
                 subtype: entity.dataset.markupSubtype ?? null,
             };
         })
-        .filter((overlay): overlay is IViewerInvariantOverlay => overlay !== null);
+        .filter((overlay) => overlay !== null);
 }
 
 function readNoteWindows(host: HTMLElement): IViewerInvariantNoteWindow[] {
@@ -234,7 +234,7 @@ function readNoteWindows(host: HTMLElement): IViewerInvariantNoteWindow[] {
                 userPlacementSequence: Number.parseInt(noteWindow.dataset.userPlacement ?? '0', 10) || 0,
             };
         })
-        .filter((noteWindow): noteWindow is IViewerInvariantNoteWindow => noteWindow !== null);
+        .filter((noteWindow) => noteWindow !== null);
 }
 
 function readChromeRects(root: Document, host: HTMLElement): IViewerChromeRect[] {

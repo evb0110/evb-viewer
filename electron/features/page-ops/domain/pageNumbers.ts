@@ -153,7 +153,7 @@ export function formatPageMoveRanges(move: IPageMoveRanges) {
     };
     let nextSourcePage = 1;
     let restIndex = 0;
-    let inserted = false as boolean;
+    let inserted = false;
 
     const appendRestRange = (startPage: number, endPage: number) => {
         if (startPage > endPage) {

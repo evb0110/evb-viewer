@@ -1,4 +1,5 @@
 import { Worker } from 'node:worker_threads';
+import { assertNever } from '@contracts/assertNever';
 import { getErrorMessage } from '@contracts/getErrorMessage';
 import { decodeOcrEngineHostRequest, type TOcrEngineHostEvent } from '@electron/features/ocr/main/ocrEngineHostProtocol';
 
@@ -153,5 +154,7 @@ parentPort.on('message', ({ data }) => {
             shuttingDown = true;
             void Promise.allSettled(Array.from(lanes.values(), (worker) => worker.terminate())).finally(() => process.exit(0));
             return;
+        default:
+            assertNever(message, 'Unexpected OCR engine host request');
     }
 });

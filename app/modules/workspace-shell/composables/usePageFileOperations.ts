@@ -4,7 +4,7 @@ import type { TDocumentRef } from '@contracts/documentRef';
 import type { TOpenFileResult } from '@contracts/electronApiDocuments';
 import type { IWorkspaceExpose } from '@app/types/workspaceExpose';
 import type { TPdfSource } from '@app/types/pdfUi';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { useScopedConditionWait } from '@app/modules/workspace-shell/composables/useScopedConditionWait';
 import type { IDocumentOperationOwnership, TRunWithDocumentOperationLease } from '@app/types/documentOperationKind';
 import { BrowserLogger } from '@app/utils/browserLogger';
@@ -150,7 +150,7 @@ export const usePageFileOperations = (deps: IPageFileOperationsDeps) => {
         });
     }
 
-    function notifySaveFailure(receipt?: FailureReceipt) {
+    function notifySaveFailure(receipt?: IFailureReceipt) {
         if (hasSaveFailure?.value) {
             return;
         }

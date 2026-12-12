@@ -226,13 +226,22 @@ interface IRangeReadLog {
  * counted, and every slice is logged. `readAt` supplies the bytes, so a multi-GiB document can be synthesized.
  */
 class RangeBlob extends Blob {
+    private readonly length: number;
+    private readonly readAt: (start: number, end: number) => Uint8Array;
+    public readonly log: IRangeReadLog;
+    private readonly offset: number;
+
     public constructor(
-        private readonly length: number,
-        private readonly readAt: (start: number, end: number) => Uint8Array,
-        public readonly log: IRangeReadLog = { slices: [], wholeReads: 0 },
-        private readonly offset = 0,
+        length: number,
+        readAt: (start: number, end: number) => Uint8Array,
+        log: IRangeReadLog = { slices: [], wholeReads: 0 },
+        offset = 0,
     ) {
         super([]);
+        this.length = length;
+        this.readAt = readAt;
+        this.log = log;
+        this.offset = offset;
     }
 
     public override get size() {

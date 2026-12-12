@@ -12,15 +12,13 @@ export interface IPdfPageOpsCapabilityErrorOptions {
  * JavaScript compatibility path. Callers must keep large inputs fail-closed.
  */
 export class PdfPageOpsCapabilityError extends Error {
+    public readonly code: TPdfPageOpsCapabilityErrorCode;
     public readonly operation: string | undefined;
 
-    public constructor(
-        public readonly code: TPdfPageOpsCapabilityErrorCode,
-        message: string,
-        options: IPdfPageOpsCapabilityErrorOptions = {},
-    ) {
+    public constructor(code: TPdfPageOpsCapabilityErrorCode, message: string, options: IPdfPageOpsCapabilityErrorOptions = {}) {
         super(message);
         this.name = 'PdfPageOpsCapabilityError';
+        this.code = code;
         this.operation = options.operation;
         if (options.cause !== undefined) {
             Object.defineProperty(this, 'cause', {

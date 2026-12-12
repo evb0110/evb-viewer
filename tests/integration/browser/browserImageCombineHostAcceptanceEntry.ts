@@ -155,7 +155,7 @@ async function productionScratch(fault: string) {
     const NativeWorker = Worker;
     const timers: Pick<Window, 'setTimeout'> = window;
     const nativeSetTimeout = timers.setTimeout;
-    let storeWorker: Worker | undefined;
+    let releaseQuarantine: (() => void) | undefined;
     let name: string | undefined;
     let engineFault = fault;
     let terminated = false;
@@ -179,7 +179,7 @@ async function productionScratch(fault: string) {
             }
             super(url, options);
             if (store) {
-                storeWorker = this;
+                releaseQuarantine = () => this.postMessage('release-quarantine');
                 this.addEventListener('message', ({ data }) => {
                     if (typeof data?.scratchPhase === 'string') {
                         name ??= data.name;
@@ -233,7 +233,7 @@ async function productionScratch(fault: string) {
             engineFault = 'success';
             const next = await createCombinedPdfFromPaths([source]);
             header = await (await browserDocumentStore.readableBlob(next)).slice(0, 5).text();
-            storeWorker!.postMessage('release-quarantine');
+            releaseQuarantine!();
         }
         if (beforeRelease.length > 0) {
             await removed.promise;

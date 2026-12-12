@@ -34,7 +34,7 @@ export async function readAssistantShellEnvironment(
         for (const name of Object.keys(baseline)) {
             if (name !== 'PATH' && name.toUpperCase() === 'PATH') {
                 baseline.PATH ??= baseline[name];
-                delete baseline[name];
+                Reflect.deleteProperty(baseline, name);
             }
         }
         return baseline;

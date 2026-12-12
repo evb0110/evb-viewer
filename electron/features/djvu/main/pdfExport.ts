@@ -20,9 +20,9 @@ import { parseDocumentRef, type TDocumentRef } from '@contracts/documentRef';
 import {
     getFailureReceipt,
     isExpectedOutcome,
-    type ExpectedOutcome,
-    type ExpectedOutcomeCode,
-    type FailureReceipt,
+    type IExpectedOutcome,
+    type TExpectedOutcomeCode,
+    type IFailureReceipt,
 } from '@contracts/diagnostics/failureReceipt';
 import { DJVU_PLATFORM_FEATURE, type IDjvuEventMap } from '@contracts/djvuPlatformFeature';
 import { PLATFORM_FEATURE_TRANSPORTS } from '@contracts/platformFeatureTransport';
@@ -390,8 +390,8 @@ async function replaceFileAtomically(sourcePath: string, targetPath: string, sig
 type TDjvuProgressScope = Pick<IDjvuProgress, 'documentRef' | 'requestId'>;
 type TDjvuPublicJobResult = IDjvuConvertResult | IDjvuOpenResult | IDjvuPrintResult;
 type TDjvuJobError = ISerializableErrorEnvelope<'canceled' | 'failed' | 'duplicate-job-id' | 'not-found-or-unauthorized'> & {
-    failure?: FailureReceipt;
-    expected?: ExpectedOutcome;
+    failure?: IFailureReceipt;
+    expected?: IExpectedOutcome;
 };
 type TDjvuJobSnapshot = TMainJobSnapshot<IDjvuProgress, TDjvuPublicJobResult, TDjvuJobError>;
 type TDjvuRegistryContext = IMainJobRunContext<IDjvuProgress, TDjvuPublicJobResult, TDjvuJobError>;
@@ -406,7 +406,7 @@ function isDjvuCancellationError(error: unknown) {
     return getErrorMessage(error).trim().toLowerCase() === 'djvu conversion canceled';
 }
 
-function createDjvuExpectedOutcome(code: ExpectedOutcomeCode): ExpectedOutcome {
+function createDjvuExpectedOutcome(code: TExpectedOutcomeCode): IExpectedOutcome {
     return {
         kind: 'expected',
         code,
@@ -430,7 +430,7 @@ function getDjvuExpectedOutcome(value: unknown) {
     return isExpectedOutcome(value.expected) ? value.expected : undefined;
 }
 
-function classifyDjvuConversionExpectedOutcome(error: unknown): ExpectedOutcome | undefined {
+function classifyDjvuConversionExpectedOutcome(error: unknown): IExpectedOutcome | undefined {
     if (isDjvuCancellationError(error)) {
         return createDjvuExpectedOutcome('canceled');
     }
@@ -760,7 +760,7 @@ async function runDjvuPrintPath(
 ): Promise<IDjvuPrintResult> {
     const finalPdfPath = join(getAppTempDir(), `${PRINT_DJVU_TEMP_PREFIX}${jobId}.pdf`);
     const composedPdfPath = join(getAppTempDir(), `${PRINT_DJVU_TEMP_PREFIX}${jobId}-layout.pdf`);
-    let finalPdfHandedToPrint = false as boolean;
+    let finalPdfHandedToPrint = false;
     const requiresPrintLayout = options.viewMode !== 'single' || options.orientation !== 'auto';
 
     logger.info('Preparing DjVu for print', { jobId, djvuPath });

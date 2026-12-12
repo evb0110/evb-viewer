@@ -3,7 +3,7 @@ import { hasElectronAPI } from '@app/utils/platform';
 import { getDocumentOpenCapability, getDocumentPickerCapability, getDocumentWorkingCopyCapability } from '@app/utils/platformDocuments';
 import { getErrorMessage } from '@app/utils/error';
 import { BrowserLogger } from '@app/utils/browserLogger';
-import { getFailureReceipt, type FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { getFailureReceipt, type IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { createRequestId, type TRequestId } from '@contracts/shared';
 import { findSerializableErrorEnvelope } from '@contracts/serializableError';
 import { DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA } from '@contracts/documentOpenErrors';
@@ -12,17 +12,19 @@ import { hasNativeErrorCode, NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nat
 export type TCombinePdfErrorCode = 'canceled' | 'invalid-input' | 'limit' | 'unsupported' | 'open-failed';
 
 export class CombinePdfError extends Error {
-    public readonly failure: FailureReceipt | undefined;
+    public readonly code: TCombinePdfErrorCode;
+    public readonly failure: IFailureReceipt | undefined;
 
     public constructor(
-        public readonly code: TCombinePdfErrorCode,
+        code: TCombinePdfErrorCode,
         options?: {
             cause?: unknown;
-            failure?: FailureReceipt;
+            failure?: IFailureReceipt;
         },
     ) {
         super(`PDF combine failed (${code})`, options);
         this.name = 'CombinePdfError';
+        this.code = code;
         this.failure = options?.failure;
     }
 }

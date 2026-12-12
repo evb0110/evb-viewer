@@ -1,10 +1,15 @@
-import type { TNativeErrorCode } from '@contracts/nativeErrors';
-import type {
-    TScanCleanupWasmPlaneEncoding,
-    TScanCleanupWasmPlaneKind,
-    TScanCleanupWasmPlaneRole,
-    TScanCleanupWasmRequestedPlanes,
+import * as v from 'valibot';
+import { NATIVE_ERROR_CODES, type TNativeErrorCode } from '@contracts/nativeErrors';
+import {
+    SCAN_CLEANUP_WASM_PLANE_ENCODINGS,
+    SCAN_CLEANUP_WASM_PLANE_KINDS,
+    SCAN_CLEANUP_WASM_PLANE_ROLES,
+    type TScanCleanupWasmPlaneEncoding,
+    type TScanCleanupWasmPlaneKind,
+    type TScanCleanupWasmPlaneRole,
+    type TScanCleanupWasmRequestedPlanes,
 } from '@contracts/scan-cleanup/browserScanCleanupWasm';
+import { SCAN_CLEANUP_SUB_PAGE_STAGES } from '@contracts/scan-cleanup/nativeProtocolV3';
 import {
     SCAN_CLEANUP_WASM_ATTACHMENT_ANALYSIS,
     SCAN_CLEANUP_WASM_ATTACHMENT_DETAIL_BASE_CLEANED,
@@ -49,8 +54,16 @@ export type TScanCleanupEngineOutputEncoding = TScanCleanupWasmPlaneEncoding | '
 
 export type TScanCleanupEngineVariant = 'single' | 'threads';
 
-export type TScanCleanupEngineErrorCode =
-    'ENGINE_UNAVAILABLE' | 'ENGINE_MEMORY_BOUND' | 'ENGINE_FAILED' | 'ENGINE_TIMEOUT' | 'ENGINE_INVALID_REQUEST' | 'ENGINE_INVALID_RESULT';
+export const SCAN_CLEANUP_ENGINE_ERROR_CODES = [
+    'ENGINE_UNAVAILABLE',
+    'ENGINE_MEMORY_BOUND',
+    'ENGINE_FAILED',
+    'ENGINE_TIMEOUT',
+    'ENGINE_INVALID_REQUEST',
+    'ENGINE_INVALID_RESULT',
+] as const;
+
+export type TScanCleanupEngineErrorCode = (typeof SCAN_CLEANUP_ENGINE_ERROR_CODES)[number];
 
 export const SCAN_CLEANUP_ENGINE_OPERATION_CODES: Readonly<Record<TScanCleanupEngineOperation, number>> = {
     'render-page': SCAN_CLEANUP_WASM_OP_RENDER_PAGE,
@@ -209,7 +222,7 @@ export interface IScanCleanupEngineSpilledReportPayload {
 }
 
 export interface IScanCleanupEngineWireResult extends IScanCleanupEngineResult {
-    reportFile?: IScanCleanupEngineReportFileRef;
+    reportFile?: IScanCleanupEngineReportFileRef | undefined;
 }
 
 export interface IScanCleanupEngineHostCallMessage {
@@ -240,13 +253,82 @@ export type TScanCleanupEngineHostReply =
           ok: false;
           code: TScanCleanupEngineErrorCode;
           error: string;
-          nativeErrorCode?: TNativeErrorCode;
-          faulted?: boolean;
+          nativeErrorCode?: TNativeErrorCode | undefined;
+          faulted?: boolean | undefined;
       }
     | {
           type: 'faulted';
           reason: string;
       };
+
+const scanCleanupEngineOutputEncodingSchema = v.picklist([...SCAN_CLEANUP_WASM_PLANE_ENCODINGS.values(), 'pnm'] as const);
+const scanCleanupEngineWrittenPlaneSchema = v.object({
+    role: v.picklist([...SCAN_CLEANUP_WASM_PLANE_ROLES.values()]),
+    kind: v.picklist([...SCAN_CLEANUP_WASM_PLANE_KINDS.values()]),
+    encoding: scanCleanupEngineOutputEncodingSchema,
+    width: v.number(),
+    height: v.number(),
+    path: v.string(),
+    bytesWritten: v.number(),
+});
+const scanCleanupEngineOutputResultSchema = v.object({
+    outputIndex: v.number(),
+    metadataJson: v.string(),
+    planes: v.array(scanCleanupEngineWrittenPlaneSchema),
+});
+const scanCleanupEngineTimingsSchema = v.object({
+    totalMs: v.number(),
+    ioReadMs: v.number(),
+    wasmRunMs: v.number(),
+    ioWriteMs: v.number(),
+});
+const scanCleanupEngineReportFileRefSchema = v.object({
+    path: v.string(),
+    bytesWritten: v.number(),
+});
+const scanCleanupEngineWireResultSchema = v.object({
+    variant: v.picklist(['single', 'threads'] as const),
+    moduleSha256: v.string(),
+    pageMetadataJson: v.string(),
+    detailsJson: v.string(),
+    outputs: v.array(scanCleanupEngineOutputResultSchema),
+    linearMemoryBytes: v.number(),
+    timings: scanCleanupEngineTimingsSchema,
+    reportFile: v.optional(scanCleanupEngineReportFileRefSchema),
+});
+const scanCleanupEngineHostReplySchema = v.union([
+    v.object({
+        type: v.literal('progress'),
+        callId: v.number(),
+        stage: v.picklist(SCAN_CLEANUP_SUB_PAGE_STAGES),
+        completed: v.number(),
+        total: v.number(),
+    }),
+    v.object({
+        type: v.literal('call-result'),
+        callId: v.number(),
+        ok: v.literal(true),
+        result: scanCleanupEngineWireResultSchema,
+    }),
+    v.object({
+        type: v.literal('call-result'),
+        callId: v.number(),
+        ok: v.literal(false),
+        code: v.picklist(SCAN_CLEANUP_ENGINE_ERROR_CODES),
+        error: v.string(),
+        nativeErrorCode: v.optional(v.picklist(NATIVE_ERROR_CODES)),
+        faulted: v.optional(v.boolean()),
+    }),
+    v.object({
+        type: v.literal('faulted'),
+        reason: v.string(),
+    }),
+]);
+
+export function decodeScanCleanupEngineHostReply(value: unknown): TScanCleanupEngineHostReply | null {
+    const parsed = v.safeParse(scanCleanupEngineHostReplySchema, value);
+    return parsed.success ? parsed.output : null;
+}
 
 // --- Inner worker-thread frames (utility process <-> worker_threads only) ---
 
@@ -303,8 +385,8 @@ export type TScanCleanupEngineWorkerReply =
           ok: false;
           code: TScanCleanupEngineErrorCode;
           error: string;
-          nativeErrorCode?: TNativeErrorCode;
-          faulted?: boolean;
+          nativeErrorCode?: TNativeErrorCode | undefined;
+          faulted?: boolean | undefined;
       }
     | {
           type: 'result';

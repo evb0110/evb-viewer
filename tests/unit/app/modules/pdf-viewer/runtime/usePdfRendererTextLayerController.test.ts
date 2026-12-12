@@ -1,6 +1,6 @@
 import type { IPdfDocumentPageLease, IPdfPage } from '@app/types/pdfDocument';
 // @vitest-environment happy-dom
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import type { MaybeRefOrGetter } from 'vue';
 
 import { requirePageIndex, requirePageNumber } from '@contracts/pageNumbers';
@@ -52,7 +52,7 @@ vi.mock('@app/modules/pdf-viewer/runtime/rendering/createPdfStructTreeLayer', ()
     },
 }));
 
-const STAGE_FAILURE_RECEIPT = cast<FailureReceipt>({ errorId: 'text-layer-receipt' });
+const STAGE_FAILURE_RECEIPT = cast<IFailureReceipt>({ errorId: 'text-layer-receipt' });
 
 vi.mock('@app/modules/pdf-viewer/runtime/composables/pdf/useOcrTextContent', () => ({
     useOcrTextContent: () => ({

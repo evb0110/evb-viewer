@@ -1,6 +1,7 @@
 import { open, stat } from 'node:fs/promises';
 import { mainJobBroker, type IJobBrokerRunContext, type TTerminationProofSink } from '@electron/resources/jobBroker';
 import { hasNativeErrorCode } from '@contracts/nativeErrors';
+import { isRecord } from '@contracts/runtimeGuards';
 import {
     decodeDocumentSaveUtilityRequest,
     getDocumentSaveUtilityReusePlan,
@@ -164,7 +165,7 @@ export async function validateDocumentSaveStagingFile(
                 });
                 strictStructuralValidated = true;
             } else {
-                const exitCode: unknown = (error as { code?: unknown }).code;
+                const exitCode = isRecord(error) ? error.code : undefined;
                 if (exitCode !== 3 && exitCode !== '3') {
                     throw new Error(`PDF save staging file failed qpdf validation: ${getErrorMessage(error)}`, { cause: error });
                 }

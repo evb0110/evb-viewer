@@ -2,10 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { configureProcessSafeMode, createProcessDeathRecovery, PROCESS_SAFE_MODE_ARGUMENT } from '@electron/processDeathRecovery';
 import { DESKTOP_ENGINE_HOST_SERVICE_NAMES, DESKTOP_ENGINE_HOST_SERVICE_NAME_LIST } from '@electron/utils/desktopEngineHostProtocol';
 import { createShutdownCoordinator, type IShutdownContext } from '@electron/bootstrap/shutdown';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import type { IMainFailureInput } from '@electron/features/diagnostics/public';
 
-type TFailureCapture = (input: IMainFailureInput) => FailureReceipt | undefined;
+type TFailureCapture = (input: IMainFailureInput) => IFailureReceipt | undefined;
 
 function createFixture(argv = ['/app/evb-viewer'], options: { captureFailure?: TFailureCapture } = {}) {
     const app = { commandLine: { appendSwitch: vi.fn() } };

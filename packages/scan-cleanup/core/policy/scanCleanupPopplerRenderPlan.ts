@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { assertNever } from '@contracts/assertNever';
 import { getUnprovenNativeTerminationDetail } from '@contracts/nativeErrors';
 import {
     SCAN_CLEANUP_HOST_RASTER_SENTINEL,
@@ -288,6 +289,8 @@ export function resolveScanCleanupPopplerPageRender(page: IPdfPageSize | undefin
             offsetXRaw = my1 - cy1;
             offsetYRaw = mx1 - cx1;
             break;
+        default:
+            return assertNever(rotation);
     }
 
     const effectivePhysical = resolveScanCleanupPhysicalPageSize({

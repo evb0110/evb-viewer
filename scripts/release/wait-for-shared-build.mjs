@@ -104,7 +104,7 @@ function parsePaginatedCollection(payload, collectionKey, context) {
     try {
         parsed = JSON.parse(payload);
     } catch (error) {
-        throw new Error(`Invalid JSON response while ${context}: ${briefErrorMessage(error)}`);
+        throw new Error(`Invalid JSON response while ${context}: ${briefErrorMessage(error)}`, { cause: error });
     }
 
     if (Array.isArray(parsed)) {
@@ -366,6 +366,7 @@ export async function waitForSharedBuild({
                 throw new Error(
                     `Timed out waiting for shared build after ${Math.round(timeoutMs / 60_000)} minutes; ` +
                         `last GitHub API error: ${briefErrorMessage(error)}`,
+                    { cause: error },
                 );
             }
             stderr.write(
@@ -440,6 +441,7 @@ export async function waitForSharedBuild({
                 if (nowFn() - startedAt >= timeoutMs) {
                     throw new Error(
                         `Shared build succeeded (attempt ${physicalAttempt}) but artifact lookup kept failing: ` + briefErrorMessage(error),
+                        { cause: error },
                     );
                 }
                 stderr.write(

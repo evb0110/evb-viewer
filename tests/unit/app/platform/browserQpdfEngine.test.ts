@@ -374,9 +374,11 @@ describe('browser qpdf engine worker', () => {
                     expect(denseSlices).toHaveBeenLastCalledWith(blockSize, 2 * blockSize);
                     expect(sparseSlices).toHaveBeenCalledTimes(32);
                     expect(sparseSlices).toHaveBeenLastCalledWith(far, far + blockSize);
-                    expect([...denseSlices.mock.calls, ...sparseSlices.mock.calls].every(([from, to]) => to! - from! === blockSize)).toBe(
-                        true,
-                    );
+                    expect(
+                        [...denseSlices.mock.calls, ...sparseSlices.mock.calls].every(
+                            ([from, to]) => typeof from === 'number' && typeof to === 'number' && to - from === blockSize,
+                        ),
+                    ).toBe(true);
                     fs.close(primary);
                     fs.close(secondary);
                     // These are range-source probes rather than PDFs. The real qpdf commands are tested separately.

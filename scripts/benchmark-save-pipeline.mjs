@@ -199,6 +199,7 @@ export function assertSemanticParity(results) {
             const reason = getCliErrorMessage(error);
             throw new Error(
                 `Save benchmark scenario ${result.scenario ?? '<unknown>'} has missing or invalid semantic reopen evidence: ${reason}`,
+                { cause: error },
             );
         }
     });

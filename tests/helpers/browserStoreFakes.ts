@@ -104,8 +104,11 @@ export class SparseSyncAccessHandle {
 
 /** A Blob whose slices a test reads synchronously, as `FileReaderSync` reads a Blob in a worker; Node has none. */
 export class SyncReadableBlob extends Blob {
-    public constructor(public readonly content: Uint8Array) {
+    public readonly content: Uint8Array;
+
+    public constructor(content: Uint8Array) {
         super([content as BlobPart]);
+        this.content = content;
     }
 
     public read() {
@@ -119,12 +122,15 @@ export class SyncReadableBlob extends Blob {
 
 /** A sparse Blob: `size` bytes, zeros except `segments`, read by slice without ever being held whole. */
 export class SparseBlob extends Blob {
-    public constructor(
-        private readonly totalSize: number,
-        private readonly segments: readonly { at: number; bytes: Uint8Array }[],
-        private readonly from = 0,
-    ) {
+    private readonly totalSize: number;
+    private readonly segments: readonly { at: number; bytes: Uint8Array }[];
+    private readonly from: number;
+
+    public constructor(totalSize: number, segments: readonly { at: number; bytes: Uint8Array }[], from = 0) {
         super([]);
+        this.totalSize = totalSize;
+        this.segments = segments;
+        this.from = from;
     }
 
     public override get size() {

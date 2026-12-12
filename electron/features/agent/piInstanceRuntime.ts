@@ -309,14 +309,19 @@ export class PiRpcClient {
     private closed = false;
     private exitPromise: Promise<void>;
 
+    private readonly onEvent: (event: Record<string, unknown>) => void;
+    private readonly onExit: (message: string) => void;
+
     constructor(
         executablePath: string,
         args: readonly string[],
         env: NodeJS.ProcessEnv,
         cwd: string,
-        private readonly onEvent: (event: Record<string, unknown>) => void,
-        private readonly onExit: (message: string) => void,
+        onEvent: (event: Record<string, unknown>) => void,
+        onExit: (message: string) => void,
     ) {
+        this.onEvent = onEvent;
+        this.onExit = onExit;
         const launch = resolveCodexProcessLaunch(executablePath, [...args]);
         this.child = spawn(
             launch.command,
@@ -620,18 +625,29 @@ export class PiAssistantSession {
     private appliedThinking: string | null = null;
     private closing = false;
 
-    constructor(
-        private readonly options: {
-            cwd: string;
-            executablePath: string;
-            launchArgs: readonly string[];
-            env: NodeJS.ProcessEnv;
-            mcpServerUrl: string;
-            mcpToken: string;
-            extensionPath?: string;
-            callbacks: IPiChatCallbacks;
-        },
-    ) {}
+    private readonly options: {
+        cwd: string;
+        executablePath: string;
+        launchArgs: readonly string[];
+        env: NodeJS.ProcessEnv;
+        mcpServerUrl: string;
+        mcpToken: string;
+        extensionPath?: string;
+        callbacks: IPiChatCallbacks;
+    };
+
+    constructor(options: {
+        cwd: string;
+        executablePath: string;
+        launchArgs: readonly string[];
+        env: NodeJS.ProcessEnv;
+        mcpServerUrl: string;
+        mcpToken: string;
+        extensionPath?: string;
+        callbacks: IPiChatCallbacks;
+    }) {
+        this.options = options;
+    }
 
     isClosed() {
         return this.closing;
@@ -963,12 +979,12 @@ export class PiAssistantSession {
                         return null;
                     }
                     return {
-                        type: 'image',
+                        type: 'image' as const,
                         data: parsed.base64,
                         mimeType: parsed.mimeType,
                     };
                 })
-                .filter((image): image is { type: 'image'; data: string; mimeType: string } => image !== null);
+                .filter((image) => image !== null);
 
             turn.promptSent = true;
             const response = await client.request(
@@ -1073,7 +1089,7 @@ export class PiAssistantSession {
             turn.interrupted = true;
             this.settleTurnWaiters(turn);
         }
-        const targets = [client, startingClient].filter((target): target is PiRpcClient => target !== null);
+        const targets = [client, startingClient].filter((target) => target !== null);
         if (targets.length > 0) {
             logger.info('Retiring Pi assistant session', { reason });
             await Promise.all(targets.map((target) => target.shutdown()));

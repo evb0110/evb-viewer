@@ -1,4 +1,4 @@
-import type { IScanCleanupOwnerContext, TScanCleanupJobClosure } from '@contracts/scan-cleanup/electronApiScanCleanup';
+import type { IScanCleanupOwnerContext, IScanCleanupJobClosure } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import type { TJobId } from '@contracts/shared';
 
 /** Terminal records answer late reads and subscriptions this long, as desktop's registry does. */
@@ -28,7 +28,7 @@ export interface IBrowserScanCleanupJobRegistryOptions<TState extends IJobState,
     cancelable?: (latest: TState) => boolean;
     onState: (state: TState) => void;
     /** Announces that a settled job's record has left the registry. */
-    onRetired: (closure: TScanCleanupJobClosure) => void;
+    onRetired: (closure: IScanCleanupJobClosure) => void;
 }
 
 export type TBrowserScanCleanupJobCancel = 'canceled' | 'not-found' | 'settled' | 'refused';

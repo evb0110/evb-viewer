@@ -5,6 +5,8 @@ import { copyFile, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, wr
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { availableParallelism, tmpdir, totalmem } from 'node:os';
+import * as v from 'valibot';
+import { SCAN_CLEANUP_OUTPUT_HALVES, SCAN_CLEANUP_OUTPUT_MODES } from '@contracts/scan-cleanup/domain';
 import type {
     IScanCleanupDetectionResult,
     IScanCleanupOptions,
@@ -39,7 +41,8 @@ import {
 import {
     parseScanCleanupCompactManifest,
     resolveScanCleanupPageScope,
-    type IScanCleanupProvenanceStamp,
+    type IScanCleanupOutputMapping,
+    type IScanCleanupOutputPageForSummary,
     type IScanCleanupRepresentationReport,
 } from '@evb/scan-cleanup/core/index';
 import {
@@ -109,7 +112,61 @@ interface IScanCleanupCliArguments {
     options: IScanCleanupOptions;
 }
 
-function buildSourcePageToOutputPages(report: IScanCleanupRepresentationReport) {
+const scanCleanupOutputMappingSchema: v.GenericSchema<unknown, IScanCleanupOutputMapping> = v.object({
+    sourcePage: v.number(),
+    half: v.picklist(SCAN_CLEANUP_OUTPUT_HALVES),
+    outputOrdinal: v.nullable(v.number()),
+    rotationDegrees: v.picklist([0, 90, 180, 270] as const),
+    excluded: v.boolean(),
+    blank: v.boolean(),
+});
+
+const scanCleanupOutputPageSummarySchema = v.looseObject({
+    outputPageNumber: v.number(),
+    sourcePageNumber: v.number(),
+    semanticMode: v.picklist(SCAN_CLEANUP_OUTPUT_MODES),
+    representation: v.string(),
+    preservationReason: v.nullable(v.string()),
+    sourceDpi: v.nullable(v.number()),
+    sourceBackgroundDpi: v.nullable(v.number()),
+    renderDpi: v.number(),
+    illuminationNormalized: v.boolean(),
+    textToneApplied: v.boolean(),
+    binarizationMode: v.nullable(v.string()),
+    half: v.picklist(SCAN_CLEANUP_OUTPUT_HALVES),
+    outputOrdinal: v.number(),
+    rotationDegrees: v.picklist([0, 90, 180, 270] as const),
+    excluded: v.boolean(),
+    blank: v.boolean(),
+}) satisfies v.GenericSchema<unknown, IScanCleanupOutputPageForSummary>;
+
+const scanCleanupRepresentationReportSchema = v.looseObject({
+    outputBytes: v.optional(v.number()),
+    outputToSourceByteRatio: v.optional(v.number()),
+    outputMappings: v.array(scanCleanupOutputMappingSchema),
+    pages: v.array(scanCleanupOutputPageSummarySchema),
+    outputMappingsSidecarPath: v.optional(v.string()),
+    pagesSidecarPath: v.optional(v.string()),
+});
+
+const scanCleanupProvenanceStampSummarySchema = v.looseObject({
+    resolvedPlanSha256: v.optional(v.string()),
+    buildIds: v.looseObject({
+        assemblerBackend: v.string(),
+        transportMode: v.string(),
+    }),
+});
+
+function requireFlagValue(args: readonly string[], flag: string): string {
+    const index = args.indexOf(flag);
+    const value = index >= 0 ? args[index + 1] : undefined;
+    if (value === undefined) {
+        throw new Error(`Missing required ${flag} argument for ${IMAGE_COMBINE_FALLBACK}`);
+    }
+    return value;
+}
+
+function buildSourcePageToOutputPages(report: Pick<IScanCleanupRepresentationReport, 'pages' | 'outputMappings'>) {
     const outputPageByOrdinal = new Map(report.pages.map((page) => [page.outputOrdinal, page.outputPageNumber] as const));
     const outputPagesBySource = new Map<number, number[]>();
     for (const mapping of report.outputMappings) {
@@ -722,8 +779,8 @@ export async function main() {
     const runCommand: TScanCleanupRunCommand = async (command, args, options) => {
         if (command === IMAGE_COMBINE_FALLBACK) {
             return runImageCombineFallback(
-                args[args.indexOf('--output') + 1]!,
-                args[args.indexOf('--compact-manifest') + 1]!,
+                requireFlagValue(args, '--output'),
+                requireFlagValue(args, '--compact-manifest'),
                 qpdfBinary,
                 img2pdfBinary,
                 magickBinary,
@@ -994,26 +1051,37 @@ export async function main() {
         );
         const conversionDurationMs = performance.now() - conversionStartedAt;
         const outputStats = await stat(argumentsValue.outputPdfPath);
-        const reportDescriptor = JSON.parse(
+        const rawReportDescriptor: unknown = JSON.parse(
             await readFile(join(nativeEvidenceDirectory, 'scan-cleanup-representation-report.json'), 'utf8'),
-        ) as IScanCleanupRepresentationReport;
+        );
+        const reportDescriptor = v.parse(scanCleanupRepresentationReportSchema, rawReportDescriptor);
         // A multi-batch run streams its mappings and page records to sidecars,
         // one record a line; the summary reports them like a one-batch run's.
-        const readRecordSidecar = async <T>(inline: T[], sidecarPath: string | undefined) =>
+        const readRecordSidecar = async <T>(
+            inline: T[],
+            sidecarPath: string | undefined,
+            schema: v.GenericSchema<unknown, T>,
+        ): Promise<T[]> =>
             inline.length > 0 || sidecarPath === undefined
                 ? inline
                 : (await readFile(sidecarPath, 'utf8'))
                       .split('\n')
                       .filter((line) => line.trim() !== '')
-                      .map((line) => JSON.parse(line) as T);
-        const report: IScanCleanupRepresentationReport = {
+                      .map((line) => {
+                          const parsedLine: unknown = JSON.parse(line);
+                          return v.parse(schema, parsedLine);
+                      });
+        const report = {
             ...reportDescriptor,
-            outputMappings: await readRecordSidecar(reportDescriptor.outputMappings, reportDescriptor.outputMappingsSidecarPath),
-            pages: await readRecordSidecar(reportDescriptor.pages, reportDescriptor.pagesSidecarPath),
+            outputMappings: await readRecordSidecar(
+                reportDescriptor.outputMappings,
+                reportDescriptor.outputMappingsSidecarPath,
+                scanCleanupOutputMappingSchema,
+            ),
+            pages: await readRecordSidecar(reportDescriptor.pages, reportDescriptor.pagesSidecarPath, scanCleanupOutputPageSummarySchema),
         };
-        const stamp = JSON.parse(
-            await readFile(join(nativeEvidenceDirectory, 'scan-cleanup-provenance-stamp.json'), 'utf8'),
-        ) as IScanCleanupProvenanceStamp;
+        const rawStamp: unknown = JSON.parse(await readFile(join(nativeEvidenceDirectory, 'scan-cleanup-provenance-stamp.json'), 'utf8'));
+        const stamp = v.parse(scanCleanupProvenanceStampSummarySchema, rawStamp);
         const summaryPath = `${argumentsValue.outputPdfPath}.summary.json`;
         const machineSummary = {
             source: argumentsValue.sourcePdfPath,

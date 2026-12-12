@@ -247,9 +247,7 @@ export default defineEventHandler(async (event): Promise<ILatestReleaseResponse>
                 }
             }),
         );
-        return [...releases, ...exactReleases.filter((release): release is IGithubRelease => release !== null)].filter(
-            isPublishedGithubRelease,
-        );
+        return [...releases, ...exactReleases.filter((release) => release !== null)].filter(isPublishedGithubRelease);
     }
 
     let catalogResult: {

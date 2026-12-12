@@ -111,6 +111,25 @@ function extractPropBindingNames(scriptSetupContent: string | undefined): { prop
     return { propsObjects, destructuredProps };
 }
 
+function findTemplateTypeEscapes(expressionText: string): string[] {
+    const trimmed = expressionText.trim();
+    if (trimmed.length === 0 || (!trimmed.includes('!') && !/\bas\b/u.test(trimmed))) {
+        return [];
+    }
+    const source = ts.createSourceFile('template.ts', `(${trimmed});`, ts.ScriptTarget.Latest);
+    const escapes: string[] = [];
+    function visit(node: ts.Node) {
+        if (ts.isNonNullExpression(node)) {
+            escapes.push(`non-null assertion "${node.getText(source)}"`);
+        } else if (ts.isAsExpression(node) && node.type.getText(source) !== 'const') {
+            escapes.push(`type assertion "${node.getText(source)}"`);
+        }
+        ts.forEachChild(node, visit);
+    }
+    visit(source);
+    return escapes;
+}
+
 function collectTemplateHardRuleViolations(
     file: string,
     descriptor: SFCDescriptor,
@@ -121,6 +140,7 @@ function collectTemplateHardRuleViolations(
     vModelOnProp: string[];
     duplicateAttrs: string[];
     staticRadioNames: string[];
+    templateTypeEscapes: string[];
 } {
     const missingVForKey: string[] = [];
     const vIfWithVFor: string[] = [];
@@ -128,11 +148,18 @@ function collectTemplateHardRuleViolations(
     const vModelOnProp: string[] = [];
     const duplicateAttrs: string[] = [];
     const staticRadioNames: string[] = [];
+    const templateTypeEscapes: string[] = [];
 
     const { propsObjects, destructuredProps } = extractPropBindingNames(descriptor.scriptSetup?.content);
 
     const visit = (children: TemplateChildNode[]) => {
         for (const child of children) {
+            if (child.type === NodeTypes.INTERPOLATION && child.content.type === NodeTypes.SIMPLE_EXPRESSION) {
+                for (const escape of findTemplateTypeEscapes(child.content.content)) {
+                    templateTypeEscapes.push(`${file}:${child.loc.start.line} {{ ... }} uses ${escape}`);
+                }
+                continue;
+            }
             if (child.type !== NodeTypes.ELEMENT) {
                 continue;
             }
@@ -153,6 +180,11 @@ function collectTemplateHardRuleViolations(
                     }
                     seenStaticAttrs.add(prop.name);
                 } else if (prop.type === NodeTypes.DIRECTIVE) {
+                    if (prop.name !== 'for' && prop.exp?.type === NodeTypes.SIMPLE_EXPRESSION) {
+                        for (const escape of findTemplateTypeEscapes(prop.exp.content)) {
+                            templateTypeEscapes.push(`${file}:${line} <${child.tag}> v-${prop.name} uses ${escape}`);
+                        }
+                    }
                     if (prop.name === 'for') {
                         hasVFor = true;
                     } else if (prop.name === 'if') {
@@ -203,7 +235,7 @@ function collectTemplateHardRuleViolations(
     };
 
     visit(descriptor.template?.ast?.children ?? []);
-    return { missingVForKey, vIfWithVFor, unsafeHtmlOrText, vModelOnProp, duplicateAttrs, staticRadioNames };
+    return { missingVForKey, vIfWithVFor, unsafeHtmlOrText, vModelOnProp, duplicateAttrs, staticRadioNames, templateTypeEscapes };
 }
 
 function scriptSetupCallsDefineAsyncComponent(scriptSetupContent: string | undefined): boolean {
@@ -439,6 +471,7 @@ describe('App UI policy', () => {
         const vModelOnProp: string[] = [];
         const duplicateAttrs: string[] = [];
         const staticRadioNames: string[] = [];
+        const templateTypeEscapes: string[] = [];
 
         for (const { file, descriptor } of allSfcs) {
             const found = collectTemplateHardRuleViolations(file, descriptor);
@@ -448,6 +481,7 @@ describe('App UI policy', () => {
             vModelOnProp.push(...found.vModelOnProp);
             duplicateAttrs.push(...found.duplicateAttrs);
             staticRadioNames.push(...found.staticRadioNames);
+            templateTypeEscapes.push(...found.templateTypeEscapes);
         }
 
         expect(missingVForKey, 'Every v-for (including <template v-for>) must declare :key on the v-for element.').toEqual([]);
@@ -456,6 +490,7 @@ describe('App UI policy', () => {
         expect(vModelOnProp, 'Never bind v-model directly to a prop; use defineModel() or computed get/set.').toEqual([]);
         expect(duplicateAttrs, 'Remove duplicate attributes/bindings on template elements.').toEqual([]);
         expect(staticRadioNames, 'Use Vue useId() for dynamic radio group :name to prevent cross-tab collisions.').toEqual([]);
+        expect(templateTypeEscapes, 'Do not use non-null assertions (!) or type assertions (as T) in Vue SFC templates.').toEqual([]);
     });
 
     it('detects template hard-rule violations in synthetic SFC fixtures', () => {
@@ -467,6 +502,7 @@ describe('App UI policy', () => {
             '    <UInput v-model="modelProp" />',
             '    <div class="a" class="b" />',
             '    <URadioGroup name="static-group" />',
+            '    <div :data-id="sessions[id]!" @click="emit(\'pick\', $event as TKind)" />',
             '</template>',
             '<script setup lang="ts">',
             'const {modelProp} = defineProps<{modelProp: string}>();',
@@ -482,6 +518,7 @@ describe('App UI policy', () => {
         expect(found.vModelOnProp).toHaveLength(1);
         expect(found.duplicateAttrs).toHaveLength(1);
         expect(found.staticRadioNames).toHaveLength(1);
+        expect(found.templateTypeEscapes).toHaveLength(2);
         expect(scriptSetupCallsDefineAsyncComponent(descriptor.scriptSetup?.content)).toBe(true);
     });
 

@@ -534,6 +534,9 @@ describe('browser worker request parsers', () => {
             },
         };
         expect(parseBrowserPageOpsWorkerRequest(validDecodeRequest)).toEqual(validDecodeRequest);
+        const bound = { ...validDecodeRequest, viewerSourceId: 42 };
+        expect(parseBrowserPageOpsWorkerRequest(bound)).toEqual(bound);
+        expect(parseBrowserPageOpsWorkerRequest({ ...bound, viewerSourceId: -1 })).toBeNull();
         // Resource decodes never participate in a page tile render.
         expect(parseBrowserPageOpsWorkerRequest({ ...validDecodeRequest, tileRenderId: 1 })).toBeNull();
         const tile = {

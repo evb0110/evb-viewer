@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as electron from 'electron';
+import { assertNever } from '@contracts/assertNever';
 import { WORKER_BUNDLES_BY_ID } from '@electron-worker-bundles/electronWorkerBundles.js';
 import {
     isConstrainedHostMemory,
@@ -248,17 +249,34 @@ class DesktopEngineHostLane extends EventEmitter implements IDesktopEngineLane {
     private terminating = false;
     failure: Error | undefined;
 
+    readonly id: number;
+    readonly family: TDesktopEngineFamily;
+    readonly startDescriptor: TNormalizedStartDescriptor;
+    private readonly clock: IDesktopEngineHostClock;
+    private readonly endGraceMs: number;
+    private readonly dispatchToHost: (host: IHostProcess, request: TDesktopEngineHostRequest) => void;
+    private readonly onEndUnconfirmed: (host: IHostProcess, lane: DesktopEngineHostLane) => void;
+    private readonly onCancelPendingLaunch: (lane: DesktopEngineHostLane) => void;
+
     constructor(
-        readonly id: number,
-        readonly family: TDesktopEngineFamily,
-        readonly startDescriptor: TNormalizedStartDescriptor,
-        private readonly clock: IDesktopEngineHostClock,
-        private readonly endGraceMs: number,
-        private readonly dispatchToHost: (host: IHostProcess, request: TDesktopEngineHostRequest) => void,
-        private readonly onEndUnconfirmed: (host: IHostProcess, lane: DesktopEngineHostLane) => void,
-        private readonly onCancelPendingLaunch: (lane: DesktopEngineHostLane) => void,
+        id: number,
+        family: TDesktopEngineFamily,
+        startDescriptor: TNormalizedStartDescriptor,
+        clock: IDesktopEngineHostClock,
+        endGraceMs: number,
+        dispatchToHost: (host: IHostProcess, request: TDesktopEngineHostRequest) => void,
+        onEndUnconfirmed: (host: IHostProcess, lane: DesktopEngineHostLane) => void,
+        onCancelPendingLaunch: (lane: DesktopEngineHostLane) => void,
     ) {
         super();
+        this.id = id;
+        this.family = family;
+        this.startDescriptor = startDescriptor;
+        this.clock = clock;
+        this.endGraceMs = endGraceMs;
+        this.dispatchToHost = dispatchToHost;
+        this.onEndUnconfirmed = onEndUnconfirmed;
+        this.onCancelPendingLaunch = onCancelPendingLaunch;
         this.exitedDeferred = Promise.withResolvers<number>();
         this.readyDeferred = Promise.withResolvers<IDesktopEngineLaneReadyInfo>();
         // Callers using event listeners instead of awaiting `ready` must not trigger unhandled rejections.
@@ -772,6 +790,8 @@ export function createDesktopEngineHostController(options: IDesktopEngineHostCon
                 case 'exited':
                     laneExited(host, lane, event.code);
                     return;
+                default:
+                    assertNever(event, 'Unexpected desktop engine host event');
             }
         });
 

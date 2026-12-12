@@ -7,14 +7,14 @@ import { requirePageNumber } from '@contracts/pageNumbers';
 import { requireEpochMs } from '@contracts/timestamps';
 import { requireRequestId, type TRequestId } from '@contracts/shared';
 import { createPlatformFeaturePreloadClient } from '@electron/preload/ipcClient';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import * as v from 'valibot';
 
 type TIpcRendererFixture = Pick<IpcRenderer, 'invoke' | 'on' | 'removeListener' | 'send'>;
 
 const channels = DJVU_PLATFORM_FEATURE.invokeChannels;
-const conversionFailure: FailureReceipt = {
-    eventId: '0123456789abcdef0123456789abcdef' as FailureReceipt['eventId'],
+const conversionFailure: IFailureReceipt = {
+    eventId: '0123456789abcdef0123456789abcdef' as IFailureReceipt['eventId'],
     code: 'UNCLASSIFIED_MAIN_ERROR',
     occurredAt: requireEpochMs(1),
     severity: 'error',

@@ -206,7 +206,7 @@ export function createPdfDetailRaster(options: {
     getScale: (pageNumber: TPageNumber) => number;
     getOutputScale: () => number;
     getRotation: () => TPdfViewRotation;
-    getHiddenAnnotationIds: () => Set<string>;
+    getHiddenAnnotationIds: () => ReadonlySet<string>;
     getSourceMaxPixels: (pageNumber: TPageNumber) => number | null;
     isCommittedVisual: (pageNumber: TPageNumber) => boolean;
     canStartWork: () => boolean;

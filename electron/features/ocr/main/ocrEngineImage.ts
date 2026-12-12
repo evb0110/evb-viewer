@@ -4,10 +4,12 @@ import type { TOcrEngineImageInput } from '@electron/features/ocr/main/ocrEngine
 /** A Desktop OCR page raster that is not the binary PBM, PGM or PPM Poppler and scan cleanup write. */
 export class OcrRasterFormatError extends Error {
     readonly code = 'OCR_RASTER_NOT_PNM';
+    readonly path: string;
 
-    constructor(readonly path: string) {
+    constructor(path: string) {
         super(`OCR page raster is not a binary PBM, PGM or PPM (P4/P5/P6): ${path}`);
         this.name = 'OcrRasterFormatError';
+        this.path = path;
     }
 }
 

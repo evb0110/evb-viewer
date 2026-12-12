@@ -1,7 +1,8 @@
 import {
     createChannelSet,
     createValidatedIpcMainRegistrar,
-    registerPlatformFeatureHandlers,
+    registerUntypedPlatformFeatureHandlers,
+    type IPlatformFeatureMainRegistrar,
 } from '@electron/platform-ipc/validatedIpcRegistrar';
 import {
     type IFeatureRegistrationContext,
@@ -10,7 +11,7 @@ import {
     FEATURE_REGISTRATION_DESCRIPTORS,
 } from '@electron/platform-ipc/featureRegistrationDescriptors';
 
-type TDeferredHandler = (event: Electron.IpcMainInvokeEvent, ...args: never[]) => unknown;
+type TDeferredHandler = (event: Electron.IpcMainInvokeEvent, ...args: unknown[]) => unknown;
 
 interface ILazyChannelOwner {
     readonly registrationKey: string;
@@ -74,7 +75,7 @@ function registerLazyValidatedFeature(
             decodeResult: (value: unknown) => unknown;
         }
     >,
-    load: (registrar: { handle: (channel: string, handler: TDeferredHandler) => void }) => Promise<void>,
+    load: (registrar: IPlatformFeatureMainRegistrar) => Promise<void>,
 ) {
     const handlers = new Map<string, TDeferredHandler>();
     let loading: Promise<void> | null = null;
@@ -136,7 +137,7 @@ function registerLazyValidatedFeature(
         if (!handler) {
             throw new Error(`Lazy IPC feature did not register channel: ${channel}`);
         }
-        return handler(event, ...(args as never[]));
+        return handler(event, ...args);
     };
     try {
         for (const channel of new Set(Object.values(channels))) {
@@ -213,7 +214,7 @@ export function registerLazyPlatformFeature(
         descriptor.feature.ipcCodecs,
         async (registrar) => {
             loadedBindings = await descriptor.create(context);
-            registerPlatformFeatureHandlers(registrar as never, descriptor.feature as never, loadedBindings as never);
+            registerUntypedPlatformFeatureHandlers(registrar, descriptor.feature, loadedBindings);
         },
     );
     let disposalPromise: Promise<void> | null = null;

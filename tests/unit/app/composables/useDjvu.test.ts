@@ -9,7 +9,7 @@ import {
 } from '@app/types/pdfRasterDisplayProfile';
 import type { IDjvuConvertOptions, IDjvuConvertResult, IDjvuOpenResult, IDjvuProgress } from '@contracts/electronApiDjvu';
 import { requireDocumentRef } from '@contracts/documentRef';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import type { TJobId, TRequestId } from '@contracts/shared';
 import { requireJobId, requireRequestId } from '@contracts/shared';
 import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
@@ -65,7 +65,7 @@ const conversionFailureReceipt = {
     code: 'UNCLASSIFIED_RENDERER_ERROR',
     occurredAt: 1,
     severity: 'error',
-} as FailureReceipt;
+} as IFailureReceipt;
 
 const mockDjvuModeState = {
     activationGeneration: 0,
@@ -215,9 +215,9 @@ describe('useDjvu', () => {
         });
 
         it('refuses a classified open with its typed reason and main receipt', async () => {
-            const mainReceipt: FailureReceipt = {
+            const mainReceipt: IFailureReceipt = {
                 ...conversionFailureReceipt,
-                eventId: 'fedcba9876543210fedcba9876543210' as FailureReceipt['eventId'],
+                eventId: 'fedcba9876543210fedcba9876543210' as IFailureReceipt['eventId'],
                 code: 'MAIN_DJVU_VIEWING_FAILED',
             };
             browserLoggerMock.error.mockImplementation((_section, _message, _error, receiptOrOptions) =>

@@ -207,7 +207,11 @@ export const useWindowTabTransfers = (options: IUseWindowTabTransfersOptions) =>
             return null;
         }
 
-        const session = getDocumentSession(targetTab.tabId)!;
+        const session = getDocumentSession(targetTab.tabId);
+        if (!session) {
+            await acknowledgeTransfer(transfer.transferId, false, t('tabs.transferErrors.noTargetTab'));
+            return null;
+        }
         const target: IIncomingTransferTarget = {
             pane: targetPane,
             // The controller occupies the tab synchronously, before this async
@@ -724,8 +728,13 @@ export const useWindowTabTransfers = (options: IUseWindowTabTransfersOptions) =>
                 return;
             }
             const session = getDocumentSession(target.tab.tabId);
+            if (!session) {
+                await rollbackIncomingTransferTarget(target, transfer.payload, false);
+                await acknowledgeTransfer(transfer.transferId, false, t('tabs.transferErrors.restoreFailed'));
+                return;
+            }
             const commandTarget = restored;
-            const committed = await session!.operationLease.runExclusive('tab-transfer', async (ownership) => {
+            const committed = await session.operationLease.runExclusive('tab-transfer', async (ownership) => {
                 const accepted = await acknowledgeTransfer(transfer.transferId, true);
                 if (!accepted && isCommandTargetCurrent(session, commandTarget)) {
                     await rollbackIncomingTransferTarget(target, transfer.payload, false, true, ownership);

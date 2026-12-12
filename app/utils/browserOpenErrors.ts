@@ -16,9 +16,12 @@ export function isBrowserFilePickerSetupDeniedError(error: unknown): error is Br
 }
 
 export class BrowserQpdfEngineTimeoutError extends Error {
-    public constructor(public readonly timeoutMs: number) {
+    public readonly timeoutMs: number;
+
+    public constructor(timeoutMs: number) {
         super(`qpdf did not finish within ${timeoutMs}ms`);
         this.name = 'BrowserQpdfEngineTimeoutError';
+        this.timeoutMs = timeoutMs;
     }
 }
 

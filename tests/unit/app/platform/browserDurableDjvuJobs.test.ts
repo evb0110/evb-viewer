@@ -1,13 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BrowserDurableDjvuJobs } from '@app/platform/browser-api/browserDurableDjvuJobs';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { requireJobId, requireRequestId } from '@contracts/shared';
 import { requireEpochMs } from '@contracts/timestamps';
 
 describe('BrowserDurableDjvuJobs', () => {
     const jobs = new BrowserDurableDjvuJobs(100, 2);
-    const failure: FailureReceipt = {
-        eventId: '0123456789abcdef0123456789abcdef' as FailureReceipt['eventId'],
+    const failure: IFailureReceipt = {
+        eventId: '0123456789abcdef0123456789abcdef' as IFailureReceipt['eventId'],
         code: 'UNCLASSIFIED_RENDERER_ERROR',
         occurredAt: requireEpochMs(1),
         severity: 'error',

@@ -1,12 +1,8 @@
 import { fileURLToPath } from 'node:url';
 
-import { defineNuxtConfig as defineNuxtConfigBase } from 'nuxt/config';
-
 import { DEFAULT_LOCALE, LOCALE_CODES } from '../packages/i18n-core/localeCodes';
 import { LOCALE_DEFINITIONS } from '../packages/i18n-core/localeDefinitions';
 
-// Nuxt 4.4.7's config declaration currently loses the helper call signature.
-const defineNuxtConfig = defineNuxtConfigBase as <T extends Record<string, unknown>>(config: T) => T;
 const isolatedNuxtBuildDir = process.env.EVB_NUXT_BUILD_DIR?.trim();
 const enableNuxtCompatibilityV5 = process.env.EVB_NUXT_COMPATIBILITY_VERSION === '5';
 const landingContentSecurityPolicy = [
@@ -75,6 +71,11 @@ export default defineNuxtConfig({
                 noImplicitOverride: true,
                 useUnknownInCatchVariables: true,
                 strictBuiltinIteratorReturn: true,
+                allowUnusedLabels: false,
+                allowUnreachableCode: false,
+                noUnusedLocals: true,
+                noUnusedParameters: true,
+                erasableSyntaxOnly: true,
                 verbatimModuleSyntax: true,
                 moduleDetection: 'force',
                 isolatedModules: true,
@@ -98,7 +99,7 @@ export default defineNuxtConfig({
     },
 
     runtimeConfig: {
-        databaseUrl: process.env.DATABASE_URL,
+        databaseUrl: process.env.DATABASE_URL || '',
         githubApiBase: process.env.NUXT_GITHUB_API_BASE || 'https://api.github.com',
         githubOwner: process.env.NUXT_GITHUB_OWNER || 'evb0110',
         githubRepo: process.env.NUXT_GITHUB_REPO || 'evb-viewer',

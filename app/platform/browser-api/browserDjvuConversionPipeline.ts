@@ -22,9 +22,9 @@ import { buildBrowserDjvuCompactPage } from '@app/platform/browser-api/buildBrow
 import { BrowserLogger } from '@app/utils/browserLogger';
 import {
     decodeFailureReceipt,
-    type ExpectedOutcome,
-    type ExpectedOutcomeCode,
-    type FailureReceipt,
+    type IExpectedOutcome,
+    type TExpectedOutcomeCode,
+    type IFailureReceipt,
 } from '@contracts/diagnostics/failureReceipt';
 import { runBrowserPdfCombineWorkerRequest } from '@app/platform/browser-api/browserPdfCombineWorkerClient';
 import { resolveBrowserPageLanes } from '@app/platform/browser-api/browserWorkerClient';
@@ -63,20 +63,20 @@ type TBrowserDjvuBoundaryOperation =
     'bookmarks' | 'convert' | 'estimate' | 'info' | 'open' | 'page-source-info' | 'page-sizes' | 'preview' | 'text-search' | 'worker';
 
 interface IBrowserDjvuFailure extends Error {
-    failure?: FailureReceipt;
+    failure?: IFailureReceipt;
 }
 
 class BrowserDjvuExpectedOutcomeError extends Error {
-    public constructor(
-        message: string,
-        public readonly expected: ExpectedOutcome,
-    ) {
+    public readonly expected: IExpectedOutcome;
+
+    public constructor(message: string, expected: IExpectedOutcome) {
         super(message);
         this.name = 'BrowserDjvuExpectedOutcomeError';
+        this.expected = expected;
     }
 }
 
-function createBrowserDjvuExpectedOutcome(code: ExpectedOutcomeCode): ExpectedOutcome {
+function createBrowserDjvuExpectedOutcome(code: TExpectedOutcomeCode): IExpectedOutcome {
     return {
         kind: 'expected',
         code,
@@ -90,7 +90,7 @@ function getBrowserDjvuFailureReceipt(error: unknown) {
     return decodeFailureReceipt((error as IBrowserDjvuFailure).failure) ?? undefined;
 }
 
-function classifyBrowserDjvuExpectedOutcome(error: unknown): ExpectedOutcome | undefined {
+function classifyBrowserDjvuExpectedOutcome(error: unknown): IExpectedOutcome | undefined {
     if (error instanceof BrowserDjvuExpectedOutcomeError) {
         return error.expected;
     }
@@ -201,10 +201,13 @@ interface IFinalizablePdfSink {
 
 /** The PDF stored in the browser as it is written; finished, it is a clean document of its own, not unsaved work. */
 class BrowserStoredPdfSink implements IFinalizablePdfSink {
-    private constructor(
-        private readonly outputPath: TDocumentRef,
-        private readonly stream: Awaited<ReturnType<typeof browserDocumentStore.writeStream>>,
-    ) {}
+    private readonly outputPath: TDocumentRef;
+    private readonly stream: Awaited<ReturnType<typeof browserDocumentStore.writeStream>>;
+
+    private constructor(outputPath: TDocumentRef, stream: Awaited<ReturnType<typeof browserDocumentStore.writeStream>>) {
+        this.outputPath = outputPath;
+        this.stream = stream;
+    }
 
     public static async create(outputPath: TDocumentRef) {
         return new BrowserStoredPdfSink(outputPath, await browserDocumentStore.writeStream(outputPath));
@@ -228,13 +231,22 @@ class BrowserStoredPdfSink implements IFinalizablePdfSink {
 
 class BrowserHandlePdfSink implements IFinalizablePdfSink {
     private fileSize = 0;
+    private readonly outputPath: TDocumentRef;
+    private readonly saveHandle: FileSystemFileHandle;
+    private readonly saveName: string;
+    private readonly writable: FileSystemWritableFileStream;
 
     private constructor(
-        private readonly outputPath: TDocumentRef,
-        private readonly saveHandle: FileSystemFileHandle,
-        private readonly saveName: string,
-        private readonly writable: FileSystemWritableFileStream,
-    ) {}
+        outputPath: TDocumentRef,
+        saveHandle: FileSystemFileHandle,
+        saveName: string,
+        writable: FileSystemWritableFileStream,
+    ) {
+        this.outputPath = outputPath;
+        this.saveHandle = saveHandle;
+        this.saveName = saveName;
+        this.writable = writable;
+    }
 
     public static async create(outputPath: TDocumentRef, saveHandle: FileSystemFileHandle, saveName: string, signal?: AbortSignal) {
         throwIfCanceled(signal);

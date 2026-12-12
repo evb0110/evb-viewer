@@ -5,7 +5,7 @@ export const SIDEBAR = {
     RESIZER_WIDTH: 8,
     MIN_VIEWER_WIDTH: 320,
     KEYBOARD_STEP: 16,
-};
+} as const;
 
 export const ZOOM = {
     STEP: 0.25,
@@ -43,7 +43,21 @@ export const ZOOM = {
     ],
 } as const;
 
-export const NOTE_WINDOW = {
+export interface INoteWindowLayoutConstants {
+    readonly MARGIN: number;
+    readonly MIN_WIDTH: number;
+    readonly MIN_HEIGHT: number;
+    readonly DEFAULT_WIDTH: number;
+    readonly DEFAULT_HEIGHT: number;
+    readonly DEFAULT_Z_INDEX: number;
+    readonly ACTIVE_Z_INDEX_BASE: number;
+    readonly ACTIVE_Z_INDEX_SLOTS: number;
+    readonly ANCHOR_Z_INDEX_BASE: number;
+    readonly ANCHOR_Z_INDEX_SLOTS: number;
+    readonly MARKER_DRAG_TOOLTIP_RELEASE_MS: number;
+}
+
+export const NOTE_WINDOW: INoteWindowLayoutConstants = {
     MARGIN: 8,
     MIN_WIDTH: 260,
     MIN_HEIGHT: 240,

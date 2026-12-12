@@ -60,11 +60,13 @@ interface IInMemoryFileEntry {
 class InMemoryOpfsDirectory implements ISeekableOpfsDirectoryHandle {
     public readonly directories = new Map<string, InMemoryOpfsDirectory>();
     public readonly files = new Map<string, IInMemoryFileEntry>();
+    private readonly options: IInMemoryOpfsOptions;
+    private readonly state: { totalWrittenBytes: number; openHandles: number };
 
-    public constructor(
-        private readonly options: IInMemoryOpfsOptions = {},
-        private readonly state = { totalWrittenBytes: 0, openHandles: 0 },
-    ) {}
+    public constructor(options: IInMemoryOpfsOptions = {}, state = { totalWrittenBytes: 0, openHandles: 0 }) {
+        this.options = options;
+        this.state = state;
+    }
 
     public get openHandleCount() {
         return this.state.openHandles;

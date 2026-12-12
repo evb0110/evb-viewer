@@ -23,16 +23,14 @@ export function readWasmJspiApi(): IWasmJspiApi | null {
     if (typeof WebAssembly === 'undefined') {
         return null;
     }
-    const wasm = WebAssembly as unknown as {
-        Suspending?: unknown;
-        promising?: unknown;
-    };
-    if (typeof wasm.Suspending !== 'function' || typeof wasm.promising !== 'function') {
+    const suspending: unknown = Reflect.get(WebAssembly, 'Suspending');
+    const promising: unknown = Reflect.get(WebAssembly, 'promising');
+    if (typeof suspending !== 'function' || typeof promising !== 'function') {
         return null;
     }
     return {
-        Suspending: wasm.Suspending as IWasmJspiApi['Suspending'],
-        promising: wasm.promising as IWasmJspiApi['promising'],
+        Suspending: suspending as IWasmJspiApi['Suspending'],
+        promising: promising as IWasmJspiApi['promising'],
     };
 }
 

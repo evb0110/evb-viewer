@@ -11,12 +11,12 @@ const DEFAULT_HOST_SNAPSHOT: IHostEnvironmentSnapshot = {
     platform: FALLBACK_PLATFORM,
     osScaleFactor: 1,
 };
-const PRESET_SCALE_FACTORS: Record<Exclude<TUiScalePreference, 'auto'>, number> = {
+const PRESET_SCALE_FACTORS = {
     compact: 0.9,
     default: 1,
     comfortable: 1.1,
     large: 1.25,
-};
+} as const satisfies Record<Exclude<TUiScalePreference, 'auto'>, number>;
 const WINDOWS_AUTO_COMPENSATION_T = 0.4;
 const MIN_AUTO_SCALE = 0.85;
 const MAX_AUTO_SCALE = 1;

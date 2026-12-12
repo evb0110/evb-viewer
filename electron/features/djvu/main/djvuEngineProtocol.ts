@@ -145,7 +145,7 @@ export type TDjvuEngineWorkerReply =
           errorName?: string;
       };
 
-export type TDjvuEngineResultMap = {
+export interface IDjvuEngineResultMap {
     getDocInfo: IDjvuEngineDocInfoResult;
     getPageInfo: IDjvuPageInfo;
     getPageSizes: IDjvuPageSize[];
@@ -155,4 +155,4 @@ export type TDjvuEngineResultMap = {
     hasText: boolean;
     getPageText: IDjvuPageTextRaw;
     renderPageToFile: IDjvuEngineRenderToFileResult;
-};
+}

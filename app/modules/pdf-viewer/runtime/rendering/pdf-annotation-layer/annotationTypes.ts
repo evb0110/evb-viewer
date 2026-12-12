@@ -84,8 +84,7 @@ export type TAnnotationElementKind =
     | 'widget'
     | 'unknown';
 
-export type TAnnotationColorValue =
-    string | readonly number[] | ArrayLike<number> | { readonly [index: number]: number } | null | undefined;
+export type TAnnotationColorValue = string | readonly number[] | ArrayLike<number> | Readonly<Record<number, number>> | null | undefined;
 
 export interface IPdfAnnotationBorderStyle {
     readonly width?: number | undefined;

@@ -56,13 +56,11 @@ const PDF_VIEWER_ADAPTER = getWorkspaceViewerAdapter('pdf');
 const DJVU_VIEWER_ADAPTER = getWorkspaceViewerAdapter('djvu');
 
 function isDjvuSplitPayload(payload: TSplitPayload): payload is Extract<TSplitPayload, { kind: 'djvu' }> {
-    return DJVU_VIEWER_ADAPTER.capabilities.sidebar && DJVU_VIEWER_ADAPTER.documentTypes.includes('djvu') && payload.kind === 'djvu';
+    return payload.kind === 'djvu';
 }
 
 function isPdfSplitPayload(payload: TSplitPayload): payload is TPdfSnapshotSplitPayload {
-    return (
-        PDF_VIEWER_ADAPTER.capabilities.pdfDocument && PDF_VIEWER_ADAPTER.documentTypes.includes('pdf') && payload.kind === 'pdfSnapshot'
-    );
+    return payload.kind === 'pdfSnapshot';
 }
 
 function normalizeSplitPayloadPage(page: number | undefined) {
@@ -357,7 +355,7 @@ export const useWorkspaceSplitPayload = (options: IUseWorkspaceSplitPayloadOptio
             return { status: 'cancelled' };
         }
 
-        if (isDjvuSplitPayload(payload) && DJVU_VIEWER_ADAPTER.capabilities.sidebar) {
+        if (isDjvuSplitPayload(payload) && DJVU_VIEWER_ADAPTER.capabilities.sidebar && DJVU_VIEWER_ADAPTER.documentTypes.includes('djvu')) {
             const pageToRestore = normalizeSplitPayloadPage(payload.currentPage);
             const outcome = await options.openFileWithViewerLifecycle(
                 {
@@ -381,7 +379,11 @@ export const useWorkspaceSplitPayload = (options: IUseWorkspaceSplitPayloadOptio
             return isCurrent?.() === false ? { status: 'cancelled' } : outcome;
         }
 
-        if (!isPdfSplitPayload(payload) || !PDF_VIEWER_ADAPTER.capabilities.pdfDocument) {
+        if (
+            !isPdfSplitPayload(payload) ||
+            !PDF_VIEWER_ADAPTER.capabilities.pdfDocument ||
+            !PDF_VIEWER_ADAPTER.documentTypes.includes('pdf')
+        ) {
             return { status: 'cancelled' };
         }
         const pageToRestore = normalizeSplitPayloadPage(payload.currentPage);

@@ -56,7 +56,7 @@ function createAssistantImageAttachmentId() {
     return globalThis.crypto.randomUUID();
 }
 
-function isAssistantImageFile(file: File | null): file is File {
+function isAssistantImageFile(file: File | null): boolean {
     return Boolean(file?.type.toLowerCase().startsWith('image/'));
 }
 
@@ -70,9 +70,13 @@ export function getClipboardImageFiles(dataTransfer: DataTransfer | null) {
         return directFiles;
     }
 
-    return Array.from(dataTransfer.items)
-        .flatMap((item) => (item.kind === 'file' && item.type.toLowerCase().startsWith('image/') ? [item.getAsFile()] : []))
-        .filter(isAssistantImageFile);
+    return Array.from(dataTransfer.items).flatMap((item) => {
+        if (item.kind !== 'file' || !item.type.toLowerCase().startsWith('image/')) {
+            return [];
+        }
+        const file = item.getAsFile();
+        return file && isAssistantImageFile(file) ? [file] : [];
+    });
 }
 
 function readImageFileAsDataUrl(file: File) {

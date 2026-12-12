@@ -19,10 +19,14 @@ const NOT_FOUND_TITLE = 'Recent file is no longer available';
 // it denied, and asking again then answers without a prompt. `fault` fails reads transiently; `vanish` removes the
 // file right after its first read, as a deletion between a check and an open does.
 function installPickedFileHandles() {
-    type TAccess = { permission?: 'granted' | 'prompt-grant' | 'prompt-deny' | 'denied'; fault?: string; vanish?: string | undefined };
+    interface IAccess {
+        permission?: 'granted' | 'prompt-grant' | 'prompt-deny' | 'denied';
+        fault?: string;
+        vanish?: string | undefined;
+    }
     const read = <T>(key: string, fallback: T) => JSON.parse(sessionStorage.getItem(key) ?? JSON.stringify(fallback)) as T;
-    const access = () => read<TAccess>('recent-handle-access', {});
-    const update = (next: Partial<TAccess>) => sessionStorage.setItem('recent-handle-access', JSON.stringify({ ...access(), ...next }));
+    const access = () => read<IAccess>('recent-handle-access', {});
+    const update = (next: Partial<IAccess>) => sessionStorage.setItem('recent-handle-access', JSON.stringify({ ...access(), ...next }));
     const count = (key: string) => sessionStorage.setItem(key, JSON.stringify(read(key, 0) + 1));
     Reflect.set(window, '__allowRendererFileOpenForAutomation', () => true);
     Reflect.set(window, 'showOpenFilePicker', async () => [new File([], String(sessionStorage.getItem('recent-pick')))]);

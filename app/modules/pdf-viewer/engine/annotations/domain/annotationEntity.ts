@@ -1,3 +1,4 @@
+import * as v from 'valibot';
 import type { TPageIndex } from '@contracts/pageNumbers';
 import type { TEpochMs } from '@contracts/timestamps';
 
@@ -365,7 +366,7 @@ function normalizeColor(color: string | null | undefined) {
     const rgb = value.match(/^rgba?\(\s*([^,]+)\s*,\s*([^,]+)\s*,\s*([^,)]+)(?:\s*,[^)]*)?\s*\)$/u);
     if (rgb) {
         const channels = rgb.slice(1, 4).map(parseColorComponent);
-        if (channels.every((channel): channel is number => channel !== null)) {
+        if (channels.every((channel) => channel !== null)) {
             return byteColor(channels[0]!, channels[1]!, channels[2]!);
         }
     }
@@ -466,8 +467,14 @@ export function semanticEntityFingerprint(entity: AnnotationEntity) {
  * an entry of the same kind, compared at fingerprint precision. Page, deletion
  * and author are not authored fields.
  */
+const SEMANTIC_FINGERPRINT_RECORD_SCHEMA = v.record(v.string(), v.unknown());
+
+export function parseSemanticFingerprintRecord(fingerprint: string): Record<string, unknown> {
+    return v.parse(SEMANTIC_FINGERPRINT_RECORD_SCHEMA, JSON.parse(fingerprint));
+}
+
 export function semanticFieldsUnchangedSince(entity: AnnotationEntity, fingerprint: string) {
-    const base = JSON.parse(fingerprint) as Record<string, unknown>;
+    const base = parseSemanticFingerprintRecord(fingerprint);
     const current: Record<string, unknown> = canonicalSemanticEntity(entity);
     const notAuthored = new Set(Object.keys(semanticBase(entity)));
     return Object.keys(current).filter((key) => !notAuthored.has(key) && JSON.stringify(current[key]) === JSON.stringify(base[key]));
@@ -502,7 +509,7 @@ export function saveFrontierEntityBaseline(entities: readonly AnnotationEntity[]
 }
 
 export function remapSavedSemanticFingerprint(fingerprint: string, nextPageIndex: number | undefined) {
-    const saved = JSON.parse(fingerprint) as Record<string, unknown>;
+    const saved = parseSemanticFingerprintRecord(fingerprint);
     return JSON.stringify(
         nextPageIndex === undefined
             ? {
@@ -1088,8 +1095,8 @@ function connectedHighlightEntities(created: ITextMarkupEntity, candidates: read
     }
 
     const xTreeSize = Math.max(2, xIntervalCount * 4);
-    const coverLists: Array<number[] | undefined> = new Array(xTreeSize);
-    const descLists: Array<number[] | undefined> = new Array(xTreeSize);
+    const coverLists = new Array<number[] | undefined>(xTreeSize);
+    const descLists = new Array<number[] | undefined>(xTreeSize);
 
     const addRectToXTree = (node: number, lo: number, hi: number, x0: number, x1: number, rectIndex: number) => {
         if (x0 <= lo && hi <= x1) {
@@ -1126,8 +1133,8 @@ function connectedHighlightEntities(created: ITextMarkupEntity, candidates: read
         readonly maxBottom: Float64Array;
     }
 
-    const coverTrees: Array<IYMaxBottomTree | undefined> = new Array(xTreeSize);
-    const descTrees: Array<IYMaxBottomTree | undefined> = new Array(xTreeSize);
+    const coverTrees = new Array<IYMaxBottomTree | undefined>(xTreeSize);
+    const descTrees = new Array<IYMaxBottomTree | undefined>(xTreeSize);
 
     const buildYTree = (rectIndices: readonly number[]): IYMaxBottomTree => {
         const count = rectIndices.length;

@@ -136,7 +136,7 @@ async function readJson(filePath, label) {
     try {
         return JSON.parse(await readFile(filePath, 'utf8'));
     } catch (error) {
-        throw new Error(`Could not parse ${label} ${filePath}: ${getCliErrorMessage(error)}`);
+        throw new Error(`Could not parse ${label} ${filePath}: ${getCliErrorMessage(error)}`, { cause: error });
     }
 }
 

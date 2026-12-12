@@ -30,7 +30,7 @@ interface INormalizedCropRect {
 
 interface ICreateDocumentAgentPageImageCaptureOptions {
     currentPage: Ref<number>;
-    handleGoToPage: (page: number, options?: IScrollToPageOptions) => IDocumentNavigationTicket | null | void;
+    handleGoToPage: (page: number, options?: IScrollToPageOptions) => IDocumentNavigationTicket | null | undefined;
     pdfViewerRef: Ref<IWorkspacePdfViewerAgentPageImageCapturePort | null>;
     totalPages: Ref<number>;
 }

@@ -1,5 +1,6 @@
 import type { IOcrStructuredLine, IOcrStructuredPageLayer, TOcrAffine } from '@contracts/ocrStructuredPageLayer';
 import type { TPdfOcrNormalizedBox } from '@contracts/pdfOcrTextVisibility';
+import { isRecord } from '@contracts/runtimeGuards';
 
 /**
  * Overlap thresholds for treating a candidate word box as already covered by
@@ -212,7 +213,52 @@ interface IPdfTextPageLike {
 }
 
 function isPdfTextItem(item: unknown): item is IPdfTextItemLike {
-    return typeof item === 'object' && item !== null && 'str' in item && typeof (item as { str: unknown }).str === 'string';
+    if (!isRecord(item) || typeof item.str !== 'string') {
+        return false;
+    }
+    if (item.dir !== undefined && typeof item.dir !== 'string') {
+        return false;
+    }
+    if (item.fontName !== undefined && typeof item.fontName !== 'string') {
+        return false;
+    }
+    if (item.hasEOL !== undefined && typeof item.hasEOL !== 'boolean') {
+        return false;
+    }
+    if (item.width !== undefined && typeof item.width !== 'number') {
+        return false;
+    }
+    if (item.height !== undefined && typeof item.height !== 'number') {
+        return false;
+    }
+    if (item.transform !== undefined && (!Array.isArray(item.transform) || !item.transform.every((value) => typeof value === 'number'))) {
+        return false;
+    }
+    return true;
+}
+
+function readAffineTransform(value: readonly number[] | undefined): readonly [number, number, number, number, number, number] | undefined {
+    if (!Array.isArray(value) || value.length < 6) {
+        return undefined;
+    }
+    const [a, b, c, d, e, f] = value;
+    if (
+        typeof a !== 'number' ||
+        typeof b !== 'number' ||
+        typeof c !== 'number' ||
+        typeof d !== 'number' ||
+        typeof e !== 'number' ||
+        typeof f !== 'number' ||
+        !Number.isFinite(a) ||
+        !Number.isFinite(b) ||
+        !Number.isFinite(c) ||
+        !Number.isFinite(d) ||
+        !Number.isFinite(e) ||
+        !Number.isFinite(f)
+    ) {
+        return undefined;
+    }
+    return [a, b, c, d, e, f];
 }
 
 function finitePositive(value: number | undefined): number | undefined {
@@ -255,10 +301,11 @@ export async function extractPdfPageTextAndBoxes(page: IPdfTextPageLike): Promis
             continue;
         }
         parts.push(`${item.str}${item.hasEOL ? '\n' : ''}`);
-        if (boxes === undefined || item.str.trim().length === 0 || !item.transform || item.transform.length < 6) {
+        const itemTransform = readAffineTransform(item.transform);
+        if (boxes === undefined || item.str.trim().length === 0 || itemTransform === undefined) {
             continue;
         }
-        const [ta, tb, tc, td, te, tf] = item.transform as [number, number, number, number, number, number];
+        const [ta, tb, tc, td, te, tf] = itemTransform;
         const sx = Math.hypot(ta, tb);
         const sy = Math.hypot(tc, td);
         const style = item.fontName !== undefined ? content.styles?.[item.fontName] : undefined;
