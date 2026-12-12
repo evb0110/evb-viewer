@@ -2,11 +2,13 @@ import {mkdtemp, rm, stat, writeFile} from 'node:fs/promises';
 import {join} from 'path';
 import {range} from 'es-toolkit/math';
 import {getPdfPageCount} from '@electron/pdf/pdfPageCount';
+import {createPdfDerivedView, type IPdfDerivedView} from '@electron/pdf/pdfDerivedView';
 import {createPdfPageSizeStore, type IPdfPageSize, type IPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
 import {normalizeExtractedPageText} from '@pdf-core/pdfSearchAlgorithms';
 import {openPdfPageTextVisibilitySession, type TOcrPdfTextVisibilityAnalysis} from '@electron/pdf/inspectPdfPageTextVisibility';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
 import {isStaleRevisionError} from '@contracts/documentMutationErrors';
+import {hasNativeErrorCode} from '@contracts/nativeErrors';
 import type {IPdfOcrPageTextVisibility, TPdfOcrNormalizedBox} from '@contracts/pdfOcrTextVisibility';
 import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
 import {getAppTempDir} from '@electron/utils/appTempDir';
@@ -33,7 +35,7 @@ import {
     type IAuthorizedPdfTextExtractReader,
 } from '@electron/features/search/pdfTextWorkerProtocol';
 import {streamItems} from '@electron/features/search/streamItems';
-import {mainJobBroker} from '@electron/resources/jobBroker';
+import {mainJobBroker, type TTerminationProofSink} from '@electron/resources/jobBroker';
 import type {IPageText} from '@electron/features/search/pageText';
 import {formatExistingTextProbeFailure} from '@ocr-core/ocrPageSelection';
 import {readOcrLayerLayout} from '@ocr-core/readOcrLayerLayout';
@@ -197,6 +199,7 @@ interface IStreamPdfWorkerPageTextsOptions {
     maxBufferedBytes?: number | undefined;
     /** Optional source witness validator run before starting, while streaming pages, and after each lane. */
     assertSource?: (() => Promise<void>) | undefined;
+    onTerminationProof?: TTerminationProofSink;
     /** Optional predicate checked before starting a continuation lane after a verified batch finishes. */
     shouldContinueAfterBatch?: (() => boolean) | undefined;
 }
@@ -493,6 +496,12 @@ export function streamPdfWorkerPageTexts(
                                     },
                                 },
                                 {signal: batchSignal},
+                            );
+                            options.onTerminationProof?.(
+                                lane.exitProof.then(
+                                    () => true,
+                                    () => false,
+                                ),
                             );
                             let rawResult: unknown;
                             try {
@@ -862,6 +871,39 @@ async function* streamPdfPageTextWindows(
         return {page, exceeded: false};
     };
     const assertSource = pinnedAssertSource ?? (await createPdfSourceWitness(pdfPath));
+    // Working copies are normally decrypted at open. Direct path reads can
+    // encounter an encrypted original, before the worker emits any pages.
+    let decrypted: IPdfDerivedView | undefined;
+    async function* readWorkerPages(rangeInput: IPdfPageRange, options: IStreamPdfWorkerPageTextsOptions) {
+        if (!decrypted) {
+            try {
+                yield* streamPdfWorkerPageTexts(pdfPath, rangeInput, signal, {...options, assertSource});
+                return;
+            } catch (error) {
+                if (
+                    maxReportedProgressPage > 0 ||
+                    !hasNativeErrorCode(error) ||
+                    error.code !== 'encrypted' ||
+                    getUnprovenNativeTerminationDetail(error) !== undefined
+                ) {
+                    throw error;
+                }
+                decrypted = await createPdfDerivedView({
+                    kind: 'decrypt-empty-password',
+                    sourcePath: pdfPath,
+                    assertRevisionCurrent: assertSource,
+                    ownerId: 'pdf-text',
+                    priority,
+                    ...(signal ? {signal} : {}),
+                });
+            }
+        }
+        yield* streamPdfWorkerPageTexts(decrypted.path, rangeInput, signal, {
+            ...options,
+            assertSource: decrypted.assertCurrent,
+            onTerminationProof: decrypted.trackConsumerTerminationProof,
+        });
+    }
     const groups = partitionVisibilityGroups(windows);
     const groupPagesByIndex = groups.map((groupWindows) =>
         groupWindows.flatMap((window) => (window.pages ? [...window.pages] : range(window.firstPage, window.lastPage + 1))),
@@ -1036,20 +1078,17 @@ async function* streamPdfPageTextWindows(
             let emittedFromWorker = 0;
             let stoppedOverBudget = false;
             let deferredOverBudgetPage: IPageText | null = null;
-            for await (const page of streamPdfWorkerPageTexts(
-                pdfPath,
+            for await (const page of readWorkerPages(
                 {
                     firstPage: firstUndecodedPage,
                     lastPage: undecodedPages.at(-1)!,
                 },
-                signal,
                 {
                     purpose,
                     priority,
                     ...(useSparsePageNumbers ? {pageNumbers: undecodedPages} : {}),
                     ...(maxPageBytes === undefined ? {} : {maxPageBytes}),
                     ...(remainingTotalTextBytes === undefined ? {} : {maxTotalTextBytes: remainingTotalTextBytes}),
-                    assertSource,
                     shouldContinueAfterBatch: () => deferredOverBudgetPage === null,
                 },
             )) {
@@ -1130,6 +1169,7 @@ async function* streamPdfPageTextWindows(
         // completed or canceled search never stalls behind an unrelated
         // long-running page operation on the worker that held the session.
         void visibilitySession.close().catch(() => undefined);
+        await decrypted?.dispose();
     }
 }
 
