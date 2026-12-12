@@ -71,6 +71,7 @@ export const OPERATION_CODES = {
     sha256SourceFile: 51,
     readPageDisplayList: 52,
     decodePageImageFile: 53,
+    readViewerData: 54,
 } as const;
 
 export const REQUEST_HEADER = {

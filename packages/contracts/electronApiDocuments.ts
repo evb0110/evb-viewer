@@ -46,8 +46,10 @@ import type {
     IPdfPageDisplayListOptions as TPlatformPdfPageDisplayListOptions,
     IPdfPageDisplayListResult as TPlatformPdfPageDisplayListResult,
     IPdfPageImageOptions as TPlatformPdfPageImageOptions,
+    IPdfViewerDataOptions as TPlatformPdfViewerDataOptions,
 } from '@contracts/documentsPlatformFeatureNativePageSchemas';
 import type {TPdfPageImageResult} from '@contracts/pdfPageImage';
+import type {TPdfViewerData} from '@contracts/pdfViewerData';
 import type {IPdfDataPrintOptions, IPdfNativePrintDialogOpenedEvent, IPdfPathPrintOptions} from '@contracts/pdfPathPrintOptions';
 import type {IPdfPathValidationOptions as TPlatformPdfPathValidationOptions} from '@contracts/pdfValidationPathArgs';
 import type {IPdfNativeStagedCommitOptions, IPdfSaveAsOptions, IPdfSerializedSaveOptions} from '@contracts/documentsPersistenceSchemas';
@@ -88,6 +90,8 @@ export type {
     IPdfPageDisplayListResult,
     IPdfPageImageOptions,
     IPdfPageImageOptionsWire,
+    IPdfViewerDataOptions,
+    IPdfViewerDataOptionsWire,
 } from '@contracts/documentsPlatformFeatureNativePageSchemas';
 export type {TPdfPageImageRequest, TPdfPageImageResult} from '@contracts/pdfPageImage';
 export type {IPdfDataPrintOptions, IPdfNativePrintDialogOpenedEvent, IPdfPathPrintOptions} from '@contracts/pdfPathPrintOptions';
@@ -639,6 +643,7 @@ export interface IDocumentsFileCapability {
     getPdfNativePageSizes?: IPdfNativePageSizesCapability;
     getPdfPageDisplayList: IPdfPageDisplayListCapability;
     getPdfPageImage: IPdfPageImageCapability;
+    getPdfViewerData: (path: TDocumentRef, options: TPlatformPdfViewerDataOptions) => Promise<TPdfViewerData>;
     getDocumentRevision: (path: TDocumentRef) => Promise<IDocumentRevisionInfo>;
     analyzePdfConformance: (path: TDocumentRef, options?: IPdfConformanceAnalysisOptions) => Promise<IPdfConformanceProfile>;
     printPdfData: (
@@ -875,6 +880,7 @@ export interface IDocumentsReadCapability extends Pick<
     | 'getPdfNativePageSizes'
     | 'getPdfPageDisplayList'
     | 'getPdfPageImage'
+    | 'getPdfViewerData'
     | 'getDocumentRevision'
     | 'onDocumentRevisionChanged'
 > {}

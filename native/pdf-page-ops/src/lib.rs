@@ -3,6 +3,7 @@ mod mrc_geometry_tests;
 mod page_sizes;
 mod scan_cleanup_pdf;
 mod viewer_paths;
+mod viewer_text;
 
 use evb_native_support::{bounded_io::deserialize_bounded_vec, NativeError, NativeErrorCode};
 use lopdf::dictionary;

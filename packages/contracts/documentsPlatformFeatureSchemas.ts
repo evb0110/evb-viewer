@@ -28,8 +28,10 @@ import {
     PDF_PAGE_DISPLAY_LIST_OPTIONS_SCHEMA,
     PDF_PAGE_DISPLAY_LIST_RESULT_SCHEMA,
     PDF_PAGE_IMAGE_OPTIONS_SCHEMA,
+    PDF_VIEWER_DATA_OPTIONS_SCHEMA,
 } from '@contracts/documentsPlatformFeatureNativePageSchemas';
 import {PDF_PAGE_IMAGE_RESULT_SCHEMA} from '@contracts/pdfPageImage';
+import {PDF_VIEWER_DATA_SCHEMA} from '@contracts/pdfViewerData';
 import {
     normalizePdfNativeAnnotationIdentityBindings,
     normalizePdfNativeModifiedAt,
@@ -598,6 +600,8 @@ const openingGeometryResult = v.nullable(PDF_OPENING_GEOMETRY_SCHEMA);
 const pageSizesResult = PDF_NATIVE_PAGE_GEOMETRY_SCHEMA;
 const pageDisplayListResult = PDF_PAGE_DISPLAY_LIST_RESULT_SCHEMA;
 const pageImageResult = PDF_PAGE_IMAGE_RESULT_SCHEMA;
+const viewerDataArgs = v.strictTuple([documentRefSchema, PDF_VIEWER_DATA_OPTIONS_SCHEMA]);
+const viewerDataResult = PDF_VIEWER_DATA_SCHEMA;
 const managedHandleResult = MANAGED_TEMP_FILE_HANDLE_SCHEMA;
 const fileStatResult = FILE_STAT_RESULT_SCHEMA;
 const booleanResult = v.boolean();
@@ -658,6 +662,8 @@ export {
     pageDisplayListResult,
     pageImageArgs,
     pageImageResult,
+    viewerDataArgs,
+    viewerDataResult,
     pageSizesArgs,
     pageSizesResult,
     pathArgs,

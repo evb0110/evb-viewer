@@ -173,6 +173,7 @@ const schemaArgsExamples: Readonly<Record<string, unknown[]>> = {
         },
     ],
     'file:readText': ['/tmp/fixture.pdf'],
+    'pdf:viewerData': ['/tmp/fixture.pdf', {expectedDocumentRevisionToken: 'drt1:fixture', query: {kind: 'document'}}],
     'document:revision:get': ['/tmp/fixture.pdf'],
     'dialog:savePdfDialog': ['fixture.pdf'],
     'dialog:savePdfAs': ['/tmp/fixture.pdf', {}],

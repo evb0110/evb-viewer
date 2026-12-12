@@ -17,6 +17,7 @@ import {isRecord, isSafeWorkerRequestId} from '@contracts/runtimeGuards';
 import {PDF_OCR_TEXT_VISIBILITY_REPORT_SCHEMA, PDF_OCR_TEXT_VISIBILITY_WORKER_REQUEST_SCHEMA} from '@contracts/pdfOcrTextVisibility';
 import {PDF_PAGE_DISPLAY_LIST_SCHEMA} from '@contracts/pdfPageDisplayList';
 import {PDF_PAGE_IMAGE_REQUEST_SCHEMA, PDF_PAGE_IMAGE_RESULT_SCHEMA} from '@contracts/pdfPageImage';
+import {PDF_VIEWER_DATA_SCHEMA, PDF_VIEWER_QUERY_SCHEMA} from '@contracts/pdfViewerData';
 import {
     CLASSIFY_PAGE_IMAGES_REPORT_SCHEMA,
     INSPECT_PDF_OPTIMIZE_REPORT_SCHEMA,
@@ -295,6 +296,11 @@ const workerRequestPayloadSchemas = {
     decodePageImage: v.strictObject({
         source: v.instance(Blob),
         request: PDF_PAGE_IMAGE_REQUEST_SCHEMA,
+    }),
+    /** One viewer metadata or text query, read from `source` by range (`readViewerData`). */
+    readViewerData: v.strictObject({
+        source: v.instance(Blob),
+        query: PDF_VIEWER_QUERY_SCHEMA,
     }),
     /** Reads and incremental passes take their document as a Blob the engine reads by range. */
     readPageSizes: blobSourceSchema,
@@ -603,6 +609,7 @@ const workerResultSchemas = {
     readPageSizes: v.union([pageSizesTableSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     readPageDisplayList: v.union([readPageDisplayListResultSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     decodePageImage: v.union([PDF_PAGE_IMAGE_RESULT_SCHEMA, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
+    readViewerData: v.union([PDF_VIEWER_DATA_SCHEMA, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     appendAdmission: v.union([PDF_APPEND_ADMISSION_SCHEMA, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     repairPageTree: v.union([pageMutationResultSchema, BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA]),
     parseAnnotations: annotationParseResultSchema,

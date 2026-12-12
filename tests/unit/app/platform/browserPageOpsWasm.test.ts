@@ -22,6 +22,7 @@ import {
 import {beforeEach, describe, expect, it, vi} from 'vitest';
 import * as v from 'valibot';
 import type {IPageGeometry} from '@contracts/shared';
+import type {TPdfViewerQuery} from '@contracts/pdfViewerData';
 import {PDF_BOOKMARK_RECOVERY_ENTRY_SCHEMA} from '@contracts/pdfBookmarkEntry';
 import {isBrowserPageOpsWasmFailure, type IPageMutationWorkerResult} from '@contracts/browserPageOpsWorker';
 import type {IBrowserPageOpsWasmFailure} from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
@@ -512,6 +513,139 @@ describe('browser page-ops WASM fast path', () => {
         await expect(read(9)).resolves.toEqual(painted([12, 20, 100, 30]));
         expect(source.log.wholeReads).toBe(0);
         expect(source.log.slices.length).toBeGreaterThan(0);
+    });
+
+    it('reads page references, inherited geometry, labels and named destinations by range', async () => {
+        const document = await PDFDocument.create();
+        const {context, catalog} = document;
+        document.addPage();
+        const second = document.addPage([200, 100]);
+        second.setCropBox(10, 20, 130, 40);
+        second.setRotation(degrees(90));
+        second.node.set(PDFName.of('UserUnit'), PDFNumber.of(2));
+        catalog.set(PDFName.of('PageLabels'), context.obj({Nums: [0, {S: 'r', P: PDFString.of('front-')}, 1, {S: 'D', St: 7}]}));
+        const key = PDFHexString.fromText('עמוד');
+        const leaf = context.register(context.obj({Names: [key, {D: [second.ref, 'XYZ', null, 45, 1.25]}]}));
+        catalog.set(PDFName.of('Names'), context.obj({Dests: {Kids: [leaf]}}));
+        const source = rangeBlob(await document.save());
+        const wasm = await loadRangeWasmRunner();
+        const query = (query: TPdfViewerQuery) => wasm.run('readViewerData', {source, query});
+        const ref = {num: second.ref.objectNumber, gen: second.ref.generationNumber};
+        await expect(query({kind: 'document'})).resolves.toEqual({kind: 'document', pageCount: 2, hasLabels: true, hasDestinations: true});
+        await expect(query({kind: 'page', pageNumber: 2})).resolves.toEqual({
+            kind: 'page',
+            pageNumber: 2,
+            ref,
+            view: [10, 20, 140, 60],
+            rotation: 90,
+            userUnit: 2,
+            hasAnnotations: false,
+            hasStructure: false,
+        });
+        await expect(query({kind: 'labels'})).resolves.toEqual({kind: 'labels', labels: ['front-i', '7']});
+        await expect(query({kind: 'pageIndex', ref})).resolves.toEqual({kind: 'pageIndex', pageIndex: 1});
+        await expect(query({kind: 'pageIndex', ref: {...ref, gen: 5}})).resolves.toEqual({kind: 'pageIndex', pageIndex: null});
+        await expect(query({kind: 'destination', name: 'עמוד'})).resolves.toEqual({
+            kind: 'destination',
+            destination: [ref, {name: 'XYZ'}, null, 45, 1.25],
+        });
+        await expect(query({kind: 'destination', name: 'missing'})).resolves.toEqual({kind: 'destination', destination: null});
+        expect(source.log.wholeReads).toBe(0);
+    });
+
+    it('keeps marked text and its position on a page that requires annotation compositing', async () => {
+        const document = await PDFDocument.create();
+        const {context} = document;
+        const page = document.addPage([200, 100]);
+        const font = context.register(context.obj({Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica'}));
+        document.catalog.set(PDFName.of('Lang'), context.register(PDFString.of('en')));
+        page.node.set(
+            PDFName.of('Resources'),
+            context.obj({Font: {F1: font}, Properties: {Text: context.register(context.obj({MCID: 7}))}}),
+        );
+        page.node.set(
+            PDFName.of('Contents'),
+            context.register(context.flateStream('/P /Text BDC BT /F1 10 Tf 12 30 Td (Hello) Tj ET EMC')),
+        );
+        page.node.set(PDFName.of('Annots'), context.obj([context.register(context.obj({Subtype: 'Square', Rect: [10, 20, 30, 40]}))]));
+        const source = rangeBlob(await document.save());
+        const wasm = await loadRangeWasmRunner();
+        const query = (query: TPdfViewerQuery) => wasm.run('readViewerData', {source, query});
+        await expect(query({kind: 'page', pageNumber: 1})).resolves.toMatchObject({hasAnnotations: true});
+        await expect(query({kind: 'text', pageNumber: 1, options: {includeMarkedContent: true}})).resolves.toMatchObject({
+            kind: 'text',
+            content: {
+                lang: 'en',
+                items: [
+                    {type: 'beginMarkedContentProps', id: `p${page.ref.objectNumber}R_mc7`},
+                    {str: 'Hello', transform: [10, 0, 0, 10, 12, 30]},
+                    {type: 'endMarkedContent'},
+                ],
+            },
+        });
+        await expect(query({kind: 'text', pageNumber: 1, options: {includeAnnotationText: true}})).resolves.toEqual({kind: 'unsupported'});
+        expect(source.log.wholeReads).toBe(0);
+    });
+
+    it('uses the same compact references for native page structure and extracted marked text', async () => {
+        const source = rangeBlob(new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/pdf-text/tagged-prose-table.pdf'))));
+        const wasm = await loadRangeWasmRunner();
+        const tree = await wasm.run('readViewerData', {source, query: {kind: 'structure', pageNumber: 1}});
+        const text = await wasm.run('readViewerData', {
+            source,
+            query: {kind: 'text', pageNumber: 1, options: {includeMarkedContent: true}},
+        });
+        expect(tree).toMatchObject({kind: 'structure', tree: {role: 'Root', children: [{role: 'Table'}]}});
+        expect(text).toMatchObject({kind: 'text'});
+        const owned = Array.from(JSON.stringify(tree).matchAll(/"id":"(p\d+R\d*_mc\d+)"/gu), (match) => match[1]);
+        const marked = Array.from(JSON.stringify(text).matchAll(/"id":"(p\d+R\d*_mc\d+)"/gu), (match) => match[1]);
+        expect(owned).toEqual(Array.from({length: 24}, (_, index) => `p5R_mc${index}`));
+        expect(marked).toEqual(expect.arrayContaining(owned));
+        expect(source.log.wholeReads).toBe(0);
+    });
+
+    it('reads a real annotation link, rejects active actions and keeps appearances out of the metadata response', async () => {
+        const source = rangeBlob(
+            new Uint8Array(
+                await readFile(join(process.cwd(), 'tests/fixtures/electron/interop/synthetic-annotation-interoperability.pdf')),
+            ),
+        );
+        const wasm = await loadRangeWasmRunner();
+        await expect(
+            wasm.run('readViewerData', {source, query: {kind: 'annotations', pageNumber: 1, intent: 'display'}}),
+        ).resolves.toMatchObject({
+            kind: 'annotations',
+            annotations: expect.arrayContaining([
+                expect.objectContaining({
+                    id: '23R',
+                    subtype: 'Link',
+                    url: 'https://example.com/evb-interop-corpus',
+                    rect: [390, 680, 540, 705],
+                    hasAppearance: false,
+                }),
+            ]),
+        });
+        expect(source.log.wholeReads).toBe(0);
+        const doc = await PDFDocument.create();
+        const page = doc.addPage([200, 100]);
+        page.node.set(
+            PDFName.of('Annots'),
+            doc.context.obj([
+                doc.context.register(
+                    doc.context.obj({
+                        Subtype: 'Link',
+                        Rect: [1, 1, 30, 30],
+                        A: {S: 'JavaScript', JS: PDFString.of('app.alert(1)')},
+                    }),
+                ),
+            ]),
+        );
+        const result = await wasm.run('readViewerData', {
+            source: rangeBlob(await doc.save()),
+            query: {kind: 'annotations', pageNumber: 1, intent: 'any'},
+        });
+        expect(result).toMatchObject({kind: 'annotations'});
+        expect(JSON.stringify(result)).not.toMatch(/JavaScript|alert|action|url/u);
     });
 
     it('reuses glyph outlines and advances over invisible text and TJ adjustments', async () => {

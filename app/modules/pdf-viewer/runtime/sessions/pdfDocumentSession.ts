@@ -941,7 +941,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
             }
             sourceLoader.setLifecycleKey(lifecycleKey);
             const nativeGeometryRead = loadOptions?.preservePageMetrics !== true && isPathPdfSource(src) ? readGeometry() : null;
-            const document = await sourceLoader.open(src, version);
+            const document = await sourceLoader.open(src, version, path && revision ? {path, revision} : undefined);
             if (!document) {
                 return null;
             }

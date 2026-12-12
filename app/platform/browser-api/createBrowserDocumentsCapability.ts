@@ -460,6 +460,8 @@ export function createBrowserDocumentsCapability(options: ICreateBrowserDocument
             ),
         getPdfPageImage: (path, pageImageOptions) =>
             withAbortableFileCapability(pageImageOptions?.signal, (capability) => capability.getPdfPageImage(path, pageImageOptions)),
+        getPdfViewerData: (path, viewerDataOptions) =>
+            withAbortableFileCapability(viewerDataOptions?.signal, (capability) => capability.getPdfViewerData(path, viewerDataOptions)),
         releaseManagedTempFileHandle: (leaseId) => withFileCapability((capability) => capability.releaseManagedTempFileHandle!(leaseId)),
         cloneStagedPdfNativeMutationToWorkingCopy: (stagedOutput, originalPath) =>
             withFileCapability((capability) => capability.cloneStagedPdfNativeMutationToWorkingCopy!(stagedOutput, originalPath)),

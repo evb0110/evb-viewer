@@ -572,6 +572,55 @@ describe('browser worker request parsers', () => {
         ]) {
             expect(v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.decodePageImage, malformedResult).success).toBe(false);
         }
+        const validViewerDataRequest = {
+            id: 185,
+            type: 'readViewerData' as const,
+            payload: {
+                source: catalogSource,
+                query: {kind: 'page' as const, pageNumber: 2},
+            },
+        };
+        expect(parseBrowserPageOpsWorkerRequest(validViewerDataRequest)).toEqual(validViewerDataRequest);
+        for (const badPayload of [
+            {data, query: {kind: 'document'}},
+            {source: data, query: {kind: 'document'}},
+            {source: catalogSource, query: {kind: 'page', pageNumber: 0}},
+            {source: catalogSource, query: {kind: 'unknown'}},
+            {source: catalogSource, query: {kind: 'document', extra: true}},
+            {source: catalogSource, query: {kind: 'document'}, extra: true},
+        ]) {
+            expect(
+                parseBrowserPageOpsWorkerRequest({
+                    id: 186,
+                    type: 'readViewerData',
+                    payload: badPayload,
+                }),
+            ).toBeNull();
+        }
+        expect(v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readViewerData, {kind: 'unsupported'}).success).toBe(true);
+        expect(
+            v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readViewerData, {
+                kind: 'document',
+                pageCount: 3,
+                hasLabels: false,
+                hasDestinations: true,
+            }).success,
+        ).toBe(true);
+        expect(
+            v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readViewerData, {
+                status: 'failed',
+                error: {code: 'too-large', message: 'viewer data exceeded budget'},
+            }).success,
+        ).toBe(true);
+        for (const malformedResult of [
+            null,
+            [],
+            {},
+            {kind: 'document', pageCount: 0, hasLabels: false, hasDestinations: false},
+            {kind: 'unsupported', extra: true},
+        ]) {
+            expect(v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS.readViewerData, malformedResult).success).toBe(false);
+        }
         const source = new Blob([data]);
         const merge = {
             id: 11,

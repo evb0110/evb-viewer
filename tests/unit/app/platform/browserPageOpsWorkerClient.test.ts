@@ -1167,4 +1167,90 @@ describe('browserPageOpsWorkerClient', () => {
         ).rejects.toBeInstanceOf(BrowserPageOpsWorkerUnavailableError);
         expect(wholeRead).not.toHaveBeenCalled();
     });
+
+    it('posts readViewerData source by reference, validates matching/unsupported/failure replies, and rejects malformed or mismatched payloads', async () => {
+        wasmJobTelemetryRing.clear();
+        FakeWorker.autoRespond = false;
+        const source = new Blob([Uint8Array.of(0x25, 0x50, 0x44, 0x46)]);
+        const query = {kind: 'page' as const, pageNumber: 3};
+        const pageReply = {
+            kind: 'page' as const,
+            pageNumber: 3,
+            ref: {num: 9, gen: 0},
+            view: [0, 0, 612, 792] as [number, number, number, number],
+            rotation: 0 as const,
+            userUnit: 1,
+            hasAnnotations: false,
+            hasStructure: false,
+        };
+
+        for (const reply of [
+            pageReply,
+            {kind: 'unsupported' as const},
+            {status: 'failed' as const, error: {code: 'too-large', message: 'viewer data exceeds budget'}},
+        ]) {
+            const pending = runBrowserPageOpsWorkerRequest('readViewerData', {source, query});
+            await vi.advanceTimersByTimeAsync(0);
+            const worker = FakeWorker.lastInstance!;
+            const posted = worker.postMessageCalls.at(-1)!;
+            expect(posted.transfer).toEqual([]);
+            expect(posted.message).toMatchObject({
+                type: 'readViewerData',
+                payload: {query},
+            });
+            expect((posted.message as {payload: {source: unknown}}).payload.source).toBeInstanceOf(Blob);
+            worker.dispatchMessage({
+                id: workerRequestId(worker),
+                type: 'readViewerData',
+                ok: true,
+                data: reply,
+            });
+            await expect(pending).resolves.toEqual(reply);
+        }
+
+        expect(FakeWorker.instances).toHaveLength(1);
+        expect(wasmJobTelemetryRing.snapshot().map((entry) => entry.outcome)).toEqual(['ok', 'ok', 'native-error']);
+
+        for (const invalid of [null, {}, {kind: 'labels', labels: null}, {...pageReply, pageNumber: 4}, {kind: 'unsupported', extra: 1}]) {
+            const pending = runBrowserPageOpsWorkerRequest('readViewerData', {source, query});
+            await vi.advanceTimersByTimeAsync(0);
+            const worker = FakeWorker.lastInstance!;
+            worker.dispatchMessage({
+                id: workerRequestId(worker),
+                type: 'readViewerData',
+                ok: true,
+                data: invalid,
+            });
+            await expect(pending).rejects.toThrow('Browser worker returned an invalid result');
+        }
+    });
+
+    it('honors readViewerData cancellation and refuses main-thread fallback when workers are unavailable', async () => {
+        FakeWorker.autoRespond = false;
+        const source = new Blob([Uint8Array.of(1, 2, 3)]);
+        const preAborted = new AbortController();
+        const preAbortReason = new Error('page changed before viewer data dispatch');
+        preAborted.abort(preAbortReason);
+        await expect(
+            runBrowserPageOpsWorkerRequest('readViewerData', {source, query: {kind: 'document'}}, {signal: preAborted.signal}),
+        ).rejects.toBe(preAbortReason);
+        expect(FakeWorker.instances).toHaveLength(0);
+
+        const controller = new AbortController();
+        const pending = runBrowserPageOpsWorkerRequest('readViewerData', {source, query: {kind: 'document'}}, {signal: controller.signal});
+        await vi.advanceTimersByTimeAsync(0);
+        const worker = FakeWorker.lastInstance!;
+        const cancelReason = new Error('navigation canceled viewer data');
+        controller.abort(cancelReason);
+        await expect(pending).rejects.toBe(cancelReason);
+        expect(worker.terminated).toBe(true);
+
+        vi.stubGlobal('Worker', undefined);
+        const wholeRead = vi.fn(() => Promise.reject(new Error('must never read document whole')));
+        const trackedSource = Object.assign(new Blob([Uint8Array.of(1, 2, 3, 4)]), {arrayBuffer: wholeRead});
+        await expect(
+            runBrowserPageOpsWorkerRequest('readViewerData', {source: trackedSource, query: {kind: 'document'}}),
+        ).rejects.toBeInstanceOf(BrowserPageOpsWorkerUnavailableError);
+        expect(wholeRead).not.toHaveBeenCalled();
+    });
 });

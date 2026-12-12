@@ -20,6 +20,7 @@ import type {TPdfAppendAdmission} from '@contracts/pdfAppendAdmission';
 import type {PDF_OCR_TEXT_VISIBILITY_REPORT_SCHEMA} from '@contracts/pdfOcrTextVisibility';
 import type {TPdfPageDisplayList} from '@contracts/pdfPageDisplayList';
 import type {TPdfPageImageRequest, TPdfPageImageResult} from '@contracts/pdfPageImage';
+import type {TPdfViewerData, TPdfViewerQuery} from '@contracts/pdfViewerData';
 import type {
     IPdfConformanceFactsWire,
     IPdfPrintLayoutReportWire,
@@ -136,6 +137,7 @@ export interface IDesktopPageOpsRequestMap {
     pageGeometry: IInput & {pageNumber: number};
     readPageDisplayList: IInput & {pageNumber: number};
     decodePageImage: IInput & {request: TPdfPageImageRequest};
+    readViewerData: IInput & {query: TPdfViewerQuery};
     readCatalog: IInput;
     /** A bounded bookmark mutation chunk whose targets the catalog reader resolves. */
     readCatalogWithMutations: IInput & {mutations: TDesktopPageOpsMutations};
@@ -233,6 +235,7 @@ export interface IDesktopPageOpsReplyMap {
     pageGeometry: IPageGeometry;
     readPageDisplayList: {commands: TPdfPageDisplayList | null};
     decodePageImage: TPdfPageImageResult;
+    readViewerData: TPdfViewerData;
     /** The catalog record; callers keep only the parts they read. */
     readCatalog: Readonly<Record<string, unknown>>;
     /** The resolved metadata snapshot; callers decode it with their own untitled label. */

@@ -33,6 +33,7 @@ pub enum FileOperation {
     RenderScanCleanupRasterFile,
     ReadPageDisplayList,
     DecodePageImageFile,
+    ReadViewerData,
     ExtractMrcDecodedFile,
     GetPageGeometry,
     ParseAnnotations,
@@ -77,6 +78,7 @@ impl TryFrom<u32> for FileOperation {
             OP_EXTRACT_MRC_LAYER_FILE => Self::ExtractMrcLayerFile,
             OP_READ_PAGE_DISPLAY_LIST => Self::ReadPageDisplayList,
             OP_DECODE_PAGE_IMAGE_FILE => Self::DecodePageImageFile,
+            OP_READ_VIEWER_DATA => Self::ReadViewerData,
             OP_RENDER_SCAN_CLEANUP_RASTER_FILE => Self::RenderScanCleanupRasterFile,
             OP_EXTRACT_MRC_DECODED_FILE => Self::ExtractMrcDecodedFile,
             OP_GET_PAGE_GEOMETRY => Self::GetPageGeometry,
@@ -290,6 +292,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             | ReadPageSizes
             | AppendAdmission
             | ReadPageDisplayList
+            | ReadViewerData
             | InspectScanCleanupPdfFile
             | ClassifyPageImages
             | InspectPdfOptimize
@@ -363,6 +366,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 OcrTextVisibility | InspectScanCleanupPdfFile => true,
                 ClassifyPageImages => tail.is_empty(),
                 ReadCatalog => pages.is_empty(),
+                ReadViewerData => after_page == 0 && pages.is_empty() && !tail.is_empty(),
                 GetPageGeometry => pages.len() == 1 && tail.is_empty(),
                 ReadPageDisplayList => {
                     after_page == 0 && pages.len() == 1 && pages[0] != 0 && tail.is_empty()
@@ -374,6 +378,10 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         }
         let len = self.source_len(0)?;
         match operation {
+            ReadViewerData => encode_bytes(
+                RESPONSE_JSON,
+                crate::pdf_source::read_viewer_data(self.source(0), len, tail)?,
+            ),
             ReadPageDisplayList => {
                 let (pdf, id) = crate::load_viewer_page_source(self.source(0), len, pages[0])?;
                 let data = crate::scan_cleanup_pdf::viewer::viewer_program(&pdf, id)?;

@@ -261,6 +261,7 @@ async function handleRequest(request: TBrowserPageOpsWorkerRequest, observeIdent
         case 'readPageCropStatuses':
         case 'readPageDisplayList':
         case 'decodePageImage':
+        case 'readViewerData':
         case 'appendAdmission':
         case 'ocrTextVisibility':
         case 'classifyPageImages':

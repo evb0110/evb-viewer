@@ -336,4 +336,49 @@ describe('browserPlatformApi lazy capability loading', () => {
             request,
         });
     });
+
+    it('forwards getPdfViewerData lazily and rejects pre-aborted signals without loading file capability', async () => {
+        const getPdfViewerData = vi.fn().mockResolvedValue({kind: 'document', pageCount: 2, hasLabels: false, hasDestinations: false});
+        const createFileCapability = vi.fn(() => ({getPdfViewerData}));
+        vi.doMock('@app/platform/browser-api/createBrowserDocumentsFileCapability', () => ({
+            createBrowserCombinedPdfFromPaths: vi.fn(),
+            createBrowserDocumentsFileCapability: createFileCapability,
+        }));
+
+        const {browserPlatformApi} = await import('@app/platform/browserPlatformApi');
+        const docRef = requireDocumentRef('browser://documents/a/viewer.pdf');
+        const token = requireDocumentRevisionToken('drt1:lazy-viewer');
+        const query = {kind: 'document' as const};
+        const callGetPdfViewerData = (
+            browserPlatformApi.documentFiles as unknown as {
+                getPdfViewerData: (
+                    path: typeof docRef,
+                    options: {expectedDocumentRevisionToken: typeof token; query: typeof query; signal?: AbortSignal},
+                ) => Promise<unknown>;
+            }
+        ).getPdfViewerData;
+
+        const preAborted = new AbortController();
+        preAborted.abort();
+        await expect(
+            callGetPdfViewerData(docRef, {
+                expectedDocumentRevisionToken: token,
+                query,
+                signal: preAborted.signal,
+            }),
+        ).rejects.toMatchObject({name: 'AbortError'});
+        expect(createFileCapability).not.toHaveBeenCalled();
+
+        await expect(
+            callGetPdfViewerData(docRef, {
+                expectedDocumentRevisionToken: token,
+                query,
+            }),
+        ).resolves.toEqual({kind: 'document', pageCount: 2, hasLabels: false, hasDestinations: false});
+        expect(createFileCapability).toHaveBeenCalledOnce();
+        expect(getPdfViewerData).toHaveBeenCalledWith(docRef, {
+            expectedDocumentRevisionToken: token,
+            query,
+        });
+    });
 });

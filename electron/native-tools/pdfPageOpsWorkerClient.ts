@@ -17,9 +17,16 @@ import {
 import {PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS} from '@contracts/nativePdfTextBoxAppearance';
 import {PDF_PAGE_DISPLAY_LIST_SCHEMA} from '@contracts/pdfPageDisplayList';
 import {PDF_PAGE_IMAGE_MAX_PIXELS, PDF_PAGE_IMAGE_REQUEST_SCHEMA, type TPdfPageImageRequest} from '@contracts/pdfPageImage';
+import {
+    PDF_VIEWER_DATA_MAX_JSON_BYTES,
+    PDF_VIEWER_DATA_SCHEMA,
+    PDF_VIEWER_QUERY_SCHEMA,
+    type TPdfViewerQuery,
+} from '@contracts/pdfViewerData';
 import {readWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
 import {NATIVE_ERROR_CODES} from '@contracts/nativeErrors';
 import {
+    assertPdfViewerDataMatchesQuery,
     createTempSiblingPath,
     getCloneStagingDirPath,
     getDesktopPageOpsWriteTarget,
@@ -67,9 +74,9 @@ const DEFAULT_PAGE_OPS_TIMEOUT_MS = 15 * 60 * 1_000;
 const MAX_PASSWORD_CARRIER_BYTES = 64 * 1024;
 const PAGE_OPS_INLINE_REQUEST_MAX_BYTES = 64 * 1024;
 const PAGE_OPS_MAX_REQUEST_JSON_BYTES = 64 * 1024 * 1024;
-const DISPLAY_LIST_JSON_CHUNK_MAX_CHARS = 256 * 1024;
+const BOUNDED_JSON_CHUNK_MAX_CHARS = 256 * 1024;
 const DISPLAY_LIST_JSON_MAX_CHARS = PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES * 2;
-const DISPLAY_LIST_JSON_MAX_CHUNKS = Math.ceil(DISPLAY_LIST_JSON_MAX_CHARS / DISPLAY_LIST_JSON_CHUNK_MAX_CHARS);
+const VIEWER_DATA_JSON_MAX_CHARS = PDF_VIEWER_DATA_MAX_JSON_BYTES * 2;
 const PDF_PAGE_DISPLAY_LIST_RESPONSE_SCHEMA = v.nullable(PDF_PAGE_DISPLAY_LIST_SCHEMA);
 const MANAGED_SCRATCH_MARKER_FILE = '.evb-managed-scratch.json';
 
@@ -407,37 +414,44 @@ async function readStagedPageImageResult(
     }
 }
 
-function decodeDisplayListJsonChunks(rawData: unknown): IDesktopPageOpsReplyMap['readPageDisplayList'] {
+interface IBoundedJsonChunkDecodeOptions<TSchema extends v.GenericSchema> {
+    readonly requestKind: TDesktopPageOpsKind;
+    readonly field: string;
+    readonly label: string;
+    readonly maxChars: number;
+    readonly schema: TSchema;
+}
+
+function decodeBoundedJsonChunks<TSchema extends v.GenericSchema>(
+    rawData: unknown,
+    options: IBoundedJsonChunkDecodeOptions<TSchema>,
+): v.InferOutput<TSchema> {
+    const {requestKind, field, label, maxChars, schema} = options;
+    const maxChunks = Math.ceil(maxChars / BOUNDED_JSON_CHUNK_MAX_CHARS);
     if (typeof rawData !== 'object' || rawData === null || Array.isArray(rawData)) {
-        throw new PdfPageOpsNativeError('native-failure', 'evb-pdf-page-ops worker returned an invalid readPageDisplayList reply');
+        throw new PdfPageOpsNativeError('native-failure', `evb-pdf-page-ops worker returned an invalid ${requestKind} reply`);
     }
-    const chunks = (rawData as {displayListJsonChunks?: unknown}).displayListJsonChunks;
+    const chunks = Object.hasOwn(rawData, field) ? (rawData as Record<string, unknown>)[field] : undefined;
     if (!Array.isArray(chunks) || chunks.length === 0) {
-        throw new PdfPageOpsNativeError('native-failure', 'evb-pdf-page-ops worker returned an invalid readPageDisplayList reply');
+        throw new PdfPageOpsNativeError('native-failure', `evb-pdf-page-ops worker returned an invalid ${requestKind} reply`);
     }
-    if (chunks.length > DISPLAY_LIST_JSON_MAX_CHUNKS) {
-        throw new PdfPageOpsNativeError(
-            'too-large',
-            `evb-pdf-page-ops read-page-display-list reply exceeded ${DISPLAY_LIST_JSON_MAX_CHUNKS} chunks`,
-        );
+    if (chunks.length > maxChunks) {
+        throw new PdfPageOpsNativeError('too-large', `evb-pdf-page-ops ${label} reply exceeded ${maxChunks} chunks`);
     }
     let totalLength = 0;
     for (const chunk of chunks) {
         if (typeof chunk !== 'string' || chunk.length === 0) {
-            throw new PdfPageOpsNativeError('native-failure', 'evb-pdf-page-ops worker returned a malformed readPageDisplayList chunk');
+            throw new PdfPageOpsNativeError('native-failure', `evb-pdf-page-ops worker returned a malformed ${requestKind} chunk`);
         }
-        if (chunk.length > DISPLAY_LIST_JSON_CHUNK_MAX_CHARS) {
+        if (chunk.length > BOUNDED_JSON_CHUNK_MAX_CHARS) {
             throw new PdfPageOpsNativeError(
                 'too-large',
-                `evb-pdf-page-ops read-page-display-list chunk exceeded ${DISPLAY_LIST_JSON_CHUNK_MAX_CHARS} characters`,
+                `evb-pdf-page-ops ${label} chunk exceeded ${BOUNDED_JSON_CHUNK_MAX_CHARS} characters`,
             );
         }
         totalLength += chunk.length;
-        if (totalLength > DISPLAY_LIST_JSON_MAX_CHARS) {
-            throw new PdfPageOpsNativeError(
-                'too-large',
-                `evb-pdf-page-ops read-page-display-list reply exceeded ${DISPLAY_LIST_JSON_MAX_CHARS} characters`,
-            );
+        if (totalLength > maxChars) {
+            throw new PdfPageOpsNativeError('too-large', `evb-pdf-page-ops ${label} reply exceeded ${maxChars} characters`);
         }
     }
     let parsed: unknown;
@@ -446,14 +460,37 @@ function decodeDisplayListJsonChunks(rawData: unknown): IDesktopPageOpsReplyMap[
     } catch (error) {
         throw new PdfPageOpsNativeError(
             'invalid-request',
-            `evb-pdf-page-ops read-page-display-list JSON could not be decoded: ${getErrorMessage(error)}`,
+            `evb-pdf-page-ops ${label} JSON could not be decoded: ${getErrorMessage(error)}`,
         );
     }
-    const validated = v.safeParse(PDF_PAGE_DISPLAY_LIST_RESPONSE_SCHEMA, parsed, {abortEarly: true});
+    const validated = v.safeParse(schema, parsed, {abortEarly: true});
     if (!validated.success) {
-        throw new PdfPageOpsNativeError('invalid-request', 'evb-pdf-page-ops read-page-display-list JSON failed schema validation');
+        throw new PdfPageOpsNativeError('invalid-request', `evb-pdf-page-ops ${label} JSON failed schema validation`);
     }
-    return {commands: validated.output};
+    return validated.output;
+}
+
+function decodeDisplayListJsonChunks(rawData: unknown): IDesktopPageOpsReplyMap['readPageDisplayList'] {
+    return {
+        commands: decodeBoundedJsonChunks(rawData, {
+            requestKind: 'readPageDisplayList',
+            field: 'displayListJsonChunks',
+            label: 'read-page-display-list',
+            maxChars: DISPLAY_LIST_JSON_MAX_CHARS,
+            schema: PDF_PAGE_DISPLAY_LIST_RESPONSE_SCHEMA,
+        }),
+    };
+}
+
+function decodeViewerDataJsonChunks(rawData: unknown, query: TPdfViewerQuery): IDesktopPageOpsReplyMap['readViewerData'] {
+    const validated = decodeBoundedJsonChunks(rawData, {
+        requestKind: 'readViewerData',
+        field: 'viewerDataJsonChunks',
+        label: 'read-viewer-data',
+        maxChars: VIEWER_DATA_JSON_MAX_CHARS,
+        schema: PDF_VIEWER_DATA_SCHEMA,
+    });
+    return assertPdfViewerDataMatchesQuery(query, validated);
 }
 
 export interface IRunDesktopPageOpsWasmOptions extends IDesktopWasmRunOptions {
@@ -918,6 +955,10 @@ function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDeskt
                             dispatch.assertCurrent();
                             return decodeDisplayListJsonChunks(rawReplyData);
                         }
+                        if (task.request.kind === 'readViewerData') {
+                            dispatch.assertCurrent();
+                            return decodeViewerDataJsonChunks(rawReplyData, task.request.query);
+                        }
                         return rawReplyData;
                     } finally {
                         if (hasPrivateTaskScratch(rollback)) {
@@ -1015,6 +1056,12 @@ function runPageOpsJob(
             return Promise.reject(new PdfPageOpsNativeError('invalid-request', 'Invalid decode-page-image request'));
         }
         requestSnapshot = {kind: 'decodePageImage', inputPath: requestSnapshot.inputPath, request: parsed.output};
+    } else if (requestSnapshot.kind === 'readViewerData') {
+        const parsed = v.safeParse(PDF_VIEWER_QUERY_SCHEMA, requestSnapshot.query, {abortEarly: true});
+        if (!parsed.success) {
+            return Promise.reject(new PdfPageOpsNativeError('invalid-request', 'Invalid read-viewer-data query'));
+        }
+        requestSnapshot = {kind: 'readViewerData', inputPath: requestSnapshot.inputPath, query: parsed.output};
     }
     let appendExtents: IDesktopPageOpsAppendExtentsOption | undefined;
     if (options.appendExtents !== undefined) {

@@ -9,6 +9,7 @@ import {
     type IDesktopPageOpsReplyMap,
     type TDesktopPageOpsRequest,
 } from '@contracts/desktopPdfPageOps';
+import {PDF_VIEWER_DATA_MAX_JSON_BYTES} from '@contracts/pdfViewerData';
 import {AppendExtentUnsupportedError} from '@node-runtime/pdfAppendExtents';
 import {
     createPdfPageOpsWasmRunner,
@@ -26,8 +27,9 @@ import {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
 
 const MAX_PASSWORD_CARRIER_BYTES = 64 * 1024;
 const MAX_REQUEST_JSON_BYTES = 64 * 1024 * 1024;
-const DISPLAY_LIST_JSON_CHUNK_MAX_CHARS = 256 * 1024;
+const BOUNDED_JSON_CHUNK_MAX_CHARS = 256 * 1024;
 const DISPLAY_LIST_JSON_MAX_CHARS = PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES * 2;
+const VIEWER_DATA_JSON_MAX_CHARS = PDF_VIEWER_DATA_MAX_JSON_BYTES * 2;
 const QPDF_INLINE_STREAM_THRESHOLD_BYTES = 64 * 1024;
 const QPDF_DEFAULT_MAX_STDOUT_BYTES = 16 * 1024 * 1024;
 const QPDF_DEFAULT_MAX_STDERR_BYTES = 1 * 1024 * 1024;
@@ -90,17 +92,17 @@ interface IPageOpsWorkerHostOptions extends IDesktopPageOpsHostOptions {
     pageImageOutputPath?: string;
 }
 
-function encodeDisplayListJsonChunks(commands: IDesktopPageOpsReplyMap['readPageDisplayList']['commands']): string[] {
-    const serialized = JSON.stringify(commands);
-    if (serialized.length === 0 || serialized.length > DISPLAY_LIST_JSON_MAX_CHARS) {
-        throw new PdfPageOpsNativeError(
-            'too-large',
-            `evb-pdf-page-ops read-page-display-list reply exceeded ${DISPLAY_LIST_JSON_MAX_CHARS} characters`,
-        );
+function encodeBoundedJsonChunks(value: unknown, maxChars: number, label: string): string[] {
+    const serialized = JSON.stringify(value);
+    if (typeof serialized !== 'string' || serialized.length === 0) {
+        throw new PdfPageOpsNativeError('native-failure', `evb-pdf-page-ops ${label} reply could not be serialized`);
+    }
+    if (serialized.length > maxChars) {
+        throw new PdfPageOpsNativeError('too-large', `evb-pdf-page-ops ${label} reply exceeded ${maxChars} characters`);
     }
     const chunks: string[] = [];
-    for (let offset = 0; offset < serialized.length; offset += DISPLAY_LIST_JSON_CHUNK_MAX_CHARS) {
-        chunks.push(serialized.slice(offset, offset + DISPLAY_LIST_JSON_CHUNK_MAX_CHARS));
+    for (let offset = 0; offset < serialized.length; offset += BOUNDED_JSON_CHUNK_MAX_CHARS) {
+        chunks.push(serialized.slice(offset, offset + BOUNDED_JSON_CHUNK_MAX_CHARS));
     }
     return chunks;
 }
@@ -426,12 +428,27 @@ if (startupData.kind === 'page-ops-raster-capability') {
                 }
             } else if (effectiveRequest.kind === 'readPageDisplayList') {
                 const displayList = rawData as IDesktopPageOpsReplyMap['readPageDisplayList'];
-                const displayListJsonChunks = encodeDisplayListJsonChunks(displayList.commands);
+                const displayListJsonChunks = encodeBoundedJsonChunks(
+                    displayList.commands,
+                    DISPLAY_LIST_JSON_MAX_CHARS,
+                    'read-page-display-list',
+                );
                 port.postMessage({
                     id,
                     kind: effectiveRequest.kind,
                     ok: true,
                     data: {displayListJsonChunks},
+                    ...appendExtent,
+                    ...readMemory(),
+                });
+            } else if (effectiveRequest.kind === 'readViewerData') {
+                const viewerData = rawData as IDesktopPageOpsReplyMap['readViewerData'];
+                const viewerDataJsonChunks = encodeBoundedJsonChunks(viewerData, VIEWER_DATA_JSON_MAX_CHARS, 'read-viewer-data');
+                port.postMessage({
+                    id,
+                    kind: effectiveRequest.kind,
+                    ok: true,
+                    data: {viewerDataJsonChunks},
                     ...appendExtent,
                     ...readMemory(),
                 });

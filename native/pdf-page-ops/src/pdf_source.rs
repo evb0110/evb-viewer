@@ -11,7 +11,9 @@ use std::{io, rc::Rc};
 
 mod viewer;
 
-pub(crate) use viewer::{load_viewer_page_source, viewer_page_needs_appearance};
+pub(crate) use viewer::{
+    has_annotations, load_viewer_page_source, read_viewer_data, viewer_page_needs_appearance,
+};
 
 /// The largest object, cross-reference section or object stream read whole.
 const MAX_OBJECT_BYTES: usize = MAX_DECOMPRESSED_PDF_STREAM_BYTES;

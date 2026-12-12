@@ -36,7 +36,7 @@ import {BrowserLogger} from '@app/utils/browserLogger';
 import {measureDevPerf} from '@app/modules/pdf-viewer/engine/devPerf';
 import {logPdfNav} from '@app/modules/pdf-viewer/runtime/logPdfNav';
 import {guardAsync} from '@app/utils/asyncGuard';
-import {createPdfjsStructTreeLayer, type IPdfStructTreeLayer} from '@app/services/pdfjs/pdfViewerFacade';
+import {createPdfStructTreeLayer, type IPdfStructTreeLayer} from '@app/modules/pdf-viewer/runtime/rendering/createPdfStructTreeLayer';
 import {createPdfTextLayer, type IPdfTextLayer} from '@app/modules/pdf-viewer/runtime/rendering/createPdfTextLayer';
 import {isEligibleForStructTreeLinkOwnership} from '@app/modules/pdf-viewer/runtime/rendering/usePdfAnnotationLayerRenderer';
 import {PDF_PAGE_SCALE_CSS_VARS} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
@@ -839,7 +839,7 @@ export const usePdfTextLayerRenderer = (deps: {
     ) {
         const pageContainer = textLayerDiv.closest<HTMLElement>('.page_container');
         pageContainer?.querySelector<HTMLElement>('.structTree')?.remove();
-        structTreeLayer.updateTextLayer();
+        structTreeLayer.updateTextLayer(textLayerDiv);
         exposeMarkedContentNames(structTreeDom, textLayerDiv);
         const structureHost = pageContainer?.querySelector<HTMLElement>('.page_canvas__render-layer, .page_canvas');
         structureHost?.append(structTreeDom);
@@ -862,7 +862,7 @@ export const usePdfTextLayerRenderer = (deps: {
             return null;
         }
         try {
-            const structTreeLayer = await createPdfjsStructTreeLayer({
+            const structTreeLayer = createPdfStructTreeLayer({
                 page: pdfPage,
                 rawDims: viewport.rawDims,
             });

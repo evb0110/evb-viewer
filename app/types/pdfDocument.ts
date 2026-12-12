@@ -1,13 +1,14 @@
 import type {RenderParameters} from 'pdfjs-dist/types/src/display/api';
 
 /**
- * A document PDF.js opened. Its two lifecycle operations are separate:
+ * A PDF document session. Its two lifecycle operations are separate:
  * `cleanup` reclaims caches of a document that stays open and may be used
  * again, and destroying `loadingTask` disposes the document and its worker.
  * The loading task is the only disposal handle, so a caller cannot dispose a
  * document by cleaning its caches.
  */
 export interface IPdfDocument {
+    readonly destroyed?: boolean;
     readonly numPages: number;
     readonly loadingTask: IPdfLoadingTask;
     getPage(pageNumber: number): Promise<IPdfPage>;

@@ -23,8 +23,8 @@ const pdfjsStructure = vi.hoisted(() => ({
 }));
 
 // Hold structure tree delivery until released while rendering the actual text layer.
-vi.mock('@app/services/pdfjs/pdfViewerFacade', () => ({
-    createPdfjsStructTreeLayer: async (options: {page: {pageNumber: number}}) => {
+vi.mock('@app/modules/pdf-viewer/runtime/rendering/createPdfStructTreeLayer', () => ({
+    createPdfStructTreeLayer: (options: {page: {pageNumber: number}}) => {
         let resolve!: () => void;
         const promise = new Promise<void>((done) => {
             resolve = done;

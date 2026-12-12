@@ -257,6 +257,8 @@ abi! {
         // top-down straight-alpha RGBA8888 rows to the host sink. Answers
         // WRITTEN_HEADER followed by discriminated JSON (`decoded | unsupported`).
         OP_DECODE_PAGE_IMAGE_FILE = 53 => "decodePageImageFile";
+        // One range-backed source, no page array, JSON query in the tail.
+        OP_READ_VIEWER_DATA = 54 => "readViewerData";
     }
     layouts {
         REQUEST_HEADER: RequestHeader {

@@ -8,12 +8,14 @@ import type {
     IPdfPageDisplayListOptionsWire,
     IPdfPageDisplayListResult,
     IPdfPageImageOptionsWire,
+    IPdfViewerDataOptionsWire,
 } from '@contracts/electronApiDocuments';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {createStaleRevisionError} from '@contracts/documentMutationErrors';
 import {parseDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
 import {getUnprovenNativeTerminationDetail, hasNativeErrorCode, type TNativeErrorCode} from '@contracts/nativeErrors';
 import {PDF_PAGE_IMAGE_REQUEST_SCHEMA, type TPdfPageImageResult} from '@contracts/pdfPageImage';
+import {PDF_VIEWER_DATA_MAX_JSON_BYTES, PDF_VIEWER_QUERY_SCHEMA, type TPdfViewerData} from '@contracts/pdfViewerData';
 import {PDF_PAGE_LABEL_STYLE_VALUES, type IPdfPageLabelRange} from '@contracts/pdfPageLabels';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {IDocumentsSenderIdContext} from '@electron/features/documents/documentsContexts';
@@ -57,6 +59,7 @@ export {readExactPageGeometry, registerNativePdfSenderCleanup};
 const logger = createLogger('native-pdf-metadata');
 const PAGE_DISPLAY_LIST_TIMEOUT_MS = 60 * 1_000;
 const PAGE_IMAGE_TIMEOUT_MS = 60 * 1_000;
+const VIEWER_DATA_TIMEOUT_MS = 60 * 1_000;
 
 const NON_FATAL_OPENING_GEOMETRY_ERROR_CODES: ReadonlySet<TNativeErrorCode> = new Set([
     'encrypted',
@@ -310,6 +313,43 @@ export async function handlePdfPageImage(
                     timeoutMs: PAGE_IMAGE_TIMEOUT_MS,
                     maxResponseBytes: PDF_PAGE_IMAGE_MAX_REPORT_BYTES,
                     commandLabel: 'evb-pdf-page-ops(decode-page-image)',
+                    signal,
+                    cancelGroup,
+                },
+            ),
+    );
+}
+
+export async function handlePdfViewerData(
+    context: IDocumentsSenderIdContext,
+    filePath: unknown,
+    options: IPdfViewerDataOptionsWire,
+): Promise<TPdfViewerData> {
+    const expectedRevisionToken = parseDocumentRevisionToken(options?.expectedDocumentRevisionToken);
+    if (expectedRevisionToken === null) {
+        throw new Error('Document revision token is required for PDF viewer data');
+    }
+    const parsedQuery = v.safeParse(PDF_VIEWER_QUERY_SCHEMA, options?.query, {abortEarly: true});
+    if (!parsedQuery.success) {
+        throw new RangeError('Invalid PDF viewer data query');
+    }
+    return runRevisionFencedNativePageOpsRead(
+        context,
+        filePath,
+        expectedRevisionToken,
+        {
+            missingBinaryMessage: 'Native page operations are required to read PDF viewer data',
+            group: 'pdf-viewer-data',
+            navigation: 'Renderer navigation canceled native PDF viewer data read',
+        },
+        (binaryPath, physicalPath, signal, cancelGroup) =>
+            runDesktopPageOpsWasm(
+                binaryPath,
+                {kind: 'readViewerData', inputPath: physicalPath, query: parsedQuery.output},
+                {
+                    timeoutMs: VIEWER_DATA_TIMEOUT_MS,
+                    maxResponseBytes: PDF_VIEWER_DATA_MAX_JSON_BYTES,
+                    commandLabel: 'evb-pdf-page-ops(read-viewer-data)',
                     signal,
                     cancelGroup,
                 },

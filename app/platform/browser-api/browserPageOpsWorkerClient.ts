@@ -7,6 +7,7 @@ import type {
     TBrowserPageOpsWorkerRequestType,
 } from '@contracts/browserPageOpsWorker';
 import {BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS, isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
+import {isMatchingPdfViewerDataResult, type TPdfViewerData} from '@contracts/pdfViewerData';
 import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
 import {PDF_PAGE_OPS_WASM_PATH} from '@app/platform/browser/pdfPageEngine';
 import {stopPrefetchingBrowserPdfOpenEngines} from '@app/platform/browser-api/warmBrowserPdfOpenEngines';
@@ -335,6 +336,16 @@ async function runBrowserPageOpsWorkerRequestWithClient<K extends TBrowserPageOp
                     if (!decoded.success) {
                         return false;
                     }
+                    if (
+                        type === 'readViewerData' &&
+                        !isBrowserPageOpsWasmFailure(decoded.output) &&
+                        !isMatchingPdfViewerDataResult(
+                            (payload as IBrowserPageOpsWorkerRequestMap['readViewerData']).query,
+                            decoded.output as TPdfViewerData,
+                        )
+                    ) {
+                        return false;
+                    }
                     finish();
                     resolve(decoded.output as IBrowserPageOpsWorkerResultMap[K]);
                     return true;
@@ -387,6 +398,7 @@ function isCpuPageOperation(type: TBrowserPageOpsWorkerRequestType) {
         type === 'readPageCropStatuses' ||
         type === 'readPageDisplayList' ||
         type === 'decodePageImage' ||
+        type === 'readViewerData' ||
         type === 'appendAdmission' ||
         type === 'repairPageTree' ||
         type === 'ocrTextVisibility' ||
@@ -426,7 +438,8 @@ async function runBrowserPageOpsWithoutWorker<K extends TBrowserPageOpsWorkerReq
         type === 'splitPagesFile' ||
         type === 'overlayTextFile' ||
         type === 'readPageDisplayList' ||
-        type === 'decodePageImage'
+        type === 'decodePageImage' ||
+        type === 'readViewerData'
     ) {
         throw new BrowserPageOpsWorkerUnavailableError(`The browser page operation ${type} requires a worker`);
     }

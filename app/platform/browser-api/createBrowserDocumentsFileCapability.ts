@@ -65,6 +65,7 @@ import {
     PDF_NATIVE_PAGE_SIZES_EXACT_OPTIONS_SCHEMA,
     PDF_PAGE_DISPLAY_LIST_OPTIONS_SCHEMA,
     PDF_PAGE_IMAGE_OPTIONS_SCHEMA,
+    PDF_VIEWER_DATA_OPTIONS_SCHEMA,
 } from '@contracts/documentsPlatformFeatureNativePageSchemas';
 import {createEpochMs} from '@contracts/timestamps';
 import {isOneOf} from '@contracts/runtimeGuards';
@@ -601,6 +602,18 @@ export function createBrowserDocumentsFileCapability(
                 ),
             );
             return {pixels: result.pixels};
+        },
+        getPdfViewerData(path, options) {
+            return runRevisionFencedPageRead(path, options, PDF_VIEWER_DATA_OPTIONS_SCHEMA, (source, parsedOptions, signal) =>
+                runBrowserPageOpsWorkerRequest(
+                    'readViewerData',
+                    {source, query: parsedOptions.query},
+                    {
+                        requireWorker: true,
+                        ...(signal ? {signal} : {}),
+                    },
+                ),
+            );
         },
         getDocumentRevision(path) {
             return browserDocumentStore.getDocumentRevision(path);

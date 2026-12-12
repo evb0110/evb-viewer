@@ -4,6 +4,7 @@ import {parseDocumentRevisionToken, type TDocumentRevisionToken} from '@contract
 import {requirePageNumber} from '@contracts/pageNumbers';
 import {PDF_PAGE_DISPLAY_LIST_SCHEMA} from '@contracts/pdfPageDisplayList';
 import {PDF_PAGE_IMAGE_REQUEST_SCHEMA} from '@contracts/pdfPageImage';
+import {PDF_VIEWER_QUERY_SCHEMA} from '@contracts/pdfViewerData';
 import {parseEpochMs, type TEpochMs} from '@contracts/timestamps';
 import * as v from 'valibot';
 import {RECENT_READING_VIEW_SCHEMA} from '@contracts/recentReadingView';
@@ -150,3 +151,10 @@ export type IPdfPageDisplayListOptions = IPdfPageDisplayListOptionsWire & {signa
 export type IPdfPageDisplayListResult = v.InferOutput<typeof PDF_PAGE_DISPLAY_LIST_RESULT_SCHEMA>;
 export type IPdfPageImageOptionsWire = v.InferOutput<typeof PDF_PAGE_IMAGE_OPTIONS_SCHEMA>;
 export type IPdfPageImageOptions = IPdfPageImageOptionsWire & {signal?: AbortSignal};
+
+export const PDF_VIEWER_DATA_OPTIONS_SCHEMA = v.object({
+    expectedDocumentRevisionToken: documentRevisionTokenSchema,
+    query: PDF_VIEWER_QUERY_SCHEMA,
+});
+export type IPdfViewerDataOptionsWire = v.InferOutput<typeof PDF_VIEWER_DATA_OPTIONS_SCHEMA>;
+export type IPdfViewerDataOptions = IPdfViewerDataOptionsWire & {signal?: AbortSignal};

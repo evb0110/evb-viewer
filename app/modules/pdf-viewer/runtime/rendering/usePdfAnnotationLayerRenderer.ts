@@ -1,9 +1,8 @@
 import type {IPdfAnnotation, IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
-import type {AnnotationLayer as TAnnotationLayer} from 'pdfjs-dist/types/src/display/annotation_layer';
 import type {MaybeRefOrGetter, Ref} from 'vue';
 import {normalizePdfJsAnnotationId} from '@app/utils/pdfAnnotationRefs';
 import type {IPdfjsLinkService} from '@app/types/pdfjsLinkService';
-import {createPdfjsAnnotationLayer, renderPdfjsAnnotationLayer} from '@app/services/pdfjs/pdfViewerFacade';
+import {renderPdfAnnotationLayer, type IPdfAnnotationLayer} from '@app/modules/pdf-viewer/runtime/rendering/createPdfAnnotationLayer';
 import {BrowserLogger} from '@app/utils/browserLogger';
 import {ensureTouchContextMenuTracking, isTouchContextMenuEvent} from '@app/utils/touchContextMenu';
 import {runCoordinatedPdfPageOperation} from '@app/modules/pdf-viewer/engine/pdf-page-render-coordinator/coordinatedPdfPageRender';
@@ -16,10 +15,6 @@ interface IAnnotationLayerRenderOptions {
 }
 
 const LINK_DRAG_THRESHOLD_PX = 5;
-const SVG_URL_FRAGMENT_PATTERN = /url\(\s*(['"]?)#([^)'"]+)\1\s*\)/gu;
-
-let nextAnnotationClipPathScopeId = 0;
-
 // Tracks anchors whose PDF annotation is hidden/OCG-gated or suppressed by EVB,
 // mirroring PDF.js's `enableLinkOwnership = contentElement.localName === "a" && !hidden && !oc`.
 const ineligibleStructTreeLinkAnchors = new WeakSet<HTMLAnchorElement>();
@@ -80,41 +75,6 @@ function applyTextSelectionRange(selection: Selection, anchor: ICaretPoint, focu
     }
     selection.removeAllRanges();
     selection.addRange(range);
-}
-
-function scopeAnnotationLayerClipPaths(annotationLayerDiv: HTMLElement) {
-    const clipPaths = annotationLayerDiv.querySelectorAll<SVGClipPathElement>('clipPath[id], clippath[id]');
-    if (clipPaths.length === 0) {
-        return;
-    }
-    const scopeId = ++nextAnnotationClipPathScopeId;
-    const idMap = new Map<string, string>();
-    let index = 0;
-    for (const clipPath of clipPaths) {
-        const oldId = clipPath.getAttribute('id');
-        if (!oldId) {
-            continue;
-        }
-        const nextId = `${oldId}_evb_${scopeId}_${++index}`;
-        idMap.set(oldId, nextId);
-        clipPath.setAttribute('id', nextId);
-    }
-    if (idMap.size === 0) {
-        return;
-    }
-    for (const section of annotationLayerDiv.querySelectorAll<HTMLElement>('section, [style*="clip-path"]')) {
-        const currentClipPath = section.style.clipPath;
-        if (!currentClipPath) {
-            continue;
-        }
-        const nextClipPath = currentClipPath.replace(SVG_URL_FRAGMENT_PATTERN, (match, quote: string, targetId: string) => {
-            const replacement = idMap.get(targetId);
-            return replacement ? `url(${quote}#${replacement}${quote})` : match;
-        });
-        if (nextClipPath !== currentClipPath) {
-            section.style.clipPath = nextClipPath;
-        }
-    }
 }
 
 export function isEligibleForStructTreeLinkOwnership(anchor: HTMLAnchorElement) {
@@ -315,7 +275,7 @@ function bindNativeLinkInteractions(anchor: HTMLAnchorElement, onExternalActivat
     });
     anchor.addEventListener('pointercancel', clearPointerDown);
 
-    // Suppress dragged pointer clicks in capture phase before PDF.js's onclick
+    // Suppress dragged pointer clicks in capture phase before the link action
     // or the external URI click listener runs. Keyboard/AT clicks have no
     // recorded pointerdown position and always activate.
     anchor.addEventListener(
@@ -463,7 +423,7 @@ export const usePdfAnnotationLayerRenderer = (deps: {
         pageNumber: number,
         annotationCanvasMap?: Map<string, HTMLCanvasElement> | null,
         options?: IAnnotationLayerRenderOptions,
-    ): Promise<TAnnotationLayer | null> {
+    ): Promise<IPdfAnnotationLayer | null> {
         if (!shouldContinueLayerRender(options)) {
             return null;
         }
@@ -483,7 +443,7 @@ export const usePdfAnnotationLayerRenderer = (deps: {
                   );
         // The writer parse is the authority for which PDF annotations the Vue
         // surface owns. Until it finishes, keep foreign links usable but do
-        // not paint any other PDF.js annotation that may also be mounted by
+        // not paint any other annotation that may also be mounted by
         // the canonical surface on the next render pass.
         const projectionReady = toValue(deps.annotationProjectionReady ?? true);
         const renderableAnnotations = projectionReady ? visibleAnnotations : visibleAnnotations.filter(isLinkAnnotation);
@@ -535,38 +495,24 @@ export const usePdfAnnotationLayerRenderer = (deps: {
             executeSetOCGState: () => {},
         } satisfies IPdfjsLinkService;
 
-        const annotationLayer = createPdfjsAnnotationLayer({
-            div: annotationLayerDiv as HTMLDivElement,
+        const annotationLayer = await renderPdfAnnotationLayer({
+            div: annotationLayerDiv,
             page: pdfPage,
             viewport,
             annotationCanvasMap: annotationCanvasMap ?? null,
             linkService: simpleLinkService,
-        });
-        if (!shouldContinueLayerRender(options)) {
-            return null;
-        }
-
-        await renderPdfjsAnnotationLayer(annotationLayer, {
             annotations: renderableAnnotations,
-            viewport,
-            div: annotationLayerDiv as HTMLDivElement,
-            page: pdfPage,
-            linkService: simpleLinkService,
             renderForms: false,
         });
         if (!shouldContinueLayerRender(options)) {
+            annotationLayer.destroy();
             return null;
-        }
-
-        if (renderableAnnotations.length === 0) {
-            annotationLayerDiv.innerHTML = '';
         }
         annotationLayerDiv.querySelectorAll<HTMLElement>('[data-annotation-id]').forEach((element) => {
             if (hiddenIds.has(normalizePdfJsAnnotationId(element.dataset.annotationId) ?? '')) {
                 element.style.pointerEvents = 'none';
             }
         });
-        scopeAnnotationLayerClipPaths(annotationLayerDiv);
         enhanceNativeLinkAnchors(annotationLayerDiv, renderableAnnotations, hiddenIds);
         return annotationLayer;
     }

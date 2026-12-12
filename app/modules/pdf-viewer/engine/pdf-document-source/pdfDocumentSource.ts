@@ -9,6 +9,11 @@ import {
     createPdfRangeRequestBridge,
     type IPdfPreloadedRange,
 } from '@app/modules/pdf-viewer/engine/pdf-document-source/createPdfRangeRequestBridge';
+import {createPdfEngineDocument} from './createPdfEngineDocument';
+import {awaitWithAbort} from '@app/utils/asyncHelpers';
+import {isStaleRevisionError, createStaleRevisionError} from '@contracts/documentMutationErrors';
+import type {TPdfViewerQuery, TPdfViewerData} from '@contracts/pdfViewerData';
+import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 import type {TDocumentRef} from '@contracts/documentRef';
 import type {IPdfDocument, IPdfDocumentPageLease, IPdfPage, TPdfDocumentPageLeaseRetention} from '@app/types/pdfDocument';
 
@@ -21,6 +26,11 @@ type TPdfSource =
           path: TDocumentRef;
           size: number;
       };
+
+interface IPdfRevisionSource {
+    path: TDocumentRef;
+    revision: TDocumentRevisionToken;
+}
 
 interface IPdfCachedPageEntry {
     page: IPdfPage;
@@ -557,10 +567,9 @@ export function createPdfjsDocumentSourceLoader(options: ICreatePdfjsDocumentSou
         const promise = new Promise<void>((resolvePromise) => {
             resolve = resolvePromise;
         });
-        const cancellation = {
-            promise,
-            resolve,
-        };
+        const controller = new AbortController();
+        controller.signal.addEventListener('abort', () => resolve(), {once: true});
+        const cancellation = {promise, controller, resolve: () => controller.abort()};
         cancelPendingOpen = cancellation.resolve;
         return cancellation;
     }
@@ -711,11 +720,100 @@ export function createPdfjsDocumentSourceLoader(options: ICreatePdfjsDocumentSou
         return document;
     }
 
+    async function openRevision(
+        src: TPdfSource,
+        version: number,
+        {controller, promise}: ReturnType<typeof createOpenCancellation>,
+        {path, revision}: IPdfRevisionSource,
+    ) {
+        const {signal} = controller;
+        const files = getDocumentFilesCapability();
+        const openCompatibility = () => (src instanceof Blob ? openBlob(src, version, promise) : openPath(src, version, promise));
+        if (!files.getPdfViewerData) {
+            return openCompatibility();
+        }
+
+        async function read(query: TPdfViewerQuery): Promise<TPdfViewerData> {
+            try {
+                return await awaitWithAbort(
+                    files.getPdfViewerData(path, {
+                        query,
+                        expectedDocumentRevisionToken: revision,
+                        signal,
+                    }),
+                    signal,
+                );
+            } catch (error) {
+                if (signal.aborted || isStaleRevisionError(error)) {
+                    throw error;
+                }
+                // Recovery-mode PDFs and formats the range parser cannot yet open.
+                return {kind: 'unsupported'};
+            }
+        }
+
+        try {
+            const info = await read({kind: 'document'});
+            if (version !== options.getRenderVersion() || signal.aborted) {
+                return null;
+            }
+            if (info.kind !== 'document') {
+                return openCompatibility();
+            }
+            logPdfRenderTrace('pdf-document-engine-open', {version, numPages: info.pageCount});
+            return createPdfEngineDocument({
+                info,
+                controller,
+                read,
+                async openCompatibilityDocument() {
+                    // An in-place rewrite can advance the path after open. Never
+                    // combine that newer file with this document's page handles.
+                    async function checkRevision() {
+                        signal.throwIfAborted();
+                        if (!(src instanceof Blob)) {
+                            const current = await awaitWithAbort(files.getDocumentRevision(path), signal);
+                            if (current.token !== revision) {
+                                throw createStaleRevisionError({
+                                    documentRef: path,
+                                    expectedRevision: revision,
+                                    actualRevision: current.token,
+                                });
+                            }
+                        }
+                        if (version !== options.getRenderVersion()) {
+                            throw createStalePdfDocumentError('The document has been superseded');
+                        }
+                    }
+                    await checkRevision();
+                    const document = await openCompatibility();
+                    if (!document) {
+                        throw createStalePdfDocumentError('The document was closed during loading');
+                    }
+                    try {
+                        await checkRevision();
+                        if (document.numPages !== info.pageCount) {
+                            throw new RangeError('Inconsistent PDF page count');
+                        }
+                        return document;
+                    } catch (error) {
+                        await document.loadingTask.destroy();
+                        throw error;
+                    }
+                },
+            });
+        } catch (error) {
+            if (signal.aborted) {
+                return null;
+            }
+            throw error;
+        }
+    }
+
     return {
         setLifecycleKey(lifecycleKey: string) {
             loadingTaskLifecycleKey = lifecycleKey;
         },
-        open(src: TPdfSource, version: number): Promise<IPdfDocument | null> {
+        open(src: TPdfSource, version: number, source?: IPdfRevisionSource): Promise<IPdfDocument | null> {
             if (version !== options.getRenderVersion()) {
                 return Promise.resolve(null);
             }
@@ -725,14 +823,16 @@ export function createPdfjsDocumentSourceLoader(options: ICreatePdfjsDocumentSou
             }
             supersedeActiveOpen();
             const cancellation = createOpenCancellation();
-            return (src instanceof Blob ? openBlob(src, version, cancellation.promise) : openPath(src, version, cancellation.promise)).then(
-                (document) => {
-                    if (cancelPendingOpen === cancellation.resolve) {
-                        cancelPendingOpen = null;
-                    }
-                    return document;
-                },
-            );
+            const request = source
+                ? openRevision(src, version, cancellation, source)
+                : src instanceof Blob
+                  ? openBlob(src, version, cancellation.promise)
+                  : openPath(src, version, cancellation.promise);
+            return request.finally(() => {
+                if (cancelPendingOpen === cancellation.resolve) {
+                    cancelPendingOpen = null;
+                }
+            });
         },
         cancelPendingOpen() {
             cancelPendingOpen?.();

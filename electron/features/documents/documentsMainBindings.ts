@@ -76,6 +76,7 @@ import {
     handlePdfOpeningGeometry,
     handlePdfPageDisplayList,
     handlePdfPageImage,
+    handlePdfViewerData,
     handlePdfPageLabelRanges,
     handlePdfNativePageSizes,
 } from '@electron/features/documents/main/nativePdfMetadata';
@@ -412,6 +413,7 @@ export const documentsMainBindings = {
     getPdfNativePageSizes: (context, filePath, options) => handlePdfNativePageSizes(context, filePath, options),
     getPdfPageDisplayList: (context, filePath, options) => handlePdfPageDisplayList(context, filePath, options),
     getPdfPageImage: (context, filePath, options) => handlePdfPageImage(context, filePath, options),
+    getPdfViewerData: (context, filePath, options) => handlePdfViewerData(context, filePath, options),
     getDocumentRevision: (context, filePath) => getWorkingCopyRevision(filePath, context.senderId),
     // Nothing materializes in the background any more: a document has no backing status to report.
     savePdfAs: (context, workingPath, saveOptions, revisionOptions?) =>

@@ -58,17 +58,50 @@ const MAX_VIEWER_RESOURCE_FORM_DEPTH: usize = 16;
 const MAX_VIEWER_FONT_DEPTH: usize = 8;
 const MAX_VIEWER_CMAP_DEPTH: usize = 4;
 
-/// Pages with live annotation appearances or transparency groups still
-/// need a renderer that composites them. An empty annotation array does not.
+#[path = "viewer_annotations.rs"]
+mod annotations;
+#[path = "viewer_data.rs"]
+mod data;
+#[path = "viewer_structure.rs"]
+mod structure;
+pub(crate) use data::read_viewer_data;
+
+pub(crate) fn has_annotations(doc: &Document, page: &Dictionary) -> bool {
+    page.get(b"Annots")
+        .is_ok_and(|value| match doc.resolved(value) {
+            Ok(Object::Null) => false,
+            Ok(Object::Array(items)) => !items.is_empty(),
+            _ => true,
+        })
+}
+
+/// The display list must include every visible appearance or decline the page.
 pub(crate) fn viewer_page_needs_appearance(doc: &Document, page: &Dictionary) -> bool {
-    page.has(b"Group")
-        || page
-            .get(b"Annots")
-            .is_ok_and(|value| match doc.resolved(value) {
-                Ok(Object::Null) => false,
-                Ok(Object::Array(items)) => !items.is_empty(),
-                _ => true,
-            })
+    page.has(b"Group") || has_annotations(doc, page)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PageRead {
+    Geometry,
+    Text,
+    Paint,
+}
+
+fn viewer_index<S: ByteSource + ?Sized>(bytes: &S, len: u64) -> Result<(Reader<'_, S>, XrefIndex)> {
+    let mut reader = Reader::new(bytes, len)?;
+    reader.track_reals = false;
+    let index = reader.index()?;
+    if index
+        .trailer
+        .get(b"Encrypt")
+        .is_ok_and(|value| !matches!(value, Object::Null))
+    {
+        return Err(domain_error(
+            NativeErrorCode::Encrypted,
+            "Range-backed viewer reads require decrypted input",
+        ));
+    }
+    Ok((reader, index))
 }
 
 /// Loads only the requested 1-based `page_number`'s page-tree branch,
@@ -85,24 +118,20 @@ pub(crate) fn load_viewer_page_source<S: ByteSource>(
     len: u64,
     page_number: u32,
 ) -> Result<(SourcePdf<S>, ObjectId)> {
+    read_page(bytes, len, page_number, PageRead::Paint)
+}
+
+fn read_page<S: ByteSource>(
+    bytes: S,
+    len: u64,
+    page_number: u32,
+    purpose: PageRead,
+) -> Result<(SourcePdf<S>, ObjectId)> {
     #[cfg(test)]
     SOURCE_PDF_OPEN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
 
     let (parts, verified_page_id) = {
-        let mut reader = Reader::new(&bytes, len)?;
-        reader.track_reals = false;
-        let index = reader.index()?;
-        let trailer_encrypted = index
-            .trailer
-            .get(b"Encrypt")
-            .is_ok_and(|value| !matches!(value, Object::Null));
-        if trailer_encrypted {
-            return Err(domain_error(
-                NativeErrorCode::Encrypted,
-                "Range-backed viewer page load is not supported on encrypted PDFs",
-            ));
-        }
-
+        let (reader, index) = viewer_index(&bytes, len)?;
         let mut target = TargetedLoader::new(&reader, &index);
         let (sparse_page_id, ancestors) = target.load_viewer_page_branch(page_number)?;
 
@@ -131,22 +160,12 @@ pub(crate) fn load_viewer_page_source<S: ByteSource>(
             target.resolve_object_id(*id)?;
         }
 
-        if !viewer_page_needs_appearance(
-            &target.document,
-            target.document.get_dictionary(resolved_page_id)?,
-        ) {
-            target.load_output_intents()?;
-            target.load_oc_properties()?;
-            if let Ok(groups) = target
-                .document
-                .catalog()
-                .and_then(|catalog| catalog.get_deref(b"OCProperties", &target.document))
-                .and_then(Object::as_dict)
-                .and_then(|props| props.get(b"OCGs"))
-                .cloned()
-            {
-                target.load_value_shallow_refs(&groups)?;
-            }
+        let declined = purpose == PageRead::Paint
+            && viewer_page_needs_appearance(
+                &target.document,
+                target.document.get_dictionary(resolved_page_id)?,
+            );
+        if !declined {
             for branch_id in ancestors
                 .iter()
                 .copied()
@@ -155,8 +174,31 @@ pub(crate) fn load_viewer_page_source<S: ByteSource>(
                 let resolved_branch_id = target.resolve_object_id(branch_id)?;
                 target.load_direct_keys(resolved_branch_id, PAGE_GEOMETRY_INHERITED_KEYS)?;
             }
-            target.load_page_for_scan_cleanup(verified_page_id)?;
-            target.load_viewer_page_fonts(resolved_page_id, &ancestors)?;
+            match purpose {
+                PageRead::Geometry => {}
+                PageRead::Text => {
+                    let catalog = target.document.trailer.get(b"Root")?.as_reference()?;
+                    let catalog = target.resolve_object_id(catalog)?;
+                    target.load_direct_keys(catalog, &[b"Lang"])?;
+                    target.load_page_contents_and_resources(verified_page_id)?;
+                }
+                PageRead::Paint => {
+                    target.load_output_intents()?;
+                    target.load_oc_properties()?;
+                    if let Ok(groups) = target
+                        .document
+                        .catalog()
+                        .and_then(|catalog| catalog.get_deref(b"OCProperties", &target.document))
+                        .and_then(Object::as_dict)
+                        .and_then(|props| props.get(b"OCGs"))
+                        .cloned()
+                    {
+                        target.load_value_shallow_refs(&groups)?;
+                    }
+                    target.load_page_for_scan_cleanup(verified_page_id)?;
+                    target.load_viewer_page_fonts(resolved_page_id, &ancestors)?;
+                }
+            }
         }
 
         (target.into_parts(), verified_page_id)
@@ -207,7 +249,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         u64::try_from(count).map_err(|_| "PDF page tree /Count is invalid".into())
     }
 
-    fn load_viewer_page_branch(&mut self, page_number: u32) -> Result<(ObjectId, Vec<ObjectId>)> {
+    fn viewer_root(&mut self) -> Result<(ObjectId, u32)> {
         let root_id = self
             .document
             .trailer
@@ -227,6 +269,11 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         let page_count = u32::try_from(root_count)
             .map_err(|_| "PDF page count exceeds the supported integer range")?;
         check_page_count_ceiling(page_count as usize)?;
+        Ok((root_pages_id, page_count))
+    }
+
+    fn load_viewer_page_branch(&mut self, page_number: u32) -> Result<(ObjectId, Vec<ObjectId>)> {
+        let (root_pages_id, page_count) = self.viewer_root()?;
         if page_number == 0 || page_number > page_count {
             return Err(format!(
                 "Page {page_number} is outside the document page range 1-{page_count}"
