@@ -207,7 +207,7 @@ function makeArchitectureRule(description, create) {
     return {
         meta: {
             type: 'problem',
-            docs: {description},
+            docs: { description },
             schema: [],
         },
         create,
@@ -389,7 +389,7 @@ function getWasmPaths(sourceCode, expression, seen = new Set()) {
     // Consider possible writes in any source order, including assignments from
     // a different branch or a function defined after the call site.
     const aliasChain = new Set(seen).add(expression);
-    const writePaths = variable.references.flatMap(({identifier, writeExpr}) => {
+    const writePaths = variable.references.flatMap(({ identifier, writeExpr }) => {
         if (!writeExpr) {
             return [];
         }
@@ -410,7 +410,7 @@ const noRawWasmInstantiationRule = makeArchitectureRule('Keep WASM compilation a
         return {};
     }
 
-    const {sourceCode} = context;
+    const { sourceCode } = context;
     // Skip alias resolution when this file cannot reference WebAssembly.
     // A backslash could be part of an escaped identifier or property name.
     const checkRaw = !RAW_WASM_INSTANTIATION_OWNERS.has(fileName) && /WebAssembly|\\/u.test(sourceCode.text);
@@ -418,12 +418,12 @@ const noRawWasmInstantiationRule = makeArchitectureRule('Keep WASM compilation a
     const checkLoaderAlias = checkLoader && /loadWasmWithDeadline|compileWasmWithDeadline|\\/u.test(sourceCode.text);
 
     function reportLoader(node) {
-        context.report({node, message: 'Use createNativeWasmToolLoader instead of calling a generic WASM deadline loader.'});
+        context.report({ node, message: 'Use createNativeWasmToolLoader instead of calling a generic WASM deadline loader.' });
     }
 
     function checkRawCall(node) {
         if (checkRaw && getWasmPaths(sourceCode, node.callee).some((member) => RAW_WASM_PATHS.has(member))) {
-            context.report({node, message: 'Compile and instantiate WASM through an approved gateway.'});
+            context.report({ node, message: 'Compile and instantiate WASM through an approved gateway.' });
         }
     }
 
@@ -508,7 +508,7 @@ const architectureRules = {
                         message.callee.object.type === 'Identifier' &&
                         message.callee.object.name === 'JSON')
                 ) {
-                    context.report({node: message, message: 'Use a stable log message and pass variable details as structured data.'});
+                    context.report({ node: message, message: 'Use a stable log message and pass variable details as structured data.' });
                 }
             },
         };
@@ -521,7 +521,7 @@ const architectureRules = {
             CallExpression(node) {
                 // The product reserves this member name for the PDF.js writer API. The document-store save is a free function.
                 if (getMemberName(node.callee) === 'saveDocument') {
-                    context.report({node, message: 'PDF.js is read-only. Write PDFs through pdf-page-ops and the document store.'});
+                    context.report({ node, message: 'PDF.js is read-only. Write PDFs through pdf-page-ops and the document store.' });
                 }
             },
         };
@@ -917,10 +917,183 @@ const noUselessAsyncRule = {
     },
 };
 
+const isOpeningBraceToken = (token) => token.type === 'Punctuator' && token.value === '{';
+const isClosingBraceToken = (token) => token.type === 'Punctuator' && token.value === '}';
+
+const objectCurlySpacingRule = {
+    meta: {
+        type: 'layout',
+        docs: {
+            description: 'Enforce consistent spacing inside curly braces for objects, destructuring, imports, exports, and object types',
+            recommended: false,
+        },
+        fixable: 'whitespace',
+        schema: [],
+    },
+    create(context) {
+        const { sourceCode } = context;
+
+        function checkBraces(openingBrace, closingBrace, isEmpty) {
+            if (!openingBrace || !closingBrace) {
+                return;
+            }
+            const first = sourceCode.getTokenAfter(openingBrace, { includeComments: true });
+            if (!first) {
+                return;
+            }
+            if (isEmpty) {
+                if (
+                    first === closingBrace &&
+                    openingBrace.loc.end.line === closingBrace.loc.start.line &&
+                    openingBrace.range[1] !== closingBrace.range[0]
+                ) {
+                    context.report({
+                        loc: { start: openingBrace.loc.end, end: closingBrace.loc.start },
+                        message: 'There should be no space inside empty curly braces.',
+                        fix(fixer) {
+                            return fixer.removeRange([openingBrace.range[1], closingBrace.range[0]]);
+                        },
+                    });
+                }
+                return;
+            }
+
+            if (openingBrace.loc.end.line === first.loc.start.line) {
+                const between = sourceCode.text.slice(openingBrace.range[1], first.range[0]);
+                if (between === '') {
+                    context.report({
+                        loc: openingBrace.loc,
+                        message: "A space is required after '{'.",
+                        fix(fixer) {
+                            return fixer.insertTextAfter(openingBrace, ' ');
+                        },
+                    });
+                } else if (between !== ' ') {
+                    context.report({
+                        loc: { start: openingBrace.loc.end, end: first.loc.start },
+                        message: "Expected a single space after '{'.",
+                        fix(fixer) {
+                            return fixer.replaceTextRange([openingBrace.range[1], first.range[0]], ' ');
+                        },
+                    });
+                }
+            }
+
+            const last = sourceCode.getTokenBefore(closingBrace, { includeComments: true });
+            if (last && last.loc.end.line === closingBrace.loc.start.line) {
+                const between = sourceCode.text.slice(last.range[1], closingBrace.range[0]);
+                if (between === '') {
+                    context.report({
+                        loc: closingBrace.loc,
+                        message: "A space is required before '}'.",
+                        fix(fixer) {
+                            return fixer.insertTextBefore(closingBrace, ' ');
+                        },
+                    });
+                } else if (between !== ' ') {
+                    context.report({
+                        loc: { start: last.loc.end, end: closingBrace.loc.start },
+                        message: "Expected a single space before '}'.",
+                        fix(fixer) {
+                            return fixer.replaceTextRange([last.range[1], closingBrace.range[0]], ' ');
+                        },
+                    });
+                }
+            }
+        }
+
+        function checkAttributes(node) {
+            if (!node.source) {
+                return;
+            }
+            if (node.attributes?.length) {
+                const openingBrace = sourceCode.getTokenBefore(node.attributes[0], isOpeningBraceToken);
+                const closingBrace = sourceCode.getTokenAfter(node.attributes.at(-1), isClosingBraceToken);
+                checkBraces(openingBrace, closingBrace, false);
+                return;
+            }
+            const lastToken = sourceCode.getLastToken(node);
+            if (!lastToken || lastToken.range[0] <= node.source.range[1]) {
+                return;
+            }
+            const openingBrace = sourceCode.getFirstTokenBetween(node.source, lastToken, isOpeningBraceToken);
+            if (!openingBrace) {
+                return;
+            }
+            const closingBrace = sourceCode.getTokenAfter(openingBrace, isClosingBraceToken);
+            if (closingBrace && closingBrace.range[1] <= node.range[1]) {
+                checkBraces(openingBrace, closingBrace, true);
+            }
+        }
+
+        return {
+            ObjectExpression(node) {
+                checkBraces(sourceCode.getFirstToken(node), sourceCode.getLastToken(node), node.properties.length === 0);
+            },
+            ObjectPattern(node) {
+                const openingBrace = sourceCode.getFirstToken(node, isOpeningBraceToken);
+                if (!openingBrace) {
+                    return;
+                }
+                const isEmpty = node.properties.length === 0;
+                const closingBrace = isEmpty
+                    ? sourceCode.getTokenAfter(openingBrace, isClosingBraceToken)
+                    : sourceCode.getTokenAfter(node.properties.at(-1), isClosingBraceToken);
+                checkBraces(openingBrace, closingBrace, isEmpty);
+            },
+            ImportDeclaration(node) {
+                const namedSpecifiers = node.specifiers.filter((specifier) => specifier.type === 'ImportSpecifier');
+                if (namedSpecifiers.length > 0) {
+                    const openingBrace = sourceCode.getTokenBefore(namedSpecifiers[0], isOpeningBraceToken);
+                    const closingBrace = sourceCode.getTokenAfter(namedSpecifiers.at(-1), isClosingBraceToken);
+                    checkBraces(openingBrace, closingBrace, false);
+                } else {
+                    const openingBrace = sourceCode.getFirstToken(node, isOpeningBraceToken);
+                    if (openingBrace && openingBrace.range[1] < node.source.range[0]) {
+                        const closingBrace = sourceCode.getTokenAfter(openingBrace, isClosingBraceToken);
+                        if (closingBrace && closingBrace.range[1] <= node.source.range[0]) {
+                            checkBraces(openingBrace, closingBrace, true);
+                        }
+                    }
+                }
+                checkAttributes(node);
+            },
+            ExportNamedDeclaration(node) {
+                if (!node.declaration) {
+                    if (node.specifiers.length > 0) {
+                        const openingBrace = sourceCode.getTokenBefore(node.specifiers[0], isOpeningBraceToken);
+                        const closingBrace = sourceCode.getTokenAfter(node.specifiers.at(-1), isClosingBraceToken);
+                        checkBraces(openingBrace, closingBrace, false);
+                    } else {
+                        const openingBrace = sourceCode.getFirstToken(node, isOpeningBraceToken);
+                        if (openingBrace && (!node.source || openingBrace.range[1] < node.source.range[0])) {
+                            const closingBrace = sourceCode.getTokenAfter(openingBrace, isClosingBraceToken);
+                            if (closingBrace && closingBrace.range[1] <= (node.source ? node.source.range[0] : node.range[1])) {
+                                checkBraces(openingBrace, closingBrace, true);
+                            }
+                        }
+                    }
+                }
+                checkAttributes(node);
+            },
+            ExportAllDeclaration(node) {
+                checkAttributes(node);
+            },
+            TSTypeLiteral(node) {
+                checkBraces(sourceCode.getFirstToken(node), sourceCode.getLastToken(node), node.members.length === 0);
+            },
+            TSMappedType(node) {
+                checkBraces(sourceCode.getFirstToken(node), sourceCode.getLastToken(node), false);
+            },
+        };
+    },
+};
+
 export default {
     rules: {
         ...architectureRules,
         'no-raw-wasm-instantiation': noRawWasmInstantiationRule,
+        'object-curly-spacing': objectCurlySpacingRule,
         'no-core-correctness-timers': {
             meta: {
                 type: 'problem',
@@ -943,7 +1116,7 @@ export default {
                 const timerGlobals = new Set(['window', 'globalThis', 'self']);
                 return {
                     CallExpression(node) {
-                        const {callee} = node;
+                        const { callee } = node;
                         const isBareTimer = callee.type === 'Identifier' && timers.has(callee.name);
                         const isGlobalTimer =
                             callee.type === 'MemberExpression' &&
