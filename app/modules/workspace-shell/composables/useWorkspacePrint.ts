@@ -151,10 +151,10 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
     const toast = useToast();
     const { presentFailureToast } = useFailureToast();
     const printDialogOpen = ref(false);
-    const printDialogSelectedPages = ref<number[]>([]);
+    const printDialogSelectedPages = shallowRef<number[]>([]);
     const printDialogPageSelection = shallowRef<TPageSelection | null>(null);
     const isPreparingPrint = ref(false);
-    const activePrintFrame = ref<HTMLIFrameElement | null>(null);
+    let activePrintFrame: HTMLIFrameElement | null = null;
     const printStatus = computed(() => (isPreparingPrint.value ? t('print.preparing') : null));
     let removeAfterPrintListener: (() => void) | null = null;
     let browserPrintCleanupTimer: number | null = null;
@@ -207,9 +207,9 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
             clearBrowserPrintCleanupTimer();
         }
 
-        if (activePrintFrame.value) {
-            activePrintFrame.value.remove();
-            activePrintFrame.value = null;
+        if (activePrintFrame) {
+            activePrintFrame.remove();
+            activePrintFrame = null;
         }
         activePrintResourceOwner = null;
     }
@@ -448,7 +448,7 @@ export const useWorkspacePrint = (deps: IWorkspacePrintDeps) => {
         frame.style.pointerEvents = 'none';
         frame.style.border = '0';
         document.body.append(frame);
-        activePrintFrame.value = frame;
+        activePrintFrame = frame;
 
         return frame;
     }

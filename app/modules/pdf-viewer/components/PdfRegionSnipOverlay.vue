@@ -115,7 +115,7 @@ interface IProps {
 
 const { active, selectionRect, hintLabel, flashRect, badgePosition, copiedLabel } = defineProps<IProps>();
 const emit = defineEmits<IRegionSelectionOverlayEmits>();
-const overlayRef = ref<HTMLElement | null>(null);
+const overlayRef = shallowRef<HTMLElement | null>(null);
 const keyboardController = inject(pdfRegionSnipKeyboardKey, null);
 const { t } = useTypedI18n();
 const stage = computed(() => keyboardController?.state.value ?? null);
@@ -150,7 +150,7 @@ const { handlePointerDown, handlePointerMove, handlePointerUp, handleContextMenu
 const shouldRender = computed(() => active || Boolean(flashRect) || Boolean(badgePosition));
 const selectionStyle = computed(() => regionRectStyle(selectionRect));
 const flashStyle = computed(() => regionRectStyle(flashRect));
-const badgeRef = ref<HTMLElement | null>(null);
+const badgeRef = useTemplateRef<HTMLElement>('badgeRef');
 // The badge's rendered width and the overlay's, read once both are laid out.
 const badgeWidth = ref(0);
 const overlayWidth = ref(0);

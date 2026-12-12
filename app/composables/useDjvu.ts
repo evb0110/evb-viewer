@@ -189,7 +189,7 @@ export const useDjvu = (
         clearDocumentSource,
     } = useDocumentSourceSession();
 
-    const conversionState = ref<IDjvuConversionState>({
+    const conversionState = shallowRef<IDjvuConversionState>({
         isConverting: false,
         phase: null,
         percent: 0,

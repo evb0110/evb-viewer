@@ -59,8 +59,8 @@ export const usePdfViewerFeatureController = (props: IPdfViewerProps, emit: IPdf
         readZoom,
     } = usePdfViewerPropModel(props);
     const { t } = useTypedI18n();
-    const viewerHost = ref<HTMLElement | null>(null);
-    const viewerContainer = ref<HTMLElement | null>(null);
+    const viewerHost = shallowRef<HTMLElement | null>(null);
+    const viewerContainer = shallowRef<HTMLElement | null>(null);
     const summarizeViewerStateForLog = () => summarizeViewerMetrics(viewerContainer.value);
     const performanceProfile = getPerformanceProfile();
     const performancePolicy = resolvePdfRenderPerformancePolicy(performanceProfile);

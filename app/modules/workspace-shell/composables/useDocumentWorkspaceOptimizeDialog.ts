@@ -141,7 +141,7 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
     const isDialogPresented = computed(() => presentedDialogCount.value > 0);
     const optimizeInspection = shallowRef<IPdfOptimizeDialogInspection>(IDLE_INSPECTION);
     const optimizeCandidate = shallowRef<IOptimizedPdfCandidateSession | null>(null);
-    const optimizeProgress = ref<IPdfOptimizeProgress | null>(null);
+    const optimizeProgress = shallowRef<IPdfOptimizeProgress | null>(null);
     const optimizeRequestId = ref<TRequestId | null>(null);
     const isOptimizeDialogCancelling = ref(false);
     const isOptimizeDialogSaving = ref(false);

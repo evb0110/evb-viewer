@@ -11,25 +11,25 @@
         :style="markupStyle"
     >
         <template
-            v-for="(quad, index) in entity.quadPoints"
+            v-for="(item, index) in quadVisuals"
             :key="`${entity.identity.id}-${index}`"
         >
             <rect
                 data-annotation-hit-target
-                :x="quad.left"
-                :y="quad.top"
-                :width="quad.width"
-                :height="quad.height"
+                :x="item.quad.left"
+                :y="item.quad.top"
+                :width="item.quad.width"
+                :height="item.quad.height"
             />
             <path
-                v-if="entity.subtype === 'Squiggly'"
+                v-if="item.squigglePath !== null"
                 data-annotation-visual
-                :d="squiggleFor(quad)"
+                :d="item.squigglePath"
             />
             <line
-                v-else-if="entity.subtype !== 'Highlight'"
+                v-else-if="item.line"
                 data-annotation-visual
-                v-bind="lineFor(quad)"
+                v-bind="item.line"
             />
         </template>
         <Teleport
@@ -150,6 +150,15 @@ function squiggleFor(quad: IAnnotationMarkerRect) {
         return `${index ? 'L' : 'M'}${x} ${y}`;
     }).join(' ');
 }
+
+const quadVisuals = computed(() => {
+    const subtype = entity.subtype;
+    return entity.quadPoints.map((quad) => ({
+        quad,
+        squigglePath: subtype === 'Squiggly' ? squiggleFor(quad) : null,
+        line: subtype !== 'Squiggly' && subtype !== 'Highlight' ? lineFor(quad) : null,
+    }));
+});
 
 const markupStyle = computed(() => ({
     '--annotation-color': entity.color ?? 'var(--app-pdf-highlight-bg)',

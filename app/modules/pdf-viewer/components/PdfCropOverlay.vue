@@ -51,7 +51,7 @@ import { regionRectStyle } from '@app/modules/pdf-viewer/engine/regionRectStyle'
 
 const { active, selectionRect, hintLabel } = defineProps<IRegionSelectionOverlayBaseProps>();
 const emit = defineEmits<IRegionSelectionOverlayEmits>();
-const overlayRef = ref<HTMLElement | null>(null);
+const overlayRef = shallowRef<HTMLElement | null>(null);
 const { t } = useTypedI18n();
 const keyboardController = inject(pdfCropSelectionKeyboardKey, null);
 

@@ -24,6 +24,9 @@ export function keepMenuFocusWhenItemsChange(isOpen: () => boolean, items: () =>
     watch(
         items,
         async () => {
+            if (!isOpen()) {
+                return;
+            }
             await nextTick();
             // A submenu opens its own panel of the same kind, portalled apart from the root.
             const panels = [...document.querySelectorAll<HTMLElement>(panelSelector)];

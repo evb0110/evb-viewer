@@ -71,7 +71,7 @@ function isEditorElement(value: EventTarget | null): value is HTMLElement {
 }
 
 export const useTextBoxInlineEdit = (options: ITextBoxInlineEditOptions): ITextBoxInlineEdit => {
-    const editorRef = ref<HTMLElement | null>(null);
+    const editorRef = shallowRef<HTMLElement | null>(null);
     const draftText = ref(options.entity.value.text);
     let completion: Promise<void> | null = null;
 

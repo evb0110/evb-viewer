@@ -230,7 +230,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     const currentPage = scroll.currentPage;
     // A measurement describes the document it was taken in; a deleted page or
     // shorter replacement publishes its page count before the next measurement.
-    const measuredVisibleRange = ref<IPageRange>({
+    const measuredVisibleRange = shallowRef<IPageRange>({
         start: 1,
         end: 1,
     });

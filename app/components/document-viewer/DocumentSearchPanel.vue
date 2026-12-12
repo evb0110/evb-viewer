@@ -46,7 +46,7 @@ const {
     pageLabels?: TDocumentPageLabelLookup;
 }>();
 
-const searchBarRef = ref<{ focus: () => void } | null>(null);
+const searchBarRef = useTemplateRef<{ focus: () => void }>('searchBarRef');
 const searchQuery = computed({
     get: () => session.query.value,
     set: session.setQuery,
