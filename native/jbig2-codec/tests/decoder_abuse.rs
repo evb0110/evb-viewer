@@ -335,3 +335,282 @@ fn rejects_systematic_mq_payload_prefix_and_marker_bit_flips_without_panicking()
         }
     }
 }
+
+fn assert_source_decode_error(label: &str, data: &[u8], limits: DecodeLimits) -> Jbig2Error {
+    let outcome = catch_unwind(AssertUnwindSafe(|| decode_pdf_generic_source(data, limits)));
+    let result = outcome.unwrap_or_else(|_| panic!("{label} panicked"));
+    match result {
+        Err(error) => error,
+        Ok(_) => panic!("{label} decoded successfully"),
+    }
+}
+
+fn push_segment(
+    output: &mut Vec<u8>,
+    number: u32,
+    segment_type: u8,
+    referred_flags: u8,
+    page: u8,
+    payload: &[u8],
+) {
+    output.extend_from_slice(&number.to_be_bytes());
+    output.push(segment_type);
+    output.push(referred_flags);
+    output.push(page);
+    output.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_be_bytes());
+    output.extend_from_slice(payload);
+}
+
+#[test]
+fn source_decoder_rejects_non_increasing_segment_numbers_without_panicking() {
+    for (label, page_number, region_number) in [
+        ("equal zero", 0u32, 0u32),
+        ("equal one", 1, 1),
+        ("decreasing", 2, 1),
+        ("u32::MAX equal", u32::MAX, u32::MAX),
+    ] {
+        let mut mutated = valid_stream();
+        set_u32(&mut mutated, 0, page_number);
+        set_u32(&mut mutated, SECOND_SEGMENT_OFFSET, region_number);
+        assert_eq!(
+            assert_source_decode_error(label, &mutated, DecodeLimits::default()),
+            Jbig2Error::InvalidSegment("expected immediate generic region")
+        );
+    }
+
+    for (label, eop_number) in [("eop equal to region", 1u32), ("eop less than region", 0)] {
+        let mut mutated = valid_stream();
+        push_segment(&mut mutated, eop_number, 49, 0, 1, &[]);
+        assert_eq!(
+            assert_source_decode_error(label, &mutated, DecodeLimits::default()),
+            Jbig2Error::InvalidSegment("segment numbers must strictly increase")
+        );
+    }
+
+    for (label, eof_number) in [("eof equal to region", 1u32), ("eof less than region", 0)] {
+        let mut mutated = valid_stream();
+        push_segment(&mut mutated, eof_number, 51, 0, 0, &[]);
+        assert_eq!(
+            assert_source_decode_error(label, &mutated, DecodeLimits::default()),
+            Jbig2Error::InvalidSegment("segment numbers must strictly increase")
+        );
+    }
+
+    for (label, eof_number) in [("eof equal to eop", 5u32), ("eof less than eop", 4)] {
+        let mut mutated = valid_stream();
+        push_segment(&mut mutated, 5, 49, 0, 1, &[]);
+        push_segment(&mut mutated, eof_number, 51, 0, 0, &[]);
+        assert_eq!(
+            assert_source_decode_error(label, &mutated, DecodeLimits::default()),
+            Jbig2Error::InvalidSegment("segment numbers must strictly increase")
+        );
+    }
+}
+
+#[test]
+fn source_decoder_rejects_unsupported_page_information_flags_and_striping() {
+    const PAGE_FLAGS_OFFSET: usize = 11 + 16;
+    const PAGE_STRIPING_OFFSET: usize = 11 + 17;
+
+    for flags in [0x02u8, 0x04, 0x05, 0x08, 0x10, 0x18, 0x20, 0x40, 0x80, 0xff] {
+        let mut mutated = valid_stream();
+        mutated[PAGE_FLAGS_OFFSET] = flags;
+        assert_eq!(
+            assert_source_decode_error(
+                &format!("page flags 0x{flags:02x}"),
+                &mutated,
+                DecodeLimits::default()
+            ),
+            Jbig2Error::Unsupported("page information flags are not the generic lossless subset")
+        );
+    }
+
+    for flags in [0x00u8, 0x01] {
+        for striping in [[0x80u8, 0x01], [0x00, 0x01]] {
+            let mut mutated = valid_stream();
+            mutated[PAGE_FLAGS_OFFSET] = flags;
+            mutated[PAGE_STRIPING_OFFSET..PAGE_STRIPING_OFFSET + 2].copy_from_slice(&striping);
+            assert_eq!(
+                assert_source_decode_error(
+                    &format!("page flags 0x{flags:02x} striping {striping:?}"),
+                    &mutated,
+                    DecodeLimits::default()
+                ),
+                Jbig2Error::Unsupported(
+                    "page information flags are not the generic lossless subset"
+                )
+            );
+        }
+    }
+}
+
+#[test]
+fn source_decoder_rejects_malformed_duplicate_or_out_of_order_trailing_segments() {
+    // Non-empty EOP payload.
+    let mut non_empty_eop = valid_stream();
+    push_segment(&mut non_empty_eop, 2, 49, 0, 1, &[0x00]);
+    assert_eq!(
+        assert_source_decode_error("non-empty EOP", &non_empty_eop, DecodeLimits::default()),
+        Jbig2Error::InvalidSegment("invalid end of page segment")
+    );
+
+    // Non-empty EOF payload.
+    let mut non_empty_eof = valid_stream();
+    push_segment(&mut non_empty_eof, 2, 51, 0, 0, &[0x00]);
+    assert_eq!(
+        assert_source_decode_error("non-empty EOF", &non_empty_eof, DecodeLimits::default()),
+        Jbig2Error::InvalidSegment("invalid end of file segment")
+    );
+
+    // Wrong page on EOP.
+    for page in [0u8, 2] {
+        let mut wrong_page = valid_stream();
+        push_segment(&mut wrong_page, 2, 49, 0, page, &[]);
+        assert_eq!(
+            assert_source_decode_error(
+                &format!("EOP page {page}"),
+                &wrong_page,
+                DecodeLimits::default()
+            ),
+            Jbig2Error::InvalidSegment("invalid end of page segment")
+        );
+    }
+
+    // Wrong page on EOF.
+    for page in [1u8, 2] {
+        let mut wrong_page = valid_stream();
+        push_segment(&mut wrong_page, 2, 51, 0, page, &[]);
+        assert_eq!(
+            assert_source_decode_error(
+                &format!("EOF page {page}"),
+                &wrong_page,
+                DecodeLimits::default()
+            ),
+            Jbig2Error::InvalidSegment("invalid end of file segment")
+        );
+    }
+
+    // Duplicate EOP.
+    let mut dup_eop = valid_stream();
+    push_segment(&mut dup_eop, 2, 49, 0, 1, &[]);
+    push_segment(&mut dup_eop, 3, 49, 0, 1, &[]);
+    assert_eq!(
+        assert_source_decode_error("duplicate EOP", &dup_eop, DecodeLimits::default()),
+        Jbig2Error::InvalidSegment("unexpected data after generic region")
+    );
+
+    // Duplicate EOF.
+    let mut dup_eof = valid_stream();
+    push_segment(&mut dup_eof, 2, 51, 0, 0, &[]);
+    push_segment(&mut dup_eof, 3, 51, 0, 0, &[]);
+    assert_eq!(
+        assert_source_decode_error("duplicate EOF", &dup_eof, DecodeLimits::default()),
+        Jbig2Error::InvalidSegment("unexpected data after end of file")
+    );
+
+    // Out-of-order terminators (EOF before EOP).
+    let mut out_of_order = valid_stream();
+    push_segment(&mut out_of_order, 2, 51, 0, 0, &[]);
+    push_segment(&mut out_of_order, 3, 49, 0, 1, &[]);
+    assert_eq!(
+        assert_source_decode_error("EOF before EOP", &out_of_order, DecodeLimits::default()),
+        Jbig2Error::InvalidSegment("unexpected data after end of file")
+    );
+
+    // Trailing bytes after EOF (with or without EOP).
+    let mut trailing_after_eof = valid_stream();
+    push_segment(&mut trailing_after_eof, 2, 49, 0, 1, &[]);
+    push_segment(&mut trailing_after_eof, 3, 51, 0, 0, &[]);
+    trailing_after_eof.push(0x00);
+    assert_eq!(
+        assert_source_decode_error(
+            "trailing byte after EOF",
+            &trailing_after_eof,
+            DecodeLimits::default()
+        ),
+        Jbig2Error::InvalidSegment("unexpected data after end of file")
+    );
+
+    // Unsupported trailing segment types (second region, second page info, symbol dict).
+    for segment_type in [0u8, 38, 48] {
+        let mut extra_segment = valid_stream();
+        push_segment(&mut extra_segment, 2, segment_type, 0, 1, &[]);
+        assert_eq!(
+            assert_source_decode_error(
+                &format!("trailing segment type {segment_type}"),
+                &extra_segment,
+                DecodeLimits::default()
+            ),
+            Jbig2Error::InvalidSegment("unexpected data after generic region")
+        );
+
+        let mut after_eop = valid_stream();
+        push_segment(&mut after_eop, 2, 49, 0, 1, &[]);
+        push_segment(&mut after_eop, 3, segment_type, 0, 1, &[]);
+        assert_eq!(
+            assert_source_decode_error(
+                &format!("segment type {segment_type} after EOP"),
+                &after_eop,
+                DecodeLimits::default()
+            ),
+            Jbig2Error::InvalidSegment("unexpected data after generic region")
+        );
+    }
+
+    // Referred-to segments on trailing EOP / EOF.
+    for (label, segment_type, page) in [("referred EOP", 49u8, 1u8), ("referred EOF", 51, 0)] {
+        let mut referred = valid_stream();
+        push_segment(&mut referred, 2, segment_type, 0x20, page, &[]);
+        assert_eq!(
+            assert_source_decode_error(label, &referred, DecodeLimits::default()),
+            Jbig2Error::Unsupported("referred-to segments are not supported")
+        );
+    }
+
+    // Unknown segment length (u32::MAX) on trailing EOP / EOF.
+    for (label, segment_type, page) in [
+        ("unknown length EOP", 49u8, 1u8),
+        ("unknown length EOF", 51, 0),
+    ] {
+        let mut unknown_len = valid_stream();
+        unknown_len.extend_from_slice(&2u32.to_be_bytes());
+        unknown_len.push(segment_type);
+        unknown_len.push(0);
+        unknown_len.push(page);
+        unknown_len.extend_from_slice(&u32::MAX.to_be_bytes());
+        assert_eq!(
+            assert_source_decode_error(label, &unknown_len, DecodeLimits::default()),
+            Jbig2Error::Unsupported("unknown segment data lengths are not supported")
+        );
+    }
+
+    // Truncated trailing EOP or EOF headers.
+    let mut eop_bytes = Vec::new();
+    push_segment(&mut eop_bytes, 2, 49, 0, 1, &[]);
+    let mut eof_bytes = Vec::new();
+    push_segment(&mut eof_bytes, 3, 51, 0, 0, &[]);
+    for cut in 1..eop_bytes.len() {
+        let mut truncated_eop = valid_stream();
+        truncated_eop.extend_from_slice(&eop_bytes[..cut]);
+        assert_eq!(
+            assert_source_decode_error(
+                &format!("truncated EOP ({cut} bytes)"),
+                &truncated_eop,
+                DecodeLimits::default()
+            ),
+            Jbig2Error::Truncated
+        );
+
+        let mut truncated_eof = valid_stream();
+        truncated_eof.extend_from_slice(&eop_bytes);
+        truncated_eof.extend_from_slice(&eof_bytes[..cut]);
+        assert_eq!(
+            assert_source_decode_error(
+                &format!("truncated EOF after EOP ({cut} bytes)"),
+                &truncated_eof,
+                DecodeLimits::default()
+            ),
+            Jbig2Error::Truncated
+        );
+    }
+}

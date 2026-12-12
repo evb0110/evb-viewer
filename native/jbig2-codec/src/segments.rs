@@ -1,6 +1,8 @@
 use crate::{generic, DecodeLimits, Jbig2Error, OwnedBilevel};
 
 const PAGE_INFORMATION: u8 = 48;
+const END_OF_PAGE: u8 = 49;
+const END_OF_FILE: u8 = 51;
 const IMMEDIATE_GENERIC_REGION: u8 = 38;
 const IMMEDIATE_LOSSLESS_GENERIC_REGION: u8 = 39;
 const PAGE_INFORMATION_LENGTH: usize = 19;
@@ -59,7 +61,7 @@ pub(crate) fn decode(
     require_canonical_arithmetic: bool,
 ) -> Result<OwnedBilevel, Jbig2Error> {
     let (page_header, page_data, remaining) = read_segment(data)?;
-    if page_header.number != 0
+    if (require_canonical_arithmetic && page_header.number != 0)
         || page_header.segment_type != PAGE_INFORMATION
         || page_header.page != 1
         || page_data.len() != PAGE_INFORMATION_LENGTH
@@ -69,7 +71,9 @@ pub(crate) fn decode(
 
     let page_width = read_u32(page_data, 0)?;
     let page_height = read_u32(page_data, 4)?;
-    if page_data[16] != 1 || page_data[17..19] != [0, 0] {
+    let valid_page_flags =
+        page_data[16] == 1 || (!require_canonical_arithmetic && page_data[16] == 0);
+    if !valid_page_flags || page_data[17..19] != [0, 0] {
         return Err(Jbig2Error::Unsupported(
             "page information flags are not the generic lossless subset",
         ));
@@ -77,7 +81,12 @@ pub(crate) fn decode(
     let stride = validate_dimensions(page_width, page_height, limits)?;
 
     let (region_header, region_data, trailing) = read_segment(remaining)?;
-    if region_header.number != 1
+    let valid_region_number = if require_canonical_arithmetic {
+        region_header.number == 1
+    } else {
+        region_header.number > page_header.number
+    };
+    if !valid_region_number
         || !matches!(
             region_header.segment_type,
             IMMEDIATE_GENERIC_REGION | IMMEDIATE_LOSSLESS_GENERIC_REGION
@@ -88,10 +97,14 @@ pub(crate) fn decode(
             "expected immediate generic region",
         ));
     }
-    if !trailing.is_empty() {
-        return Err(Jbig2Error::InvalidSegment(
-            "unexpected data after generic region",
-        ));
+    if require_canonical_arithmetic {
+        if !trailing.is_empty() {
+            return Err(Jbig2Error::InvalidSegment(
+                "unexpected data after generic region",
+            ));
+        }
+    } else {
+        validate_trailing_segments(trailing, region_header.number)?;
     }
     const GENERIC_REGION_BASE_HEADER_LENGTH: usize = 18;
     if region_data.len() < GENERIC_REGION_BASE_HEADER_LENGTH {
@@ -145,6 +158,50 @@ pub(crate) fn decode(
         generic_flags & TYPICAL_PREDICTION != 0,
         require_canonical_arithmetic,
     )
+}
+
+fn validate_trailing_segments(
+    mut trailing: &[u8],
+    mut last_segment_number: u32,
+) -> Result<(), Jbig2Error> {
+    let mut saw_end_of_page = false;
+
+    while !trailing.is_empty() {
+        let (header, segment_data, rest) = read_segment(trailing)?;
+        if header.number <= last_segment_number {
+            return Err(Jbig2Error::InvalidSegment(
+                "segment numbers must strictly increase",
+            ));
+        }
+        match header.segment_type {
+            END_OF_PAGE if !saw_end_of_page => {
+                if header.page != 1 || !segment_data.is_empty() {
+                    return Err(Jbig2Error::InvalidSegment("invalid end of page segment"));
+                }
+                saw_end_of_page = true;
+            }
+            END_OF_FILE => {
+                if header.page != 0 || !segment_data.is_empty() {
+                    return Err(Jbig2Error::InvalidSegment("invalid end of file segment"));
+                }
+                if !rest.is_empty() {
+                    return Err(Jbig2Error::InvalidSegment(
+                        "unexpected data after end of file",
+                    ));
+                }
+                return Ok(());
+            }
+            _ => {
+                return Err(Jbig2Error::InvalidSegment(
+                    "unexpected data after generic region",
+                ));
+            }
+        }
+        last_segment_number = header.number;
+        trailing = rest;
+    }
+
+    Ok(())
 }
 
 fn validate_dimensions(width: u32, height: u32, limits: DecodeLimits) -> Result<usize, Jbig2Error> {

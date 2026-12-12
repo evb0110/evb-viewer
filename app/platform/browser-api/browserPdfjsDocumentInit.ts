@@ -1,3 +1,4 @@
+import {openBrowserPdfRevision, type TBrowserPdfRevision} from '@app/platform/browser-api/browserPdfRevision';
 import type * as PdfjsLibNamespace from 'pdfjs-dist';
 import pdfjsLib, {createPdfjsDocumentOptions, preparePdfjsBrowserRuntime} from '@app/services/pdfjs/runtimeLib';
 import {BROWSER_DOCUMENT_CHUNK_SIZE, browserDocumentStore} from '@app/platform/browserDocumentStore';
@@ -37,15 +38,6 @@ interface IBrowserPdfjsRangeSource {
     read(begin: number, end: number): Promise<Uint8Array>;
 }
 
-function isStaleFileBlobError(error: unknown) {
-    if (!(error instanceof Error)) {
-        return false;
-    }
-    return (
-        error.name === 'NotReadableError' || Reflect.get(error, 'code') === 'NotReadableError' || error.message.includes('NotReadableError')
-    );
-}
-
 /**
  * A stored document read by path through its revision-pinned Blob when
  * available, refused once the revision changes, rolls back, or closes.
@@ -55,43 +47,7 @@ async function storedDocumentRanges(path: string): Promise<IBrowserPdfjsRangeSou
         typeof browserDocumentStore.readableRevision === 'function' &&
         typeof browserDocumentStore.assertDocumentRevisionCurrent === 'function'
     ) {
-        const {blob, token, byteRevision, instance} = await browserDocumentStore.readableRevision(path);
-        let currentBlob = blob;
-        const assertCurrent = () =>
-            browserDocumentStore.assertDocumentRevisionCurrent(path, token, {
-                strict: true,
-                expectedInstance: instance,
-                ...(byteRevision === undefined ? {} : {expectedByteRevision: byteRevision}),
-            });
-        return {
-            size: blob.size,
-            assertCurrent,
-            read: async (begin, end) => {
-                await assertCurrent();
-                let bytes: Uint8Array;
-                try {
-                    bytes = new Uint8Array(await currentBlob.slice(begin, end).arrayBuffer());
-                } catch (error) {
-                    if (!isStaleFileBlobError(error)) {
-                        throw error;
-                    }
-                    await assertCurrent();
-                    const refreshed = await browserDocumentStore.readableRevision(path, {token});
-                    if (
-                        refreshed.instance !== instance ||
-                        (byteRevision !== undefined && refreshed.byteRevision !== byteRevision) ||
-                        refreshed.blob.size !== blob.size
-                    ) {
-                        await assertCurrent();
-                        throw error;
-                    }
-                    currentBlob = refreshed.blob;
-                    bytes = new Uint8Array(await currentBlob.slice(begin, end).arrayBuffer());
-                }
-                await assertCurrent();
-                return bytes;
-            },
-        };
+        return openBrowserPdfRevision(path);
     }
     const {size, contentSignature} = await browserDocumentStore.getContentSnapshot(path);
     const assertCurrent = () => assertBrowserDocumentUnchanged(path, size, contentSignature);
@@ -121,10 +77,10 @@ function blobRanges(blob: Blob): IBrowserPdfjsRangeSource {
  */
 async function createPdfjsDocumentInitFromBrowserDocument(
     pdfjsLib: TPdfjsLib,
-    stored: string | Blob,
+    stored: string | Blob | TBrowserPdfRevision,
     options: ICreateBrowserPdfjsDocumentInitOptions = {},
 ) {
-    const source = typeof stored === 'string' ? await storedDocumentRanges(stored) : blobRanges(stored);
+    const source = typeof stored === 'string' ? await storedDocumentRanges(stored) : stored instanceof Blob ? blobRanges(stored) : stored;
     const {size} = source;
     const initialLength = Math.min(size, PDFJS_RANGE_CHUNK_SIZE);
 

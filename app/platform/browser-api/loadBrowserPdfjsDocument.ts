@@ -1,3 +1,4 @@
+import type {TBrowserPdfRevision} from '@app/platform/browser-api/browserPdfRevision';
 import type {IPdfDocument} from '@app/types/pdfDocument';
 import {createAbortError} from '@contracts/isAbortError';
 
@@ -23,7 +24,10 @@ function getAbortError(signal: AbortSignal): Error {
  * abort, or range read destroys the loading task here; after a successful load
  * the caller disposes the document through `document.loadingTask.destroy()`.
  */
-export async function loadBrowserPdfjsDocument(stored: string | Blob, options?: ILoadBrowserPdfjsDocumentOptions): Promise<IPdfDocument> {
+export async function loadBrowserPdfjsDocument(
+    stored: string | Blob | TBrowserPdfRevision,
+    options?: ILoadBrowserPdfjsDocumentOptions,
+): Promise<IPdfDocument> {
     const signal = options?.signal;
     if (signal?.aborted) {
         throw getAbortError(signal);

@@ -207,8 +207,7 @@ describe('browser OCR job 1-lane canonical raster ownership & multi-lane copy de
         vi.doMock('@app/platform/browserDocumentStore', () => ({
             browserDocumentStore: {
                 stores: async () => ({durable: null, memory: null}),
-                getDocumentRevision: async () => ({token: 'drt1:browser:doc:1'}),
-                readableBlob: async () => new Blob([new Uint8Array(100)]),
+                readableRevision: async () => ({token: 'drt1:browser:doc:1', blob: new Blob([new Uint8Array(100)])}),
                 stageAppend: async (_ref: string, _token: string, append: (file: unknown, base: number) => Promise<number | null>) =>
                     (await append({}, 100)) === null ? null : 'lease-1',
                 discardAppend: vi.fn(async () => undefined),

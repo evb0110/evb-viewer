@@ -14,10 +14,9 @@ use crate::page_sizes::{
     resolved_dictionary, Matrix, PageSizeEntry,
 };
 use crate::{
-    domain_error, reclassify_domain_error, resolve_page_rotation,
-    resolve_page_rotation_with_ancestors, resolve_page_view, ByteSource, NativeErrorCode,
-    PageTreeResolver, PdfObjectSource, Result, ScanCleanupSourceSession,
-    MAX_DECOMPRESSED_PDF_STREAM_BYTES,
+    domain_error, reclassify_domain_error, resolve_page_rotation_with_ancestors, resolve_page_view,
+    ByteSource, NativeErrorCode, PageTreeResolver, PdfObjectSource, Result,
+    ScanCleanupSourceSession, MAX_DECOMPRESSED_PDF_STREAM_BYTES,
 };
 
 /// One image a page paints, as `pdfimages -list` reports it: an image or
@@ -628,6 +627,12 @@ fn push_raster_use(
     inventory.color_space_scopes.push(color_space_scope);
 }
 
+fn has_embedded_opacity(document: &Document, dictionary: &Dictionary) -> bool {
+    dictionary_value(document, dictionary, &[b"SMaskInData"])
+        .and_then(|value| value.as_i64().ok())
+        .is_some_and(|mode| mode != 0)
+}
+
 fn image_bits(document: &Document, dictionary: &Dictionary, default_bits: i64) -> (bool, i64) {
     let stencil = dictionary_value(document, dictionary, &[b"ImageMask", b"IM"])
         .and_then(|object| object.as_bool().ok())
@@ -666,10 +671,7 @@ fn record_image_use(
     );
     // A JPX stream with non-zero /SMaskInData embeds its opacity channel
     // inside the JP2 codestream rather than in a PDF /SMask stream.
-    let smask_in_data = dictionary_value(document, dictionary, &[b"SMaskInData"])
-        .and_then(|object| object.as_i64().ok())
-        .unwrap_or(0);
-    if smask_in_data != 0 {
+    if has_embedded_opacity(document, dictionary) {
         inventory.mark_incomplete("embedded jpx smask-in-data");
     }
     // A soft mask takes the place of an explicit one; only the active mask is painted.
@@ -1970,10 +1972,7 @@ pub(crate) fn extract_mrc_layer_from_source<S: ByteSource>(
             Some(polarity)
         }
         MrcLayerRole::Background | MrcLayerRole::Foreground => {
-            let smask_in_data = dictionary_value(document, &stream.dict, &[b"SMaskInData"])
-                .and_then(|object| object.as_i64().ok())
-                .unwrap_or(0);
-            if smask_in_data != 0 {
+            if has_embedded_opacity(document, &stream.dict) {
                 return Err(domain_error(
                     NativeErrorCode::InvalidRequest,
                     "Selected JPX MRC stream embeds /SMaskInData and is not admitted for raw copy",
@@ -2045,6 +2044,9 @@ pub(crate) struct ScanRasterRequest {
     pub(crate) render_box: ScanRasterBox,
     #[serde(default)]
     pub(crate) include_annotations: bool,
+    /// OCR must not resample source pixels with the scan cleanup filter.
+    #[serde(default)]
+    pub(crate) native_samples_only: bool,
     #[serde(default)]
     pub(crate) slice: Option<ScanRasterSlice>,
     pub(crate) max_pixels: u64,
@@ -2055,6 +2057,8 @@ pub(crate) struct ScanRasterRequest {
 pub(crate) enum ScanRasterBox {
     CropBox,
     MediaBox,
+    /// The visible crop intersection with browser viewport rounding and physical DPI.
+    Viewport,
 }
 
 #[derive(serde::Deserialize, Debug, Clone, Copy)]
@@ -2079,32 +2083,42 @@ pub(crate) enum ScanRaster {
     Unsupported(&'static str),
 }
 
-/// The raster of a scanned page, pixel for pixel as desktop's bundled
-/// `pdftoppm` draws it, when its painting program is one the scan kernel
-/// reproduces.
-pub(crate) fn render_scan_cleanup_raster(
-    document: &Document,
+fn scan_raster_grid(
+    source: &impl PdfObjectSource,
+    page_id: ObjectId,
+    ancestors: Option<&[ObjectId]>,
     request: ScanRasterRequest,
-) -> Result<ScanRaster> {
+) -> Result<std::result::Result<scan_primitives::source_raster::PageGrid, &'static str>> {
     use scan_primitives::source_raster::{
-        page_grid, rasterize, PageBox, Resolution, Slice, SourceRasterError,
+        page_grid, PageBox, Resolution, Slice, SourceRasterError,
     };
 
-    let resolver = PageTreeResolver::new(document)?;
-    let page_id = resolver.page_id(document, request.page_number)?;
-    if (crate::resolve_page_user_unit(document, page_id)? - 1.0).abs() > 0.0 {
-        return Ok(ScanRaster::Unsupported("page user unit is not one"));
-    }
-    if request.include_annotations && page_has_annotations(document, page_id) {
-        return Ok(ScanRaster::Unsupported("page has annotations to draw"));
-    }
-    let rect = match request.render_box {
-        ScanRasterBox::CropBox => resolve_page_view(document, page_id)?,
-        ScanRasterBox::MediaBox => crate::resolve_inherited_box(document, page_id, b"MediaBox")?,
+    let unit = crate::resolve_page_user_unit(source, page_id)?;
+    let resolution = if request.render_box == ScanRasterBox::Viewport {
+        if request.scale_to.is_some() {
+            return Err(domain_error(
+                NativeErrorCode::InvalidRequest,
+                "viewport requires physical DPI",
+            ));
+        }
+        Resolution::ViewportScale((request.dpi / 72.0) * unit)
+    } else {
+        if unit != 1.0 {
+            return Ok(Err("page user unit is not one"));
+        }
+        request
+            .scale_to
+            .map_or(Resolution::Dpi(request.dpi), Resolution::ScaleTo)
     };
-    let rotation = resolve_page_rotation(document, page_id)?.rem_euclid(360);
-    let Ok(rotation) = u16::try_from(rotation) else {
-        return Ok(ScanRaster::Unsupported("page rotation is out of range"));
+    let rect = match request.render_box {
+        ScanRasterBox::CropBox | ScanRasterBox::Viewport => resolve_page_view(source, page_id)?,
+        ScanRasterBox::MediaBox => crate::resolve_inherited_box(source, page_id, b"MediaBox")?,
+    };
+    let rotation =
+        resolve_page_rotation_with_ancestors(source, page_id, ancestors)?.rem_euclid(360);
+    let page = PageBox {
+        rect: [rect.x1, rect.y1, rect.x2, rect.y2].map(written_real),
+        rotation: rotation as u16,
     };
     let slice = request.slice.map(|slice| Slice {
         x: slice.x,
@@ -2112,34 +2126,60 @@ pub(crate) fn render_scan_cleanup_raster(
         width: slice.width,
         height: slice.height,
     });
-    let page = PageBox {
-        rect: [rect.x1, rect.y1, rect.x2, rect.y2].map(written_real),
-        rotation,
-    };
-    let resolution = request
-        .scale_to
-        .map_or(Resolution::Dpi(request.dpi), Resolution::ScaleTo);
     let grid = match page_grid(page, resolution, slice) {
         Ok(grid) => grid,
-        Err(SourceRasterError::Unsupported(reason)) => return Ok(ScanRaster::Unsupported(reason)),
-        Err(error) => return Err(error.to_string().into()),
+        Err(SourceRasterError::Unsupported(reason)) => return Ok(Err(reason)),
+        Err(SourceRasterError::TooLarge(message)) => {
+            return Err(domain_error(NativeErrorCode::TooLarge, message))
+        }
+        Err(error) => {
+            return Err(domain_error(
+                NativeErrorCode::InvalidRequest,
+                error.to_string(),
+            ))
+        }
     };
-    let max_pixels = usize::try_from(request.max_pixels).unwrap_or(usize::MAX);
     if grid
         .width
         .checked_mul(grid.height)
-        .is_none_or(|pixels| pixels > max_pixels)
+        .is_none_or(|pixels| pixels as u64 > request.max_pixels)
     {
         return Err(domain_error(
             NativeErrorCode::TooLarge,
             "page raster exceeds its pixel budget",
         ));
     }
+    Ok(Ok(grid))
+}
+
+/// The raster of a scanned page, pixel for pixel as desktop's bundled
+/// `pdftoppm` draws it, when its painting program is one the scan kernel
+/// reproduces.
+pub(crate) fn render_scan_cleanup_raster(
+    document: &Document,
+    request: ScanRasterRequest,
+) -> Result<ScanRaster> {
+    use scan_primitives::source_raster::{rasterize, SourceRasterError};
+
+    let resolver = PageTreeResolver::new(document)?;
+    let page_id = resolver.page_id(document, request.page_number)?;
+    if (request.include_annotations
+        || request.native_samples_only
+        || request.render_box == ScanRasterBox::Viewport)
+        && page_has_annotations(document, page_id)
+    {
+        return Ok(ScanRaster::Unsupported("page has annotations to draw"));
+    }
+    let grid = match scan_raster_grid(document, page_id, None, request)? {
+        Ok(grid) => grid,
+        Err(reason) => return Ok(ScanRaster::Unsupported(reason)),
+    };
+    let max_pixels = usize::try_from(request.max_pixels).unwrap_or(usize::MAX);
     let program = match scan_paint_program_read(
         document,
         page_id,
         &grid,
-        request.max_pixels,
+        request,
         borrowed_inventory_stream,
     )? {
         Ok(program) => program,
@@ -2157,7 +2197,7 @@ pub(crate) fn render_scan_cleanup_raster(
     }
 }
 
-/// Discriminated report for Operation 47 (`renderScanCleanupRasterFile`):
+/// Discriminated report for Operation 48 (`renderScanCleanupRasterFile`):
 /// either a verified P6 PPM streamed to the host sink, or why this page must
 /// fall back to the general raster host.
 #[derive(Serialize, Debug, PartialEq, Eq)]
@@ -2178,7 +2218,7 @@ pub(crate) enum RenderScanCleanupRasterFileReport {
     },
 }
 
-/// Operation 47 over a reusable `ScanCleanupSourceSession`: reads only the
+/// Operation 48 over a reusable `ScanCleanupSourceSession`: reads only the
 /// requested page's objects and painted image streams by range and streams P6
 /// binary PPM rows directly into `output` in bounded chunks.
 pub(crate) fn render_scan_cleanup_raster_session<S: ByteSource>(
@@ -2186,9 +2226,7 @@ pub(crate) fn render_scan_cleanup_raster_session<S: ByteSource>(
     request_json: &[u8],
     output: &mut impl Write,
 ) -> Result<RenderScanCleanupRasterFileReport> {
-    use scan_primitives::source_raster::{
-        page_grid, PageBox, Raster, Resolution, Slice, SourceRasterError,
-    };
+    use scan_primitives::source_raster::{Raster, SourceRasterError};
 
     let request: ScanRasterRequest =
         crate::parse_json_sidecar_bytes(request_json, "scan raster request")?;
@@ -2201,77 +2239,31 @@ pub(crate) fn render_scan_cleanup_raster_session<S: ByteSource>(
     })?;
     let pdf = session.source();
     let document = &pdf.document;
-    if (crate::resolve_page_user_unit(pdf, page_id)? - 1.0).abs() > 0.0 {
-        return Ok(RenderScanCleanupRasterFileReport::Unsupported {
-            unsupported: "page user unit is not one",
-            reason: "page user unit is not one",
-        });
-    }
-    if request.include_annotations && page_has_annotations(document, page_id) {
+    if (request.include_annotations
+        || request.native_samples_only
+        || request.render_box == ScanRasterBox::Viewport)
+        && page_has_annotations(document, page_id)
+    {
         return Ok(RenderScanCleanupRasterFileReport::Unsupported {
             unsupported: "page has annotations to draw",
             reason: "page has annotations to draw",
         });
     }
-    let rect = match request.render_box {
-        ScanRasterBox::CropBox => resolve_page_view(pdf, page_id)?,
-        ScanRasterBox::MediaBox => crate::resolve_inherited_box(pdf, page_id, b"MediaBox")?,
-    };
-    let rotation =
-        resolve_page_rotation_with_ancestors(pdf, page_id, ancestors.as_deref())?.rem_euclid(360);
-    let Ok(rotation) = u16::try_from(rotation) else {
-        return Ok(RenderScanCleanupRasterFileReport::Unsupported {
-            unsupported: "page rotation is out of range",
-            reason: "page rotation is out of range",
-        });
-    };
-    let slice = request.slice.map(|slice| Slice {
-        x: slice.x,
-        y: slice.y,
-        width: slice.width,
-        height: slice.height,
-    });
-    let page = PageBox {
-        rect: [rect.x1, rect.y1, rect.x2, rect.y2].map(written_real),
-        rotation,
-    };
-    let resolution = request
-        .scale_to
-        .map_or(Resolution::Dpi(request.dpi), Resolution::ScaleTo);
-    let grid = match page_grid(page, resolution, slice) {
+    let grid = match scan_raster_grid(pdf, page_id, ancestors.as_deref(), request)? {
         Ok(grid) => grid,
-        Err(SourceRasterError::Unsupported(reason)) => {
+        Err(reason) => {
             return Ok(RenderScanCleanupRasterFileReport::Unsupported {
                 unsupported: reason,
                 reason,
-            });
-        }
-        Err(SourceRasterError::TooLarge(message)) => {
-            return Err(domain_error(NativeErrorCode::TooLarge, message));
-        }
-        Err(error) => {
-            return Err(domain_error(
-                NativeErrorCode::InvalidRequest,
-                error.to_string(),
-            ));
+            })
         }
     };
     let max_pixels = usize::try_from(request.max_pixels).unwrap_or(usize::MAX);
-    if grid
-        .width
-        .checked_mul(grid.height)
-        .is_none_or(|pixels| pixels > max_pixels)
-    {
-        return Err(domain_error(
-            NativeErrorCode::TooLarge,
-            "page raster exceeds its pixel budget",
-        ));
-    }
     let program = match scan_paint_program_read(
         document,
         page_id,
         &grid,
-        request.max_pixels,
+        request,
         |id, stream, max_bytes| pdf.with_bytes(id, stream, max_bytes),
     )? {
         Ok(program) => program,
@@ -2316,7 +2308,7 @@ pub(crate) fn render_scan_cleanup_raster_session<S: ByteSource>(
     })
 }
 
-/// One-shot range-backed Operation 47 entry point.
+/// One-shot range-backed Operation 48 entry point.
 #[cfg(test)]
 pub(crate) fn render_scan_cleanup_raster_source<S: ByteSource>(
     source: S,
@@ -2395,7 +2387,7 @@ fn scan_paint_program_read<'d>(
     document: &'d Document,
     page_id: ObjectId,
     grid: &scan_primitives::source_raster::PageGrid,
-    max_pixels: u64,
+    request: ScanRasterRequest,
     read_stream: impl Fn(ObjectId, &'d Stream, usize) -> lopdf::Result<Cow<'d, Stream>>,
 ) -> Result<std::result::Result<ScanPaintProgram, &'static str>> {
     use scan_primitives::source_raster::Paint;
@@ -2420,7 +2412,7 @@ fn scan_paint_program_read<'d>(
         &read_stream,
     )?;
     let (content, inline_images) =
-        match crate::content_parse::parse_content_with_inline_images(&content_bytes) {
+        match crate::content_parse::parse_complete_content_with_inline_images(&content_bytes) {
             Ok((Ok(content), inline_images)) => (content, inline_images),
             _ => return Ok(Err("unparseable page content stream")),
         };
@@ -2432,7 +2424,11 @@ fn scan_paint_program_read<'d>(
     let mut compatibility = SampleCompatibility::Exact;
     let mut state = PaintState::default();
     let mut stack: Vec<PaintState> = Vec::new();
-    for operation in &content.operations {
+    // A path is independent of the graphics-state stack. Only discard a
+    // complete `re W n` or `re W* n` sequence when the rectangle cannot clip the page.
+    let mut path_empty = true;
+    let mut ops = content.operations.iter();
+    while let Some(operation) = ops.next() {
         let operands = &operation.operands;
         match operation.operator.as_str() {
             "q" => stack.push(PaintState { ..state }),
@@ -2459,6 +2455,15 @@ fn scan_paint_program_read<'d>(
                     _ => return Ok(Err("graphics state is not normal opaque painting")),
                 }
             }
+            "re" if path_empty
+                && matches!(ops.as_slice(), [clip, end, ..]
+                    if matches!(clip.operator.as_str(), "W" | "W*") && end.operator == "n")
+                && rect_covers_page(operands, state.ctm, grid.page_rect) =>
+            {
+                ops.nth(1);
+            }
+            "m" | "l" | "c" | "v" | "y" | "h" | "re" => path_empty = false,
+            "n" => path_empty = true,
             "W" | "W*" => return Ok(Err("page clips")),
             "Tr" => {
                 state.text_render_mode = operands
@@ -2470,7 +2475,11 @@ fn scan_paint_program_read<'d>(
                 }
             }
             "Tj" | "TJ" | "'" | "\"" if state.text_render_mode != 3 => unknown_paint = true,
-            "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "sh" => unknown_paint = true,
+            "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => {
+                path_empty = true;
+                unknown_paint = true;
+            }
+            "sh" => unknown_paint = true,
             "BDC"
                 if operands.first().and_then(|tag| tag.as_name().ok())
                     == Some(b"OC".as_slice()) =>
@@ -2509,6 +2518,33 @@ fn scan_paint_program_read<'d>(
                     state.ctm.e,
                     state.ctm.f,
                 ];
+                let native_window = if request.native_samples_only {
+                    if unknown_paint
+                        || !paints.is_empty()
+                        || stream.dict.has(b"SMask")
+                        || image_bits(document, &stream.dict, 8).0
+                    {
+                        return Ok(Err("OCR requires a single opaque image"));
+                    }
+                    // Decoding JPEG and JPEG 2000 can change pixels even at 1:1.
+                    if !image_filters(document, &stream.dict).is_some_and(|filters| {
+                        filters.iter().all(|filter| {
+                            canonical_transport_filter(filter).is_some()
+                                || matches!(*filter, b"CCITTFaxDecode" | b"CCF")
+                        })
+                    }) {
+                        return Ok(Err("OCR requires lossless image samples"));
+                    }
+                    let Some((width, height)) = image_dimensions(document, &stream.dict) else {
+                        return Ok(Err("OCR image has no dimensions"));
+                    };
+                    let Some(window) = grid.native_window(placement, width, height) else {
+                        return Ok(Err("OCR image requires resampling"));
+                    };
+                    Some(window)
+                } else {
+                    None
+                };
                 let paint = match image_paint_read(
                     document,
                     stream,
@@ -2516,13 +2552,25 @@ fn scan_paint_program_read<'d>(
                     &scope,
                     placement,
                     state.fill,
-                    max_pixels,
+                    request.max_pixels,
                     &mut compatibility,
                     &read_stream,
                 )? {
                     Ok(paint) => paint,
                     Err(reason) => return Ok(Err(reason)),
                 };
+                if let Some((x, y)) = native_window {
+                    let Paint::Image {
+                        image,
+                        soft_mask: None,
+                        ..
+                    } = paint
+                    else {
+                        return Ok(Err("OCR requires a single opaque image"));
+                    };
+                    paints.push(Paint::NativeImage { image, x, y });
+                    continue;
+                }
                 // A normal opaque image covering the whole bitmap hides everything before it.
                 if let Paint::Image {
                     soft_mask: None, ..
@@ -2548,6 +2596,25 @@ fn scan_paint_program_read<'d>(
         paints,
         compatibility,
     }))
+}
+
+fn rect_covers_page(operands: &[Object], ctm: Matrix, page: [f64; 4]) -> bool {
+    if !(ctm.b == 0.0 && ctm.c == 0.0 || ctm.a == 0.0 && ctm.d == 0.0) {
+        return false;
+    }
+    let [x, y, w, h] = operands else { return false };
+    let [Some(x), Some(y), Some(w), Some(h)] =
+        [x, y, w, h].map(|v| object_number(v).map(written_real))
+    else {
+        return false;
+    };
+    let (x0, y0) = ctm.transform(x, y);
+    let (x1, y1) = ctm.transform(x + w, y + h);
+    [x0, y0, x1, y1].iter().all(|v| v.is_finite())
+        && x0.min(x1) <= page[0]
+        && y0.min(y1) <= page[1]
+        && x0.max(x1) >= page[2]
+        && y0.max(y1) >= page[3]
 }
 
 fn gray_fill(operands: &[Object]) -> Option<[u8; 3]> {
@@ -2651,6 +2718,19 @@ fn canonical_transport_filter(name: &[u8]) -> Option<&'static [u8]> {
     }
 }
 
+fn image_dimensions(document: &Document, dictionary: &Dictionary) -> Option<(u32, u32)> {
+    let dimension = |keys: &[&[u8]]| {
+        dictionary_value(document, dictionary, keys)
+            .and_then(|object| object.as_i64().ok())
+            .and_then(|value| u32::try_from(value).ok())
+            .filter(|&value| value > 0)
+    };
+    Some((
+        dimension(&[b"Width", b"W"])?,
+        dimension(&[b"Height", b"H"])?,
+    ))
+}
+
 fn image_filters<'a>(document: &'a Document, dictionary: &'a Dictionary) -> Option<Vec<&'a [u8]>> {
     match dictionary_value(document, dictionary, &[b"Filter", b"F"]) {
         None | Some(Object::Null) => Some(Vec::new()),
@@ -2740,6 +2820,11 @@ fn image_paint_read<'d>(
     use scan_primitives::source_raster::Paint;
 
     let dictionary = &stream.dict;
+    // The JPX sample decoder returns color channels only. Dropping embedded
+    // alpha would expose hidden color as opaque ink on the rendered page.
+    if has_embedded_opacity(document, dictionary) {
+        return Ok(Err("image has embedded opacity"));
+    }
     let (stencil, bits) = image_bits(document, dictionary, 8);
     // A JPEG 2000 stream carries its own precision, which its decoder maps to
     // 8-bit samples; the dictionary's BitsPerComponent is optional and unused.
@@ -2959,14 +3044,7 @@ fn image_samples_read<'d>(
     };
 
     let dictionary = &stream.dict;
-    let dimension = |keys: &[&[u8]]| {
-        dictionary_value(document, dictionary, keys)
-            .and_then(|object| object.as_i64().ok())
-            .and_then(|value| u32::try_from(value).ok())
-            .filter(|&value| value > 0)
-    };
-    let (Some(width), Some(height)) = (dimension(&[b"Width", b"W"]), dimension(&[b"Height", b"H"]))
-    else {
+    let Some((width, height)) = image_dimensions(document, dictionary) else {
         return Err("image has no valid size".into());
     };
     if u64::from(width) * u64::from(height) > max_pixels {
@@ -4044,10 +4122,7 @@ pub(crate) fn extract_mrc_decoded_session<S: ByteSource>(
         || mask_scope.unestablished
         || mask_scope.remaps_default_gray
         || mask_stream.dict.has(b"Matte")
-        || dictionary_value(document, &mask_stream.dict, &[b"SMaskInData"])
-            .and_then(|obj| obj.as_i64().ok())
-            .unwrap_or(0)
-            != 0
+        || has_embedded_opacity(document, &mask_stream.dict)
     {
         return Ok(ExtractMrcDecodedOutcome::Unsupported {
             reason: "unsupported-color-space",
@@ -4139,11 +4214,7 @@ pub(crate) fn extract_mrc_decoded_session<S: ByteSource>(
             reason: "unsupported-foreground-filter",
         });
     }
-    if dictionary_value(document, &fg_stream.dict, &[b"SMaskInData"])
-        .and_then(|obj| obj.as_i64().ok())
-        .unwrap_or(0)
-        != 0
-    {
+    if has_embedded_opacity(document, &fg_stream.dict) {
         return Ok(ExtractMrcDecodedOutcome::Unsupported {
             reason: "jpx-alpha",
         });
@@ -4184,10 +4255,7 @@ pub(crate) fn extract_mrc_decoded_session<S: ByteSource>(
             });
         }
     };
-    if dictionary_value(document, &bg_stream.dict, &[b"SMaskInData"])
-        .and_then(|obj| obj.as_i64().ok())
-        .unwrap_or(0)
-        != 0
+    if has_embedded_opacity(document, &bg_stream.dict)
         || bg_stream.dict.has(b"SMask")
         || bg_stream.dict.has(b"Mask")
     {
@@ -5380,6 +5448,7 @@ mod tests {
             scale_to: None,
             render_box: ScanRasterBox::CropBox,
             include_annotations: false,
+            native_samples_only: false,
             slice: None,
             max_pixels: 1 << 20,
         };
@@ -5426,6 +5495,7 @@ mod tests {
             scale_to: None,
             render_box: ScanRasterBox::CropBox,
             include_annotations: false,
+            native_samples_only: false,
             slice: Some(ScanRasterSlice {
                 x: 0,
                 y: 433,
@@ -5489,6 +5559,7 @@ mod tests {
                     ScanRasterBox::MediaBox
                 },
                 include_annotations: false,
+                native_samples_only: false,
                 slice: region,
                 max_pixels: 1 << 20,
             };
@@ -5509,17 +5580,6 @@ mod tests {
                 })
             };
             let near = filters("DCTDecode");
-            // These vectors' streams have no page-information segment, which
-            // the generic-region decoder requires; such a page falls back.
-            if filters("JBIG2Decode") {
-                if !matches!(
-                    render_scan_cleanup_raster(&document, request),
-                    Ok(ScanRaster::Unsupported(_))
-                ) {
-                    failures.push(format!("{name}: expected the general renderer"));
-                }
-                continue;
-            }
             match render_scan_cleanup_raster(&document, request).unwrap() {
                 ScanRaster::Raster {
                     rgb, compatibility, ..
@@ -5555,6 +5615,7 @@ mod tests {
             scale_to: None,
             render_box: ScanRasterBox::CropBox,
             include_annotations: false,
+            native_samples_only: false,
             slice: None,
             max_pixels: 1 << 20,
         }
@@ -5629,6 +5690,76 @@ mod tests {
         }
         out.push(b'>');
         out
+    }
+
+    #[test]
+    fn declines_truncated_scan_programs_before_copying_native_pixels() {
+        let (doc, _) = single_image_document(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => 200,
+                "Height" => 200, "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+            },
+            vec![0; 200 * 200],
+            // The permissive parser stops at @. PDF.js recovers and paints the red overlay.
+            b"q 200 0 0 200 0 0 cm /Scan Do Q @ 1 0 0 rg 0 0 200 200 re f",
+            Dictionary::new(),
+        );
+        for native_samples_only in [false, true] {
+            let request = ScanRasterRequest {
+                native_samples_only,
+                ..scan_request_72()
+            };
+            assert!(matches!(
+                render_scan_cleanup_raster(&doc, request).unwrap(),
+                ScanRaster::Unsupported("unparseable page content stream")
+            ));
+        }
+    }
+
+    #[test]
+    fn only_a_single_rectangular_clip_covering_the_selected_page_is_redundant() {
+        let paint = |path: &str| {
+            let (mut doc, page_id) = single_image_document(
+                dictionary! {
+                    "Type" => "XObject", "Subtype" => "Image", "Width" => 1,
+                    "Height" => 1, "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+                },
+                vec![0x20],
+                format!("q 2 0 0 2 0 0 cm {path} 100 0 0 100 0 0 cm /Scan Do Q").as_bytes(),
+                Dictionary::new(),
+            );
+            let page = doc.get_dictionary_mut(page_id).unwrap();
+            page.set(
+                "CropBox",
+                vec![10.into(), 20.into(), 190.into(), 180.into()],
+            );
+            page.set("UserUnit", 2);
+            let mut request = scan_request_72();
+            request.render_box = ScanRasterBox::Viewport;
+            request.include_annotations = true;
+            render_scan_cleanup_raster(&doc, request).unwrap()
+        };
+        let control = paint("");
+        assert!(matches!(
+            control,
+            ScanRaster::Raster {
+                width: 360,
+                height: 320,
+                ..
+            }
+        ));
+        assert_eq!(paint("5 10 90 80 re W n"), control);
+        assert_eq!(paint("100 100 -100 -100 re W* n"), control);
+        for clip in [
+            "5 10 89.99 80 re W n",
+            "10 10 5 5 re 0 0 100 100 re W* n",
+            "0 0 100 100 re 10 10 5 5 re W* n",
+            "0 0 m 100 0 l 100 100 l h W n",
+            "0 0 100 100 re W n 0 0 5 5 re W n",
+            "1 0.1 0 1 0 0 cm 0 0 100 100 re W n",
+        ] {
+            assert_eq!(paint(clip), ScanRaster::Unsupported("page clips"), "{clip}");
+        }
     }
 
     #[test]
@@ -8093,6 +8224,7 @@ mod tests {
                 scale_to: None,
                 render_box: ScanRasterBox::CropBox,
                 include_annotations: false,
+                native_samples_only: false,
                 slice: None,
                 max_pixels: 64,
             },

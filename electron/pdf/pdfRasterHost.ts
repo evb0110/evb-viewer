@@ -1495,11 +1495,11 @@ export function resolveSafeStaticFile(
     return candidate;
 }
 
-async function assertScratchSpaceAvailable(
+export async function assertPdfRasterScratchSpaceAvailable(
     scratchDir: string,
     requiredBytes: number,
     maxScratchBytes: number,
-    minFreeDiskHeadroomBytes: number,
+    minFreeDiskHeadroomBytes = DEFAULT_MIN_FREE_DISK_HEADROOM_BYTES,
 ) {
     if (requiredBytes > maxScratchBytes) {
         throw new PdfRasterHostError(
@@ -2143,7 +2143,7 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
         await mkdir(sessionDir, {recursive: true, mode: 0o700});
         await mkdir(stagedDir, {recursive: true, mode: 0o700});
 
-        await assertScratchSpaceAvailable(jobDir, SESSION_SCRATCH_OVERHEAD_BYTES, maxScratchBytes, minFreeDiskHeadroomBytes);
+        await assertPdfRasterScratchSpaceAvailable(jobDir, SESSION_SCRATCH_OVERHEAD_BYTES, maxScratchBytes, minFreeDiskHeadroomBytes);
         options.signal?.throwIfAborted();
 
         // 4. Create dedicated disk-backed Electron session (never in-memory, never defaultSession).
@@ -2687,7 +2687,7 @@ export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promi
                 const expectedLayout = computePnmByteLength(widthPx, heightPx, channels);
                 const requiredScratch = estimatePdfRasterScratchBytes(expectedLayout.totalBytes, request.retainedCallerPagesBytes ?? 0);
                 peakScratchReservedBytes = Math.max(peakScratchReservedBytes, requiredScratch);
-                await assertScratchSpaceAvailable(jobDir!, requiredScratch, maxScratchBytes, minFreeDiskHeadroomBytes);
+                await assertPdfRasterScratchSpaceAvailable(jobDir!, requiredScratch, maxScratchBytes, minFreeDiskHeadroomBytes);
                 combinedController.signal.throwIfAborted();
 
                 releasePageFlight = pageRequiresExclusiveFlight

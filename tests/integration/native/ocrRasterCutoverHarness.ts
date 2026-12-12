@@ -88,7 +88,7 @@ app.on('window-all-closed', () => {
 
 async function countRasterHostScratchDirs(dir: string): Promise<number> {
     const entries = await readdir(dir).catch(() => []);
-    return entries.filter((name) => name.startsWith('pdf-raster-host-')).length;
+    return entries.filter((name) => name.startsWith('pdf-raster-host-') || name.startsWith('ocr-rust-raster-')).length;
 }
 
 async function runHarness() {

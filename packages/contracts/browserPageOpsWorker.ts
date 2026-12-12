@@ -78,11 +78,13 @@ const OCR_TEXT_LAYER_INSTRUCTIONS_SCHEMA = v.object({
 });
 export type IOcrTextLayerInstructions = v.InferOutput<typeof OCR_TEXT_LAYER_INSTRUCTIONS_SCHEMA>;
 
-/** A Scan Cleanup source raster, requested as desktop asks `pdftoppm` for one. */
+/** Scan cleanup uses native box rounding. Browser OCR requests the visible viewport at physical DPI. */
 export const SCAN_CLEANUP_RASTER_REQUEST_SCHEMA = v.strictObject({
     pageNumber: positiveIntegerSchema,
     dpi: v.pipe(v.number(), v.finite(), v.minValue(1)),
-    renderBox: v.picklist(['cropBox', 'mediaBox']),
+    renderBox: v.picklist(['cropBox', 'mediaBox', 'viewport']),
+    includeAnnotations: v.optional(v.boolean()),
+    nativeSamplesOnly: v.optional(v.boolean()),
     slice: v.optional(
         v.strictObject({
             x: nonNegativeIntegerSchema,

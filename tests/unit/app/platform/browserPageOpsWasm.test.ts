@@ -1083,6 +1083,92 @@ describe('browser page-ops WASM fast path', () => {
         expect(source.log.wholeReads).toBe(0);
     });
 
+    it('keeps the rounded viewport edge for OCR without changing the scan cleanup grid', async () => {
+        const wasm = await loadRangeWasmRunner();
+        const source = rangeBlob(new Uint8Array(await readFile(join(process.cwd(), 'tests/fixtures/electron/test-scanned.pdf'))));
+        const render = (renderBox: 'viewport' | 'cropBox') =>
+            wasm.run('renderScanCleanupRaster', {
+                source,
+                request: {pageNumber: 1, dpi: 150, renderBox, includeAnnotations: true, maxPixels: 3_000_000},
+            });
+
+        // PDF.js first computes 150 / 72. Multiplying 792 by that scale gives 1650.0000000000002.
+        const viewport = await render('viewport');
+        if (isBrowserPageOpsWasmFailure(viewport)) {
+            throw new Error(viewport.error.message);
+        }
+        expect(viewport.report).toMatchObject({status: 'rendered', width: 1275, height: 1651});
+        expect(viewport.data.length).toBe('P6\n1275 1651\n255\n'.length + 1275 * 1651 * 3);
+        const scan = await render('cropBox');
+        if (isBrowserPageOpsWasmFailure(scan)) {
+            throw new Error(scan.error.message);
+        }
+        expect(scan.report).toMatchObject({status: 'rendered', width: 1275, height: 1650});
+        expect(source.log.wholeReads).toBe(0);
+    });
+
+    it('copies every native OCR sample and declines scaling, displaced images and annotations', async () => {
+        const wasm = await loadRangeWasmRunner();
+        const pdf = await PDFDocument.create();
+        const page = pdf.addPage([4, 2]);
+        const samples = Uint8Array.of(0, 255, 0, 127, 255, 1, 64, 192);
+        page.node.setXObject(
+            PDFName.of('Scan'),
+            pdf.context.register(
+                pdf.context.flateStream(samples, {
+                    Type: 'XObject',
+                    Subtype: 'Image',
+                    Width: 4,
+                    Height: 2,
+                    ColorSpace: 'DeviceGray',
+                    BitsPerComponent: 8,
+                }),
+            ),
+        );
+        const render = async (x: number, dpi = 72) => {
+            page.node.set(
+                PDFName.of('Contents'),
+                pdf.context.register(pdf.context.stream(`q 0 0 4 2 re W n 4 0 0 2 ${x} 0 cm /Scan Do Q`)),
+            );
+            const source = rangeBlob(await pdf.save());
+            const result = await wasm.run('renderScanCleanupRaster', {
+                source,
+                request: {pageNumber: 1, dpi, renderBox: 'viewport', includeAnnotations: true, nativeSamplesOnly: true, maxPixels: 32},
+            });
+            expect(source.log.wholeReads).toBe(0);
+            if (isBrowserPageOpsWasmFailure(result)) {
+                throw new Error(result.error.message);
+            }
+            return result;
+        };
+        const expected = Uint8Array.from([...new TextEncoder().encode('P6\n4 2\n255\n'), ...Array.from(samples).flatMap((v) => [v, v, v])]);
+        expect(await render(0)).toEqual({report: renderedReportOf(expected), data: expected});
+        expect((await render(0, 144)).report.status).toBe('unsupported');
+        expect((await render(1)).report.status).toBe('unsupported');
+        page.node.addAnnot(pdf.context.register(pdf.context.obj({Type: 'Annot', Subtype: 'Square', Rect: [0, 0, 2, 1]})));
+        expect((await render(0)).report.status).toBe('unsupported');
+    });
+
+    it('leaves embedded JPEG 2000 opacity to the general renderer without writing opaque rows', async () => {
+        const fixture = join(process.cwd(), 'native/pdf-page-ops/tests/fixtures/scan-raster-jpx/rgb-alpha.pdf');
+        const pdf = await PDFDocument.load(await readFile(fixture));
+        for (const [, object] of pdf.context.enumerateIndirectObjects()) {
+            if (object instanceof PDFRawStream && object.dict.get(PDFName.of('Subtype')) === PDFName.of('Image')) {
+                object.dict.set(PDFName.of('SMaskInData'), PDFNumber.of(1));
+            }
+        }
+        const wasm = await loadRangeWasmRunner();
+        const result = await wasm.run('renderScanCleanupRaster', {
+            source: rangeBlob(await pdf.save()),
+            request: {pageNumber: 1, dpi: 96, renderBox: 'cropBox', maxPixels: 1_000_000},
+        });
+        if (isBrowserPageOpsWasmFailure(result)) {
+            throw new Error(result.error.message);
+        }
+        expect(result.report.status).toBe('unsupported');
+        expect(result.data).toHaveLength(0);
+    });
+
     // JPEG 2000 pages and the RGB bytes bundled Poppler 26.02.0 `pdftoppm
     // -cropbox -hide-annotations -r 96` wrote for them: lossy 9/7 gray and RGB
     // (with the color transform), 16-bit, 1-bit, signed, alpha and sYCC
