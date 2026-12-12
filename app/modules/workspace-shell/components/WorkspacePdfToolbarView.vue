@@ -111,7 +111,7 @@
         <template #persistent-actions>
             <!-- The dialog for the document's OCR run; the toolbar slot above is its trigger. -->
             <OcrPopup
-                v-if="canUseOcr && ocr"
+                v-if="toolbarSurface.inline.ocr && ocr"
                 :key="ocrPopupKey(ocr)"
                 :presenter="ocr"
                 :current-page="snapshot.currentPage"
@@ -129,8 +129,6 @@
 </template>
 
 <script setup lang="ts">
-import {useCanUseScanCleanup} from '@app/composables/useCanUseScanCleanup';
-
 import type {TDocumentRef} from '@contracts/documentRef';
 import type {TFitMode, TPdfViewMode, TZoomMode} from '@contracts/shared';
 import {PdfPageDropdown} from '@app/modules/pdf-viewer/public/component-exports/pdfPageDropdown';
@@ -143,7 +141,7 @@ import type {IWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
 import type {IDocumentNavigationTicket, TDocumentPageLabelLookup} from '@app/modules/document-viewer/public';
 import {describeScanCleanupTrigger, ScanCleanupScissorsIcon} from '@app/modules/scan-cleanup/public/runtime';
 import {getReaderCommandToolbarIcon} from '@app/utils/readerCommandIcons';
-import {createReaderToolbarSurface} from '@app/utils/readerCommandSurface';
+import type {IReaderCommandSurface} from '@app/utils/readerCommandSurface';
 import {resolveWorkspaceViewerViewMode} from '@app/modules/workspace-shell/viewers/workspaceViewerAdapters';
 
 const OcrPopup = defineAsyncComponent(() => import('@app/modules/ocr-panel/public').then((componentModule) => componentModule.OcrPopup));
@@ -163,7 +161,7 @@ function ocrPopupKey(presenter: TOcrPopupPresenter) {
 
 const {
     canToggleSidebar = undefined,
-    canUseOcr,
+    toolbarSurface,
     controlsDisabled = undefined,
     documentBusy = undefined,
     equalizePageWidths = false,
@@ -187,7 +185,7 @@ const {
     snapshot: IWorkspaceToolbarSnapshot;
     hasPdf?: boolean | undefined;
     canToggleSidebar?: boolean | undefined;
-    canUseOcr: boolean;
+    toolbarSurface: IReaderCommandSurface;
     equalizePageWidths?: boolean | undefined;
     isFullscreen: boolean;
     fullscreenSupported: boolean;
@@ -248,13 +246,6 @@ const emit = defineEmits<{
 }>();
 
 const toolbarHasPdf = computed(() => hasPdf ?? snapshot.hasPdf);
-const canUseScanCleanup = useCanUseScanCleanup();
-const toolbarSurface = computed(() =>
-    createReaderToolbarSurface({
-        ocr: canUseOcr,
-        scanCleanup: canUseScanCleanup.value,
-    }),
-);
 const toolbarDocumentBusy = computed(() => documentBusy ?? isOpeningDocument);
 const toolbarCanToggleSidebar = computed(() => canToggleSidebar ?? true);
 const toolbarControlsDisabled = computed(

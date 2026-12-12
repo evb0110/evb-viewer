@@ -496,150 +496,6 @@ function lowerBoundPage(pages: readonly number[], value: number) {
     return low;
 }
 
-function* iteratePageSelectionRange(
-    selection: TPageSelection,
-    startPage: number,
-    endPage: number,
-    sortedCache: TSortedPagesCache = new Map(),
-): Generator<number> {
-    const start = Math.max(1, startPage);
-    const end = Math.min(selection.pageCount, endPage);
-    if (start > end) {
-        return;
-    }
-    switch (selection.kind) {
-        case 'none':
-            return;
-        case 'all':
-            for (let page = start; page <= end; page += 1) {
-                yield page;
-            }
-            return;
-        case 'explicit': {
-            const pages = getSortedUniquePages(selection.pages, sortedCache);
-            for (let index = lowerBoundPage(pages, start); index < pages.length; index += 1) {
-                const page = pages[index]!;
-                if (page > end) {
-                    break;
-                }
-                yield page;
-            }
-            return;
-        }
-        case 'range': {
-            const rangeStart = Math.max(start, selection.startPage);
-            const rangeEnd = Math.min(end, selection.endPage);
-            for (let page = rangeStart; page <= rangeEnd; page += 1) {
-                yield page;
-            }
-            return;
-        }
-        case 'predicate': {
-            let page = start;
-            if (selection.predicate === 'even' && page % 2 !== 0) {
-                page += 1;
-            }
-            if (selection.predicate === 'odd' && page % 2 === 0) {
-                page += 1;
-            }
-            for (; page <= end; page += 2) {
-                yield page;
-            }
-            return;
-        }
-        case 'complement': {
-            if (selection.excludedPages !== undefined) {
-                const excludedPages = getSortedUniquePages(selection.excludedPages, sortedCache);
-                let nextPage = start;
-                for (let index = lowerBoundPage(excludedPages, start); index < excludedPages.length; index += 1) {
-                    const excludedPage = excludedPages[index]!;
-                    if (excludedPage > end) {
-                        break;
-                    }
-                    for (let page = nextPage; page < excludedPage; page += 1) {
-                        yield page;
-                    }
-                    nextPage = excludedPage + 1;
-                }
-                for (let page = nextPage; page <= end; page += 1) {
-                    yield page;
-                }
-                return;
-            }
-            if (selection.excludedSelection === undefined) {
-                for (let page = start; page <= end; page += 1) {
-                    yield page;
-                }
-                return;
-            }
-            let nextPage = start;
-            for (const excludedPage of iteratePageSelectionRange(selection.excludedSelection, start, end, sortedCache)) {
-                for (let page = nextPage; page < excludedPage; page += 1) {
-                    yield page;
-                }
-                nextPage = excludedPage + 1;
-            }
-            for (let page = nextPage; page <= end; page += 1) {
-                yield page;
-            }
-            return;
-        }
-        case 'exceptions': {
-            const included = getSortedUniquePages(selection.includedPages, sortedCache);
-            const excluded = getSortedUniquePages(selection.excludedPages, sortedCache);
-            let includedIndex = lowerBoundPage(included, start);
-            let excludedIndex = lowerBoundPage(excluded, start);
-            const isExcluded = (page: number) => {
-                while (excludedIndex < excluded.length && excluded[excludedIndex]! < page) {
-                    excludedIndex += 1;
-                }
-                return excluded[excludedIndex] === page;
-            };
-            for (const page of iteratePageSelectionRange(selection.base, start, end, sortedCache)) {
-                while (includedIndex < included.length && included[includedIndex]! < page) {
-                    const includedPage = included[includedIndex]!;
-                    includedIndex += 1;
-                    if (!isExcluded(includedPage)) {
-                        yield includedPage;
-                    }
-                }
-                if (!isExcluded(page)) {
-                    yield page;
-                }
-                if (includedIndex < included.length && included[includedIndex] === page) {
-                    includedIndex += 1;
-                }
-            }
-            while (includedIndex < included.length && included[includedIndex]! <= end) {
-                const includedPage = included[includedIndex]!;
-                includedIndex += 1;
-                if (!isExcluded(includedPage)) {
-                    yield includedPage;
-                }
-            }
-            return;
-        }
-        case 'mapped': {
-            const firstIndex = findFirstMappingEndingAtOrAfter(selection.segments, start);
-            for (let index = firstIndex; index < selection.segments.length; index += 1) {
-                const segment = selection.segments[index]!;
-                if (segment.toPageNumber > end) {
-                    break;
-                }
-                const overlapStart = Math.max(start, segment.toPageNumber);
-                const overlapEnd = Math.min(end, segment.toPageNumber + segment.count - 1);
-                const sourceStart = segment.fromPageNumber + overlapStart - segment.toPageNumber;
-                const sourceEnd = segment.fromPageNumber + overlapEnd - segment.toPageNumber;
-                const offset = segment.toPageNumber - segment.fromPageNumber;
-                for (const sourcePage of iteratePageSelectionRange(selection.source, sourceStart, sourceEnd, sortedCache)) {
-                    yield sourcePage + offset;
-                }
-            }
-            return;
-        }
-    }
-}
-
 /** Iterates selected pages without creating a document-sized array. */
 export function* iteratePageSelection(selection: TPageSelection): Generator<number> {
     switch (selection.kind) {
@@ -666,7 +522,11 @@ export function* iteratePageSelection(selection: TPageSelection): Generator<numb
         case 'exceptions':
         case 'mapped':
         case 'complement':
-            yield* iteratePageSelectionRange(selection, 1, selection.pageCount);
+            for (const range of iteratePageSelectionRanges(selection)) {
+                for (let page = range.startPage; page <= range.endPage; page += 1) {
+                    yield page;
+                }
+            }
             return;
     }
 }
@@ -1564,46 +1424,12 @@ export function mapPageNumberBeforePageMove(page: number, move: TPageMoveOperati
 }
 
 /** Builds a full permutation for small/browser-only implementations. */
-export function buildPageMoveOrder(move: IPageMoveRange) {
-    const order: number[] = [];
-    const restInsertIndex = pageMoveRestInsertIndex(move);
-    let restIndex = 0;
-    for (let page = 1; page <= move.pageCount; page += 1) {
-        if (page >= move.startPage && page <= move.endPage) {
-            continue;
-        }
-        if (restIndex === restInsertIndex) {
-            for (let movedPage = move.startPage; movedPage <= move.endPage; movedPage += 1) {
-                order.push(movedPage);
-            }
-        }
-        order.push(page);
-        restIndex += 1;
-    }
-    if (restIndex === restInsertIndex) {
-        for (let movedPage = move.startPage; movedPage <= move.endPage; movedPage += 1) {
-            order.push(movedPage);
+export function buildPageMoveOrder(move: TPageMoveOperation) {
+    const order = new Array<number>(move.pageCount);
+    for (const {fromPageNumber, toPageNumber, count} of createPageMoveMappings(move)) {
+        for (let offset = 0; offset < count; offset += 1) {
+            order[toPageNumber - 1 + offset] = fromPageNumber + offset;
         }
     }
     return order;
-}
-
-/** Builds a full permutation for the bounded browser fallback. */
-export function buildPageMoveRangesOrder(move: IPageMoveRanges) {
-    const selectedPages: number[] = [];
-    const restPages: number[] = [];
-    let segmentIndex = 0;
-    for (let page = 1; page <= move.pageCount; page += 1) {
-        const segment = move.ranges[segmentIndex];
-        if (segment && page >= segment.startPage && page <= segment.endPage) {
-            selectedPages.push(page);
-            if (page === segment.endPage) {
-                segmentIndex += 1;
-            }
-        } else {
-            restPages.push(page);
-        }
-    }
-    const restInsertIndex = pageMoveRangesRestInsertIndex(move);
-    return [...restPages.slice(0, restInsertIndex), ...selectedPages, ...restPages.slice(restInsertIndex)];
 }

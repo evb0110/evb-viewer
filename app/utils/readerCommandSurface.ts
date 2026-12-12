@@ -3,24 +3,7 @@ import type {IReaderCommandSurface, TReaderCommandId, TReaderCommandMap} from '@
 
 export type {IReaderCommandSurface, TReaderCommandId, TReaderCommandMap} from '@contracts/readerCommands';
 
-function createCommandMap(overrides: Partial<Record<TReaderCommandId, boolean>>): TReaderCommandMap {
-    const commandMap: Partial<Record<TReaderCommandId, boolean>> = {};
-
-    for (const command of READER_COMMANDS) {
-        commandMap[command] = overrides[command] ?? false;
-    }
-
-    return Object.freeze(commandMap) as TReaderCommandMap;
-}
-
-function createSurface(options: {inline: Partial<Record<TReaderCommandId, boolean>>; menu: Partial<Record<TReaderCommandId, boolean>>}) {
-    return Object.freeze({
-        inline: createCommandMap(options.inline),
-        menu: createCommandMap(options.menu),
-    }) satisfies IReaderCommandSurface;
-}
-
-const allCommands = createCommandMap(Object.fromEntries(READER_COMMANDS.map((command) => [command, true])));
+const allCommands = Object.fromEntries(READER_COMMANDS.map((command) => [command, true])) as TReaderCommandMap;
 
 /** Commands that exist only where the runtime can run them. */
 export interface IReaderToolbarCapabilities {
@@ -32,21 +15,21 @@ export interface IReaderToolbarCapabilities {
 // disables commands but never adds or removes them, so the toolbar keeps its
 // layout when a tab opens or closes a document.
 export function createReaderToolbarSurface(capabilities: IReaderToolbarCapabilities) {
-    const commands = {
+    const menu = Object.freeze({
         ...allCommands,
         ocr: capabilities.ocr,
         'scan-cleanup': capabilities.scanCleanup,
-    };
+    });
 
-    return createSurface({
-        inline: {
-            ...commands,
+    return Object.freeze({
+        inline: Object.freeze({
+            ...menu,
             'open-file': false,
             'optimize-pdf-for-interaction': false,
             'print-current-page': false,
-        },
-        menu: commands,
-    });
+        }),
+        menu,
+    }) satisfies IReaderCommandSurface;
 }
 
 export const DESKTOP_EDITOR_READER_COMMAND_SURFACE = createReaderToolbarSurface({

@@ -1,7 +1,9 @@
 import {BrowserWorkerClientLifecycle, BrowserWorkerResetError} from '@app/platform/browser-api/browserWorkerClientLifecycle';
 export {BrowserWorkerResetError} from '@app/platform/browser-api/browserWorkerClientLifecycle';
 import {handlePrecompiledWasmModuleMessage, postPrecompiledWasmModules} from '@app/platform/browser/loadWasmWithDeadline';
+import {captureRendererFailure} from '@app/utils/failureReporter';
 import {getPerformanceProfile, resolveBrowserEstimatedMemoryGiB} from '@app/utils/performanceProfile';
+import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import type {IResolvedStreamingRasterHandoffBudget} from '@evb/scan-cleanup/core/streamingRasterHandoff';
 
 const DEFAULT_WARM_CANCEL_DRAIN_TIMEOUT_MS = 5_000;
@@ -68,6 +70,26 @@ export function resolveBrowserPageLanes(): IResolvedStreamingRasterHandoffBudget
 
 export function canUseBrowserWorker() {
     return typeof window !== 'undefined' && typeof Worker !== 'undefined';
+}
+
+/** Attaches a renderer failure receipt to `error` once, preserving any existing receipt. */
+export function attachBrowserWorkerFailureReceipt<TError extends Error>(error: TError, code: string, source: string): TError {
+    if ((error as Error & {failure?: FailureReceipt}).failure) {
+        return error;
+    }
+    const receipt = captureRendererFailure({
+        code,
+        local: {
+            source,
+            message: error.message,
+            cause: error,
+        },
+    });
+    Object.defineProperty(error, 'failure', {
+        configurable: true,
+        value: receipt,
+    });
+    return error;
 }
 
 interface IBrowserWorkerAdmissionDeadlineOptions {

@@ -91,7 +91,7 @@ function throwIfAborted(signal: AbortSignal) {
  * operation, or the sender navigating or closing, aborts it and its tool's
  * command group.
  */
-async function runNativePdfRead<T>(
+export async function runNativePdfRead<T>(
     context: IDocumentsSenderIdContext,
     resolvedPath: string,
     labels: {
@@ -101,23 +101,28 @@ async function runNativePdfRead<T>(
     read: (signal: AbortSignal, cancelGroup: string) => Promise<T>,
 ): Promise<T> {
     const cancellation = openCommandCancellationScope({prefix: labels.group});
-    const mainOperation = registerMainOperation({
-        kind: 'abortable-work',
-        ownerWebContentsId: context.senderId,
-        workingCopyPath: resolvedPath,
-        cancel: () => {
-            cancellation.cancel();
-        },
-    });
-    const unregisterSenderCleanup = registerNativePdfSenderCleanup(context.sender, mainOperation.abort, labels.navigation);
     try {
-        return await read(mainOperation.signal, cancellation.name);
-    } catch (error) {
-        throw mainOperation.signal.aborted ? abortErrorFromSignal(mainOperation.signal) : error;
+        const mainOperation = registerMainOperation({
+            kind: 'abortable-work',
+            ownerWebContentsId: context.senderId,
+            workingCopyPath: resolvedPath,
+            cancel: () => {
+                cancellation.cancel();
+            },
+        });
+        let unregisterSenderCleanup: (() => void) | undefined;
+        try {
+            unregisterSenderCleanup = registerNativePdfSenderCleanup(context.sender, mainOperation.abort, labels.navigation);
+            throwIfAborted(mainOperation.signal);
+            return await read(mainOperation.signal, cancellation.name);
+        } catch (error) {
+            throw mainOperation.signal.aborted ? abortErrorFromSignal(mainOperation.signal) : error;
+        } finally {
+            unregisterSenderCleanup?.();
+            mainOperation.complete();
+        }
     } finally {
-        unregisterSenderCleanup();
         cancellation.close();
-        mainOperation.complete();
     }
 }
 

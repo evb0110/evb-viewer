@@ -5,9 +5,10 @@ import {DETACHED_ZOOM_ACCESS, type IZoomStateAccess} from '@contracts/shared';
 import {projectPdfPageMetricForView} from '@app/modules/document-viewer/layout/normalizePageMetrics';
 import {createDocumentWheelZoomHandler, type IDocumentWheelInteraction} from '@app/modules/document-viewer/input/documentWheelInteraction';
 import {createPageNavigationRequest} from '@app/modules/document-viewer/navigation/documentNavigationRequest';
-import type {
-    IDocumentOpenSurfacePageGeometry,
-    IDocumentOpenSurfaceSession,
+import {
+    isDocumentOpenEmptySurfaceTransition,
+    type IDocumentOpenSurfacePageGeometry,
+    type IDocumentOpenSurfaceSession,
 } from '@app/modules/document-viewer/runtime/documentOpenSurfaceSession';
 import {
     resolveAnchoredViewportHeight,
@@ -20,8 +21,6 @@ import {
 } from '@app/modules/document-viewer/layout/resolvePdfOpeningPageFrame';
 import {DOCUMENT_PAGE_GUTTER_PX} from '@app/modules/document-viewer/layout/documentPageGutterPx';
 import {readScrollbarGutterThickness} from '@app/modules/document-viewer/layout/readScrollbarGutterThickness';
-
-export type {IDocumentOpeningPageFramePolicy};
 
 /** The opening skeleton as the viewport draws it: the page the open presents, at its size and place. */
 export interface IDocumentOpeningPageShell {
@@ -67,7 +66,7 @@ function readScrollbar(viewport: HTMLElement | null | undefined) {
 
 let nextOpeningPageFrameId = 0;
 
-export function resolveDocumentOpeningPageShellId(chassisInstanceId: string, generation: number) {
+function resolveDocumentOpeningPageShellId(chassisInstanceId: string, generation: number) {
     return `${chassisInstanceId}-opening-page-shell-${String(generation)}`;
 }
 
@@ -100,8 +99,6 @@ function resolveOpeningPageFrameStyle(
     return resolved ? {style: resolved.style} : null;
 }
 
-const PREPARABLE_PHASES: ReadonlySet<string> = new Set(['pending', 'geometry-committed', 'canvas-committed', 'viewport-committed']);
-
 export function createDocumentOpeningPageFrame(options: ICreateDocumentOpeningPageFrameOptions): IDocumentOpeningPageFrame {
     const ownerId = `document-viewer-runtime:${String(++nextOpeningPageFrameId)}`;
     // An open that starts where its reader left it shows that view.
@@ -128,7 +125,10 @@ export function createDocumentOpeningPageFrame(options: ICreateDocumentOpeningPa
     const shell = computed<IDocumentOpeningPageShell | null>(() => {
         const snapshot = options.openSurface.snapshot.value;
         const frame = snapshot.openingPageFrame;
-        if (!PREPARABLE_PHASES.has(snapshot.phase) || (frame?.generation !== undefined && frame.generation !== snapshot.generation)) {
+        if (
+            !isDocumentOpenEmptySurfaceTransition(snapshot) ||
+            (frame?.generation !== undefined && frame.generation !== snapshot.generation)
+        ) {
             return null;
         }
         // The page the open presents, which a restore or a navigation during the
@@ -224,7 +224,7 @@ export function createDocumentOpeningPageFrame(options: ICreateDocumentOpeningPa
             if (
                 snapshot.generation !== generation ||
                 geometry === null ||
-                !PREPARABLE_PHASES.has(snapshot.phase) ||
+                !isDocumentOpenEmptySurfaceTransition(snapshot) ||
                 !snapshot.identity?.documentId ||
                 geometry.pageNumber !== options.openSurface.viewportSession.value.requestedPage ||
                 (snapshot.openingPageFrame !== null && snapshot.openingPageFrame.ownerId !== ownerId)

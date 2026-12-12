@@ -26,23 +26,11 @@ export const usePdfAppAnnotationHistory = (options: {
     const redoStack: IPdfAppAnnotationHistoryCommand[] = [];
     const undoDepth = ref(0);
     const redoDepth = ref(0);
-    const annotationHistoryMutationVersion = ref(0);
     const canUndo = computed(() => undoDepth.value > 0);
     const canRedo = computed(() => redoDepth.value > 0);
     let transactionDepth = 0;
     let transactionCommands: IPdfAppAnnotationHistoryCommand[] = [];
     let workspaceCommandSink: IWorkspaceCommandSink | null = null;
-    let beforeReplayEffect: (() => void) | null = null;
-
-    function setBeforeReplayEffect(effect: (() => void) | null) {
-        beforeReplayEffect = effect;
-    }
-
-    function beginReplay() {
-        if (beforeReplayEffect) {
-            notifyAfterReplay('capture annotation projections before replay', beforeReplayEffect);
-        }
-    }
 
     function finishReplay() {
         notifyAfterReplay('mark the document modified', options.markModified);
@@ -118,7 +106,6 @@ export const usePdfAppAnnotationHistory = (options: {
                 undo: () => replayWorkspaceCommand(command.undo),
                 cmd: () => replayWorkspaceCommand(command.cmd),
             });
-            annotationHistoryMutationVersion.value += 1;
             emitCombinedState();
             return;
         }
@@ -126,7 +113,6 @@ export const usePdfAppAnnotationHistory = (options: {
         redoStack.splice(0).forEach((entry) => entry.onDiscard?.());
         trimHistory();
         syncDepths();
-        annotationHistoryMutationVersion.value += 1;
         emitCombinedState();
     }
 
@@ -265,7 +251,6 @@ export const usePdfAppAnnotationHistory = (options: {
     function replayWorkspaceCommand(apply: IPdfAppAnnotationHistoryCommand['cmd']) {
         const rollbacks: Array<() => void> = [];
         try {
-            beginReplay();
             apply((rollback) => rollbacks.unshift(rollback));
             finishReplay();
             return true;
@@ -279,7 +264,6 @@ export const usePdfAppAnnotationHistory = (options: {
         const redoBefore = [...redoStack];
         const rollbacks: Array<() => void> = [];
         try {
-            beginReplay();
             apply((rollback) => rollbacks.unshift(rollback));
             rollbacks.unshift(() => {
                 undoStack.splice(0, undoStack.length, ...undoBefore);
@@ -336,7 +320,6 @@ export const usePdfAppAnnotationHistory = (options: {
     }
 
     return {
-        annotationHistoryMutationVersion,
         canUndo,
         canRedo,
         registerCommand,
@@ -349,7 +332,6 @@ export const usePdfAppAnnotationHistory = (options: {
         redoForEditor,
         clear,
         emitCombinedState,
-        setBeforeReplayEffect,
         setWorkspaceCommandSink,
     };
 };

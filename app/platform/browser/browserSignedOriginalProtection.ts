@@ -1,6 +1,6 @@
 import {decodeJson, encodeJson, isRecord, STORE_ID_PATTERN} from '@document-store/documentDirectory';
 import type {IStorePort} from '@document-store/storePort';
-import {browserDocumentRefId} from '@app/platform/browser/browserDocumentRefs';
+import {tryBrowserDocumentRefId} from '@app/platform/browser/browserDocumentRefs';
 import {handleKeyOf, resolveFileHandle} from '@app/platform/browser/browserPublication';
 import {browserDocumentStore} from '@app/platform/browserDocumentStore';
 import {parseDocumentRef, type TDocumentRef} from '@contracts/documentRef';
@@ -25,12 +25,17 @@ function signedOriginalRecordPath(directoryId: string): string | null {
     return STORE_ID_PATTERN.test(directoryId) ? `${SIGNED_ORIGINALS_DIR}/${directoryId}.json` : null;
 }
 
-function directoryIdOf(ref: string): string | null {
-    try {
-        return browserDocumentRefId(ref);
-    } catch {
-        return null;
+async function resolveProtectedHandle(
+    entry: Awaited<ReturnType<typeof browserDocumentStore.ensureEntry>>,
+    handleKey: string | null,
+    sourceRef: TDocumentRef | null,
+): Promise<FileSystemFileHandle | null> {
+    const handle = entry?.saveHandle ?? (handleKey === null ? null : await resolveFileHandle(handleKey).catch(() => null));
+    if (handle || !sourceRef) {
+        return handle;
     }
+    const sourceEntry = await browserDocumentStore.ensureEntry(sourceRef).catch(() => null);
+    return sourceEntry?.saveHandle ?? null;
 }
 
 async function getDurablePort(portOverride?: IStorePort | null): Promise<IStorePort | null> {
@@ -82,7 +87,7 @@ export function getBrowserProtectedSignedOriginal(workingPath: string): IBrowser
 
 export function clearBrowserProtectedSignedOriginal(workingPath: string): void {
     browserProtectedSignedOriginals.delete(workingPath);
-    const directoryId = directoryIdOf(workingPath);
+    const directoryId = tryBrowserDocumentRefId(workingPath);
     const path = directoryId ? signedOriginalRecordPath(directoryId) : null;
     if (!path) {
         return;
@@ -107,17 +112,13 @@ export async function registerBrowserProtectedSignedOriginal(
     const entry = await browserDocumentStore.ensureEntry(workingPath).catch(() => null);
     const sourceRef = entry?.sourceRef ?? options?.fallbackSourceRef ?? null;
     const handleKey = handleKeyOf(entry?.doc?.state().destination ?? null);
-    let handle = entry?.saveHandle ?? (handleKey === null ? null : await resolveFileHandle(handleKey).catch(() => null));
-    if (!handle && sourceRef) {
-        const sourceEntry = await browserDocumentStore.ensureEntry(sourceRef).catch(() => null);
-        handle = sourceEntry?.saveHandle ?? null;
-    }
+    const handle = await resolveProtectedHandle(entry, handleKey, sourceRef);
     browserProtectedSignedOriginals.set(workingPath, {
         sourceRef,
         handleKey,
         handle,
     });
-    const directoryId = options?.directoryId ?? entry?.doc?.id ?? directoryIdOf(workingPath);
+    const directoryId = options?.directoryId ?? entry?.doc?.id ?? tryBrowserDocumentRefId(workingPath);
     const path = directoryId ? signedOriginalRecordPath(directoryId) : null;
     if (!path || entry?.memoryOnly) {
         return;
@@ -142,11 +143,7 @@ export async function restoreBrowserProtectedSignedOriginal(
     if (persisted !== null) {
         const sourceRef = persisted.sourceRef ?? tab.sourceRef ?? entry?.sourceRef ?? null;
         const handleKey = persisted.handleKey ?? destinationKey;
-        let handle = entry?.saveHandle ?? (handleKey === null ? null : await resolveFileHandle(handleKey).catch(() => null));
-        if (!handle && sourceRef) {
-            const sourceEntry = await browserDocumentStore.ensureEntry(sourceRef).catch(() => null);
-            handle = sourceEntry?.saveHandle ?? null;
-        }
+        const handle = await resolveProtectedHandle(entry, handleKey, sourceRef);
         browserProtectedSignedOriginals.set(workingPath, {
             sourceRef,
             handleKey,

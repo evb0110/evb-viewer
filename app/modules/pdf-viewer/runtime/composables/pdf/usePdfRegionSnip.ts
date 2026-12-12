@@ -8,7 +8,6 @@ import {
     getRectWidth,
     toClientRect,
     toLocalRect,
-    clampKeyboardSelection,
     createKeyboardSelection as createKeyboardSelectionInBounds,
     updateKeyboardSelection as updateKeyboardSelectionInBounds,
 } from '@app/modules/document-viewer/public';
@@ -16,6 +15,8 @@ import {
     type ISnipPointerPayload,
     createSelectionPointerDragHandlers,
     createSelectionRectFromPointerDrag,
+    getElementOverlayRect,
+    rebaseKeyboardSelectionRect,
 } from '@app/modules/pdf-viewer/engine/pdfRegionDrag';
 import {
     capturePdfRegionAsPngBlob,
@@ -176,20 +177,6 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
         return selection.clientRect;
     }
 
-    function getOverlayRect(): IOverlayRect | null {
-        const container = options.viewerContainer.value;
-        if (!container) {
-            return null;
-        }
-        const rect = toClientRect(container.getBoundingClientRect());
-        return {
-            left: rect.left,
-            top: rect.top,
-            width: getRectWidth(rect),
-            height: getRectHeight(rect),
-        };
-    }
-
     function toOverlayClientRect(overlayRect: IOverlayRect): IClientRect {
         return {
             left: overlayRect.left,
@@ -209,34 +196,17 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
 
     function rebaseKeyboardSelection(overlayRect: IOverlayRect) {
         if (keyboardSelection && keyboardOverlayRect) {
-            const previousOverlayRect = toOverlayClientRect(keyboardOverlayRect);
-            const nextOverlayRect = toOverlayClientRect(overlayRect);
-            const previousWidth = getRectWidth(previousOverlayRect);
-            const previousHeight = getRectHeight(previousOverlayRect);
-            const nextWidth = getRectWidth(nextOverlayRect);
-            const nextHeight = getRectHeight(nextOverlayRect);
-            const rebased =
-                previousWidth > 0 && previousHeight > 0 && nextWidth > 0 && nextHeight > 0
-                    ? {
-                          left: nextOverlayRect.left + ((keyboardSelection.left - previousOverlayRect.left) * nextWidth) / previousWidth,
-                          right: nextOverlayRect.left + ((keyboardSelection.right - previousOverlayRect.left) * nextWidth) / previousWidth,
-                          top: nextOverlayRect.top + ((keyboardSelection.top - previousOverlayRect.top) * nextHeight) / previousHeight,
-                          bottom:
-                              nextOverlayRect.top + ((keyboardSelection.bottom - previousOverlayRect.top) * nextHeight) / previousHeight,
-                      }
-                    : {
-                          left: keyboardSelection.left + nextOverlayRect.left - previousOverlayRect.left,
-                          right: keyboardSelection.right + nextOverlayRect.left - previousOverlayRect.left,
-                          top: keyboardSelection.top + nextOverlayRect.top - previousOverlayRect.top,
-                          bottom: keyboardSelection.bottom + nextOverlayRect.top - previousOverlayRect.top,
-                      };
-            keyboardSelection = clampKeyboardSelection(rebased, nextOverlayRect);
+            keyboardSelection = rebaseKeyboardSelectionRect(
+                keyboardSelection,
+                toOverlayClientRect(keyboardOverlayRect),
+                toOverlayClientRect(overlayRect),
+            );
         }
         keyboardOverlayRect = overlayRect;
     }
 
     function updateKeyboardSelection(event: KeyboardEvent) {
-        const overlayRect = getOverlayRect();
+        const overlayRect = getElementOverlayRect(options.viewerContainer.value);
         if (!overlayRect) {
             return null;
         }
@@ -433,7 +403,7 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
             if (state.value === 'confirming') {
                 confirmCapture();
             } else if (state.value === 'selecting') {
-                const overlay = getOverlayRect();
+                const overlay = getElementOverlayRect(options.viewerContainer.value);
                 if (overlay) {
                     rebaseKeyboardSelection(overlay);
                     void completeSelectionRect(keyboardSelection ?? createKeyboardSelection(overlay), overlay);
@@ -502,7 +472,7 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
             throw new Error('An image capture is already in progress');
         }
         assertRequestCurrent();
-        const overlay = getOverlayRect();
+        const overlay = getElementOverlayRect(options.viewerContainer.value);
         if (!overlay) {
             throw new Error('The initiating capture view is unavailable');
         }

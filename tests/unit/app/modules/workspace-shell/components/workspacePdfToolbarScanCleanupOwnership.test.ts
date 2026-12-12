@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
 
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createApp, defineComponent, h, nextTick, ref, type App} from 'vue';
+import {createApp, defineComponent, h, nextTick, type App} from 'vue';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requireJobId} from '@contracts/shared';
 import {requireEpochMs} from '@contracts/timestamps';
+import {DESKTOP_EDITOR_READER_COMMAND_SURFACE} from '@app/utils/readerCommandSurface';
 import {createDefaultWorkspaceToolbarSnapshot} from '@app/types/workspaceExpose';
 import {scanCleanupRun} from '@app/modules/scan-cleanup/public/runtime';
 import WorkspacePdfToolbarView from '@app/modules/workspace-shell/components/WorkspacePdfToolbarView.vue';
@@ -51,8 +52,7 @@ function mountToolbar(documentRef: typeof sourceA) {
         render: () =>
             h(WorkspacePdfToolbarView, {
                 snapshot,
-                canUseOcr: true,
-                isDesktopRuntime: true,
+                toolbarSurface: DESKTOP_EDITOR_READER_COMMAND_SURFACE,
                 isFullscreen: false,
                 fullscreenSupported: true,
                 isOpeningDocument: false,
@@ -89,7 +89,6 @@ function mountToolbar(documentRef: typeof sourceA) {
 
 describe('reader toolbar scan cleanup ownership', () => {
     it('does not show document A run progress in document B toolbar', async () => {
-        vi.stubGlobal('useState', (_key: string, initial: () => unknown) => ref(initial()));
         const toolbarA = mountToolbar(sourceA);
         const toolbarB = mountToolbar(sourceB);
         const buttonB = toolbarB.querySelector('button')!;

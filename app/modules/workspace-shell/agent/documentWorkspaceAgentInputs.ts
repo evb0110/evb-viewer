@@ -1,6 +1,7 @@
 import type {IShapePoint, TAnnotationTool, TDrawableShapeType} from '@app/types/annotations';
 import {ANNOTATION_TOOLS, DRAWABLE_SHAPE_TOOLS} from '@app/types/annotations';
-import {isOneOf} from '@contracts/runtimeGuards';
+import {isOneOf, isRecord} from '@contracts/runtimeGuards';
+import {awaitWithAbort} from '@app/utils/asyncHelpers';
 import type {TAgentTextMarkupKind} from '@app/modules/pdf-viewer/public';
 import type {TWorkspaceAgentSidebarTab} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentTypes';
 
@@ -8,8 +9,24 @@ const AGENT_SIDEBAR_TABS = ['annotations', 'bookmarks', 'thumbnails', 'search'] 
 
 const AGENT_TEXT_MARKUP_KINDS = ['highlight', 'underline', 'strikethrough', 'squiggly'] as const satisfies readonly TAgentTextMarkupKind[];
 
-export function isAgentRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value);
+export function createAgentCommandAbortError() {
+    const error = new Error('Agent command was aborted.');
+    error.name = 'AbortError';
+    return error;
+}
+
+export async function awaitAgentCommandWithAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+    if (signal === undefined) {
+        return promise;
+    }
+    try {
+        return await awaitWithAbort(promise, signal);
+    } catch (error) {
+        if (signal.aborted) {
+            throw createAgentCommandAbortError();
+        }
+        throw error;
+    }
 }
 
 export function getAgentStringInput(input: Record<string, unknown> | undefined, key: string) {
@@ -75,7 +92,7 @@ export function getAgentNullableStringInput(input: Record<string, unknown> | und
 }
 
 function getAgentPointInput(value: unknown): IShapePoint | null {
-    if (!isAgentRecord(value)) {
+    if (!isRecord(value)) {
         return null;
     }
     const x = getAgentNumberInput(value, 'x') ?? getAgentNumberInput(value, 'pageX');

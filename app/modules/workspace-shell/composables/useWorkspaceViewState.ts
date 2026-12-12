@@ -1,23 +1,15 @@
 import type {Ref} from 'vue';
 import type {TFitMode, TPdfZoomState, TZoomMode} from '@contracts/shared';
-import type {IAnnotationEditorState, TAnnotationTool} from '@app/types/annotations';
-import type {IDocumentViewerExpose, IScrollToPageOptions, TPdfSidebarTab} from '@app/modules/pdf-viewer/public';
+import type {IDocumentViewerExpose, IScrollToPageOptions} from '@app/modules/pdf-viewer/public';
 import type {IDocumentNavigationRequest, IDocumentNavigationTicket} from '@app/modules/document-viewer/public';
-import {createPdfPageNavigationRequest, isAuthoringAnnotationTool} from '@app/modules/pdf-viewer/public';
+import {createPdfPageNavigationRequest} from '@app/modules/pdf-viewer/public';
 import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
 
 interface IWorkspaceViewStateDeps {
     zoomMode: Readonly<Ref<TZoomMode>>;
     setZoomState: (state: TPdfZoomState) => void;
     dragMode: Ref<boolean>;
-    showSidebar: Ref<boolean>;
-    sidebarTab: Ref<TPdfSidebarTab>;
-    annotationTool: Ref<TAnnotationTool>;
-    annotationEditorState: Ref<IAnnotationEditorState>;
-    appAnnotationUndoDepth: Ref<number>;
     hasOpenAnnotationNotes: Ref<boolean>;
-    canUndoHistory: Ref<boolean>;
-    canRedoHistory: Ref<boolean>;
     currentPage: Ref<number>;
     totalPages: Ref<number>;
     requestPageNavigation: (request: IDocumentNavigationRequest) => IDocumentNavigationTicket | null;
@@ -27,42 +19,16 @@ interface IWorkspaceViewStateDeps {
 export const useWorkspaceViewState = (deps: IWorkspaceViewStateDeps) => {
     const isFitWidthActive = computed(() => deps.zoomMode.value === 'fit-width');
     const isFitHeightActive = computed(() => deps.zoomMode.value === 'fit-height');
-    // A command in the app-owned annotation history is undoable before the
-    // document reports a dirty annotation state.
-    const hasAppAnnotationHistoryUndoState = computed(
-        () =>
-            deps.annotationEditorState.value.hasAppAnnotationUndoHistory === true ||
-            deps.annotationEditorState.value.hasAppAnnotationRedoHistory === true,
-    );
-    const isAnnotationUndoContext = computed(
-        () =>
-            isAuthoringAnnotationTool(deps.annotationTool.value) ||
-            hasAppAnnotationHistoryUndoState.value ||
-            deps.annotationEditorState.value.hasSomethingToRedo ||
-            deps.appAnnotationUndoDepth.value > 0,
-    );
     const annotationCursorMode = computed(() => {
         if (deps.hasOpenAnnotationNotes.value) {
             return true;
         }
 
-        if (deps.dragMode.value) {
-            return false;
-        }
-
         // In text-select mode we still want existing PDF annotations and
         // overlay-managed drawings to remain interactable/selectable. Hand tool
         // is the only state that should fully disable annotation interaction.
-        return true;
+        return !deps.dragMode.value;
     });
-    const canUndoAnnotation = computed(
-        () => deps.annotationEditorState.value.hasAppAnnotationUndoHistory === true || deps.appAnnotationUndoDepth.value > 0,
-    );
-    const canRedoAnnotation = computed(() => deps.annotationEditorState.value.hasAppAnnotationRedoHistory === true);
-    // The workspace command stack is the sole undo/redo authority. Annotation
-    // state remains exposed for context-sensitive UI, never as a second route.
-    const canUndo = computed(() => deps.canUndoHistory.value);
-    const canRedo = computed(() => deps.canRedoHistory.value);
 
     function handleFitMode(mode: TFitMode) {
         // Fit is a viewport-state intent, not a navigation cancellation. The
@@ -107,12 +73,7 @@ export const useWorkspaceViewState = (deps: IWorkspaceViewStateDeps) => {
     return {
         isFitWidthActive,
         isFitHeightActive,
-        isAnnotationUndoContext,
         annotationCursorMode,
-        canUndoAnnotation,
-        canRedoAnnotation,
-        canUndo,
-        canRedo,
         handleFitMode,
         handleGoToPage,
     };

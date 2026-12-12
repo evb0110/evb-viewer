@@ -79,49 +79,23 @@ export function applyAgentOcrOptionsToSettings(currentSettings: IOcrSettings, op
         options.qualityProfile !== undefined && options.qualityProfile !== currentSettings.qualityProfile
             ? resolveQualityProfileSettings(currentSettings, options.qualityProfile, currentSettings.qualityProfile)
             : currentSettings;
-    const nextSettings = {
-        ...profileSettings,
-        selectedLanguages: [...(options.languages ?? currentSettings.selectedLanguages)],
-    };
-
-    if (options.pageRange !== undefined) {
-        nextSettings.pageRange = options.pageRange;
-    }
-    if (options.customRange !== undefined) {
-        nextSettings.customRange = options.customRange;
-    }
-    if (options.qualityProfile !== undefined) {
-        nextSettings.qualityProfile = options.qualityProfile;
-    }
-    if (options.preprocessingMode !== undefined) {
-        nextSettings.preprocessingMode = options.preprocessingMode;
-    }
-    if (options.pageSegmentationMode !== undefined) {
-        nextSettings.pageSegmentationMode = options.pageSegmentationMode;
-    }
-    if (options.supersessionPolicy !== undefined) {
-        nextSettings.supersessionPolicy = options.supersessionPolicy;
-    }
-
-    return nextSettings;
+    return {
+        pageRange: options.pageRange ?? profileSettings.pageRange,
+        customRange: options.customRange ?? profileSettings.customRange,
+        selectedLanguages: [...(options.languages ?? profileSettings.selectedLanguages)],
+        qualityProfile: options.qualityProfile ?? profileSettings.qualityProfile,
+        preprocessingMode: options.preprocessingMode ?? profileSettings.preprocessingMode,
+        pageSegmentationMode: options.pageSegmentationMode ?? profileSettings.pageSegmentationMode,
+        supersessionPolicy: options.supersessionPolicy ?? profileSettings.supersessionPolicy,
+    } satisfies IOcrSettings;
 }
 
-/**
- * Why options `parseAgentOcrRunOptions` accepted still cannot run with this
- * draft on this document, or null. It judges the run the options would start:
- * replace-all inherited from the popup needs the same acknowledgement as an
- * explicit one, and a custom range, the agent's or the popup's, must name
- * pages of the document.
- */
-export function findAgentOcrRunProblem(currentSettings: IOcrSettings, options: IAgentOcrRunOptions, totalPages: number) {
-    const supersessionPolicy = options.supersessionPolicy ?? currentSettings.supersessionPolicy;
-    if (!isOcrSupersessionAcknowledged(supersessionPolicy, options.replaceAllAcknowledged)) {
+/** Inherited replace-all and custom ranges need the same checks as explicit options. */
+export function findAgentOcrRunProblem(settings: IOcrSettings, replaceAllAcknowledged: boolean | undefined, totalPages: number) {
+    if (!isOcrSupersessionAcknowledged(settings.supersessionPolicy, replaceAllAcknowledged)) {
         return OCR_REPLACE_ALL_UNACKNOWLEDGED_PROBLEM;
     }
-    if ((options.pageRange ?? currentSettings.pageRange) === 'custom') {
-        return findOcrCustomRangeProblem(options.customRange ?? currentSettings.customRange, totalPages);
-    }
-    return null;
+    return settings.pageRange === 'custom' ? findOcrCustomRangeProblem(settings.customRange, totalPages) : null;
 }
 
 export function resolveOcrPageSegmentationSelectValue(pageSegmentationMode: number | null) {

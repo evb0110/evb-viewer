@@ -120,6 +120,39 @@ describe('UI-30 the image preview centres a portrait image', () => {
 });
 
 describe('UI-70 the picker rail keeps its footprint during search', () => {
+    it('keeps keyboard picks aligned with visible models as legacy rows expand and search reorders results', async () => {
+        const onPick = vi.fn();
+        const provider = createAssistantInstance({
+            hiddenModels: ['hidden'],
+            models: [
+                {id: 'old', label: 'Alpha', isLegacy: true},
+                {id: 'hidden', label: 'Alpha Hidden'},
+                {id: 'new', label: 'Alpha Plus'},
+            ],
+        });
+        const empty = createAssistantInstance({id: 'empty', models: []});
+        const host = mount(AssistantModelPickerContent, () => ({instances: [empty, provider], selection: null, onPick}));
+        const labels = () => [...host.querySelectorAll('.row-name')].map((node) => node.textContent);
+        const jump = (code: string) => window.dispatchEvent(new KeyboardEvent('keydown', {code, ctrlKey: true, cancelable: true}));
+        await settle();
+        expect(labels()).toEqual(['Alpha Plus']);
+        jump('Digit2');
+        expect(onPick).not.toHaveBeenCalled();
+        host.querySelector<HTMLElement>('.is-more')!.click();
+        await nextTick();
+        expect(labels()).toEqual(['Alpha Plus', 'Alpha']);
+        jump('Digit2');
+        expect(onPick).toHaveBeenCalledWith('codex', 'old');
+
+        const input = host.querySelector<HTMLInputElement>('.search-input')!;
+        input.value = ' ALPHA ';
+        input.dispatchEvent(new Event('input'));
+        await nextTick();
+        expect(labels()).toEqual(['Alpha', 'Alpha Plus']);
+        jump('Digit2');
+        expect(onPick).toHaveBeenLastCalledWith('codex', 'new');
+    });
+
     it('keeps the rail with no tab pressed while searching, and a rail tab returns to its list', async () => {
         const host = mount(AssistantModelPickerContent, () => ({
             instances,

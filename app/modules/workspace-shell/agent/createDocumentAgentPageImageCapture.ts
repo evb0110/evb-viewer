@@ -8,7 +8,12 @@ import {
     type IDocumentNavigationTicket,
 } from '@app/modules/document-viewer/public';
 import type {IWorkspacePdfViewerAgentPageImageCapturePort} from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
-import {getAgentNumberInput, getAgentStringInput, hasAgentInputKey} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
+import {
+    awaitAgentCommandWithAbort,
+    getAgentNumberInput,
+    getAgentStringInput,
+    hasAgentInputKey,
+} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
 import {getAgentOptionalPageNumberInput} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentPages';
 import {isOneOf} from '@contracts/runtimeGuards';
 import {requirePageNumber, type TPageNumber} from '@contracts/pageNumbers';
@@ -222,26 +227,7 @@ export function createDocumentAgentPageImageCapture(options: ICreateDocumentAgen
         });
         assertCurrent();
         if (ticket) {
-            const outcome = signal
-                ? await new Promise<Awaited<typeof ticket.finished>>((resolve, reject) => {
-                      if (signal.aborted) {
-                          reject(new Error('Agent command was aborted.'));
-                          return;
-                      }
-                      const onAbort = () => reject(new Error('Agent command was aborted.'));
-                      signal.addEventListener('abort', onAbort, {once: true});
-                      void ticket.finished.then(
-                          (value) => {
-                              signal.removeEventListener('abort', onAbort);
-                              resolve(value);
-                          },
-                          (error: unknown) => {
-                              signal.removeEventListener('abort', onAbort);
-                              reject(error);
-                          },
-                      );
-                  })
-                : await ticket.finished;
+            const outcome = await awaitAgentCommandWithAbort(ticket.finished, signal);
             assertCurrent();
             if (outcome.kind !== 'arrived') {
                 throw new Error(`document.capture_page_image could not navigate to page ${pageNumber} (${outcome.kind}).`);

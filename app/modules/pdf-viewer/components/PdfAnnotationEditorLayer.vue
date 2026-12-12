@@ -153,7 +153,6 @@ import PdfStampAnnotation from '@app/modules/pdf-viewer/components/PdfStampAnnot
 import {resizeTextAnnotation} from '@app/modules/pdf-viewer/engine/annotation-editor-geometry/resizeTextAnnotation';
 import PdfTextBoxAnnotation from '@app/modules/pdf-viewer/components/PdfTextBoxAnnotation.vue';
 import PdfTextMarkupAnnotation from '@app/modules/pdf-viewer/components/PdfTextMarkupAnnotation.vue';
-import {annotationIdFromEditorEvent} from '@app/modules/pdf-viewer/engine/annotations/annotationIdFromEditorEvent';
 import {
     annotationRectsEqual,
     transformShapeToRect,
@@ -1190,6 +1189,15 @@ function handleSurfaceContextMenu(event: MouseEvent) {
         clientX: event.clientX,
         clientY: event.clientY,
     });
+}
+
+function annotationIdFromEditorEvent(event: Event) {
+    const target = event.target;
+    if (!(target instanceof Element)) {
+        return null;
+    }
+    const id = target.closest<HTMLElement>('[data-annotation-id]')?.dataset.annotationId;
+    return id ? (id as AnnotationId) : null;
 }
 
 function handleSurfaceDblClick(event: MouseEvent) {

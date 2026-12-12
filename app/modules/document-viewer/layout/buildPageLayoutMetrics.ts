@@ -5,6 +5,7 @@ import type {TPageIndex} from '@contracts/pageNumbers';
 
 import type {IPdfPageMetric} from '@app/types/pdfUi';
 import {
+    collectSparseCandidateRowIndices,
     type IPdfPageLayoutBase,
     type IPdfPageLayoutMetrics,
     type IPdfPerRowHeightPrefix,
@@ -595,6 +596,51 @@ function resolveScaledFitHeight(
     return snapLayoutDimension(rowBaseHeight * resolveFitHeightRowScale(targetRowHeight, rowBaseHeight, fallbackScale), dimensionRoundStep);
 }
 
+function buildSparseProjectedRowHeightPrefix(
+    base: IPdfPageLayoutBase,
+    projectRowHeight: (rowBaseHeight: number) => number,
+): IPdfPerRowHeightPrefix {
+    const rowCount = base.rowHeights.length;
+    const estimatedStarts = base.estimatedRowStarts ?? [0];
+    const estimatedHeights = base.estimatedRowHeights ?? [base.maxPageHeight];
+    const estimatedScaledHeights = estimatedHeights.map(projectRowHeight);
+    const estimatedScaledPrefixes = buildPrefixSums(
+        estimatedStarts.map((start, index) => ((estimatedStarts[index + 1] ?? rowCount) - start) * (estimatedScaledHeights[index] ?? 0)),
+    );
+    const estimateScaledPrefix = (end: number) => {
+        if (end <= 0) {
+            return 0;
+        }
+        const index = Math.max(0, findFirstAtOrAfter(estimatedStarts, end) - 1);
+        return (estimatedScaledPrefixes[index - 1] ?? 0) + (end - (estimatedStarts[index] ?? 0)) * (estimatedScaledHeights[index] ?? 0);
+    };
+
+    const exactDeltaRows: number[] = [];
+    const exactDeltaPrefixes: number[] = [];
+    let runningExactDelta = 0;
+    for (const rowIndex of base.exactRowIndices ?? []) {
+        if (rowIndex < 0 || rowIndex >= rowCount) {
+            continue;
+        }
+        const actualScaled = projectRowHeight(base.rowHeights[rowIndex] ?? 0);
+        const runIndex = Math.max(0, findFirstAtOrAfter(estimatedStarts, rowIndex + 1) - 1);
+        const estimatedScaled = estimatedScaledHeights[runIndex] ?? 0;
+        const delta = actualScaled - estimatedScaled;
+        if (Math.abs(delta) > 1e-9) {
+            runningExactDelta += delta;
+            exactDeltaRows.push(rowIndex);
+            exactDeltaPrefixes.push(runningExactDelta);
+        }
+    }
+    return {
+        sumBefore: (rowCountBefore) => {
+            const count = Math.max(0, Math.min(rowCount, rowCountBefore));
+            const exactPos = findFirstAtOrAfter(exactDeltaRows, count) - 1;
+            return estimateScaledPrefix(count) + (exactPos >= 0 ? (exactDeltaPrefixes[exactPos] ?? 0) : 0);
+        },
+    };
+}
+
 /**
  * Snapped vertical row-height prefix for uniform scale mode when mounted pages
  * snap to a device-pixel CSS grid (`dimensionRoundStep >= 1`).
@@ -629,44 +675,7 @@ function buildSnappedUniformRowHeightPrefix(base: IPdfPageLayoutBase, scale: num
         };
     }
 
-    const estimatedStarts = base.estimatedRowStarts ?? [0];
-    const estimatedHeights = base.estimatedRowHeights ?? [base.maxPageHeight];
-    const estimatedScaledHeights = estimatedHeights.map((height) => snapLayoutDimension(height * scale, dimensionRoundStep));
-    const estimatedScaledPrefixes = buildPrefixSums(
-        estimatedStarts.map((start, index) => ((estimatedStarts[index + 1] ?? rowCount) - start) * (estimatedScaledHeights[index] ?? 0)),
-    );
-    const estimateScaledPrefix = (end: number) => {
-        if (end <= 0) {
-            return 0;
-        }
-        const index = Math.max(0, findFirstAtOrAfter(estimatedStarts, end) - 1);
-        return (estimatedScaledPrefixes[index - 1] ?? 0) + (end - (estimatedStarts[index] ?? 0)) * (estimatedScaledHeights[index] ?? 0);
-    };
-
-    const exactDeltaRows: number[] = [];
-    const exactDeltaPrefixes: number[] = [];
-    let runningExactDelta = 0;
-    for (const rowIndex of base.exactRowIndices ?? []) {
-        if (rowIndex < 0 || rowIndex >= rowCount) {
-            continue;
-        }
-        const actualScaled = snapLayoutDimension((base.rowHeights[rowIndex] ?? 0) * scale, dimensionRoundStep);
-        const runIndex = Math.max(0, findFirstAtOrAfter(estimatedStarts, rowIndex + 1) - 1);
-        const estimatedScaled = estimatedScaledHeights[runIndex] ?? 0;
-        const delta = actualScaled - estimatedScaled;
-        if (Math.abs(delta) > 1e-9) {
-            runningExactDelta += delta;
-            exactDeltaRows.push(rowIndex);
-            exactDeltaPrefixes.push(runningExactDelta);
-        }
-    }
-    return {
-        sumBefore: (rowCountBefore) => {
-            const count = Math.max(0, Math.min(rowCount, rowCountBefore));
-            const exactPos = findFirstAtOrAfter(exactDeltaRows, count) - 1;
-            return estimateScaledPrefix(count) + (exactPos >= 0 ? (exactDeltaPrefixes[exactPos] ?? 0) : 0);
-        },
-    };
+    return buildSparseProjectedRowHeightPrefix(base, (height) => snapLayoutDimension(height * scale, dimensionRoundStep));
 }
 
 /**
@@ -717,46 +726,9 @@ function buildPerRowHeightPrefix(
         };
     }
 
-    const estimatedStarts = base.estimatedRowStarts ?? [0];
-    const estimatedHeights = base.estimatedRowHeights ?? [base.maxPageHeight];
-    const estimatedScaledHeights = estimatedHeights.map((height) =>
+    return buildSparseProjectedRowHeightPrefix(base, (height) =>
         resolveScaledFitHeight(height, targetRowHeight, fallbackScale, dimensionRoundStep),
     );
-    const estimatedScaledPrefixes = buildPrefixSums(
-        estimatedStarts.map((start, index) => ((estimatedStarts[index + 1] ?? rowCount) - start) * (estimatedScaledHeights[index] ?? 0)),
-    );
-    const estimateScaledPrefix = (end: number) => {
-        if (end <= 0) {
-            return 0;
-        }
-        const index = Math.max(0, findFirstAtOrAfter(estimatedStarts, end) - 1);
-        return (estimatedScaledPrefixes[index - 1] ?? 0) + (end - (estimatedStarts[index] ?? 0)) * (estimatedScaledHeights[index] ?? 0);
-    };
-
-    const exactDeltaRows: number[] = [];
-    const exactDeltaPrefixes: number[] = [];
-    let runningExactDelta = 0;
-    for (const rowIndex of base.exactRowIndices ?? []) {
-        if (rowIndex < 0 || rowIndex >= rowCount) {
-            continue;
-        }
-        const actualScaled = resolveScaledFitHeight(base.rowHeights[rowIndex] ?? 0, targetRowHeight, fallbackScale, dimensionRoundStep);
-        const runIndex = Math.max(0, findFirstAtOrAfter(estimatedStarts, rowIndex + 1) - 1);
-        const estimatedScaled = estimatedScaledHeights[runIndex] ?? 0;
-        const delta = actualScaled - estimatedScaled;
-        if (Math.abs(delta) > 1e-9) {
-            runningExactDelta += delta;
-            exactDeltaRows.push(rowIndex);
-            exactDeltaPrefixes.push(runningExactDelta);
-        }
-    }
-    return {
-        sumBefore: (rowCountBefore) => {
-            const count = Math.max(0, Math.min(rowCount, rowCountBefore));
-            const exactPos = findFirstAtOrAfter(exactDeltaRows, count) - 1;
-            return estimateScaledPrefix(count) + (exactPos >= 0 ? (exactDeltaPrefixes[exactPos] ?? 0) : 0);
-        },
-    };
 }
 
 function createMaxRenderedRowWidthResolver(options: {
@@ -806,31 +778,7 @@ function createMaxRenderedRowWidthResolver(options: {
             cached = maxWidth;
             return cached;
         }
-        const candidateRows = new Set<number>();
-        if (rowCount > 0) {
-            candidateRows.add(0);
-            if (rowCount > 1) {
-                candidateRows.add(1);
-            }
-            candidateRows.add(rowCount - 1);
-            if (rowCount > 2) {
-                candidateRows.add(rowCount - 2);
-            }
-        }
-        for (const start of base.estimatedRowStarts ?? []) {
-            if (start >= 0 && start < rowCount) {
-                candidateRows.add(start);
-                if (start + 1 < rowCount) {
-                    candidateRows.add(start + 1);
-                }
-            }
-        }
-        for (const exactRow of base.exactRowIndices ?? []) {
-            if (exactRow >= 0 && exactRow < rowCount) {
-                candidateRows.add(exactRow);
-            }
-        }
-        for (const rowIndex of candidateRows) {
+        for (const rowIndex of collectSparseCandidateRowIndices(base, rowCount)) {
             const width = resolveRowWidth(rowIndex);
             if (width > maxWidth) {
                 maxWidth = width;

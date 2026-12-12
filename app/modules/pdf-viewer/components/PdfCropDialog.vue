@@ -231,11 +231,6 @@ const unitOptions = computed(() => [
     },
 ]);
 
-function resolveRangePages() {
-    const range = parsePageRangeInput(rangeInput.value, totalPages);
-    return range ? materializePageSelection(createRangePageSelection(totalPages, range.startPage, range.endPage)) : null;
-}
-
 function resolveRangeSelection() {
     const range = parsePageRangeInput(rangeInput.value, totalPages);
     return range ? createRangePageSelection(totalPages, range.startPage, range.endPage) : null;
@@ -246,7 +241,6 @@ const {scope, rangeInput, normalizedSelectedPageSelection, resetScopeForOpen, re
     currentPage: () => currentPage,
     selectedPages: () => selectedPages,
     selectedPageSelection: () => selectedPageSelection ?? null,
-    resolveRangePages,
     resolveRangeSelection,
 });
 

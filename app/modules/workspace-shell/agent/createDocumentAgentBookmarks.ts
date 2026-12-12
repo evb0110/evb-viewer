@@ -11,7 +11,6 @@ import {
     getAgentNumberInput,
     getAgentRawStringInput,
     hasAgentInputKey,
-    isAgentRecord,
 } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
 import {normalizeAgentPageNumber, requireAgentPdfPageCount} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentPages';
 import {pageNumberToPageIndex, requirePageIndex, requirePageNumber} from '@contracts/pageNumbers';
@@ -285,7 +284,7 @@ function normalizeBookmarkTreeInput(options: {
     throw new Error(`${options.actionId} requires input.bookmarks, input.items, input.tree, input.entries, input.flat, or input.outline.`);
 }
 
-function normalizeBookmarkForAgent(bookmark: IPdfBookmarkEntry, path: number[]): Record<string, unknown> {
+function buildAgentBookmarkBaseEntry(bookmark: IPdfBookmarkEntry, path: number[]) {
     return {
         path,
         // Zero-based, as in the flat view and the style selector: a root is 0.
@@ -298,6 +297,12 @@ function normalizeBookmarkForAgent(bookmark: IPdfBookmarkEntry, path: number[]):
         bold: bookmark.bold,
         italic: bookmark.italic,
         color: bookmark.color,
+    };
+}
+
+function normalizeBookmarkForAgent(bookmark: IPdfBookmarkEntry, path: number[]): Record<string, unknown> {
+    return {
+        ...buildAgentBookmarkBaseEntry(bookmark, path),
         items: bookmark.items.map((child, index) => normalizeBookmarkForAgent(child, [...path, index])),
     };
 }
@@ -308,16 +313,7 @@ function flattenBookmarks(bookmarks: readonly IPdfBookmarkEntry[], basePath: num
         items.forEach((bookmark, index) => {
             const nextPath = [...path, index];
             flat.push({
-                path: nextPath,
-                depth: nextPath.length - 1,
-                title: bookmark.title,
-                pageIndex: bookmark.pageIndex,
-                pageNumber: bookmark.pageIndex === null ? null : bookmark.pageIndex + 1,
-                pageYRatio: normalizeBookmarkPageYRatioValue(bookmark.pageIndex, bookmark.pageYRatio),
-                namedDest: bookmark.namedDest,
-                bold: bookmark.bold,
-                italic: bookmark.italic,
-                color: bookmark.color,
+                ...buildAgentBookmarkBaseEntry(bookmark, nextPath),
                 childCount: bookmark.items.length,
             });
             visit(bookmark.items, nextPath);
@@ -620,42 +616,6 @@ export function createDocumentAgentBookmarks(options: ICreateDocumentAgentBookma
         }
     }
 
-    function normalizeAgentBookmarkPageIndex(input: Record<string, unknown>, actionId: string) {
-        return normalizeBookmarkPageIndex(input, totalPages.value, actionId);
-    }
-
-    function getRawAgentBookmarkPageYRatioInput(input: Record<string, unknown>) {
-        if (hasAgentInputKey(input, 'pageYRatio')) {
-            return input.pageYRatio;
-        }
-        if (hasAgentInputKey(input, 'yRatio')) {
-            return input.yRatio;
-        }
-        if (hasAgentInputKey(input, 'pageAnchorRatio')) {
-            return input.pageAnchorRatio;
-        }
-        return undefined;
-    }
-
-    function hasAgentBookmarkPageYRatioInput(input: Record<string, unknown>) {
-        return getRawAgentBookmarkPageYRatioInput(input) !== undefined;
-    }
-
-    function normalizeAgentBookmarkPageYRatioInput(input: Record<string, unknown>, pageIndex: number | null, actionId: string) {
-        if (pageIndex === null) {
-            return null;
-        }
-
-        const value = getRawAgentBookmarkPageYRatioInput(input);
-        if (value === undefined || value === null) {
-            return null;
-        }
-        if (typeof value !== 'number' || !Number.isFinite(value)) {
-            throw new Error(`${actionId} pageYRatio must be a finite number from 0 to 1 or null.`);
-        }
-        return Math.min(1, Math.max(0, value));
-    }
-
     function cloneAgentBookmarkEntry(bookmark: IPdfBookmarkEntry): TAgentMutableBookmarkEntry {
         return {
             ...bookmark,
@@ -707,7 +667,7 @@ export function createDocumentAgentBookmarks(options: ICreateDocumentAgentBookma
         const rawItems = input.bookmarks ?? input.items;
         if (Array.isArray(rawItems)) {
             const paths = rawItems.map((item) => {
-                if (!isAgentRecord(item)) {
+                if (!isRecord(item)) {
                     throw new Error(`${actionId} requires each input.items item to include a non-empty path.`);
                 }
                 const path = getAgentBookmarkPathInput(item);
@@ -828,30 +788,12 @@ export function createDocumentAgentBookmarks(options: ICreateDocumentAgentBookma
     }
 
     function normalizeAgentBookmarkEntry(input: Record<string, unknown>, actionId: string): TAgentMutableBookmarkEntry {
-        const rawTitle = getAgentRawStringInput(input, 'title')?.trim();
-        const title = rawTitle && rawTitle.length > 0 ? rawTitle : t('bookmarks.untitled');
-        const pageIndex = normalizeAgentBookmarkPageIndex(input, actionId);
-        const namedDest = getAgentRawStringInput(input, 'namedDest') ?? getAgentRawStringInput(input, 'dest') ?? null;
-        const rawItems = Array.isArray(input.items) ? input.items : input.children;
-        const items = Array.isArray(rawItems)
-            ? rawItems.filter(isAgentRecord).map((item) => normalizeAgentBookmarkEntry(item, actionId))
-            : [];
-        const color = getAgentNullableStringInput(input, 'color');
-        return {
-            title,
-            pageIndex,
-            pageYRatio: normalizeAgentBookmarkPageYRatioInput(input, pageIndex, actionId),
-            namedDest: namedDest && namedDest.trim().length > 0 ? namedDest.trim() : null,
-            bold: getAgentBooleanInput(input, 'bold') ?? false,
-            italic: getAgentBooleanInput(input, 'italic') ?? false,
-            color: color === null ? null : normalizeBookmarkColor(color),
-            items,
-        };
+        return normalizeBookmarkEntry(input, totalPages.value, t('bookmarks.untitled'), actionId);
     }
 
     function normalizeAgentBookmarkInput(input: Record<string, unknown>, actionId: string) {
         const rawBookmark = input.bookmark;
-        return normalizeAgentBookmarkEntry(isAgentRecord(rawBookmark) ? rawBookmark : input, actionId);
+        return normalizeAgentBookmarkEntry(isRecord(rawBookmark) ? rawBookmark : input, actionId);
     }
 
     function createAgentBookmarkSnapshot() {
@@ -892,16 +834,6 @@ export function createDocumentAgentBookmarks(options: ICreateDocumentAgentBookma
             history: 'record',
         });
         return createAgentBookmarkSnapshot();
-    }
-
-    function setAgentBookmarkTree(input: Record<string, unknown>, actionId: string) {
-        assertAgentBookmarkRevision(input, actionId);
-        const plan = previewAgentBookmarkPlan(input, actionId);
-        assertAgentBookmarkChangeIsAllowed(plan.bookmarks, actionId);
-        return {
-            ...updateAgentBookmarks(plan.bookmarks),
-            plan,
-        };
     }
 
     function previewAgentBookmarkPlan(input: Record<string, unknown>, actionId: string) {
@@ -950,7 +882,7 @@ export function createDocumentAgentBookmarks(options: ICreateDocumentAgentBookma
             throw new Error(`${actionId} requires input.bookmarks or input.items.`);
         }
 
-        const plannedInsertions = rawItems.filter(isAgentRecord).map((item) => {
+        const plannedInsertions = rawItems.filter(isRecord).map((item) => {
             const parentPath = getAgentBookmarkPathInput(item, 'parentPath') ?? batchParentPath;
             const list = getBookmarkListAtPath(bookmarks, parentPath, actionId);
             const insertIndex = getAgentNumberInput(item, 'index');
@@ -972,7 +904,7 @@ export function createDocumentAgentBookmarks(options: ICreateDocumentAgentBookma
         assertAgentBookmarkRevision(input, actionId);
         const bookmarks = cloneAgentBookmarks();
         const location = getBookmarkLocationAtPath(bookmarks, getAgentBookmarkPathInput(input), actionId);
-        const bookmarkUpdates = isAgentRecord(input.bookmark) ? input.bookmark : input;
+        const bookmarkUpdates = isRecord(input.bookmark) ? input.bookmark : input;
         const updated = {...location.bookmark};
         if (hasAgentInputKey(bookmarkUpdates, 'title')) {
             const rawTitle = getAgentRawStringInput(bookmarkUpdates, 'title')?.trim();
@@ -983,12 +915,12 @@ export function createDocumentAgentBookmarks(options: ICreateDocumentAgentBookma
             hasAgentInputKey(bookmarkUpdates, 'pageNumber') ||
             hasAgentInputKey(bookmarkUpdates, 'pageIndex')
         ) {
-            updated.pageIndex = normalizeAgentBookmarkPageIndex(bookmarkUpdates, actionId);
-            updated.pageYRatio = normalizeAgentBookmarkPageYRatioInput(bookmarkUpdates, updated.pageIndex, actionId);
+            updated.pageIndex = normalizeBookmarkPageIndex(bookmarkUpdates, totalPages.value, actionId);
+            updated.pageYRatio = normalizeBookmarkPageYRatioInput(bookmarkUpdates, updated.pageIndex, actionId);
             updated.namedDest = null;
             delete updated.originalDestination;
-        } else if (hasAgentBookmarkPageYRatioInput(bookmarkUpdates)) {
-            updated.pageYRatio = normalizeAgentBookmarkPageYRatioInput(bookmarkUpdates, updated.pageIndex, actionId);
+        } else if (getRawBookmarkPageYRatioInput(bookmarkUpdates) !== undefined) {
+            updated.pageYRatio = normalizeBookmarkPageYRatioInput(bookmarkUpdates, updated.pageIndex, actionId);
             if (updated.pageIndex !== null) {
                 updated.namedDest = null;
                 delete updated.originalDestination;
@@ -1014,7 +946,7 @@ export function createDocumentAgentBookmarks(options: ICreateDocumentAgentBookma
         }
         const rawUpdatedItems = Array.isArray(bookmarkUpdates.items) ? bookmarkUpdates.items : bookmarkUpdates.children;
         if (Array.isArray(rawUpdatedItems)) {
-            updated.items = rawUpdatedItems.filter(isAgentRecord).map((item) => normalizeAgentBookmarkEntry(item, actionId));
+            updated.items = rawUpdatedItems.filter(isRecord).map((item) => normalizeAgentBookmarkEntry(item, actionId));
         }
         location.list.splice(location.index, 1, updated);
         assertAgentBookmarkChangeIsAllowed(bookmarks, actionId);
@@ -1040,8 +972,8 @@ export function createDocumentAgentBookmarks(options: ICreateDocumentAgentBookma
     }
 
     function collectAgentBookmarkStyleRangePaths(bookmarks: TAgentMutableBookmarkEntry[], range: unknown, actionId: string) {
-        const fromPath = isAgentRecord(range) ? normalizeAgentBookmarkPath(range.from) : null;
-        const toPath = isAgentRecord(range) ? normalizeAgentBookmarkPath(range.to) : null;
+        const fromPath = isRecord(range) ? normalizeAgentBookmarkPath(range.from) : null;
+        const toPath = isRecord(range) ? normalizeAgentBookmarkPath(range.to) : null;
         if (!fromPath?.length || !toPath?.length) {
             throw new Error(`${actionId} range requires from and to bookmark paths.`);
         }
@@ -1195,7 +1127,7 @@ export function createDocumentAgentBookmarks(options: ICreateDocumentAgentBookma
         deleteAgentBookmarks,
         previewAgentBookmarkPlan,
         setAgentBookmarkStyle,
-        setAgentBookmarkTree,
+        setAgentBookmarkTree: applyAgentBookmarkPlan,
         updateAgentBookmark,
     };
 }

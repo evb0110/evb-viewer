@@ -8,7 +8,6 @@ import type {
 import type {PAGE_OPS_PLATFORM_FEATURE, IPageOpsCapability} from '@contracts/pageOpsPlatformFeature';
 import {
     buildPageMoveOrder,
-    buildPageMoveRangesOrder,
     createPageMoveRange,
     createPageMoveRanges,
     isPageMoveNoOp,
@@ -653,7 +652,7 @@ export function createBrowserPageOpsCapability(options: ICreateBrowserPageOpsOpt
                         }),
                     );
                 }
-                return reorderPages(operation, buildPageMoveRangesOrder(move), mutationOptions);
+                return reorderPages(operation, buildPageMoveOrder(move), mutationOptions);
             },
         ),
         insert: withUserCancel(

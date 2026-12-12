@@ -120,7 +120,7 @@
                             <AssistantProviderIcon
                                 class="row-icon"
                                 :provider="row.item.instance.driver"
-                                :badge="row.badge"
+                                :badge="row.item.badge"
                                 :accent-color="row.item.instance.accentColor"
                             />
                             <AppTooltip
@@ -183,44 +183,22 @@
 
 <script setup lang="ts">
 import {useEventListener} from '@vueuse/core';
+import {partition} from 'es-toolkit/array';
 import type {IAssistantInstanceStatus, IAssistantSelection} from '@contracts/assistant';
 import AssistantProviderIcon from '@app/modules/agent-panel/components/AssistantProviderIcon.vue';
 import {useAssistantModelFavorites} from '@app/modules/agent-panel/composables/useAssistantModelFavorites';
 import {
     instanceBadge,
-    isPickableInstance,
     modelJumpIndex,
     modelJumpLabel,
     modelPickerKey,
     rankModelSearch,
     visibleInstanceModels,
     type IModelPickerItem,
-    type TModelPickerTab,
 } from '@app/modules/agent-panel/utils/assistantModelPicker';
 import {useTypedI18n} from '@app/composables/useTypedI18n';
 
 type TRow = {kind: 'model'; key: string; item: IModelPickerItem} | {kind: 'more'; key: string; expanded: boolean};
-type TRenderedRow =
-    | {
-          kind: 'model';
-          key: string;
-          optionId: string;
-          item: IModelPickerItem;
-          isActive: boolean;
-          badge: ReturnType<typeof instanceBadge>;
-          favoriteLabel: string;
-          favoriteIcon: string;
-          hideStarUntilHover: boolean;
-          jumpLabel: string | undefined;
-      }
-    | {
-          kind: 'more';
-          key: string;
-          optionId: string;
-          expanded: boolean;
-          label: string;
-      };
-
 const {instances, selection} = defineProps<{
     instances: IAssistantInstanceStatus[];
     selection: IAssistantSelection | null;
@@ -251,27 +229,36 @@ const stateKeys = {
     missing: 'assistant.stateMissing',
 } as const;
 
-const railInstances = computed(() => instances.filter((instance) => instance.enabled && instance.state !== 'disabled'));
+const providers = computed(() =>
+    instances
+        .filter((instance) => instance.enabled && instance.state !== 'disabled')
+        .map((instance) => ({
+            instance,
+            models: visibleInstanceModels(instance),
+            badge: instanceBadge(instance, instances),
+        })),
+);
 const activeKey = computed(() => (selection ? modelPickerKey(selection.instanceId, selection.model) : null));
 const items = computed(() =>
-    instances.filter(isPickableInstance).flatMap((instance) =>
-        visibleInstanceModels(instance).map((model): IModelPickerItem => {
+    providers.value.flatMap(({instance, models, badge}) =>
+        models.map((model): IModelPickerItem => {
             const key = modelPickerKey(instance.id, model.id);
             return {
                 key,
                 instance,
                 model,
+                badge,
                 isFavorite: favoriteKeys.value.has(key),
             };
         }),
     ),
 );
 // Opens on Favorites when one can be picked, else on the selected model's provider (T3 Code).
-const chosenTab = ref<TModelPickerTab | null>(null);
+const chosenTab = ref<string | null>(null);
 const tab = computed(
-    (): TModelPickerTab =>
+    (): string =>
         chosenTab.value ??
-        (items.value.some((item) => item.isFavorite) ? 'favorites' : (selection?.instanceId ?? railInstances.value[0]?.id ?? 'favorites')),
+        (items.value.some((item) => item.isFavorite) ? 'favorites' : (selection?.instanceId ?? items.value[0]?.instance.id ?? 'favorites')),
 );
 // Older models stay folded unless the selected model is one of them; each toggle flips that default.
 const toggledLegacy = ref(new Set<string>());
@@ -283,87 +270,68 @@ function isLegacyExpanded(instanceId: string) {
 }
 const isSearching = computed(() => query.value.trim().length > 0);
 
+function modelRow(item: IModelPickerItem): TRow {
+    return {kind: 'model', key: item.key, item};
+}
+
 const rows = computed((): TRow[] => {
     if (isSearching.value) {
-        return rankModelSearch(items.value, query.value).map((item) => ({
-            kind: 'model',
-            key: item.key,
-            item,
-        }));
+        return rankModelSearch(items.value, query.value).map(modelRow);
     }
     if (tab.value === 'favorites') {
-        return items.value
-            .filter((item) => item.isFavorite)
-            .map((item) => ({
-                kind: 'model',
-                key: item.key,
-                item,
-            }));
+        return items.value.filter((item) => item.isFavorite).map(modelRow);
     }
     const own = items.value.filter((item) => item.instance.id === tab.value);
-    const current = [...own.filter((item) => item.isFavorite), ...own.filter((item) => !item.isFavorite && !item.model.isLegacy)];
-    const legacy = own.filter((item) => !item.isFavorite && item.model.isLegacy);
-    const expanded = isLegacyExpanded(tab.value);
-    return [
-        ...[...current, ...(expanded ? legacy : [])].map((item): TRow => ({
-            kind: 'model',
-            key: item.key,
-            item,
-        })),
-        ...(legacy.length
-            ? [
-                  {
-                      kind: 'more' as const,
-                      key: `more:${tab.value}`,
-                      expanded,
-                  },
-              ]
-            : []),
-    ];
+    const [favorites, others] = partition(own, (item) => item.isFavorite);
+    const [legacy, current] = partition(others, (item) => item.model.isLegacy);
+    const result = [...favorites, ...current].map(modelRow);
+    if (legacy.length) {
+        const expanded = isLegacyExpanded(tab.value);
+        if (expanded) {
+            result.push(...legacy.map(modelRow));
+        }
+        result.push({kind: 'more', key: `more:${tab.value}`, expanded});
+    }
+    return result;
 });
-const modelRows = computed(() => rows.value.flatMap((row) => (row.kind === 'model' ? [row] : [])));
-const jumpLabels = computed(() => new Map(modelRows.value.slice(0, 9).map((row, index) => [row.key, modelJumpLabel(index)])));
 // Search ranks every provider's models: the rail keeps its place, with no tab pressed.
-const showRail = computed(() => railInstances.value.length > 0);
+const showRail = computed(() => providers.value.length > 0);
 const railItems = computed(() =>
-    railInstances.value.map((instance) => {
+    providers.value.map(({instance, models, badge}) => {
         const isCurrentTab = tab.value === instance.id;
         return {
             id: instance.id,
             driver: instance.driver,
-            badge: instanceBadge(instance, instances),
+            badge,
             accentColor: instance.accentColor,
-            description: describeInstance(instance),
+            description: models.length
+                ? instance.label
+                : `${instance.label}: ${t(stateKeys[instance.state])}${instance.message ? `. ${instance.message}` : ''}`,
             isSelected: isCurrentTab && !isSearching.value,
-            disabled: !isPickableInstance(instance),
+            disabled: !models.length,
             tabindex: isCurrentTab ? 0 : -1,
         };
     }),
 );
-const renderedRows = computed<TRenderedRow[]>(() => {
+const renderedRows = computed(() => {
     const hideStarUntilHover = tab.value === 'favorites' && !isSearching.value;
-    return rows.value.map((row): TRenderedRow => {
+    return rows.value.map((row, index) => {
         if (row.kind === 'model') {
             const {item} = row;
             const isFavorite = item.isFavorite;
             return {
-                kind: 'model',
-                key: row.key,
+                ...row,
                 optionId: optionId(row.key),
-                item,
                 isActive: row.key === activeKey.value,
-                badge: instanceBadge(item.instance, instances),
                 favoriteLabel: `${t(isFavorite ? 'assistant.removeFavorite' : 'assistant.addFavorite')}: ${item.model.label}`,
                 favoriteIcon: isFavorite ? 'i-ph-star-fill' : 'i-ph-star',
                 hideStarUntilHover,
-                jumpLabel: jumpLabels.value.get(row.key),
+                jumpLabel: modelJumpLabel(index),
             };
         }
         return {
-            kind: 'more',
-            key: row.key,
+            ...row,
             optionId: optionId(row.key),
-            expanded: row.expanded,
             label: t(row.expanded ? 'assistant.showLess' : 'assistant.showMore'),
         };
     });
@@ -387,7 +355,7 @@ watch(
 
 const indicatorTop = ref<number | null>(null);
 watch(
-    [tab, rail, railInstances],
+    [tab, rail, providers],
     async () => {
         await nextTick();
         const button = Array.from(rail.value?.querySelectorAll<HTMLElement>('[data-rail-tab]') ?? []).find(
@@ -404,18 +372,11 @@ function optionId(key: string) {
         .toString(36)}`;
 }
 
-function describeInstance(instance: IAssistantInstanceStatus) {
-    if (isPickableInstance(instance)) {
-        return instance.label;
-    }
-    return `${instance.label}: ${t(stateKeys[instance.state])}${instance.message ? `. ${instance.message}` : ''}`;
-}
-
 function focusSearch() {
     search.value?.focus({preventScroll: true});
 }
 
-function selectTab(next: TModelPickerTab) {
+function selectTab(next: string) {
     chosenTab.value = next;
     // Picking a provider leaves the all-providers search for that provider's list.
     query.value = '';
@@ -530,8 +491,9 @@ useEventListener(
         }
         event.preventDefault();
         event.stopPropagation();
-        const row = modelRows.value[index];
-        if (row) {
+        // The optional expand/collapse control always follows the model rows.
+        const row = rows.value[index];
+        if (row?.kind === 'model') {
             pick(row.item);
         }
     },

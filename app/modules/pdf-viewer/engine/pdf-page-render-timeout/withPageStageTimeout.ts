@@ -1,11 +1,35 @@
+import type {TPageNumber} from '@contracts/pageNumbers';
 import {getErrorMessage} from '@app/utils/error';
-import {createPageRenderTimeoutError} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/createPageRenderTimeoutError';
-import type {IPageRenderStallPayload} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/pdfPageRenderTimeoutTypes';
+import type {
+    IPageRenderStallPayload,
+    IPageRenderTimeoutError,
+    TPageRenderStallStage,
+} from '@app/modules/pdf-viewer/engine/pdf-page-render-timeout/pdfPageRenderTimeoutTypes';
 import {
     createPdfRenderSupervisor,
     type IPdfRenderSupervisor,
 } from '@app/modules/pdf-viewer/engine/pdf-render-supervisor/pdfRenderSupervisor';
 import {logPdfRenderTrace} from '@app/utils/pdfRenderTrace';
+
+function createPageRenderTimeoutError(pageNumber: TPageNumber, stage: TPageRenderStallStage, timeoutMs: number): IPageRenderTimeoutError {
+    const error = new Error(`Timed out waiting for ${stage} on page ${pageNumber} after ${timeoutMs}ms`) as IPageRenderTimeoutError;
+    error.name = 'PdfPageRenderTimeoutError';
+    error.pageNumber = pageNumber;
+    error.stage = stage;
+    error.timeoutMs = timeoutMs;
+    return error;
+}
+
+export function isPageRenderTimeoutError(error: unknown): error is IPageRenderTimeoutError {
+    return Boolean(
+        error &&
+        typeof error === 'object' &&
+        'name' in error &&
+        'stage' in error &&
+        'timeoutMs' in error &&
+        (error as {name?: unknown}).name === 'PdfPageRenderTimeoutError',
+    );
+}
 
 const defaultPdfPageStageRenderSupervisor = createPdfRenderSupervisor();
 let pageStageTimeoutSequence = 0;

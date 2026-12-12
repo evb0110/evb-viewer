@@ -1,7 +1,7 @@
 import type {TPageNumber} from '@contracts/pageNumbers';
 
 import {clamp} from 'es-toolkit/math';
-import type {IImagePlacementDimensions} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/pdfImagePlacementSizingTypes';
+import type {IImagePlacementDimensions} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/pdfImagePlacementGeometry';
 
 export interface IImagePlacementTarget {
     pageNumber: TPageNumber;

@@ -13,6 +13,7 @@ import {stopPrefetchingBrowserPdfOpenEngines} from '@app/platform/browser-api/wa
 import {settleBrowserWorkerResult} from '@app/platform/browser-api/settleBrowserWorkerResult';
 import type {IPendingBrowserWorkerRequest} from '@app/platform/browser-api/settleBrowserWorkerResult';
 import {
+    attachBrowserWorkerFailureReceipt,
     BrowserWorkerClient,
     BrowserWorkerRequestOwner,
     BrowserWorkerResetError,
@@ -21,10 +22,8 @@ import {
 import {runWithBrowserWorkerAdmission, type TBrowserHeavyWorkerPriority} from '@app/platform/browser-api/browserWorkerAdmission';
 import {BrowserPageOpsWorkerUnavailableError} from '@app/platform/browser-api/browserPageOpsWorkerUnavailableError';
 import {getErrorMessage} from '@app/utils/error';
-import {captureRendererFailure} from '@app/utils/failureReporter';
 import {yieldToBrowser} from '@app/utils/yieldToBrowser';
 import {tryRunBrowserPageOpsWithWasm, type THostFileWriterType} from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
-import type {FailureReceipt} from '@contracts/diagnostics/failureReceipt';
 import {isAbortError} from '@contracts/isAbortError';
 import {WasmJob} from '@wasm-runtime/wasmJobTelemetry';
 import * as v from 'valibot';
@@ -40,24 +39,8 @@ const WORKER_INPUT_COPY_CHUNK_BYTES = 512 * 1024;
 
 export {BrowserPageOpsWorkerUnavailableError} from '@app/platform/browser-api/browserPageOpsWorkerUnavailableError';
 
-function reportWorkerFailure(error: Error & {failure?: FailureReceipt}) {
-    if (error.failure) {
-        return error;
-    }
-
-    const receipt = captureRendererFailure({
-        code: 'RENDERER_PDF_PAGE_OPERATION_FAILED',
-        local: {
-            source: 'browser-page-ops-worker-parent',
-            message: error.message,
-            cause: error,
-        },
-    });
-    Object.defineProperty(error, 'failure', {
-        configurable: true,
-        value: receipt,
-    });
-    return error;
+function reportWorkerFailure(error: Error) {
+    return attachBrowserWorkerFailureReceipt(error, 'RENDERER_PDF_PAGE_OPERATION_FAILED', 'browser-page-ops-worker-parent');
 }
 
 interface IBuildWorkerRequestWithTransfersOptions {

@@ -11,14 +11,16 @@ import {
     getRectWidth,
     toClientRect,
     toLocalRect,
-    clampKeyboardSelection,
     createKeyboardSelection as createKeyboardSelectionInBounds,
     updateKeyboardSelection as updateKeyboardSelectionInBounds,
 } from '@app/modules/document-viewer/public';
+import {findPdfPageContainer} from '@app/modules/pdf-viewer/dom/pdfViewerDom';
 import {
     type ISnipPointerPayload,
     createSelectionPointerDragHandlers,
     createSelectionRectFromPointerDrag,
+    getElementOverlayRect,
+    rebaseKeyboardSelectionRect,
 } from '@app/modules/pdf-viewer/engine/pdfRegionDrag';
 
 type TCropSelectionState = 'idle' | 'selecting';
@@ -125,31 +127,8 @@ export const usePdfCropSelection = (options: IUsePdfCropSelectionOptions) => {
     }
 
     function findPageTargetByNumber(pageNumber: TPageNumber): IPageTarget | null {
-        const container = options.viewerContainer.value;
-        if (!container) {
-            return null;
-        }
-
-        for (const element of container.querySelectorAll<HTMLElement>('.page_container[data-page]')) {
-            if (Number(element.dataset.page) === pageNumber) {
-                return toPageTarget(element, toClientRect(element.getBoundingClientRect()));
-            }
-        }
-        return null;
-    }
-
-    function getOverlayRect(): IOverlayRect | null {
-        const container = options.viewerContainer.value;
-        if (!container) {
-            return null;
-        }
-        const rect = toClientRect(container.getBoundingClientRect());
-        return {
-            left: rect.left,
-            top: rect.top,
-            width: getRectWidth(rect),
-            height: getRectHeight(rect),
-        };
+        const element = findPdfPageContainer(options.viewerContainer.value, pageNumber);
+        return element ? toPageTarget(element, toClientRect(element.getBoundingClientRect())) : null;
     }
 
     function createKeyboardSelection(pageTarget: IPageTarget, overlayRect: IOverlayRect) {
@@ -162,25 +141,7 @@ export const usePdfCropSelection = (options: IUsePdfCropSelectionOptions) => {
 
     function rebaseKeyboardSelection(pageRect: IClientRect) {
         if (keyboardSelection && previousKeyboardPageRect) {
-            const previousWidth = getRectWidth(previousKeyboardPageRect);
-            const previousHeight = getRectHeight(previousKeyboardPageRect);
-            const nextWidth = getRectWidth(pageRect);
-            const nextHeight = getRectHeight(pageRect);
-            const rebased =
-                previousWidth > 0 && previousHeight > 0 && nextWidth > 0 && nextHeight > 0
-                    ? {
-                          left: pageRect.left + ((keyboardSelection.left - previousKeyboardPageRect.left) * nextWidth) / previousWidth,
-                          right: pageRect.left + ((keyboardSelection.right - previousKeyboardPageRect.left) * nextWidth) / previousWidth,
-                          top: pageRect.top + ((keyboardSelection.top - previousKeyboardPageRect.top) * nextHeight) / previousHeight,
-                          bottom: pageRect.top + ((keyboardSelection.bottom - previousKeyboardPageRect.top) * nextHeight) / previousHeight,
-                      }
-                    : {
-                          left: keyboardSelection.left + pageRect.left - previousKeyboardPageRect.left,
-                          right: keyboardSelection.right + pageRect.left - previousKeyboardPageRect.left,
-                          top: keyboardSelection.top + pageRect.top - previousKeyboardPageRect.top,
-                          bottom: keyboardSelection.bottom + pageRect.top - previousKeyboardPageRect.top,
-                      };
-            keyboardSelection = clampKeyboardSelection(rebased, pageRect);
+            keyboardSelection = rebaseKeyboardSelectionRect(keyboardSelection, previousKeyboardPageRect, pageRect);
         }
         previousKeyboardPageRect = pageRect;
     }
@@ -189,7 +150,7 @@ export const usePdfCropSelection = (options: IUsePdfCropSelectionOptions) => {
         const pageTarget = activePageTarget
             ? (findPageTargetByNumber(activePageTarget.pageNumber) ?? findKeyboardPageTarget())
             : findKeyboardPageTarget();
-        const overlayRect = getOverlayRect();
+        const overlayRect = getElementOverlayRect(options.viewerContainer.value);
         if (!pageTarget || !overlayRect) {
             return null;
         }
@@ -296,7 +257,7 @@ export const usePdfCropSelection = (options: IUsePdfCropSelectionOptions) => {
         const pageTarget = activePageTarget
             ? (findPageTargetByNumber(activePageTarget.pageNumber) ?? findKeyboardPageTarget())
             : findKeyboardPageTarget();
-        const overlayRect = getOverlayRect();
+        const overlayRect = getElementOverlayRect(options.viewerContainer.value);
         if (!pageTarget || !overlayRect) {
             cancelSelection();
             return;

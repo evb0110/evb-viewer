@@ -106,6 +106,7 @@ import {PdfPageOpsCapabilityError} from '@contracts/pageOpsErrors';
 import {isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
 import {createOrderedPdfMerge, sha256PdfSourceFile} from '@app/platform/browser-api/browserPageOpsCore';
 import {runBrowserQpdfCommand, runBrowserQpdfCompactInterleave} from '@app/platform/browser-api/browserQpdfEngineClient';
+import {sha256Hex} from '@app/platform/browser/browserStagedArtifact';
 import {createBrowserScanCleanupScratch, type TBrowserScanCleanupScratch} from '@app/platform/browser-api/browserScanCleanupScratch';
 import type {IBrowserQpdfInterleaveRun} from '@contracts/browserQpdfEngine';
 import {
@@ -142,11 +143,6 @@ export interface IBrowserScanCleanupConversionResult {
 
 function asArrayBufferView(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
     return bytes.buffer instanceof ArrayBuffer ? (bytes as Uint8Array<ArrayBuffer>) : new Uint8Array(bytes);
-}
-
-async function sha256Hex(bytes: Uint8Array) {
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', asArrayBufferView(bytes)));
-    return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
 /**

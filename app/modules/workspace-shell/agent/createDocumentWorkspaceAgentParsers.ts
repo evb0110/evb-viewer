@@ -1,11 +1,11 @@
 import type {Ref} from 'vue';
+import {isRecord} from '@contracts/runtimeGuards';
 import {
     getAgentNumberInput,
     getAgentNumberArrayInput,
     getAgentStringInput,
     hasAgentInputKey,
     isAgentAnnotationTool,
-    isAgentRecord,
     isAgentSidebarTab,
 } from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
 import type {IAgentOcrRunOptions} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentTypes';
@@ -107,7 +107,7 @@ export function createDocumentWorkspaceAgentParsers(options: IDocumentWorkspaceA
             return input;
         }
         if (Array.isArray(input.updates)) {
-            input.updates.filter(isAgentRecord).forEach((update) => getAgentPageNumberInput(update, options.totalPages.value, actionId));
+            input.updates.filter(isRecord).forEach((update) => getAgentPageNumberInput(update, options.totalPages.value, actionId));
             return input;
         }
         getAgentPageNumberInput(input, options.totalPages.value, actionId);
@@ -164,7 +164,7 @@ export function createDocumentWorkspaceAgentParsers(options: IDocumentWorkspaceA
                 throw new Error(`${actionId} requires at least one bookmark path.`);
             }
             rawItems.forEach((item) => {
-                if (!isAgentRecord(item)) {
+                if (!isRecord(item)) {
                     throw new Error(`${actionId} requires each input.items item to include a non-empty path.`);
                 }
                 parseAgentBookmarkPathInput(item, actionId);
