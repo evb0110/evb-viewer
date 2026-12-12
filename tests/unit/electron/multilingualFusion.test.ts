@@ -187,6 +187,93 @@ const rtl = {direction: 'rtl', lang: 'heb'} as const;
 const eng = {lang: 'eng'} as const;
 
 describe('fuseMultilingualHocrPages', () => {
+    it.each(['syr', 'eng'] as const)('keeps a Syriac line in reading order around Latin apparatus with %s Primary', (primary) => {
+        const syr = {direction: 'rtl', lang: 'syr'} as const;
+        const body: TWordSpec[] = [
+            // The native reading stretched across the separate capital.
+            ['ܟܬܒܐ', 740, 900, 92],
+            ['ܡܠܦܢܐ', 620, 715, 90],
+            ['ܩܐܡ', 500, 570, 74],
+            ['ܒܫܘܩܐ', 380, 480, 86],
+            ['ܚܿܙܐ', 300, 360, 34],
+            ['ܡܪܝ', 40, 100, 89],
+        ];
+        const latin: TWordSpec[] = [
+            ['ow', 40, 100, 19],
+            ['(42)', 130, 200, 91],
+            ['J', 300, 360, 42],
+            // A losing Latin lookalike beside a stronger one does not make a phrase.
+            ['bl', 380, 480, 76],
+            ['plo', 500, 570, 85],
+            ['woo', 740, 840, 12],
+            ['B', 870, 900, 93],
+        ];
+        const readings = [
+            hocrPass('syr', hocrPage([hocrParagraph([hocrLine(100, body, syr)])])),
+            hocrPass('eng', hocrPage([hocrParagraph([hocrLine(100, latin, eng)])])),
+        ];
+        const fused = fuseMultilingualHocrPages(primary === 'syr' ? readings : readings.reverse());
+        expect(lineTexts(fused)).toEqual(['B ܟܬܒܐ ܡܠܦܢܐ ܩܐܡ ܒܫܘܩܐ ܚܿܙܐ (42) ܡܪܝ']);
+        expect(lines(fused)[0]).toMatchObject(syr);
+        expect(
+            words(fused)
+                .slice(0, 2)
+                .map((word) => word.box),
+        ).toEqual([
+            [870, 100, 900, 140],
+            [740, 100, 840, 140],
+        ]);
+    });
+
+    it.each([
+        [88, 85],
+        [80, 85],
+        [85, 80],
+    ])('preserves an inline Latin phrase (%i/%i) and a standalone heading in a Syriac edition', (see, also) => {
+        const syr = {direction: 'rtl', lang: 'syr'} as const;
+        const fused = fuseMultilingualHocrPages([
+            hocrPass(
+                'eng',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(20, [['Notes', 400, 500]], eng),
+                        hocrLine(
+                            100,
+                            [
+                                ['wll', 30, 150, 30],
+                                ['see', 310, 380, see],
+                                ['also', 390, 480, also],
+                                ['ow', 750, 850, 19],
+                            ],
+                            eng,
+                        ),
+                    ]),
+                ]),
+            ),
+            hocrPass(
+                'syr',
+                hocrPage([
+                    hocrParagraph([
+                        hocrLine(
+                            100,
+                            [
+                                ['ܐܬܘܬܐ', 750, 850],
+                                ['ܡܠܦܢܐ', 600, 720],
+                                ['ܟܬܒܐ', 500, 580],
+                                ['ܕܐ', 390, 480, 54],
+                                ['ܣܐ', 310, 380, 42],
+                                ['ܝܘܚܢܢ', 175, 290],
+                                ['ܬܠܡܝܕܐ', 30, 150],
+                            ],
+                            syr,
+                        ),
+                    ]),
+                ]),
+            ),
+        ]);
+        expect(lineTexts(fused)).toEqual(['Notes', 'ܐܬܘܬܐ ܡܠܦܢܐ ܟܬܒܐ see also ܝܘܚܢܢ ܬܠܡܝܕܐ']);
+    });
+
     // All passes see the same line and column, even when their word boxes do not overlap.
     function passOnSameLine(language: TOcrLanguageCode, wordSpecs: readonly TWordSpec[], options?: ILineOptions) {
         const line = {...hocrLine(100, wordSpecs, options), box: [0, 100, 170, 140] as const};
@@ -1842,6 +1929,78 @@ describe('recognizeOcrPages multi-script streaming and fusion wiring', () => {
             `<!DOCTYPE html><html><body><div class='ocr_page' title='bbox 0 0 800 100'><div class='ocr_carea' title='bbox 10 20 780 60'><p class='ocr_par' dir='${dir}'${langAttr} title='bbox 10 20 780 60'><span class='ocr_line' id='line_1_1' title='bbox 10 20 780 60'>${spans}</span></p></div></div></body></html>`,
         );
     }
+
+    it.each([true, false])(
+        'uses only aligned, stronger Syriac words and keeps the native page when reread succeeds=%s',
+        async (succeeds) => {
+            const reading = (reduced: boolean) => {
+                const scale = reduced ? 0.8 : 1;
+                const tokens = [
+                    ['ܟܬܒܐ', 600, 94],
+                    ['ܡܠܦܢܐ', 480, 93],
+                    ['ܐܠܗܐ', 350, 87],
+                    [reduced ? 'ܡܪ̈ܝ' : 'ܡܪ', 240, reduced ? 91 : 52],
+                    [reduced ? 'ܒܝܬܐ' : 'ܗܘ', reduced ? 60 : 100, reduced ? 95 : 48],
+                ] as const;
+                const rows = [20, 100].map((y, i) => {
+                    const spans = tokens.map(
+                        ([text, x, confidence], j) =>
+                            `<span class='ocrx_word' id='word_${i}_${j}' title='bbox ${x * scale} ${y * scale} ${(x + 80) * scale} ${(y + 40) * scale}; x_wconf ${confidence}'>${text}</span>`,
+                    );
+                    return `<span class='ocr_line' id='line_${i}' title='bbox 0 ${y * scale} ${800 * scale} ${(y + 40) * scale}'>${spans.join(' ')}</span>`;
+                });
+                const box = `bbox 0 0 ${800 * scale} ${160 * scale}`;
+                return encoder.encode(
+                    `<div class='ocr_page' title='${box}'><div class='ocr_carea' title='${box}'><p class='ocr_par' dir='rtl' lang='syr' title='${box}'>${rows.join('')}</p></div></div>`,
+                );
+            };
+            const accepted: string[] = [];
+            const rereads: number[] = [];
+            await recognizeOcrPages({
+                pages: [
+                    {pageNumber: 1, languages: ['syr', 'eng']},
+                    {pageNumber: 2, languages: ['syr']},
+                    {pageNumber: 3, languages: ['syr', 'ara']},
+                ],
+                extractionDpi: 300,
+                sourceDpiByPage: new Map(),
+                options: {},
+                lanes: 1,
+                signal: new AbortController().signal,
+                renderPage: async (pageNumber) => ({image: pageNumber, width: 800, height: 160}),
+                runEngine: async ({image, passes}) => {
+                    const pass = passes[0]!;
+                    if (pass.runtime.reducedRaster) {
+                        rereads.push(image);
+                        if (!succeeds) {
+                            throw new Error('Optional reread unavailable');
+                        }
+                    }
+                    return {
+                        passes: [
+                            {
+                                stderr: '',
+                                outputs: [
+                                    pass.languages[0] === 'syr'
+                                        ? reading(Boolean(pass.runtime.reducedRaster))
+                                        : encoder.encode('<div class="ocr_page" title="bbox 0 0 800 160"></div>'),
+                                ],
+                            },
+                        ],
+                    };
+                },
+                prepareEarlyPrintModels: async () => {},
+                readModel: async () => new Uint8Array(),
+                acceptPage: async ({layer}) => {
+                    accepted.push(ocrPageLayerText(layer).trim().replace(/\s+/gu, ' '));
+                },
+            });
+            const native = 'ܟܬܒܐ ܡܠܦܢܐ ܐܠܗܐ ܡܪ ܗܘ';
+            const corrected = 'ܟܬܒܐ ܡܠܦܢܐ ܐܠܗܐ ܡܪ̈ܝ ܗܘ';
+            expect(rereads).toEqual([1]);
+            expect(accepted).toEqual([succeeds ? corrected : native, native, native].map((line) => `${line} ${line}`));
+        },
+    );
 
     it.each([
         {warm: 'ell', firstPageText: 'ἄλφα', nextOrder: ['ell', 'eng', 'ara']},

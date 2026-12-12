@@ -6,7 +6,7 @@ import {
     type IOcrPassPlan,
 } from '@contracts/browserOcrEngine';
 import type {TOcrModelCode} from '@contracts/ocrLanguages';
-import {isBilevelPnm} from '@ocr-core/ppmRaster';
+import {isBilevelPnm, reducePnmForReread} from '@ocr-core/ppmRaster';
 import {buildTesseractPassArgv, tesseractPassOutputPath} from '@ocr-core/tesseractRecipe';
 
 /**
@@ -236,7 +236,10 @@ export function createTesseractEngine(source: ITesseractEngineSource): ITesserac
                 const passes: IOcrEngineResult['passes'] = [];
                 for (const pass of request.passes) {
                     try {
-                        passes.push(await runPass(engine, request.image, bilevel, modelBytes, pass));
+                        const image = pass.runtime.reducedRaster ? reducePnmForReread(request.image) : request.image;
+                        const useBilevel =
+                            image === request.image ? bilevel : pass.runtime.thresholdingMethod === 'sauvola' && isBilevelPnm(image);
+                        passes.push(await runPass(engine, image, useBilevel, modelBytes, pass));
                     } finally {
                         source.observeWasmMemoryBytes?.(readActiveMemoryBytes());
                     }

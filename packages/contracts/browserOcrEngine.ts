@@ -98,6 +98,8 @@ const passObjectSchema = v.object({
         thresholdingMethod: v.optional(v.literal('sauvola')),
         /** Each character's box in the hOCR (`hocr_char_boxes`), besides its words. */
         hocrCharBoxes: v.boolean(),
+        /** Reread the retained page at four fifths size without changing its source pixels. */
+        reducedRaster: v.optional(v.literal(true)),
     }),
     /** Tesseract writes its hOCR to `<outputBase>.hocr`, the pass's one output. */
     outputBase: enginePathSchema,

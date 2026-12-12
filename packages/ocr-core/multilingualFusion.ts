@@ -23,7 +23,7 @@ import {resolveTesseractLanguageConfig} from '@ocr-core/resolveTesseractLanguage
  * Bump whenever pass partitioning, line placement, span decision, or reading
  * order semantics change so checkpointed pages from older recipes are not reused.
  */
-export const MULTILINGUAL_FUSION_RECIPE_REVISION = 3;
+export const MULTILINGUAL_FUSION_RECIPE_REVISION = 4;
 
 /** One Tesseract pass of a multi-language selection: the selected languages written in one script. */
 export interface IMultilingualScriptPass {
@@ -903,6 +903,85 @@ function nearerRun(span: ISpan, before: ISpan | undefined, after: ISpan | undefi
 }
 
 /**
+ * Short Latin lookalikes can score well even on continuous Syriac type.
+ * Require multiple independent, confident words before using line context.
+ * Count letters, so vowel points do not give a pointed edition extra votes.
+ */
+function syriacBodyReader(pieces: readonly IPiece[], fusion: IFusion) {
+    const syr = fusion.owners.get('syriac');
+    const latin = fusion.owners.get('latin');
+    if (syr === undefined || latin === undefined || fusion.passes.length !== 2) {
+        return undefined;
+    }
+    let words = 0;
+    let letters = 0;
+    let latinLetters = 0;
+    for (const {pass, owner, word} of pieces) {
+        if (pass !== owner || word.confidence < HIGH_CONFIDENCE_SWITCH_THRESHOLD) {
+            continue;
+        }
+        if (pass === syr) {
+            words += 1;
+            letters += countLetters(word.text);
+        } else {
+            latinLetters += countLetters(word.text);
+        }
+    }
+    return words >= 3 && letters >= 12 && letters > 2 * latinLetters ? syr : undefined;
+}
+
+/**
+ * One wide Syriac box can swallow a marginal capital. Split off the capital
+ * only when the Latin pass also locates the word underneath, with clear
+ * space between them. Keep the Syriac text and the two measured boxes.
+ */
+function separateMarginalCapital(entries: ISpanEntry[], syr: number, axis: IAxis) {
+    if (axis.x < 0.99) {
+        return;
+    }
+    const latin = entries.filter(({piece}) => piece.pass !== syr);
+    const marker = latin.at(-1)?.piece;
+    const neighbor = latin.at(-2)?.piece;
+    if (!marker || !neighbor || marker.word.confidence < HIGH_CONFIDENCE_SWITCH_THRESHOLD || !/^\p{Lu}$/u.test(marker.word.text)) {
+        return;
+    }
+    const [left, top, right, bottom] = marker.word.box;
+    const gap = left - neighbor.word.box[2];
+    const edge = entries.findLast(({piece}) => piece.pass === syr);
+    if (!edge || edge.piece.owner !== syr || gap < (bottom - top) / 3) {
+        return;
+    }
+    const [x, y, end, base] = edge.piece.word.box;
+    if (x >= neighbor.word.box[2] || Math.abs(end - right) > gap / 2 || Math.abs(x - neighbor.word.box[0]) > gap / 2) {
+        return;
+    }
+    const box: THocrBox = [x, y, neighbor.word.box[2], base];
+    edge.piece = {...edge.piece, word: {...edge.piece.word, box}};
+    edge.extent = measure(box, axis);
+}
+
+/** Keep decisive Latin readings and their adjacent phrase, even inside a Syriac line. */
+function resolveSyriacBodySpans(spans: readonly ISpan[], syr: number, latin: number) {
+    const latinConfidence = (span: ISpan | undefined) => (span?.winner === latin ? (span.scores.get(latin) ?? 0) : 0);
+    spans.forEach((span, index) => {
+        if (
+            span.winner !== latin ||
+            !span.scores.has(syr) ||
+            latinConfidence(span) >= 90 ||
+            (index === spans.length - 1 && span.entries.some(({piece}) => piece.pass === latin && /^\p{Lu}$/u.test(piece.word.text)))
+        ) {
+            return;
+        }
+        const current = latinConfidence(span);
+        const neighbor = Math.max(latinConfidence(spans[index - 1]), latinConfidence(spans[index + 1]));
+        if (Math.min(current, neighbor) >= HIGH_CONFIDENCE_SWITCH_THRESHOLD && Math.max(current, neighbor) >= 85) {
+            return;
+        }
+        span.winner = syr;
+    });
+}
+
+/**
  * Keeps one pass's reading of each span of a line. A pass's letters in a
  * script another selected pass owns never survive. The pass that reads its
  * own script in a span takes it; when several do, the higher
@@ -922,6 +1001,10 @@ function fuseLineWords(work: IWorkLine, fusion: IFusion): IFusedLine {
         (a, b) =>
             a.extent.start - b.extent.start || a.extent.end - b.extent.end || a.piece.pass - b.piece.pass || a.piece.order - b.piece.order,
     );
+    const syr = syriacBodyReader(work.pieces, fusion);
+    if (syr !== undefined) {
+        separateMarginalCapital(entries, syr, work.axis);
+    }
     const spans = groupSpans(entries);
     for (const span of spans) {
         span.winner = scoreSpanByScript(span);
@@ -932,6 +1015,9 @@ function fuseLineWords(work: IWorkLine, fusion: IFusion): IFusedLine {
     dropUncontestedEdgeSlivers(spans);
     resolveLineScriptCoherence(spans);
     resolveHomoglyphSpans(spans);
+    if (syr !== undefined) {
+        resolveSyriacBodySpans(spans, syr, fusion.owners.get('latin')!);
+    }
     const following: (ISpan | undefined)[] = [];
     let after: ISpan | undefined;
     for (let index = spans.length - 1; index >= 0; index -= 1) {
@@ -968,6 +1054,14 @@ function fuseLineWords(work: IWorkLine, fusion: IFusion): IFusedLine {
         if (chosen) {
             span.run = chosen;
             span.winner = chosen.winner;
+        } else if (
+            syr !== undefined &&
+            span.entries.length === 1 &&
+            span.entries[0]!.piece.word.confidence >= HIGH_CONFIDENCE_SWITCH_THRESHOLD &&
+            /^\(\d+\)$/u.test(span.entries[0]!.piece.word.text)
+        ) {
+            // A parenthesized reference only one reader saw has no competing reading.
+            span.winner = span.entries[0]!.piece.pass;
         } else if (run) {
             span.winner = letterPasses.size > 0 ? (letterPasses.has(work.anchor) ? work.anchor : earliestLetterPass) : -1;
         } else {
@@ -1150,7 +1244,7 @@ function continuesToken(a: IPiece, b: IPiece, axis: IAxis) {
  * A line's or paragraph's direction and language: its own while the pass it
  * came from still holds genuine ownership, else those of the main reader.
  * Primary yields to a dominant other script when Primary kept only weak
- * fragments against a strong reader or a <=2-letter opposite-direction token.
+ * fragments, a short opposite-direction token or a Latin aside in Syriac text.
  */
 function labelContainer(pieces: readonly IPiece[], anchor: number, own: TContainerLabel, fusion: IFusion): TContainerLabel {
     const stats = new Map<number, {letters: number; strong: boolean}>();
@@ -1179,8 +1273,7 @@ function labelContainer(pieces: readonly IPiece[], anchor: number, own: TContain
         anchorStat !== undefined &&
         mainStat !== undefined &&
         fusion.directions[anchor] !== fusion.directions[main] &&
-        anchorStat.letters <= 2 &&
-        mainStat.letters >= anchorStat.letters * 4;
+        ((anchorStat.letters <= 2 && mainStat.letters >= anchorStat.letters * 4) || syriacBodyReader(pieces, fusion) === main);
     const reader =
         main === anchor || (anchorStat && anchorStat.letters > 0 && (!mainStat?.strong || anchorStat.strong) && !overwhelmed)
             ? anchor
