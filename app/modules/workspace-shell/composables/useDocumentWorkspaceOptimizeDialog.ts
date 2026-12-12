@@ -1,3 +1,4 @@
+import { tryOnScopeDispose } from '@vueuse/core';
 import { useBrowserToolPanelPrewarm } from '@app/composables/useBrowserToolPanelPrewarm';
 import type {
     IPdfOptimizeCandidateResult,
@@ -689,15 +690,15 @@ export const useDocumentWorkspaceOptimizeDialog = (saveService: TOptimizeSaveSer
         },
     );
 
-    let unsubscribeProgress: (() => void) | null = null;
-    onMounted(() => {
-        unsubscribeProgress = getDocumentMenuCapability().onPdfOptimizeProgress((progress) => {
-            if (progress.requestId === optimizeRequestId.value) {
-                optimizeProgress.value = progress;
-            }
-        });
-    });
-    onBeforeUnmount(() => {
+    const unsubscribeProgress =
+        typeof window !== 'undefined'
+            ? getDocumentMenuCapability().onPdfOptimizeProgress((progress) => {
+                  if (progress.requestId === optimizeRequestId.value) {
+                      optimizeProgress.value = progress;
+                  }
+              })
+            : null;
+    tryOnScopeDispose(() => {
         unsubscribeProgress?.();
         resetDialogState();
     });

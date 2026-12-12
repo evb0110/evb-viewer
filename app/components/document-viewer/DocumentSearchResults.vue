@@ -439,10 +439,15 @@ watch(
 
 watch(
     () => currentResultNavigationId,
-    async (nextNavigationId) => {
+    async (nextNavigationId, _previous, onCleanup) => {
         if (nextNavigationId <= 0) {
             return;
         }
+
+        let cancelled = false;
+        onCleanup(() => {
+            cancelled = true;
+        });
 
         const nextIndex = currentResultIndex;
         const resultCount = results.length;
@@ -462,7 +467,7 @@ watch(
         expandedPages.value.add(currentResult.pageIndex);
 
         await nextTick();
-        if (nextNavigationId !== currentResultNavigationId) {
+        if (cancelled || nextNavigationId !== currentResultNavigationId) {
             return;
         }
 
@@ -471,7 +476,6 @@ watch(
             revealVirtualRowSpan(virtualIndex, virtualIndex);
         }
     },
-    { flush: 'post' },
 );
 </script>
 

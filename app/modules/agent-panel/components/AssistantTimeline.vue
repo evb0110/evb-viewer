@@ -275,12 +275,24 @@ function restoreSavedScroll() {
 // Opening or closing a disclosure keeps it under the pointer: following pauses until the
 // next frame's layout, then releases only if the view has actually moved off the end.
 let disclosurePending = false;
+let disclosureFrame: number | null = null;
+let isUnmounted = false;
+
+function cancelDisclosureFrame() {
+    if (disclosureFrame !== null) {
+        cancelAnimationFrame(disclosureFrame);
+        disclosureFrame = null;
+    }
+}
+
 function handleDisclosure(event: MouseEvent) {
     if (follow.value !== 'following' || !(event.target instanceof Element) || !event.target.closest('summary')) {
         return;
     }
     disclosurePending = true;
-    requestAnimationFrame(() => {
+    cancelDisclosureFrame();
+    disclosureFrame = requestAnimationFrame(() => {
+        disclosureFrame = null;
         void layout();
     });
 }
@@ -305,10 +317,16 @@ function measureAnchorSpace() {
     return Math.max(0, Math.floor(viewportHeight - (bodyHeight - top) - gap));
 }
 async function layout() {
+    if (isUnmounted) {
+        return;
+    }
     const nextAnchorSpace = measureAnchorSpace();
     if (anchorSpace.value !== nextAnchorSpace) {
         anchorSpace.value = nextAnchorSpace;
         await nextTick();
+        if (isUnmounted) {
+            return;
+        }
     }
     const element = viewport.value;
     if (disclosurePending && element) {
@@ -337,12 +355,14 @@ watch(
         if (resetSession) {
             anchorId.value = null;
             disclosurePending = false;
+            cancelDisclosureFrame();
             restoreSavedScroll();
             return;
         }
         if (user && (user === items.at(-1) || (running && user.turnId === turn?.id))) {
             anchorId.value = userId ?? null;
             disclosurePending = false;
+            cancelDisclosureFrame();
             follow.value = 'following';
         }
         void layout();
@@ -353,6 +373,10 @@ useResizeObserver([content, viewport], () => {
     void layout();
 });
 onMounted(restoreSavedScroll);
+onBeforeUnmount(() => {
+    isUnmounted = true;
+    cancelDisclosureFrame();
+});
 </script>
 
 <style scoped>

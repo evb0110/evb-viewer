@@ -326,3 +326,193 @@ tester.run('object-curly-spacing', rules['object-curly-spacing']!, {
         },
     ].map((fixture) => ({ ...fixture, filename: 'app/fixture.ts' })),
 });
+
+tester.run('vue-setup-props-integrity', rules['vue-setup-props-integrity']!, {
+    valid: [
+        {
+            code: 'const {isActive, isRenderActive = undefined} = defineProps<{isActive: boolean; isRenderActive?: boolean}>(); const shown = computed(() => isRenderActive ?? isActive); watch(() => isActive, () => {});',
+            filename: 'app/components/Fixture.ts',
+        },
+        {
+            code: 'const props = defineProps<{count: number}>(); watch(() => props.count, () => {});',
+            filename: 'app/components/Fixture.ts',
+        },
+    ],
+    invalid: [
+        {
+            code: 'const {isActive, isRenderActive = isActive} = defineProps<{isActive: boolean; isRenderActive?: boolean}>();',
+            filename: 'app/components/Fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'const {count} = defineProps<{count: number}>(); watch(count, () => {});',
+            filename: 'app/components/Fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'const props = defineProps<{count: number}>(); watch(props.count, () => {});',
+            filename: 'app/components/Fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'const {load} = defineProps<{load?: () => void}>(); if (load) { watch(page, () => {}); }',
+            filename: 'app/components/Fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'const {selection = undefined} = defineProps<{selection?: string}>(); const hasSelection = selection !== undefined;',
+            filename: 'app/components/Fixture.ts',
+            errors: 1,
+        },
+    ],
+});
+
+tester.run('vue-computed-purity', rules['vue-computed-purity']!, {
+    valid: [
+        {
+            code: 'const list = computed(() => { const out = [...items.value]; out.sort(); return out; });',
+            filename: 'app/composables/fixture.ts',
+        },
+        {
+            code: 'const slots = useSlots(); function check() { return slots.default != null; }',
+            filename: 'app/components/Fixture.ts',
+        },
+    ],
+    invalid: [
+        {
+            code: 'const slots = useSlots(); const hasDefault = computed(() => slots.default != null);',
+            filename: 'app/components/Fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'let seen = 0; const value = computed(() => { seen += 1; return seen; });',
+            filename: 'app/composables/fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'const map = new Map<string, number>(); const value = computed(() => { map.set("a", 1); return map.size; });',
+            filename: 'app/composables/fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'const title = computed(() => document.querySelector(".label")?.textContent ?? "");',
+            filename: 'app/components/Fixture.ts',
+            errors: 1,
+        },
+    ],
+});
+
+tester.run('vue-reactivity-integrity', rules['vue-reactivity-integrity']!, {
+    valid: [
+        {
+            code: 'const state = shallowRef<number | null>(null); const exposed = shallowReadonly(state);',
+            filename: 'app/composables/fixture.ts',
+        },
+        {
+            code: 'const key: InjectionKey<number> = Symbol("k"); provide(key, 1); inject(key);',
+            filename: 'app/composables/fixture.ts',
+        },
+        {
+            code: 'const viewer = shallowRef<IPdfViewerExpose | null>(null);',
+            filename: 'app/composables/fixture.ts',
+        },
+        {
+            code: 'const active = computed(() => getScanCleanupPageOverride(settings.pageOverrides, page, settings.pageOverrideDefaults));',
+            filename: 'app/composables/fixture.ts',
+        },
+    ],
+    invalid: [
+        {
+            code: 'const state = shallowRef<number | null>(null); const exposed = readonly(state);',
+            filename: 'app/composables/fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'const snap = computed(() => 1); const exposed = readonly(snap);',
+            filename: 'app/composables/fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'const runtime = reactive(useDocumentPageSourceRuntime());',
+            filename: 'app/components/Fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'provide("raw-key", 1);',
+            filename: 'app/components/Fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'const viewer = ref<IPdfViewerExpose | null>(null);',
+            filename: 'app/composables/fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'const active = computed(() => getScanCleanupPageOverride(settings.pageOverrides, page));',
+            filename: 'app/composables/fixture.ts',
+            errors: 1,
+        },
+    ],
+});
+
+tester.run('vue-lifecycle-and-scope', rules['vue-lifecycle-and-scope']!, {
+    valid: [
+        {
+            code: 'watch(source, async (value, _prev, onCleanup) => { let cancelled = false; onCleanup(() => { cancelled = true; }); await work(value); if (!cancelled) done(); });',
+            filename: 'app/composables/fixture.ts',
+        },
+        {
+            code: 'watch(source, async (value) => { onWatcherCleanup(() => {}); await work(value); });',
+            filename: 'app/composables/fixture.ts',
+        },
+        {
+            code: 'watch(source, () => { measure(); }, {flush: "post"});',
+            filename: 'app/composables/fixture.ts',
+        },
+        {
+            code: 'export function useKeys() { useEventListener(defaultWindow, "keydown", handler); }',
+            filename: 'app/composables/useKeys.ts',
+        },
+        {
+            code: 'export default defineNuxtPlugin((nuxtApp) => { const cleanup = () => {}; import.meta.hot?.dispose(cleanup); nuxtApp.vueApp.onUnmount(cleanup); });',
+            filename: 'app/plugins/fixture.client.ts',
+        },
+    ],
+    invalid: [
+        {
+            code: 'watch(source, async (value) => { await work(value); });',
+            filename: 'app/composables/fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'watch(source, () => { void nextTick(measure); }, {flush: "post"});',
+            filename: 'app/composables/fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'const favorites = useLocalStorage("favs", []);',
+            filename: 'app/composables/fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'onMounted(() => { useEventListener(defaultWindow, "resize", onResize); });',
+            filename: 'app/components/Fixture.ts',
+            errors: 1,
+        },
+        {
+            code: 'export function useKeys() { useEventListener(window, "keydown", handler); }',
+            filename: 'app/composables/useKeys.ts',
+            errors: 1,
+        },
+        {
+            code: 'export function keepFocus(items: () => unknown) { watch(items, () => {}); }',
+            filename: 'app/utils/menuFocus.ts',
+            errors: 1,
+        },
+        {
+            code: 'export default defineNuxtPlugin(() => { import.meta.hot?.dispose(() => {}); });',
+            filename: 'app/plugins/fixture.client.ts',
+            errors: 1,
+        },
+    ],
+});

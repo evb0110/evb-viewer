@@ -128,6 +128,12 @@
     </PdfToolbar>
 </template>
 
+<script lang="ts">
+import { defineAsyncComponent } from 'vue';
+
+const OcrPopup = defineAsyncComponent(() => import('@app/modules/ocr-panel/public').then((componentModule) => componentModule.OcrPopup));
+</script>
+
 <script setup lang="ts">
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { TFitMode, TPdfViewMode, TZoomMode } from '@contracts/shared';
@@ -144,7 +150,6 @@ import { getReaderCommandToolbarIcon } from '@app/utils/readerCommandIcons';
 import type { IReaderCommandSurface } from '@app/utils/readerCommandSurface';
 import { resolveWorkspaceViewerViewMode } from '@app/modules/workspace-shell/viewers/workspaceViewerAdapters';
 
-const OcrPopup = defineAsyncComponent(() => import('@app/modules/ocr-panel/public').then((componentModule) => componentModule.OcrPopup));
 const { t } = useTypedI18n();
 // The window keeps this toolbar across documents; the OCR dialog belongs to
 // one document's run, so another document's run gets a dialog of its own.

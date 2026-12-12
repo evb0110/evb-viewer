@@ -1,3 +1,4 @@
+import { markRaw, type Raw } from 'vue';
 import type { captureException, getClient } from '@sentry/browser';
 import type { CaptureFailureInput, FailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { parseClientDiagnosticsPreference, type TClientDiagnosticsPreference } from '@contracts/diagnostics/diagnosticsPreference';
@@ -19,7 +20,7 @@ export interface ILiveDiagnosticLease {
 
 export interface IPresentedFailureCapture {
     failure: FailureReceipt;
-    pendingDiagnostic?: ILiveDiagnosticLease;
+    pendingDiagnostic?: Raw<ILiveDiagnosticLease>;
 }
 
 /** The hosted browser build's Sentry settings. Electron renderers send through main instead. */
@@ -210,7 +211,7 @@ export function captureFailureForPresentation(input: CaptureFailureInput): IPres
     let live = true;
     return {
         failure,
-        pendingDiagnostic: {
+        pendingDiagnostic: markRaw<ILiveDiagnosticLease>({
             failure,
             get isLive() {
                 return live && preference !== 'denied';
@@ -226,7 +227,7 @@ export function captureFailureForPresentation(input: CaptureFailureInput): IPres
             discard() {
                 live = false;
             },
-        },
+        }),
     };
 }
 

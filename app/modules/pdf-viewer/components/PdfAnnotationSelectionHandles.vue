@@ -129,8 +129,7 @@ function positionMoveHandle() {
 
 watch(
     [() => entity, () => displayRect, () => viewRotation],
-    async () => {
-        await nextTick();
+    () => {
         positionMoveHandle();
     },
     { flush: 'post' },

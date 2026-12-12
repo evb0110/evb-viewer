@@ -124,20 +124,29 @@ const inlineEdit = useTextBoxInlineEdit({
 });
 const { commit, editorRef, handleInput, handleKeydown, handleBlur } = inlineEdit;
 
-watch(
-    editing,
-    async (value) => {
-        draftRect.value = recoveredDraftRect ?? null;
-        if (value && !recoveredDraftRect && (autoSizeDraft || (recoveredDraftText != null && recoveredDraftText !== entity.text))) {
-            await nextTick();
-            draftRectForContent();
-        }
-    },
-    { immediate: true },
-);
+let unmounted = false;
+onBeforeUnmount(() => {
+    unmounted = true;
+});
+
+function syncEditingDraftRect(value: boolean) {
+    draftRect.value = recoveredDraftRect ?? null;
+    if (!value || !editing.value) {
+        return;
+    }
+    if (!recoveredDraftRect && (autoSizeDraft || (recoveredDraftText != null && recoveredDraftText !== entity.text))) {
+        draftRectForContent();
+    }
+}
+
+watch(editing, syncEditingDraftRect, { flush: 'post' });
 onMounted(() => {
+    syncEditingDraftRect(editing.value);
     void document.fonts?.ready.then(() => {
-        if (editing.value && (draftRect.value || autoSizeDraft || inlineEdit.draftText.value !== entity.text)) {
+        if (unmounted || !editing.value) {
+            return;
+        }
+        if (draftRect.value || autoSizeDraft || inlineEdit.draftText.value !== entity.text) {
             draftRectForContent();
         }
     });
@@ -145,26 +154,28 @@ onMounted(() => {
 
 watch(
     () => entity.fontSize,
-    async () => {
-        if (editing.value) {
-            await nextTick();
-            draftRectForContent();
+    () => {
+        if (!editing.value) {
+            return;
         }
+        draftRectForContent();
     },
+    { flush: 'post' },
 );
 
 watch(
     () => entity.rect,
-    async (rect, previous) => {
+    (rect, previous) => {
         if (annotationRectsEqual(rect, previous)) {
             return;
         }
         draftRect.value = editing.value ? rect : null;
-        if (editing.value) {
-            await nextTick();
-            draftRectForContent();
+        if (!editing.value) {
+            return;
         }
+        draftRectForContent();
     },
+    { flush: 'post' },
 );
 
 function pixels(value: string) {

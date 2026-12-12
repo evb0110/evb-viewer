@@ -1,4 +1,4 @@
-import type { ComputedRef } from 'vue';
+import { toValue, type ComputedRef, type MaybeRefOrGetter } from 'vue';
 import type { AnnotationId } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import type {
     IAnnotationGesture,
@@ -93,7 +93,7 @@ export interface IAnnotationPointerGesture {
 
 interface IUseAnnotationPointerGestureOptions {
     surface: IAnnotationEditorSurface;
-    pageIndex: number;
+    pageIndex: MaybeRefOrGetter<number>;
 }
 
 export function rectForMovableEntity(entity: IAnnotationGesture['entity']): IAnnotationMarkerRect | null {
@@ -120,7 +120,7 @@ export const useAnnotationPointerGesture = (options: IUseAnnotationPointerGestur
     } | null>(null);
     const isTextSelecting = computed(() => textSelection.value !== null);
     const isVerticalText = computed(() => {
-        const geometry = options.surface.getPageGeometry(options.pageIndex);
+        const geometry = options.surface.getPageGeometry(toValue(options.pageIndex));
         return ((geometry?.rotation ?? 0) + (geometry?.viewRotation ?? 0)) % 180 !== 0;
     });
     // Chromium decides native touch ownership before pointerdown. Keep pan
@@ -135,7 +135,7 @@ export const useAnnotationPointerGesture = (options: IUseAnnotationPointerGestur
     const current = computed(() => active.value?.current ?? null);
     const hasMoved = computed(() => active.value?.hasMoved ?? false);
     const movingIds = computed(() => new Set(active.value?.moveBounds?.map((entry) => entry.id)));
-    function pageDimensions(pageIndex = options.pageIndex) {
+    function pageDimensions(pageIndex = toValue(options.pageIndex)) {
         const geometry = options.surface.getPageGeometry(pageIndex);
         return annotationPageDimensions(geometry?.pageView, geometry?.rotation ?? 0);
     }
@@ -183,7 +183,7 @@ export const useAnnotationPointerGesture = (options: IUseAnnotationPointerGestur
         }
         active.value = {
             mode: 'create',
-            pageIndex: options.pageIndex,
+            pageIndex: toValue(options.pageIndex),
             pointerId: event.pointerId,
             start: point,
             current: point,
@@ -226,7 +226,7 @@ export const useAnnotationPointerGesture = (options: IUseAnnotationPointerGestur
                         : [];
                 }),
             mode: 'move',
-            pageIndex: options.pageIndex,
+            pageIndex: toValue(options.pageIndex),
             pointerId: event.pointerId,
             start: point,
             current: point,
@@ -252,7 +252,7 @@ export const useAnnotationPointerGesture = (options: IUseAnnotationPointerGestur
         }
         active.value = {
             mode: 'resize',
-            pageIndex: options.pageIndex,
+            pageIndex: toValue(options.pageIndex),
             pointerId: event.pointerId,
             start: point,
             current: point,
@@ -290,18 +290,26 @@ export const useAnnotationPointerGesture = (options: IUseAnnotationPointerGestur
     }
 
     function updateTextSelection(event: IAnnotationPointerEvent): ITextSelectionPointerGesture | null {
-        if (textSelection.value?.start.pointerId !== event.pointerId) {
+        const currentSelection = textSelection.value;
+        if (currentSelection?.start.pointerId !== event.pointerId) {
             return null;
         }
-        const start = textSelection.value.start;
+        const start = currentSelection.start;
         const dx = Math.abs(event.clientX - start.clientX);
         const dy = Math.abs(event.clientY - start.clientY);
-        textSelection.value.hasMoved ||=
-            hasPointerMovedPastThreshold(start, event, ANNOTATION_POINTER_DRAG_THRESHOLD_PX) &&
-            (start.pointerType !== 'touch' || (isVerticalText.value ? dy > dx : dx > dy));
+        const moved =
+            currentSelection.hasMoved ||
+            (hasPointerMovedPastThreshold(start, event, ANNOTATION_POINTER_DRAG_THRESHOLD_PX) &&
+                (start.pointerType !== 'touch' || (isVerticalText.value ? dy > dx : dx > dy)));
+        if (moved !== currentSelection.hasMoved) {
+            textSelection.value = {
+                start,
+                hasMoved: moved,
+            };
+        }
         return {
-            start: textSelection.value.start,
-            hasMoved: textSelection.value.hasMoved,
+            start,
+            hasMoved: moved,
         };
     }
 

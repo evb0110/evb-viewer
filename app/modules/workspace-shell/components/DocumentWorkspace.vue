@@ -79,7 +79,7 @@
             <WorkspaceAnnotationOverlays :visible="surfaceMode === 'reader' && !documentContext.isMoving.value" />
             <DjvuConversionOverlay
                 v-bind="file.conversionState.value"
-                :is-converting="file.conversionState.value.isConverting && isRenderActive"
+                :is-converting="file.conversionState.value.isConverting && (isRenderActive ?? isActive)"
                 :modal="isActive"
                 @cancel="file.handleDjvuCancel"
             />
@@ -142,7 +142,7 @@ const physicalToolbarPage = computed(
 const {
     isActive,
     isWorkspaceLayoutResizing: isExternalWorkspaceLayoutResizing = false,
-    isRenderActive = isActive,
+    isRenderActive = undefined,
     isTabTransitionBusy,
     documentSession,
     tabId,
@@ -167,7 +167,7 @@ const context = createDocumentViewContext({
     tabId,
     controller: documentSession,
     isActive: computed(() => isActive),
-    isShown: computed(() => isActive || isRenderActive),
+    isShown: computed(() => isActive || (isRenderActive ?? isActive)),
     openSurface: documentOpenSurface,
     runDocumentOpen: (request, run) => documentLifecycle.runOpen(request, run),
     emitOpenInNewTab: (result) => emit('open-in-new-tab', result),
@@ -222,7 +222,7 @@ const isActiveViewerLayoutResizing = computed(
     () => isResizingSidebar.value || isExternalWorkspaceLayoutResizingRef.value || isTabTransitionBusy,
 );
 const isDocumentSidebarActive = computed(
-    () => surfaceMode.value === 'reader' && (isActive || isRenderActive || isActiveViewerLayoutResizing.value),
+    () => surfaceMode.value === 'reader' && (isActive || (isRenderActive ?? isActive) || isActiveViewerLayoutResizing.value),
 );
 // The panel stays painted through the closing slide so the wrapper covers real
 // content instead of an empty strip; the opening slide reveals it the same way.
@@ -234,7 +234,7 @@ const isSourceSidebarResizing = computed(
         isPointerResizingSidebar.value ||
         isExternalWorkspaceLayoutResizingRef.value ||
         isTabTransitionBusy ||
-        (isRenderActive && !isActive),
+        ((isRenderActive ?? isActive) && !isActive),
 );
 const { handleInitialVisualReady: emitFirstPageRendered, handleSave: handleSaveWithAutomationEvent } =
     createDocumentWorkspaceAutomationHandlers({
@@ -252,7 +252,7 @@ const { handleInitialVisualReady: emitFirstPageRendered, handleSave: handleSaveW
 // removed while the cleanup surface owns the visible page work.
 const { activeViewerComponent, activeViewerProps, activeViewerListeners, bindActiveViewerRef } = context.bindDocumentView({
     mountPresentation: computed(() => surfaceMode.value === 'reader'),
-    isRenderActive: computed(() => isRenderActive && surfaceMode.value === 'reader'),
+    isRenderActive: computed(() => (isRenderActive ?? isActive) && surfaceMode.value === 'reader'),
     isWorkspaceLayoutResizing: isActiveViewerLayoutResizing,
     onInitialVisualReady: () => {
         file.notifyPdfInitialVisualReady();
@@ -409,7 +409,7 @@ const documentLifecycle = useWorkspaceDocumentLifecycle({
     documentSession,
     documentView,
     openSurface: documentOpenSurface,
-    isShown: () => isActive || isRenderActive,
+    isShown: () => isActive || (isRenderActive ?? isActive),
     isStaged: () => isTabStaged(tabId),
     resolveWholePageFit: (shape) =>
         context.viewerDefaults.resolveWholePageFit(
@@ -461,7 +461,7 @@ const documentLifecycle = useWorkspaceDocumentLifecycle({
     goToPage: navigation.handleGoToPage,
 });
 watch(
-    () => isActive || isRenderActive,
+    () => isActive || (isRenderActive ?? isActive),
     (shown, wasShown) => {
         if (wasShown && !shown) {
             documentLifecycle.captureViewState();

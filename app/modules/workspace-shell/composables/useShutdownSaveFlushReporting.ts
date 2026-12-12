@@ -32,16 +32,7 @@ export const useBrowserDirtyUnloadGuard = (hasPendingUnsavedChanges: () => boole
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
         preventBrowserUnloadWhenDirty(event, hasPendingUnsavedChanges());
     };
-    watch(
-        hasPendingUnsavedChanges,
-        (isDirty, _, onCleanup) => {
-            if (!isDirty) {
-                return;
-            }
-            onCleanup(useEventListener(targetWindow, 'beforeunload', handleBeforeUnload));
-        },
-        { immediate: true },
-    );
+    useEventListener(() => (hasPendingUnsavedChanges() ? targetWindow : undefined), 'beforeunload', handleBeforeUnload);
 };
 
 export const useShutdownSaveFlushReporting = (deps: IShutdownSaveFlushReportingDeps) => {

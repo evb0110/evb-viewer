@@ -383,7 +383,7 @@
                 <tbody>
                   <tr
                     v-for="row in menuMap"
-                    :key="row.menu"
+                    :key="row.id"
                   >
                     <td>{{ row.menu }}</td>
                     <td>{{ row.actions }}</td>
@@ -408,7 +408,7 @@
                 <tbody>
                   <tr
                     v-for="shortcut in shortcuts"
-                    :key="shortcut.action"
+                    :key="shortcut.id"
                   >
                     <td>{{ shortcut.action }}</td>
                     <td>{{ shortcut.keys }}</td>
@@ -510,66 +510,82 @@ const guideCards = computed(() => [
 
 const shortcuts = computed(() => [
   {
+    id: 'open-file',
     action: t('docs.menusShortcuts.shortcutOpenFile'),
     keys: 'Cmd/Ctrl + O',
   },
   {
+    id: 'save',
     action: t('docs.menusShortcuts.shortcutSave'),
     keys: 'Cmd/Ctrl + S',
   },
   {
+    id: 'save-as',
     action: t('docs.menusShortcuts.shortcutSaveAs'),
     keys: 'Cmd/Ctrl + Shift + S',
   },
   {
+    id: 'export-docx',
     action: t('docs.menusShortcuts.shortcutExportDocx'),
     keys: 'Cmd/Ctrl + Shift + E',
   },
   {
+    id: 'new-tab',
     action: t('docs.menusShortcuts.shortcutNewTab'),
     keys: 'Cmd/Ctrl + T',
   },
   {
+    id: 'close-tab',
     action: t('docs.menusShortcuts.shortcutCloseTab'),
     keys: 'Cmd/Ctrl + W',
   },
   {
+    id: 'undo',
     action: t('docs.menusShortcuts.shortcutUndo'),
     keys: 'Cmd/Ctrl + Z',
   },
   {
+    id: 'redo',
     action: t('docs.menusShortcuts.shortcutRedo'),
     keys: 'Cmd + Shift + Z (macOS) / Ctrl + Y (Windows/Linux)',
   },
   {
+    id: 'zoom-in',
     action: t('docs.menusShortcuts.shortcutZoomIn'),
     keys: 'Cmd/Ctrl + =',
   },
   {
+    id: 'zoom-out',
     action: t('docs.menusShortcuts.shortcutZoomOut'),
     keys: 'Cmd/Ctrl + -',
   },
   {
+    id: 'actual-size',
     action: t('docs.menusShortcuts.shortcutActualSize'),
     keys: 'Cmd/Ctrl + 0',
   },
   {
+    id: 'fit-width',
     action: t('docs.menusShortcuts.shortcutFitWidth'),
     keys: 'Cmd/Ctrl + 1',
   },
   {
+    id: 'fit-height',
     action: t('docs.menusShortcuts.shortcutFitHeight'),
     keys: 'Cmd/Ctrl + 2',
   },
   {
+    id: 'split-editor',
     action: t('docs.menusShortcuts.shortcutSplitEditor'),
     keys: 'Cmd/Ctrl + \\',
   },
   {
+    id: 'find',
     action: t('docs.menusShortcuts.shortcutFind'),
     keys: 'Cmd/Ctrl + F',
   },
   {
+    id: 'cycle-tabs',
     action: t('docs.menusShortcuts.shortcutCycleTabs'),
     keys: 'Ctrl + Tab / Ctrl + Shift + Tab',
   },
@@ -577,26 +593,32 @@ const shortcuts = computed(() => [
 
 const menuMap = computed(() => [
   {
+    id: 'file',
     menu: t('docs.menusShortcuts.menuFile'),
     actions: t('docs.menusShortcuts.menuFileActions'),
   },
   {
+    id: 'actions',
     menu: t('docs.menusShortcuts.menuActions'),
     actions: t('docs.menusShortcuts.menuActionsActions'),
   },
   {
+    id: 'pages',
     menu: t('docs.menusShortcuts.menuPages'),
     actions: t('docs.menusShortcuts.menuPagesActions'),
   },
   {
+    id: 'view',
     menu: t('docs.menusShortcuts.menuView'),
     actions: t('docs.menusShortcuts.menuViewActions'),
   },
   {
+    id: 'window',
     menu: t('docs.menusShortcuts.menuWindow'),
     actions: t('docs.menusShortcuts.menuWindowActions'),
   },
   {
+    id: 'help',
     menu: t('docs.menusShortcuts.menuHelp'),
     actions: t('docs.menusShortcuts.menuHelpActions'),
   },

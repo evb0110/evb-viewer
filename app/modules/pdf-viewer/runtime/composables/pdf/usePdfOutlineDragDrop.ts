@@ -134,7 +134,7 @@ export const usePdfOutlineDragDrop = (
     applySingleSelection: (id: string) => void,
     closeBookmarkContextMenu: () => void,
 ) => {
-    const draggingBookmarkIds = ref<Set<string>>(new Set());
+    const draggingBookmarkIds = shallowRef<Set<string>>(new Set());
     const bookmarkDropTarget = ref<IBookmarkDropTarget | null>(null);
     const isRootAppendDropTarget = ref(false);
 

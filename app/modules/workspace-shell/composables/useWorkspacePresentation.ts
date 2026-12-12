@@ -1,4 +1,4 @@
-import { until, whenever } from '@vueuse/core';
+import { whenever } from '@vueuse/core';
 import { resolveVisiblePageLabelsDuringMetadataRefresh } from '@app/modules/pdf-viewer/public';
 import { isDocumentOpenEmptySurfaceTransition, type TDocumentPageLabelLookup } from '@app/modules/document-viewer/public';
 import type { TDocumentContext } from '@app/modules/workspace-shell/documentContext';
@@ -6,6 +6,7 @@ import type { TDocumentViewContext } from '@app/modules/workspace-shell/document
 import { emitAutomationEvent } from '@app/modules/workspace-shell/automation/automationReadinessEvents';
 import { useDocumentOpenVisualSettle } from '@app/modules/workspace-shell/composables/useDocumentOpenVisualSettle';
 import { useDocumentWorkspaceRestoreState } from '@app/modules/workspace-shell/composables/useDocumentWorkspaceRestoreState';
+import { useScopedConditionWait } from '@app/modules/workspace-shell/composables/useScopedConditionWait';
 import { useWorkspaceRestoreTracker } from '@app/modules/workspace-shell/composables/useWorkspaceRestoreTracker';
 import { useWorkspaceSidebarOpenGeneration } from '@app/modules/workspace-shell/composables/useWorkspaceSidebarOpenGeneration';
 import { dispatchStartupOpenVisualReady } from '@app/modules/workspace-shell/composables/useWorkspaceStartupReadiness';
@@ -130,10 +131,11 @@ export const useWorkspacePresentation = (document: TDocumentContext, viewContext
             isDocumentOpenEmptySurfaceTransition(openSurface.snapshot.value),
     );
 
+    const { waitForCondition } = useScopedConditionWait();
     const documentOpenIdle = computed(() => !isOpeningDocument.value && (documentOpenSettled.value || !toolbarHasPdf.value));
     /** Resolves once no open is in flight and any document shows its first page. */
     async function waitForDocumentOpenSettled() {
-        await until(documentOpenIdle).toBe(true);
+        await waitForCondition(() => documentOpenIdle.value);
     }
     /** Tells automation that an open this view ran finished with its document. */
     function reportDocumentOpened() {

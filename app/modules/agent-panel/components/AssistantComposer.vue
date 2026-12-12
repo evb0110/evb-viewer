@@ -159,12 +159,12 @@ onMounted(() => {
 });
 watch(
     () => [hasDocument, images.length] as const,
-    async ([available, count], [wasAvailable, previousCount]) => {
+    ([available, count], [wasAvailable, previousCount]) => {
         if ((!wasAvailable && available) || count > previousCount) {
-            await nextTick();
             focus();
         }
     },
+    { flush: 'post' },
 );
 defineExpose({
     focus,

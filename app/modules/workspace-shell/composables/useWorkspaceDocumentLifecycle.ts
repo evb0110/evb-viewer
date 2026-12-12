@@ -1,6 +1,6 @@
 import type { ComputedRef, Ref } from 'vue';
-import { until } from '@vueuse/core';
 import type { TDocumentRef } from '@contracts/documentRef';
+import { useScopedConditionWait } from '@app/modules/workspace-shell/composables/useScopedConditionWait';
 import type { IWorkspaceOpenFailure, IWorkspaceToolbarSnapshot } from '@app/types/workspaceExpose';
 import type { IDocumentNavigationTicket, IDocumentOpenSurfaceSession } from '@app/modules/document-viewer/public';
 import type { IScrollToPageOptions } from '@app/modules/pdf-viewer/public';
@@ -73,6 +73,7 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
     // sent meanwhile wait for the open as they do once it has claimed the tab.
     let checkingOpenSource = false;
     const recent = useRecentFiles();
+    const { isDisposed, trackCleanup } = useScopedConditionWait();
 
     // A page operation owns its reload failure, and an open the failure of
     // its document; any other failure is told here.
@@ -82,22 +83,55 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
         }
     });
 
+    function readPresentOutcome(transactionId: string): TWorkspaceOpenFinish | null {
+        const failure = options.readOpenFailure();
+        if (activeOpen.value?.id !== transactionId) {
+            return { status: 'superseded' };
+        }
+        if (failure) {
+            return { status: 'failed', failure };
+        }
+        return options.documentOpenSettled.value ? { status: 'presented' } : null;
+    }
+
     // An open presents when its first page is on screen in this view, told by
     // the view's open surface: after a PDF's source job presented, and for a
     // page source, whose open job does not reach the document's DjVu activation.
-    function presentInView(transactionId: string) {
-        return until(
-            computed((): TWorkspaceOpenFinish | null => {
-                const failure = options.readOpenFailure();
-                if (activeOpen.value?.id !== transactionId) {
-                    return { status: 'superseded' };
+    function presentInView(transactionId: string): Promise<TWorkspaceOpenFinish> {
+        if (isDisposed()) {
+            return Promise.resolve({ status: 'cancelled' });
+        }
+        const immediate = readPresentOutcome(transactionId);
+        if (immediate !== null) {
+            return Promise.resolve(immediate);
+        }
+        return new Promise<TWorkspaceOpenFinish>((resolve) => {
+            let settled = false;
+            const settle = (outcome: TWorkspaceOpenFinish) => {
+                if (settled) {
+                    return;
                 }
-                if (failure) {
-                    return { status: 'failed', failure };
+                settled = true;
+                release();
+                resolve(outcome);
+            };
+            const stop = watch(
+                () => readPresentOutcome(transactionId),
+                (outcome) => {
+                    if (outcome !== null) {
+                        settle(outcome);
+                    }
+                },
+                { flush: 'sync' },
+            );
+            const release = trackCleanup(() => {
+                stop();
+                if (!settled) {
+                    settled = true;
+                    resolve({ status: 'cancelled' });
                 }
-                return options.documentOpenSettled.value ? { status: 'presented' } : null;
-            }),
-        ).not.toBeNull();
+            });
+        });
     }
 
     async function runOpen(request: IWorkspaceOpenRequest, run: () => Promise<TDocumentOpenOutcome>) {
@@ -156,20 +190,22 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
                             },
                             request.pageShapeSource ?? null,
                         );
-                    if (fit) {
+                    if (fit && !isDisposed()) {
                         seedFit(fit);
                         // The rows the renderer measures, before it paints them
                         // behind the page that made the document, correct a
                         // guess from the preflight shape or from none.
-                        stopMeasuredFit = watch(
-                            options.measuredWholePageFit,
-                            (measured) => {
-                                if (measured && measured !== fit) {
-                                    fit = measured;
-                                    seedFit(measured);
-                                }
-                            },
-                            { flush: 'sync' },
+                        stopMeasuredFit = trackCleanup(
+                            watch(
+                                options.measuredWholePageFit,
+                                (measured) => {
+                                    if (measured && measured !== fit) {
+                                        fit = measured;
+                                        seedFit(measured);
+                                    }
+                                },
+                                { flush: 'sync' },
+                            ),
                         );
                     }
                     const surface = options.openSurface.snapshot.value;
@@ -253,6 +289,9 @@ export const useWorkspaceDocumentLifecycle = (options: IUseWorkspaceDocumentLife
     // initializer. An unloaded document restores in one transaction; nesting
     // another would supersede it and reopen its surface at page 1.
     function presentWhenShown() {
+        if (isDisposed()) {
+            return;
+        }
         const current = snapshot.value;
         const path = current.identity.originalPath;
         if (!options.isShown() || current.phase !== 'presented' || current.activeTransaction !== null || current.deferredRestore) {

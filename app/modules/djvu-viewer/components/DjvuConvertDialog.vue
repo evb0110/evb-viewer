@@ -152,9 +152,10 @@
                     :class="{ invisible: !info?.hasBookmarks }"
                 >
                     <UCheckbox
-                        v-model="preserveBookmarks"
+                        :model-value="preserveBookmarks"
                         :label="t('djvu.convertDialog.preserveBookmarks')"
                         :disabled="!info?.hasBookmarks"
+                        @update:model-value="preserveBookmarks = $event === true"
                     />
                 </div>
             </div>
@@ -456,7 +457,20 @@ async function loadInfo() {
     }
 }
 
-watch([open, () => djvuPath], loadInfo, { immediate: true });
+watch(
+    [open, () => djvuPath],
+    (_vals, _prev, onCleanup) => {
+        onCleanup(() => {
+            dialogGeneration.value += 1;
+        });
+        void loadInfo();
+    },
+    { immediate: true },
+);
+
+onBeforeUnmount(() => {
+    dialogGeneration.value += 1;
+});
 
 function setAdvancedRasterOpen(nextOpen: boolean) {
     const wasOpen = advancedRasterOpen.value;

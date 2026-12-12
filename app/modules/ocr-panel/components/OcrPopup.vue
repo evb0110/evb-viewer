@@ -1,6 +1,6 @@
 <template>
     <UModal
-        v-if="workingCopyPath"
+        v-if="props.workingCopyPath"
         v-model:open="isOpen"
         :title="t('ocr.runTitle')"
         :ui="ocrModalUi"
@@ -61,7 +61,7 @@
                         <div class="section">
                             <URadioGroup
                                 v-model="pageRangeModel"
-                                name="pageRange"
+                                :name="pageRangeRadioName"
                                 :legend="t('ocr.pages')"
                                 :items="pageRangeOptions"
                                 value-key="value"
@@ -91,7 +91,7 @@
                         <div class="section">
                             <URadioGroup
                                 v-model="supersessionChoiceModel"
-                                name="ocrSupersessionPolicy"
+                                :name="supersessionRadioName"
                                 :items="supersessionChoiceItems"
                                 value-key="value"
                                 :ui="listRadioGroupUi"
@@ -129,8 +129,9 @@
                                 <template #content>
                                     <div class="supersession-advanced-content">
                                         <UCheckbox
-                                            v-model="replaceOnlyEvbModel"
+                                            :model-value="replaceOnlyEvbModel"
                                             :label="t('ocr.supersession.onlyEvb')"
+                                            @update:model-value="replaceOnlyEvbModel = $event === true"
                                         />
                                     </div>
                                 </template>
@@ -140,7 +141,7 @@
                         <div class="section">
                             <URadioGroup
                                 v-model="qualityProfileModel"
-                                name="ocrQualityProfile"
+                                :name="qualityProfileRadioName"
                                 :legend="t('ocr.qualityProfile.label')"
                                 :items="qualityProfileItems"
                                 value-key="value"
@@ -163,7 +164,7 @@
                             <div class="section">
                                 <URadioGroup
                                     v-model="preprocessingModeModel"
-                                    name="ocrPreprocessingMode"
+                                    :name="preprocessingRadioName"
                                     :legend="t('ocr.preprocessing.label')"
                                     :items="preprocessingModeItems"
                                     value-key="value"
@@ -195,7 +196,7 @@
                                         />
                                     </template>
                                     <USelect
-                                        id="ocr-page-segmentation-mode"
+                                        :id="pageSegmentationModeId"
                                         v-model="pageSegmentationModeSelectValue"
                                         :items="pageSegmentationItems"
                                         value-key="value"
@@ -455,7 +456,7 @@
                     color="primary"
                     icon="i-ph-file-text"
                     :label="t('ocr.exportDocx')"
-                    :disabled="isExportingDocx || !workingCopyPath"
+                    :disabled="props.isExportingDocx || !props.workingCopyPath"
                     @click="handleExportDocx"
                 />
             </template>
@@ -556,24 +557,22 @@ interface IProps {
     disabled?: boolean;
 }
 
-const {
-    currentPage,
-    disabled = false,
-    externalError = undefined,
-    isExportingDocx,
-    open,
-    presenter,
-    totalPages,
-    workingCopyPath,
-} = defineProps<IProps>();
+const props = defineProps<IProps>();
 
 const emit = defineEmits<{
     'update:open': [value: boolean];
     'export-docx': [selectedLanguages: string[]];
 }>();
 
+const pageSegmentationModeId = useId();
+const pageRangeRadioName = `pageRange-${useId()}`;
+const supersessionRadioName = `ocrSupersessionPolicy-${useId()}`;
+const qualityProfileRadioName = `ocrQualityProfile-${useId()}`;
+const preprocessingRadioName = `ocrPreprocessingMode-${useId()}`;
+
 // The run, its progress and its results are the document's. Whether this
 // view's dialog is open, and what only this view knows, stay here.
+// Callers key OcrPopup per presenter instance so each document run owns its dialog.
 const {
     progress,
     progressPercent,
@@ -612,10 +611,10 @@ const {
     hasResultWarning,
     resultStatusText,
     isOpen,
-} = presenter.createViewState({
-    disabled: () => disabled,
-    externalError: () => externalError,
-    open: () => open,
+} = props.presenter.createViewState({
+    disabled: () => props.disabled ?? false,
+    externalError: () => props.externalError,
+    open: () => props.open,
     setOpen: (value) => emit('update:open', value),
 });
 
@@ -690,8 +689,8 @@ const visibleLanguagePickerGroups = computed(() =>
 );
 
 const pageRangeOptions = computed<Array<{ value: TOcrPageRange; label: string }>>(() => [
-    { value: 'all', label: t('ocr.allPages', { total: totalPages }) },
-    { value: 'current', label: t('ocr.currentPage', { page: currentPage }) },
+    { value: 'all', label: t('ocr.allPages', { total: props.totalPages }) },
+    { value: 'current', label: t('ocr.currentPage', { page: props.currentPage }) },
     { value: 'custom', label: t('ocr.customRange') },
 ]);
 const qualityProfileItems = computed(() =>
@@ -753,19 +752,19 @@ function getLanguageModelStateIcon(state: string) {
 }
 </script>
 
-<style lang="scss">
+<style lang="scss" scoped>
 /* The dialog takes its content's height up to the window. Progress and
    results get a status-sized frame; the settings get the wide one, at least
    as tall as the settings column, and the language list fills the rest of
    the window before it scrolls. */
-.ocr-dialog-content {
+:global(.ocr-dialog-content) {
     container: ocr-dialog / inline-size;
     width: calc(100vw - var(--app-ocr-dialog-gutter-x));
     max-width: var(--app-content-width-md);
     max-height: calc(100dvh - var(--app-ocr-dialog-gutter-y));
 }
 
-.ocr-dialog-content.is-configuring {
+:global(.ocr-dialog-content.is-configuring) {
     max-width: var(--app-ocr-dialog-max-width);
     min-height: min(var(--app-ocr-dialog-min-height), calc(100dvh - var(--app-ocr-dialog-gutter-y)));
     top: var(--app-ocr-dialog-top);
@@ -773,31 +772,29 @@ function getLanguageModelStateIcon(state: string) {
 }
 
 @media (width <= 30rem) {
-    .ocr-dialog-content {
+    :global(.ocr-dialog-content) {
         width: var(--app-overlay-viewport-width);
     }
 }
 
-.ocr-dialog-body {
+:global(.ocr-dialog-body) {
     min-height: 0;
     display: flex;
     flex-direction: column;
 }
 
 @container ocr-dialog (min-width: 60rem) {
-    .ocr-dialog-body {
+    :global(.ocr-dialog-body) {
         overflow-y: hidden;
     }
 }
 
-.ocr-dialog-footer {
+:global(.ocr-dialog-footer) {
     min-block-size: calc(var(--app-control-height-sm) + 2 * var(--app-space-12xl));
     justify-content: flex-end;
     gap: var(--app-space-3xl);
 }
-</style>
 
-<style lang="scss" scoped>
 .label,
 :deep(.label) {
     font-size: var(--app-text-size-micro);

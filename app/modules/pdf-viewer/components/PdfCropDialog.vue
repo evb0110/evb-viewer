@@ -65,11 +65,12 @@
                     </div>
 
                     <URadioGroup
-                        v-model="unit"
+                        :model-value="unit"
                         :legend="t('crop.units')"
                         :items="unitOptions"
                         orientation="horizontal"
                         :ui="horizontalRadioGroupUi"
+                        @update:model-value="handleUnitUpdate"
                     />
 
                     <PdfPageScopeRadioGroup
@@ -216,7 +217,12 @@ const marginFields = computed<ICropMarginField[]>(() => [
     },
 ]);
 
-const unitOptions = computed(() => [
+const unitOptions = computed<
+    Array<{
+        value: TCropUnit;
+        label: string;
+    }>
+>(() => [
     {
         value: 'pt',
         label: t('crop.unitPoints'),
@@ -230,6 +236,16 @@ const unitOptions = computed(() => [
         label: t('crop.unitInches'),
     },
 ]);
+
+function isCropUnit(value: unknown): value is TCropUnit {
+    return value === 'pt' || value === 'mm' || value === 'in';
+}
+
+function handleUnitUpdate(value: unknown) {
+    if (isCropUnit(value)) {
+        unit.value = value;
+    }
+}
 
 function resolveRangeSelection() {
     const range = parsePageRangeInput(rangeInput.value, totalPages);

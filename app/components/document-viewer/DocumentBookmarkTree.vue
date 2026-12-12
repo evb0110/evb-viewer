@@ -375,7 +375,11 @@ async function focusRow(rowId: string | null, lastControl = false) {
 
 // Undo can replace a focused row or hide it behind a collapsed parent. Capture
 // DOM ownership before Vue removes it, then focus a surviving visible neighbor.
-watch(visibleRows, async (rows, previousRows) => {
+watch(visibleRows, async (rows, previousRows, onCleanup) => {
+    let cancelled = false;
+    onCleanup(() => {
+        cancelled = true;
+    });
     const element = document.activeElement;
     if (!element || !treeRef.value?.contains(element) || editingId) {
         return;
@@ -388,6 +392,9 @@ watch(visibleRows, async (rows, previousRows) => {
         previousRows.slice(index + 1).find(survives) ??
         previousRows.slice(0, index).findLast(survives);
     await nextTick();
+    if (cancelled) {
+        return;
+    }
     if (row && !element.isConnected && document.activeElement === document.body) {
         await focusRow(row.item.id);
     }

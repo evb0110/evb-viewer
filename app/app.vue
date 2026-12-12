@@ -27,6 +27,14 @@
     </UApp>
 </template>
 
+<script lang="ts">
+import { defineAsyncComponent } from 'vue';
+
+// The <DevOnly> template block is stripped from production builds, but a static
+// import would still pull agentation-vue3 into the production entry chunk.
+const AgentationWidget = import.meta.dev ? defineAsyncComponent(() => import('@app/components/AgentationWidget.vue')) : null;
+</script>
+
 <script setup lang="ts">
 import { useClipboard, useEventListener } from '@vueuse/core';
 import AppFatalRuntimeDialog from '@app/components/AppFatalRuntimeDialog.vue';
@@ -57,10 +65,6 @@ const toasterOptions = {
 };
 const DIAGNOSTICS_CONSENT_TOAST_PREFIX = 'diagnostics-consent:';
 
-// The <DevOnly> template block is stripped from production builds, but a static
-// import would still pull agentation-vue3 into the production entry chunk.
-const AgentationWidget = import.meta.dev ? defineAsyncComponent(() => import('@app/components/AgentationWidget.vue')) : null;
-
 const {
     loadOrThrow: loadSettings,
     isLoaded,
@@ -80,7 +84,6 @@ const {
 } = useUiScale();
 const hostEnvironmentUnsubscribers: Array<() => void> = [];
 const toast = useToast();
-let themeRepaintRevision = 0;
 const { isDesktopRuntime } = useRuntimeEnvironment();
 const { locale, t, loadLocaleMessages, setLocale } = useTypedI18n();
 const { fatalRuntimeError, setFatalRuntimeError, reloadAfterFatalRuntimeError } = useFatalRuntimeError();
@@ -290,14 +293,17 @@ function denyDiagnosticsConsent(report: IRuntimeErrorReport) {
 
 watch(
     () => colorMode.value,
-    async () => {
+    async (_colorMode, _previous, onCleanup) => {
         if (!import.meta.client) {
             return;
         }
-        const revision = ++themeRepaintRevision;
+        let cancelled = false;
+        onCleanup(() => {
+            cancelled = true;
+        });
         await nextTick();
         await waitForVisualFrames();
-        if (revision !== themeRepaintRevision) {
+        if (cancelled) {
             return;
         }
 
@@ -309,9 +315,13 @@ watch(
     },
 );
 
+let unmounted = false;
+
+useEventListener('pagehide', clearRuntimeErrorReports);
+
 onBeforeUnmount(() => {
+    unmounted = true;
     clearRuntimeErrorReports();
-    themeRepaintRevision += 1;
     while (hostEnvironmentUnsubscribers.length > 0) {
         const unsubscribe = hostEnvironmentUnsubscribers.pop();
         try {
@@ -435,7 +445,6 @@ function prefetchPersistedLocaleMessages() {
 }
 
 onMounted(async () => {
-    useEventListener(window, 'pagehide', clearRuntimeErrorReports);
     prefetchPersistedLocaleMessages();
     try {
         hostEnvironmentUnsubscribers.push(
@@ -475,7 +484,13 @@ onMounted(async () => {
             [, settingsRecoveryNotice] = await Promise.all([loadSettings(), getSettingsCapability().getRecoveryNotice()]);
         } else {
             await loadSettings();
+            if (unmounted) {
+                return;
+            }
             settingsRecoveryNotice = await getSettingsCapability().getRecoveryNotice();
+        }
+        if (unmounted) {
+            return;
         }
         if (settingsRecoveryNotice) {
             toast.add({
@@ -491,14 +506,23 @@ onMounted(async () => {
         setPreferenceFromSettings(settings.value);
         if (locale.value !== settings.value.locale) {
             await setLocale(settings.value.locale);
+            if (unmounted) {
+                return;
+            }
         }
         colorMode.preference = settings.value.theme;
         traceRendererStartup('app bootstrap settings and locale ready');
         await nextTick();
         await waitForVisualFrames();
+        if (unmounted) {
+            return;
+        }
         markStartupMetricOnce('evb:shell-interactive');
         dispatchAppReady();
     } catch (error) {
+        if (unmounted) {
+            return;
+        }
         const presentation = getOrCaptureRendererBootstrapFailure({
             error,
             key: 'app-bootstrap',

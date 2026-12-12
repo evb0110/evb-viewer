@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ref } from 'vue';
+import { isProxy, ref } from 'vue';
 import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { requireEpochMs } from '@contracts/timestamps';
 
@@ -125,6 +125,31 @@ describe('useRuntimeErrorReports', () => {
         expect(firstLease.discardCount).toBe(1);
         expect(reports.reports.value[0]?.pendingDiagnostic).toBeUndefined();
         expect(reports.resendPendingDiagnosticOnce()).toBe(false);
+    });
+
+    it('preserves a live lease without discarding it when the same lease instance is re-reported', async () => {
+        const reports = await createReports();
+        const sharedLease = createLease('55555555555555555555555555555555');
+        const failure = sharedLease.lease.failure;
+
+        reports.reportRuntimeError({
+            failure,
+            pendingDiagnostic: sharedLease.lease,
+            title: 'Renderer failure',
+            description: 'First occurrence',
+        });
+        expect(isProxy(reports.reports.value[0]?.pendingDiagnostic)).toBe(false);
+
+        reports.reportRuntimeError({
+            failure,
+            pendingDiagnostic: sharedLease.lease,
+            title: 'Renderer failure',
+            description: 'Repeated occurrence with same lease',
+        });
+
+        expect(sharedLease.discardCount).toBe(0);
+        expect(reports.reports.value[0]?.pendingDiagnostic).toBe(sharedLease.lease);
+        expect(reports.reports.value[0]?.pendingDiagnostic?.isLive).toBe(true);
     });
 
     it('disposes a live lease on dismissal, clear, and capacity eviction', async () => {

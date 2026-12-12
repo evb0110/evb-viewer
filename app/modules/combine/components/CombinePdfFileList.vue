@@ -152,13 +152,7 @@ function measureRowStride() {
     }
 }
 
-watch(
-    virtualRows,
-    () => {
-        void nextTick(measureRowStride);
-    },
-    { flush: 'post' },
-);
+watch(virtualRows, measureRowStride, { flush: 'post' });
 onMounted(() => {
     void nextTick(measureRowStride);
 });

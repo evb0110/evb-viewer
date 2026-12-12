@@ -89,20 +89,26 @@ export const usePageStatusBar = (deps: IPageStatusBarDeps) => {
     const statFileSizeBytes = ref<number | null>(null);
     watch(
         measurableFilePath,
-        async (path) => {
+        async (path, _, onCleanup) => {
             if (!path) {
                 statFileSizeBytes.value = null;
                 return;
             }
+            let cancelled = false;
+            onCleanup(() => {
+                cancelled = true;
+            });
             try {
                 const { size } = await documentFiles.statFile(path);
-                if (measurableFilePath.value === path) {
-                    statFileSizeBytes.value = size;
+                if (cancelled || measurableFilePath.value !== path) {
+                    return;
                 }
+                statFileSizeBytes.value = size;
             } catch {
-                if (measurableFilePath.value === path) {
-                    statFileSizeBytes.value = null;
+                if (cancelled || measurableFilePath.value !== path) {
+                    return;
                 }
+                statFileSizeBytes.value = null;
             }
         },
         { immediate: true },

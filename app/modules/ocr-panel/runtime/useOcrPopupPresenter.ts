@@ -242,12 +242,12 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
             };
         },
     });
-    const replaceOnlyEvbModel = computed({
+    const replaceOnlyEvbModel = computed<boolean, boolean | 'indeterminate'>({
         get: () => settings.value.supersessionPolicy === 'replace-evb',
         set: (onlyEvb) => {
             settings.value = {
                 ...settings.value,
-                supersessionPolicy: onlyEvb ? 'replace-evb' : 'replace-all',
+                supersessionPolicy: onlyEvb === true ? 'replace-evb' : 'replace-all',
             };
         },
     });
@@ -820,9 +820,15 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
         clearLastRunReport();
     });
 
+    let disposed = false;
+
     watch(
         () => results.value.searchablePdfResult,
-        async (searchablePdfResult) => {
+        async (searchablePdfResult, _previous, onCleanup) => {
+            let cancelled = false;
+            onCleanup(() => {
+                cancelled = true;
+            });
             const sourceWorkingCopyPath = activeOcrSourcePath.value;
             const sourcePageToRestore = activeOcrSourcePage.value ?? currentPage.value;
             if (searchablePdfResult && sourceWorkingCopyPath) {
@@ -844,7 +850,7 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
                 const settledApply = (async () => {
                     try {
                         const applied = await applying;
-                        if (pendingAppliedOcrRequestId.value !== searchablePdfResult.requestId) {
+                        if (cancelled || disposed || pendingAppliedOcrRequestId.value !== searchablePdfResult.requestId) {
                             return applied;
                         }
                         if (applied) {
@@ -865,6 +871,9 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
                         clearResults();
                         return false;
                     } catch (applyError) {
+                        if (cancelled || disposed) {
+                            return false;
+                        }
                         BrowserLogger.error(
                             'ocr',
                             'Failed to apply the recognized PDF',
@@ -878,7 +887,7 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
                         }
                         return false;
                     } finally {
-                        if (pendingAppliedOcrRequestId.value === searchablePdfResult.requestId) {
+                        if (!disposed && pendingAppliedOcrRequestId.value === searchablePdfResult.requestId) {
                             pendingAppliedOcrRequestId.value = null;
                         }
                     }
@@ -890,6 +899,8 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
     );
 
     onScopeDispose(() => {
+        disposed = true;
+        pendingAppliedOcrRequestId.value = null;
         stopCopyLogsStateReset();
     });
 

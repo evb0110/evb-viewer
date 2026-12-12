@@ -108,7 +108,7 @@
                         class="picker-row"
                         role="presentation"
                         :data-highlighted="row.key === highlighted || undefined"
-                        @pointermove="highlighted = row.key"
+                        @pointermove="chosenHighlight = row.key"
                         @click="pick(row.item)"
                     >
                         <div
@@ -165,7 +165,7 @@
                         :aria-expanded="row.expanded"
                         :data-highlighted="row.key === highlighted || undefined"
                         :data-index="index"
-                        @pointermove="highlighted = row.key"
+                        @pointermove="chosenHighlight = row.key"
                         @click="toggleLegacy"
                     >
                         {{ row.label }}
@@ -182,7 +182,7 @@
 </template>
 
 <script setup lang="ts">
-import { useEventListener } from '@vueuse/core';
+import { defaultWindow, useEventListener } from '@vueuse/core';
 import { partition } from 'es-toolkit/array';
 import type { IAssistantInstanceStatus, IAssistantSelection } from '@contracts/assistant';
 import AssistantProviderIcon from '@app/modules/agent-panel/components/AssistantProviderIcon.vue';
@@ -339,37 +339,42 @@ const renderedRows = computed(() => {
 const emptyMessage = computed(() =>
     t(tab.value === 'favorites' && !isSearching.value ? 'assistant.noFavorites' : 'assistant.noModelsFound'),
 );
-const highlighted = ref<string | null>(null);
-const activeDescendantId = computed(() => (highlighted.value ? optionId(highlighted.value) : undefined));
+const chosenHighlight = ref<string | null>(null);
 // A changed list highlights the selected model when it shows, else the first row.
-watch(
-    rows,
-    (value) => {
-        if (value.some((row) => row.key === highlighted.value)) {
-            return;
-        }
-        highlighted.value = value.find((row) => row.key === activeKey.value)?.key ?? value[0]?.key ?? null;
-    },
-    { immediate: true },
-);
+const highlighted = computed<string | null>(() => {
+    const current = chosenHighlight.value;
+    if (current && rows.value.some((row) => row.key === current)) {
+        return current;
+    }
+    return rows.value.find((row) => row.key === activeKey.value)?.key ?? rows.value[0]?.key ?? null;
+});
+const activeDescendantId = computed(() => (highlighted.value ? optionId(highlighted.value) : undefined));
 
 const indicatorTop = ref<number | null>(null);
 watch(
     [tab, rail, providers],
-    async () => {
-        await nextTick();
+    () => {
         const button = Array.from(rail.value?.querySelectorAll<HTMLElement>('[data-rail-tab]') ?? []).find(
             (item) => item.dataset.railTab === tab.value,
         );
         indicatorTop.value = button ? button.offsetTop + button.offsetHeight / 2 - 10 : null;
     },
-    { immediate: true },
+    { immediate: true, flush: 'post' },
 );
 
 function optionId(key: string) {
     return `${listId}-${Array.from(key)
         .reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 7)
         .toString(36)}`;
+}
+
+let focusSearchFrame: number | null = null;
+
+function cancelFocusSearchFrame() {
+    if (focusSearchFrame !== null) {
+        cancelAnimationFrame(focusSearchFrame);
+        focusSearchFrame = null;
+    }
 }
 
 function focusSearch() {
@@ -380,8 +385,14 @@ function selectTab(next: string) {
     chosenTab.value = next;
     // Picking a provider leaves the all-providers search for that provider's list.
     query.value = '';
-    requestAnimationFrame(focusSearch);
+    cancelFocusSearchFrame();
+    focusSearchFrame = requestAnimationFrame(() => {
+        focusSearchFrame = null;
+        focusSearch();
+    });
 }
+
+onBeforeUnmount(cancelFocusSearchFrame);
 
 function toggleLegacy() {
     const next = new Set(toggledLegacy.value);
@@ -407,7 +418,7 @@ function moveHighlight(step: 1 | -1) {
     if (!next) {
         return;
     }
-    highlighted.value = next.key;
+    chosenHighlight.value = next.key;
     scrollHighlightedIntoView();
 }
 
@@ -479,7 +490,7 @@ function handleRailKeydown(event: KeyboardEvent) {
 
 // Capture gives the picker's ⌘1–⌘9 priority over the app's own shortcuts while it is open.
 useEventListener(
-    window,
+    defaultWindow,
     'keydown',
     (event: KeyboardEvent) => {
         if (event.defaultPrevented || event.repeat || event.isComposing) {

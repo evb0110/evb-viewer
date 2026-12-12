@@ -248,7 +248,13 @@ const {
 } = useCombinePdfOperation({
     files,
     matchImagePageWidths,
-    ...(openResult ? { openResult } : {}),
+    openResult: async (result) => {
+        if (openResult) {
+            return openResult(result);
+        }
+        emit('open-result', result);
+        return true;
+    },
     emitOpenResult: (result) => emit('open-result', result),
     translate: t,
 });

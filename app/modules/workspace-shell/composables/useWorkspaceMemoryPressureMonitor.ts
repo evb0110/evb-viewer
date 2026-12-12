@@ -192,5 +192,5 @@ export const useWorkspaceMemoryPressureMonitor = () => {
             unsubscribeMemoryPressure();
         });
     }
-    return readonly(currentBudget);
+    return shallowReadonly(currentBudget);
 };

@@ -77,11 +77,18 @@ function runSearch() {
 
 watch(
     () => [isActive, focusRequest] as const,
-    async ([isActive], previous) => {
-        if (!isActive || (previous && previous[0] && previous[1] === focusRequest)) {
+    async ([active, nextFocusRequest], previous, onCleanup) => {
+        let cancelled = false;
+        onCleanup(() => {
+            cancelled = true;
+        });
+        if (!active || (previous && previous[0] && previous[1] === nextFocusRequest)) {
             return;
         }
         await nextTick();
+        if (cancelled) {
+            return;
+        }
         focus();
     },
     { immediate: true },

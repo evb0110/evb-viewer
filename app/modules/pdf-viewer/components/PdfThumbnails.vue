@@ -104,7 +104,7 @@ const {
 } = defineProps<IPdfThumbnailsProps>();
 const emit = defineEmits<IPdfThumbnailsEmits>();
 const { t } = useTypedI18n();
-const hasPageSelectionModel = selectedPageSelection !== undefined;
+const hasPageSelectionModel = computed(() => selectedPageSelection !== undefined);
 const list = useTemplateRef<InstanceType<typeof DocumentThumbnailList>>('list');
 const containerRef = computed<HTMLElement | null>(() => list.value?.scrollRoot ?? null);
 
@@ -130,29 +130,50 @@ function recordAnnotationPage(id: string | null | undefined, pageNumber: number)
     }
 }
 
-const hiddenAnnotationSignatures = computed(() => {
+function recordCurrentAnnotationPages() {
     for (const comment of annotationComments ?? []) {
         const page = Math.floor(comment.pageNumber);
         recordAnnotationPage(comment.annotationId, page);
         recordAnnotationPage(comment.appAnnotationId, page);
         recordAnnotationPage(comment.id, page);
     }
-    const entityPageById = new Map<string, number>();
     for (const entity of documentAnnotations?.entities.value ?? []) {
         const page = entity.pageIndex + 1;
-        entityPageById.set(entity.identity.id, page);
         recordAnnotationPage(entity.identity.id, page);
-        const normalizedId = normalizePdfAnnotationId(entity.identity.id);
-        if (normalizedId) {
-            entityPageById.set(normalizedId, page);
-        }
         if (entity.identity.pdfRef) {
-            entityPageById.set(entity.identity.pdfRef, page);
             recordAnnotationPage(entity.identity.pdfRef, page);
-            const normalizedRef = normalizePdfAnnotationId(entity.identity.pdfRef);
-            if (normalizedRef) {
-                entityPageById.set(normalizedRef, page);
-            }
+        }
+    }
+}
+
+watch([() => annotationComments, () => documentAnnotations?.entities.value], recordCurrentAnnotationPages, {
+    immediate: true,
+    flush: 'sync',
+});
+
+const hiddenAnnotationSignatures = computed(() => {
+    const entityPageById = new Map<string, number>();
+    const recordLocalAnnotationPage = (id: string | null | undefined, pageNumber: number) => {
+        if (!id || !Number.isInteger(pageNumber) || pageNumber < 1) {
+            return;
+        }
+        entityPageById.set(id, pageNumber);
+        const normalized = normalizePdfAnnotationId(id);
+        if (normalized) {
+            entityPageById.set(normalized, pageNumber);
+        }
+    };
+    for (const comment of annotationComments ?? []) {
+        const page = Math.floor(comment.pageNumber);
+        recordLocalAnnotationPage(comment.annotationId, page);
+        recordLocalAnnotationPage(comment.appAnnotationId, page);
+        recordLocalAnnotationPage(comment.id, page);
+    }
+    for (const entity of documentAnnotations?.entities.value ?? []) {
+        const page = entity.pageIndex + 1;
+        recordLocalAnnotationPage(entity.identity.id, page);
+        if (entity.identity.pdfRef) {
+            recordLocalAnnotationPage(entity.identity.pdfRef, page);
         }
     }
     const globalHidden = new Set<string>();
@@ -234,6 +255,7 @@ watch(
     (nextSource, previousSource) => {
         if (nextSource?.documentRef !== previousSource?.documentRef) {
             rememberedAnnotationPageById.clear();
+            recordCurrentAnnotationPages();
         }
         if (pendingRewrittenPages.length > 0) {
             bumpPages(pendingRewrittenPages);
@@ -265,8 +287,9 @@ const {
     totalPages: computed(() => totalPages),
     selectedPages: computed(() => selectedPages ?? []),
     selectedPageSelection: computed(() => selectedPageSelection ?? null),
+    usePageSelectionModel: hasPageSelectionModel,
     onReorder: (newOrder) => emit('reorder', newOrder),
-    onMove: hasPageSelectionModel ? (move: TPageMoveOperation) => emit('move', move) : undefined,
+    onMove: (move: TPageMoveOperation) => emit('move', move),
     scrollRailTo: (top) => list.value?.scrollToRequestedOffset(top),
     onExternalFileDrop: (afterPage, filePaths) =>
         emit('file-drop', {
@@ -298,15 +321,14 @@ const {
     markUserInteraction: () => {},
     onContextMenu: (payload) => emit('page-context-menu', payload),
     onGoToPage: (page) => emit('go-to-page', page, { navigationSource: 'thumbnail' }),
-    onMove: hasPageSelectionModel ? (move: TPageMoveOperation) => emit('move', move) : undefined,
+    onMove: (move: TPageMoveOperation) => emit('move', move),
     onReorder: (newOrder) => emit('reorder', newOrder),
     onSelectedPagesChange: (pages) => emit('update:selected-pages', pages),
-    onPageSelectionChange: hasPageSelectionModel
-        ? (selection: TPageSelection) => emit('update:selected-page-selection', selection)
-        : undefined,
+    onPageSelectionChange: (selection: TPageSelection) => emit('update:selected-page-selection', selection),
     scrollPageIntoKeyboardView: revealPage,
     selectedPages: computed(() => selectedPages ?? []),
-    selectedPageSelection: hasPageSelectionModel ? computed<TPageSelection | null>(() => selectedPageSelection ?? null) : undefined,
+    selectedPageSelection: computed<TPageSelection | null>(() => selectedPageSelection ?? null),
+    usePageSelectionModel: hasPageSelectionModel,
     totalPages: computed(() => totalPages),
 });
 const selectedPageLookup = { has: isSelected };
@@ -334,4 +356,32 @@ function getThumbnailSelectionLabel(page: number) {
     return isSelected(page) ? t('pageOps.deselectPage', { page }) : t('pageOps.selectPage', { page });
 }
 </script>
-<style src="./PdfThumbnails.css"></style>
+<style scoped src="./PdfThumbnails.css"></style>
+<style scoped>
+.pdf-thumbnails :deep([data-document-thumbnail-item]:hover .pdf-thumbnail-selection-toggle) {
+    opacity: 1;
+}
+
+.pdf-thumbnails :deep([data-document-thumbnail-item]:has(> .pdf-thumbnail-dragged)) {
+    opacity: 0.35;
+}
+
+.pdf-thumbnails.is-reorder-dragging :deep([data-document-thumbnail-item]) {
+    cursor: grabbing;
+}
+
+.pdf-thumbnails :deep([data-document-thumbnail-item]:focus) {
+    outline: none;
+}
+
+.pdf-thumbnails :deep([data-document-thumbnail-item]:focus-visible) {
+    box-shadow: inset 0 0 0 2px var(--app-toolbar-focus-ring);
+}
+
+@media (forced-colors: active) {
+    .pdf-thumbnails :deep([data-document-thumbnail-item]:focus-visible) {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+    }
+}
+</style>

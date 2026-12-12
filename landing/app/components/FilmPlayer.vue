@@ -266,9 +266,20 @@ function endScrub() {
 }
 
 // timeupdate fires only a few times a second; follow the playhead every frame instead.
-useRafFn(() => {
-  if (video.value && playing.value) {
-    time.value = video.value.currentTime;
+const { pause: pausePlayheadSync, resume: resumePlayheadSync } = useRafFn(
+  () => {
+    if (video.value && playing.value) {
+      time.value = video.value.currentTime;
+    }
+  },
+  { immediate: false },
+);
+
+watch(playing, (isPlaying) => {
+  if (isPlaying) {
+    resumePlayheadSync();
+  } else {
+    pausePlayheadSync();
   }
 });
 
@@ -441,6 +452,7 @@ onMounted(() => {
   border-radius: 0.125rem;
   background: var(--landing-border);
   cursor: pointer;
+
   /* Horizontal drags scrub; a vertical drag pans the page and ends the scrub through pointercancel. */
   touch-action: pan-y;
 }

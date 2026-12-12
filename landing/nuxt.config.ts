@@ -81,6 +81,11 @@ export default defineNuxtConfig({
                 forceConsistentCasingInFileNames: true,
                 skipLibCheck: true,
             },
+            vueCompilerOptions: {
+                checkUnknownComponents: true,
+                checkUnknownDirectives: true,
+                strictVModel: true,
+            },
         },
     },
 

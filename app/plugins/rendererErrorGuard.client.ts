@@ -239,7 +239,6 @@ export default defineNuxtPlugin((nuxtApp) => {
         report('unhandled-rejection', 'Unhandled promise rejection', event.reason, { reason: serializeError(event.reason) });
     };
 
-    const originalUnmount = nuxtApp.vueApp.unmount.bind(nuxtApp.vueApp);
     let cleanedUp = false;
     function cleanup() {
         if (cleanedUp) {
@@ -257,22 +256,15 @@ export default defineNuxtPlugin((nuxtApp) => {
                 delete nuxtApp.vueApp.config.errorHandler;
             }
         }
-        if (nuxtApp.vueApp.unmount === guardedUnmount) {
-            nuxtApp.vueApp.unmount = originalUnmount;
-        }
         if (windowWithState.__evbRendererErrorGuardState?.cleanup === cleanup) {
             delete windowWithState.__evbRendererErrorGuardState;
         }
-    }
-    function guardedUnmount() {
-        cleanup();
-        originalUnmount();
     }
 
     windowWithState.__evbRendererErrorGuardState = { cleanup };
     window.addEventListener('error', onWindowError);
     window.addEventListener('unhandledrejection', onUnhandledRejection);
-    nuxtApp.vueApp.unmount = guardedUnmount;
+    nuxtApp.vueApp.onUnmount(cleanup);
 
     if (import.meta.hot) {
         import.meta.hot.dispose(cleanup);
