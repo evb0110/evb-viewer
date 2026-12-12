@@ -24,6 +24,11 @@ on:
     - cron: '30 2 * * 1-6'
     - cron: '30 2 * * 0'
   workflow_dispatch:
+    inputs:
+      warm_caches_only:
+        description: Warm missing Ubuntu and Windows ARM64 dependency caches only (skip nightly test suites)
+        type: boolean
+        default: false
 
 permissions:
   attestations: read
@@ -38,6 +43,7 @@ env:
 jobs:
   nightly_browser_store_port:
     name: Browser Store Port (Firefox and WebKit)
+    if: ${{ inputs.warm_caches_only != true }}
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
@@ -102,6 +108,7 @@ jobs:
 
   release_mirror_health:
     name: Public release mirror health
+    if: ${{ inputs.warm_caches_only != true }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
 
@@ -126,6 +133,7 @@ jobs:
 
   nightly_scan_cleanup_heavy:
     name: Scan Cleanup Heavy Gates
+    if: ${{ inputs.warm_caches_only != true }}
     runs-on: ubuntu-26.04
     timeout-minutes: 25
 
@@ -174,6 +182,7 @@ jobs:
   # ci-nightly-failure issue while baseline history is being collected.
   nightly_ocr_quality_subset:
     name: OCR Quality Subset (Report-Only)
+    if: ${{ inputs.warm_caches_only != true }}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
 
@@ -306,6 +315,7 @@ jobs:
   # one exists for the architecture-specific failure, which no commit predicts.
   nightly_rust_tests_arm64:
     name: Rust Tests (Linux arm64 - ${{ matrix.shard }})
+    if: ${{ inputs.warm_caches_only != true }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
     strategy:
@@ -419,6 +429,7 @@ jobs:
 
   nightly_rust_fuzz:
     name: Native Parser Fuzz Canaries
+    if: ${{ inputs.warm_caches_only != true }}
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     env:
@@ -562,6 +573,7 @@ jobs:
 
   electron_e2e_macos_build:
     name: Electron E2E macOS Build
+    if: ${{ inputs.warm_caches_only != true }}
     runs-on: macos-15
     timeout-minutes: 30
     outputs:
@@ -770,6 +782,7 @@ jobs:
   # High-zoom search over a generated large document with its own apply budget.
   nightly_electron_e2e_search_match_scroll:
     name: Electron E2E Search Match Scroll
+    if: ${{ inputs.warm_caches_only != true }}
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     env:
@@ -996,6 +1009,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           APT_SCRIPT_HASH: ${{ hashFiles('scripts/ci/apt-install.sh') }}
           LOCKFILE_HASH: ${{ hashFiles('pnpm-lock.yaml') }}
+          WARM_CACHES_ONLY: ${{ inputs.warm_caches_only }}
         run: |
           set -euo pipefail
           image_version=$(printf '%s' "${ImageVersion:-ubuntu-26.04}" | tr -dc 'A-Za-z0-9._-')
@@ -1009,7 +1023,9 @@ jobs:
           chromium_missing=false
           while IFS= read -r group; do
             [ -n "$group" ] || continue
-            [ "$group" = "pdf-poppler" ] && continue
+            if [ "$WARM_CACHES_ONLY" != "true" ] && [ "$group" = "pdf-poppler" ]; then
+              continue
+            fi
             manifest=$(scripts/ci/apt-install.sh --print-group-manifest "$group")
             group_digest=$(printf '%s\n' "$manifest" | sha256sum | cut -c 1-16)
             cache_key="apt-debs-v2-${RUNNER_OS}-${RUNNER_ARCH}-${ubuntu_release}-${image_version:-ubuntu-26.04}-${group}-${group_digest}-${APT_SCRIPT_HASH}"
@@ -1024,13 +1040,13 @@ jobs:
           # and Playwright Chromium browser cache on main; keep it scheduled when
           # either of those caches is missing even if apt-debs-v2 already exists.
           if [ "$chromium_missing" != "true" ]; then
-            pnpm_key="node-cache-${RUNNER_OS}-x64-pnpm-${LOCKFILE_HASH}"
+            pnpm_key="pnpm-store-v2-${RUNNER_OS}-x64-${LOCKFILE_HASH}"
             pw_ver=$(sed -nE 's/^  playwright-core@([0-9]+\.[0-9]+\.[0-9]+):/\1/p' pnpm-lock.yaml | sort -u)
             pw_suffix="${pw_ver:-$LOCKFILE_HASH}"
             if [ "$(printf '%s\n' "$pw_ver" | grep -c . || true)" -ne 1 ]; then
               pw_suffix="$LOCKFILE_HASH"
             fi
-            pw_key="playwright-chromium-v1-${RUNNER_OS}-${RUNNER_ARCH}-${pw_suffix}"
+            pw_key="playwright-chromium-v2-${RUNNER_OS}-${RUNNER_ARCH}-${pw_suffix}"
             if ! cache_exists "$pnpm_key" || ! cache_exists "$pw_key"; then
               missing+=("chromium")
             fi
@@ -1126,6 +1142,7 @@ jobs:
 
   landing_health_watchdog:
     name: Landing health watchdog
+    if: ${{ inputs.warm_caches_only != true }}
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:

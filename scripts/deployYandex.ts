@@ -5,7 +5,7 @@ import {mkdir, mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {parseEnv} from 'node:util';
-import {chunk, pick} from 'es-toolkit';
+import {pick} from 'es-toolkit';
 import * as v from 'valibot';
 import {
     EVB_OCR_MODELS_REF,
@@ -47,16 +47,46 @@ function command(executable: string, args: string[]) {
     }).trim();
 }
 
-async function batches<TInput, TOutput>(items: TInput[], task: (item: TInput) => Promise<TOutput>) {
-    const output: TOutput[] = [];
-    for (const batch of chunk(items, 6)) {
-        const results = await Promise.allSettled(batch.map(task));
-        for (const result of results) {
-            if (result.status === 'rejected') {
-                throw result.reason;
+const DEFAULT_UPLOAD_CONCURRENCY = 16;
+
+export async function batches<TInput, TOutput>(
+    items: TInput[],
+    task: (item: TInput) => Promise<TOutput>,
+    concurrency = DEFAULT_UPLOAD_CONCURRENCY,
+) {
+    if (items.length === 0) {
+        return [] as TOutput[];
+    }
+    const limit = Math.max(1, Math.min(concurrency, items.length));
+    const output = new Array<TOutput>(items.length);
+    let nextIndex = 0;
+    const failure: {error: unknown; hasError: boolean} = {
+        error: undefined,
+        hasError: false,
+    };
+
+    async function worker() {
+        while (!failure.hasError) {
+            const index = nextIndex;
+            nextIndex += 1;
+            if (index >= items.length) {
+                return;
             }
-            output.push(result.value);
+            try {
+                output[index] = await task(items[index]!);
+            } catch (error) {
+                if (!failure.hasError) {
+                    failure.hasError = true;
+                    failure.error = error;
+                }
+                return;
+            }
         }
+    }
+
+    await Promise.all(Array.from({length: limit}, () => worker()));
+    if (failure.hasError) {
+        throw failure.error;
     }
     return output;
 }

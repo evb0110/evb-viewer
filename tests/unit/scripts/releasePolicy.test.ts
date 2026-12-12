@@ -690,6 +690,7 @@ describe('release policy', () => {
                     id?: string;
                     if?: string;
                     name?: string;
+                    run?: string;
                     uses?: string;
                     with?: Record<string, string>;
                 }>;
@@ -706,9 +707,19 @@ describe('release policy', () => {
         expect(wasmOracleCache?.if).toContain("inputs.scan-simd-oracle == 'true'");
 
         const saveToolchainIndex = steps.findIndex((step) => step.name === 'Save the pinned pnpm installation on main');
+        const locateStoreStep = steps.find((step) => step.id === 'pnpm-store');
         const restoreStoreIndex = steps.findIndex((step) => step.id === 'pnpm-store-cache');
+        const pruneStoreStep = steps.find((step) => step.name === 'Prune unreferenced packages from the pnpm store on main');
+        const storeReadyStep = steps.find((step) => step.id === 'pnpm-store-ready');
+        const saveStoreStep = steps.find((step) => step.name === 'Save the pnpm store on main');
         expect(saveToolchainIndex).toBeGreaterThan(-1);
         expect(restoreStoreIndex).toBeGreaterThan(saveToolchainIndex);
+        expect(locateStoreStep?.run).toContain('if [ "$RUNNER_OS" != Windows ]; then');
+        expect(locateStoreStep?.run).toContain('npm_config_store_dir=');
+        expect(steps[restoreStoreIndex]?.with?.key).toContain('pnpm-store-v2-');
+        expect(pruneStoreStep?.if).toContain("runner.os == 'Linux'");
+        expect(storeReadyStep?.run).toContain('hasRegularFile(filesDir)');
+        expect(saveStoreStep?.if).toContain("steps.pnpm-store-ready.outputs.populated == 'true'");
     });
 
     it('keeps release workflow lean finalization, tag cache cleanup, macOS notarization join, and protected cut-release dispatch', () => {
@@ -821,7 +832,6 @@ describe('release policy', () => {
         const packageSteps = releaseWorkflow.jobs.package.steps;
         const expectedPackagePrefix = [
             'Checkout',
-            'Configure Windows Defender build exclusions',
             'Setup release environment',
             'Set application version from release tag',
             'Identify macOS PDF print dialog cache key',
