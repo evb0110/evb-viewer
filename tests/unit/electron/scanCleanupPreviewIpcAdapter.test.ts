@@ -1466,7 +1466,7 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
         }
     });
 
-    it('binds retained geometry reader backward chunk reopens to the second preview lease without triggering a second broker admission', async () => {
+    it('binds a retained geometry store re-parse after a source change to the second preview lease without triggering a second broker admission', async () => {
         const { dir, deps } = await createScanCleanupDetectionTestContext(dirs);
         const sourcePdfPath = join(dir, 'retained-backward-reopen.pdf');
         await writeFile(sourcePdfPath, '%PDF-1.7\n');
@@ -1571,7 +1571,8 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
             expect(broker.getSnapshot().active).toBe(0);
             expect(getActiveJobBrokerLease(lease1.brokerRun, broker)).toBeUndefined();
 
-            // Lease #2 reads page 1, forcing backward chunk-boundary reopens on both the retained store and rasterPageSource fork.
+            // The source changes, so lease #2's read of page 1 re-parses the retained store's geometry.
+            await writeFile(sourcePdfPath, '%PDF-1.7\n% rewritten\n');
             grant2 = await heavyController.acquire(windowSender, { cycleId: 'cycle-retain-2', workload: 'scan-cleanup-preview' });
             const lease2 = heavyController.getActiveRunContext(windowSender, { leaseId: grant2.leaseId, generation: grant2.generation })!;
             expectedActiveLease = lease2;
@@ -1591,8 +1592,11 @@ describe('scanCleanupPreviewIpcAdapterTest', () => {
             expect(facts2.status).toBe('ok');
             expect(broker.getSnapshot().active).toBe(1);
 
+            const lease1Runs = observedReopenBrokerRuns.filter((entry) => entry.phase === 'lease-1');
             const lease2Runs = observedReopenBrokerRuns.filter((entry) => entry.phase === 'lease-2');
-            expect(lease2Runs.length).toBeGreaterThanOrEqual(2);
+            expect(lease1Runs.length).toBeGreaterThanOrEqual(1);
+            expect(lease1Runs.every((entry) => entry.brokerRun === lease1.brokerRun)).toBe(true);
+            expect(lease2Runs.length).toBeGreaterThanOrEqual(1);
             expect(lease2Runs.every((entry) => entry.brokerRun === lease2.brokerRun)).toBe(true);
         } finally {
             await pageInputs.dispose();
