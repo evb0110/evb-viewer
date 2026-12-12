@@ -2807,6 +2807,30 @@ describe('PdfViewportSession layout placement receipt', () => {
         }
     });
 
+    it('moves the spare raster slot on wheel reversal before the visible page changes', async () => {
+        const fixture = createViewportFixture({ bufferPages: 2, pageCount: 9, zoomMode: 'custom', settledMaxCanvasPixels: 1_700_000 });
+        try {
+            const { viewport, container } = fixture;
+            setCurrentPage(viewport, 5);
+            viewport.visibleRange.value = { start: 5, end: 5 };
+            container.scrollTop = 4 * 920;
+            for (const page of [3, 4, 5, 6, 7]) {
+                appendRasterTarget(container, page);
+                viewport.markPageMounted(requirePageNumber(page));
+            }
+            await expect.poll(() => viewport.demand.value.nearbyPages).toHaveLength(3);
+
+            viewport.markUserViewportInteraction(-600);
+            expect(viewport.demand.value.nearbyPages).toEqual([4, 3, 6]);
+            viewport.markUserViewportInteraction(600);
+            expect(viewport.demand.value.nearbyPages).toEqual([6, 7, 4]);
+            expect(viewport.demand.value.requiredPages).toEqual([5]);
+            expect(container.scrollTop).toBe(4 * 920);
+        } finally {
+            await fixture.dispose();
+        }
+    });
+
     it('applies unified area and edge caps when planning viewport buffer residency for wide pages', async () => {
         const wideMetrics = Array.from({ length: 4 }, () => ({ width: 8_000, height: 800 }));
         const edgeClampedFixture = createViewportFixture({

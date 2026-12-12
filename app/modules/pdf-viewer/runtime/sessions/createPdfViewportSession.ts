@@ -149,6 +149,16 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     let lastObservedScrollLeft: number | null = null;
     let lastObservedScrollTop: number | null = null;
     let preferredScrollDirection: -1 | 0 | 1 = 0;
+    function updateScrollDirection(deltaY: number) {
+        const direction = deltaY > 0.5 ? 1 : deltaY < -0.5 ? -1 : 0;
+        if (!direction || direction === preferredScrollDirection) {
+            return;
+        }
+        preferredScrollDirection = direction;
+        if (demandRevision > 0) {
+            publishDemand();
+        }
+    }
     const scrollClipRevision = shallowRef(0);
     // Every write of this view records the offset it left at once. Layout can
     // clamp that offset before the browser delivers the write's scroll event,
@@ -166,15 +176,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
                     scrollClipRevision.value += 1;
                 }
                 if (write.reason === 'user-pan-drag') {
-                    const previousDirection = preferredScrollDirection;
-                    if (container.scrollTop > previousTop + 0.5) {
-                        preferredScrollDirection = 1;
-                    } else if (container.scrollTop < previousTop - 0.5) {
-                        preferredScrollDirection = -1;
-                    }
-                    if (preferredScrollDirection !== previousDirection && demandRevision > 0) {
-                        publishDemand();
-                    }
+                    updateScrollDirection(container.scrollTop - previousTop);
                 }
             }
             return applied;
@@ -1030,11 +1032,7 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
             return;
         }
         if (previousTop !== null) {
-            if (container.scrollTop > previousTop + 0.5) {
-                preferredScrollDirection = 1;
-            } else if (container.scrollTop < previousTop - 0.5) {
-                preferredScrollDirection = -1;
-            }
+            updateScrollDirection(container.scrollTop - previousTop);
         }
         endZoomGesture();
         cancelSupersededRaster();
@@ -1212,9 +1210,14 @@ export const createPdfViewportSession = (options: ICreatePdfViewportSessionOptio
     }
     // Wheel packets and mousedown reach here after the chassis reported
     // them to the write port, which counts the interaction.
-    function markUserViewportInteraction() {
+    function markUserViewportInteraction(scrollDeltaY = 0) {
         cancelSupersededRaster();
         singlePageScroll.cancelProgrammaticNavigation('user-viewport-interaction', undefined, { observeWritePort: false });
+        // Start reading in the new direction on the first wheel packet. The
+        // compositor may travel several pages before a new range is painted.
+        if (options.continuousScroll.value) {
+            updateScrollDirection(scrollDeltaY);
+        }
     }
     function handleLinkDestination(dest: Extract<TDocumentNavigationTarget, { kind: 'named-dest' }>['destination']) {
         const request = createPageNavigationRequest(currentPage.value, 'bookmark');

@@ -22,7 +22,7 @@ interface IUsePdfViewerWheelZoomOptions {
     readZoom: () => IZoomStateAccess;
     handlePagedWheel: (event: IDocumentWheelSourceEvent, deltaPx?: number) => boolean;
     cancelPendingSearchScroll: () => void;
-    markUserViewportInteraction: () => void;
+    markUserViewportInteraction: (scrollDeltaY?: number) => void;
     markZoomGestureActivity?: ((writeZoom?: () => void) => void) | undefined;
     captureRelayoutAnchor: (point: { x: number; y: number }) => IPdfSemanticAnchor | null;
     relayout: (change?: () => void, anchor?: IPdfSemanticAnchor | null) => void;
@@ -151,7 +151,7 @@ export const usePdfViewerWheelZoom = (options: IUsePdfViewerWheelZoomOptions) =>
                 return;
             }
         }
-        options.markUserViewportInteraction();
+        options.markUserViewportInteraction(interaction.intent === 'scroll' ? interaction.deltaPx : undefined);
     }
 
     return { handleViewerWheel };
