@@ -172,6 +172,7 @@
     "invariants/no-raw-red-presentation": "error",
     "invariants/no-useless-async": "error",
     "invariants/no-core-correctness-timers": "error",
+    "invariants/object-curly-spacing": "error",
     "no-restricted-imports": [
       "error",
       {

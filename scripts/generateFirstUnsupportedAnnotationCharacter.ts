@@ -1,9 +1,9 @@
-import {createHash} from 'node:crypto';
-import {readFile} from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {getNativeExternalBuildInputs} from '@scripts/native-build-id.mjs';
-import {writeGeneratedFileIfChanged} from '@scripts/writeGeneratedFileIfChanged';
+import { fileURLToPath } from 'node:url';
+import { getNativeExternalBuildInputs } from '@scripts/native-build-id.mjs';
+import { writeGeneratedFileIfChanged } from '@scripts/writeGeneratedFileIfChanged';
 
 export interface IGenerateFirstUnsupportedAnnotationCharacterOptions {
     projectRoot?: string;
@@ -241,7 +241,7 @@ const claims = (face: number, code: number) => {
 };
 
 export function firstUnsupportedAnnotationCharacter(text: string): string | undefined {
-    for (const {segment} of new Intl.Segmenter(undefined, {granularity: 'grapheme'}).segment(text)) {
+    for (const { segment } of new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text)) {
         const codes = [...segment].map(character => character.codePointAt(0)!);
         const control = codes.find(code => (code < 0x20 || (code >= 0x7f && code <= 0x9f)) && !invisible(code));
         const drawn = coverage.fonts.some((_, face) => codes.every(code => claims(face, code)));
