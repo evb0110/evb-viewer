@@ -205,6 +205,35 @@ export function getLayoutContentHeight(layout: TLayoutScrollMetrics) {
     return layout.paddingTop + layout.paddingBottom + heightSum + Math.max(0, rowCount - 1) * layout.gap;
 }
 
+export function collectSparseCandidateRowIndices(
+    base: Pick<IPdfPageLayoutBase, 'estimatedRowStarts' | 'exactRowIndices'>,
+    rowCount: number,
+) {
+    const candidateRows = new Set<number>();
+    if (rowCount > 0) {
+        candidateRows.add(0);
+        candidateRows.add(rowCount - 1);
+        if (rowCount > 1) {
+            candidateRows.add(1);
+            candidateRows.add(rowCount - 2);
+        }
+    }
+    for (const start of base.estimatedRowStarts ?? []) {
+        if (start >= 0 && start < rowCount) {
+            candidateRows.add(start);
+            if (start + 1 < rowCount) {
+                candidateRows.add(start + 1);
+            }
+        }
+    }
+    for (const exactRow of base.exactRowIndices ?? []) {
+        if (exactRow >= 0 && exactRow < rowCount) {
+            candidateRows.add(exactRow);
+        }
+    }
+    return candidateRows;
+}
+
 export function getLayoutContentWidth(layout: IPdfPageLayoutMetrics, viewportWidth: number, paddingInline: number) {
     const safePadding = Math.max(0, paddingInline);
     if (layout.resolveMaxRenderedRowWidth) {
@@ -232,30 +261,8 @@ export function getLayoutContentWidth(layout: IPdfPageLayoutMetrics, viewportWid
     };
     const rowCount = layout.base.rowStartPages.length;
     if (layout.base.isSparse) {
-        const candidateRows = new Set<number>();
-        if (rowCount > 0) {
-            candidateRows.add(0);
-            candidateRows.add(rowCount - 1);
-            if (rowCount > 1) {
-                candidateRows.add(1);
-                candidateRows.add(rowCount - 2);
-            }
-        }
-        for (const start of layout.base.estimatedRowStarts ?? []) {
-            if (start >= 0 && start < rowCount) {
-                candidateRows.add(start);
-                if (start + 1 < rowCount) {
-                    candidateRows.add(start + 1);
-                }
-            }
-        }
-        for (const exactRow of layout.base.exactRowIndices ?? []) {
-            if (exactRow >= 0 && exactRow < rowCount) {
-                candidateRows.add(exactRow);
-            }
-        }
         let maxRowWidth = 0;
-        for (const rowIndex of candidateRows) {
+        for (const rowIndex of collectSparseCandidateRowIndices(layout.base, rowCount)) {
             const width = resolveRowWidth(rowIndex);
             if (width > maxRowWidth) {
                 maxRowWidth = width;
@@ -273,7 +280,7 @@ export function getLayoutContentWidth(layout: IPdfPageLayoutMetrics, viewportWid
     return Math.max(viewportWidth, maxRowWidth + safePadding * 2);
 }
 
-export function resolveDocumentPageTopsBounded(heights: TDocumentPageHeights) {
+function resolveDocumentPageTopsBounded(heights: TDocumentPageHeights) {
     if (!isLazyIndexedCollection(heights)) {
         let top = DOCUMENT_PAGE_GUTTER_PX;
         return heights.map((height) => {

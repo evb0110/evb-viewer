@@ -23,20 +23,16 @@ import {getErrorMessage} from '@electron/utils/error';
 import type {IFileIdentity} from '@electron/utils/fileIdentity';
 import {getUnprovenNativeTerminationDetail} from '@electron/utils/nativeTerminationProof';
 import type {IJobBrokerRunContext, JobBroker} from '@electron/resources/jobBroker';
-import type {IScanCleanupRasterRenderLimits} from '@evb/scan-cleanup/core/types';
 import {
     isFinitePositivePdfBox,
     isPdfRasterWithinLimits,
     planPdfRasterRequest,
     resolvePdfRasterDimensions,
     resolvePopplerPageRenderPlan,
-    scalePdfDpiForPoppler,
-    type IPopplerPixelSlice,
 } from '@pdf-core/popplerPageGeometry';
 
 const OCR_RASTER_PAGE_TIMEOUT_MS = 2 * 60 * 1000;
 const OCR_MAX_RASTER_PIXELS = PDF_RASTER_LIMIT_PRESETS.ocr.maxPixels;
-const OCR_MAX_RASTER_DIMENSION_PX = PDF_RASTER_LIMIT_PRESETS.ocr.maxDimensionPx;
 const PPM_RGB_CHANNELS = 3;
 
 /**
@@ -95,38 +91,7 @@ function isOcrPageFailureHostError(error: unknown, signal?: AbortSignal): error 
     return error instanceof PdfRasterHostError && OCR_PAGE_FAILURE_HOST_CODES.has(error.code);
 }
 
-export function createOcrRasterRenderLimits(pageSize: IOcrPageSizeInches, dpi: number): IScanCleanupRasterRenderLimits {
-    return {
-        expectedWidthPx: Math.max(1, Math.ceil(pageSize.width * dpi)),
-        expectedHeightPx: Math.max(1, Math.ceil(pageSize.height * dpi)),
-        maxPixels: OCR_MAX_RASTER_PIXELS,
-        maxDimensionPx: OCR_MAX_RASTER_DIMENSION_PX,
-    };
-}
-
-export function resolveOcrRasterRenderKey(
-    limits: IScanCleanupRasterRenderLimits | undefined,
-    dpi: number,
-    renderBox?: 'auto' | 'cropbox' | 'mediabox',
-) {
-    if (
-        limits === undefined ||
-        limits.scaleToFitPx !== undefined ||
-        limits.expectedWidthPx > limits.maxDimensionPx ||
-        limits.expectedHeightPx > limits.maxDimensionPx ||
-        limits.expectedWidthPx * limits.expectedHeightPx > limits.maxPixels
-    ) {
-        return null;
-    }
-    return `${renderBox === 'mediabox' ? 'mediabox' : 'cropbox'}:${String(dpi)}`;
-}
-
 export interface IOcrPageRasterPlan {
-    popplerDpi: number;
-    limits: IScanCleanupRasterRenderLimits | undefined;
-    crop: IPopplerPixelSlice | undefined;
-    renderBox: 'cropbox' | 'mediabox' | undefined;
-    renderKey: string | null;
     rasterBytes: number;
     /** Present when the page's geometry renders directly on the isolated PDF.js raster host. */
     hostPlan?: IOcrPdfRasterHostPagePlan;
@@ -182,112 +147,32 @@ export function resolveOcrPdfRasterHostPagePlan(
  * for one OCR page at physical `dpi`.
  */
 export function planOcrPageRaster(pageSize: IOcrPageSizeInches | undefined, dpi: number): IOcrPageRasterPlan {
-    if (pageSize === undefined) {
-        return {
-            popplerDpi: dpi,
-            limits: undefined,
-            crop: undefined,
-            renderBox: undefined,
-            renderKey: null,
-            rasterBytes: OCR_UNMEASURED_RASTER_BYTES,
-            hostProbeReason: 'missing-geometry',
-        };
+    if (!pageSize) {
+        return {rasterBytes: OCR_UNMEASURED_RASTER_BYTES, hostProbeReason: 'missing-geometry'};
     }
-    if (pageSize.geometry !== undefined) {
-        const plan = resolvePopplerPageRenderPlan(pageSize.geometry, dpi);
-        const limits: IScanCleanupRasterRenderLimits = {
-            expectedWidthPx: plan.widthPx,
-            expectedHeightPx: plan.heightPx,
-            maxPixels: OCR_MAX_RASTER_PIXELS,
-            maxDimensionPx: OCR_MAX_RASTER_DIMENSION_PX,
-        };
-        const rasterBytes = estimateOcrRasterBytes(limits);
-        const hostDecision = resolveOcrPdfRasterHostPagePlan(pageSize, dpi);
-        const hostFields =
-            hostDecision.kind === 'render'
-                ? {hostPlan: hostDecision.hostPlan}
-                : hostDecision.kind === 'probe'
-                  ? {hostProbeReason: hostDecision.probeReason}
-                  : {
-                        hostRefusal: {
-                            reason: hostDecision.refusalReason,
-                            widthPx: hostDecision.widthPx,
-                            heightPx: hostDecision.heightPx,
-                            message: hostDecision.message,
-                        },
-                    };
-        if (plan.kind === 'media-slice' || plan.kind === 'fractional-crop') {
-            return {
-                popplerDpi: plan.popplerDpi,
-                limits,
-                crop: plan.kind === 'media-slice' ? plan.slice : plan.fallbackSlice,
-                renderBox: 'mediabox',
-                renderKey: null,
-                rasterBytes,
-                ...hostFields,
-            };
-        }
-        const renderBox = plan.kind === 'mediabox' ? 'mediabox' : 'cropbox';
-        return {
-            popplerDpi: plan.popplerDpi,
-            limits,
-            crop: undefined,
-            renderBox,
-            renderKey: resolveOcrRasterRenderKey(limits, plan.popplerDpi, renderBox),
-            rasterBytes,
-            ...hostFields,
-        };
+    const decision = resolveOcrPdfRasterHostPagePlan(pageSize, dpi);
+    if (decision.kind === 'render') {
+        return {rasterBytes: decision.hostPlan.pnmBytes, hostPlan: decision.hostPlan};
     }
-    const popplerDpi = scalePdfDpiForPoppler(dpi, pageSize.userUnit);
-    const limits = createOcrRasterRenderLimits(pageSize, dpi);
-    if (!isPdfRasterWithinLimits(limits.expectedWidthPx, limits.expectedHeightPx, PDF_RASTER_LIMIT_PRESETS.ocr)) {
-        return {
-            popplerDpi,
-            limits,
-            crop: undefined,
-            renderBox: undefined,
-            renderKey: null,
-            rasterBytes: estimateOcrRasterBytes(limits),
-            hostRefusal: {
-                reason: 'raster-too-large',
-                widthPx: limits.expectedWidthPx,
-                heightPx: limits.expectedHeightPx,
-                message: formatOcrRasterTooLargeMessage(limits.expectedWidthPx, limits.expectedHeightPx),
-            },
-        };
+
+    // Preserve the physical size estimate for pages that need a bounded host probe.
+    const {widthPx, heightPx} =
+        decision.kind === 'refuse'
+            ? decision
+            : pageSize.geometry
+              ? resolvePopplerPageRenderPlan(pageSize.geometry, dpi)
+              : {
+                    widthPx: Math.max(1, Math.ceil(pageSize.width * dpi)),
+                    heightPx: Math.max(1, Math.ceil(pageSize.height * dpi)),
+                };
+    const rasterBytes = widthPx * heightPx * PPM_RGB_CHANNELS + 64;
+    if (decision.kind === 'probe' && (pageSize.geometry || isPdfRasterWithinLimits(widthPx, heightPx, PDF_RASTER_LIMIT_PRESETS.ocr))) {
+        return {rasterBytes, hostProbeReason: decision.probeReason};
     }
     return {
-        popplerDpi,
-        limits,
-        crop: undefined,
-        renderBox: undefined,
-        renderKey: resolveOcrRasterRenderKey(limits, popplerDpi),
-        rasterBytes: estimateOcrRasterBytes(limits),
-        hostProbeReason: 'missing-geometry',
+        rasterBytes,
+        hostRefusal: {reason: 'raster-too-large', widthPx, heightPx, message: formatOcrRasterTooLargeMessage(widthPx, heightPx)},
     };
-}
-
-function resolvePlannedHostPageBytes(page: {
-    hostPlan?: IOcrPdfRasterHostPagePlan;
-    hostProbeReason?: TOcrPdfRasterProbeReason;
-    rasterBytes?: number;
-}) {
-    if (page.hostPlan !== undefined) {
-        const dims = resolvePdfRasterDimensions(
-            {
-                widthPoints: page.hostPlan.box.widthPoints,
-                heightPoints: page.hostPlan.box.heightPoints,
-                rotation: page.hostPlan.rotation,
-                userUnit: page.hostPlan.userUnit,
-            },
-            page.hostPlan.dpi,
-        );
-        return computePnmByteLength(dims.widthPx, dims.heightPx, PPM_RGB_CHANNELS).totalBytes;
-    }
-    if (page.hostProbeReason !== undefined) {
-        return page.rasterBytes ?? OCR_UNMEASURED_RASTER_BYTES;
-    }
-    return 0;
 }
 
 /**
@@ -312,7 +197,7 @@ export function splitOcrHostRasterBatches<
     let retainedHostBytes = 0;
 
     for (const page of batch) {
-        const nextPageBytes = resolvePlannedHostPageBytes(page);
+        const nextPageBytes = page.hostPlan?.pnmBytes ?? (page.hostProbeReason ? (page.rasterBytes ?? OCR_UNMEASURED_RASTER_BYTES) : 0);
         if (
             nextPageBytes > 0 &&
             current.length > 0 &&
@@ -331,23 +216,6 @@ export function splitOcrHostRasterBatches<
         chunks.push(current);
     }
     return chunks;
-}
-
-/** Peak scratch reserved while `pdfRasterHost` renders a batch of OCR pages. */
-export function estimateOcrHostBatchPeakScratchBytes(
-    batch: readonly {hostPlan?: IOcrPdfRasterHostPagePlan; hostProbeReason?: TOcrPdfRasterProbeReason; rasterBytes?: number}[],
-): number {
-    let retainedHostBytes = 0;
-    let peakBytes = 0;
-    for (const page of batch) {
-        const nextPageBytes = resolvePlannedHostPageBytes(page);
-        if (nextPageBytes <= 0) {
-            continue;
-        }
-        peakBytes = Math.max(peakBytes, estimatePdfRasterScratchBytes(nextPageBytes, retainedHostBytes));
-        retainedHostBytes += nextPageBytes;
-    }
-    return peakBytes;
 }
 
 export type TOcrHostRasterTarget =
@@ -748,13 +616,5 @@ export async function renderOcrPagesWithPdfRasterHost(input: IRenderOcrPagesWith
     });
 }
 
-/** The bytes of a page's RGB PPM, for scratch and memory admission. */
-export function estimateOcrRasterBytes(limits: Pick<IScanCleanupRasterRenderLimits, 'expectedWidthPx' | 'expectedHeightPx'>) {
-    return limits.expectedWidthPx * limits.expectedHeightPx * PPM_RGB_CHANNELS + 64;
-}
-
-/**
- * The scratch a page of unknown size may take: the renderer refuses any
- * raster past `OCR_MAX_RASTER_PIXELS`, so no page's PPM is larger.
- */
-export const OCR_UNMEASURED_RASTER_BYTES = estimateOcrRasterBytes({expectedWidthPx: OCR_MAX_RASTER_PIXELS, expectedHeightPx: 1});
+/** Maximum RGB PPM bytes plus header space for a page of unknown size. */
+export const OCR_UNMEASURED_RASTER_BYTES = OCR_MAX_RASTER_PIXELS * PPM_RGB_CHANNELS + 64;

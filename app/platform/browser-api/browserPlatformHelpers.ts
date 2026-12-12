@@ -9,13 +9,7 @@ function getBrowserFileExtension(fileName: string) {
 }
 
 function toBrowserOwnedArrayBuffer(bytes: Uint8Array, options: {copy?: boolean} = {}) {
-    if (options.copy) {
-        const copied = new Uint8Array(bytes.byteLength);
-        copied.set(bytes);
-        return copied.buffer;
-    }
-
-    if (bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) {
+    if (!options.copy && bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) {
         return bytes.buffer;
     }
 

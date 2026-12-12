@@ -52,7 +52,6 @@ import {
 import {writeSearchablePdf} from '@electron/features/ocr/pipeline/writeSearchablePdf';
 import {
     canUsePdfRasterHost,
-    estimateOcrHostBatchPeakScratchBytes,
     OCR_RASTER_LOOKAHEAD_MAX_BYTES,
     OCR_UNMEASURED_RASTER_BYTES,
     planOcrPageRaster,
@@ -613,7 +612,7 @@ async function recognizeOcrJobPages(stage: {
 
             const renderPlans = pagesToRecognize.map((page) => {
                 const dpi = resolveOcrPageDpi(extractionDpi, sourceDpiByPage.get(page.pageNumber));
-                const {renderKey: _legacyKey, ...raster} = planOcrPageRaster(pageSizes.get(page.pageNumber), dpi);
+                const raster = planOcrPageRaster(pageSizes.get(page.pageNumber), dpi);
                 const languageKey = getOcrEngineLanguageKey(page.languages);
                 let batchRenderKey: string | null = null;
                 if (raster.hostRefusal === undefined) {
@@ -814,6 +813,8 @@ async function recognizeOcrJobPages(stage: {
                 );
                 const rasterBatch: TRenderPlan[] = [];
                 let stoppedForScratch = false;
+                let batchRetainedBytes = 0;
+                let batchScratchBytes = 0;
                 let maxEagerPageBytes = 0;
                 for (let index = startIndex; index < chunk.length && rasterBatch.length < maxPages; index += 1) {
                     const plan = chunk[index]!;
@@ -830,7 +831,10 @@ async function recognizeOcrJobPages(stage: {
                     } else if (index !== startIndex && !isUnclaimedChunkPage(plan, chunk)) {
                         break;
                     }
-                    const candidate = [...rasterBatch, plan];
+                    const candidateScratchBytes = Math.max(
+                        batchScratchBytes,
+                        estimatePdfRasterScratchBytes(plan.rasterBytes, batchRetainedBytes),
+                    );
                     let iterHostMaxScratchBytes = hostBatchMaxScratchBytes;
                     let iterExpandedMaxScratchBytes = expandedBatchMaxScratchBytes;
                     if (isEager) {
@@ -851,8 +855,8 @@ async function recognizeOcrJobPages(stage: {
                         );
                     }
                     const candidateMaxScratchBytes =
-                        candidate.length > OCR_RASTER_BATCH_CHUNK_SIZE ? iterExpandedMaxScratchBytes : iterHostMaxScratchBytes;
-                    if (estimateOcrHostBatchPeakScratchBytes(candidate) > candidateMaxScratchBytes) {
+                        rasterBatch.length >= OCR_RASTER_BATCH_CHUNK_SIZE ? iterExpandedMaxScratchBytes : iterHostMaxScratchBytes;
+                    if (candidateScratchBytes > candidateMaxScratchBytes) {
                         stoppedForScratch = true;
                         break;
                     }
@@ -861,6 +865,8 @@ async function recognizeOcrJobPages(stage: {
                         hostBatchMaxScratchBytes = iterHostMaxScratchBytes;
                         expandedBatchMaxScratchBytes = iterExpandedMaxScratchBytes;
                     }
+                    batchRetainedBytes += plan.rasterBytes;
+                    batchScratchBytes = candidateScratchBytes;
                     rasterBatch.push(plan);
                 }
                 // Eager prefetch commits only an untrimmed multi-page chunk;
@@ -886,15 +892,13 @@ async function recognizeOcrJobPages(stage: {
 
                 const runMaxScratchBytes =
                     rasterBatch.length > OCR_RASTER_BATCH_CHUNK_SIZE ? expandedBatchMaxScratchBytes : hostBatchMaxScratchBytes;
-                const batchScratchBytes = estimateOcrHostBatchPeakScratchBytes(rasterBatch);
                 const planByPage = new Map(rasterBatch.map((plan) => [plan.pageNumber, plan]));
-                const batchRetainedBytes = rasterBatch.reduce((sum, plan) => sum + (plan.hostPlan?.pnmBytes ?? plan.rasterBytes), 0);
                 const batchOverheadBytes = Math.max(0, batchScratchBytes - batchRetainedBytes);
                 const batchShortfallBytes = rasterBatch.some((plan) => plan.hostPlan === undefined)
                     ? Math.max(0, runMaxScratchBytes - batchScratchBytes)
                     : 0;
                 for (const plan of rasterBatch) {
-                    holdRasterBytes(plan.pageNumber, plan.hostPlan?.pnmBytes ?? plan.rasterBytes);
+                    holdRasterBytes(plan.pageNumber, plan.rasterBytes);
                 }
                 holdTransientHostScratchBytes(batchOverheadBytes);
                 unmeasuredRasterShortfallBytes += batchShortfallBytes;

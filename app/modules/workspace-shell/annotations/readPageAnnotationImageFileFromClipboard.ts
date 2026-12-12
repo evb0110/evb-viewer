@@ -27,27 +27,19 @@ function isClipboardLike(value: unknown): value is IClipboardLike {
     return typeof value === 'object' && value !== null && typeof Reflect.get(value, 'read') === 'function';
 }
 
-function extensionForMimeType(mimeType: string) {
-    switch (mimeType) {
-        case 'image/apng':
-            return 'apng';
-        case 'image/avif':
-            return 'avif';
-        case 'image/bmp':
-            return 'bmp';
-        case 'image/gif':
-            return 'gif';
-        case 'image/jpeg':
-            return 'jpg';
-        case 'image/png':
-            return 'png';
-        case 'image/webp':
-            return 'webp';
-        case 'image/x-icon':
-            return 'ico';
-        default:
-            return 'img';
-    }
+const IMAGE_EXTENSION_BY_MIME_TYPE: Readonly<Record<string, string>> = {
+    'image/apng': 'apng',
+    'image/avif': 'avif',
+    'image/bmp': 'bmp',
+    'image/gif': 'gif',
+    'image/jpeg': 'jpg',
+    'image/png': 'png',
+    'image/webp': 'webp',
+    'image/x-icon': 'ico',
+};
+
+export function extensionForImageMimeType(mimeType: string) {
+    return IMAGE_EXTENSION_BY_MIME_TYPE[mimeType] ?? 'img';
 }
 
 export async function readPageAnnotationImageFileFromClipboard() {
@@ -69,7 +61,7 @@ export async function readPageAnnotationImageFileFromClipboard() {
         if (!FileConstructor) {
             return null;
         }
-        return new FileConstructor([blob], `clipboard-image.${extensionForMimeType(mimeType)}`, {
+        return new FileConstructor([blob], `clipboard-image.${extensionForImageMimeType(mimeType)}`, {
             type: mimeType,
             lastModified: Date.now(),
         });

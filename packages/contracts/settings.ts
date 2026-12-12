@@ -4,21 +4,21 @@ import {trim} from 'es-toolkit/string';
 import type {ISettingsData} from '@contracts/shared';
 import {parseClientDiagnosticsPreference} from '@contracts/diagnostics/diagnosticsPreference';
 import type {TPerformanceMode} from '@contracts/hostResourceProfile';
-import {isRecord} from '@contracts/runtimeGuards';
+import {isOneOf, isRecord} from '@contracts/runtimeGuards';
 
 const DEFAULT_ANNOTATION_COLOR = '#ffd400';
 const SETTINGS_SCHEMA_VERSION = 2;
-const DEFAULT_ZOOM_PRESETS: ReadonlySet<string> = new Set<ISettingsData['defaultZoomPreset']>([
+const DEFAULT_ZOOM_PRESETS = [
     'fit-width',
     'fit-height',
     '100',
     '125',
     '150',
-]);
-const DEFAULT_VIEW_MODES: ReadonlySet<string> = new Set<ISettingsData['defaultViewMode']>(['single', 'facing', 'facing-first-single']);
-const UI_SCALE_PREFERENCES: ReadonlySet<string> = new Set<ISettingsData['uiScale']>(['auto', 'compact', 'default', 'comfortable', 'large']);
-const TAB_MEMORY_POLICIES: ReadonlySet<string> = new Set<ISettingsData['tabMemoryPolicy']>(['conservative', 'aggressive']);
-const PERFORMANCE_MODES: ReadonlySet<string> = new Set<TPerformanceMode>(['auto', 'low', 'medium', 'high']);
+] as const satisfies readonly ISettingsData['defaultZoomPreset'][];
+const DEFAULT_VIEW_MODES = ['single', 'facing', 'facing-first-single'] as const satisfies readonly ISettingsData['defaultViewMode'][];
+const UI_SCALE_PREFERENCES = ['auto', 'compact', 'default', 'comfortable', 'large'] as const satisfies readonly ISettingsData['uiScale'][];
+const TAB_MEMORY_POLICIES = ['conservative', 'aggressive'] as const satisfies readonly ISettingsData['tabMemoryPolicy'][];
+const PERFORMANCE_MODES = ['auto', 'low', 'medium', 'high'] as const satisfies readonly TPerformanceMode[];
 const MAX_AUTHOR_NAME_LENGTH = 256;
 const MAX_SKIPPED_UPDATE_VERSION_LENGTH = 128;
 
@@ -122,18 +122,6 @@ export function assertSupportedSettingsSchema(raw: unknown): asserts raw is unkn
     }
 }
 
-function isDefaultZoomPreset(value: string): value is ISettingsData['defaultZoomPreset'] {
-    return DEFAULT_ZOOM_PRESETS.has(value);
-}
-
-function isDefaultViewMode(value: string): value is ISettingsData['defaultViewMode'] {
-    return DEFAULT_VIEW_MODES.has(value);
-}
-
-function isUiScalePreference(value: string): value is ISettingsData['uiScale'] {
-    return UI_SCALE_PREFERENCES.has(value);
-}
-
 /** Carries the stored UI scale to a window's preload, so the first layout can use it. */
 export const UI_SCALE_PREFERENCE_ARGUMENT_PREFIX = '--evb-ui-scale-preference=';
 
@@ -141,19 +129,11 @@ export const UI_SCALE_PREFERENCE_ARGUMENT_PREFIX = '--evb-ui-scale-preference=';
 export const STARTUP_THEME_ARGUMENT_PREFIX = '--evb-startup-theme=';
 
 export function decodeUiScalePreference(value: unknown): ISettingsData['uiScale'] | null {
-    return isString(value) && isUiScalePreference(value) ? value : null;
+    return isOneOf(UI_SCALE_PREFERENCES, value) ? value : null;
 }
 
 export function decodeStartupTheme(value: unknown): ISettingsData['theme'] | null {
     return value === 'light' || value === 'dark' ? value : null;
-}
-
-function isTabMemoryPolicy(value: string): value is ISettingsData['tabMemoryPolicy'] {
-    return TAB_MEMORY_POLICIES.has(value);
-}
-
-function isPerformanceMode(value: string): value is TPerformanceMode {
-    return PERFORMANCE_MODES.has(value);
 }
 
 export function normalizeTheme(theme: unknown): ISettingsData['theme'] {
@@ -176,22 +156,6 @@ function normalizeBoundedString(value: unknown, maxLength: number) {
     return trim(value).slice(0, maxLength);
 }
 
-function normalizeDefaultZoomPreset(value: unknown): ISettingsData['defaultZoomPreset'] {
-    if (!isString(value)) {
-        return DEFAULT_SETTINGS.defaultZoomPreset;
-    }
-
-    return isDefaultZoomPreset(value) ? value : DEFAULT_SETTINGS.defaultZoomPreset;
-}
-
-function normalizeDefaultViewMode(value: unknown): ISettingsData['defaultViewMode'] {
-    if (!isString(value)) {
-        return DEFAULT_SETTINGS.defaultViewMode;
-    }
-
-    return isDefaultViewMode(value) ? value : DEFAULT_SETTINGS.defaultViewMode;
-}
-
 function normalizeDefaultAnnotationColor(value: unknown) {
     if (!isString(value)) {
         return DEFAULT_SETTINGS.defaultAnnotationColor;
@@ -201,28 +165,8 @@ function normalizeDefaultAnnotationColor(value: unknown) {
     return isHexColor(normalized) ? normalized : DEFAULT_SETTINGS.defaultAnnotationColor;
 }
 
-function normalizeUiScale(value: unknown): ISettingsData['uiScale'] {
-    if (!isString(value)) {
-        return DEFAULT_SETTINGS.uiScale;
-    }
-
-    return isUiScalePreference(value) ? value : DEFAULT_SETTINGS.uiScale;
-}
-
-function normalizeTabMemoryPolicy(value: unknown): ISettingsData['tabMemoryPolicy'] {
-    if (!isString(value)) {
-        return DEFAULT_SETTINGS.tabMemoryPolicy;
-    }
-
-    return isTabMemoryPolicy(value) ? value : DEFAULT_SETTINGS.tabMemoryPolicy;
-}
-
 export function normalizePerformanceMode(value: unknown): TPerformanceMode {
-    if (!isString(value)) {
-        return DEFAULT_SETTINGS.performanceMode;
-    }
-
-    return isPerformanceMode(value) ? value : DEFAULT_SETTINGS.performanceMode;
+    return isOneOf(PERFORMANCE_MODES, value) ? value : DEFAULT_SETTINGS.performanceMode;
 }
 
 export function sanitizeSettings(raw: unknown): ISettingsData {
@@ -232,16 +176,18 @@ export function sanitizeSettings(raw: unknown): ISettingsData {
         authorName: normalizeBoundedString(value?.authorName, MAX_AUTHOR_NAME_LENGTH),
         theme: normalizeTheme(value?.theme),
         locale: normalizeLocale(value?.locale),
-        defaultZoomPreset: normalizeDefaultZoomPreset(value?.defaultZoomPreset),
-        defaultViewMode: normalizeDefaultViewMode(value?.defaultViewMode),
+        defaultZoomPreset: isOneOf(DEFAULT_ZOOM_PRESETS, value?.defaultZoomPreset)
+            ? value.defaultZoomPreset
+            : DEFAULT_SETTINGS.defaultZoomPreset,
+        defaultViewMode: isOneOf(DEFAULT_VIEW_MODES, value?.defaultViewMode) ? value.defaultViewMode : DEFAULT_SETTINGS.defaultViewMode,
         defaultContinuousScroll: isBoolean(value?.defaultContinuousScroll)
             ? value.defaultContinuousScroll
             : DEFAULT_SETTINGS.defaultContinuousScroll,
         rememberDocumentView: value?.rememberDocumentView === true,
         equalizePageWidths: value?.equalizePageWidths === true,
         defaultAnnotationColor: normalizeDefaultAnnotationColor(value?.defaultAnnotationColor),
-        uiScale: normalizeUiScale(value?.uiScale),
-        tabMemoryPolicy: normalizeTabMemoryPolicy(value?.tabMemoryPolicy),
+        uiScale: isOneOf(UI_SCALE_PREFERENCES, value?.uiScale) ? value.uiScale : DEFAULT_SETTINGS.uiScale,
+        tabMemoryPolicy: isOneOf(TAB_MEMORY_POLICIES, value?.tabMemoryPolicy) ? value.tabMemoryPolicy : DEFAULT_SETTINGS.tabMemoryPolicy,
         performanceMode: normalizePerformanceMode(value?.performanceMode),
         optimizePdfOnSaveAs: value?.optimizePdfOnSaveAs === true,
         assistantPanelEnabled: isBoolean(value?.assistantPanelEnabled)

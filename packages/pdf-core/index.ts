@@ -52,7 +52,6 @@ export {
 } from '@pdf-core/pdfSearchCore';
 export {
     buildPageMoveOrder,
-    buildPageMoveRangesOrder,
     createAllPageSelection,
     createComplementOfPageSelection,
     createComplementPageSelection,

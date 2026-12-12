@@ -25,7 +25,6 @@ export type {
 } from '@pdf-core/pdfPageSelection';
 export {
     buildPageMoveOrder,
-    buildPageMoveRangesOrder,
     createAllPageSelection,
     createComplementOfPageSelection,
     createComplementPageSelection,

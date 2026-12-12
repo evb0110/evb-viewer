@@ -541,6 +541,79 @@ function createBoundedWholePageFinalizer(purpose: 'catalog' | 'ocr-probe'): IBou
  */
 const D12_STRUCT_TREE_MAX_PAGE_ITEMS = 100_000;
 
+type TPdfjsTextChunkAction<TStop> = {cancelReason: string; result: TStop} | undefined;
+
+async function consumePdfjsTextChunks<TStop>(
+    page: IPdfjsPageTextSource,
+    textContentOptions: IPdfjsPageTextOptions,
+    options: {
+        signal: AbortSignal | undefined;
+        yieldControl?: IReadPdfjsPageTextOptions['yieldControl'];
+        onChunk: (chunk: IPdfjsRawTextContent) => TPdfjsTextChunkAction<TStop>;
+    },
+): Promise<TStop | undefined> {
+    const {signal, yieldControl, onChunk} = options;
+    if (typeof page.streamTextContent === 'function') {
+        const reader = page.streamTextContent(textContentOptions).getReader();
+        const cancelReader = (reason: unknown) => {
+            const errorReason = reason instanceof Error ? reason : new Error(getErrorMessage(reason));
+            return reader.cancel(errorReason).catch(() => undefined);
+        };
+        const onAbort = () => {
+            void cancelReader(signal?.reason instanceof Error ? signal.reason : createAbortError());
+        };
+        signal?.addEventListener('abort', onAbort, {once: true});
+        try {
+            while (true) {
+                throwIfAborted(signal);
+                const {value, done} = await reader.read();
+                throwIfAborted(signal);
+                if (done) {
+                    return undefined;
+                }
+                const action = onChunk(value);
+                if (action) {
+                    await cancelReader(new Error(action.cancelReason));
+                    return action.result;
+                }
+                if (yieldControl) {
+                    await yieldControl();
+                    throwIfAborted(signal);
+                }
+            }
+        } catch (error) {
+            await cancelReader(error);
+            throw error;
+        } finally {
+            signal?.removeEventListener('abort', onAbort);
+            reader.releaseLock();
+        }
+    }
+
+    const content = await page.getTextContent(textContentOptions);
+    throwIfAborted(signal);
+    if (!yieldControl || content.items.length <= ITEM_YIELD_BATCH_SIZE) {
+        return onChunk(content)?.result;
+    }
+    for (let index = 0; index < content.items.length; index += ITEM_YIELD_BATCH_SIZE) {
+        throwIfAborted(signal);
+        const end = Math.min(index + ITEM_YIELD_BATCH_SIZE, content.items.length);
+        const action = onChunk({
+            ...content,
+            items: content.items.slice(index, end),
+            ...(index > 0 ? {styles: undefined, hasUnsupportedActualText: undefined} : {}),
+        });
+        if (action) {
+            return action.result;
+        }
+        if (end < content.items.length) {
+            await yieldControl();
+            throwIfAborted(signal);
+        }
+    }
+    return undefined;
+}
+
 async function resolveDeferredBandTableVetoes(
     page: IPdfjsPageTextSource,
     textContentOptions: IPdfjsPageTextOptions,
@@ -659,49 +732,22 @@ async function resolveDeferredBandTableVetoes(
     };
 
     try {
-        if (typeof page.streamTextContent === 'function') {
-            const reader = page.streamTextContent(markedOptions).getReader();
-            const cancelReader = (reason: unknown) => {
-                const errorReason = reason instanceof Error ? reason : new Error(getErrorMessage(reason));
-                return reader.cancel(errorReason).catch(() => undefined);
-            };
-            const onAbort = () => {
-                void cancelReader(signal?.reason instanceof Error ? signal.reason : createAbortError());
-            };
-            signal?.addEventListener('abort', onAbort, {once: true});
-            try {
-                while (true) {
-                    throwIfAborted(signal);
-                    const {value, done} = await reader.read();
-                    throwIfAborted(signal);
-                    if (done) {
-                        break;
-                    }
-                    const step = inspectItems(value.items);
-                    if (step === 'budget-exceeded') {
-                        const message = formatOutputBudgetMessage('catalog', maxOutputBytes!);
-                        await cancelReader(new Error(message));
-                        return {ok: false, message};
-                    }
-                    if (step === 'done') {
-                        await cancelReader(new Error('All tagged-table band vetoes resolved'));
-                        break;
-                    }
+        const consumed = await consumePdfjsTextChunks<{ok: true} | {ok: false; message: string}>(page, markedOptions, {
+            signal,
+            onChunk(chunk) {
+                const step = inspectItems(chunk.items);
+                if (step === 'budget-exceeded') {
+                    const message = formatOutputBudgetMessage('catalog', maxOutputBytes!);
+                    return {cancelReason: message, result: {ok: false, message}};
                 }
-            } catch (error) {
-                await cancelReader(error);
-                throw error;
-            } finally {
-                signal?.removeEventListener('abort', onAbort);
-                reader.releaseLock();
-            }
-        } else {
-            const content = await page.getTextContent(markedOptions);
-            throwIfAborted(signal);
-            const step = inspectItems(content.items);
-            if (step === 'budget-exceeded') {
-                return {ok: false, message: formatOutputBudgetMessage('catalog', maxOutputBytes!)};
-            }
+                if (step === 'done') {
+                    return {cancelReason: 'All tagged-table band vetoes resolved', result: {ok: true}};
+                }
+                return undefined;
+            },
+        });
+        if (consumed) {
+            return consumed;
         }
     } catch (error) {
         if (isPropagatedFailure(error, signal)) {
@@ -713,101 +759,16 @@ async function resolveDeferredBandTableVetoes(
 }
 
 /**
- * Joins whole-page MediaBox items while preserving meaningful spacing, line
- * breaks, logical `/ActualText` replacements, EVB mirrored-RTL repair, and
- * catalog multi-column reading order (with tagged-table veto).
+ * Reads whole-page MediaBox + `/ActualText` + annotation appearance items
+ * (streaming incrementally when available), preserving meaningful spacing,
+ * line breaks, EVB mirrored-RTL repair, and catalog multi-column reading order
+ * (with tagged-table veto) while enforcing `maxOutputBytes`.
  */
-async function collectWholePageText(
-    page: IPdfjsPageTextSource,
-    textContentOptions: IPdfjsPageTextOptions,
-    items: ReadonlyArray<IPdfjsRawTextItem | IPdfjsRawMarkedContentItem>,
-    purpose: 'catalog' | 'ocr-probe',
-    signal: AbortSignal | undefined,
-    yieldControl: IReadPdfjsPageTextOptions['yieldControl'],
-    maxOutputBytes: number | undefined,
-): Promise<{ok: true; text: string} | {ok: false; message: string}> {
-    const finalizer = createBoundedWholePageFinalizer(purpose);
-    const readingOrder =
-        purpose === 'catalog'
-            ? createCatalogReadingOrderController({
-                  emitItem: (raw) => finalizer.push(raw),
-                  emitAdmittedBand: (band) => finalizer.pushDeferredBand(band),
-              })
-            : null;
-    const markedStack: Array<string | null> = [];
-    let accumulatedBytes = 0;
-    let primaryItemCount = 0;
-    for (let index = 0; index < items.length; index += ITEM_YIELD_BATCH_SIZE) {
-        throwIfAborted(signal);
-        const end = Math.min(index + ITEM_YIELD_BATCH_SIZE, items.length);
-        for (let cursor = index; cursor < end; cursor += 1) {
-            const item = items[cursor]!;
-            if (!isTextItem(item)) {
-                applyMarkedContentMarker(markedStack, item);
-                continue;
-            }
-            primaryItemCount += 1;
-            if (maxOutputBytes !== undefined) {
-                accumulatedBytes += measureUtf8Bytes(item.str) + (item.hasEOL ? 1 : 0);
-                if (accumulatedBytes > maxOutputBytes) {
-                    return {
-                        ok: false,
-                        message: formatOutputBudgetMessage(purpose, maxOutputBytes),
-                    };
-                }
-            }
-            if (readingOrder !== null) {
-                readingOrder.pushItem(item, activeMarkedContentIds(markedStack));
-            } else {
-                finalizer.push(item);
-            }
-        }
-        if (yieldControl && end < items.length) {
-            await yieldControl();
-            throwIfAborted(signal);
-        }
-    }
-
-    if (readingOrder !== null) {
-        readingOrder.finish();
-        const vetoResolution = await resolveDeferredBandTableVetoes(
-            page,
-            textContentOptions,
-            finalizer.getDeferredBands(),
-            primaryItemCount,
-            maxOutputBytes,
-            signal,
-        );
-        if (!vetoResolution.ok) {
-            return vetoResolution;
-        }
-    }
-    const finalText = finalizer.finish();
-    if (maxOutputBytes !== undefined && measureUtf8Bytes(finalText) > maxOutputBytes) {
-        return {
-            ok: false,
-            message: formatOutputBudgetMessage(purpose, maxOutputBytes),
-        };
-    }
-    return {
-        ok: true,
-        text: finalText,
-    };
-}
-
-/**
- * Streams whole-page MediaBox + `/ActualText` + annotation appearance chunks
- * incrementally, enforcing `maxOutputBytes` before items are retained and
- * cancelling the PDF.js reader immediately once the budget is exceeded or
- * aborted.
- */
-async function streamWholePageText(
+async function readWholePageText(
     page: IPdfjsPageTextSource,
     textContentOptions: IPdfjsPageTextOptions,
     options: IReadPdfjsPageTextOptions & {purpose: 'catalog' | 'ocr-probe'},
 ): Promise<TPdfjsPageTextResult> {
-    const stream = page.streamTextContent!(textContentOptions);
-    const reader = stream.getReader();
     const {purpose, signal, yieldControl, maxOutputBytes} = options;
     const finalizer = createBoundedWholePageFinalizer(purpose);
     const readingOrder =
@@ -820,32 +781,23 @@ async function streamWholePageText(
     const markedStack: Array<string | null> = [];
     let accumulatedBytes = 0;
     let primaryItemCount = 0;
-    const cancelReader = (reason: unknown) => {
-        const errorReason = reason instanceof Error ? reason : new Error(getErrorMessage(reason));
-        return reader.cancel(errorReason).catch(() => undefined);
-    };
-    const onAbort = () => {
-        void cancelReader(signal?.reason instanceof Error ? signal.reason : createAbortError());
-    };
-    signal?.addEventListener('abort', onAbort, {once: true});
-    try {
-        while (true) {
-            throwIfAborted(signal);
-            const {value, done} = await reader.read();
-            throwIfAborted(signal);
-            if (done) {
-                break;
-            }
-            if (value.hasUnsupportedActualText === true) {
+
+    const consumed = await consumePdfjsTextChunks<TPdfjsPageTextResult>(page, textContentOptions, {
+        signal,
+        yieldControl,
+        onChunk(chunk) {
+            if (chunk.hasUnsupportedActualText === true) {
                 const message = 'Page contains /ActualText that cannot be associated with a source text span';
-                await cancelReader(new Error(message));
                 return {
-                    status: 'unavailable',
-                    reason: 'unsupported-actual-text',
-                    message,
+                    cancelReason: message,
+                    result: {
+                        status: 'unavailable',
+                        reason: 'unsupported-actual-text',
+                        message,
+                    },
                 };
             }
-            for (const item of value.items) {
+            for (const item of chunk.items) {
                 if (!isTextItem(item)) {
                     applyMarkedContentMarker(markedStack, item);
                     continue;
@@ -855,11 +807,13 @@ async function streamWholePageText(
                     accumulatedBytes += measureUtf8Bytes(item.str) + (item.hasEOL ? 1 : 0);
                     if (accumulatedBytes > maxOutputBytes) {
                         const message = formatOutputBudgetMessage(purpose, maxOutputBytes);
-                        await cancelReader(new Error(message));
                         return {
-                            status: 'unavailable',
-                            reason: 'output-budget-exceeded',
-                            message,
+                            cancelReason: message,
+                            result: {
+                                status: 'unavailable',
+                                reason: 'output-budget-exceeded',
+                                message,
+                            },
                         };
                     }
                 }
@@ -869,17 +823,11 @@ async function streamWholePageText(
                     finalizer.push(item);
                 }
             }
-            if (yieldControl) {
-                await yieldControl();
-                throwIfAborted(signal);
-            }
-        }
-    } catch (error) {
-        await cancelReader(error);
-        throw error;
-    } finally {
-        signal?.removeEventListener('abort', onAbort);
-        reader.releaseLock();
+            return undefined;
+        },
+    });
+    if (consumed) {
+        return consumed;
     }
 
     if (readingOrder !== null) {
@@ -1103,78 +1051,19 @@ async function readVisibleSearchProjection(page: IPdfjsPageTextSource, options: 
     let hiddenItems = 0;
     let accumulatedBytes = 0;
 
-    if (typeof page.streamTextContent === 'function') {
-        const stream = page.streamTextContent(visibleTextOptions);
-        const reader = stream.getReader();
-        const mergedStyles: Record<string, IPdfjsRawTextStyle> = {};
-        const cancelReader = (reason: unknown) => {
-            const errorReason = reason instanceof Error ? reason : new Error(getErrorMessage(reason));
-            return reader.cancel(errorReason).catch(() => undefined);
-        };
-        const onAbort = () => {
-            void cancelReader(signal?.reason instanceof Error ? signal.reason : createAbortError());
-        };
-        signal?.addEventListener('abort', onAbort, {once: true});
-        try {
-            while (true) {
-                throwIfAborted(signal);
-                const {value, done} = await reader.read();
-                throwIfAborted(signal);
-                if (done) {
-                    break;
-                }
-                if (value.styles) {
-                    Object.assign(mergedStyles, value.styles);
-                }
-                for (const item of value.items) {
-                    if (!isTextItem(item)) {
-                        continue;
-                    }
-                    if (!visibleSearchItemIntersects(item, visibleBox, mergedStyles)) {
-                        if (item.hasEOL) {
-                            accumulator.carryRejectedLineBreak();
-                        }
-                        hiddenItems += 1;
-                        continue;
-                    }
-                    if (maxOutputBytes !== undefined) {
-                        accumulatedBytes += measureUtf8Bytes(item.str) + (item.hasEOL ? 1 : 0);
-                        if (accumulatedBytes > maxOutputBytes) {
-                            const message = formatOutputBudgetMessage('visible-search', maxOutputBytes);
-                            await cancelReader(new Error(message));
-                            return {
-                                status: 'unavailable',
-                                reason: 'output-budget-exceeded',
-                                message,
-                            };
-                        }
-                    }
-                    accumulator.accept(item);
-                }
-                if (yieldControl) {
-                    await yieldControl();
-                    throwIfAborted(signal);
-                }
+    const mergedStyles: Record<string, IPdfjsRawTextStyle> = {};
+    const consumed = await consumePdfjsTextChunks<TPdfjsPageTextResult>(page, visibleTextOptions, {
+        signal,
+        yieldControl,
+        onChunk(chunk) {
+            if (chunk.styles) {
+                Object.assign(mergedStyles, chunk.styles);
             }
-        } catch (error) {
-            await cancelReader(error);
-            throw error;
-        } finally {
-            signal?.removeEventListener('abort', onAbort);
-            reader.releaseLock();
-        }
-    } else {
-        const content = await page.getTextContent(visibleTextOptions);
-        throwIfAborted(signal);
-        const styles = content.styles ?? {};
-        for (let index = 0; index < content.items.length; index += ITEM_YIELD_BATCH_SIZE) {
-            const end = Math.min(index + ITEM_YIELD_BATCH_SIZE, content.items.length);
-            for (let cursor = index; cursor < end; cursor += 1) {
-                const item = content.items[cursor]!;
+            for (const item of chunk.items) {
                 if (!isTextItem(item)) {
                     continue;
                 }
-                if (!visibleSearchItemIntersects(item, visibleBox, styles)) {
+                if (!visibleSearchItemIntersects(item, visibleBox, mergedStyles)) {
                     if (item.hasEOL) {
                         accumulator.carryRejectedLineBreak();
                     }
@@ -1184,20 +1073,24 @@ async function readVisibleSearchProjection(page: IPdfjsPageTextSource, options: 
                 if (maxOutputBytes !== undefined) {
                     accumulatedBytes += measureUtf8Bytes(item.str) + (item.hasEOL ? 1 : 0);
                     if (accumulatedBytes > maxOutputBytes) {
+                        const message = formatOutputBudgetMessage('visible-search', maxOutputBytes);
                         return {
-                            status: 'unavailable',
-                            reason: 'output-budget-exceeded',
-                            message: formatOutputBudgetMessage('visible-search', maxOutputBytes),
+                            cancelReason: message,
+                            result: {
+                                status: 'unavailable',
+                                reason: 'output-budget-exceeded',
+                                message,
+                            },
                         };
                     }
                 }
                 accumulator.accept(item);
             }
-            if (yieldControl && end < content.items.length) {
-                await yieldControl();
-                throwIfAborted(signal);
-            }
-        }
+            return undefined;
+        },
+    });
+    if (consumed) {
+        return consumed;
     }
 
     const {text: assembledText, hasVerticalText} = accumulator.finish();
@@ -1285,44 +1178,10 @@ export async function readPdfjsPageText(page: IPdfjsPageTextSource, options: IRe
             disableNormalization: true,
         };
 
-        if (typeof page.streamTextContent === 'function') {
-            return await streamWholePageText(page, textContentOptions, {
-                ...options,
-                purpose: options.purpose,
-            });
-        }
-
-        const content = await page.getTextContent(textContentOptions);
-        throwIfAborted(options.signal);
-
-        if (content.hasUnsupportedActualText === true) {
-            return {
-                status: 'unavailable',
-                reason: 'unsupported-actual-text',
-                message: 'Page contains /ActualText that cannot be associated with a source text span',
-            };
-        }
-
-        const collected = await collectWholePageText(
-            page,
-            textContentOptions,
-            content.items,
-            options.purpose,
-            options.signal,
-            options.yieldControl,
-            options.maxOutputBytes,
-        );
-        if (!collected.ok) {
-            return {
-                status: 'unavailable',
-                reason: 'output-budget-exceeded',
-                message: collected.message,
-            };
-        }
-        return {
-            status: 'available',
-            text: collected.text,
-        };
+        return await readWholePageText(page, textContentOptions, {
+            ...options,
+            purpose: options.purpose,
+        });
     } catch (error) {
         if (isPropagatedFailure(error, options.signal)) {
             if (options.signal?.aborted && !isAbortError(error)) {

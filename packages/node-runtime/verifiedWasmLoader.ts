@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
-import {readFileSync, statSync, type BigIntStats} from 'node:fs';
+import {existsSync, readFileSync, statSync, type BigIntStats} from 'node:fs';
 import {readFile, stat} from 'node:fs/promises';
-import {resolve, sep} from 'node:path';
+import {join, resolve, sep} from 'node:path';
 import {readWasmStageRecords} from './wasmStageRecords.mjs';
 
 export type TDesktopWasmRole =
@@ -116,6 +116,44 @@ interface ICachedWasmModule {
 
 const caches = new Map<TDesktopWasmRole, Map<string, ICachedWasmModule>>();
 const compilingHostCombine = new Map<string, Promise<WebAssembly.Module>>();
+
+export interface IResolvePackagedOrDevWasmPathOptions {
+    fileName: string;
+    currentDir: string;
+    envOverridePath?: string | undefined;
+    isPackaged?: boolean | undefined;
+    resourcesPath?: string | undefined;
+}
+
+/** Resolves a bundled `public/wasm/<fileName>` artifact in packaged ASAR or local dev layouts. */
+export function resolvePackagedOrDevWasmPath(options: IResolvePackagedOrDevWasmPathOptions): string | null {
+    const override = options.envOverridePath?.trim();
+    if (override) {
+        const resolved = resolve(override);
+        return existsSync(resolved) ? resolved : null;
+    }
+    const isPackaged = options.isPackaged ?? options.currentDir.includes('app.asar');
+    if (isPackaged) {
+        const resourcesPath = options.resourcesPath ?? (process as NodeJS.Process & {resourcesPath?: string}).resourcesPath;
+        const candidates = [
+            ...(resourcesPath
+                ? [
+                      join(resourcesPath, 'app.asar.unpacked', 'nuxt-output', 'public', 'wasm', options.fileName),
+                      join(resourcesPath, 'app.asar', 'nuxt-output', 'public', 'wasm', options.fileName),
+                  ]
+                : []),
+            join(options.currentDir, '..', 'nuxt-output', 'public', 'wasm', options.fileName),
+        ];
+        return candidates.find((candidate) => existsSync(candidate)) ?? null;
+    }
+    const candidates = [
+        join(options.currentDir, '..', 'public', 'wasm', options.fileName),
+        join(options.currentDir, '..', '..', 'public', 'wasm', options.fileName),
+        join(options.currentDir, '..', '..', '..', 'public', 'wasm', options.fileName),
+        join(process.cwd(), 'public', 'wasm', options.fileName),
+    ];
+    return candidates.find((candidate) => existsSync(candidate)) ?? null;
+}
 
 export async function loadVerifiedWasmModule({
     role,

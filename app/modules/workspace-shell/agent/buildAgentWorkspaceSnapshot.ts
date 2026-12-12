@@ -24,7 +24,7 @@ import {
 } from '@app/modules/workspace-shell/document-sessions/workspaceDocumentController';
 import {resolveDocumentRefBackend} from '@app/utils/documentRef';
 
-interface IBuildAgentWorkspaceSnapshotOptions {
+export interface IBuildAgentWorkspaceSnapshotOptions {
     panes: Ref<IEditorPaneState[]>;
     tabs: Ref<ITab[]>;
     layout: Ref<TEditorLayoutNode | null>;

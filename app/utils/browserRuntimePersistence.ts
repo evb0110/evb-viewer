@@ -116,15 +116,9 @@ export function serializeBrowserCapabilitiesCookie(capabilities: IBrowserCapabil
     return `ocr=${capabilities.ocr ? '1' : '0'},sc=${capabilities.scanCleanup ? '1' : '0'}`;
 }
 
-export function syncBrowserCapabilityCookie(partial: Partial<IBrowserCapabilitiesCookieSnapshot>) {
-    const existingRaw = readBrowserCookieValue(BROWSER_CAPABILITIES_COOKIE_KEY);
-    const current = parseBrowserCapabilitiesCookie(existingRaw);
-    const next: IBrowserCapabilitiesCookieSnapshot = {
-        ...current,
-        ...partial,
-    };
-    const serialized = serializeBrowserCapabilitiesCookie(next);
-    if (existingRaw !== serialized) {
+export function syncBrowserCapabilityCookie(capabilities: IBrowserCapabilitiesCookieSnapshot) {
+    const serialized = serializeBrowserCapabilitiesCookie(capabilities);
+    if (readBrowserCookieValue(BROWSER_CAPABILITIES_COOKIE_KEY) !== serialized) {
         writeBrowserCookie(BROWSER_CAPABILITIES_COOKIE_KEY, serialized);
     }
 }

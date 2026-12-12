@@ -230,6 +230,55 @@ export function createScanCleanupRendererPreview(options: IScanCleanupRendererPr
         );
     }
 
+    function launchWork(params: {
+        kind: IPreviewWork['kind'];
+        identity: string;
+        request: IScanCleanupPreviewRequest;
+        supersedeReason: string;
+        run: (generation: number, signal: AbortSignal) => Promise<IBrowserScanCleanupPreviewRendering>;
+        onResolved?: (work: IPreviewWork, rendering: IBrowserScanCleanupPreviewRendering) => void;
+    }): Promise<TScanCleanupPreviewWireResult> {
+        const previous = activeWork;
+        const pendingRetirements = snapshotRetirements(previous);
+        const generation = ++currentGeneration;
+        const controller = new AbortController();
+        // Abort previous immediately before awaiting retirement so input lookups and broker waits cancel at once.
+        if (previous !== null && !previous.controller.signal.aborted) {
+            previous.controller.abort(new DOMException(params.supersedeReason, 'AbortError'));
+        }
+        const work: IPreviewWork = {
+            id: crypto.randomUUID(),
+            generation,
+            kind: params.kind,
+            identity: params.identity,
+            ownerId: params.request.ownerId,
+            ref: params.request.sourcePdfPath,
+            revision: params.request.documentRevision,
+            pageNumber: params.request.pageNumber,
+            controller,
+            promise: (async () => {
+                if (pendingRetirements.length > 0) {
+                    await Promise.allSettled(pendingRetirements);
+                }
+                controller.signal.throwIfAborted();
+                return params.run(generation, controller.signal);
+            })(),
+        };
+        activeWork = work;
+        void work.promise
+            .then(
+                (rendering) => params.onResolved?.(work, rendering),
+                () => undefined,
+            )
+            .finally(() => {
+                if (activeWork === work) {
+                    activeWork = null;
+                    notifyIdleIfQuiescent();
+                }
+            });
+        return settled(work, params.request.requestId);
+    }
+
     function startBase(request: IScanCleanupPreviewRequest, identity: string): Promise<TScanCleanupPreviewWireResult> {
         if (
             activeWork !== null &&
@@ -240,63 +289,32 @@ export function createScanCleanupRendererPreview(options: IScanCleanupRendererPr
             // Identical in-flight base: share the cleaned promise while keeping this caller's requestId.
             return settled(activeWork, request.requestId);
         }
-        const previous = activeWork;
-        const pendingRetirements = snapshotRetirements(previous);
-        const generation = ++currentGeneration;
-        const controller = new AbortController();
-        // Abort previous immediately before awaiting retirement so input lookups and broker waits cancel at once.
-        if (previous !== null && !previous.controller.signal.aborted) {
-            previous.controller.abort(new DOMException('Scan cleanup preview was superseded.', 'AbortError'));
-        }
-        const work: IPreviewWork = {
-            id: crypto.randomUUID(),
-            generation,
+        return launchWork({
             kind: 'base',
             identity,
-            ownerId: request.ownerId,
-            ref: request.sourcePdfPath,
-            revision: request.documentRevision,
-            pageNumber: request.pageNumber,
-            controller,
-            promise: (async () => {
-                if (pendingRetirements.length > 0) {
-                    await Promise.allSettled(pendingRetirements);
+            request,
+            supersedeReason: 'Scan cleanup preview was superseded.',
+            run: (generation, signal) => executePreview(request, generation, signal, null),
+            onResolved: (work, rendering) => {
+                if (
+                    activeWork !== work ||
+                    work.controller.signal.aborted ||
+                    rendering.base === null ||
+                    rendering.result.canceled === true
+                ) {
+                    return;
                 }
-                controller.signal.throwIfAborted();
-                return executePreview(request, generation, controller.signal, null);
-            })(),
-        };
-        activeWork = work;
-        void work.promise
-            .then(
-                (rendering) => {
-                    if (
-                        activeWork !== work ||
-                        work.controller.signal.aborted ||
-                        rendering.base === null ||
-                        rendering.result.canceled === true
-                    ) {
-                        return;
-                    }
-                    retainedBase = {
-                        id: work.id,
-                        request,
-                        ownerId: request.ownerId,
-                        ref: request.sourcePdfPath,
-                        revision: request.documentRevision,
-                        pageNumber: request.pageNumber,
-                        value: rendering.base,
-                    };
-                },
-                () => undefined,
-            )
-            .finally(() => {
-                if (activeWork === work) {
-                    activeWork = null;
-                    notifyIdleIfQuiescent();
-                }
-            });
-        return settled(work, request.requestId);
+                retainedBase = {
+                    id: work.id,
+                    request,
+                    ownerId: request.ownerId,
+                    ref: request.sourcePdfPath,
+                    revision: request.documentRevision,
+                    pageNumber: request.pageNumber,
+                    value: rendering.base,
+                };
+            },
+        });
     }
 
     function startDetail(
@@ -314,46 +332,14 @@ export function createScanCleanupRendererPreview(options: IScanCleanupRendererPr
         ) {
             return Promise.resolve({canceled: true, staleBase: true});
         }
-        const previous = activeWork;
-        const pendingRetirements = snapshotRetirements(previous);
-        const generation = ++currentGeneration;
-        const controller = new AbortController();
-        if (previous !== null && !previous.controller.signal.aborted) {
-            previous.controller.abort(new DOMException('Scan cleanup preview detail superseded previous work.', 'AbortError'));
-        }
-        const work: IPreviewWork = {
-            id: crypto.randomUUID(),
-            generation,
+        return launchWork({
             kind: 'detail',
             identity: retained.id,
-            ownerId: request.ownerId,
-            ref: request.sourcePdfPath,
-            revision: request.documentRevision,
-            pageNumber: request.pageNumber,
-            controller,
-            promise: (async () => {
-                if (pendingRetirements.length > 0) {
-                    await Promise.allSettled(pendingRetirements);
-                }
-                controller.signal.throwIfAborted();
-                return executePreview(
-                    {...retained.request, requestId: request.requestId, detail: viewport},
-                    generation,
-                    controller.signal,
-                    retained.value,
-                );
-            })(),
-        };
-        activeWork = work;
-        void work.promise
-            .finally(() => {
-                if (activeWork === work) {
-                    activeWork = null;
-                    notifyIdleIfQuiescent();
-                }
-            })
-            .catch(() => undefined);
-        return settled(work, request.requestId);
+            request,
+            supersedeReason: 'Scan cleanup preview detail superseded previous work.',
+            run: (generation, signal) =>
+                executePreview({...retained.request, requestId: request.requestId, detail: viewport}, generation, signal, retained.value),
+        });
     }
 
     async function clearMatching(predicate: (entry: IPreviewWork | IRetainedBase) => boolean, clearRetained: boolean): Promise<boolean> {

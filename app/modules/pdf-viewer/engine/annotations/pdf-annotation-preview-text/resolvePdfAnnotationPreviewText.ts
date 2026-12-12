@@ -1,5 +1,6 @@
 import {isFiniteNumber} from '@contracts/runtimeGuards';
 import type {IAnnotationMarkerRect} from '@app/types/annotations';
+import {clamp01} from '@app/modules/pdf-viewer/engine/annotation-geometry/annotationGeometryPrimitives';
 import {normalizeMarkerRect} from '@app/modules/pdf-viewer/engine/annotation-geometry/normalizeMarkerRect';
 import {isTextMarkupSubtype} from '@app/services/pdf/annotationSubtype';
 import type {
@@ -109,13 +110,6 @@ function intervalOverlap(start: number, end: number, targetStart: number, target
 
 function intervalContains(value: number, start: number, end: number) {
     return value >= start - TEXT_RANGE_EPSILON && value <= end + TEXT_RANGE_EPSILON;
-}
-
-function clamp01(value: number) {
-    if (!Number.isFinite(value)) {
-        return 0;
-    }
-    return Math.min(1, Math.max(0, value));
 }
 
 function toTextRangeForTarget(

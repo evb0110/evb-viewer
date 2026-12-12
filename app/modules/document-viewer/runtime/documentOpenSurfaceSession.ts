@@ -54,13 +54,8 @@ export type {
 export {shouldProjectDocumentViewportScroll} from '@app/modules/document-viewer/runtime/shouldProjectDocumentViewportScroll';
 
 export function resolveDocumentOpenSurfaceViewportPolicy(snapshot: IDocumentOpenSurfaceSnapshot) {
-    const isTransitioning =
-        snapshot.phase === 'pending' ||
-        snapshot.phase === 'geometry-committed' ||
-        snapshot.phase === 'canvas-committed' ||
-        snapshot.phase === 'viewport-committed';
     return {
-        overflow: isTransitioning ? 'hidden' : 'auto',
+        overflow: isTransitionPhase(snapshot.phase) ? 'hidden' : 'auto',
         // Reserved in every phase so the client box never changes size, and on
         // both edges so a page centred in it is centred in the pane: one edge
         // left classic-scrollbar pages half a bar off centre.

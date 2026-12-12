@@ -1,3 +1,4 @@
+import {getErrorMessage} from '@contracts/getErrorMessage';
 import {
     parsePdfRasterRendererToSinkMessage,
     type TPdfRasterChannels,
@@ -25,10 +26,6 @@ interface IActivePageStream {
     maxPackedTileBytes: number;
     packedBuffer: ArrayBuffer | null;
     state: 'packing';
-}
-
-function getErrorMessage(error: unknown) {
-    return error instanceof Error ? error.message : String(error);
 }
 
 class PdfRasterSinkError extends Error {

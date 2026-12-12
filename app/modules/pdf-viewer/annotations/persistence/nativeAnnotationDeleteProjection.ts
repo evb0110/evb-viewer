@@ -8,13 +8,9 @@ import {createEpochMs} from '@contracts/timestamps';
 import {isReplayableEditorOnlyFreeTextNote} from '@app/modules/pdf-viewer/annotations/persistence/nativeFreeTextNoteProjection';
 import type {INativePdfMutationBuildResult} from '@app/modules/pdf-viewer/runtime/save/nativePdfMutationProjectionTypes';
 
-function parseAnnotationRefFromStableKey(stableKey: string) {
-    return parsePdfAnnotationStableKeyRef(stableKey)?.ref ?? null;
-}
-
 function resolveNativeAnnotationDeleteRef(comment: IAnnotationCommentSummary) {
     return (
-        parseAnnotationRefFromStableKey(comment.stableKey) ??
+        parsePdfAnnotationStableKeyRef(comment.stableKey)?.ref ??
         parsePdfAnnotationRef(comment.annotationId) ??
         parsePdfAnnotationRef(comment.uid) ??
         parsePdfAnnotationRef(comment.id)

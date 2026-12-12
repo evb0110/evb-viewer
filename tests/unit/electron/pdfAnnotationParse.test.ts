@@ -1,6 +1,5 @@
 import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
-import type * as TViMockOriginalModule2 from '@electron/utils/abort';
-import type * as TMainOperationLifecycleModule from '@electron/operation-lifecycle/mainOperationLifecycle';
+import * as lifecycle from '@electron/operation-lifecycle/mainOperationLifecycle';
 import type {IPdfAnnotationParseOptions} from '@contracts/pdfAnnotationParseTypes';
 
 import {existsSync, mkdtempSync, rmSync} from 'node:fs';
@@ -18,15 +17,13 @@ import {IPC_INVOKE_REQUEST_ID_FIELD, CORE_IPC_SEND_CHANNELS} from '@electron/pla
 import {cancelIpcInvoke} from '@electron/platform-ipc/ipcInvokeCancellation';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
 import {PDF_ANNOTATION_PARSE_MAX_LINE_BYTES} from '@contracts/pdfAnnotationParseTypes';
-import {beginPdfAnnotationParse, parsePdfAnnotations} from '@electron/features/documents/main/pdfAnnotationParse';
+import {parsePdfAnnotations} from '@electron/features/documents/main/pdfAnnotationParse';
 
 const mocks = vi.hoisted(() => ({
     assertWorkingCopyRevisionCurrent: vi.fn(),
     createLogger: vi.fn(),
     getAppTempDir: vi.fn(),
     getWorkingCopyRevision: vi.fn(),
-    registerMainOperation: vi.fn(),
-    registerNativePdfSenderCleanup: vi.fn(),
     resolveExistingReadablePdfPath: vi.fn(),
     resolveNativePageOpsPath: vi.fn(),
     runDesktopPageOpsWasm: vi.fn(),
@@ -51,21 +48,9 @@ vi.mock('@electron/features/page-ops/public/nativePageOpsPath', () => ({
 vi.mock('@electron/native-tools/pdfPageOpsWorkerClient', () => ({
     runDesktopPageOpsWasm: (...args: unknown[]) => mocks.runDesktopPageOpsWasm(...args),
 }));
-vi.mock('@electron/operation-lifecycle/mainOperationLifecycle', async (importOriginal) => ({
-    ...(await importOriginal<typeof TMainOperationLifecycleModule>()),
-    registerMainOperation: (...args: unknown[]) => mocks.registerMainOperation(...args),
-}));
 vi.mock('@electron/platform-ipc/trustedIpcSender', () => ({isTrustedIpcInvokeSender: () => true}));
-vi.mock('@electron/features/documents/main/nativePdfMetadata', () => ({
-    registerNativePdfSenderCleanup: (...args: unknown[]) => mocks.registerNativePdfSenderCleanup(...args),
-}));
 vi.mock('@electron/utils/appTempDir', () => ({getAppTempDir: (...args: unknown[]) => mocks.getAppTempDir(...args)}));
 vi.mock('@electron/utils/createLogger', () => ({createLogger: (...args: unknown[]) => mocks.createLogger(...args)}));
-vi.mock('@electron/utils/abort', async (importOriginal_1) => ({
-    ...(await importOriginal_1<typeof TViMockOriginalModule2>()),
-    abortErrorFromSignal: (signal: AbortSignal) => (signal.reason instanceof Error ? signal.reason : new Error('aborted')),
-}));
-
 const revisionToken = requireDocumentRevisionToken('drt1:annotation-parse-host-test');
 const context = {senderId: 7};
 
@@ -116,7 +101,7 @@ function createSidecar() {
     );
 }
 
-describe('PDF annotation parse main session', () => {
+describe('PDF annotation parsing', () => {
     let tempRoot = '';
     let sidecarPath = '';
     let sidecarText = '';
@@ -134,16 +119,10 @@ describe('PDF annotation parse main session', () => {
             async (path: string, operation: (physicalPath: string) => Promise<unknown>) => operation(path),
         );
         mocks.resolveNativePageOpsPath.mockReturnValue('/native/evb-pdf-page-ops');
-        mocks.registerNativePdfSenderCleanup.mockReturnValue(() => undefined);
         mocks.createLogger.mockReturnValue({
             debug: vi.fn(),
             warn: vi.fn(),
         });
-        mocks.registerMainOperation.mockImplementation(() => ({
-            id: 'annotation-parse-operation',
-            signal: new AbortController().signal,
-            complete: vi.fn(),
-        }));
         mocks.runDesktopPageOpsWasm.mockImplementation(async (_nativePath: string, request: TDesktopPageOpsRequest<'parseAnnotations'>) => {
             sidecarPath = request.outputPath;
             await writeFile(sidecarPath, sidecarText);
@@ -162,10 +141,6 @@ describe('PDF annotation parse main session', () => {
     });
 
     it('cancels native parsing and removes its sidecar when the renderer aborts its IPC invoke', async () => {
-        const lifecycle = await vi.importActual<typeof TMainOperationLifecycleModule>(
-            '@electron/operation-lifecycle/mainOperationLifecycle',
-        );
-        mocks.registerMainOperation.mockImplementation(lifecycle.registerMainOperation);
         const {createValidatedIpcMainRegistrar} = await import('@electron/platform-ipc/validatedIpcRegistrar');
         let handler: ((event: IpcMainInvokeEvent, ...args: unknown[]) => Promise<unknown>) | undefined;
         const feature = DOCUMENT_WORKING_COPY_PLATFORM_FEATURE;
@@ -237,6 +212,26 @@ describe('PDF annotation parse main session', () => {
         }
     });
 
+    it('reads split UTF-8 lines, CRLF and a final unterminated chunk in order, then removes the sidecar', async () => {
+        const [header, chunk] = createSidecar().split('\n');
+        const second = chunk!.replace('"chunkIndex":0', '"chunkIndex":1').replace('writer text', '第二頁');
+        sidecarText = [header, ' '.repeat(130000) + chunk, second].join('\r\n');
+        const result = await parsePdfAnnotations(context, '/logical/working.pdf', {expectedDocumentRevisionToken: revisionToken});
+        expect(result.entities).toMatchObject([{text: 'writer text'}, {text: '第二頁'}]);
+        expect(result.foreign).toHaveLength(2);
+        expect(result.pageCount).toBe(1);
+        expect(result.documentRevisionToken).toBe(revisionToken);
+        expect(existsSync(dirname(sidecarPath))).toBe(false);
+    });
+
+    it('rejects an invalid entry in a later chunk without returning partial data', async () => {
+        sidecarText += '{"chunkIndex":1,"entries":[{"kind":"invalid"}]}\n';
+        await expect(
+            parsePdfAnnotations(context, '/logical/working.pdf', {expectedDocumentRevisionToken: revisionToken}),
+        ).rejects.toThrow();
+        expect(existsSync(dirname(sidecarPath))).toBe(false);
+    });
+
     it('rejects a malformed sidecar and removes its temporary directory', async () => {
         sidecarText = `${JSON.stringify({
             format: 'evb-pdf-annotation-parse',
@@ -245,40 +240,40 @@ describe('PDF annotation parse main session', () => {
             chunkBytes: 4 * 1024 * 1024,
         })}\nnot-json\n`;
 
-        await expect(
-            beginPdfAnnotationParse(context, '/logical/working.pdf', {expectedDocumentRevisionToken: revisionToken}),
-        ).rejects.toThrow(/invalid JSON/iu);
+        await expect(parsePdfAnnotations(context, '/logical/working.pdf', {expectedDocumentRevisionToken: revisionToken})).rejects.toThrow(
+            /invalid JSON/iu,
+        );
         expect(sidecarPath).not.toBe('');
         expect(existsSync(sidecarPath)).toBe(false);
         const sidecarDirectory = dirname(sidecarPath);
         expect(existsSync(sidecarDirectory)).toBe(false);
     });
 
-    it('rejects oversized and out-of-order sidecar lines before exposing a session', async () => {
+    it('rejects oversized and out-of-order sidecar lines before returning annotations', async () => {
         sidecarText = `${JSON.stringify({
             format: 'evb-pdf-annotation-parse',
             schemaVersion: 1,
             pageCount: 1,
             chunkBytes: 4 * 1024 * 1024,
         })}\n${'x'.repeat(PDF_ANNOTATION_PARSE_MAX_LINE_BYTES)}\n`;
-        await expect(
-            beginPdfAnnotationParse(context, '/logical/working.pdf', {expectedDocumentRevisionToken: revisionToken}),
-        ).rejects.toThrow(/line exceeds/iu);
+        await expect(parsePdfAnnotations(context, '/logical/working.pdf', {expectedDocumentRevisionToken: revisionToken})).rejects.toThrow(
+            /line exceeds/iu,
+        );
         expect(existsSync(sidecarPath)).toBe(false);
 
         sidecarText = createSidecar().replace('"chunkIndex":0', '"chunkIndex":1');
-        await expect(
-            beginPdfAnnotationParse(context, '/logical/working.pdf', {expectedDocumentRevisionToken: revisionToken}),
-        ).rejects.toThrow(/out of order/iu);
+        await expect(parsePdfAnnotations(context, '/logical/working.pdf', {expectedDocumentRevisionToken: revisionToken})).rejects.toThrow(
+            /out of order/iu,
+        );
         expect(existsSync(sidecarPath)).toBe(false);
     });
 
-    it('rejects revision changes after native output before returning the session', async () => {
-        mocks.assertWorkingCopyRevisionCurrent.mockRejectedValueOnce(new Error('STALE_REVISION'));
+    it('rejects revision changes after native output before returning annotations', async () => {
+        mocks.assertWorkingCopyRevisionCurrent.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('STALE_REVISION'));
 
-        await expect(
-            beginPdfAnnotationParse(context, '/logical/working.pdf', {expectedDocumentRevisionToken: revisionToken}),
-        ).rejects.toThrow('STALE_REVISION');
+        await expect(parsePdfAnnotations(context, '/logical/working.pdf', {expectedDocumentRevisionToken: revisionToken})).rejects.toThrow(
+            'STALE_REVISION',
+        );
         expect(existsSync(sidecarPath)).toBe(false);
     });
 });

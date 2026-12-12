@@ -2,6 +2,7 @@ import {isBrowserDocumentRef} from '@app/utils/documentRef';
 import {parseDocumentRef} from '@contracts/documentRef';
 import {getDocumentFilesCapability, getDocumentPickerCapability, getDocumentWorkingCopyCapability} from '@app/utils/platformDocuments';
 import {PDF_IMAGE_PLACEMENT_RESOURCE_LIMITS} from '@app/platform/browser-api/public';
+import {extensionForImageMimeType} from '@app/modules/workspace-shell/annotations/readPageAnnotationImageFileFromClipboard';
 
 function mimeTypeFromPath(path: string) {
     const normalized = path.toLowerCase();
@@ -35,29 +36,6 @@ function mimeTypeFromPath(path: string) {
     return 'image/png';
 }
 
-function extensionForMimeType(mimeType: string) {
-    switch (mimeType) {
-        case 'image/apng':
-            return 'apng';
-        case 'image/avif':
-            return 'avif';
-        case 'image/bmp':
-            return 'bmp';
-        case 'image/gif':
-            return 'gif';
-        case 'image/jpeg':
-            return 'jpg';
-        case 'image/png':
-            return 'png';
-        case 'image/webp':
-            return 'webp';
-        case 'image/x-icon':
-            return 'ico';
-        default:
-            return 'img';
-    }
-}
-
 export async function pickPageAnnotationImageFile() {
     const selectedPath = await getDocumentPickerCapability().openImageDialog();
     const imagePath = parseDocumentRef(selectedPath);
@@ -76,7 +54,7 @@ export async function pickPageAnnotationImageFile() {
             throw new RangeError('ERR_BROWSER_IMAGE_ENCODED_SIZE_TOO_LARGE');
         }
         const mimeType = mimeTypeFromPath(imagePath);
-        const fileName = imagePath.split(/[\\/]/).pop() ?? `image.${extensionForMimeType(mimeType)}`;
+        const fileName = imagePath.split(/[\\/]/).pop() ?? `image.${extensionForImageMimeType(mimeType)}`;
         const file = new File([bytes as BlobPart], fileName, {
             type: mimeType,
             lastModified: Date.now(),

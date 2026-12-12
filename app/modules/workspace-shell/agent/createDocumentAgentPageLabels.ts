@@ -3,7 +3,7 @@ import {findPageLabelSegment, replacePageLabelRanges} from '@pdf-core/pdfPageLab
 import {admitPdfPageLabelStartNumber, type IPdfPageLabelRange, type TPdfPageLabelStyle} from '@contracts/pdfPageLabels';
 import type {Ref} from 'vue';
 import {isEqual} from 'es-toolkit/predicate';
-import {getAgentNumberInput, getAgentRawStringInput, isAgentRecord} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
+import {getAgentNumberInput, getAgentRawStringInput} from '@app/modules/workspace-shell/agent/documentWorkspaceAgentInputs';
 import {
     getAgentPageNumberInput,
     normalizeAgentPageNumber,
@@ -750,7 +750,7 @@ export function createDocumentAgentPageLabels(options: ICreateDocumentAgentPageL
         if (!Array.isArray(rawRanges)) {
             throw new Error(`${actionId} requires input.ranges.`);
         }
-        return rawRanges.filter(isAgentRecord).map((range) => normalizePageLabelRangeInput(range, totalPages.value, actionId));
+        return rawRanges.filter(isRecord).map((range) => normalizePageLabelRangeInput(range, totalPages.value, actionId));
     }
 
     function getAgentPageLabelApplyRangeOptions(input: Record<string, unknown>, actionId: string) {
@@ -833,7 +833,7 @@ export function createDocumentAgentPageLabels(options: ICreateDocumentAgentPageL
             const updateValues: readonly unknown[] = updates;
             function* normalizedUpdates() {
                 for (const value of updateValues) {
-                    if (!isAgentRecord(value)) {
+                    if (!isRecord(value)) {
                         continue;
                     }
                     yield {

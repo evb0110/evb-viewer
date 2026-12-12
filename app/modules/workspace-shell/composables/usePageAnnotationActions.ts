@@ -295,37 +295,8 @@ export const usePageAnnotationActions = (deps: IPageAnnotationActionsDeps) => {
         showAnnotationContextMenu(payload);
     }
 
-    async function insertImageFromFileAt(
-        pageNumber?: number | null,
-        pageX?: number | null,
-        pageY?: number | null,
-        existingImage?: {appAnnotationId: string} | null,
-    ) {
-        const viewer = pdfViewerRef.value;
-        if (!viewer) {
-            return;
-        }
-
-        const requestGeneration = ++imageRequestGeneration;
-        const targetPageNumber = pageNumber ?? viewer.getCurrentPage?.() ?? deps.currentPage.value;
-        closeAnnotationContextMenu();
-        try {
-            const file = await pickPageAnnotationImageFile();
-            if (!file || requestGeneration !== imageRequestGeneration || pdfViewerRef.value !== viewer) {
-                return;
-            }
-            await viewer.startImagePlacement(file, {
-                pageNumber: requirePageNumber(targetPageNumber),
-                ...(pageX !== undefined ? {pageX} : {}),
-                ...(pageY !== undefined ? {pageY} : {}),
-                ...(existingImage ?? {}),
-            });
-        } catch (error) {
-            BrowserLogger.warn('annotations', 'Failed to insert image from file', error);
-        }
-    }
-
-    async function pasteImageFromClipboardAt(
+    async function placeImageAt(
+        readFile: () => Promise<File | null>,
         pageNumber?: number | null,
         pageX?: number | null,
         pageY?: number | null,
@@ -340,18 +311,39 @@ export const usePageAnnotationActions = (deps: IPageAnnotationActionsDeps) => {
         const targetPageNumber = pageNumber ?? viewer.getCurrentPage?.() ?? deps.currentPage.value;
         closeAnnotationContextMenu();
 
+        const file = await readFile();
+        if (!file || requestGeneration !== imageRequestGeneration || pdfViewerRef.value !== viewer) {
+            return false;
+        }
+        return viewer.startImagePlacement(file, {
+            pageNumber: requirePageNumber(targetPageNumber),
+            ...(pageX !== undefined ? {pageX} : {}),
+            ...(pageY !== undefined ? {pageY} : {}),
+            ...(existingImage ?? {}),
+        });
+    }
+
+    async function insertImageFromFileAt(
+        pageNumber?: number | null,
+        pageX?: number | null,
+        pageY?: number | null,
+        existingImage?: {appAnnotationId: string} | null,
+    ) {
         try {
-            const file = await readPageAnnotationImageFileFromClipboard();
-            if (!file || requestGeneration !== imageRequestGeneration || pdfViewerRef.value !== viewer) {
-                return false;
-            }
-            const targetPage = requirePageNumber(targetPageNumber);
-            return await viewer.startImagePlacement(file, {
-                pageNumber: targetPage,
-                ...(pageX !== undefined ? {pageX} : {}),
-                ...(pageY !== undefined ? {pageY} : {}),
-                ...(existingImage ?? {}),
-            });
+            await placeImageAt(pickPageAnnotationImageFile, pageNumber, pageX, pageY, existingImage);
+        } catch (error) {
+            BrowserLogger.warn('annotations', 'Failed to insert image from file', error);
+        }
+    }
+
+    async function pasteImageFromClipboardAt(
+        pageNumber?: number | null,
+        pageX?: number | null,
+        pageY?: number | null,
+        existingImage?: {appAnnotationId: string} | null,
+    ): Promise<boolean> {
+        try {
+            return await placeImageAt(readPageAnnotationImageFileFromClipboard, pageNumber, pageX, pageY, existingImage);
         } catch (error) {
             // A browser may refuse clipboard reads; its paste event still
             // carries the image, so point the user at the paste shortcut.
@@ -476,24 +468,22 @@ export const usePageAnnotationActions = (deps: IPageAnnotationActionsDeps) => {
         };
     }
 
-    async function insertContextMenuImageFromFile() {
+    function resolveContextMenuImagePlacementArgs(): [number | null, number | null, number | null, {appAnnotationId: string} | null] {
         const target = resolveContextMenuPlacedImageTarget();
-        await insertImageFromFileAt(
+        return [
             target?.pageNumber ?? annotationContextMenu.value.pageNumber,
             target?.pageX ?? annotationContextMenu.value.pageX,
             target?.pageY ?? annotationContextMenu.value.pageY,
             target?.identity ?? null,
-        );
+        ];
+    }
+
+    async function insertContextMenuImageFromFile() {
+        await insertImageFromFileAt(...resolveContextMenuImagePlacementArgs());
     }
 
     async function pasteContextMenuImageFromClipboard() {
-        const target = resolveContextMenuPlacedImageTarget();
-        await pasteImageFromClipboardAt(
-            target?.pageNumber ?? annotationContextMenu.value.pageNumber,
-            target?.pageX ?? annotationContextMenu.value.pageX,
-            target?.pageY ?? annotationContextMenu.value.pageY,
-            target?.identity ?? null,
-        );
+        await pasteImageFromClipboardAt(...resolveContextMenuImagePlacementArgs());
     }
 
     // The markup is made with the tool asked for, not the one the viewer was last told.

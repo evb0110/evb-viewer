@@ -1,8 +1,6 @@
-import {getImagePlacementResizeCursor} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/getImagePlacementResizeCursor';
-import type {TImagePlacementResizeHandle} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/pdfImagePlacementSizingTypes';
+import type {TImagePlacementResizeHandle} from '@app/modules/pdf-viewer/engine/pdf-image-placement-sizing/pdfImagePlacementGeometry';
 
 const IMAGE_PLACEMENT_CURSOR_SIZE_PX = 32;
-
 const IMAGE_PLACEMENT_CURSOR_HOTSPOT_PX = 16;
 
 const IMAGE_PLACEMENT_HANDLE_ANGLES: Record<TImagePlacementResizeHandle, number> = {
@@ -15,6 +13,26 @@ const IMAGE_PLACEMENT_HANDLE_ANGLES: Record<TImagePlacementResizeHandle, number>
     w: 180,
     nw: 225,
 };
+
+function getFallbackResizeCursor(normalizedAngle: number) {
+    const snappedAngle = (Math.round(normalizedAngle / 45) * 45) % 360;
+    switch (snappedAngle) {
+        case 0:
+        case 180:
+            return 'ew-resize';
+        case 45:
+        case 225:
+            return 'nwse-resize';
+        case 90:
+        case 270:
+            return 'ns-resize';
+        case 135:
+        case 315:
+            return 'nesw-resize';
+        default:
+            return 'move';
+    }
+}
 
 function buildImagePlacementResizeCursorSvg(angleDegrees: number) {
     const size = IMAGE_PLACEMENT_CURSOR_SIZE_PX;
@@ -37,7 +55,6 @@ function buildImagePlacementResizeCursorSvg(angleDegrees: number) {
 export function getImagePlacementResizeCursorStyle(handle: TImagePlacementResizeHandle, rotationDegrees: number) {
     const handleAngle = IMAGE_PLACEMENT_HANDLE_ANGLES[handle];
     const normalizedAngle = (((handleAngle + rotationDegrees) % 360) + 360) % 360;
-    const fallbackCursor = getImagePlacementResizeCursor(handle, rotationDegrees);
 
-    return `${buildImagePlacementResizeCursorSvg(normalizedAngle)}, ${fallbackCursor}`;
+    return `${buildImagePlacementResizeCursorSvg(normalizedAngle)}, ${getFallbackResizeCursor(normalizedAngle)}`;
 }

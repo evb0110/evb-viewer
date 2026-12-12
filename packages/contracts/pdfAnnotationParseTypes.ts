@@ -1,4 +1,3 @@
-import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 import type {TDocumentRef} from '@contracts/documentRef';
 import type {
     IPdfAnnotationForeignEntry,
@@ -34,37 +33,5 @@ export type {
     TPdfAnnotationParseEntity,
 };
 
-export interface IPdfSidecarChunkOptions {
-    chunkBytes?: number;
-}
 export type IPdfAnnotationParseOptions = IPdfAnnotationParseOptionsWire & {signal?: AbortSignal};
-export interface IPdfAnnotationParseChunkOptions extends IPdfSidecarChunkOptions {}
-
-export interface IPdfAnnotationParseSession {
-    sessionId: string;
-    documentRef: TDocumentRef;
-    documentRevisionToken: TDocumentRevisionToken;
-    pageCount: number;
-    /** Present when the parse read only these pages. */
-    pageIndices?: number[];
-    entryCount: number;
-    totalBytes: number;
-}
-
-export interface IPdfAnnotationParseChunk {
-    offset: number;
-    nextOffset: number | null;
-    byteLength: number;
-    done: boolean;
-    entries: IPdfAnnotationParseEntry[];
-}
-
-export type TPdfAnnotationParseBegin = (path: TDocumentRef, options: IPdfAnnotationParseOptions) => Promise<IPdfAnnotationParseSession>;
-export type TPdfAnnotationParseReadChunk = (
-    sessionId: string,
-    offset: number,
-    options?: IPdfAnnotationParseChunkOptions,
-) => Promise<IPdfAnnotationParseChunk>;
-export type TPdfAnnotationParseRelease = (sessionId: string) => Promise<boolean>;
-export type TPdfAnnotationParseCancel = (sessionId: string) => Promise<{canceled: boolean}>;
 export type TPdfAnnotationParse = (path: TDocumentRef, options: IPdfAnnotationParseOptions) => Promise<IPdfAnnotationParseResult>;

@@ -17,13 +17,12 @@ import {BROWSER_SCAN_CLEANUP_THREADS_WASM_PATH, BROWSER_SCAN_CLEANUP_WASM_PATH} 
 import {type IScanCleanupWasmSubPageProgress} from '@contracts/scan-cleanup/browserScanCleanupWasm';
 import {readScanCleanupEngineWorkerThreads} from '@app/platform/browser-api/scanCleanupEngineWorkerName';
 import {
-    MAX_LIVE_THREADED_SCAN_CLEANUP_ENGINES,
     observeScanCleanupEngineReply,
     registerScanCleanupEnginePool,
+    resolveThreadedScanCleanupCategoryLimit,
     runWithScanCleanupEngineFailover,
     scanCleanupEngineAdmission,
     threadedScanCleanupEngineBudget,
-    usesThreadedScanCleanupEngine,
 } from '@app/platform/browser-api/scanCleanupEngineVariant';
 import {BROWSER_RASTER_IO_WASM_PATH, compileBrowserRasterIoWasmOnce} from '@app/platform/browser-api/browserRasterIoWasm';
 import {
@@ -377,18 +376,7 @@ function runOnWorker<K extends TBrowserScanCleanupWorkerRequestType>(
         release();
     };
     const threadedKeepFree = admissionPriority === 'batch' && (concurrency ?? 1) > 1 ? 1 : 0;
-    const categoryLimit = () => {
-        if (!usesThreadedScanCleanupEngine()) {
-            return ownerMaxSlots;
-        }
-        const threadedLimit = MAX_LIVE_THREADED_SCAN_CLEANUP_ENGINES - threadedKeepFree;
-        const {activeByCategory} = browserHeavyWorkerAdmission.snapshot();
-        const threadedGranted = activeByCategory['scan-cleanup'] + activeByCategory['ocr-preprocess'];
-        if (!threadedScanCleanupEngineBudget.admits(threadedKeepFree) || threadedGranted >= threadedLimit) {
-            return 0;
-        }
-        return Math.min(ownerMaxSlots, threadedLimit);
-    };
+    const categoryLimit = () => resolveThreadedScanCleanupCategoryLimit(threadedKeepFree, ownerMaxSlots);
     return browserHeavyWorkerAdmission.runDeferred(
         {
             category: 'scan-cleanup',

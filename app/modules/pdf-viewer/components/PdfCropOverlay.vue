@@ -40,12 +40,12 @@
 </template>
 
 <script setup lang="ts">
-import type {
-    IRegionSelectionOverlayBaseProps,
-    IRegionSelectionOverlayEmits,
+import {
+    usePdfRegionSelectionOverlay,
+    type IRegionSelectionOverlayBaseProps,
+    type IRegionSelectionOverlayEmits,
 } from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfRegionSelectionOverlay';
 import {pdfCropSelectionKeyboardKey} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfCropSelection';
-import {useEmittedPdfRegionSelectionOverlay} from '@app/modules/pdf-viewer/runtime/composables/pdf/useEmittedPdfRegionSelectionOverlay';
 import {usePdfSelectionOverlayFocus} from '@app/modules/pdf-viewer/runtime/composables/pdf/usePdfSelectionOverlayFocus';
 import {regionRectStyle} from '@app/modules/pdf-viewer/engine/regionRectStyle';
 
@@ -55,18 +55,8 @@ const overlayRef = ref<HTMLElement | null>(null);
 const {t} = useTypedI18n();
 const keyboardController = inject(pdfCropSelectionKeyboardKey, null);
 
-const {handlePointerDown, handlePointerMove, handlePointerUp, handleContextMenu, handleWheel} = useEmittedPdfRegionSelectionOverlay(
-    {
-        get active() {
-            return active;
-        },
-        get selectionRect() {
-            return selectionRect;
-        },
-        get hintLabel() {
-            return hintLabel;
-        },
-    },
+const {handlePointerDown, handlePointerMove, handlePointerUp, handleContextMenu, handleWheel} = usePdfRegionSelectionOverlay(
+    () => active,
     emit,
 );
 

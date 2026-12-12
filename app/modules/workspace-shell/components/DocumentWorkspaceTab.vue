@@ -18,7 +18,6 @@
                 :document-session="documentSession"
                 :is-workspace-layout-resizing="isWorkspaceLayoutResizing"
                 @open-in-new-tab="emit('open-in-new-tab', $event)"
-                @request-close-tab="emit('request-close-tab')"
             />
         </ClientOnly>
         <DocumentWorkspaceFailurePanel
