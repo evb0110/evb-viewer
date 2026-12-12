@@ -33,20 +33,21 @@ describe('browser document lifecycle UI', () => {
                 pdf.context.register(pdf.context.stream('q 500 0 0 300 0 0 cm ' + name.toString() + ' Do Q')),
             );
         }
-        // Together the 135 MB of RGB samples exceed the per-page decode budget.
-        // A single page paints one 45 MB image.
-        for (const color of [
-            [180, 90, 60],
-            [60, 140, 200],
-            [80, 170, 90],
+        // The first three scans together exceed the per-page budget. The last
+        // RGB scan also exceeds the ordinary 64 MiB per-stream limit on its own.
+        for (const {height, color} of [
+            {height: 3000, color: [180, 90, 60]},
+            {height: 3000, color: [60, 140, 200]},
+            {height: 3000, color: [80, 170, 90]},
+            {height: 5000, color: [130, 70, 190]},
         ]) {
-            const samples = Buffer.alloc(5000 * 3000 * 3, Buffer.from(color));
+            const samples = Buffer.alloc(5000 * height * 3, Buffer.from(color));
             addScan(
                 pdf.context.stream(deflateSync(samples, {level: 1}), {
                     Type: 'XObject',
                     Subtype: 'Image',
                     Width: 5000,
-                    Height: 3000,
+                    Height: height,
                     ColorSpace: 'DeviceRGB',
                     BitsPerComponent: 8,
                     Filter: 'FlateDecode',

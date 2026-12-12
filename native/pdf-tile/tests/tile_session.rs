@@ -239,6 +239,9 @@ fn build_deflate_zero_bomb(target_zeros: usize) -> Vec<u8> {
         // Distance code 0 (distance 1) -> 5-bit code 0b00000.
         w.write_msb(0, 5);
     }
+    for _ in 0..target_zeros.saturating_sub(1) % 258 {
+        w.write_msb(0x30, 8);
+    }
     // End of block symbol 256 -> 7-bit code 0b0000000.
     w.write_msb(0, 7);
     w.finish()
@@ -1221,5 +1224,141 @@ fn jbig2_checks_bitmap_size_from_the_codec_and_charges_shared_globals() {
         open(100, 100, None, &build_deflate_zero_bomb(17 * 1024 * 1024)),
     ] {
         assert_eq!(result.unwrap_err().code, NativeErrorCode::TooLarge);
+    }
+}
+
+#[test]
+fn large_flate_rgb_scans_require_exact_shape_and_single_direct_draw() {
+    use NativeErrorCode::TooLarge;
+    use TileBackground::{OpaqueWhite, Transparent};
+    const IMG: &str = "/Width 5000 /Height 5000 /ColorSpace /DeviceRGB /BitsPerComponent 8";
+    const DRAW: &str = "q 100 0 0 100 0 0 cm /Scan Do Q";
+    const DP: &str = "<< /Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns 5000 >>";
+    let base = format!("{IMG} /Filter /FlateDecode");
+    let png = format!("{base} /DecodeParms {DP}");
+    let tiff = format!("{IMG} /Decode [0 1 0 1 0 1] /Filter [/FlateDecode] /DecodeParms [<< /Predictor 2 /Colors 3 /Columns 5000 >>]");
+    let open_page = |objs: &[&[u8]], body: &str, res: &str| {
+        let mut b = MiniPdfBuilder::new();
+        objs.iter().for_each(|o| _ = b.add_obj(o));
+        let c = b.add_obj(stream_obj("", body.as_bytes()));
+        let pp = c + 2;
+        let p = b.add_obj(format!(
+            "<< /Type /Page /Parent {pp} 0 R /MediaBox [0 0 100 100] /Contents {c} 0 R /Resources << {res} >> >>"
+        ));
+        let ps = b.add_obj(format!("<< /Type /Pages /Kids [{p} 0 R] /Count 1 >>"));
+        let cat = b.add_obj(format!("<< /Type /Catalog /Pages {ps} 0 R >>"));
+        SinglePageSlice::open(b.finish(cat))
+    };
+    let img = |d: &str, b: &[u8]| stream_obj(&format!("/Type /XObject /Subtype /Image {d}"), b);
+    let open = |d: &str, b: &[u8], body: &str, res: &str| {
+        let x = format!("/XObject << /Scan 1 0 R >> {res}");
+        open_page(&[&img(d, b)], body, &x)
+    };
+    let bad = |d: &str, b: &[u8]| assert_eq!(open(d, b, DRAW, "").unwrap_err().code, TooLarge);
+    let z = build_deflate_zero_bomb;
+    let (plain, png_data) = (z(75_000_000), z(75_005_000));
+    let (cap_32m, under_64m) = (z(8000 * 4000 * 3), z(60_000_000));
+    // Positive: plain, TIFF2 array, PNG15, inverted /Decode, and 32 MP cap all render.
+    let inv = format!("{png} /Decode [1 0 1 0 1 0]");
+    let cap = "/Width 8000 /Height 4000 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter [/FlateDecode] /DecodeParms [null]";
+    for (tag, d, b, bg, want) in [
+        ("plain", base.as_str(), &plain, OpaqueWhite, [0, 0, 0, 255]),
+        ("tiff2", &tiff, &plain, OpaqueWhite, [0, 0, 0, 255]),
+        ("png15", &png, &png_data, OpaqueWhite, [0, 0, 0, 255]),
+        ("inv", &inv, &png_data, Transparent, [255, 255, 255, 255]),
+        ("32MP", cap, &cap_32m, OpaqueWhite, [0, 0, 0, 255]),
+    ] {
+        let mut s = open(d, b, DRAW, "").unwrap_or_else(|e| panic!("{tag}: {e}"));
+        let rgba = s.render_tile(100, 100, bg, [1., 0., 0., -1., 0., 100.]);
+        assert_eq!(pixel_at(&rgba.unwrap(), 100, 50, 50), want, "{tag}");
+    }
+    // Ordinary <=64 MiB keeps existing behavior (repeated draw, undersized, DefaultRGB).
+    let def_rgb = "/ColorSpace << /DefaultRGB [/CalRGB << /WhitePoint [1 1 1] >>] >>";
+    let mid = base.replace("5000 /Color", "4000 /Color");
+    open(&mid, &under_64m, "/Scan Do /Scan Do", def_rgb).unwrap();
+    open(&base, &z(1024), "/Scan Do /Scan Do", "").unwrap();
+    // Exact shape (>64 MiB), over-32 MP cap, and >u16::MAX image axis.
+    let over_cap = base.replace("5000 /Height 5000", "8000 /Height 4001");
+    let wide = base.replace("5000 /Height 5000", "65536 /Height 400");
+    bad(&png, &plain);
+    for (d, n) in [
+        (base.as_str(), 75_000_001),
+        (base.as_str(), 74_999_999),
+        (&png, 75_005_001),
+        (&png, 75_004_999),
+        (&over_cap, 8000 * 4001 * 3),
+        (&wide, 65_536 * 400 * 3),
+    ] {
+        bad(d, &z(n));
+    }
+    // Masks, colorspaces, BPC, aliases, filter chains, Decode, and malformed predictors.
+    for extra in [
+        "/Mask [0 0 0 0 0 0]",
+        "/ImageMask true",
+        "/SMaskInData 0",
+        "/F /FlateDecode",
+        "/DP << /Predictor 1 >>",
+        "/W 5000",
+        "/Decode [0.1 0.9 0 1 0 1]",
+        "/Decode [0 1 1 0 0 1]",
+        "/DecodeParms << /Predictor 1 /Colors 4 >>",
+    ] {
+        bad(&format!("{base} {extra}"), &plain);
+    }
+    for (from, to) in [
+        ("DeviceRGB", "RGB"),
+        ("/DeviceRGB", "[/DeviceRGB]"),
+        ("/DeviceRGB", "[/CalRGB << /WhitePoint [1 1 1] >>]"),
+        ("DeviceRGB", "DeviceCMYK"),
+        ("Component 8", "Component 16"),
+        ("FlateDecode", "Fl"),
+        ("/FlateDecode", "[/Fl]"),
+        ("/FlateDecode", "[/Crypt /FlateDecode]"),
+        ("/FlateDecode", "[/Bogus /FlateDecode]"),
+    ] {
+        bad(&base.replace(from, to), &plain);
+    }
+    bad(&tiff.replace(">>]", ">> null]"), &plain);
+    bad(&tiff.replace("/Colors 3 ", ""), &plain);
+    let hex = plain.iter().map(|b| format!("{b:02X}")).collect::<String>();
+    let asc = base.replace("/FlateDecode", "[/ASCIIHexDecode /FlateDecode]");
+    bad(&asc, hex.as_bytes());
+    bad(&format!("{base} /DecodeParms [{DP}]"), &png_data);
+    for (from, to) in [
+        ("/Filter /FlateDecode", "/Filter [/FlateDecode]"),
+        ("/Colors 3", "/Colors 1"),
+        ("8 /Columns", "16 /Columns"),
+        ("8 /Columns", "/Bad /Columns"),
+        ("/Columns 5000", "/Columns 4999"),
+        ("/Predictor 15", "/Predictor 9"),
+    ] {
+        bad(&png.replace(from, to), &png_data);
+    }
+    // Single direct draw & page-level overlays (DefaultRGB, ExtGState, Pattern, Type3).
+    for (body, res) in [
+        ("/Scan Do /Scan Do", ""),
+        ("", ""),
+        ("BI /W 1 /H 1 /CS /G /BPC 8 ID x EI /Scan Do", ""),
+        (DRAW, def_rgb),
+        (DRAW, "/ExtGState << /GS << /ca 0.5 >> >>"),
+        (DRAW, "/Pattern << /P << >> >>"),
+        (DRAW, "/Font << /F << /Subtype /Type3 >> >>"),
+    ] {
+        assert_eq!(open(&base, &plain, body, res).unwrap_err().code, TooLarge);
+    }
+    // Form nesting (depth 2), SMask stream, two XObjects, and >128 MiB aggregate.
+    let (large, mid_img) = (img(&base, &plain), img(&mid, &under_64m));
+    let g1 = "/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8";
+    let form_d = "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /Scan 1 0 R >> >>";
+    let (tiny, form) = (img(g1, &[255]), stream_obj(form_d, DRAW.as_bytes()));
+    let smask = img(&format!("{base} /SMask 1 0 R"), &plain);
+    for (objs, body, xobj) in [
+        ([&large[..], &form], "/F Do", "/F 2 0 R"),
+        ([&tiny[..], &smask], DRAW, "/Scan 2 0 R"),
+        ([&large[..], &tiny], DRAW, "/Scan 1 0 R /Extra 2 0 R"),
+        ([&large[..], &mid_img], DRAW, "/Scan 1 0 R /Extra 2 0 R"),
+    ] {
+        let r = open_page(&objs, body, &format!("/XObject << {xobj} >>"));
+        assert_eq!(r.unwrap_err().code, TooLarge, "{xobj}");
     }
 }

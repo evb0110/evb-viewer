@@ -9,9 +9,9 @@ use miniz_oxide::inflate::core::{decompress, DecompressorOxide};
 use miniz_oxide::inflate::TINFLStatus;
 
 use crate::{
-    MAX_CONTENT_STREAMS, MAX_CONTENT_STREAM_BYTES, MAX_FAX_PIXELS, MAX_IMAGE_DECODED_BYTES,
-    MAX_IMAGE_PIXELS, MAX_RESOURCE_DEPTH, MAX_RESOURCE_OBJECTS, MAX_STREAM_FILTERS,
-    MAX_TILE_HEIGHT, MAX_TILE_PIXELS, MAX_TILE_WIDTH, MAX_TOTAL_DECODED_BYTES,
+    MAX_CONTENT_STREAMS, MAX_CONTENT_STREAM_BYTES, MAX_FAX_PIXELS, MAX_FLATE_RGB_PIXELS,
+    MAX_IMAGE_DECODED_BYTES, MAX_IMAGE_PIXELS, MAX_RESOURCE_DEPTH, MAX_RESOURCE_OBJECTS,
+    MAX_STREAM_FILTERS, MAX_TILE_HEIGHT, MAX_TILE_PIXELS, MAX_TILE_WIDTH, MAX_TOTAL_DECODED_BYTES,
     MAX_TOTAL_IMAGE_DECODED_BYTES,
 };
 
@@ -70,6 +70,7 @@ struct ResourceBudget {
     total_decoded_bytes: usize,
     total_image_decoded_bytes: usize,
     max_image_pixels: u64,
+    large_flate_rgb: bool,
 }
 
 impl ResourceBudget {
@@ -81,6 +82,7 @@ impl ResourceBudget {
             total_decoded_bytes: 0,
             total_image_decoded_bytes: 0,
             max_image_pixels: 0,
+            large_flate_rgb: false,
         }
     }
 
@@ -157,9 +159,11 @@ pub(crate) fn validate_page_resources(page: &Page<'_>) -> Result<u64, NativeErro
     let mut budget = ResourceBudget::new();
     validate_page_contents(page.raw(), &mut budget)?;
     validate_resources(page.resources(), 0, &mut budget)?;
-    if budget.max_image_pixels > MAX_IMAGE_PIXELS && !single_scan_page(page) {
+    if (budget.max_image_pixels > MAX_IMAGE_PIXELS && !single_scan_page(page, b"DefaultGray"))
+        || (budget.large_flate_rgb && !single_scan_page(page, b"DefaultRGB"))
+    {
         return Err(too_large(
-            "High-resolution fax requires one direct grayscale image draw",
+            "High-resolution scan requires one direct image draw",
         ));
     }
     Ok(budget.max_image_pixels)
@@ -167,12 +171,12 @@ pub(crate) fn validate_page_resources(page: &Page<'_>) -> Result<u64, NativeErro
 
 // Multiple draws can retain multiple source pixmaps. Forms, patterns,
 // transfer functions and Type 3 glyphs can invoke additional programs.
-fn single_scan_page(page: &Page<'_>) -> bool {
+fn single_scan_page(page: &Page<'_>, default_color_space: &[u8]) -> bool {
     let res = page.resources();
     if res.x_objects.len() != 1
         || !res.ext_g_states.is_empty()
         || !res.patterns.is_empty()
-        || res.color_spaces.contains_key(b"DefaultGray")
+        || res.color_spaces.contains_key(default_color_space)
         || res.fonts.keys().any(|name| {
             !matches!(
                 res.fonts
@@ -316,8 +320,20 @@ fn scan_xobject_stream(
     match subtype.as_deref() {
         Some(b"Image") => {
             budget.max_image_pixels = budget.max_image_pixels.max(check_image_dict(dict, depth)?);
-            let decoded_len =
-                validate_stream_decompression(stream, MAX_IMAGE_DECODED_BYTES, Some(budget))?;
+            let limit = if depth == 1 && budget.total_image_decoded_bytes == 0 {
+                rgb_scan_bytes(dict).unwrap_or(MAX_IMAGE_DECODED_BYTES)
+            } else {
+                MAX_IMAGE_DECODED_BYTES
+            };
+            let decoded_len = validate_stream_decompression(stream, limit, Some(budget))?;
+            if decoded_len > MAX_IMAGE_DECODED_BYTES {
+                if decoded_len != limit {
+                    return Err(too_large(
+                        "RGB scan does not match its declared row dimensions",
+                    ));
+                }
+                budget.large_flate_rgb = true;
+            }
             budget.charge_image_decoded(decoded_len)?;
             if let Some(smask) = dict.get::<Stream<'_>>(b"SMask") {
                 scan_xobject_stream(&smask, depth + 1, budget)?;
@@ -602,40 +618,119 @@ fn check_image_dict(dict: &Dict<'_>, depth: u32) -> Result<u64, NativeError> {
     Ok(pixels)
 }
 
-fn is_grayscale_fax(dict: &Dict<'_>) -> bool {
-    if dict.get::<Name<'_>>(b"Filter").as_deref() != Some(b"CCITTFaxDecode")
-        || dict.get::<Name<'_>>(b"ColorSpace").as_deref() != Some(b"DeviceGray")
-        || dict.get::<u32>(b"BitsPerComponent") != Some(1)
-        || [
-            b"ImageMask".as_slice(),
-            b"SMask",
-            b"Mask",
-            b"SMaskInData",
-            b"F",
-            b"IM",
-            b"CS",
-            b"D",
-            b"BPC",
-            b"DP",
-            b"W",
-            b"H",
-        ]
-        .iter()
-        .any(|key| dict.contains_key(key))
-    {
-        return false;
-    }
-    if !dict.contains_key(b"Decode") {
-        return true;
-    }
-    let Some(decode) = dict.get::<Array<'_>>(b"Decode") else {
+const DISALLOWED_SCAN_KEYS: &[&[u8]] = &[
+    b"ImageMask",
+    b"SMask",
+    b"Mask",
+    b"SMaskInData",
+    b"F",
+    b"IM",
+    b"CS",
+    b"D",
+    b"BPC",
+    b"DP",
+    b"W",
+    b"H",
+];
+
+fn has_direct_decode(dict: &Dict<'_>, channels: usize) -> bool {
+    let Some(obj) = dict.get::<Object<'_>>(b"Decode") else {
+        return !dict.contains_key(b"Decode");
+    };
+    let Object::Array(decode) = obj else {
         return false;
     };
-    let mut values = decode.iter::<f32>();
-    matches!(
-        (values.next(), values.next(), values.next()),
-        (Some(0.), Some(1.), None) | (Some(1.), Some(0.), None)
-    )
+    let mut vals = decode.iter::<Object<'_>>();
+    let mut first = None;
+    for _ in 0..channels {
+        let (Some(Object::Number(a)), Some(Object::Number(b))) = (vals.next(), vals.next()) else {
+            return false;
+        };
+        let pair = (a.as_f32(), b.as_f32());
+        if !matches!(pair, (0.0, 1.0) | (1.0, 0.0)) || *first.get_or_insert(pair) != pair {
+            return false;
+        }
+    }
+    vals.next().is_none()
+}
+
+fn is_grayscale_fax(dict: &Dict<'_>) -> bool {
+    dict.get::<Name<'_>>(b"Filter").as_deref() == Some(b"CCITTFaxDecode")
+        && dict.get::<Name<'_>>(b"ColorSpace").as_deref() == Some(b"DeviceGray")
+        && dict.get::<u32>(b"BitsPerComponent") == Some(1)
+        && !DISALLOWED_SCAN_KEYS
+            .iter()
+            .any(|key| dict.contains_key(key))
+        && has_direct_decode(dict, 1)
+}
+
+fn single_item<'a>(array: &Array<'a>) -> Option<Object<'a>> {
+    let mut iter = array.iter::<Object<'a>>();
+    iter.next().filter(|_| iter.next().is_none())
+}
+
+// Only a single Flate filter with unambiguous parameter pairing can exceed
+// the general stream limit. Count the predictor byte on every PNG row.
+fn rgb_scan_bytes(dict: &Dict<'_>) -> Option<usize> {
+    let (w, h) = image_dimensions(dict);
+    let pixels = u64::from(w) * u64::from(h);
+    if pixels > MAX_FLATE_RGB_PIXELS
+        || pixels * 3 + u64::from(h) <= MAX_IMAGE_DECODED_BYTES as u64
+        || w.max(h) > u32::from(u16::MAX)
+        || dict.get::<Name<'_>>(b"ColorSpace").as_deref() != Some(b"DeviceRGB")
+        || dict.get::<u32>(b"BitsPerComponent") != Some(8)
+        || DISALLOWED_SCAN_KEYS
+            .iter()
+            .any(|key| dict.contains_key(key))
+        || !has_direct_decode(dict, 3)
+    {
+        return None;
+    }
+    let filter = dict.get::<Object<'_>>(b"Filter")?;
+    let params = if dict.contains_key(b"DecodeParms") {
+        Some(dict.get::<Object<'_>>(b"DecodeParms")?)
+    } else {
+        None
+    };
+    let params = match filter {
+        Object::Name(name) if name.as_ref() == b"FlateDecode" => params,
+        Object::Array(array) if matches!(single_item(&array), Some(Object::Name(name)) if name.as_ref() == b"FlateDecode") => {
+            match params {
+                Some(Object::Array(items)) => Some(single_item(&items)?),
+                None | Some(Object::Null(_)) => None,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    let params = match params {
+        Some(Object::Dict(dict)) => dict,
+        None | Some(Object::Null(_)) => Dict::default(),
+        _ => return None,
+    };
+    let param = |k: &[u8], def| {
+        if params.contains_key(k) {
+            params.get::<u32>(k)
+        } else {
+            Some(def)
+        }
+    };
+    let predictor = param(b"Predictor", 1)?;
+    let (def_c, def_cols) = if predictor == 1 { (3, w) } else { (1, 1) };
+    if param(b"Colors", def_c)? != 3
+        || param(b"BitsPerComponent", 8)? != 8
+        || param(b"Columns", def_cols)? != w
+    {
+        return None;
+    }
+    let row_bytes = match predictor {
+        1 | 2 => u64::from(w) * 3,
+        10..=15 => u64::from(w) * 3 + 1,
+        _ => return None,
+    };
+    let expected = usize::try_from(u64::from(h) * row_bytes).ok()?;
+    (expected > MAX_IMAGE_DECODED_BYTES && expected <= MAX_TOTAL_IMAGE_DECODED_BYTES)
+        .then_some(expected)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -857,10 +952,10 @@ fn measure_flate_bounded(data: &[u8], max_bytes: usize) -> Result<usize, NativeE
         input = input.get(consumed..).unwrap_or_default();
         out_pos = (out_pos + produced) & (INFLATE_RING_BYTES - 1);
 
-        if status != TINFLStatus::HasMoreOutput {
-            break;
-        }
-        if consumed == 0 && produced == 0 {
+        if status != TINFLStatus::HasMoreOutput || (consumed == 0 && produced == 0) {
+            if total_out > MAX_IMAGE_DECODED_BYTES && status != TINFLStatus::Done {
+                return Err(too_large("Incomplete high-resolution Flate scan"));
+            }
             break;
         }
     }
