@@ -49,19 +49,18 @@ inputs:
 runs:
   using: composite
   steps:
-    # Unified Node + pnpm toolchain cache across Linux, macOS, and Windows.
-    # On Windows we stage only regular files (Node dir + standalone pnpm.exe)
-    # so NTFS junctions from pnpm's node_modules/.bin never enter the archive.
+    # Cache only Node on Windows. The pnpm launcher imports sibling files,
+    # and the installed package tree can contain non-portable NTFS junctions.
     - name: Restore the pinned Node and pnpm toolchain
       if: inputs.setup-node == 'true' || inputs.install-dependencies == 'true'
       id: pnpm-toolchain
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/evb-toolchain
-        key: toolchain-v1-${{ runner.os }}-${{ runner.arch }}-node-${{ inputs.node-version || 'default' }}-pnpm-${{ inputs.install-dependencies == 'true' && hashFiles('package.json') || 'none' }}
+        key: toolchain-v1-${{ runner.os }}-${{ runner.arch }}-node-${{ inputs.node-version || 'default' }}-pnpm-${{ runner.os != 'Windows' && inputs.install-dependencies == 'true' && hashFiles('package.json') || 'none' }}
 
-    - name: Set up pnpm on a cache miss
-      if: inputs.install-dependencies == 'true' && steps.pnpm-toolchain.outputs.cache-hit != 'true'
+    - name: Set up pnpm on Windows or a cache miss
+      if: inputs.install-dependencies == 'true' && (runner.os == 'Windows' || steps.pnpm-toolchain.outputs.cache-hit != 'true')
       uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
 
     - name: Setup Node.js
@@ -92,43 +91,6 @@ runs:
               ;;
           esac
           cp -r "$node_root" "$stage_dir/node"
-          if [ "$INSTALL_DEPENDENCIES" = 'true' ]; then
-            pnpm_exe=""
-            for candidate in \
-              "$HOME/setup-pnpm/node_modules/@pnpm/exe/pnpm.exe" \
-              "${PNPM_HOME:-}/pnpm.exe" \
-              "$(dirname "$(command -v pnpm)")/pnpm.exe"; do
-              if [ -f "$candidate" ]; then
-                pnpm_exe="$candidate"
-                break
-              fi
-            done
-            mkdir -p "$stage_dir/pnpm"
-            if [ -n "$pnpm_exe" ]; then
-              cp "$pnpm_exe" "$stage_dir/pnpm/pnpm.exe"
-            else
-              pnpm_cjs=""
-              for candidate in \
-                "$HOME/setup-pnpm/node_modules/pnpm/bin/pnpm.cjs" \
-                "$HOME/setup-pnpm/node_modules/.bin/pnpm.cjs" \
-                "${PNPM_HOME:-}/../pnpm/bin/pnpm.cjs"; do
-                if [ -f "$candidate" ]; then
-                  pnpm_cjs="$candidate"
-                  break
-                fi
-              done
-              if [ -z "$pnpm_cjs" ]; then
-                echo "staged=false" >> "$GITHUB_OUTPUT"
-                exit 0
-              fi
-              cp "$pnpm_cjs" "$stage_dir/pnpm/pnpm.cjs"
-              printf '@"%s\\node\\node.exe" "%s\\pnpm\\pnpm.cjs" %%*\r\n' '%~dp0..' '%~dp0..' > "$stage_dir/pnpm/pnpm.cmd"
-              # Write literal bash wrapper script
-              # shellcheck disable=SC2016
-              printf '#!/usr/bin/env bash\nexec "$(dirname "$0")/../node/node.exe" "$(dirname "$0")/pnpm.cjs" "$@"\n' > "$stage_dir/pnpm/pnpm"
-              chmod +x "$stage_dir/pnpm/pnpm"
-            fi
-          fi
         else
           node_root="$(dirname "$(dirname "$node_bin")")"
           case "$node_root" in
@@ -162,12 +124,6 @@ runs:
           node_path="$(cygpath -aw "$stage_dir/node")"
           printf '%s\n' "$node_path" >> "$GITHUB_PATH"
           export PATH="$stage_dir/node:$PATH"
-          if [ "$INSTALL_DEPENDENCIES" = 'true' ]; then
-            pnpm_home="$(cygpath -aw "$stage_dir/pnpm")"
-            printf '%s\n' "$pnpm_home" >> "$GITHUB_PATH"
-            printf 'PNPM_HOME=%s\n' "$pnpm_home" >> "$GITHUB_ENV"
-            export PATH="$stage_dir/pnpm:$PATH"
-          fi
         else
           printf '%s\n' "$stage_dir/node/bin" >> "$GITHUB_PATH"
           export PATH="$stage_dir/node/bin:$PATH"
