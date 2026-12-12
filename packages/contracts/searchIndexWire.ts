@@ -30,6 +30,7 @@ const PDF_SEARCH_WASM_PREFIX_BYTES = 12;
 const PAGE_RECORD_HEADER_BYTES = 12;
 const PAGE_RECORD_FLAG_TEXT = 0;
 const PAGE_RECORD_FLAG_OVER_BUDGET = 1;
+const PAGE_RECORD_FLAG_INCOMPLETE_TEXT = 2;
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -43,6 +44,8 @@ export type TSearchIndexInputLine =
     | {
           pageNumber: number;
           text: string;
+          textUnavailable?: true;
+          incompleteText?: true;
       }
     | {
           pageNumber: number;
@@ -107,7 +110,7 @@ export function encodePdfSearchPageRecord(line: TSearchIndexInputLine): Uint8Arr
     const record = new Uint8Array(PAGE_RECORD_HEADER_BYTES + textBytes.byteLength);
     const view = new DataView(record.buffer);
     view.setUint32(0, line.pageNumber, true);
-    view.setUint32(4, PAGE_RECORD_FLAG_TEXT, true);
+    view.setUint32(4, line.incompleteText || line.textUnavailable ? PAGE_RECORD_FLAG_INCOMPLETE_TEXT : PAGE_RECORD_FLAG_TEXT, true);
     view.setUint32(8, textBytes.byteLength, true);
     record.set(textBytes, PAGE_RECORD_HEADER_BYTES);
     return record;
