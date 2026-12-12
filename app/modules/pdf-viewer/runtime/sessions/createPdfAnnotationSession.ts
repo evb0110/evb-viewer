@@ -807,7 +807,7 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
         paintIdentities.set(pageNumber, identity);
         return identity.value;
     }
-    function preparePagePaint(
+    async function preparePagePaint(
         page: IPdfPage,
         annotations: readonly IPdfAnnotation[],
         signal?: AbortSignal,
@@ -818,11 +818,24 @@ export const createPdfAnnotationSession = (options: ICreatePdfAnnotationSessionO
         if (!document) {
             return;
         }
+        // Save As can keep the store's text boxes while loading their new PDF.
+        // Join that revision's parse before deciding which appearances to retain.
+        const pageIndex = page.pageNumber - 1;
+        if (
+            !annotationProjectionReady.value &&
+            annotationEditorSurface.getEntitiesForPage(pageIndex).some((entity) => entity.kind === 'text-box')
+        ) {
+            await ensureAnnotationProjectionReady();
+            signal?.throwIfAborted();
+            if (document !== documentSession.pdfDocument.value) {
+                throw new DOMException('Text appearance document changed', 'AbortError');
+            }
+        }
         return prepareNativeTextBoxPagePaint({
             document,
             page,
             annotations,
-            ...pagePaint(page.pageNumber - 1, accepted?.entity),
+            ...pagePaint(pageIndex, accepted?.entity),
             acceptedAppearance: accepted?.appearance,
             excludedIds: hiddenPdfAnnotationIds.value,
             writerParse: documentAnnotations.getWriterParseResult(),

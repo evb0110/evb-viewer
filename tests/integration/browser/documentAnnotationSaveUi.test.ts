@@ -2,17 +2,74 @@ import {createHash} from 'node:crypto';
 import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {PDFDocument, PDFArray, PDFDict, PDFName, PDFString, PDFHexString, StandardFonts} from 'pdf-lib';
+import {freeTextAppearanceFixture} from '@tests/helpers/freeTextAppearanceFixture';
 import {describe, expect, it} from 'vitest';
 import {
     openPdfFromChooser,
     readDownloadBytes,
     readRecoveries,
     lifecycle,
+    settleActiveOpen,
     waitForOpenFileReady,
     collectConsoleProblems,
 } from './documentLifecycleTestHelpers';
 
 describe('browser document lifecycle UI', () => {
+    it('paints the saved FreeText background and lettering on the first page shown after Save As', async () => {
+        const page = await lifecycle.browser.newPage({viewport: {width: 900, height: 672}});
+        const problems = collectConsoleProblems(page);
+        try {
+            await openPdfFromChooser(page, {
+                name: 'label.pdf',
+                mimeType: 'application/pdf',
+                buffer: freeTextAppearanceFixture(),
+            });
+            await settleActiveOpen(page);
+            await page.getByRole('button', {name: 'Toggle Sidebar', exact: true}).click();
+            await page.getByRole('tab', {name: /Annotations/u}).click();
+            await page.locator('.notes-panel [data-tool="select"]').click();
+            await page.locator('.pdf-annotation-editor-text-box').dblclick();
+            const editor = page.locator('.pdf-annotation-editor-text-box__editor');
+            await editor.press('ControlOrMeta+A');
+            const replacement = 'Core61 edited text';
+            await page.keyboard.insertText(replacement);
+            await editor.press('ControlOrMeta+Enter');
+            await editor.waitFor({state: 'hidden'});
+
+            const download = page.waitForEvent('download');
+            await page.getByRole('button', {name: 'Save options', exact: true}).click();
+            await page.getByRole('menuitem', {name: /^Save As/u}).click();
+            const saved = await PDFDocument.load(await readDownloadBytes(await download));
+            const annotation = saved.getPage(0).node.lookup(PDFName.of('Annots'), PDFArray).lookup(0, PDFDict);
+            expect(annotation.lookupMaybe(PDFName.of('Contents'), PDFString, PDFHexString)?.decodeText()).toBe(replacement);
+
+            await settleActiveOpen(page);
+            // A resize or reopen can repair a bad first paint. Sample the current PDF raster directly.
+            const canvas = page.locator('.page_container--rendered[data-page-raster="current"] .page_canvas__render-layer canvas');
+            const ink = await canvas.evaluate((node: HTMLCanvasElement) => {
+                // Inset the annotation's [100, 600, 400, 640] rectangle on its 600 by 800 pt page.
+                const x = node.width / 600;
+                const y = node.height / 800;
+                const {data} = node.getContext('2d')!.getImageData(104 * x, 164 * y, 292 * x, 32 * y);
+                let black = 0;
+                let white = 0;
+                for (let i = 0; i < data.length; i += 4) {
+                    if (data[i]! < 32) {
+                        black += 1;
+                    } else if (data[i]! > 192) {
+                        white += 1;
+                    }
+                }
+                return {black, white, pixels: data.length / 4};
+            });
+            expect(ink.black).toBeGreaterThan(ink.pixels * 0.8);
+            expect(ink.white).toBeGreaterThan(20);
+            expect(problems).toEqual([]);
+        } finally {
+            await page.context().close();
+        }
+    });
+
     it('preserves a text-box replacement while the initial PDF text layer finishes publishing', async () => {
         const context = await lifecycle.browser.newContext();
         const page = await context.newPage();

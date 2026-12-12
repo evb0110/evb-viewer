@@ -4,8 +4,21 @@ import {tmpdir} from 'node:os';
 import {createCanvas, loadImage} from '@napi-rs/canvas';
 import type {Page} from 'puppeteer-core';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
-import {decodePDFRawStream, PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRawStream, PDFRef, PDFString, rgb} from 'pdf-lib';
+import {
+    decodePDFRawStream,
+    PDFArray,
+    PDFDict,
+    PDFDocument,
+    PDFHexString,
+    PDFName,
+    PDFRawStream,
+    PDFRef,
+    PDFStream,
+    PDFString,
+    rgb,
+} from 'pdf-lib';
 import type {PDFObject} from 'pdf-lib';
+import {freeTextAppearanceFixture} from '@tests/helpers/freeTextAppearanceFixture';
 import {createPdfjsNodeDocumentOptions} from '@tests/helpers/pdfjsNodeOracleOptions';
 import {describe, expect, it, onTestFinished} from 'vitest';
 import {createBlankFixturePdf} from '@tests/e2e/electron/helpers/fixtures';
@@ -89,11 +102,7 @@ describe('Electron E2E - annotation controls', () => {
     });
 
     it('preserves the original normal appearance until a supported semantic edit', async () => {
-        // Core61, A1/A5/T4: original r12 857-byte input, not the distinct repository fixture.
-        const original = Buffer.from(
-            'JVBERi0xLjcKJYGBgYEKCjUgMCBvYmoKPDwKL1R5cGUgL1hPYmplY3QKL1N1YnR5cGUgL0Zvcm0KL0JCb3ggWyAwIDAgMzAwIDQwIF0KL1Jlc291cmNlcyA8PAovRm9udCA8PAovSGVsdiA0IDAgUgo+Pgo+PgovRmlsdGVyIC9GbGF0ZURlY29kZQovTGVuZ3RoIDEwMwo+PgpzdHJlYW0KeJwlyr0OgjAYheFeyjvK1BYcmFv+uql8iTsKRlOjMHj9tDFvcs7yrFTGkDv+7/bGBfQVix7yuJOnRvsRfekdoUEpRRs44ySZOf6wJbIknNseidsKuXPonjHy3T7TXCAvWtkBE9YZMgplbmRzdHJlYW0KZW5kb2JqCgo3IDAgb2JqCjw8Ci9GaWx0ZXIgL0ZsYXRlRGVjb2RlCi9UeXBlIC9PYmpTdG0KL04gNQovRmlyc3QgMjYKL0xlbmd0aCAyNzkKPj4Kc3RyZWFtCnicVVDLasMwELzrK+aYnlZynMchBJy0plBaQmzIIfTg2KoRGCnYSkn/vis5oQ0rIbQzuzuzChIJ0hRTLJZIoRYKcySzKVYrQeXPWYN2VasHQW+mGXBkosQen4K27mI9lFivxR93W/mqc60Yi6AC+ZERgAD3OlRHnPZ6cJe+5gLmMZvedWOqjbvyPMkxlxJLvjw1s9b5oGN+0/HQPHfWCyouJx+/IakEbapBBwT0qrtv7U1dCXqxtWuMbUEHYzM7mHvisWOc969l3mtd6qsPomvPOpQc9aXhTeW4GevZ3YBJbroO596d9JOg5wyTqAAqQfnF5kP0LUObIu77gIRHgYq4hO3NfeyZI2Xzu0j7wOy+Vz6/FP12egplbmRzdHJlYW0KZW5kb2JqCgo4IDAgb2JqCjw8Ci9TaXplIDkKL1Jvb3QgMiAwIFIKL0ZpbHRlciAvRmxhdGVEZWNvZGUKL1R5cGUgL1hSZWYKL0xlbmd0aCA0MQovVyBbIDEgMiAyIF0KL0luZGV4IFsgMCA5IF0KPj4Kc3RyZWFtCnicY2Bg+P+fiYGdgQFEMIIIJhDBzMggABFjYWSUYQDKzGRgAABcagMBCmVuZHN0cmVhbQplbmRvYmoKCnN0YXJ0eHJlZgo2NjUKJSVFT0Y=',
-            'base64',
-        );
+        const original = freeTextAppearanceFixture();
         const evidence = mkdtempSync(join(tmpdir(), 'evb-core61-'));
         const saved = join(evidence, 'original.pdf');
         writeFileSync(saved, original);
@@ -482,7 +491,7 @@ describe('Electron E2E - annotation controls', () => {
                     // Keep the named font available and make black text visible against the page.
                     sheet.node.set(
                         PDFName.of('Resources'),
-                        ap.lookup(PDFName.of('N'), PDFRawStream).dict.lookup(PDFName.of('Resources'), PDFDict),
+                        ap.lookup(PDFName.of('N'), PDFStream).dict.lookup(PDFName.of('Resources'), PDFDict),
                     );
                     annotation.delete(PDFName.of('C'));
                 }
