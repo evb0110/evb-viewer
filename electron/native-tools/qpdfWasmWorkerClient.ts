@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {NATIVE_ERROR_CODES, type TNativeErrorCode} from '@contracts/nativeErrors';
 import {readWasmLinearMemorySample, type IWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
 import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
-import {createTempSiblingPath, PdfPageOpsNativeError} from '@node-runtime/pdfPageOpsWasmRunner';
+import {createTempSiblingPath, PdfPageOpsNativeError} from '@node-runtime/pdfPageOpsHost';
 import {
     getDesktopQpdfOutputPath,
     resolveDesktopQpdfMjsPath,

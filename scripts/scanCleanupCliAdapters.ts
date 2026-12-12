@@ -24,13 +24,12 @@ import {createScanCleanupRenderers} from '@evb/scan-cleanup/adapters/createScanC
 import {parseScanCleanupCompactManifest} from '@evb/scan-cleanup/core/compactManifest';
 import {SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX} from '@evb/scan-cleanup/core/policy/effectiveOptions';
 import {writePngFromPpm} from '@evb/scan-cleanup/core/rasterLayerDimensions';
+import {resolvePdfPageOpsWasmPath, resolvePdfTileWasmPath} from '@node-runtime/pdfPageOpsHost';
 import {
     createPdfPageOpsWasmRunner,
     executeDesktopPageOpsRequest,
     loadPdfPageOpsWasmModule,
     loadPdfTileWasmModule,
-    resolvePdfPageOpsWasmPath,
-    resolvePdfTileWasmPath,
     type IPdfPageOpsWasmRunner,
 } from '@node-runtime/pdfPageOpsWasmRunner';
 import {readExpectedDesktopWasmSha256} from '@node-runtime/verifiedWasmLoader';

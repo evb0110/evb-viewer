@@ -40,12 +40,10 @@ import {
     isBoundedDesktopEnginePlainData,
     type IDesktopEngineLaneStartDescriptor,
 } from '@electron/utils/desktopEngineHostProtocol';
+import {getDesktopPageOpsWriteTarget, PdfPageOpsNativeError, type IDesktopPageOpsHostOptions} from '@node-runtime/pdfPageOpsHost';
 import {
     executeDesktopPageOpsRequest,
-    getDesktopPageOpsWriteTarget,
     PDF_PAGE_DISPLAY_LIST_MAX_RESPONSE_BYTES,
-    PdfPageOpsNativeError,
-    type IDesktopPageOpsHostOptions,
     type IHostIoContext,
     type IPdfPageOpsWasmRunner,
 } from '@node-runtime/pdfPageOpsWasmRunner';

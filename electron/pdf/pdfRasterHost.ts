@@ -45,7 +45,7 @@ import {
 import {computePnmByteLength, parsePnmHeader, type IPnmHeaderInfo} from '@ocr-core/ppmRaster';
 import {normalizePdfPageRotation, resolvePdfRasterDimensions} from '@pdf-core/popplerPageGeometry';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {resolvePdfTileWasmPath} from '@node-runtime/pdfPageOpsWasmRunner';
+import {resolvePdfTileWasmPath} from '@node-runtime/pdfPageOpsHost';
 import {PdfDerivedViewError, type IPdfDerivedView} from '@electron/pdf/pdfDerivedView';
 import {
     getActiveJobBrokerLease,

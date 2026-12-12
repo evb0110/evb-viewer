@@ -26,7 +26,7 @@ import {
     type TPdfRasterChannels,
     type TPdfRasterIntent,
 } from '@contracts/pdfRasterJob';
-import {resolvePdfTileWasmPath} from '@node-runtime/pdfPageOpsWasmRunner';
+import {resolvePdfTileWasmPath} from '@node-runtime/pdfPageOpsHost';
 import {readExpectedDesktopWasmSha256, type TDesktopWasmRole} from '@node-runtime/verifiedWasmLoader';
 import {EARLY_PRINT_RECIPE_REVISION} from '@ocr-core/earlyPrintReading';
 import {

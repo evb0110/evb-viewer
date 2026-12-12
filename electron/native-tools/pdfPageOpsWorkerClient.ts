@@ -33,7 +33,7 @@ import {
     PdfPageOpsNativeError,
     type IDesktopPageOpsAppendExtents,
     type IDesktopPageOpsHostOptions,
-} from '@node-runtime/pdfPageOpsWasmRunner';
+} from '@node-runtime/pdfPageOpsHost';
 import {readExtentWitness, sameExtentWitness, type IExtentSegment} from '@node-runtime/pdfAppendExtents';
 import {isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
 import {registerCommandCancelHandler} from '@electron/native-tools/commandCancellationScope';

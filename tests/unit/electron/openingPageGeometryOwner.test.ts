@@ -13,7 +13,7 @@ import {
 } from '@electron/file-access/documentStore';
 import {mainJobBroker} from '@electron/resources/jobBroker';
 import {readingViewSourceOf} from '@electron/recentReadingViews';
-import {PdfPageOpsNativeError} from '@node-runtime/pdfPageOpsWasmRunner';
+import {PdfPageOpsNativeError} from '@node-runtime/pdfPageOpsHost';
 import type * as TAppTempDir from '@electron/utils/appTempDir';
 import type * as TRecentReadingViews from '@electron/recentReadingViews';
 

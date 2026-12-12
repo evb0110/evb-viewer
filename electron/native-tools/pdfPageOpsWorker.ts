@@ -13,14 +13,12 @@ import {
 } from '@contracts/desktopPdfPageOps';
 import {PDF_VIEWER_DATA_MAX_JSON_BYTES} from '@contracts/pdfViewerData';
 import {AppendExtentUnsupportedError} from '@node-runtime/pdfAppendExtents';
+import {PdfPageOpsNativeError, type IDesktopPageOpsAppendOutcome, type IDesktopPageOpsHostOptions} from '@node-runtime/pdfPageOpsHost';
 import {
     createPdfPageOpsWasmRunner,
     executeDesktopPageOpsDecodePageImageStaged,
     executeDesktopPageOpsRequest,
     loadPdfTileWasmModule,
-    PdfPageOpsNativeError,
-    type IDesktopPageOpsAppendOutcome,
-    type IDesktopPageOpsHostOptions,
     type IPdfPageOpsWasmRunner,
 } from '@node-runtime/pdfPageOpsWasmRunner';
 import type {TQpdfCommand} from '@pdf-core/qpdfCommands';

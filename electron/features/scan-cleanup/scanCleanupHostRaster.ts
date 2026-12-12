@@ -16,7 +16,7 @@ import {hasNativeErrorCode, type TNativeErrorCode} from '@contracts/nativeErrors
 import {isErrnoException, isRecord} from '@contracts/runtimeGuards';
 import {SCAN_CLEANUP_MAX_BILEVEL_PIXELS, SCAN_CLEANUP_MAX_DIMENSION_PX} from '@contracts/scan-cleanup/inputLimits';
 import {normalizePdfPageRotation, normalizePdfUserUnit, resolvePdfRasterDimensions} from '@pdf-core/popplerPageGeometry';
-import {resolvePdfTileWasmPath} from '@node-runtime/pdfPageOpsWasmRunner';
+import {resolvePdfTileWasmPath} from '@node-runtime/pdfPageOpsHost';
 import {readExpectedDesktopWasmSha256, type TDesktopWasmRole} from '@node-runtime/verifiedWasmLoader';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public';
 import {runDesktopPageOpsWasm, type TRunDesktopPageOps} from '@electron/native-tools/pdfPageOpsWorkerClient';

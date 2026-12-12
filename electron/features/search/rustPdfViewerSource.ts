@@ -17,13 +17,11 @@ import {
 } from '@contracts/pdfViewerData';
 import {abortErrorFromSignal} from '@electron/utils/abort';
 import type {IAppendExtentChain} from '@node-runtime/pdfAppendExtents';
+import {assertPdfViewerDataMatchesQuery, PdfPageOpsNativeError, resolvePdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsHost';
 import {
-    assertPdfViewerDataMatchesQuery,
     createPdfPageOpsWasmRunner,
     executeDesktopPageOpsRequest,
     loadPdfPageOpsWasmModule,
-    PdfPageOpsNativeError,
-    resolvePdfPageOpsWasmPath,
     type IHostIoContext,
     type IPdfPageOpsWasmRunner,
 } from '@node-runtime/pdfPageOpsWasmRunner';

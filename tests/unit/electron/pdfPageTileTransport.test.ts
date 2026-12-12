@@ -42,15 +42,17 @@ import {
     type IDesktopEngineLaneStartDescriptor,
 } from '@electron/utils/desktopEngineHostProtocol';
 import {
-    executeDesktopPageOpsDecodePageImageStaged,
-    executeDesktopPageOpsRequest,
     getDesktopPageOpsWriteTarget,
-    loadPdfTileWasmModule,
     PDF_TILE_WASM_FILE_NAME,
-    PDF_VIEWER_SLICE_MAX_RESPONSE_BYTES,
     PdfPageOpsNativeError,
     resolvePdfTileWasmPath,
     type IDesktopPageOpsHostOptions,
+} from '@node-runtime/pdfPageOpsHost';
+import {
+    executeDesktopPageOpsDecodePageImageStaged,
+    executeDesktopPageOpsRequest,
+    loadPdfTileWasmModule,
+    PDF_VIEWER_SLICE_MAX_RESPONSE_BYTES,
     type IHostIoContext,
     type IPdfPageOpsWasmRunner,
 } from '@node-runtime/pdfPageOpsWasmRunner';

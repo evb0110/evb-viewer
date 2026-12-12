@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {hasNativeErrorCode} from '@contracts/nativeErrors';
-import {readPdfPageOpsWasmIdentity, resolvePdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsWasmRunner';
+import {readPdfPageOpsWasmIdentity, resolvePdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsHost';
 import {
     probeDesktopPageOpsRasterCapabilities,
     runDesktopPageOpsWasm,

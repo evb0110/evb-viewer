@@ -1,7 +1,7 @@
 import {getUnprovenNativeTerminationDetail} from '@contracts/nativeErrors';
 import {stat} from 'node:fs/promises';
 import {runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {isPdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsWasmRunner';
+import {isPdfPageOpsWasmPath} from '@node-runtime/pdfPageOpsHost';
 import {isAbortError} from '@electron/utils/abort';
 import {getErrorMessage} from '@electron/utils/error';
 import {hasNativeErrorCode, type TNativeErrorCode} from '@contracts/nativeErrors';

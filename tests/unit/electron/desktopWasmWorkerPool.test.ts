@@ -1,6 +1,6 @@
 import {wasmJobTelemetryRing} from '@wasm-runtime/wasmJobTelemetry';
 import type {TDesktopPageOpsRequest} from '@contracts/desktopPdfPageOps';
-import type {IDesktopPageOpsHostOptions} from '@node-runtime/pdfPageOpsWasmRunner';
+import type {IDesktopPageOpsHostOptions} from '@node-runtime/pdfPageOpsHost';
 import {EventEmitter} from 'node:events';
 import type * as TFsModule from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
@@ -484,7 +484,7 @@ describe('WASM worker JobBroker admission and settlement', () => {
         const {mkdir, mkdtemp, rm, stat, writeFile} = await import('node:fs/promises');
         const {tmpdir} = await import('node:os');
         const {join} = await import('node:path');
-        const {getCloneStagingDirPath} = await import('@node-runtime/pdfPageOpsWasmRunner');
+        const {getCloneStagingDirPath} = await import('@node-runtime/pdfPageOpsHost');
         const {runDesktopPageOpsWasm} = await import('@electron/native-tools/pdfPageOpsWorkerClient');
         const tempDir = await mkdtemp(join(tmpdir(), 'evb-clone-rollback-'));
         try {
