@@ -484,7 +484,7 @@ fn annotation_parse_base<S: ByteSource>(
     len: u64,
     indexes: Option<&BTreeSet<u32>>,
 ) -> Result<IncrementalDocument> {
-    let mut source = SourcePdf::open(source, len)?;
+    let mut source = SourcePdf::open_for_annotations(source, len, indexes)?;
     let mut incremental = source.take_append_base()?;
     if let Some(indexes) = indexes {
         incremental.located_pages = Some(LocatedPages::resolve(&incremental, indexes)?);

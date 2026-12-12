@@ -130,25 +130,53 @@ function recordAnnotationPage(id: string | null | undefined, pageNumber: number)
     }
 }
 
+watch(
+    [() => annotationComments, () => documentAnnotations?.entities.value],
+    ([comments, entities]) => {
+        for (const comment of comments ?? []) {
+            const page = Math.floor(comment.pageNumber);
+            recordAnnotationPage(comment.annotationId, page);
+            recordAnnotationPage(comment.appAnnotationId, page);
+            recordAnnotationPage(comment.id, page);
+        }
+        for (const entity of entities ?? []) {
+            const page = entity.pageIndex + 1;
+            recordAnnotationPage(entity.identity.id, page);
+            if (entity.identity.pdfRef) {
+                recordAnnotationPage(entity.identity.pdfRef, page);
+            }
+        }
+    },
+    {immediate: true, flush: 'sync'},
+);
+
 const hiddenAnnotationSignatures = computed(() => {
+    const entityPageById = new Map<string, number>();
     for (const comment of annotationComments ?? []) {
         const page = Math.floor(comment.pageNumber);
-        recordAnnotationPage(comment.annotationId, page);
-        recordAnnotationPage(comment.appAnnotationId, page);
-        recordAnnotationPage(comment.id, page);
+        if (!Number.isInteger(page) || page < 1) {
+            continue;
+        }
+        for (const rawId of [comment.annotationId, comment.appAnnotationId, comment.id]) {
+            if (!rawId) {
+                continue;
+            }
+            entityPageById.set(rawId, page);
+            const normalized = normalizePdfAnnotationId(rawId);
+            if (normalized) {
+                entityPageById.set(normalized, page);
+            }
+        }
     }
-    const entityPageById = new Map<string, number>();
     for (const entity of documentAnnotations?.entities.value ?? []) {
         const page = entity.pageIndex + 1;
         entityPageById.set(entity.identity.id, page);
-        recordAnnotationPage(entity.identity.id, page);
         const normalizedId = normalizePdfAnnotationId(entity.identity.id);
         if (normalizedId) {
             entityPageById.set(normalizedId, page);
         }
         if (entity.identity.pdfRef) {
             entityPageById.set(entity.identity.pdfRef, page);
-            recordAnnotationPage(entity.identity.pdfRef, page);
             const normalizedRef = normalizePdfAnnotationId(entity.identity.pdfRef);
             if (normalizedRef) {
                 entityPageById.set(normalizedRef, page);

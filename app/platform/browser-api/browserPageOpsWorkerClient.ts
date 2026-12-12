@@ -1,3 +1,4 @@
+import {browserWasmPath} from '@app/platform/browser/browserWasmAssets';
 import {createWasmIdentityObserver} from '@app/platform/browser/wasmEngineIdentity';
 import type {
     IBrowserPageOpsWorkerRequest,
@@ -6,8 +7,13 @@ import type {
     TBrowserPageOpsWorkerRequest,
     TBrowserPageOpsWorkerRequestType,
 } from '@contracts/browserPageOpsWorker';
-import {BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS, isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
+import {
+    BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA,
+    BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS,
+    isBrowserPageOpsWasmFailure,
+} from '@contracts/browserPageOpsWorker';
 import {isMatchingPdfViewerDataResult, type TPdfViewerData} from '@contracts/pdfViewerData';
+import {isRecord} from '@contracts/runtimeGuards';
 import {toTransferableUint8Array} from '@app/platform/browser/toTransferableUint8Array';
 import {PDF_PAGE_OPS_WASM_PATH} from '@app/platform/browser/pdfPageEngine';
 import {stopPrefetchingBrowserPdfOpenEngines} from '@app/platform/browser-api/warmBrowserPdfOpenEngines';
@@ -29,7 +35,8 @@ import {isAbortError} from '@contracts/isAbortError';
 import {WasmJob} from '@wasm-runtime/wasmJobTelemetry';
 import * as v from 'valibot';
 
-const BROWSER_PAGE_OPS_WORKER_IDLE_TTL_MS = 15_000;
+const BROWSER_PAGE_OPS_WORKER_IDLE_TTL_MS = 60_000;
+const VIEWER_WARM_CANCEL_DRAIN_TIMEOUT_MS = 200;
 // Desktop gives its native page tools two minutes (qpdf, native crop and
 // mutation saves). The browser engine is that tool built for one wasm32
 // thread and cannot report progress, and its parse time grows with its input,
@@ -37,6 +44,97 @@ const BROWSER_PAGE_OPS_WORKER_IDLE_TTL_MS = 15_000;
 const DESKTOP_NATIVE_PAGE_OP_TIMEOUT_MS = 2 * 60 * 1000;
 const ENGINE_DEADLINE_MS_PER_MIB = 1000;
 const WORKER_INPUT_COPY_CHUNK_BYTES = 512 * 1024;
+
+function isShortViewerOperation(type: TBrowserPageOpsWorkerRequestType): boolean {
+    return type === 'readViewerData' || type === 'readPageDisplayList' || type === 'decodePageImage';
+}
+
+function isZeroCopyBlobRequest(type: TBrowserPageOpsWorkerRequestType, payload: object): boolean {
+    return (
+        type === 'textBoxAppearance' || type === 'pageStructure' || ('source' in payload && Reflect.get(payload, 'source') instanceof Blob)
+    );
+}
+
+/**
+ * O(1) main-thread structural envelope check for large trusted worker-validated
+ * viewer responses (`readPageDisplayList`, `readViewerData`, `decodePageImage`).
+ * Full schema validation runs at the untrusted WASM boundary inside the worker.
+ */
+function validateTrustedViewerWorkerResult<K extends 'readPageDisplayList' | 'readViewerData' | 'decodePageImage'>(
+    type: K,
+    payload: IBrowserPageOpsWorkerRequestMap[K],
+    value: unknown,
+): value is IBrowserPageOpsWorkerResultMap[K] {
+    if (!isRecord(value)) {
+        return false;
+    }
+    if (value.status === 'failed') {
+        return v.safeParse(BROWSER_PAGE_OPS_WASM_FAILURE_SCHEMA, value, {abortEarly: true}).success;
+    }
+    if (type === 'readPageDisplayList') {
+        const keys = Object.keys(value);
+        return keys.length === 1 && keys[0] === 'commands' && (value.commands === null || Array.isArray(value.commands));
+    }
+    if (type === 'decodePageImage') {
+        const keys = Object.keys(value);
+        if (keys.length !== 1 || keys[0] !== 'pixels') {
+            return false;
+        }
+        const pixels = value.pixels;
+        return pixels === null || (pixels instanceof Uint8Array && pixels.byteLength > 0 && pixels.byteLength % 4 === 0);
+    }
+    const kind = value.kind;
+    if (typeof kind !== 'string') {
+        return false;
+    }
+    if (kind === 'unsupported') {
+        return Object.keys(value).length === 1;
+    }
+    if (!isMatchingPdfViewerDataResult((payload as IBrowserPageOpsWorkerRequestMap['readViewerData']).query, value as TPdfViewerData)) {
+        return false;
+    }
+    switch (kind) {
+        case 'document':
+            return typeof value.numPages === 'number';
+        case 'page':
+            return typeof value.pageNumber === 'number' && Array.isArray(value.view);
+        case 'text':
+            return Array.isArray(value.items);
+        case 'annotations':
+            return Array.isArray(value.annotations);
+        case 'structTree':
+            return 'tree' in value;
+        case 'labels':
+            return 'labels' in value;
+        case 'outline':
+            return Array.isArray(value.outline);
+        case 'destinations':
+            return 'destinations' in value;
+        case 'namedDestination':
+            return 'destination' in value;
+        default:
+            return false;
+    }
+}
+
+const blobSourceKeys = new WeakMap<Blob, string>();
+let nextBlobSourceKeySeq = 1;
+
+function resolveViewerSourceKey(payload: object, explicitSourceKey?: string): string | undefined {
+    if (explicitSourceKey) {
+        return explicitSourceKey;
+    }
+    const source = 'source' in payload ? Reflect.get(payload, 'source') : undefined;
+    if (!(source instanceof Blob)) {
+        return undefined;
+    }
+    let key = blobSourceKeys.get(source);
+    if (key === undefined) {
+        key = `blob:${String(nextBlobSourceKeySeq++)}`;
+        blobSourceKeys.set(source, key);
+    }
+    return key;
+}
 
 export {BrowserPageOpsWorkerUnavailableError} from '@app/platform/browser-api/browserPageOpsWorkerUnavailableError';
 
@@ -176,10 +274,51 @@ function removeWorkerFromScanCleanupSessions(worker: Worker) {
     }
 }
 
+const ocrVisibilitySessionHolders = new Map<number, Set<Worker>>();
+const ocrVisibilitySessionWorkerClients = new WeakMap<Worker, BrowserWorkerClient<IPendingBrowserWorkerRequest>>();
+
+function recordOcrVisibilitySessionHolder(sessionId: number, client: BrowserWorkerClient<IPendingBrowserWorkerRequest>, worker: Worker) {
+    let holders = ocrVisibilitySessionHolders.get(sessionId);
+    if (!holders) {
+        holders = new Set();
+        ocrVisibilitySessionHolders.set(sessionId, holders);
+    }
+    holders.add(worker);
+    ocrVisibilitySessionWorkerClients.set(worker, client);
+}
+
+function removeWorkerFromSessions(worker: Worker) {
+    removeWorkerFromScanCleanupSessions(worker);
+    for (const [sessionId, holders] of ocrVisibilitySessionHolders) {
+        holders.delete(worker);
+        if (holders.size === 0) {
+            ocrVisibilitySessionHolders.delete(sessionId);
+        }
+    }
+}
+
+/** Closes one job-scoped Rust `OcrTextVisibilitySession` on every worker holding it. */
+export function closeBrowserOcrVisibilitySession(sessionId: number) {
+    const holders = ocrVisibilitySessionHolders.get(sessionId);
+    ocrVisibilitySessionHolders.delete(sessionId);
+    if (!holders) {
+        return;
+    }
+    for (const worker of holders) {
+        const client = ocrVisibilitySessionWorkerClients.get(worker);
+        if (client && client.getCurrentWorker() === worker) {
+            if (client.affinityKey === `ocr-visibility-session:${String(sessionId)}`) {
+                client.affinityKey = null;
+            }
+            client.postControlMessage({type: 'closeOcrVisibilitySession', sessionId});
+        }
+    }
+}
+
 function createBrowserPageOpsWorkerClient() {
     return new BrowserWorkerClient<IPendingBrowserWorkerRequest>({
         idleTtlMs: BROWSER_PAGE_OPS_WORKER_IDLE_TTL_MS,
-        preloadWasmPaths: () => [PDF_PAGE_OPS_WASM_PATH],
+        preloadWasmPaths: () => [PDF_PAGE_OPS_WASM_PATH, browserWasmPath('evb-pdf-tile.wasm')],
         createWorker: () => {
             try {
                 // The worker downloads the engine itself, so a download started ahead of an open gives it the network.
@@ -194,7 +333,7 @@ function createBrowserPageOpsWorkerClient() {
                 new BrowserPageOpsWorkerUnavailableError(event.error instanceof Error ? event.error.message : event.message),
             ),
         handleMessage: settleBrowserWorkerResult,
-        onWorkerReset: removeWorkerFromScanCleanupSessions,
+        onWorkerReset: removeWorkerFromSessions,
     });
 }
 
@@ -213,6 +352,7 @@ async function runAdmittedPageOperation<TResult>(
     affinityKey?: string,
     admissionPriority: TBrowserHeavyWorkerPriority = 'interactive',
     preferWorker?: (worker: Worker) => boolean,
+    keepWarmOnCancel = false,
 ) {
     if (signal?.aborted) {
         throw abortErrorFromSignal(signal);
@@ -246,6 +386,8 @@ async function runAdmittedPageOperation<TResult>(
                     {
                         ...(affinityKey === undefined ? {} : {affinityKey}),
                         ...(preferWorker === undefined ? {} : {preferWorker}),
+                        ...(keepWarmOnCancel ? {keepWarmOnCancel: true, drainTimeoutMs: VIEWER_WARM_CANCEL_DRAIN_TIMEOUT_MS} : {}),
+                        terminateDrainingWhenFull: true,
                     },
                 );
             } finally {
@@ -273,6 +415,12 @@ export interface IRunBrowserPageOpsWorkerRequestOptions {
     transferInput?: boolean;
     /** signal is the unique lifetime of one multi-region render. */
     multiRegion?: boolean;
+    /** Soft worker affinity key (e.g. revision + page) to route follow-up requests to the warm worker. */
+    affinityKey?: string;
+    /** Stable revision/source key used inside the worker for persistent block cache, viewer session, and tile LRU. */
+    sourceKey?: string;
+    /** Job-scoped OCR text-visibility session ID cached inside the worker's page-ops engine. */
+    ocrVisibilitySessionId?: number;
 }
 
 function abortErrorFromSignal(signal: AbortSignal) {
@@ -290,16 +438,22 @@ async function runBrowserPageOpsWorkerRequestWithClient<K extends TBrowserPageOp
     requestId: number,
     type: K,
     payload: IBrowserPageOpsWorkerRequestMap[K],
-    options: Pick<IPageOpsJobOptions, 'signal' | 'timeoutMs' | 'onEngineIdentity' | 'job' | 'tileRenderId'> & {
+    options: Pick<
+        IPageOpsJobOptions,
+        'signal' | 'timeoutMs' | 'onEngineIdentity' | 'job' | 'tileRenderId' | 'sourceKey' | 'ocrVisibilitySessionId'
+    > & {
         preserveInputOwnership?: boolean;
     } = {},
 ): Promise<IBrowserPageOpsWorkerResultMap[K]> {
+    const resolvedSourceKey = isShortViewerOperation(type) ? resolveViewerSourceKey(payload, options.sourceKey) : options.sourceKey;
     const request = {
         id: requestId,
         type,
         payload,
         ...(options.tileRenderId ? {tileRenderId: options.tileRenderId} : {}),
         ...(options.onEngineIdentity ? {requireEngineIdentity: true} : {}),
+        ...(resolvedSourceKey ? {sourceKey: resolvedSourceKey} : {}),
+        ...(options.ocrVisibilitySessionId !== undefined ? {ocrVisibilitySessionId: options.ocrVisibilitySessionId} : {}),
     } as IBrowserPageOpsWorkerRequest<K>;
 
     if (options.signal?.aborted) {
@@ -308,6 +462,7 @@ async function runBrowserPageOpsWorkerRequestWithClient<K extends TBrowserPageOp
     const {job} = options;
     job?.end('queueMs');
     const worker = client.getWorker();
+    const keepWarmOnCancel = isShortViewerOperation(type);
 
     const deadlineMs = options.timeoutMs ?? getEngineDeadlineMs(payload, options.signal);
     return new Promise<IBrowserPageOpsWorkerResultMap[K]>((resolve, reject) => {
@@ -336,18 +491,16 @@ async function runBrowserPageOpsWorkerRequestWithClient<K extends TBrowserPageOp
                     if (settled) {
                         return false;
                     }
+                    if (type === 'readPageDisplayList' || type === 'readViewerData' || type === 'decodePageImage') {
+                        if (!validateTrustedViewerWorkerResult(type, payload as never, value)) {
+                            return false;
+                        }
+                        finish();
+                        resolve(value as IBrowserPageOpsWorkerResultMap[K]);
+                        return true;
+                    }
                     const decoded = v.safeParse(BROWSER_PAGE_OPS_WORKER_RESULT_SCHEMAS[type], value, {abortEarly: true});
                     if (!decoded.success) {
-                        return false;
-                    }
-                    if (
-                        type === 'readViewerData' &&
-                        !isBrowserPageOpsWasmFailure(decoded.output) &&
-                        !isMatchingPdfViewerDataResult(
-                            (payload as IBrowserPageOpsWorkerRequestMap['readViewerData']).query,
-                            decoded.output as TPdfViewerData,
-                        )
-                    ) {
                         return false;
                     }
                     finish();
@@ -368,7 +521,12 @@ async function runBrowserPageOpsWorkerRequestWithClient<K extends TBrowserPageOp
         );
 
         if (options.signal) {
-            const handleAbort = () => client.cancelPendingRequest(request.id, abortErrorFromSignal(options.signal!), {resetWorker: true});
+            const handleAbort = () =>
+                client.cancelPendingRequest(
+                    request.id,
+                    abortErrorFromSignal(options.signal!),
+                    keepWarmOnCancel ? {keepWarm: true, drainTimeoutMs: VIEWER_WARM_CANCEL_DRAIN_TIMEOUT_MS} : {resetWorker: true},
+                );
             options.signal.addEventListener('abort', handleAbort, {once: true});
             removeAbortListener = () => options.signal?.removeEventListener('abort', handleAbort);
             if (options.signal.aborted) {
@@ -594,23 +752,38 @@ function runAdmittedBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerR
             ? (payload as IBrowserPageOpsWorkerRequestMap['renderScanCleanupRaster' | 'extractMrcDecoded']).sessionId
             : undefined);
     const openSessionKey = sessionId === undefined ? undefined : scanCleanupSessionKey(sessionId);
+    const ocrSessionId = type === 'ocrTextVisibility' ? options.ocrVisibilitySessionId : undefined;
+    const effectiveAffinityKey =
+        openSessionKey ??
+        (ocrSessionId !== undefined ? `ocr-visibility-session:${String(ocrSessionId)}` : undefined) ??
+        options.affinityKey;
     const tileSignal = type === 'decodePageImage' && options.multiRegion ? signal : undefined;
     const preferredTileWorker = tileSignal && tileRenders.get(tileSignal)?.worker;
     const preferWorker = preferredTileWorker
         ? (worker: Worker) => worker === preferredTileWorker
-        : openSessionKey === undefined
-          ? undefined
-          : (worker: Worker) => {
+        : openSessionKey !== undefined
+          ? (worker: Worker) => {
                 const holders = scanCleanupSessionHolders.get(openSessionKey);
                 return holders !== undefined && holders.has(worker);
-            };
+            }
+          : ocrSessionId !== undefined
+            ? (worker: Worker) => {
+                  const holders = ocrVisibilitySessionHolders.get(ocrSessionId);
+                  return holders !== undefined && holders.has(worker);
+              }
+            : undefined;
     return runAdmittedPageOperation(
         signal,
         async (client, requestId, yieldAdmitted) => {
             if (isCpuPageOperation(type)) {
-                // Worker startup and the ownership-preserving copy must not extend
-                // the input event's task. Use the same scheduler as the fallback.
-                await yieldAdmitted();
+                // Worker startup and ownership-preserving Uint8Array copies must not
+                // extend the input event's task. Skip redundant yields for O(1)
+                // Blob-backed requests when a worker is already warm.
+                const needsWorkerStart = !client.hasWorker();
+                const needsInputCopy = !isZeroCopyBlobRequest(type, payload);
+                if (needsWorkerStart || needsInputCopy) {
+                    await yieldAdmitted();
+                }
                 try {
                     client.getWorker();
                 } catch (error) {
@@ -619,10 +792,15 @@ function runAdmittedBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerR
                     }
                     return runBrowserPageOpsWithoutWorker(type, payload, yieldAdmitted, options);
                 }
-                await yieldAdmitted();
+                if (needsInputCopy) {
+                    await yieldAdmitted();
+                }
             }
             if (openSessionKey !== undefined) {
                 recordScanCleanupSessionHolder(openSessionKey, client, client.getWorker());
+            }
+            if (ocrSessionId !== undefined) {
+                recordOcrVisibilitySessionHolder(ocrSessionId, client, client.getWorker());
             }
             if (tileSignal) {
                 const {source, request} = payload as IBrowserPageOpsWorkerRequestMap['decodePageImage'];
@@ -635,9 +813,10 @@ function runAdmittedBrowserPageOpsWorkerRequest<K extends TBrowserPageOpsWorkerR
                 preserveInputOwnership: !options.transferInput,
             });
         },
-        openSessionKey,
+        effectiveAffinityKey,
         options.admissionPriority ?? 'interactive',
         preferWorker,
+        isShortViewerOperation(type),
     );
 }
 

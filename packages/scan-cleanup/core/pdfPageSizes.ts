@@ -332,11 +332,324 @@ export async function* readPdfPageSizeChunks(pdfPath: string, options: IReadPdfP
     }
 }
 
+interface IPdfPageSizeSidecarChunkIndexEntry {
+    chunkIndex: number;
+    firstPageNumber: number;
+    pageCountInChunk: number;
+    byteOffset: number;
+    byteLength: number;
+}
+
+interface IPreparedPdfPageSizeSidecar {
+    outputPath: string;
+    header: IPdfPageSizeSidecarHeader;
+    firstChunkByteOffset: number;
+}
+
+async function readPdfPageSizeSidecarHeader(
+    sidecarPath: string,
+    signal?: AbortSignal,
+): Promise<{header: IPdfPageSizeSidecarHeader; firstChunkByteOffset: number}> {
+    if (signal?.aborted) {
+        throw signal.reason instanceof Error ? signal.reason : new Error('Page-size read aborted');
+    }
+    const stream = createReadStream(sidecarPath, {highWaterMark: PDF_PAGE_SIZE_SIDECAR_READ_WINDOW_BYTES});
+    const onAbort = () => {
+        stream.destroy(signal?.reason instanceof Error ? signal.reason : new Error('Page-size read aborted'));
+    };
+    signal?.addEventListener('abort', onAbort, {once: true});
+    let pending: Buffer = Buffer.alloc(0);
+    try {
+        for await (const rawChunk of stream) {
+            if (signal?.aborted) {
+                throw signal.reason instanceof Error ? signal.reason : new Error('Page-size read aborted');
+            }
+            const chunk = Buffer.from(rawChunk as Uint8Array);
+            if (chunk.length > PDF_PAGE_SIZE_SIDECAR_READ_WINDOW_BYTES) {
+                throw new RangeError('Page-size sidecar read window exceeded its bound');
+            }
+            pending = pending.length === 0 ? chunk : Buffer.concat([pending, chunk]);
+            const newlineIndex = pending.indexOf(0x0a);
+            if (newlineIndex >= 0) {
+                const line = pending.subarray(0, newlineIndex + 1);
+                if (line.length > PDF_PAGE_SIZE_SIDECAR_MAX_LINE_BYTES) {
+                    throw new RangeError('Page-size sidecar line exceeds the 4 MiB bound');
+                }
+                const payload = parseJsonLine(line, 'page-size sidecar header');
+                return {
+                    header: parsePdfPageSizeSidecarHeader(payload),
+                    firstChunkByteOffset: line.length,
+                };
+            }
+            if (pending.length > PDF_PAGE_SIZE_SIDECAR_MAX_LINE_BYTES) {
+                throw new RangeError('Page-size sidecar line exceeds the 4 MiB bound');
+            }
+        }
+        if (pending.length !== 0) {
+            throw new Error('evb-pdf-page-ops page-size sidecar ended with an unterminated line');
+        }
+        throw new Error('evb-pdf-page-ops page-size sidecar returned no header');
+    } finally {
+        signal?.removeEventListener('abort', onAbort);
+        stream.destroy();
+    }
+}
+
+async function* readPdfPageSizeSidecarChunksFromOffset(
+    sidecarPath: string,
+    header: IPdfPageSizeSidecarHeader,
+    startByteOffset: number,
+    initialChunkIndex: number,
+    initialPageNumber: number,
+    signal?: AbortSignal,
+): AsyncGenerator<IPdfPageSizeChunk> {
+    if (signal?.aborted) {
+        throw signal.reason instanceof Error ? signal.reason : new Error('Page-size read aborted');
+    }
+    const stream = createReadStream(sidecarPath, {
+        start: startByteOffset,
+        highWaterMark: PDF_PAGE_SIZE_SIDECAR_READ_WINDOW_BYTES,
+    });
+    const onAbort = () => {
+        stream.destroy(signal?.reason instanceof Error ? signal.reason : new Error('Page-size read aborted'));
+    };
+    signal?.addEventListener('abort', onAbort, {once: true});
+    let pending: Buffer = Buffer.alloc(0);
+    let offset = BigInt(startByteOffset);
+    let expectedChunkIndex = initialChunkIndex;
+    let expectedPageNumber = initialPageNumber;
+    try {
+        for await (const rawChunk of stream) {
+            if (signal?.aborted) {
+                throw signal.reason instanceof Error ? signal.reason : new Error('Page-size read aborted');
+            }
+            const chunk = Buffer.from(rawChunk as Uint8Array);
+            if (chunk.length > PDF_PAGE_SIZE_SIDECAR_READ_WINDOW_BYTES) {
+                throw new RangeError('Page-size sidecar read window exceeded its bound');
+            }
+            pending = pending.length === 0 ? chunk : Buffer.concat([pending, chunk]);
+            let newlineIndex = pending.indexOf(0x0a);
+            while (newlineIndex >= 0) {
+                if (signal?.aborted) {
+                    throw signal.reason instanceof Error ? signal.reason : new Error('Page-size read aborted');
+                }
+                const line = pending.subarray(0, newlineIndex + 1);
+                pending = pending.subarray(newlineIndex + 1);
+                if (line.length > PDF_PAGE_SIZE_SIDECAR_MAX_LINE_BYTES) {
+                    throw new RangeError('Page-size sidecar line exceeds the 4 MiB bound');
+                }
+                const lineOffset = offset;
+                offset = checkedU64Add(offset, line.length, 'page-size sidecar offset');
+                const payload = parseJsonLine(line, 'page-size sidecar chunk');
+                const pageChunk = parsePdfPageSizeSidecarChunk(
+                    payload,
+                    header,
+                    expectedChunkIndex,
+                    expectedPageNumber,
+                    lineOffset,
+                    line.length,
+                );
+                expectedChunkIndex += 1;
+                expectedPageNumber += pageChunk.pages.length;
+                yield pageChunk;
+                newlineIndex = pending.indexOf(0x0a);
+            }
+            if (newlineIndex < 0 && pending.length > PDF_PAGE_SIZE_SIDECAR_MAX_LINE_BYTES) {
+                throw new RangeError('Page-size sidecar line exceeds the 4 MiB bound');
+            }
+        }
+        if (pending.length !== 0) {
+            throw new Error('evb-pdf-page-ops page-size sidecar ended with an unterminated line');
+        }
+        if (expectedPageNumber - 1 !== header.pageCount) {
+            throw invalidPageNumbering(
+                `page-size sidecar declared ${String(header.pageCount)} pages but returned ${String(expectedPageNumber - 1)}`,
+            );
+        }
+    } finally {
+        signal?.removeEventListener('abort', onAbort);
+        stream.destroy();
+    }
+}
+
+/**
+ * Owns a single lazily generated JSONL page-size sidecar shared across a
+ * `PdfPageSizeStore` and any `fork()` handles. Records each visited chunk's
+ * byte offset so subsequent `readRange()` / `getPage()` calls seek in O(1)
+ * without re-running WASM or re-reading earlier pages.
+ */
+class RetainedPdfPageSizeSidecar {
+    private refCount = 1;
+    private prepared: IPreparedPdfPageSizeSidecar | null = null;
+    private preparePromise: Promise<IPreparedPdfPageSizeSidecar> | null = null;
+    private pendingOutputPath: string | null = null;
+    private quarantined = false;
+    private readonly chunkIndex: IPdfPageSizeSidecarChunkIndexEntry[] = [];
+
+    public constructor(
+        private readonly pdfPath: string,
+        private readonly options: IReadPdfPageSizesOptions,
+    ) {}
+
+    public retain() {
+        if (this.refCount <= 0) {
+            throw new Error('Page-size store is closed');
+        }
+        this.refCount += 1;
+    }
+
+    public async release() {
+        if (this.refCount <= 0) {
+            return;
+        }
+        this.refCount -= 1;
+        if (this.refCount > 0) {
+            return;
+        }
+        if (this.preparePromise !== null) {
+            await this.preparePromise.catch(() => undefined);
+        }
+        const pathToRemove = this.prepared?.outputPath ?? this.pendingOutputPath;
+        this.prepared = null;
+        this.pendingOutputPath = null;
+        this.chunkIndex.length = 0;
+        if (pathToRemove !== null && !this.quarantined) {
+            await rm(pathToRemove, {force: true}).catch(() => undefined);
+        }
+    }
+
+    private findIndexedChunk(pageNumber: number): IPdfPageSizeSidecarChunkIndexEntry | null {
+        let low = 0;
+        let high = this.chunkIndex.length - 1;
+        while (low <= high) {
+            const mid = (low + high) >>> 1;
+            const entry = this.chunkIndex[mid]!;
+            if (pageNumber < entry.firstPageNumber) {
+                high = mid - 1;
+            } else if (pageNumber >= entry.firstPageNumber + entry.pageCountInChunk) {
+                low = mid + 1;
+            } else {
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    public hasIndexedChunkFor(pageNumber: number): boolean {
+        return this.findIndexedChunk(pageNumber) !== null;
+    }
+
+    private ensurePrepared(): Promise<IPreparedPdfPageSizeSidecar> {
+        if (this.prepared !== null) {
+            return Promise.resolve(this.prepared);
+        }
+        if (this.preparePromise !== null) {
+            return this.preparePromise;
+        }
+        const outputPath = join(this.options.tempDir, `page-sizes-${String(process.pid)}-${randomUUID()}.jsonl`);
+        this.pendingOutputPath = outputPath;
+        const promise = (async () => {
+            let failure: unknown;
+            try {
+                await this.options.runPageOps(
+                    this.options.pdfPageOpsBinary,
+                    {
+                        kind: 'pageSizes',
+                        inputPath: this.pdfPath,
+                        outputPath,
+                        ...(this.options.nativeMetadataOnly ? {metadataOnly: true} : {}),
+                    },
+                    {
+                        timeoutMs: PAGE_SIZES_TIMEOUT_MS,
+                        commandLabel: 'evb-pdf-page-ops(page-sizes)',
+                        ...(this.options.signal ? {signal: this.options.signal} : {}),
+                        ...(this.options.cancelGroup ? {cancelGroup: this.options.cancelGroup} : {}),
+                    },
+                );
+                if (this.options.signal?.aborted) {
+                    throw this.options.signal.reason instanceof Error ? this.options.signal.reason : new Error('Page-size read aborted');
+                }
+                const {header, firstChunkByteOffset} = await readPdfPageSizeSidecarHeader(outputPath, this.options.signal);
+                const ready: IPreparedPdfPageSizeSidecar = {outputPath, header, firstChunkByteOffset};
+                if (this.refCount <= 0) {
+                    if (!this.quarantined) {
+                        await rm(outputPath, {force: true}).catch(() => undefined);
+                    }
+                    this.pendingOutputPath = null;
+                    throw new Error('Page-size store is closed');
+                }
+                this.prepared = ready;
+                this.pendingOutputPath = null;
+                return ready;
+            } catch (error) {
+                failure = error;
+                if (getUnprovenNativeTerminationDetail(failure) !== undefined) {
+                    this.quarantined = true;
+                } else {
+                    await rm(outputPath, {force: true}).catch(() => undefined);
+                }
+                if (this.pendingOutputPath === outputPath) {
+                    this.pendingOutputPath = null;
+                }
+                this.preparePromise = null;
+                throw error;
+            }
+        })();
+        this.preparePromise = promise;
+        return promise;
+    }
+
+    public async *streamChunksFrom(startPageNumber: number): AsyncGenerator<IPdfPageSizeChunk> {
+        const prepared = await this.ensurePrepared();
+        if (this.refCount <= 0) {
+            throw new Error('Page-size store is closed');
+        }
+        if (startPageNumber > prepared.header.pageCount) {
+            return;
+        }
+        let startByteOffset = prepared.firstChunkByteOffset;
+        let initialChunkIndex = 0;
+        let initialPageNumber = 1;
+        if (startPageNumber > 1) {
+            const indexed = this.findIndexedChunk(startPageNumber);
+            if (indexed !== null) {
+                startByteOffset = indexed.byteOffset;
+                initialChunkIndex = indexed.chunkIndex;
+                initialPageNumber = indexed.firstPageNumber;
+            } else if (this.chunkIndex.length > 0) {
+                const last = this.chunkIndex[this.chunkIndex.length - 1]!;
+                startByteOffset = last.byteOffset + last.byteLength;
+                initialChunkIndex = last.chunkIndex + 1;
+                initialPageNumber = last.firstPageNumber + last.pageCountInChunk;
+            }
+        }
+        for await (const chunk of readPdfPageSizeSidecarChunksFromOffset(
+            prepared.outputPath,
+            prepared.header,
+            startByteOffset,
+            initialChunkIndex,
+            initialPageNumber,
+            this.options.signal,
+        )) {
+            if (chunk.chunkIndex === this.chunkIndex.length) {
+                this.chunkIndex.push({
+                    chunkIndex: chunk.chunkIndex,
+                    firstPageNumber: chunk.firstPageNumber,
+                    pageCountInChunk: chunk.pages.length,
+                    byteOffset: chunk.offset,
+                    byteLength: chunk.byteLength,
+                });
+            }
+            yield chunk;
+        }
+    }
+}
+
 export type TPdfPageSizeChunkReader = () => AsyncGenerator<IPdfPageSizeChunk>;
 
 interface IPdfPageSizeReaderCursor {
     currentChunk: IPdfPageSizeChunk | null;
-    nextChunkIndex: number;
+    nextChunkIndex: number | null;
 }
 
 /**
@@ -347,6 +660,7 @@ interface IPdfPageSizeReaderCursor {
  */
 export class PdfPageSizeStore implements IPdfPageSizeStore {
     private readonly createReader: TPdfPageSizeChunkReader;
+    private readonly retainedSidecar: RetainedPdfPageSizeSidecar | null;
     private readonly activeReaders = new Set<AsyncGenerator<IPdfPageSizeChunk>>();
     private pageReader: AsyncGenerator<IPdfPageSizeChunk> | null = null;
     private pageCursor: IPdfPageSizeReaderCursor = {
@@ -358,8 +672,9 @@ export class PdfPageSizeStore implements IPdfPageSizeStore {
     private _pageCount: number | null = null;
     private _dominantImageAnalysis: TPdfPageSizeDominantImageAnalysis | undefined;
 
-    public constructor(createReader: TPdfPageSizeChunkReader) {
+    public constructor(createReader: TPdfPageSizeChunkReader, retainedSidecar: RetainedPdfPageSizeSidecar | null = null) {
         this.createReader = createReader;
+        this.retainedSidecar = retainedSidecar;
     }
 
     public get pageCount() {
@@ -374,14 +689,18 @@ export class PdfPageSizeStore implements IPdfPageSizeStore {
         if (this.closed) {
             throw new Error('Page-size store is closed');
         }
+        if (this.retainedSidecar !== null) {
+            this.retainedSidecar.retain();
+            return new PdfPageSizeStore(this.createReader, this.retainedSidecar);
+        }
         return new PdfPageSizeStore(this.createReader);
     }
 
-    private openReader() {
+    private openReader(startPageNumber = 1) {
         if (this.closed) {
             throw new Error('Page-size store is closed');
         }
-        const reader = this.createReader();
+        const reader = this.retainedSidecar !== null ? this.retainedSidecar.streamChunksFrom(startPageNumber) : this.createReader();
         this.activeReaders.add(reader);
         return reader;
     }
@@ -404,19 +723,20 @@ export class PdfPageSizeStore implements IPdfPageSizeStore {
         }
     }
 
-    private ensurePageReader() {
+    private ensurePageReader(startPageNumber: number) {
         if (this.pageReader === null) {
-            this.pageReader = this.openReader();
+            const seekStart = this.retainedSidecar !== null ? startPageNumber : 1;
+            this.pageReader = this.openReader(seekStart);
             this.pageCursor = {
                 currentChunk: null,
-                nextChunkIndex: 0,
+                nextChunkIndex: seekStart > 1 ? null : 0,
             };
         }
         return this.pageReader;
     }
 
-    private validateChunk(chunk: IPdfPageSizeChunk, expectedChunkIndex: number) {
-        if (chunk.chunkIndex !== expectedChunkIndex) {
+    private validateChunk(chunk: IPdfPageSizeChunk, expectedChunkIndex: number | null) {
+        if (expectedChunkIndex !== null && chunk.chunkIndex !== expectedChunkIndex) {
             throw new Error(`Page-size source returned chunk ${String(chunk.chunkIndex)} after ${String(expectedChunkIndex)}`);
         }
         if (this._pageCount === null) {
@@ -459,14 +779,14 @@ export class PdfPageSizeStore implements IPdfPageSizeStore {
         while (cursor.currentChunk === null || pageNumber >= cursor.currentChunk.firstPageNumber + cursor.currentChunk.pages.length) {
             const result = await reader.next();
             if (result.done) {
-                if (this._pageCount === null) {
+                if (this._pageCount === null && this.retainedSidecar === null) {
                     throw new Error('Page-size source returned no chunks');
                 }
                 throw new RangeError(`Page-size source has no geometry for page ${String(pageNumber)}`);
             }
             const chunk = result.value;
             this.validateChunk(chunk, cursor.nextChunkIndex);
-            cursor.nextChunkIndex += 1;
+            cursor.nextChunkIndex = chunk.chunkIndex + 1;
             cursor.currentChunk = chunk;
         }
         const page = cursor.currentChunk.pages[pageNumber - cursor.currentChunk.firstPageNumber];
@@ -504,10 +824,16 @@ export class PdfPageSizeStore implements IPdfPageSizeStore {
             if (this.closed) {
                 throw new Error('Page-size store is closed');
             }
-            if (this.pageCursor.currentChunk !== null && pageNumber < this.pageCursor.currentChunk.firstPageNumber) {
+            if (
+                this.pageCursor.currentChunk !== null &&
+                (pageNumber < this.pageCursor.currentChunk.firstPageNumber ||
+                    (this.retainedSidecar !== null &&
+                        pageNumber >= this.pageCursor.currentChunk.firstPageNumber + this.pageCursor.currentChunk.pages.length * 2 &&
+                        this.retainedSidecar.hasIndexedChunkFor(pageNumber)))
+            ) {
                 await this.resetPageReader();
             }
-            const activeReader = this.ensurePageReader();
+            const activeReader = this.ensurePageReader(pageNumber);
             try {
                 return await this.readPageFromReader(activeReader, pageNumber, this.pageCursor);
             } catch (error) {
@@ -536,12 +862,13 @@ export class PdfPageSizeStore implements IPdfPageSizeStore {
         if (firstPageNumber === lastPageNumberExclusive) {
             return [] as IPdfPageSize[];
         }
-        const reader = this.openReader();
+        const seekStart = this.retainedSidecar !== null ? firstPageNumber : 1;
+        const reader = this.openReader(seekStart);
         try {
             const pages: IPdfPageSize[] = [];
             const cursor: IPdfPageSizeReaderCursor = {
                 currentChunk: null,
-                nextChunkIndex: 0,
+                nextChunkIndex: seekStart > 1 ? null : 0,
             };
             for (let pageNumber = firstPageNumber; pageNumber < lastPageNumberExclusive; pageNumber += 1) {
                 pages.push(await this.readPageFromReader(reader, pageNumber, cursor));
@@ -554,7 +881,7 @@ export class PdfPageSizeStore implements IPdfPageSizeStore {
 
     /** Visit each bounded chunk in source order. */
     public async forEachChunk(onChunk: (chunk: IPdfPageSizeChunk) => Promise<void> | void) {
-        const reader = this.openReader();
+        const reader = this.openReader(1);
         try {
             await this.forEachChunkFromReader(reader, onChunk);
         } finally {
@@ -576,9 +903,13 @@ export class PdfPageSizeStore implements IPdfPageSizeStore {
             currentChunk: null,
             nextChunkIndex: 0,
         };
+        if (this.retainedSidecar !== null) {
+            await this.retainedSidecar.release();
+        }
     }
 }
 
 export function createPdfPageSizeStore(pdfPath: string, options: IReadPdfPageSizesOptions) {
-    return new PdfPageSizeStore(() => readPdfPageSizeChunks(pdfPath, options));
+    const retainedSidecar = new RetainedPdfPageSizeSidecar(pdfPath, options);
+    return new PdfPageSizeStore(() => retainedSidecar.streamChunksFrom(1), retainedSidecar);
 }

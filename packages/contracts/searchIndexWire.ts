@@ -20,6 +20,7 @@ export const SEARCH_INDEX_TEXT_BUDGET = {
 } as const;
 
 export const PDF_SEARCH_WASM_MAX_INDEX_BYTES = 320 * 1024 * 1024;
+export const PDF_SEARCH_WASM_RESIDENT_CACHE_MAX_BYTES = 48 * 1024 * 1024;
 export const PDF_SEARCH_WASM_MAX_REQUEST_BYTES = PDF_SEARCH_WASM_MAX_INDEX_BYTES + 16 * 1024;
 export const PDF_SEARCH_WASM_MAX_OUTPUT_BYTES = PDF_SEARCH_WASM_MAX_INDEX_BYTES + 64 * 1024;
 export const PDF_SEARCH_WASM_EXPORT_PREFIX = 'evb_pdf_search';
@@ -74,6 +75,18 @@ export type TPdfSearchWasmHeader =
     | {
           op: 'stat';
           documentRevision: string;
+      }
+    | {
+          op: 'loadIndex';
+          documentRevision: string;
+      }
+    | ({
+          op: 'searchLoaded';
+          documentRevision: string;
+      } & IPdfSearchWasmQueryFields)
+    | {
+          op: 'evictIndex';
+          documentRevision?: string;
       }
     | ({
           op: 'search';
@@ -226,4 +239,14 @@ export type IPdfSearchMatchPageResponse = v.InferOutput<typeof PDF_SEARCH_MATCH_
  */
 export function isStaleSearchIndexAnswer(value: unknown): value is {stale: true} {
     return isRecord(value) && value.stale === true;
+}
+
+/** `evb-pdf-search` `loadIndex` acknowledges whether the index was retained in the resident LRU. */
+export function isLoadedSearchIndexAnswer(value: unknown): value is {loaded: boolean} {
+    return isRecord(value) && typeof value.loaded === 'boolean';
+}
+
+/** `evb-pdf-search` `searchLoaded` answers `{"notLoaded":true}` when the revision is absent from the resident LRU. */
+export function isNotLoadedSearchIndexAnswer(value: unknown): value is {notLoaded: true} {
+    return isRecord(value) && value.notLoaded === true;
 }

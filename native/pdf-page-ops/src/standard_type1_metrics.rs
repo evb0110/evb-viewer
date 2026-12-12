@@ -8,6 +8,7 @@
 //! Apache-2.0).
 
 use super::*;
+use std::sync::OnceLock;
 
 pub(crate) const COURIER_FONTS: [&[u8]; 4] = [
     b"Courier",
@@ -96,17 +97,75 @@ pub(super) fn parse_simple_font_widths(
     })
 }
 
+#[derive(Clone, Copy)]
+enum GlyphSet {
+    Latin,
+    Symbol,
+    Dingbats,
+}
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum FaceId {
+    Helvetica = 0,
+    HelveticaBold = 1,
+    HelveticaOblique = 2,
+    HelveticaBoldOblique = 3,
+    TimesRoman = 4,
+    TimesBold = 5,
+    TimesItalic = 6,
+    TimesBoldItalic = 7,
+    Symbol = 8,
+    ZapfDingbats = 9,
+}
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum BaseEncodingId {
+    Builtin = 0,
+    Standard = 1,
+    WinAnsi = 2,
+    MacRoman = 3,
+    MacExpert = 4,
+}
+
+const FACE_COUNT: usize = 10;
+const BASE_ENCODING_COUNT: usize = 5;
+
+fn sorted_glyph_table(set: GlyphSet) -> &'static [(&'static [u8], usize)] {
+    static LATIN: OnceLock<Vec<(&'static [u8], usize)>> = OnceLock::new();
+    static SYMBOL: OnceLock<Vec<(&'static [u8], usize)>> = OnceLock::new();
+    static DINGBATS: OnceLock<Vec<(&'static [u8], usize)>> = OnceLock::new();
+
+    let (cell, source) = match set {
+        GlyphSet::Latin => (&LATIN, LATIN_GLYPHS),
+        GlyphSet::Symbol => (&SYMBOL, SYMBOL_GLYPHS),
+        GlyphSet::Dingbats => (&DINGBATS, DINGBATS_GLYPHS),
+    };
+    cell.get_or_init(|| {
+        let mut entries: Vec<(&'static [u8], usize)> = source
+            .split_ascii_whitespace()
+            .enumerate()
+            .map(|(idx, name)| (name.as_bytes(), idx))
+            .collect();
+        entries.sort_unstable_by_key(|&(name, _)| name);
+        entries
+    })
+}
+
 struct StandardFace {
-    glyphs: &'static str,
+    id: FaceId,
+    glyph_set: GlyphSet,
     widths: &'static [u16],
     builtin_encoding: &'static str,
     symbolic: bool,
 }
 
 impl StandardFace {
-    fn latin(widths: &'static [u16]) -> Self {
+    fn latin(id: FaceId, widths: &'static [u16]) -> Self {
         Self {
-            glyphs: LATIN_GLYPHS,
+            id,
+            glyph_set: GlyphSet::Latin,
             widths,
             builtin_encoding: STANDARD_ENCODING,
             symbolic: false,
@@ -114,31 +173,56 @@ impl StandardFace {
     }
 
     fn width(&self, glyph: &[u8]) -> Option<f64> {
-        self.glyphs
-            .split_ascii_whitespace()
-            .position(|name| name.as_bytes() == glyph)
-            .map(|index| f64::from(self.widths[index]))
+        let table = sorted_glyph_table(self.glyph_set);
+        table
+            .binary_search_by_key(&glyph, |&(name, _)| name)
+            .ok()
+            .map(|pos| f64::from(self.widths[table[pos].1]))
+    }
+
+    fn cached_base_widths(&self, base: BaseEncodingId) -> &'static [Option<f64>; 256] {
+        static CACHE: [OnceLock<[Option<f64>; 256]>; FACE_COUNT * BASE_ENCODING_COUNT] =
+            [const { OnceLock::new() }; FACE_COUNT * BASE_ENCODING_COUNT];
+        let slot = (self.id as usize) * BASE_ENCODING_COUNT + (base as usize);
+        CACHE[slot].get_or_init(|| {
+            let table = match base {
+                BaseEncodingId::Builtin => self.builtin_encoding,
+                BaseEncodingId::Standard => STANDARD_ENCODING,
+                BaseEncodingId::WinAnsi => WIN_ANSI_ENCODING,
+                BaseEncodingId::MacRoman => MAC_ROMAN_ENCODING,
+                BaseEncodingId::MacExpert => "",
+            };
+            let mut out = [None; 256];
+            for (slot, glyph) in out.iter_mut().zip(table.split_ascii_whitespace()) {
+                *slot = self.width(glyph.as_bytes());
+            }
+            out
+        })
     }
 }
 
 fn standard_face(base_font: &[u8]) -> Option<StandardFace> {
     Some(match base_font {
-        b"Helvetica" => StandardFace::latin(&HELVETICA),
-        b"Helvetica-Bold" => StandardFace::latin(&HELVETICA_BOLD),
-        b"Helvetica-Oblique" => StandardFace::latin(&HELVETICA_OBLIQUE),
-        b"Helvetica-BoldOblique" => StandardFace::latin(&HELVETICA_BOLD_OBLIQUE),
-        b"Times-Roman" => StandardFace::latin(&TIMES_ROMAN),
-        b"Times-Bold" => StandardFace::latin(&TIMES_BOLD),
-        b"Times-Italic" => StandardFace::latin(&TIMES_ITALIC),
-        b"Times-BoldItalic" => StandardFace::latin(&TIMES_BOLD_ITALIC),
+        b"Helvetica" => StandardFace::latin(FaceId::Helvetica, &HELVETICA),
+        b"Helvetica-Bold" => StandardFace::latin(FaceId::HelveticaBold, &HELVETICA_BOLD),
+        b"Helvetica-Oblique" => StandardFace::latin(FaceId::HelveticaOblique, &HELVETICA_OBLIQUE),
+        b"Helvetica-BoldOblique" => {
+            StandardFace::latin(FaceId::HelveticaBoldOblique, &HELVETICA_BOLD_OBLIQUE)
+        }
+        b"Times-Roman" => StandardFace::latin(FaceId::TimesRoman, &TIMES_ROMAN),
+        b"Times-Bold" => StandardFace::latin(FaceId::TimesBold, &TIMES_BOLD),
+        b"Times-Italic" => StandardFace::latin(FaceId::TimesItalic, &TIMES_ITALIC),
+        b"Times-BoldItalic" => StandardFace::latin(FaceId::TimesBoldItalic, &TIMES_BOLD_ITALIC),
         b"Symbol" => StandardFace {
-            glyphs: SYMBOL_GLYPHS,
+            id: FaceId::Symbol,
+            glyph_set: GlyphSet::Symbol,
             widths: &SYMBOL_WIDTHS,
             builtin_encoding: SYMBOL_ENCODING,
             symbolic: true,
         },
         b"ZapfDingbats" => StandardFace {
-            glyphs: DINGBATS_GLYPHS,
+            id: FaceId::ZapfDingbats,
+            glyph_set: GlyphSet::Dingbats,
             widths: &DINGBATS_WIDTHS,
             builtin_encoding: DINGBATS_ENCODING,
             symbolic: true,
@@ -250,15 +334,15 @@ fn encoded_widths(
     base: Option<&[u8]>,
     differences: Option<&[Object]>,
 ) -> Result<SimpleFontWidths> {
-    let table = match base {
-        None => face.builtin_encoding,
+    let base_id = match base {
+        None => BaseEncodingId::Builtin,
         Some(b"StandardEncoding" | b"WinAnsiEncoding" | b"MacRomanEncoding") if face.symbolic => {
-            face.builtin_encoding
+            BaseEncodingId::Builtin
         }
-        Some(b"StandardEncoding") => STANDARD_ENCODING,
-        Some(b"WinAnsiEncoding") => WIN_ANSI_ENCODING,
-        Some(b"MacRomanEncoding") => MAC_ROMAN_ENCODING,
-        Some(b"MacExpertEncoding") => "",
+        Some(b"StandardEncoding") => BaseEncodingId::Standard,
+        Some(b"WinAnsiEncoding") => BaseEncodingId::WinAnsi,
+        Some(b"MacRomanEncoding") => BaseEncodingId::MacRoman,
+        Some(b"MacExpertEncoding") => BaseEncodingId::MacExpert,
         Some(name) => {
             return Err(format!(
                 "overlay-text cannot measure standard font encoding /{}",
@@ -267,19 +351,15 @@ fn encoded_widths(
             .into())
         }
     };
-    let mut glyphs = table
-        .split_ascii_whitespace()
-        .map(|glyph| Some(glyph.as_bytes()))
-        .collect::<Vec<_>>();
-    glyphs.resize(256, None);
+    let mut widths = face.cached_base_widths(base_id).to_vec();
     let mut code = None;
     for entry in differences.into_iter().flatten() {
         match document.resolved(entry).map_err(|_| MALFORMED)? {
             Object::Integer(next) => code = Some(usize::try_from(*next).map_err(|_| MALFORMED)?),
             Object::Name(glyph) => {
                 let current: usize = code.ok_or(MALFORMED)?;
-                if let Some(slot) = glyphs.get_mut(current) {
-                    *slot = Some(glyph.as_slice());
+                if let Some(slot) = widths.get_mut(current) {
+                    *slot = face.width(glyph.as_slice());
                 }
                 code = Some(current.saturating_add(1));
             }
@@ -288,10 +368,7 @@ fn encoded_widths(
     }
     Ok(SimpleFontWidths {
         first_char: 0,
-        widths: glyphs
-            .into_iter()
-            .map(|glyph| glyph.and_then(|glyph| face.width(glyph)))
-            .collect(),
+        widths,
         missing_width: 0.0,
     })
 }

@@ -67,29 +67,35 @@ function draw(ctx: TCanvas2DContext, image: TImage, width: number, height: numbe
 
 export function paintPdfPageImage(ctx: TCanvas2DContext, item: TPdfPageImageCommand, bitmap: ImageBitmap) {
     const {width, height} = item;
-    let source: TImage = bitmap;
     let reduced: TImage | undefined;
+    let tinted: OffscreenCanvas | undefined;
     ctx.save();
     try {
-        if (item.mask) {
-            const stencil = scratch(width, height);
-            source = stencil.canvas;
-            stencil.drawImage(bitmap, 0, 0);
-            stencil.globalCompositeOperation = 'source-in';
-            stencil.fillStyle = ctx.fillStyle;
-            stencil.fillRect(0, 0, width, height);
-        }
         ctx.transform(...item.matrix);
         ctx.scale(1 / width, -1 / height);
         const matrix = ctx.getTransform();
-        reduced = downsample(source, matrix);
+        // Downsample before tinting stencil masks so large 1-bit scans tint at
+        // near-target dimensions instead of allocating a full-resolution canvas.
+        reduced = downsample(bitmap, matrix);
+        let drawable: TImage = reduced;
+        if (item.mask) {
+            const stencil = scratch(reduced.width, reduced.height);
+            tinted = stencil.canvas;
+            stencil.drawImage(reduced, 0, 0);
+            stencil.globalCompositeOperation = 'source-in';
+            stencil.fillStyle = ctx.fillStyle;
+            stencil.fillRect(0, 0, reduced.width, reduced.height);
+            drawable = tinted;
+        }
         ctx.imageSmoothingEnabled = item.interpolate === true || shouldSmooth(matrix);
-        draw(ctx, reduced, width, height, matrix);
+        draw(ctx, drawable, width, height, matrix);
     } finally {
         ctx.restore();
-        if (reduced && reduced !== source) {
+        if (tinted) {
+            release(tinted);
+        }
+        if (reduced && reduced !== bitmap) {
             release(reduced);
         }
-        release(source);
     }
 }

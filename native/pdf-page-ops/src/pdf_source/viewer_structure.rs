@@ -8,9 +8,12 @@
 use super::*;
 use crate::annotation_identity::format_pdfjs_annotation_ref;
 use crate::annotations::pdf_string_to_text;
+use crate::page_tree_ops::BoundedPdfWriter;
 use crate::scan_cleanup_pdf::written_real;
 use crate::viewer_text::MAX_OUTPUT_JSON_BYTES;
-use serde_json::{json, Map, Value};
+use serde::Serialize;
+#[cfg(test)]
+use serde_json::Value;
 use std::collections::HashSet;
 
 const ANNOTATION_ID_PREFIX: &str = "pdfjs_internal_id_";
@@ -34,24 +37,87 @@ const MAX_REF_HOPS: usize = 128;
 const PDF17_STANDARD_NAMESPACE: &str = "http://iso.org/pdf/ssn";
 const PDF20_STANDARD_NAMESPACE: &str = "http://iso.org/pdf2/ssn";
 
-fn unsupported() -> Value {
-    json!({ "kind": "unsupported" })
+const UNSUPPORTED_BYTES: &[u8] = br#"{"kind":"unsupported"}"#;
+
+#[derive(Serialize)]
+struct StructureResponse {
+    kind: &'static str,
+    tree: Option<StructureNode>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum StructureChild {
+    Leaf {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        id: String,
+    },
+    Elem(Box<StructureNode>),
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StructureNode {
+    role: String,
+    children: Vec<StructureChild>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    alt: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lang: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    struct_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    row_span: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    col_span: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    headers: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    short: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bbox: Option<[f64; 4]>,
+}
+
+impl StructureNode {
+    fn empty_root() -> Self {
+        Self {
+            role: "Root".to_string(),
+            children: Vec::new(),
+            alt: None,
+            lang: None,
+            struct_id: None,
+            summary: None,
+            row_span: None,
+            col_span: None,
+            headers: None,
+            scope: None,
+            short: None,
+            bbox: None,
+        }
+    }
+}
+
+fn unsupported_framed(prefix_len: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(prefix_len + UNSUPPORTED_BYTES.len());
+    out.resize(prefix_len, 0);
+    out.extend_from_slice(UNSUPPORTED_BYTES);
+    out
 }
 
 /// Extracts the tagged structure tree for 1-based `page_number` using sparse
-/// range reads over `source`.
-///
-/// Returns:
-/// - `{"kind": "structure", "tree": null}` when the PDF has no `/StructTreeRoot`.
-/// - `{"kind": "structure", "tree": { "role": "Root", "children": [...] }}`
-///   when structure extraction succeeds.
-/// - `{"kind": "unsupported"}` when the structure graph is ambiguous,
-///   incomplete, cyclic, malformed, or exceeds traversal or 1 MiB JSON bounds.
-pub(super) fn read_structure<S: crate::ByteSource>(
+/// range reads over `source`, serializing directly into `BoundedPdfWriter`
+/// with `prefix_len` leading bytes reserved for framing.
+pub(super) fn read_structure_with_prefix<S: crate::ByteSource>(
     source: S,
     len: u64,
     page_number: u32,
-) -> crate::Result<Value> {
+    prefix_len: usize,
+) -> crate::Result<Vec<u8>> {
     let (reader, index) = viewer_index(&source, len, ObjectHeaders::Viewer)?;
     let mut target = TargetedLoader::new(&reader, &index);
     let (sparse_page_id, _ancestors) = target.load_viewer_page_branch(page_number)?;
@@ -69,25 +135,43 @@ pub(super) fn read_structure<S: crate::ByteSource>(
         ));
     }
     let resolved_page_id = target.resolve_object_id(verified_page_id)?;
+    read_structure_from_target(&mut target, verified_page_id, resolved_page_id, prefix_len)
+}
 
-    let tree = match StructureExtractor::new(&mut target, verified_page_id, resolved_page_id).run()
-    {
+pub(super) fn read_structure_from_target<S: crate::ByteSource + ?Sized>(
+    target: &mut TargetedLoader<'_, '_, S>,
+    verified_page_id: ObjectId,
+    resolved_page_id: ObjectId,
+    prefix_len: usize,
+) -> crate::Result<Vec<u8>> {
+    let tree = match StructureExtractor::new(target, verified_page_id, resolved_page_id).run() {
         Ok(tree) => tree,
-        Err(ExtractError::Unsupported) => return Ok(unsupported()),
+        Err(ExtractError::Unsupported) => return Ok(unsupported_framed(prefix_len)),
         Err(ExtractError::Fatal(error)) => return Err(error),
     };
 
-    let response = json!({
-        "kind": "structure",
-        "tree": tree,
-    });
-    let mut out = crate::page_tree_ops::BoundedPdfWriter::new(MAX_OUTPUT_JSON_BYTES);
+    let response = StructureResponse {
+        kind: "structure",
+        tree,
+    };
+    let mut out =
+        BoundedPdfWriter::with_prefix_and_capacity(MAX_OUTPUT_JSON_BYTES, prefix_len, 512);
     let result = serde_json::to_writer(&mut out, &response);
     if out.limit_exceeded {
-        return Ok(unsupported());
+        return Ok(unsupported_framed(prefix_len));
     }
     result?;
-    Ok(response)
+    Ok(out.bytes)
+}
+
+#[cfg(test)]
+pub(super) fn read_structure<S: crate::ByteSource>(
+    source: S,
+    len: u64,
+    page_number: u32,
+) -> crate::Result<Value> {
+    let bytes = read_structure_with_prefix(source, len, page_number, 0)?;
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 enum ExtractError {
@@ -317,24 +401,22 @@ impl<'t, 'r, 'a, S: ByteSource + ?Sized> StructureExtractor<'t, 'r, 'a, S> {
             .and_then(|value| value.as_reference().ok())
     }
 
-    fn run(mut self) -> ExtractResult<Value> {
-        let catalog = self
+    fn run(mut self) -> ExtractResult<Option<StructureNode>> {
+        let raw_root = match self
             .target
             .document
             .catalog()
             .map_err(|_| ExtractError::Unsupported)?
-            .clone();
-
-        let Ok(raw_root) = catalog.get(b"StructTreeRoot").cloned() else {
-            return Ok(Value::Null);
+            .get(b"StructTreeRoot")
+            .cloned()
+        {
+            Ok(raw) if !matches!(raw, Object::Null) => raw,
+            _ => return Ok(None),
         };
-        if matches!(raw_root, Object::Null) {
-            return Ok(Value::Null);
-        }
 
         let (root_id, resolved_root) = self.resolve_object(raw_root)?;
         match resolved_root {
-            Object::Null => return Ok(Value::Null),
+            Object::Null => return Ok(None),
             Object::Dictionary(dict) => {
                 self.root_id = root_id;
                 self.root_dict = dict;
@@ -343,16 +425,16 @@ impl<'t, 'r, 'a, S: ByteSource + ?Sized> StructureExtractor<'t, 'r, 'a, S> {
         }
 
         let Some(raw_parent_tree) = self.root_dict.get(b"ParentTree").ok().cloned() else {
-            return Ok(json!({ "role": "Root", "children": [] }));
+            return Ok(Some(StructureNode::empty_root()));
         };
         if matches!(raw_parent_tree, Object::Null) {
-            return Ok(json!({ "role": "Root", "children": [] }));
+            return Ok(Some(StructureNode::empty_root()));
         }
 
         // Validate ParentTree root is a dictionary (or null).
         let (pt_root_id, pt_root_obj) = self.resolve_object(raw_parent_tree)?;
         let parent_tree_root = match pt_root_obj {
-            Object::Null => return Ok(json!({ "role": "Root", "children": [] })),
+            Object::Null => return Ok(Some(StructureNode::empty_root())),
             Object::Dictionary(dict) => (pt_root_id, dict),
             _ => return Err(ExtractError::Unsupported),
         };
@@ -378,7 +460,7 @@ impl<'t, 'r, 'a, S: ByteSource + ?Sized> StructureExtractor<'t, 'r, 'a, S> {
         let annot_struct_parents = self.collect_page_annotations(&page_dict)?;
 
         if page_struct_parents.is_none() && annot_struct_parents.is_empty() {
-            return Ok(json!({ "role": "Root", "children": [] }));
+            return Ok(Some(StructureNode::empty_root()));
         }
 
         // 3. Sparsely query ParentTree for this page and its annotations.
@@ -457,7 +539,7 @@ impl<'t, 'r, 'a, S: ByteSource + ?Sized> StructureExtractor<'t, 'r, 'a, S> {
         }
 
         if seed_ids.is_empty() {
-            return Ok(json!({ "role": "Root", "children": [] }));
+            return Ok(Some(StructureNode::empty_root()));
         }
 
         // 4. Load RoleMap (ClassMap is loaded lazily only if a node uses /C).
@@ -470,10 +552,9 @@ impl<'t, 'r, 'a, S: ByteSource + ?Sized> StructureExtractor<'t, 'r, 'a, S> {
 
         // 6. Serialize top-down starting from StructTreeRoot /K in exact PDF order.
         let root_children = self.serialize_root_children()?;
-        Ok(json!({
-            "role": "Root",
-            "children": root_children,
-        }))
+        let mut root = StructureNode::empty_root();
+        root.children = root_children;
+        Ok(Some(root))
     }
 
     fn collect_page_annotations(
@@ -916,9 +997,11 @@ impl<'t, 'r, 'a, S: ByteSource + ?Sized> StructureExtractor<'t, 'r, 'a, S> {
         }
     }
 
-    fn serialize_root_children(&mut self) -> ExtractResult<Vec<Value>> {
-        let root_dict = self.root_dict.clone();
-        let resolved_k = self.resolve_kids_container(&root_dict)?;
+    fn serialize_root_children(&mut self) -> ExtractResult<Vec<StructureChild>> {
+        let root_dict = std::mem::take(&mut self.root_dict);
+        let resolved_k = self.resolve_kids_container(&root_dict);
+        self.root_dict = root_dict;
+        let resolved_k = resolved_k?;
         let items = match resolved_k {
             ResolvedKids::None => return Ok(Vec::new()),
             ResolvedKids::Single(item) => vec![item],
@@ -949,7 +1032,7 @@ impl<'t, 'r, 'a, S: ByteSource + ?Sized> StructureExtractor<'t, 'r, 'a, S> {
                 continue;
             }
             let child_val = self.serialize_elem(canonical_id, 1, &mut active_stack)?;
-            children.push(child_val);
+            children.push(StructureChild::Elem(Box::new(child_val)));
         }
         Ok(children)
     }
@@ -959,7 +1042,7 @@ impl<'t, 'r, 'a, S: ByteSource + ?Sized> StructureExtractor<'t, 'r, 'a, S> {
         elem_id: ObjectId,
         depth: usize,
         active_stack: &mut HashSet<ObjectId>,
-    ) -> ExtractResult<Value> {
+    ) -> ExtractResult<StructureNode> {
         if depth > MAX_STRUCT_DEPTH {
             return Err(ExtractError::Unsupported);
         }
@@ -969,83 +1052,89 @@ impl<'t, 'r, 'a, S: ByteSource + ?Sized> StructureExtractor<'t, 'r, 'a, S> {
         self.charge_emitted_node()?;
         self.charge_work(1)?;
 
-        let (dict, seeded) = {
-            let loaded = self.nodes.get(&elem_id).ok_or(ExtractError::Unsupported)?;
-            (loaded.dict.clone(), loaded.seeded)
-        };
+        // Temporarily take ownership of the node and its child/seed sets to avoid
+        // cloning `Dictionary` and `HashSet` per element; restore them on exit.
+        let loaded = self
+            .nodes
+            .remove(&elem_id)
+            .ok_or(ExtractError::Unsupported)?;
+        let expected_children = self.children_by_parent.remove(&elem_id);
 
-        let expected_children = self
-            .children_by_parent
-            .get(&elem_id)
-            .cloned()
-            .unwrap_or_default();
+        let result = (|| -> ExtractResult<StructureNode> {
+            let elem_pg = self.extract_page_ref(&loaded.dict);
+            let elem_pg_matches = elem_pg.is_some_and(|pg| self.matches_this_page_ref(pg));
 
-        let elem_pg = self.extract_page_ref(&dict);
-        let elem_pg_matches = elem_pg.is_some_and(|pg| self.matches_this_page_ref(pg));
+            let kids = self.collect_elem_kids(
+                elem_id,
+                &loaded.dict,
+                elem_pg,
+                elem_pg_matches,
+                loaded.seeded,
+                expected_children.as_ref(),
+            )?;
+            let mut serialized_children = Vec::new();
+            let mut emitted_child_elems = HashSet::new();
 
-        let kids = self.collect_elem_kids(
-            elem_id,
-            &dict,
-            elem_pg,
-            elem_pg_matches,
-            seeded,
-            &expected_children,
-        )?;
-        let mut serialized_children = Vec::new();
-        let mut emitted_child_elems = HashSet::new();
-
-        for kid in kids {
-            match kid {
-                KidItem::ChildElem(child_id) => {
-                    if !emitted_child_elems.insert(child_id) {
-                        continue;
+            for kid in kids {
+                match kid {
+                    KidItem::ChildElem(child_id) => {
+                        if !emitted_child_elems.insert(child_id) {
+                            continue;
+                        }
+                        let child_val = self.serialize_elem(child_id, depth + 1, active_stack)?;
+                        serialized_children.push(StructureChild::Elem(Box::new(child_val)));
                     }
-                    let child_val = self.serialize_elem(child_id, depth + 1, active_stack)?;
-                    serialized_children.push(child_val);
-                }
-                KidItem::Content(mcid) => {
-                    self.charge_emitted_node()?;
-                    let id = format!("{}_mc{}", self.page_id_prefix, mcid);
-                    self.charge_json_bytes(32 + id.len())?;
-                    serialized_children.push(json!({
-                        "type": "content",
-                        "id": id,
-                    }));
-                }
-                KidItem::Objr(obj_ref) => {
-                    self.charge_emitted_node()?;
-                    if let Some(&canonical_annot_id) = self.page_annot_canonical.get(&obj_ref) {
-                        let id = format!(
-                            "{ANNOTATION_ID_PREFIX}{}",
-                            format_pdfjs_annotation_ref(canonical_annot_id)
-                        );
-                        self.charge_json_bytes(36 + id.len())?;
-                        serialized_children.push(json!({
-                            "type": "annotation",
-                            "id": id,
-                        }));
-                    } else {
-                        let id = format_pdfjs_annotation_ref(obj_ref);
+                    KidItem::Content(mcid) => {
+                        self.charge_emitted_node()?;
+                        let id = format!("{}_mc{}", self.page_id_prefix, mcid);
                         self.charge_json_bytes(32 + id.len())?;
-                        serialized_children.push(json!({
-                            "type": "object",
-                            "id": id,
-                        }));
+                        serialized_children.push(StructureChild::Leaf {
+                            kind: "content",
+                            id,
+                        });
                     }
+                    KidItem::Objr(obj_ref) => {
+                        self.charge_emitted_node()?;
+                        if let Some(&canonical_annot_id) = self.page_annot_canonical.get(&obj_ref) {
+                            let id = format!(
+                                "{ANNOTATION_ID_PREFIX}{}",
+                                format_pdfjs_annotation_ref(canonical_annot_id)
+                            );
+                            self.charge_json_bytes(36 + id.len())?;
+                            serialized_children.push(StructureChild::Leaf {
+                                kind: "annotation",
+                                id,
+                            });
+                        } else {
+                            let id = format_pdfjs_annotation_ref(obj_ref);
+                            self.charge_json_bytes(32 + id.len())?;
+                            serialized_children.push(StructureChild::Leaf { kind: "object", id });
+                        }
+                    }
+                    KidItem::InlineElem(inline_dict) => {
+                        let child_val = self.serialize_inline_elem(&inline_dict, depth + 1)?;
+                        serialized_children.push(StructureChild::Elem(Box::new(child_val)));
+                    }
+                    KidItem::UnresolvedRef(_) => {}
                 }
-                KidItem::InlineElem(inline_dict) => {
-                    let child_val = self.serialize_inline_elem(&inline_dict, depth + 1)?;
-                    serialized_children.push(child_val);
-                }
-                KidItem::UnresolvedRef(_) => {}
             }
-        }
 
+            self.build_node(&loaded.dict, serialized_children)
+        })();
+
+        self.nodes.insert(elem_id, loaded);
+        if let Some(children_set) = expected_children {
+            self.children_by_parent.insert(elem_id, children_set);
+        }
         active_stack.remove(&elem_id);
-        self.build_node_json(&dict, serialized_children)
+        result
     }
 
-    fn serialize_inline_elem(&mut self, dict: &Dictionary, depth: usize) -> ExtractResult<Value> {
+    fn serialize_inline_elem(
+        &mut self,
+        dict: &Dictionary,
+        depth: usize,
+    ) -> ExtractResult<StructureNode> {
         if depth > MAX_STRUCT_DEPTH {
             return Err(ExtractError::Unsupported);
         }
@@ -1068,7 +1157,10 @@ impl<'t, 'r, 'a, S: ByteSource + ?Sized> StructureExtractor<'t, 'r, 'a, S> {
                     self.charge_emitted_node()?;
                     let id = format!("{}_mc{}", self.page_id_prefix, mcid);
                     self.charge_json_bytes(32 + id.len())?;
-                    serialized_children.push(json!({ "type": "content", "id": id }));
+                    serialized_children.push(StructureChild::Leaf {
+                        kind: "content",
+                        id,
+                    });
                 }
                 Object::Dictionary(d) => {
                     if let Some(kid_item) = self.classify_kid_dict(d, elem_pg)? {
@@ -1077,7 +1169,10 @@ impl<'t, 'r, 'a, S: ByteSource + ?Sized> StructureExtractor<'t, 'r, 'a, S> {
                                 self.charge_emitted_node()?;
                                 let id = format!("{}_mc{}", self.page_id_prefix, mcid);
                                 self.charge_json_bytes(32 + id.len())?;
-                                serialized_children.push(json!({ "type": "content", "id": id }));
+                                serialized_children.push(StructureChild::Leaf {
+                                    kind: "content",
+                                    id,
+                                });
                             }
                             KidItem::Objr(obj_ref) => {
                                 self.charge_emitted_node()?;
@@ -1089,17 +1184,21 @@ impl<'t, 'r, 'a, S: ByteSource + ?Sized> StructureExtractor<'t, 'r, 'a, S> {
                                         format_pdfjs_annotation_ref(canonical_annot_id)
                                     );
                                     self.charge_json_bytes(36 + id.len())?;
-                                    serialized_children
-                                        .push(json!({ "type": "annotation", "id": id }));
+                                    serialized_children.push(StructureChild::Leaf {
+                                        kind: "annotation",
+                                        id,
+                                    });
                                 } else {
                                     let id = format_pdfjs_annotation_ref(obj_ref);
                                     self.charge_json_bytes(32 + id.len())?;
-                                    serialized_children.push(json!({ "type": "object", "id": id }));
+                                    serialized_children
+                                        .push(StructureChild::Leaf { kind: "object", id });
                                 }
                             }
                             KidItem::InlineElem(sub_dict) => {
-                                serialized_children
-                                    .push(self.serialize_inline_elem(&sub_dict, depth + 1)?);
+                                serialized_children.push(StructureChild::Elem(Box::new(
+                                    self.serialize_inline_elem(&sub_dict, depth + 1)?,
+                                )));
                             }
                             KidItem::ChildElem(_) | KidItem::UnresolvedRef(_) => {}
                         }
@@ -1108,7 +1207,7 @@ impl<'t, 'r, 'a, S: ByteSource + ?Sized> StructureExtractor<'t, 'r, 'a, S> {
                 _ => {}
             }
         }
-        self.build_node_json(dict, serialized_children)
+        self.build_node(dict, serialized_children)
     }
 
     fn collect_elem_kids(
@@ -1118,7 +1217,7 @@ impl<'t, 'r, 'a, S: ByteSource + ?Sized> StructureExtractor<'t, 'r, 'a, S> {
         elem_pg: Option<ObjectId>,
         elem_pg_matches: bool,
         seeded: bool,
-        expected_children: &HashSet<ObjectId>,
+        expected_children: Option<&HashSet<ObjectId>>,
     ) -> ExtractResult<Vec<KidItem>> {
         let resolved_k = self.resolve_kids_container(dict)?;
         let raw_items = match resolved_k {
@@ -1127,16 +1226,9 @@ impl<'t, 'r, 'a, S: ByteSource + ?Sized> StructureExtractor<'t, 'r, 'a, S> {
             ResolvedKids::Array(items) => items,
         };
 
-        let mut remaining_mcids = self
-            .seed_expectations
-            .get(&elem_id)
-            .map(|e| e.mcids.clone())
-            .unwrap_or_default();
-        let mut remaining_annots = self
-            .seed_expectations
-            .get(&elem_id)
-            .map(|e| e.annots.clone())
-            .unwrap_or_default();
+        let mut expectations = self.seed_expectations.remove(&elem_id).unwrap_or_default();
+        let remaining_mcids = &mut expectations.mcids;
+        let remaining_annots = &mut expectations.annots;
 
         let mut items = Vec::with_capacity(raw_items.len().min(64));
         for raw in raw_items {
@@ -1168,7 +1260,7 @@ impl<'t, 'r, 'a, S: ByteSource + ?Sized> StructureExtractor<'t, 'r, 'a, S> {
                 }
                 Object::Reference(kid_ref) => {
                     if let Some(&canonical_id) = self.alias_to_canonical.get(&kid_ref) {
-                        if expected_children.contains(&canonical_id) {
+                        if expected_children.is_some_and(|set| set.contains(&canonical_id)) {
                             items.push(KidItem::ChildElem(canonical_id));
                             continue;
                         }
@@ -1363,7 +1455,7 @@ impl<'t, 'r, 'a, S: ByteSource + ?Sized> StructureExtractor<'t, 'r, 'a, S> {
         // 1. Class attributes from /C via /ClassMap (lowest precedence).
         if let Ok(raw_c) = elem_dict.get(b"C").cloned() {
             self.ensure_class_map_loaded()?;
-            if let Some(class_map) = self.class_map.clone() {
+            if self.class_map.is_some() {
                 let (_, resolved_c) = self.resolve_object(raw_c)?;
                 let class_entries = match resolved_c {
                     Object::Name(name) => vec![Object::Name(name)],
@@ -1374,7 +1466,11 @@ impl<'t, 'r, 'a, S: ByteSource + ?Sized> StructureExtractor<'t, 'r, 'a, S> {
                     self.charge_work(1)?;
                     let (_, resolved_entry) = self.resolve_object(entry)?;
                     if let Object::Name(class_name) = resolved_entry {
-                        if let Ok(mapped) = class_map.get(&class_name).cloned() {
+                        let mapped = self
+                            .class_map
+                            .as_ref()
+                            .and_then(|class_map| class_map.get(&class_name).ok().cloned());
+                        if let Some(mapped) = mapped {
                             self.push_attribute_objects(mapped, &mut visited_refs, &mut out)?;
                         }
                     }
@@ -1580,15 +1676,16 @@ impl<'t, 'r, 'a, S: ByteSource + ?Sized> StructureExtractor<'t, 'r, 'a, S> {
         Ok(self.read_string(raw)?.filter(|s| !s.is_empty()))
     }
 
-    fn build_node_json(&mut self, dict: &Dictionary, children: Vec<Value>) -> ExtractResult<Value> {
+    fn build_node(
+        &mut self,
+        dict: &Dictionary,
+        children: Vec<StructureChild>,
+    ) -> ExtractResult<StructureNode> {
         let role = self.resolve_role(dict)?;
         let attr_dicts = self.collect_attribute_dicts(dict)?;
         let (table, bbox) = self.extract_table_and_bbox_attributes(&role, &attr_dicts)?;
 
-        let mut map = Map::new();
         self.charge_json_bytes(28 + role.len())?;
-        map.insert("role".to_string(), Value::String(role.clone()));
-        map.insert("children".to_string(), Value::Array(children));
 
         let raw_alt = match dict.get(b"Alt").ok().cloned() {
             Some(raw) => self.read_string(raw)?,
@@ -1598,67 +1695,74 @@ impl<'t, 'r, 'a, S: ByteSource + ?Sized> StructureExtractor<'t, 'r, 'a, S> {
             Some(raw) => self.read_string(raw)?,
             None => None,
         };
-        let resolved_alt = match (raw_alt, raw_actual) {
+        let alt = match (raw_alt, raw_actual) {
             (Some(alt), _) if !alt.trim().is_empty() => Some(alt),
             (_, Some(actual)) if !actual.trim().is_empty() => Some(actual),
             (Some(alt), _) if !alt.is_empty() => Some(alt),
             (_, Some(actual)) if !actual.is_empty() => Some(actual),
             _ => None,
         };
-        if let Some(alt) = resolved_alt {
+        if let Some(ref alt) = alt {
             self.charge_json_bytes(10 + alt.len())?;
-            map.insert("alt".to_string(), Value::String(alt));
         }
 
+        let mut lang = None;
         if let Ok(raw_lang) = dict.get(b"Lang").cloned() {
-            if let Some(lang) = self.read_string(raw_lang)? {
-                if !lang.trim().is_empty() {
-                    self.charge_json_bytes(11 + lang.len())?;
-                    map.insert("lang".to_string(), Value::String(lang));
+            if let Some(value) = self.read_string(raw_lang)? {
+                if !value.trim().is_empty() {
+                    self.charge_json_bytes(11 + value.len())?;
+                    lang = Some(value);
                 }
             }
         }
 
+        let mut struct_id = None;
         if role == "TH" {
             if let Ok(raw_id) = dict.get(b"ID").cloned() {
-                if let Some(struct_id) = self.read_non_empty_string(raw_id)? {
-                    self.charge_json_bytes(15 + struct_id.len())?;
-                    map.insert("structId".to_string(), Value::String(struct_id));
+                if let Some(value) = self.read_non_empty_string(raw_id)? {
+                    self.charge_json_bytes(15 + value.len())?;
+                    struct_id = Some(value);
                 }
             }
         }
 
-        if let Some(summary) = table.summary {
+        if let Some(ref summary) = table.summary {
             self.charge_json_bytes(14 + summary.len())?;
-            map.insert("summary".to_string(), Value::String(summary));
         }
-        if let Some(row_span) = table.row_span {
+        if table.row_span.is_some() {
             self.charge_json_bytes(16)?;
-            map.insert("rowSpan".to_string(), json!(row_span));
         }
-        if let Some(col_span) = table.col_span {
+        if table.col_span.is_some() {
             self.charge_json_bytes(16)?;
-            map.insert("colSpan".to_string(), json!(col_span));
         }
-        if let Some(headers) = table.headers {
+        if let Some(ref headers) = table.headers {
             let extra: usize = headers.iter().map(|h| h.len() + 3).sum();
             self.charge_json_bytes(14 + extra)?;
-            map.insert("headers".to_string(), json!(headers));
         }
         if let Some(scope) = table.scope {
             self.charge_json_bytes(12 + scope.len())?;
-            map.insert("scope".to_string(), Value::String(scope.to_string()));
         }
-        if let Some(short) = table.short {
+        if let Some(ref short) = table.short {
             self.charge_json_bytes(12 + short.len())?;
-            map.insert("short".to_string(), Value::String(short));
         }
-        if let Some(rect) = bbox {
+        if bbox.is_some() {
             self.charge_json_bytes(48)?;
-            map.insert("bbox".to_string(), json!(rect));
         }
 
-        Ok(Value::Object(map))
+        Ok(StructureNode {
+            role,
+            children,
+            alt,
+            lang,
+            struct_id,
+            summary: table.summary,
+            row_span: table.row_span,
+            col_span: table.col_span,
+            headers: table.headers,
+            scope: table.scope,
+            short: table.short,
+            bbox,
+        })
     }
 }
 

@@ -34,7 +34,10 @@ interface IPreparedPdfThumbnail {
  */
 export async function renderPdfDocumentThumbnail(options: {
     scheduler: IPdfPageRasterScheduler;
+    /** @deprecated Ignored for thumbnails so uncached thumbnails never decode full-res XObjects or evict viewport display lists. */
     paintPage?: TPdfPagePainter;
+    /** Optional committed viewport canvas matching this page's rotation and hidden annotations for a <0.5ms blit fast path. */
+    sourceCanvas?: HTMLCanvasElement | null;
     /** The view's own thumbnail source on the scheduler its linked views share. */
     sourceId: string;
     request: IDocumentPageRenderRequest;
@@ -42,7 +45,7 @@ export async function renderPdfDocumentThumbnail(options: {
     rotation: number | undefined;
     hiddenAnnotationIds: ReadonlySet<string>;
 }): Promise<IDocumentRenderLease> {
-    const {scheduler, sourceId, request} = options;
+    const {scheduler, sourceId, request, sourceCanvas} = options;
     const pageNumber = requirePageNumber(request.pageNumber);
     let lease: IDocumentRenderLease | null = null;
     let priority = request.priority;
@@ -81,6 +84,102 @@ export async function renderPdfDocumentThumbnail(options: {
             watchVisibilityForInvalidation();
         }
     };
+    const createCanvasLease = (canvas: HTMLCanvasElement, stopContextWatch: () => void): IDocumentRenderLease => ({
+        widthPx: canvas.width,
+        heightPx: canvas.height,
+        bytes: canvas.width * canvas.height * 4,
+        surface: canvas,
+        onInvalidated(listener) {
+            invalidate = listener;
+            if (isCanvasContextLost(canvas)) {
+                if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+                    notifyInvalidatedWhenVisible(canvas);
+                } else if (!isNativeCanvas2dContextLost(canvas)) {
+                    queueMicrotask(() => notifyInvalidatedWhenVisible(canvas));
+                } else {
+                    watchVisibilityForInvalidation();
+                }
+            }
+            return () => {
+                invalidate = undefined;
+            };
+        },
+        setPriority(nextPriority) {
+            priority = nextPriority;
+            budgetLease?.setPriority?.(nextPriority === 'visible' ? 100 : nextPriority === 'thumbnail' ? 20 : 0);
+        },
+        release() {
+            stopContextWatch();
+            clearVisibilityWatch();
+            invalidate = undefined;
+            budgetLease?.release();
+            canvas.width = 0;
+            canvas.height = 0;
+        },
+    });
+    const reserveThumbnailBudget = (candidate: IDocumentRenderLease): IDocumentRenderLease => {
+        const reservation = {
+            scopeId: 'pdf-thumbnails',
+            category: 'pdf-thumbnail-canvas',
+            bytes: candidate.bytes,
+            priority: priority === 'visible' ? 100 : 20,
+            canEvict: () => priority !== 'visible',
+            evict: () => {
+                invalidate?.();
+                lease?.release();
+            },
+        } as const;
+        budgetLease = priority === 'visible' ? options.surfaceBudget.reserve(reservation) : options.surfaceBudget.tryReserve(reservation);
+        if (!budgetLease) {
+            candidate.release();
+            throw new RangeError('PDF thumbnail exceeds the available workspace surface budget');
+        }
+        return candidate;
+    };
+
+    // Fast path: when a matching committed viewport canvas is already available,
+    // downscale-blit directly instead of re-rasterizing the PDF page.
+    if (
+        !request.signal.aborted &&
+        sourceCanvas &&
+        sourceCanvas.width >= request.widthPx &&
+        sourceCanvas.height > 0 &&
+        !isCanvasContextLost(sourceCanvas) &&
+        !isNativeCanvas2dContextLost(sourceCanvas)
+    ) {
+        const requestedScale = request.widthPx / Math.max(1, sourceCanvas.width);
+        const dimensions = resolveBoundedRasterDimensions({
+            width: sourceCanvas.width * requestedScale,
+            height: sourceCanvas.height * requestedScale,
+            maxPixels: PDF_THUMBNAIL_MAX_PIXELS,
+        });
+        const canvas = window.document.createElement('canvas');
+        canvas.width = dimensions.width;
+        canvas.height = dimensions.height;
+        const context = canvas.getContext('2d', {alpha: false});
+        if (context) {
+            context.fillStyle = '#fff';
+            context.fillRect(0, 0, canvas.width, canvas.height);
+            context.imageSmoothingEnabled = true;
+            if ('imageSmoothingQuality' in context) {
+                context.imageSmoothingQuality = 'high';
+            }
+            context.drawImage(sourceCanvas, 0, 0, canvas.width, canvas.height);
+            const stopContextWatch = watchCanvasContextLoss(canvas, (state) => {
+                if (!lease) {
+                    return;
+                }
+                if (state === 'restored' || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) {
+                    notifyInvalidatedWhenVisible(canvas);
+                }
+            });
+            lease = createCanvasLease(canvas, stopContextWatch);
+            return reserveThumbnailBudget(lease);
+        }
+        canvas.width = 0;
+        canvas.height = 0;
+    }
+
     const cancel = () => {
         if (cancelled) {
             return;
@@ -123,7 +222,7 @@ export async function renderPdfDocumentThumbnail(options: {
                     const canvas = window.document.createElement('canvas');
                     canvas.width = dimensions.width;
                     canvas.height = dimensions.height;
-                    const context = canvas.getContext('2d');
+                    const context = canvas.getContext('2d', {alpha: false});
                     if (!context) {
                         canvas.width = 0;
                         canvas.height = 0;
@@ -164,43 +263,12 @@ export async function renderPdfDocumentThumbnail(options: {
                         viewport: prepared.viewport,
                         ...(hiddenAnnotationIds ? {hiddenAnnotationIds} : {}),
                     };
-                    return options.paintPage?.(page, renderOptions) ?? page.render(renderOptions);
+                    // Bypass createPdfPagePainter for uncached thumbnails so thumbnail
+                    // sweeps never decode full-res XObjects or evict viewport display lists.
+                    return page.render(renderOptions);
                 },
                 commit(prepared) {
-                    const {canvas, stopContextWatch} = prepared;
-                    lease = {
-                        widthPx: canvas.width,
-                        heightPx: canvas.height,
-                        bytes: canvas.width * canvas.height * 4,
-                        surface: canvas,
-                        onInvalidated(listener) {
-                            invalidate = listener;
-                            if (isCanvasContextLost(canvas)) {
-                                if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-                                    notifyInvalidatedWhenVisible(canvas);
-                                } else if (!isNativeCanvas2dContextLost(canvas)) {
-                                    queueMicrotask(() => notifyInvalidatedWhenVisible(canvas));
-                                } else {
-                                    watchVisibilityForInvalidation();
-                                }
-                            }
-                            return () => {
-                                invalidate = undefined;
-                            };
-                        },
-                        setPriority(nextPriority) {
-                            priority = nextPriority;
-                            budgetLease?.setPriority?.(nextPriority === 'visible' ? 100 : nextPriority === 'thumbnail' ? 20 : 0);
-                        },
-                        release() {
-                            stopContextWatch();
-                            clearVisibilityWatch();
-                            invalidate = undefined;
-                            budgetLease?.release();
-                            canvas.width = 0;
-                            canvas.height = 0;
-                        },
-                    };
+                    lease = createCanvasLease(prepared.canvas, prepared.stopContextWatch);
                     return true;
                 },
                 discard(prepared) {
@@ -222,23 +290,7 @@ export async function renderPdfDocumentThumbnail(options: {
         // duplicate ownership; releasing an old canvas must not invalidate a
         // newer request for the same page.
         cancel();
-        const reservation = {
-            scopeId: 'pdf-thumbnails',
-            category: 'pdf-thumbnail-canvas',
-            bytes: (lease as IDocumentRenderLease).bytes,
-            priority: priority === 'visible' ? 100 : 20,
-            canEvict: () => priority !== 'visible',
-            evict: () => {
-                invalidate?.();
-                lease?.release();
-            },
-        } as const;
-        budgetLease = priority === 'visible' ? options.surfaceBudget.reserve(reservation) : options.surfaceBudget.tryReserve(reservation);
-        if (!budgetLease) {
-            (lease as IDocumentRenderLease).release();
-            throw new RangeError('PDF thumbnail exceeds the available workspace surface budget');
-        }
-        return lease;
+        return reserveThumbnailBudget(lease);
     } finally {
         request.signal.removeEventListener('abort', cancel);
         cancel();

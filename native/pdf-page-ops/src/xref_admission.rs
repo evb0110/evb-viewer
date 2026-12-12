@@ -110,13 +110,13 @@ pub(crate) fn check_xref_chain<'a>(
         let mut window_len = FIRST_XREF_SECTION_WINDOW_BYTES;
         let (dictionary, consumed) = loop {
             let (section, truncated) = section_at(offset, window_len)?;
-            INPUT_END_REACHED.with(|reached| reached.set(false));
+            let mut end_reached = false;
             let parsed = if section.starts_with(b"xref") {
-                parse_classic_xref_section(&section, 0, policy)
+                parse_classic_xref_section(&section, 0, policy, &mut end_reached)
             } else {
-                parse_xref_stream_section(&section, 0, policy)
+                parse_xref_stream_section(&section, 0, policy, &mut end_reached)
             };
-            let ran_out = truncated && INPUT_END_REACHED.with(std::cell::Cell::get);
+            let ran_out = truncated && end_reached;
             match parsed {
                 Ok(parsed) => break parsed,
                 Err(_error) if ran_out && window_len < MAX_XREF_PROBE_BYTES => {
@@ -184,66 +184,74 @@ fn parse_classic_xref_section(
     bytes: &[u8],
     offset: usize,
     policy: PdfLoadPolicy,
+    end_reached: &mut bool,
 ) -> Result<(AdmissionDictionary, usize)> {
     let mut cursor = XrefCursor::at(bytes, offset);
-    if !cursor.consume(b"xref") {
-        return Err(xref_error("PDF classic cross-reference marker is invalid"));
-    }
-    let mut declared_rows = 0_u64;
-    let mut actual_rows = 0_u64;
-    let mut largest_end = 0_u64;
+    let parse_table = |cursor: &mut XrefCursor<'_>| -> Result<(u64, u64)> {
+        if !cursor.consume(b"xref") {
+            return Err(xref_error("PDF classic cross-reference marker is invalid"));
+        }
+        let mut declared_rows = 0_u64;
+        let mut actual_rows = 0_u64;
+        let mut largest_end = 0_u64;
 
-    loop {
-        if cursor.consume(b"trailer") {
-            break;
-        }
-        let start = cursor
-            .unsigned()
-            .ok_or_else(|| xref_error("PDF cross-reference subsection start is invalid"))?;
-        let count = cursor
-            .unsigned()
-            .ok_or_else(|| xref_error("PDF cross-reference subsection count is invalid"))?;
-        let end = start
-            .checked_add(count)
-            .ok_or_else(|| limit_error("PDF cross-reference subsection range overflow"))?;
-        declared_rows = declared_rows
-            .checked_add(count)
-            .ok_or_else(|| limit_error("PDF cross-reference row count overflow"))?;
-        largest_end = largest_end.max(end);
-        if declared_rows > policy.max_objects as u64 || end > policy.max_objects as u64 {
-            return Err(limit_error(format!(
-                "PDF classic cross-reference table exceeds the {}-object admission ceiling",
-                policy.max_objects
-            )));
-        }
-        for _ in 0..count {
-            cursor
-                .unsigned()
-                .ok_or_else(|| xref_error("PDF cross-reference entry offset is invalid"))?;
-            cursor
-                .unsigned()
-                .ok_or_else(|| xref_error("PDF cross-reference entry generation is invalid"))?;
-            if !matches!(cursor.token(), Some(b"n" | b"f")) {
-                return Err(xref_error("PDF cross-reference entry type is invalid"));
+        loop {
+            if cursor.consume(b"trailer") {
+                break;
             }
-            actual_rows = actual_rows
-                .checked_add(1)
+            let start = cursor
+                .unsigned()
+                .ok_or_else(|| xref_error("PDF cross-reference subsection start is invalid"))?;
+            let count = cursor
+                .unsigned()
+                .ok_or_else(|| xref_error("PDF cross-reference subsection count is invalid"))?;
+            let end = start
+                .checked_add(count)
+                .ok_or_else(|| limit_error("PDF cross-reference subsection range overflow"))?;
+            declared_rows = declared_rows
+                .checked_add(count)
                 .ok_or_else(|| limit_error("PDF cross-reference row count overflow"))?;
-            if actual_rows > policy.max_objects as u64 {
+            largest_end = largest_end.max(end);
+            if declared_rows > policy.max_objects as u64 || end > policy.max_objects as u64 {
                 return Err(limit_error(format!(
                     "PDF classic cross-reference table exceeds the {}-object admission ceiling",
                     policy.max_objects
                 )));
             }
+            for _ in 0..count {
+                cursor
+                    .unsigned()
+                    .ok_or_else(|| xref_error("PDF cross-reference entry offset is invalid"))?;
+                cursor
+                    .unsigned()
+                    .ok_or_else(|| xref_error("PDF cross-reference entry generation is invalid"))?;
+                if !matches!(cursor.token(), Some(b"n" | b"f")) {
+                    return Err(xref_error("PDF cross-reference entry type is invalid"));
+                }
+                actual_rows = actual_rows
+                    .checked_add(1)
+                    .ok_or_else(|| limit_error("PDF cross-reference row count overflow"))?;
+                if actual_rows > policy.max_objects as u64 {
+                    return Err(limit_error(format!(
+                        "PDF classic cross-reference table exceeds the {}-object admission ceiling",
+                        policy.max_objects
+                    )));
+                }
+            }
         }
-    }
 
-    if actual_rows != declared_rows {
-        return Err(xref_error(
-            "PDF cross-reference row count does not match its declarations",
-        ));
-    }
-    let (dictionary, dictionary_end) = parse_xref_dictionary(bytes, cursor.cursor, policy)?;
+        if actual_rows != declared_rows {
+            return Err(xref_error(
+                "PDF cross-reference row count does not match its declarations",
+            ));
+        }
+        Ok((declared_rows, largest_end))
+    };
+    let table_result = parse_table(&mut cursor);
+    *end_reached |= cursor.end_reached;
+    let (_declared_rows, largest_end) = table_result?;
+    let (dictionary, dictionary_end) =
+        parse_xref_dictionary(bytes, cursor.cursor, policy, end_reached)?;
     let size = dictionary
         .size
         .ok_or_else(|| xref_error("PDF cross-reference trailer is missing /Size"))?;
@@ -260,20 +268,27 @@ fn parse_xref_stream_section(
     bytes: &[u8],
     offset: usize,
     policy: PdfLoadPolicy,
+    end_reached: &mut bool,
 ) -> Result<(AdmissionDictionary, usize)> {
     let mut cursor = XrefCursor::at(bytes, offset);
-    cursor
-        .unsigned()
-        .ok_or_else(|| xref_error("PDF cross-reference stream object number is invalid"))?;
-    cursor
-        .unsigned()
-        .ok_or_else(|| xref_error("PDF cross-reference stream generation is invalid"))?;
-    if !cursor.consume(b"obj") {
-        return Err(xref_error(
-            "PDF cross-reference offset does not point to an xref table or object",
-        ));
-    }
-    let (dictionary, dictionary_end) = parse_xref_dictionary(bytes, cursor.cursor, policy)?;
+    let header_result = (|| -> Result<()> {
+        cursor
+            .unsigned()
+            .ok_or_else(|| xref_error("PDF cross-reference stream object number is invalid"))?;
+        cursor
+            .unsigned()
+            .ok_or_else(|| xref_error("PDF cross-reference stream generation is invalid"))?;
+        if !cursor.consume(b"obj") {
+            return Err(xref_error(
+                "PDF cross-reference offset does not point to an xref table or object",
+            ));
+        }
+        Ok(())
+    })();
+    *end_reached |= cursor.end_reached;
+    header_result?;
+    let (dictionary, dictionary_end) =
+        parse_xref_dictionary(bytes, cursor.cursor, policy, end_reached)?;
     if dictionary.dictionary_type != Some(AdmissionDictionaryType::Xref) {
         return Err(xref_error(
             "PDF cross-reference stream is missing /Type /XRef",
@@ -301,7 +316,9 @@ fn parse_xref_stream_section(
         ));
     }
     let mut stream_cursor = XrefCursor::at(bytes, dictionary_end);
-    if !stream_cursor.consume(b"stream") {
+    let has_stream = stream_cursor.consume(b"stream");
+    *end_reached |= stream_cursor.end_reached;
+    if !has_stream {
         return Err(xref_error("PDF cross-reference stream data is missing"));
     }
     // A direct /Length says where the section's data ends, so the span covers
@@ -325,12 +342,23 @@ fn parse_xref_dictionary(
     bytes: &[u8],
     offset: usize,
     policy: PdfLoadPolicy,
+    end_reached: &mut bool,
 ) -> Result<(AdmissionDictionary, usize)> {
     let mut lexer = AdmissionLexer::new(
         bytes
             .get(offset..)
             .ok_or_else(|| xref_error("PDF cross-reference dictionary offset is invalid"))?,
     );
+    let result = parse_xref_dictionary_inner(&mut lexer, offset, policy);
+    *end_reached |= lexer.end_reached;
+    result
+}
+
+fn parse_xref_dictionary_inner(
+    lexer: &mut AdmissionLexer<'_>,
+    offset: usize,
+    policy: PdfLoadPolicy,
+) -> Result<(AdmissionDictionary, usize)> {
     if !matches!(lexer.next_token(), Some(AdmissionToken::DictionaryStart)) {
         return Err(xref_error("PDF cross-reference dictionary is missing"));
     }
@@ -522,13 +550,15 @@ fn xref_error(message: impl Into<String>) -> Box<dyn Error> {
 impl AdmissionLexer<'_> {
     /// The generation that makes the integer just read a reference's object
     /// number, read from the rest of its value and not later entries.
-    pub(super) fn next_reference_generation(&self) -> Option<u64> {
+    pub(super) fn next_reference_generation(&mut self) -> Option<u64> {
         let mut value = AdmissionLexer::new(&self.bytes[self.cursor..]);
-        match (value.next_token(), value.next_token()) {
+        let result = match (value.next_token(), value.next_token()) {
             (Some(AdmissionToken::Integer(generation)), Some(AdmissionToken::Keyword(b"R"))) => {
                 Some(generation)
             }
             _ => None,
-        }
+        };
+        self.end_reached |= value.end_reached;
+        result
     }
 }

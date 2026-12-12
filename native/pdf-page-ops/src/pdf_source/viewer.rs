@@ -85,7 +85,9 @@ pub(crate) use appearances::read_viewer_slice;
 pub(crate) use appearances::read_viewer_slice_with_prefix;
 #[path = "viewer_structure.rs"]
 mod structure;
+#[cfg(test)]
 pub(crate) use data::read_viewer_data;
+pub(crate) use data::read_viewer_data_with_prefix;
 
 const MAX_WIDGET_PARENT_DEPTH: usize = 32;
 
@@ -171,6 +173,7 @@ pub(crate) fn viewer_page_needs_appearance(doc: &Document, page: &Dictionary) ->
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PageRead<'a> {
     Geometry,
+    SourceDpi,
     Text { annotations: bool },
     Paint,
     Image(&'a [u8]),
@@ -248,6 +251,611 @@ fn load_viewer_page_text_source<S: ByteSource>(
     )
 }
 
+const VIEWER_SESSION_OBJECT_STREAM_CACHE_BYTES: usize = 8 * 1024 * 1024;
+const VIEWER_SESSION_PAGE_TREE_CACHE_MAX_OBJECTS: usize = 16_384;
+const VIEWER_SESSION_PAGE_BRANCH_CACHE_MAX: usize = 16_384;
+
+/// Persistent bounded viewer session owned by `FileRequestRunner`.
+///
+/// Retains strictly immutable/bounded document state across multi-page viewer
+/// requests (`ReadViewerData`, `ReadViewerSlice`, `ReadPageDisplayList`,
+/// `DecodePageImageFile`): compact `XrefIndex`, 2 MiB `RangeCacheSource`
+/// (zero speculative read-ahead), 8 MiB `ObjectStreamCache`, cached `/Catalog`
+/// + `/Pages` tree nodes, and a 10 MiB document-wide `DocumentFontCache`.
+pub(crate) struct ViewerSourceSession<S> {
+    pub(super) source: RangeCacheSource<S>,
+    pub(super) len: u64,
+    pub(super) base: u64,
+    pub(super) version: String,
+    pub(super) viewer_index: Option<XrefIndex>,
+    pub(super) standard_index: Option<XrefIndex>,
+    pub(super) object_streams: ObjectStreamCache,
+    page_tree_doc: Option<(ObjectHeaders, Document)>,
+    page_branches: HashMap<(ObjectHeaders, u32), (ObjectId, ObjectId, Vec<ObjectId>)>,
+    pub(super) font_cache: crate::viewer_text::DocumentFontCache,
+}
+
+impl<S: ByteSource> ViewerSourceSession<S> {
+    pub(crate) fn open(source: S, len: u64) -> Result<Self> {
+        #[cfg(test)]
+        SOURCE_PDF_OPEN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
+        let cached = RangeCacheSource::for_session(source);
+        let reader = Reader::new(&cached, len)?;
+        let base = reader.base;
+        let version = reader.version;
+        Ok(Self {
+            source: cached,
+            len,
+            base,
+            version,
+            viewer_index: None,
+            standard_index: None,
+            object_streams: ObjectStreamCache::for_session(
+                VIEWER_SESSION_OBJECT_STREAM_CACHE_BYTES,
+            ),
+            page_tree_doc: None,
+            page_branches: HashMap::new(),
+            font_cache: crate::viewer_text::DocumentFontCache::new(),
+        })
+    }
+
+    pub(crate) fn source_len(&self) -> u64 {
+        self.len
+    }
+
+    pub(super) fn ensure_index(&mut self, headers: ObjectHeaders) -> Result<()> {
+        let slot = match headers {
+            ObjectHeaders::Viewer => &mut self.viewer_index,
+            ObjectHeaders::Standard => &mut self.standard_index,
+        };
+        if slot.is_some() {
+            return Ok(());
+        }
+        let reader = Reader {
+            bytes: &self.source,
+            len: self.len,
+            base: self.base,
+            version: self.version.clone(),
+            strict: false,
+            conformance: false,
+            track_reals: false,
+            object_headers: headers,
+        };
+        let index = reader.index()?;
+        if index
+            .trailer
+            .get(b"Encrypt")
+            .is_ok_and(|value| !matches!(value, Object::Null))
+        {
+            return Err(domain_error(
+                NativeErrorCode::Encrypted,
+                "Range-backed viewer reads require decrypted input",
+            ));
+        }
+        *slot = Some(index);
+        Ok(())
+    }
+
+    fn index_for(&self, headers: ObjectHeaders) -> &XrefIndex {
+        match headers {
+            ObjectHeaders::Viewer => self.viewer_index.as_ref().expect("viewer index ensured"),
+            ObjectHeaders::Standard => self
+                .standard_index
+                .as_ref()
+                .expect("standard index ensured"),
+        }
+    }
+
+    /// Resolves and verifies `page_number`'s branch through the session's
+    /// cached `/Catalog` + `/Pages` tree, then seeds `target` with ONLY the
+    /// catalog, stripped ancestor `/Pages` dicts (omitting giant `/Kids` arrays),
+    /// and the target `/Page` object.
+    pub(super) fn resolve_page_branch_into(
+        &mut self,
+        page_number: u32,
+        headers: ObjectHeaders,
+    ) -> Result<(TargetedParts, ObjectId, ObjectId, Vec<ObjectId>)> {
+        self.ensure_index(headers)?;
+        let cached_branch = self.page_branches.get(&(headers, page_number)).cloned();
+
+        let (verified_page_id, resolved_page_id, ancestors, extracted_page_objs) = if let Some((
+            verified,
+            resolved,
+            ancestors,
+        )) =
+            cached_branch
+        {
+            (verified, resolved, ancestors, Vec::new())
+        } else {
+            let mut pt_doc = match self.page_tree_doc.take() {
+                Some((h, doc))
+                    if h == headers
+                        && doc.objects.len() < VIEWER_SESSION_PAGE_TREE_CACHE_MAX_OBJECTS =>
+                {
+                    doc
+                }
+                _ => {
+                    let index = self.index_for(headers);
+                    let mut doc = Document::with_version(self.version.clone());
+                    doc.max_id = index.max_number;
+                    doc.reference_table = Xref::new(doc.max_id.saturating_add(1), index.xref_type);
+                    doc.trailer = index.trailer.clone();
+                    doc
+                }
+            };
+            let index = match headers {
+                ObjectHeaders::Viewer => self.viewer_index.as_ref().expect("viewer index ensured"),
+                ObjectHeaders::Standard => self
+                    .standard_index
+                    .as_ref()
+                    .expect("standard index ensured"),
+            };
+            let reader = Reader {
+                bytes: &self.source,
+                len: self.len,
+                base: self.base,
+                version: self.version.clone(),
+                strict: false,
+                conformance: false,
+                track_reals: false,
+                object_headers: headers,
+            };
+            let mut loader = Loader::new(&reader, index);
+            loader.object_streams = std::mem::take(&mut self.object_streams);
+            let mut pt_target = TargetedLoader {
+                loader,
+                index,
+                document: std::mem::take(&mut pt_doc),
+                deep_loaded: HashSet::new(),
+            };
+            let branch_res = (|| -> Result<(ObjectId, ObjectId, Vec<ObjectId>)> {
+                let (sparse_page_id, ancestors) = pt_target.load_viewer_page_branch(page_number)?;
+                let resolver = PageTreeResolver::new(&pt_target.document)?;
+                check_page_count_ceiling(resolver.page_count() as usize)?;
+                let verified_page_id = resolver.page_id(&pt_target.document, page_number)?;
+                if verified_page_id != sparse_page_id {
+                    return Err(page_tree_damaged(
+                            format!(
+                                "sparse lookup resolved page {page_number} to {}R{}, but PageTreeResolver resolved {}R{}",
+                                sparse_page_id.0, sparse_page_id.1, verified_page_id.0, verified_page_id.1
+                            )
+                            .into(),
+                        ));
+                }
+                let resolved_page_id = pt_target.resolve_object_id(verified_page_id)?;
+                Ok((verified_page_id, resolved_page_id, ancestors))
+            })();
+            self.object_streams = std::mem::take(&mut pt_target.loader.object_streams);
+            let mut kept_doc = pt_target.document;
+            let (verified_page_id, resolved_page_id, ancestors) = match branch_res {
+                Ok(v) => v,
+                Err(e) => {
+                    self.page_tree_doc = Some((headers, kept_doc));
+                    return Err(e);
+                }
+            };
+            // Extract the leaf `/Page` (and any alias) out of the cached page-tree
+            // doc so `page_tree_doc` retains only `/Catalog` and `/Pages` nodes.
+            let mut extracted = Vec::new();
+            if let Some(obj) = kept_doc.objects.remove(&resolved_page_id) {
+                extracted.push((resolved_page_id, obj));
+            }
+            if verified_page_id != resolved_page_id {
+                if let Some(obj) = kept_doc.objects.remove(&verified_page_id) {
+                    extracted.push((verified_page_id, obj));
+                }
+            }
+            self.page_tree_doc = Some((headers, kept_doc));
+            if self.page_branches.len() >= VIEWER_SESSION_PAGE_BRANCH_CACHE_MAX {
+                self.page_branches.clear();
+            }
+            self.page_branches.insert(
+                (headers, page_number),
+                (verified_page_id, resolved_page_id, ancestors.clone()),
+            );
+            (verified_page_id, resolved_page_id, ancestors, extracted)
+        };
+
+        let index = match headers {
+            ObjectHeaders::Viewer => self.viewer_index.as_ref().expect("viewer index ensured"),
+            ObjectHeaders::Standard => self
+                .standard_index
+                .as_ref()
+                .expect("standard index ensured"),
+        };
+        let reader = Reader {
+            bytes: &self.source,
+            len: self.len,
+            base: self.base,
+            version: self.version.clone(),
+            strict: false,
+            conformance: false,
+            track_reals: false,
+            object_headers: headers,
+        };
+        let mut target = TargetedLoader::new(&reader, index);
+        target.loader.object_streams = std::mem::take(&mut self.object_streams);
+
+        // Seed catalog + stripped ancestor `/Pages` dicts (keeping a 1-entry `/Kids`
+        // pointing to the active branch child so `inherited_owner` verifies parent linkage
+        // without cloning a huge `/Kids` array).
+        if let Some((h, ref pt_doc)) = self.page_tree_doc {
+            if h == headers {
+                seed_catalog_and_ancestors(
+                    pt_doc,
+                    &mut target.document,
+                    &ancestors,
+                    verified_page_id,
+                );
+            }
+        }
+        for (id, obj) in extracted_page_objs {
+            target.document.objects.insert(id, obj);
+        }
+
+        // Ensure leaf page (and catalog/ancestors if cache was cold/evicted) are present.
+        let ensure_res = (|| -> Result<()> {
+            if let Some(root_id) = target
+                .document
+                .trailer
+                .get(b"Root")
+                .ok()
+                .and_then(|v| v.as_reference().ok())
+            {
+                target.resolve_object_id(root_id)?;
+            }
+            for &anc in &ancestors {
+                target.resolve_object_id(anc)?;
+            }
+            target.load_page_tree_node_id(verified_page_id)?;
+            Ok(())
+        })();
+        self.object_streams = std::mem::take(&mut target.loader.object_streams);
+        ensure_res?;
+        Ok((
+            target.into_parts(),
+            verified_page_id,
+            resolved_page_id,
+            ancestors,
+        ))
+    }
+
+    fn load_page_parts(
+        &mut self,
+        page_number: u32,
+        purpose: PageRead<'_>,
+    ) -> Result<(TargetedParts, ObjectId)> {
+        let headers = match purpose {
+            PageRead::Geometry | PageRead::SourceDpi | PageRead::Text { .. } => {
+                ObjectHeaders::Viewer
+            }
+            PageRead::Paint | PageRead::Image(_) => ObjectHeaders::Standard,
+        };
+        let (seed_parts, verified_page_id, resolved_page_id, ancestors) =
+            self.resolve_page_branch_into(page_number, headers)?;
+        let index = match headers {
+            ObjectHeaders::Viewer => self.viewer_index.as_ref().expect("viewer index ensured"),
+            ObjectHeaders::Standard => self
+                .standard_index
+                .as_ref()
+                .expect("standard index ensured"),
+        };
+        let reader = Reader {
+            bytes: &self.source,
+            len: self.len,
+            base: self.base,
+            version: self.version.clone(),
+            strict: false,
+            conformance: false,
+            track_reals: false,
+            object_headers: headers,
+        };
+        let mut target = TargetedLoader::new(&reader, index);
+        target.document = seed_parts.document;
+        target.loader.streams = seed_parts.streams;
+        target.loader.reals = seed_parts.reals;
+        target.loader.values = seed_parts.xref_budget.values;
+        target.loader.object_streams = std::mem::take(&mut self.object_streams);
+
+        let cached_fonts = matches!(purpose, PageRead::Text { .. }).then_some(&self.font_cache);
+        let res = populate_page_for_purpose(
+            &mut target,
+            verified_page_id,
+            resolved_page_id,
+            &ancestors,
+            purpose,
+            cached_fonts,
+        );
+        self.object_streams = std::mem::take(&mut target.loader.object_streams);
+        res?;
+        Ok((target.into_parts(), verified_page_id))
+    }
+
+    pub(super) fn with_page_target<R>(
+        &mut self,
+        page_number: u32,
+        headers: ObjectHeaders,
+        f: impl FnOnce(
+            &mut TargetedLoader<'_, '_, RangeCacheSource<S>>,
+            ObjectId,
+            ObjectId,
+        ) -> Result<R>,
+    ) -> Result<R> {
+        let (seed_parts, verified_page_id, resolved_page_id, _ancestors) =
+            self.resolve_page_branch_into(page_number, headers)?;
+        let index = match headers {
+            ObjectHeaders::Viewer => self.viewer_index.as_ref().expect("viewer index ensured"),
+            ObjectHeaders::Standard => self
+                .standard_index
+                .as_ref()
+                .expect("standard index ensured"),
+        };
+        let reader = Reader {
+            bytes: &self.source,
+            len: self.len,
+            base: self.base,
+            version: self.version.clone(),
+            strict: false,
+            conformance: false,
+            track_reals: false,
+            object_headers: headers,
+        };
+        let mut target = TargetedLoader::new(&reader, index);
+        target.document = seed_parts.document;
+        target.loader.streams = seed_parts.streams;
+        target.loader.reals = seed_parts.reals;
+        target.loader.values = seed_parts.xref_budget.values;
+        target.loader.object_streams = std::mem::take(&mut self.object_streams);
+        let res = f(&mut target, verified_page_id, resolved_page_id);
+        self.object_streams = std::mem::take(&mut target.loader.object_streams);
+        res
+    }
+
+    pub(super) fn with_document_target<R>(
+        &mut self,
+        headers: ObjectHeaders,
+        f: impl FnOnce(&mut TargetedLoader<'_, '_, RangeCacheSource<S>>) -> Result<R>,
+    ) -> Result<R> {
+        self.ensure_index(headers)?;
+        let index = match headers {
+            ObjectHeaders::Viewer => self.viewer_index.as_ref().expect("viewer index ensured"),
+            ObjectHeaders::Standard => self
+                .standard_index
+                .as_ref()
+                .expect("standard index ensured"),
+        };
+        let reader = Reader {
+            bytes: &self.source,
+            len: self.len,
+            base: self.base,
+            version: self.version.clone(),
+            strict: false,
+            conformance: false,
+            track_reals: false,
+            object_headers: headers,
+        };
+        let mut target = TargetedLoader::new(&reader, index);
+        target.loader.object_streams = std::mem::take(&mut self.object_streams);
+        let res = f(&mut target);
+        self.object_streams = std::mem::take(&mut target.loader.object_streams);
+        res
+    }
+
+    pub(crate) fn read_viewer_data_with_prefix(
+        &mut self,
+        tail: &[u8],
+        prefix_len: usize,
+    ) -> Result<Vec<u8>> {
+        data::read_viewer_data_session(self, tail, prefix_len)
+    }
+
+    pub(crate) fn read_viewer_slice_with_prefix(
+        &mut self,
+        page_number: u32,
+        tail: &[u8],
+        prefix_len: usize,
+    ) -> Result<Vec<u8>> {
+        appearances::read_viewer_slice_session(self, page_number, tail, prefix_len)
+    }
+
+    pub(crate) fn read_page_display_list(&mut self, page_number: u32) -> Result<Vec<u8>> {
+        let (parts, id) = self.load_page_parts(page_number, PageRead::Paint)?;
+        let pdf = SourcePdf::from_targeted_parts(parts, &self.source, self.len);
+        crate::scan_cleanup_pdf::viewer::viewer_program(&pdf, id)
+    }
+
+    pub(crate) fn decode_page_image(
+        &mut self,
+        tail: &[u8],
+        output: &mut impl Write,
+    ) -> Result<crate::scan_cleanup_pdf::viewer::images::DecodePageImageReport> {
+        let request =
+            crate::scan_cleanup_pdf::viewer::images::parse_decode_page_image_request(tail)?;
+        let (parts, page_id) = self.load_page_parts(
+            request.page_number,
+            PageRead::Image(request.resource.as_bytes()),
+        )?;
+        let pdf = SourcePdf::from_targeted_parts(parts, &self.source, self.len);
+        crate::scan_cleanup_pdf::viewer::images::decode_page_image_from_loaded(
+            &pdf,
+            page_id,
+            request.resource.as_bytes(),
+            request.max_pixels,
+            output,
+        )
+    }
+}
+
+/// Copies `/Catalog` (following alias refs) and the inherited keys of
+/// `ancestors` from `src` into `dst`, replacing each ancestor's full `/Kids`
+/// array with a single reference to the active branch child so inherited
+/// `/MediaBox`/`/CropBox` verification passes without cloning a huge `/Kids` array.
+fn seed_catalog_and_ancestors(
+    src: &Document,
+    dst: &mut Document,
+    ancestors: &[ObjectId],
+    leaf_page_id: ObjectId,
+) {
+    if let Some(mut root_id) = src
+        .trailer
+        .get(b"Root")
+        .ok()
+        .and_then(|v| v.as_reference().ok())
+    {
+        for _ in 0..16 {
+            let Some(obj) = src.objects.get(&root_id) else {
+                break;
+            };
+            dst.objects.insert(root_id, obj.clone());
+            match obj {
+                Object::Reference(next) => root_id = *next,
+                _ => break,
+            }
+        }
+    }
+    const ANCESTOR_KEYS: &[&[u8]] = &[
+        b"Type",
+        b"Parent",
+        b"MediaBox",
+        b"CropBox",
+        b"Rotate",
+        b"UserUnit",
+        b"Resources",
+    ];
+    for (idx, &anc) in ancestors.iter().enumerate() {
+        let child_id = ancestors.get(idx + 1).copied().unwrap_or(leaf_page_id);
+        let mut current = anc;
+        for _ in 0..16 {
+            let Some(obj) = src.objects.get(&current) else {
+                break;
+            };
+            match obj {
+                Object::Reference(next) => {
+                    dst.objects.insert(current, Object::Reference(*next));
+                    current = *next;
+                }
+                Object::Dictionary(dict) => {
+                    let mut stripped = Dictionary::new();
+                    for &key in ANCESTOR_KEYS {
+                        if let Ok(val) = dict.get(key) {
+                            stripped.set(key.to_vec(), val.clone());
+                        }
+                    }
+                    if dict.has(b"Kids") {
+                        stripped.set(
+                            b"Kids".to_vec(),
+                            Object::Array(vec![Object::Reference(child_id)]),
+                        );
+                    }
+                    dst.objects.insert(current, Object::Dictionary(stripped));
+                    break;
+                }
+                _ => break,
+            }
+        }
+    }
+}
+
+fn populate_page_for_purpose<S: ByteSource + ?Sized>(
+    target: &mut TargetedLoader<'_, '_, S>,
+    verified_page_id: ObjectId,
+    resolved_page_id: ObjectId,
+    ancestors: &[ObjectId],
+    purpose: PageRead<'_>,
+    cached_fonts: Option<&crate::viewer_text::DocumentFontCache>,
+) -> Result<()> {
+    // Read just the array, never the referenced annotation dictionaries.
+    if !matches!(purpose, PageRead::Text { annotations: false }) {
+        if let Ok(Object::Reference(id)) = target
+            .document
+            .get_dictionary(resolved_page_id)?
+            .get(b"Annots")
+        {
+            target.resolve_object_id(*id)?;
+        }
+    }
+    let checks_appearance = matches!(purpose, PageRead::Paint | PageRead::Image(_));
+    if checks_appearance
+        && !has_annotations(
+            &target.document,
+            target.document.get_dictionary(resolved_page_id)?,
+        )
+    {
+        if let Ok(group_obj) = target
+            .document
+            .get_dictionary(resolved_page_id)?
+            .get(b"Group")
+            .cloned()
+        {
+            if let Some(Object::Dictionary(group)) = target.try_resolve_object(group_obj)? {
+                target.load_dict_keys_shallow(&group, &[b"Type", b"S", b"CS", b"I", b"K"])?;
+            }
+        }
+    }
+
+    let declined = checks_appearance
+        && viewer_page_needs_appearance(
+            &target.document,
+            target.document.get_dictionary(resolved_page_id)?,
+        );
+    if !declined {
+        if !matches!(purpose, PageRead::Image(_)) {
+            for branch_id in ancestors
+                .iter()
+                .copied()
+                .chain(std::iter::once(resolved_page_id))
+            {
+                let resolved_branch_id = target.resolve_object_id(branch_id)?;
+                target.load_direct_keys(resolved_branch_id, PAGE_GEOMETRY_INHERITED_KEYS)?;
+            }
+        }
+        match purpose {
+            PageRead::Geometry => {}
+            PageRead::SourceDpi => {
+                target.load_oc_properties()?;
+                target.load_output_intents()?;
+                target.load_page_for_scan_cleanup(verified_page_id)?;
+            }
+            PageRead::Text { annotations } => {
+                let catalog = target.document.trailer.get(b"Root")?.as_reference()?;
+                let catalog = target.resolve_object_id(catalog)?;
+                target.load_direct_keys(catalog, &[b"Lang"])?;
+                target.load_viewer_page_text_objects(
+                    resolved_page_id,
+                    ancestors,
+                    annotations,
+                    cached_fonts,
+                )?;
+            }
+            PageRead::Paint => {
+                target.load_output_intents()?;
+                target.load_oc_properties()?;
+                if let Ok(groups) = target
+                    .document
+                    .catalog()
+                    .and_then(|catalog| catalog.get_deref(b"OCProperties", &target.document))
+                    .and_then(Object::as_dict)
+                    .and_then(|props| props.get(b"OCGs"))
+                    .cloned()
+                {
+                    target.load_value_shallow_refs(&groups)?;
+                }
+                target.load_page_for_scan_cleanup(verified_page_id)?;
+                target.load_viewer_page_fonts(resolved_page_id, ancestors)?;
+            }
+            PageRead::Image(resource_path) => {
+                target.load_output_intents()?;
+                target.load_viewer_image_resource_path(
+                    resolved_page_id,
+                    ancestors,
+                    resource_path,
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn read_page<S: ByteSource>(
     bytes: S,
     len: u64,
@@ -259,7 +867,9 @@ fn read_page<S: ByteSource>(
 
     let (parts, verified_page_id) = {
         let headers = match purpose {
-            PageRead::Geometry | PageRead::Text { .. } => ObjectHeaders::Viewer,
+            PageRead::Geometry | PageRead::SourceDpi | PageRead::Text { .. } => {
+                ObjectHeaders::Viewer
+            }
             PageRead::Paint | PageRead::Image(_) => ObjectHeaders::Standard,
         };
         let (reader, index) = viewer_index(&bytes, len, headers)?;
@@ -282,90 +892,14 @@ fn read_page<S: ByteSource>(
         }
 
         let resolved_page_id = target.resolve_object_id(verified_page_id)?;
-        // Read just the array, never the referenced annotation dictionaries.
-        if !matches!(purpose, PageRead::Text { annotations: false }) {
-            if let Ok(Object::Reference(id)) = target
-                .document
-                .get_dictionary(resolved_page_id)?
-                .get(b"Annots")
-            {
-                target.resolve_object_id(*id)?;
-            }
-        }
-        let checks_appearance = matches!(purpose, PageRead::Paint | PageRead::Image(_));
-        if checks_appearance
-            && !has_annotations(
-                &target.document,
-                target.document.get_dictionary(resolved_page_id)?,
-            )
-        {
-            if let Ok(group_obj) = target
-                .document
-                .get_dictionary(resolved_page_id)?
-                .get(b"Group")
-                .cloned()
-            {
-                if let Some(Object::Dictionary(group)) = target.try_resolve_object(group_obj)? {
-                    target.load_dict_keys_shallow(&group, &[b"Type", b"S", b"CS", b"I", b"K"])?;
-                }
-            }
-        }
-
-        let declined = checks_appearance
-            && viewer_page_needs_appearance(
-                &target.document,
-                target.document.get_dictionary(resolved_page_id)?,
-            );
-        if !declined {
-            if !matches!(purpose, PageRead::Image(_)) {
-                for branch_id in ancestors
-                    .iter()
-                    .copied()
-                    .chain(std::iter::once(resolved_page_id))
-                {
-                    let resolved_branch_id = target.resolve_object_id(branch_id)?;
-                    target.load_direct_keys(resolved_branch_id, PAGE_GEOMETRY_INHERITED_KEYS)?;
-                }
-            }
-            match purpose {
-                PageRead::Geometry => {}
-                PageRead::Text { annotations } => {
-                    let catalog = target.document.trailer.get(b"Root")?.as_reference()?;
-                    let catalog = target.resolve_object_id(catalog)?;
-                    target.load_direct_keys(catalog, &[b"Lang"])?;
-                    target.load_viewer_page_text_objects(
-                        resolved_page_id,
-                        &ancestors,
-                        annotations,
-                    )?;
-                }
-                PageRead::Paint => {
-                    target.load_output_intents()?;
-                    target.load_oc_properties()?;
-                    if let Ok(groups) = target
-                        .document
-                        .catalog()
-                        .and_then(|catalog| catalog.get_deref(b"OCProperties", &target.document))
-                        .and_then(Object::as_dict)
-                        .and_then(|props| props.get(b"OCGs"))
-                        .cloned()
-                    {
-                        target.load_value_shallow_refs(&groups)?;
-                    }
-                    target.load_page_for_scan_cleanup(verified_page_id)?;
-                    target.load_viewer_page_fonts(resolved_page_id, &ancestors)?;
-                }
-                PageRead::Image(resource_path) => {
-                    target.load_output_intents()?;
-                    target.load_viewer_image_resource_path(
-                        resolved_page_id,
-                        &ancestors,
-                        resource_path,
-                    )?;
-                }
-            }
-        }
-
+        populate_page_for_purpose(
+            &mut target,
+            verified_page_id,
+            resolved_page_id,
+            &ancestors,
+            purpose,
+            None,
+        )?;
         (target.into_parts(), verified_page_id)
     };
 
@@ -376,7 +910,9 @@ fn read_page<S: ByteSource>(
 }
 
 impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
-    fn load_page_tree_node(&mut self, node_id: ObjectId) -> Result<(ObjectId, Dictionary)> {
+    /// Resolves and normalizes a page tree node in place without cloning its
+    /// dictionary (which may hold a multi-thousand-entry `/Kids` array).
+    fn load_page_tree_node_id(&mut self, node_id: ObjectId) -> Result<ObjectId> {
         let mut current_id = node_id;
         let mut alias_hops = HashSet::new();
         for _ in 0..PDF_REFERENCE_LIMIT {
@@ -406,7 +942,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
                             _ => {}
                         }
                     }
-                    return Ok((current_id, dict.clone()));
+                    return Ok(current_id);
                 }
                 Some(_) => {
                     return Err(format!(
@@ -425,14 +961,80 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         Err("PDF reference chain exceeded the dereference limit".into())
     }
 
-    fn load_page_tree_count(&mut self, dict: &Dictionary) -> Result<u64> {
-        let raw = dict.get(b"Count")?.clone();
-        let resolved = self.ensure_resolved_object(raw)?;
-        let count = resolved.as_i64()?;
+    fn page_tree_dict(&self, resolved_id: ObjectId) -> Result<&Dictionary> {
+        self.document.get_dictionary(resolved_id).map_err(|_| {
+            format!(
+                "PDF object {}R{} is not a dictionary",
+                resolved_id.0, resolved_id.1
+            )
+            .into()
+        })
+    }
+
+    /// Resolves `/Count` on an already-loaded page-tree node dictionary without
+    /// cloning the node dictionary.
+    fn load_page_tree_count_at(&mut self, resolved_id: ObjectId) -> Result<u64> {
+        let direct = match self.page_tree_dict(resolved_id)?.get(b"Count")? {
+            Object::Integer(count) => Some(*count),
+            Object::Reference(ref_id) => {
+                let ref_id = *ref_id;
+                let resolved_ref = self.resolve_object_id(ref_id)?;
+                match self.document.objects.get(&resolved_ref) {
+                    Some(Object::Integer(count)) => Some(*count),
+                    _ => return Err("PDF page tree /Count is invalid".into()),
+                }
+            }
+            _ => None,
+        };
+        let count = direct.ok_or("PDF page tree /Count is invalid")?;
         if count < 0 {
             return Err("PDF page tree /Count must not be negative".into());
         }
         u64::try_from(count).map_err(|_| "PDF page tree /Count is invalid".into())
+    }
+
+    /// Resolves `/Kids` on an already-loaded `/Pages` node and returns either
+    /// `Ok(None)` when `/Kids` is direct on `resolved_id` (borrowable from the
+    /// dictionary) or `Ok(Some(array_id))` when `/Kids` is an indirect array
+    /// object in `self.document.objects`. Zero clones of `/Kids`.
+    fn ensure_page_tree_kids_location(
+        &mut self,
+        resolved_id: ObjectId,
+    ) -> Result<Option<ObjectId>> {
+        match self.page_tree_dict(resolved_id)?.get(b"Kids")? {
+            Object::Array(_) => Ok(None),
+            Object::Reference(ref_id) => {
+                let target_id = self.resolve_object_id(*ref_id)?;
+                if matches!(
+                    self.document.objects.get(&target_id),
+                    Some(Object::Array(_))
+                ) {
+                    Ok(Some(target_id))
+                } else {
+                    Err("PDF page tree /Kids must be an array".into())
+                }
+            }
+            _ => Err("PDF page tree /Kids must be an array".into()),
+        }
+    }
+
+    fn page_tree_kids_slice(
+        &self,
+        resolved_id: ObjectId,
+        kids_loc: Option<ObjectId>,
+    ) -> Result<&[Object]> {
+        match kids_loc {
+            None => self
+                .page_tree_dict(resolved_id)?
+                .get(b"Kids")?
+                .as_array()
+                .map(Vec::as_slice)
+                .map_err(|_| "PDF page tree /Kids must be an array".into()),
+            Some(array_id) => match self.document.objects.get(&array_id) {
+                Some(Object::Array(items)) => Ok(items.as_slice()),
+                _ => Err("PDF page tree /Kids must be an array".into()),
+            },
+        }
     }
 
     fn viewer_root(&mut self) -> Result<(ObjectId, u32)> {
@@ -442,16 +1044,18 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
             .get(b"Root")?
             .as_reference()
             .map_err(|_| corrupt("PDF trailer /Root must be an indirect reference"))?;
-        let catalog = self.resolve_dict_at(root_id)?;
-        let root_pages_id = catalog
+        let resolved_root = self.resolve_object_id(root_id)?;
+        let root_pages_id = self
+            .page_tree_dict(resolved_root)?
             .get(b"Pages")?
             .as_reference()
             .map_err(|_| "PDF catalog /Pages must be an indirect reference")?;
-        let (_, root_pages) = self.load_page_tree_node(root_pages_id)?;
-        if page_tree_node_kind(&root_pages)? != PageTreeNodeKind::Pages {
+        let resolved_pages_id = self.load_page_tree_node_id(root_pages_id)?;
+        if page_tree_node_kind(self.page_tree_dict(resolved_pages_id)?)? != PageTreeNodeKind::Pages
+        {
             return Err("PDF catalog /Pages must reference a /Pages node".into());
         }
-        let root_count = self.load_page_tree_count(&root_pages)?;
+        let root_count = self.load_page_tree_count_at(resolved_pages_id)?;
         let page_count = u32::try_from(root_count)
             .map_err(|_| "PDF page count exceeds the supported integer range")?;
         check_page_count_ceiling(page_count as usize)?;
@@ -496,8 +1100,8 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         if !seen_raw.insert(node_id) {
             return Err("PDF page tree contains a reference cycle".into());
         }
-        let (resolved_id, dictionary) = match self.load_page_tree_node(node_id) {
-            Ok(node) => node,
+        let resolved_id = match self.load_page_tree_node_id(node_id) {
+            Ok(id) => id,
             Err(error) => {
                 seen_raw.remove(&node_id);
                 return Err(error);
@@ -510,7 +1114,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
 
         let result = self.load_page_tree_node_for_index_inner(
             node_id,
-            &dictionary,
+            resolved_id,
             target_page_index,
             seen_raw,
             seen_resolved,
@@ -527,14 +1131,14 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
     fn load_page_tree_node_for_index_inner(
         &mut self,
         node_id: ObjectId,
-        dictionary: &Dictionary,
+        resolved_id: ObjectId,
         target_page_index: u64,
         seen_raw: &mut HashSet<ObjectId>,
         seen_resolved: &mut HashSet<ObjectId>,
         depth: usize,
         ancestors: &mut Vec<ObjectId>,
     ) -> Result<ObjectId> {
-        match page_tree_node_kind(dictionary)? {
+        match page_tree_node_kind(self.page_tree_dict(resolved_id)?)? {
             PageTreeNodeKind::Page => {
                 if target_page_index == 0 {
                     Ok(node_id)
@@ -543,38 +1147,40 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
                 }
             }
             PageTreeNodeKind::Pages => {
-                let kids_raw = dictionary.get(b"Kids")?.clone();
-                let kids = match self.ensure_resolved_object(kids_raw)? {
-                    Object::Array(items) => items,
-                    _ => return Err("PDF page tree /Kids must be an array".into()),
-                };
-                let declared_count = self.load_page_tree_count(dictionary)?;
+                let kids_loc = self.ensure_page_tree_kids_location(resolved_id)?;
+                let kids_len = self.page_tree_kids_slice(resolved_id, kids_loc)?.len();
+                let declared_count = self.load_page_tree_count_at(resolved_id)?;
                 if target_page_index >= declared_count {
                     return Err("PDF page tree did not contain the requested page".into());
                 }
                 let count_matches_kids =
-                    declared_count == u64::try_from(kids.len()).unwrap_or(u64::MAX);
+                    declared_count == u64::try_from(kids_len).unwrap_or(u64::MAX);
 
                 // Match `PageTreeResolver::page_id` flat direct indexing when
                 // `/Count == /Kids.len()`, loading only the indexed child.
                 if count_matches_kids {
                     if let Ok(kid_index) = usize::try_from(target_page_index) {
-                        if let Some(kid) = kids.get(kid_index) {
-                            let kid_id = page_tree_child_id(kid)?;
+                        if let Some(kid_id) = self
+                            .page_tree_kids_slice(resolved_id, kids_loc)?
+                            .get(kid_index)
+                            .map(page_tree_child_id)
+                            .transpose()?
+                        {
                             if seen_raw.contains(&kid_id) {
                                 return Err("PDF page tree contains a reference cycle".into());
                             }
-                            let (resolved_kid_id, kid_dict) = self.load_page_tree_node(kid_id)?;
+                            let resolved_kid_id = self.load_page_tree_node_id(kid_id)?;
                             if seen_resolved.contains(&resolved_kid_id) {
                                 return Err("PDF page tree contains a reference cycle".into());
                             }
-                            match page_tree_node_kind(&kid_dict)? {
+                            match page_tree_node_kind(self.page_tree_dict(resolved_kid_id)?)? {
                                 PageTreeNodeKind::Page => {
                                     ancestors.push(node_id);
                                     return Ok(kid_id);
                                 }
                                 PageTreeNodeKind::Pages => {
-                                    let kid_count = self.load_page_tree_count(&kid_dict)?;
+                                    let kid_count =
+                                        self.load_page_tree_count_at(resolved_kid_id)?;
                                     if kid_count == 1 {
                                         ancestors.push(node_id);
                                         return self.load_page_tree_node_for_index(
@@ -596,20 +1202,23 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
                 // non-unit children, failing closed on inconsistent counts.
                 let mut skipped_pages = 0u64;
                 let mut found = None;
-                for (kid_index, kid) in kids.iter().enumerate() {
-                    let kid_id = page_tree_child_id(kid)?;
-                    let (resolved_kid_id, kid_dict) = self.load_page_tree_node(kid_id)?;
-                    let kid_count = match page_tree_node_kind(&kid_dict)? {
-                        PageTreeNodeKind::Page => 1,
-                        PageTreeNodeKind::Pages => {
-                            if seen_raw.contains(&kid_id)
-                                || seen_resolved.contains(&resolved_kid_id)
-                            {
-                                return Err("PDF page tree contains a reference cycle".into());
+                for kid_index in 0..kids_len {
+                    let kid_id = page_tree_child_id(
+                        &self.page_tree_kids_slice(resolved_id, kids_loc)?[kid_index],
+                    )?;
+                    let resolved_kid_id = self.load_page_tree_node_id(kid_id)?;
+                    let kid_count =
+                        match page_tree_node_kind(self.page_tree_dict(resolved_kid_id)?)? {
+                            PageTreeNodeKind::Page => 1,
+                            PageTreeNodeKind::Pages => {
+                                if seen_raw.contains(&kid_id)
+                                    || seen_resolved.contains(&resolved_kid_id)
+                                {
+                                    return Err("PDF page tree contains a reference cycle".into());
+                                }
+                                self.load_page_tree_count_at(resolved_kid_id)?
                             }
-                            self.load_page_tree_count(&kid_dict)?
-                        }
-                    };
+                        };
                     let end = skipped_pages
                         .checked_add(kid_count)
                         .ok_or("PDF page tree page count overflow")?;
@@ -620,7 +1229,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
                         )
                         .into());
                     }
-                    if kid_index + 1 == kids.len() && end != declared_count {
+                    if kid_index + 1 == kids_len && end != declared_count {
                         return Err(format!(
                             "PDF page tree node {}R{} declared /Count {declared_count} but children total {end}",
                             node_id.0, node_id.1
@@ -1136,6 +1745,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         resolved_page_id: ObjectId,
         ancestors: &[ObjectId],
         include_annotation_text: bool,
+        cached_fonts: Option<&crate::viewer_text::DocumentFontCache>,
     ) -> Result<()> {
         if let Some(raw_contents) = self
             .document
@@ -1180,6 +1790,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
                         &mut visited_forms,
                         &mut visited_fonts,
                         &mut visited_descriptors,
+                        cached_fonts,
                         0,
                     )?;
                     break;
@@ -1196,6 +1807,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
                 &mut visited_forms,
                 &mut visited_fonts,
                 &mut visited_descriptors,
+                cached_fonts,
             )?;
         }
         Ok(())
@@ -1206,6 +1818,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
     /// `/Resources` text subgraph) without reading stream body bytes,
     /// `Hidden`/`NoView` appearances, unselected `/AP /N` states, `/R`/`/D`
     /// appearances, or unrelated pages.
+    #[allow(clippy::too_many_arguments)]
     fn load_viewer_annotation_text_metadata(
         &mut self,
         resolved_page_id: ObjectId,
@@ -1214,6 +1827,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         visited_forms: &mut HashSet<ObjectId>,
         visited_fonts: &mut HashSet<ObjectId>,
         visited_descriptors: &mut HashSet<ObjectId>,
+        cached_fonts: Option<&crate::viewer_text::DocumentFontCache>,
     ) -> Result<()> {
         let mut annots_obj = None;
         for node_id in std::iter::once(resolved_page_id).chain(ancestors.iter().rev().copied()) {
@@ -1303,6 +1917,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
                     visited_forms,
                     visited_fonts,
                     visited_descriptors,
+                    cached_fonts,
                     0,
                 )?;
             }
@@ -1310,6 +1925,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn load_resources_for_text(
         &mut self,
         resources_obj: Object,
@@ -1317,6 +1933,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         visited_forms: &mut HashSet<ObjectId>,
         visited_fonts: &mut HashSet<ObjectId>,
         visited_descriptors: &mut HashSet<ObjectId>,
+        cached_fonts: Option<&crate::viewer_text::DocumentFontCache>,
         depth: usize,
     ) -> Result<()> {
         if depth > MAX_VIEWER_RESOURCE_FORM_DEPTH {
@@ -1334,6 +1951,11 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
             if let Some(Object::Dictionary(fonts)) = self.try_resolve_object(fonts_obj)? {
                 if fonts.len() <= MAX_VIEWER_TEXT_RESOURCE_ENTRIES {
                     for (_, font_entry) in fonts {
+                        if let Object::Reference(id) = font_entry {
+                            if cached_fonts.is_some_and(|c| c.contains(id)) {
+                                continue;
+                            }
+                        }
                         self.load_font_dict_for_viewer(
                             font_entry,
                             visited_fonts,
@@ -1360,6 +1982,11 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
                             )?;
                             if let Some(Object::Array(items)) = self.try_resolve_object(font_obj)? {
                                 if let Some(font_entry) = items.into_iter().next() {
+                                    if let Object::Reference(id) = font_entry {
+                                        if cached_fonts.is_some_and(|c| c.contains(id)) {
+                                            continue;
+                                        }
+                                    }
                                     self.load_font_dict_for_viewer(
                                         font_entry,
                                         visited_fonts,
@@ -1426,6 +2053,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
                                 visited_forms,
                                 visited_fonts,
                                 visited_descriptors,
+                                cached_fonts,
                                 depth + 1,
                             )?;
                         }
@@ -1456,7 +2084,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
             self.load_direct_keys(resolved_branch_id, PAGE_GEOMETRY_INHERITED_KEYS)?;
         }
 
-        self.load_viewer_page_text_objects(resolved_page_id, ancestors, false)
+        self.load_viewer_page_text_objects(resolved_page_id, ancestors, false, None)
     }
 
     fn load_contents_stream_skeletons(

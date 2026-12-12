@@ -2063,7 +2063,7 @@ it('reads PDF page display lists through the page-ops worker with revision fenci
     expect(browserAnnotationParseMock.run).toHaveBeenCalledWith(
         'readPageDisplayList',
         {source: expect.any(Blob), pageNumber: 2},
-        {requireWorker: true},
+        expect.objectContaining({requireWorker: true}),
     );
 
     await expect(
@@ -2152,7 +2152,7 @@ it('reads PDF page display lists through the page-ops worker with revision fenci
     const inFlightController = new AbortController();
     const workerStarted = Promise.withResolvers<void>();
     browserAnnotationParseMock.run.mockImplementationOnce((_type: string, _payload: unknown, options: {signal?: AbortSignal}) => {
-        expect(options).toEqual({requireWorker: true, signal: inFlightController.signal});
+        expect(options).toEqual(expect.objectContaining({requireWorker: true, signal: inFlightController.signal}));
         workerStarted.resolve();
         return new Promise((_resolve, reject) => {
             inFlightController.signal.addEventListener(
@@ -2198,7 +2198,7 @@ it('decodes PDF page images through the page-ops worker with revision fencing an
     expect(browserAnnotationParseMock.run).toHaveBeenCalledWith(
         'decodePageImage',
         {source: expect.any(Blob), request: sampleRequest},
-        {requireWorker: true},
+        expect.objectContaining({requireWorker: true}),
     );
 
     await expect(
@@ -2293,7 +2293,7 @@ it('decodes PDF page images through the page-ops worker with revision fencing an
     const inFlightController = new AbortController();
     const workerStarted = Promise.withResolvers<void>();
     browserAnnotationParseMock.run.mockImplementationOnce((_type: string, _payload: unknown, options: {signal?: AbortSignal}) => {
-        expect(options).toEqual({requireWorker: true, signal: inFlightController.signal});
+        expect(options).toEqual(expect.objectContaining({requireWorker: true, signal: inFlightController.signal}));
         workerStarted.resolve();
         return new Promise((_resolve, reject) => {
             inFlightController.signal.addEventListener(

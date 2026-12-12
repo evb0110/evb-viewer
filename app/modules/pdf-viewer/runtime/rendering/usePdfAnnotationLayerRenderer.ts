@@ -492,6 +492,8 @@ export const usePdfAnnotationLayerRenderer = (deps: {
             executeSetOCGState: () => {},
         } satisfies IPdfLinkService;
 
+        const pageContainer = annotationLayerDiv.closest<HTMLElement>('.page_container');
+        const inheritedTotalScale = pageContainer?.style.getPropertyValue('--total-scale-factor').trim().length ? true : undefined;
         const annotationLayer = await renderPdfAnnotationLayer({
             div: annotationLayerDiv,
             page: pdfPage,
@@ -500,6 +502,7 @@ export const usePdfAnnotationLayerRenderer = (deps: {
             linkService: simpleLinkService,
             annotations: renderableAnnotations,
             renderForms: false,
+            ...(inheritedTotalScale ? {inheritedTotalScale} : {}),
         });
         if (!shouldContinueLayerRender(options)) {
             annotationLayer.destroy();

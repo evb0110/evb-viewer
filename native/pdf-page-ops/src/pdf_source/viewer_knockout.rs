@@ -146,7 +146,9 @@ fn clip_program(doc: &Document, id: ObjectId, bytes: &[u8]) -> Option<Vec<u8>> {
                 {
                     return None;
                 }
-                rects.push(i);
+                let (x_lo, x_hi) = if w >= 0. { (x, x + w) } else { (x + w, x) };
+                let (y_lo, y_hi) = if h >= 0. { (y, y + h) } else { (y + h, y) };
+                rects.push((i, [x_lo, y_lo, x_hi, y_hi]));
             }
             _ => return None,
         }
@@ -155,24 +157,40 @@ fn clip_program(doc: &Document, id: ObjectId, bytes: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
 
-    // Intersect one even-odd complement per later rectangle. A single
-    // combined path would expose the overlap of two later rectangles.
+    // Intersect one even-odd complement per overlapping later rectangle. A
+    // single combined path would expose the overlap of two later rectangles.
+    // Non-overlapping later rectangles cannot affect this fill, so cull them
+    // by normalized AABB before emitting complement clips.
     let plain = |name| Operation::new(name, vec![]);
     let mut out = Vec::new();
     let mut start = 0;
-    for (i, &index) in rects.iter().take(rects.len() - 1).enumerate() {
+    for (i, &(index, bounds)) in rects.iter().take(rects.len() - 1).enumerate() {
         out.extend_from_slice(&ops[start..index]);
-        out.push(plain("q"));
-        for &later in &rects[i + 1..] {
-            out.extend([bbox.clone(), ops[later].clone(), plain("W*"), plain("n")]);
-        }
+        let has_overlap = rects[i + 1..]
+            .iter()
+            .any(|&(_, later_bounds)| aabb_overlaps(bounds, later_bounds));
         start = index + 2;
-        out.extend_from_slice(&ops[index..start]);
-        out.push(plain("Q"));
+        if has_overlap {
+            out.push(plain("q"));
+            for &(later, later_bounds) in &rects[i + 1..] {
+                if aabb_overlaps(bounds, later_bounds) {
+                    out.extend([bbox.clone(), ops[later].clone(), plain("W*"), plain("n")]);
+                }
+            }
+            out.extend_from_slice(&ops[index..start]);
+            out.push(plain("Q"));
+        } else {
+            out.extend_from_slice(&ops[index..start]);
+        }
     }
     out.extend_from_slice(&ops[start..]);
     let encoded = Content { operations: out }.encode().ok()?;
     (encoded.len() <= MAX_FORM_BYTES).then_some(encoded)
+}
+
+#[inline]
+fn aabb_overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
 }
 
 fn numbers<const N: usize>(args: &[Object]) -> Option<[f32; N]> {

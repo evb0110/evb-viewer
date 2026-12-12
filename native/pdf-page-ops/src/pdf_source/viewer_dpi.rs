@@ -1,39 +1,16 @@
 //! Sparse single-page physical source DPI query for `IPdfPage.getSourceDpi()`.
 //!
-//! Reuses `scan_cleanup_pdf::inspect_scan_cleanup_pdf_source` (backed by
-//! `ScanCleanupSourceSession`) so Form XObject matrices, visible annotation
-//! appearances, optional content, inline images, attached masks, and
-//! `/UserUnit` follow one canonical PDF walk with zero image stream decoding.
+//! Sparsely loads only the requested page's branch (O(tree_depth)) and calls
+//! `scan_cleanup_pdf::inspect_page_for_source_dpi` directly so Form XObject
+//! matrices, visible annotation appearances, optional content, inline images,
+//! attached masks, and `/UserUnit` follow one canonical PDF walk with zero
+//! image stream decoding and zero JSON round-tripping.
 
 use super::*;
-use serde::Deserialize;
+use crate::scan_cleanup_pdf::{inspect_page_for_source_dpi, SourceDpiRasterUse};
 use serde_json::{json, Value};
 
 const MAX_SAFE_JS_INTEGER: f64 = 9_007_199_254_740_991.0;
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct InspectedSourceDpiResponse {
-    pages: Vec<InspectedSourceDpiPage>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct InspectedSourceDpiPage {
-    user_unit: f64,
-    raster_uses: Vec<InspectedRasterUse>,
-    raster_inventory_complete: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct InspectedRasterUse {
-    kind: String,
-    width_px: i64,
-    height_px: i64,
-    bits_per_component: i64,
-    placement: [f64; 6],
-}
 
 #[derive(Clone, Copy)]
 struct CandidateImage {
@@ -94,7 +71,7 @@ fn image_source_dpi(
 /// the largest 1-bit mask (`stencil`, `mask`, `smask`, or 1-bit `image`) drawn
 /// over it when the mask covers at least 95% of its pixel area and is finer.
 /// Returns `None` for a page without an image.
-fn resolve_page_source_dpi(uses: &[InspectedRasterUse], user_unit: f64) -> Option<u64> {
+fn resolve_page_source_dpi(uses: &[SourceDpiRasterUse], user_unit: f64) -> Option<u64> {
     let mut dominant: Option<CandidateImage> = None;
     let mut mask: Option<CandidateImage> = None;
 
@@ -115,7 +92,7 @@ fn resolve_page_source_dpi(uses: &[InspectedRasterUse], user_unit: f64) -> Optio
         }
         let is_bilevel_mask = use_row.kind == "stencil"
             || (use_row.bits_per_component == 1
-                && matches!(use_row.kind.as_str(), "image" | "mask" | "smask"));
+                && matches!(use_row.kind, "image" | "mask" | "smask"));
         if is_bilevel_mask && candidate.is_better_than(mask) {
             mask = Some(candidate);
         }
@@ -128,6 +105,31 @@ fn resolve_page_source_dpi(uses: &[InspectedRasterUse], user_unit: f64) -> Optio
         }
     }
     Some(dominant.dpi)
+}
+
+pub(super) fn read_source_dpi_from_loaded<S: crate::ByteSource>(
+    pdf: &SourcePdf<S>,
+    page_id: ObjectId,
+) -> crate::Result<serde_json::Value> {
+    let inspected = match inspect_page_for_source_dpi(pdf, page_id) {
+        Ok(inspected) => inspected,
+        Err(error)
+            if error
+                .downcast_ref::<NativeError>()
+                .is_some_and(|native| native.code == NativeErrorCode::TooLarge) =>
+        {
+            return Ok(unsupported());
+        }
+        Err(error) => return Err(error),
+    };
+    if !inspected.raster_inventory_complete {
+        return Ok(unsupported());
+    }
+    let dpi = resolve_page_source_dpi(&inspected.raster_uses, inspected.user_unit);
+    Ok(json!({
+        "kind": "sourceDpi",
+        "dpi": dpi,
+    }))
 }
 
 /// Computes physical source DPI for 1-based `page_number` without decoding
@@ -144,31 +146,18 @@ pub(super) fn read_source_dpi<S: crate::ByteSource>(
     len: u64,
     page_number: u32,
 ) -> crate::Result<serde_json::Value> {
-    let bytes =
-        match crate::scan_cleanup_pdf::inspect_scan_cleanup_pdf_source(source, len, &[page_number])
+    let (pdf, page_id) = match read_page(source, len, page_number, PageRead::SourceDpi) {
+        Ok(loaded) => loaded,
+        Err(error)
+            if error
+                .downcast_ref::<NativeError>()
+                .is_some_and(|native| native.code == NativeErrorCode::TooLarge) =>
         {
-            Ok(bytes) => bytes,
-            Err(error)
-                if error
-                    .downcast_ref::<NativeError>()
-                    .is_some_and(|native| native.code == NativeErrorCode::TooLarge) =>
-            {
-                return Ok(unsupported());
-            }
-            Err(error) => return Err(error),
-        };
-    let response: InspectedSourceDpiResponse = serde_json::from_slice(&bytes)?;
-    let [page] = response.pages.as_slice() else {
-        return Ok(unsupported());
+            return Ok(unsupported());
+        }
+        Err(error) => return Err(error),
     };
-    if !page.raster_inventory_complete {
-        return Ok(unsupported());
-    }
-    let dpi = resolve_page_source_dpi(&page.raster_uses, page.user_unit);
-    Ok(json!({
-        "kind": "sourceDpi",
-        "dpi": dpi,
-    }))
+    read_source_dpi_from_loaded(&pdf, page_id)
 }
 
 #[cfg(test)]

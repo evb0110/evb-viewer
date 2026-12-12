@@ -32,11 +32,14 @@ import type {WasmJobCollector} from '@wasm-runtime/wasmJobTelemetry';
 export {
     callNativeWasmTool,
     callNativeWasmToolWithWriter,
+    callNativeWasmToolWithWriterAndConsumer,
+    isWasmRuntimeError,
     NATIVE_WASM_ENGINE_FAULT,
     readNativeWasmTool,
     type ICallNativeWasmToolOptions,
     type INativeWasmTool,
     type TNativeWasmCallResult,
+    type TNativeWasmOutputConsumer,
     type TNativeWasmRequestWriter,
 } from '@wasm-runtime/nativeWasmTool';
 

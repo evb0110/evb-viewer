@@ -52,6 +52,7 @@ import {
     PAGE_OPS_SLICE_RETAIN_BYTES,
     loadPdfPageOpsWasm,
     runFileRequest,
+    runFileRequestWithConsumer,
     toWasmU32,
     withOpenFiles,
     writeMagic,
@@ -59,14 +60,16 @@ import {
     type IPageStructureFiles,
     type IPdfPageOpsWasmExports,
 } from '@app/platform/browser/pdfPageEngine';
-import {loadPdfTileWasm} from '@app/platform/browser-api/loadPdfTileWasm';
+import {exceedsWasmMemoryHighWater} from '@app/platform/browser/loadWasmWithDeadline';
+import * as tileWasmLoader from '@app/platform/browser-api/loadPdfTileWasm';
 import {runBrowserDecryptFileWasm} from '@app/platform/browser-api/runBrowserDecryptFileWasm';
 import {isWasmRuntimeError} from '@wasm-runtime/nativeWasmTool';
 import {
     decodePdfViewerSliceResponse,
     encodePdfViewerSliceOptions,
-    renderPdfPageTile,
     openPdfPageTileSession,
+    openPdfPageTileSessionFromReader,
+    renderPdfPageTile,
     type IPdfPageTileSession,
 } from '@wasm-runtime/pdfPageTile';
 import * as v from 'valibot';
@@ -425,10 +428,183 @@ const LAYER_COPY_CHUNK_BYTES = 1 << 20;
 const MRC_DECODED_SINK_SLACK_BYTES = 1 << 20;
 const MRC_DECODED_SINK_BYTES_PER_PIXEL = 4;
 
+export interface IBrowserPageOpsExecutionOptions {
+    tileRenderId?: number | undefined;
+    sourceKey?: string | undefined;
+    ocrVisibilitySessionId?: number | undefined;
+}
+
+const CLOSE_SESSION_BYTES = new TextEncoder().encode('close');
+const PERSISTENT_BLOCK_CACHE_MAX_SOURCES = 2;
+const PERSISTENT_BLOCK_CACHE_TOTAL_BLOCKS = 64; // 64 * 64 KiB = 4 MiB total cap
+const persistentBlockCaches = new Map<string, Map<number, Uint8Array>>();
+
+interface ISyncFileReaderConstructor {
+    new (): {readAsArrayBuffer(blob: Blob): ArrayBuffer};
+}
+let cachedFileReaderCtor: ISyncFileReaderConstructor | null = null;
+let cachedFileReaderInstance: {readAsArrayBuffer(blob: Blob): ArrayBuffer} | null = null;
+
+function getSharedFileReaderSync(): {readAsArrayBuffer(blob: Blob): ArrayBuffer} | null {
+    const {FileReaderSync} = globalThis as {FileReaderSync?: ISyncFileReaderConstructor};
+    if (!FileReaderSync) {
+        return null;
+    }
+    if (cachedFileReaderCtor !== FileReaderSync || cachedFileReaderInstance === null) {
+        cachedFileReaderCtor = FileReaderSync;
+        cachedFileReaderInstance = new FileReaderSync();
+    }
+    return cachedFileReaderInstance;
+}
+
+function getPersistentBlockCache(sourceKey: string, blobSize: number): {blocks: Map<number, Uint8Array>; maxBlocks: number} {
+    const key = `${sourceKey}:${String(blobSize)}`;
+    let blocks = persistentBlockCaches.get(key);
+    if (blocks) {
+        persistentBlockCaches.delete(key);
+        persistentBlockCaches.set(key, blocks);
+    } else {
+        if (persistentBlockCaches.size >= PERSISTENT_BLOCK_CACHE_MAX_SOURCES) {
+            const oldestKey = persistentBlockCaches.keys().next().value;
+            if (oldestKey !== undefined) {
+                persistentBlockCaches.delete(oldestKey);
+            }
+        }
+        blocks = new Map<number, Uint8Array>();
+        persistentBlockCaches.set(key, blocks);
+    }
+    const maxBlocks = Math.max(1, Math.floor(PERSISTENT_BLOCK_CACHE_TOTAL_BLOCKS / persistentBlockCaches.size));
+    // Trim excess blocks when sharing budget across two active sources.
+    for (const cache of persistentBlockCaches.values()) {
+        while (cache.size > maxBlocks) {
+            const oldest = cache.keys().next().value;
+            if (oldest === undefined) {
+                break;
+            }
+            cache.delete(oldest);
+        }
+    }
+    return {blocks, maxBlocks};
+}
+
+function createWorkerSyncBlobSource(source: Blob, sourceKey?: string) {
+    const reader = getSharedFileReaderSync();
+    if (!reader) {
+        return null;
+    }
+    if (!sourceKey) {
+        return createSyncBlobSource(source, reader);
+    }
+    const {blocks, maxBlocks} = getPersistentBlockCache(sourceKey, source.size);
+    return createSyncBlobSource(source, reader, blocks, maxBlocks);
+}
+
+const MAX_VIEWER_SOURCE_SESSIONS = 4;
+let nextViewerSourceSessionId = 1;
+const viewerSourceSessions = new Map<string, {sessionId: number; tool: IPdfPageOpsWasmExports}>();
+const viewerSessionUnsupportedTools = new WeakSet<IPdfPageOpsWasmExports>();
+
+function isUnsupportedViewerSessionError(result: unknown): boolean {
+    if (!isBrowserPageOpsWasmFailure(result)) {
+        return false;
+    }
+    const message = result.error.message;
+    return (
+        message.includes('A read takes one source and no other input') ||
+        message.includes('decode-page-image takes one source and a JSON request')
+    );
+}
+
+function markViewerSessionUnsupported(tool: IPdfPageOpsWasmExports) {
+    viewerSessionUnsupportedTools.add(tool);
+    for (const [key, entry] of viewerSourceSessions) {
+        if (entry.tool === tool) {
+            viewerSourceSessions.delete(key);
+        }
+    }
+}
+
+function closeViewerSourceSessionBestEffort(tool: IPdfPageOpsWasmExports, sessionId: number) {
+    if (sessionId <= 0 || viewerSessionUnsupportedTools.has(tool)) {
+        return;
+    }
+    try {
+        runFileRequest(tool, {
+            operation: OPERATION_CODES.readViewerData,
+            sourceCount: 0,
+            afterPage: sessionId,
+            payload: CLOSE_SESSION_BYTES,
+        });
+    } catch {
+        // Closing a cached viewer source session is best-effort.
+    }
+}
+
+function acquireViewerSourceSessionId(tool: IPdfPageOpsWasmExports, sourceKey: string | undefined, byteLength: number): number {
+    if (!sourceKey || viewerSessionUnsupportedTools.has(tool)) {
+        return 0;
+    }
+    const key = `${sourceKey}:${String(byteLength)}`;
+    const existing = viewerSourceSessions.get(key);
+    if (existing !== undefined) {
+        if (existing.tool === tool) {
+            viewerSourceSessions.delete(key);
+            viewerSourceSessions.set(key, existing);
+            return existing.sessionId;
+        }
+        viewerSourceSessions.delete(key);
+    }
+    while (viewerSourceSessions.size >= MAX_VIEWER_SOURCE_SESSIONS) {
+        const oldestKey = viewerSourceSessions.keys().next().value;
+        if (oldestKey === undefined) {
+            break;
+        }
+        const oldest = viewerSourceSessions.get(oldestKey)!;
+        viewerSourceSessions.delete(oldestKey);
+        closeViewerSourceSessionBestEffort(oldest.tool, oldest.sessionId);
+    }
+    const sessionId = nextViewerSourceSessionId;
+    nextViewerSourceSessionId += 1;
+    viewerSourceSessions.set(key, {sessionId, tool});
+    return sessionId;
+}
+
+/** Closes one cached Rust `OcrTextVisibilitySession` on this worker's page-ops engine. */
+export async function closeOcrVisibilitySession(sessionId: number): Promise<void> {
+    if (!Number.isSafeInteger(sessionId) || sessionId < 1) {
+        return;
+    }
+    let tool: IPdfPageOpsWasmExports;
+    try {
+        tool = await loadPdfPageOpsWasm();
+    } catch {
+        return;
+    }
+    const files: IPageStructureFiles = {
+        sources: [],
+        sink: NO_SINK,
+        copy: () => Promise.reject(new Error('A read copies nothing')),
+    };
+    try {
+        await withOpenFiles(files, async () =>
+            runFileRequest(tool, {
+                operation: OPERATION_CODES.ocrTextVisibility,
+                sourceCount: 0,
+                afterPage: sessionId,
+                payload: CLOSE_SESSION_BYTES,
+            }),
+        );
+    } catch {
+        // Best-effort cleanup.
+    }
+}
+
 interface IBoundedSinkFileRequest {
     operation: number;
     source: Blob;
+    sourceKey?: string | undefined;
     sessionId?: number | undefined;
+    viewerSession?: boolean | undefined;
     tail: Uint8Array;
     /** The most the engine may write; a request whose file would be larger fails instead. */
     maxBytes: number;
@@ -446,12 +622,11 @@ async function runBoundedSinkFileRequest(
     tool: IPdfPageOpsWasmExports,
     request: IBoundedSinkFileRequest,
 ): Promise<{data: Uint8Array<ArrayBuffer>; report: unknown} | IBrowserPageOpsWasmFailure> {
-    const {FileReaderSync} = globalThis as {FileReaderSync?: new () => {readAsArrayBuffer(blob: Blob): ArrayBuffer}};
-    if (!FileReaderSync) {
+    const reader = getSharedFileReaderSync();
+    if (!reader) {
         return createWasmFailure('invalid-request', `A range-backed ${request.label} requires FileReaderSync inside a worker`);
     }
     const {maxBytes} = request;
-    const reader = new FileReaderSync();
     let written: Uint8Array<ArrayBuffer> = new Uint8Array(0);
     let writtenLength = 0;
     const write = (bytes: Uint8Array, at: number) => {
@@ -471,8 +646,9 @@ async function runBoundedSinkFileRequest(
         written.set(bytes, at);
         writtenLength = Math.max(writtenLength, end);
     };
+    const syncSource = createWorkerSyncBlobSource(request.source, request.sourceKey) ?? createSyncBlobSource(request.source, reader);
     const files: IPageStructureFiles = {
-        sources: [createSyncBlobSource(request.source, reader)],
+        sources: [syncSource],
         sink: {
             write,
             read() {
@@ -493,13 +669,29 @@ async function runBoundedSinkFileRequest(
             }
         },
     };
+    const effectiveSessionId =
+        request.sessionId !== undefined
+            ? request.sessionId
+            : request.viewerSession
+              ? acquireViewerSourceSessionId(tool, request.sourceKey, request.source.size)
+              : 0;
     const output = await withOpenFiles(files, async (open) => {
-        const answered = runFileRequest(tool, {
+        let answered = runFileRequest(tool, {
             operation: request.operation,
             sourceCount: 1,
-            ...(request.sessionId === undefined ? {} : {afterPage: request.sessionId}),
+            ...(effectiveSessionId > 0 ? {afterPage: effectiveSessionId} : {}),
             payload: request.tail,
         });
+        if (request.viewerSession && effectiveSessionId > 0 && isUnsupportedViewerSessionError(answered)) {
+            markViewerSessionUnsupported(tool);
+            writtenLength = 0;
+            open.copies.length = 0;
+            answered = runFileRequest(tool, {
+                operation: request.operation,
+                sourceCount: 1,
+                payload: request.tail,
+            });
+        }
         if (!isBrowserPageOpsWasmFailure(answered)) {
             await files.copy(open.copies);
         }
@@ -608,57 +800,271 @@ async function runExtractMrcDecodedFile(tool: IPdfPageOpsWasmExports, payload: I
 }
 
 const VIEWER_SLICE_MAX_RESPONSE_BYTES = PDF_VIEWER_SLICE_MAX_BYTES + BYTES_HEADER.bytes;
+const MAX_TILE_SESSIONS = 4;
+const MAX_TILE_SESSIONS_MEMORY_BYTES = 96 * 1024 * 1024;
+const TILE_SESSION_IDLE_MS = 30_000;
+const TILE_SESSION_HIGH_WATER_IDLE_MS = 5_000;
+const INLINE_SLICE_OPTIONS_KEY_MAX_BYTES = 64 * 1024;
 
-// A worker owns at most one prepared page. The id belongs to a single
-// immutable render, so only its transfer dimensions and matrix can vary.
-interface ITileRender {
-    id: number;
-    session?: IPdfPageTileSession;
+interface ICachedTileSession {
+    readonly key: string;
+    readonly renderId?: number | undefined;
+    readonly session: IPdfPageTileSession;
 }
-let activeTileRender: ITileRender | undefined;
+
+const tileSessionLru = new Map<string, ICachedTileSession>();
+const releasedRenderIds = new Set<number>();
+let tileSessionIdleTimer: ReturnType<typeof setTimeout> | null = null;
+let tileSessionEpoch = 0;
+
+function clearTileSessionIdleTimer() {
+    if (tileSessionIdleTimer !== null) {
+        clearTimeout(tileSessionIdleTimer);
+        tileSessionIdleTimer = null;
+    }
+}
+
+function totalTileSessionsMemoryBytes(): number {
+    let total = 0;
+    for (const entry of tileSessionLru.values()) {
+        total += entry.session.memory?.buffer.byteLength ?? 0;
+    }
+    return total;
+}
+
+function removeTileSession(key: string) {
+    const entry = tileSessionLru.get(key);
+    if (!entry) {
+        return;
+    }
+    tileSessionLru.delete(key);
+    entry.session.close();
+    if (tileSessionLru.size === 0) {
+        clearTileSessionIdleTimer();
+    }
+}
+
+function evictTileSessionsToBudget(keepKey?: string) {
+    while (tileSessionLru.size > MAX_TILE_SESSIONS || totalTileSessionsMemoryBytes() > MAX_TILE_SESSIONS_MEMORY_BYTES) {
+        let evicted = false;
+        for (const key of tileSessionLru.keys()) {
+            if (key === keepKey) {
+                continue;
+            }
+            removeTileSession(key);
+            evicted = true;
+            break;
+        }
+        if (!evicted) {
+            break;
+        }
+    }
+}
+
+function peekPrecompiledTileWasm(): WebAssembly.Module | null {
+    try {
+        if ('peekPdfTileWasm' in tileWasmLoader && typeof tileWasmLoader.peekPdfTileWasm === 'function') {
+            return tileWasmLoader.peekPdfTileWasm();
+        }
+    } catch {
+        // Partial mocks may only provide `loadPdfTileWasm`.
+    }
+    return null;
+}
+
+function armTileSessionIdleTimer() {
+    clearTileSessionIdleTimer();
+    if (tileSessionLru.size === 0) {
+        return;
+    }
+    let hasHighWater = false;
+    for (const entry of tileSessionLru.values()) {
+        const memory = entry.session.memory;
+        if (memory != null && exceedsWasmMemoryHighWater(memory)) {
+            hasHighWater = true;
+            break;
+        }
+    }
+    const delayMs = hasHighWater ? TILE_SESSION_HIGH_WATER_IDLE_MS : TILE_SESSION_IDLE_MS;
+    const timer = setTimeout(() => {
+        tileSessionIdleTimer = null;
+        releaseTileRender();
+    }, delayMs);
+    if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof timer.unref === 'function') {
+        timer.unref();
+    }
+    tileSessionIdleTimer = timer;
+}
+
+function installTileSession(entry: ICachedTileSession) {
+    const existing = tileSessionLru.get(entry.key);
+    if (existing) {
+        tileSessionLru.delete(entry.key);
+        existing.session.close();
+    }
+    tileSessionLru.set(entry.key, entry);
+    evictTileSessionsToBudget(entry.key);
+    armTileSessionIdleTimer();
+}
 
 export function releaseTileRender(id?: number) {
-    if (id === undefined || id === activeTileRender?.id) {
-        activeTileRender?.session?.close();
-        activeTileRender = undefined;
+    if (id === undefined) {
+        tileSessionEpoch += 1;
+        clearTileSessionIdleTimer();
+        for (const entry of tileSessionLru.values()) {
+            entry.session.close();
+        }
+        tileSessionLru.clear();
+        return;
     }
+    releasedRenderIds.add(id);
+    if (releasedRenderIds.size > 64) {
+        const oldest = releasedRenderIds.values().next().value;
+        if (oldest !== undefined) {
+            releasedRenderIds.delete(oldest);
+        }
+    }
+    for (const [key, entry] of tileSessionLru) {
+        if (entry.renderId === id) {
+            removeTileSession(key);
+        }
+    }
+}
+
+async function computeSliceOptionsCacheKey(tail: Uint8Array): Promise<string> {
+    if (tail.byteLength <= INLINE_SLICE_OPTIONS_KEY_MAX_BYTES) {
+        return new TextDecoder().decode(tail);
+    }
+    if (typeof crypto !== 'undefined' && typeof crypto.subtle?.digest === 'function') {
+        const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', toTransferableUint8Array(tail)));
+        return `sha256:${String(tail.byteLength)}:${Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+    }
+    return new TextDecoder().decode(tail);
 }
 
 /**
  * Renders one PDF page tile by reading its single-page slice with `readViewerSlice` (op 55)
  * over positional Blob ranges and no sink, then lazily loading `evb-pdf-tile.wasm` to paint
- * straight-alpha RGBA8 pixels.
+ * straight-alpha RGBA8 pixels. When `evb-pdf-tile.wasm` is already compiled and a reusable
+ * session is requested, copies the slice directly from `evb-pdf-page-ops` linear memory into
+ * `evb-pdf-tile` linear memory without an intermediate JS buffer.
  */
 async function runRenderPageTileFile(
     tool: IPdfPageOpsWasmExports,
     source: Blob,
     request: TPdfPageTileRequest,
-    render?: ITileRender,
+    tail: Uint8Array,
+    cacheTarget?: {
+        readonly key: string;
+        readonly renderId?: number | undefined;
+        readonly sourceKey?: string | undefined;
+        readonly epoch: number;
+    },
 ): Promise<IBrowserPageOpsWasmResultMap['decodePageImage'] | IBrowserPageOpsWasmFailure> {
-    const {FileReaderSync} = globalThis as {FileReaderSync?: new () => {readAsArrayBuffer(blob: Blob): ArrayBuffer}};
-    if (!FileReaderSync) {
+    const syncSource = createWorkerSyncBlobSource(source, cacheTarget?.sourceKey);
+    if (!syncSource) {
         return createWasmFailure('invalid-request', 'A range-backed page tile render requires FileReaderSync inside a worker');
     }
-    let tail: Uint8Array;
-    try {
-        tail = encodePdfViewerSliceOptions(request);
-    } catch (error) {
-        return createWasmFailure('invalid-request', error instanceof Error ? getErrorMessage(error) : 'Invalid page tile request');
-    }
     const files: IPageStructureFiles = {
-        sources: [createSyncBlobSource(source, new FileReaderSync())],
+        sources: [syncSource],
         sink: NO_SINK,
         copy: () => Promise.reject(new Error('A read copies nothing')),
     };
-    const output = await withOpenFiles(files, async () =>
-        runFileRequest(tool, {
-            operation: OPERATION_CODES.readViewerSlice,
-            sourceCount: 1,
-            afterPage: 0,
-            pages: [request.pageNumber],
-            payload: tail,
-        }),
-    );
+    const viewerSessionId = acquireViewerSourceSessionId(tool, cacheTarget?.sourceKey, source.size);
+    const buildSliceRequest = (afterPage: number) => ({
+        operation: OPERATION_CODES.readViewerSlice,
+        sourceCount: 1,
+        afterPage,
+        pages: [request.pageNumber],
+        payload: tail,
+    });
+
+    // Fast path: when tile WASM is already compiled and we are opening a cached LRU session
+    // (sourceKey present), stream the slice straight from page-ops linear memory into tile WASM.
+    const precompiledTileModule = cacheTarget?.sourceKey !== undefined ? peekPrecompiledTileWasm() : null;
+    if (precompiledTileModule !== null && cacheTarget !== undefined) {
+        type TDirectSliceOutcome =
+            | {readonly status: 'session'; readonly session: IPdfPageTileSession}
+            | {readonly status: 'error'; readonly failure: IBrowserPageOpsWasmFailure};
+
+        const openFromOutputView = (outputView: Uint8Array): TDirectSliceOutcome => {
+            if (outputView.byteLength > VIEWER_SLICE_MAX_RESPONSE_BYTES) {
+                return {status: 'error', failure: createWasmFailure('too-large', 'Viewer slice response exceeded size limit')};
+            }
+            let sliceView: Uint8Array;
+            try {
+                sliceView = decodePdfViewerSliceResponse(outputView);
+            } catch {
+                return {status: 'error', failure: createWasmFailure('invalid-request', 'Page operation WASM returned malformed output')};
+            }
+            if (sliceView.byteLength > PDF_VIEWER_SLICE_MAX_BYTES) {
+                return {status: 'error', failure: createWasmFailure('too-large', 'Viewer slice exceeded size limit')};
+            }
+            try {
+                const session = openPdfPageTileSessionFromReader(precompiledTileModule, sliceView.byteLength, (target) =>
+                    target.set(sliceView),
+                );
+                return {status: 'session', session};
+            } catch (error) {
+                return {
+                    status: 'error',
+                    failure: createWasmFailure(
+                        isWasmRuntimeError(error) ? 'too-large' : 'native-failure',
+                        `Page tile rendering failed: ${getErrorMessage(error)}`,
+                    ),
+                };
+            }
+        };
+
+        const directResult = await withOpenFiles(files, async () => {
+            let called = runFileRequestWithConsumer(tool, buildSliceRequest(viewerSessionId), openFromOutputView);
+            if (viewerSessionId > 0 && isUnsupportedViewerSessionError(called)) {
+                markViewerSessionUnsupported(tool);
+                called = runFileRequestWithConsumer(tool, buildSliceRequest(0), openFromOutputView);
+            }
+            return called;
+        });
+        if (tool.memory.buffer.byteLength > PAGE_OPS_SLICE_RETAIN_BYTES) {
+            discardPdfPageOpsWasm(tool);
+        }
+        if (isBrowserPageOpsWasmFailure(directResult)) {
+            return directResult;
+        }
+        const directOutcome = directResult.output;
+        if (directOutcome.status === 'error') {
+            return directOutcome.failure;
+        }
+        const {session} = directOutcome;
+        const shouldRetain =
+            cacheTarget.epoch === tileSessionEpoch && (cacheTarget.renderId === undefined || !releasedRenderIds.has(cacheTarget.renderId));
+        if (!shouldRetain) {
+            try {
+                return paintRegion(request, () => session.render(request));
+            } finally {
+                session.close();
+            }
+        }
+        const painted = paintRegion(request, () => session.render(request));
+        if (isBrowserPageOpsWasmFailure(painted)) {
+            session.close();
+            return painted;
+        }
+        installTileSession({
+            key: cacheTarget.key,
+            renderId: cacheTarget.renderId,
+            session,
+        });
+        return painted;
+    }
+
+    const output = await withOpenFiles(files, async () => {
+        let called = runFileRequest(tool, buildSliceRequest(viewerSessionId));
+        if (viewerSessionId > 0 && isUnsupportedViewerSessionError(called)) {
+            markViewerSessionUnsupported(tool);
+            called = runFileRequest(tool, buildSliceRequest(0));
+        }
+        return called;
+    });
     if (tool.memory.buffer.byteLength > PAGE_OPS_SLICE_RETAIN_BYTES) {
         discardPdfPageOpsWasm(tool);
     }
@@ -679,21 +1085,37 @@ async function runRenderPageTileFile(
     }
     let tileModule: WebAssembly.Module;
     try {
-        tileModule = await loadPdfTileWasm();
+        tileModule = await tileWasmLoader.loadPdfTileWasm();
     } catch (error) {
         return createWasmFailure(
             error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'io',
             `The browser PDF tile renderer could not be loaded: ${getErrorMessage(error)}`,
         );
     }
-    return paintRegion(request, () => {
-        // A release can arrive while the tile module is loading.
-        if (!render || activeTileRender !== render) {
-            return renderPdfPageTile(tileModule, slice, request);
-        }
-        render.session = openPdfPageTileSession(tileModule, slice);
-        return render.session.render(request);
+    const shouldRetain =
+        cacheTarget !== undefined &&
+        cacheTarget.epoch === tileSessionEpoch &&
+        (cacheTarget.renderId === undefined || !releasedRenderIds.has(cacheTarget.renderId));
+    if (!shouldRetain) {
+        return paintRegion(request, () => renderPdfPageTile(tileModule, slice, request));
+    }
+    let session: IPdfPageTileSession | null = null;
+    const painted = paintRegion(request, () => {
+        session = openPdfPageTileSession(tileModule, slice);
+        return session.render(request);
     });
+    if (isBrowserPageOpsWasmFailure(painted)) {
+        (session as IPdfPageTileSession | null)?.close();
+        return painted;
+    }
+    if (session !== null) {
+        installTileSession({
+            key: cacheTarget.key,
+            renderId: cacheTarget.renderId,
+            session,
+        });
+    }
+    return painted;
 }
 
 function paintRegion(request: TPdfPageTileRequest, paint: () => Uint8Array<ArrayBuffer>) {
@@ -725,24 +1147,67 @@ async function runDecodePageImageFile(
     payload: IBrowserPageOpsWasmRequestMap['decodePageImage'],
     beforeRun?: () => Promise<void>,
     observeIdentity?: TObserveWasmIdentity,
-    renderId?: number,
+    executionOptions?: IBrowserPageOpsExecutionOptions,
 ): Promise<IBrowserPageOpsWasmResultMap['decodePageImage'] | IBrowserPageOpsWasmFailure> {
     const parsedRequest = v.safeParse(PDF_PAGE_IMAGE_REQUEST_SCHEMA, payload.request, {abortEarly: true});
     if (!parsedRequest.success) {
         return createWasmFailure('invalid-request', 'Invalid decodePageImage request');
     }
     const request = parsedRequest.output;
-    const session = activeTileRender?.session;
-    if (session && renderId === activeTileRender?.id && !beforeRun && !observeIdentity && !('resource' in request)) {
-        const result = paintRegion(request, () => session.render(request));
-        if (isBrowserPageOpsWasmFailure(result)) {
-            releaseTileRender();
-        }
-        return result;
+    const renderId = executionOptions?.tileRenderId;
+    const sourceKey = executionOptions?.sourceKey;
+    if (renderId !== undefined) {
+        releasedRenderIds.delete(renderId);
     }
-    releaseTileRender();
-    const render = renderId === undefined || 'resource' in request ? undefined : {id: renderId};
-    activeTileRender = render;
+
+    if (!('resource' in request)) {
+        let tail: Uint8Array;
+        try {
+            tail = encodePdfViewerSliceOptions(request);
+        } catch (error) {
+            return createWasmFailure('invalid-request', error instanceof Error ? getErrorMessage(error) : 'Invalid page tile request');
+        }
+        const cacheKey =
+            sourceKey !== undefined
+                ? `${sourceKey}:${String(payload.source.size)}:${String(request.pageNumber)}:${await computeSliceOptionsCacheKey(tail)}`
+                : renderId !== undefined
+                  ? `render:${String(renderId)}`
+                  : undefined;
+
+        if (cacheKey !== undefined && !beforeRun && !observeIdentity) {
+            const cached = tileSessionLru.get(cacheKey);
+            if (cached && !cached.session.closed) {
+                // Touch LRU
+                tileSessionLru.delete(cacheKey);
+                tileSessionLru.set(cacheKey, cached);
+                clearTileSessionIdleTimer();
+                const result = paintRegion(request, () => cached.session.render(request));
+                if (isBrowserPageOpsWasmFailure(result)) {
+                    removeTileSession(cacheKey);
+                } else {
+                    armTileSessionIdleTimer();
+                }
+                return result;
+            }
+        }
+
+        const loadEpoch = tileSessionEpoch;
+        let tool: IPdfPageOpsWasmExports;
+        try {
+            tool = await loadPdfPageOpsWasm(observeIdentity);
+        } catch (error) {
+            return createWasmLoadFailure(error);
+        }
+        await beforeRun?.();
+        return runRenderPageTileFile(
+            tool,
+            payload.source,
+            request,
+            tail,
+            cacheKey === undefined ? undefined : {key: cacheKey, renderId, sourceKey, epoch: loadEpoch},
+        );
+    }
+
     let tool: IPdfPageOpsWasmExports;
     try {
         tool = await loadPdfPageOpsWasm(observeIdentity);
@@ -750,19 +1215,14 @@ async function runDecodePageImageFile(
         return createWasmLoadFailure(error);
     }
     await beforeRun?.();
-    if (!('resource' in request)) {
-        const result = await runRenderPageTileFile(tool, payload.source, request, render);
-        if (isBrowserPageOpsWasmFailure(result) && render === activeTileRender) {
-            releaseTileRender();
-        }
-        return result;
-    }
     const {pageNumber, resource, width, height} = request;
     const maxPixels = width * height;
     const expectedBytes = maxPixels * 4;
     const result = await runBoundedSinkFileRequest(tool, {
         operation: OPERATION_CODES.decodePageImageFile,
         source: payload.source,
+        sourceKey,
+        viewerSession: sourceKey !== undefined,
         tail: new TextEncoder().encode(JSON.stringify({pageNumber, resource, maxPixels})),
         maxBytes: expectedBytes,
         label: 'decoded page image',
@@ -803,27 +1263,40 @@ const NO_SINK = {write: rejectReadSink, read: rejectReadSink};
 async function runReadViewerData(
     tool: IPdfPageOpsWasmExports,
     payload: IBrowserPageOpsWasmRequestMap['readViewerData'],
+    sourceKey?: string,
 ): Promise<IBrowserPageOpsWasmResultMap['readViewerData'] | IBrowserPageOpsWasmFailure> {
     const parsedQuery = v.safeParse(PDF_VIEWER_QUERY_SCHEMA, payload.query, {abortEarly: true});
     if (!parsedQuery.success) {
         return createWasmFailure('invalid-request', 'Invalid readViewerData query');
     }
-    const {FileReaderSync} = globalThis as {FileReaderSync?: new () => {readAsArrayBuffer(blob: Blob): ArrayBuffer}};
-    if (!FileReaderSync) {
+    const syncSource = createWorkerSyncBlobSource(payload.source, sourceKey);
+    if (!syncSource) {
         return createWasmFailure('invalid-request', 'A range-backed viewer data read requires FileReaderSync inside a worker');
     }
     const files: IPageStructureFiles = {
-        sources: [createSyncBlobSource(payload.source, new FileReaderSync())],
+        sources: [syncSource],
         sink: NO_SINK,
         copy: () => Promise.reject(new Error('A read copies nothing')),
     };
-    const output = await withOpenFiles(files, async () =>
-        runFileRequest(tool, {
+    const encodedQuery = new TextEncoder().encode(JSON.stringify(parsedQuery.output));
+    const viewerSessionId = acquireViewerSourceSessionId(tool, sourceKey, payload.source.size);
+    const output = await withOpenFiles(files, async () => {
+        let called = runFileRequest(tool, {
             operation: OPERATION_CODES.readViewerData,
             sourceCount: 1,
-            payload: new TextEncoder().encode(JSON.stringify(parsedQuery.output)),
-        }),
-    );
+            ...(viewerSessionId > 0 ? {afterPage: viewerSessionId} : {}),
+            payload: encodedQuery,
+        });
+        if (viewerSessionId > 0 && isUnsupportedViewerSessionError(called)) {
+            markViewerSessionUnsupported(tool);
+            called = runFileRequest(tool, {
+                operation: OPERATION_CODES.readViewerData,
+                sourceCount: 1,
+                payload: encodedQuery,
+            });
+        }
+        return called;
+    });
     if (isBrowserPageOpsWasmFailure(output)) {
         return output;
     }
@@ -847,22 +1320,47 @@ async function runReadViewerData(
 }
 
 /** A read of one document the engine takes by range from `payload.source`, answered as the byte request was. */
-async function runFileRead<K extends TFileReadType>(tool: IPdfPageOpsWasmExports, type: K, payload: IBrowserPageOpsWasmRequestMap[K]) {
+async function runFileRead<K extends TFileReadType>(
+    tool: IPdfPageOpsWasmExports,
+    type: K,
+    payload: IBrowserPageOpsWasmRequestMap[K],
+    executionOptions?: IBrowserPageOpsExecutionOptions,
+) {
+    const syncSource = createWorkerSyncBlobSource(payload.source, executionOptions?.sourceKey);
     const files: IPageStructureFiles = {
-        sources: [await blobSource(payload.source)],
+        sources: [syncSource ?? (await blobSource(payload.source))],
         sink: NO_SINK,
         copy: () => Promise.reject(new Error('A read copies nothing')),
     };
     const tail = type === 'ocrTextVisibility' ? encodeOcrTextVisibilityTail(payload) : undefined;
-    const output = await withOpenFiles(files, async () =>
-        runFileRequest(tool, {
+    const isViewerDisplayList = type === 'readPageDisplayList';
+    const sessionId =
+        type === 'ocrTextVisibility' && executionOptions?.ocrVisibilitySessionId !== undefined
+            ? executionOptions.ocrVisibilitySessionId
+            : isViewerDisplayList
+              ? acquireViewerSourceSessionId(tool, executionOptions?.sourceKey, payload.source.size)
+              : 0;
+    const output = await withOpenFiles(files, async () => {
+        let called = runFileRequest(tool, {
             operation: OPERATION_CODES[type],
             sourceCount: 1,
+            ...(sessionId > 0 ? {afterPage: sessionId} : {}),
             ...('pages' in payload ? {pages: payload.pages} : {}),
             ...('pageNumber' in payload ? {pages: [payload.pageNumber]} : {}),
             ...(tail ? {payload: tail} : {}),
-        }),
-    );
+        });
+        if (isViewerDisplayList && sessionId > 0 && isUnsupportedViewerSessionError(called)) {
+            markViewerSessionUnsupported(tool);
+            called = runFileRequest(tool, {
+                operation: OPERATION_CODES[type],
+                sourceCount: 1,
+                ...('pages' in payload ? {pages: payload.pages} : {}),
+                ...('pageNumber' in payload ? {pages: [payload.pageNumber]} : {}),
+                ...(tail ? {payload: tail} : {}),
+            });
+        }
+        return called;
+    });
     if (isBrowserPageOpsWasmFailure(output)) {
         return output;
     }
@@ -1050,14 +1548,16 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
     payload: IBrowserPageOpsWasmRequestMap[K],
     beforeRun?: () => Promise<void>,
     observeIdentity?: TObserveWasmIdentity,
-    tileRenderId?: number,
+    tileRenderOrOptions?: number | IBrowserPageOpsExecutionOptions,
 ): Promise<IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure> {
+    const executionOptions: IBrowserPageOpsExecutionOptions | undefined =
+        typeof tileRenderOrOptions === 'number' ? {tileRenderId: tileRenderOrOptions} : tileRenderOrOptions;
     if (type === 'decodePageImage') {
         return runDecodePageImageFile(
             payload as IBrowserPageOpsWasmRequestMap['decodePageImage'],
             beforeRun,
             observeIdentity,
-            tileRenderId,
+            executionOptions,
         ) as Promise<IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure>;
     }
     let tool: IPdfPageOpsWasmExports;
@@ -1081,9 +1581,12 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
         type === 'inspectPdfOptimize' ||
         type === 'sha256SourceFile'
     ) {
-        return runFileRead(tool, type as TFileReadType, payload as IBrowserPageOpsWasmRequestMap[TFileReadType]) as Promise<
-            IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
-        >;
+        return runFileRead(
+            tool,
+            type as TFileReadType,
+            payload as IBrowserPageOpsWasmRequestMap[TFileReadType],
+            executionOptions,
+        ) as Promise<IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure>;
     }
     if (type === 'readPageCropStatuses') {
         return runReadPageCropStatuses(tool, payload as IBrowserPageOpsWasmRequestMap['readPageCropStatuses']) as Promise<
@@ -1116,7 +1619,7 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
         >;
     }
     if (type === 'readViewerData') {
-        return runReadViewerData(tool, payload as IBrowserPageOpsWasmRequestMap['readViewerData']) as Promise<
+        return runReadViewerData(tool, payload as IBrowserPageOpsWasmRequestMap['readViewerData'], executionOptions?.sourceKey) as Promise<
             IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
         >;
     }

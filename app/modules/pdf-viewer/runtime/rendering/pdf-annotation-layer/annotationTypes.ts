@@ -200,6 +200,8 @@ export interface IRenderPdfAnnotationLayerOptions {
     annotations: readonly IRenderablePdfAnnotation[];
     renderForms?: boolean | undefined;
     imageResourcesPath?: string | undefined;
+    /** When known by the caller, avoids a `getComputedStyle` check for `--total-scale-factor`. */
+    inheritedTotalScale?: boolean | undefined;
 }
 
 export interface IPdfAnnotationLayerUpdateOptions {

@@ -1,12 +1,10 @@
 //! Font metrics, simple encodings (via `lopdf` built-in tables + AGL + Symbol),
 //! `/ToUnicode` CMap loading, and style inference for `viewer_text`.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
-use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
-use lopdf::{dictionary, Dictionary, Document, Encoding, Object, ObjectId};
+use lopdf::{dictionary, Dictionary, Document, Object, ObjectId};
 
 use super::cjk_cmap::{
     is_predefined_cjk_encoding_name, is_standard_latin_cid_override_name,
@@ -359,27 +357,95 @@ fn resolve_single_glyph_component(name: &str) -> Option<String> {
     None
 }
 
+const AGL_CACHE_MAX_ENTRIES: usize = 8_192;
+
 fn lookup_lopdf_agl_glyph(name: &str) -> Option<char> {
-    let font_dict = dictionary! {
-        "Type" => "Font",
-        "Encoding" => dictionary! {
-            "BaseEncoding" => "StandardEncoding",
-            "Differences" => vec![Object::Integer(0), Object::Name(name.as_bytes().to_vec())],
-        },
-    };
-    let encoding = font_dict
-        .get_font_encoding_with_limit(empty_document(), 0)
-        .ok()?;
-    // `lopdf` falls back to StandardEncoding when a glyph name is unknown, so
-    // only an `Encoding::Differences` result proves the name matched the AGL table.
-    if !matches!(encoding, Encoding::Differences(_)) {
-        return None;
+    use std::cell::RefCell;
+    use std::sync::OnceLock;
+
+    thread_local! {
+        static AGL_CACHE: RefCell<HashMap<Box<str>, Option<char>>> =
+            RefCell::new(HashMap::with_capacity(256));
     }
-    let decoded = encoding.bytes_to_string(&[0]).ok()?;
-    let mut chars = decoded.chars();
-    match (chars.next(), chars.next()) {
-        (Some(ch), None) => Some(ch),
-        _ => None,
+
+    if let Some(cached) = AGL_CACHE.with(|cache| cache.borrow().get(name).copied()) {
+        return cached;
+    }
+
+    static EMPTY_DOC: OnceLock<Document> = OnceLock::new();
+    let doc = EMPTY_DOC.get_or_init(Document::new);
+
+    let mut encoding = Dictionary::new();
+    encoding.set("Type", Object::Name(b"Encoding".to_vec()));
+    encoding.set(
+        "Differences",
+        Object::Array(vec![
+            Object::Integer(1),
+            Object::Name(name.as_bytes().to_vec()),
+        ]),
+    );
+    let mut font = Dictionary::new();
+    font.set("Type", Object::Name(b"Font".to_vec()));
+    font.set("Subtype", Object::Name(b"Type1".to_vec()));
+    font.set("Encoding", Object::Dictionary(encoding));
+
+    let resolved = font
+        .get_font_encoding_with_limit(doc, 256)
+        .ok()
+        .and_then(|enc| {
+            let text = Document::decode_text(&enc, &[1]).ok()?;
+            let mut chars = text.chars();
+            match (chars.next(), chars.next()) {
+                (Some(ch), None) if ch != '\u{FFFD}' => Some(ch),
+                _ => None,
+            }
+        });
+
+    AGL_CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if map.len() < AGL_CACHE_MAX_ENTRIES {
+            map.insert(Box::<str>::from(name), resolved);
+        }
+    });
+    resolved
+}
+
+/// Zero-allocation glyph text for single-scalar and borrowed mappings.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum GlyphText<'a> {
+    Inline { buf: [u8; 4], len: u8 },
+    Borrowed(&'a str),
+    Owned(String),
+}
+
+impl<'a> GlyphText<'a> {
+    #[inline]
+    pub(super) fn from_char(ch: char) -> Self {
+        let mut buf = [0u8; 4];
+        let len = ch.encode_utf8(&mut buf).len() as u8;
+        Self::Inline { buf, len }
+    }
+}
+
+impl std::ops::Deref for GlyphText<'_> {
+    type Target = str;
+
+    #[inline]
+    fn deref(&self) -> &str {
+        match self {
+            Self::Inline { buf, len } => {
+                std::str::from_utf8(&buf[..usize::from(*len)]).unwrap_or("")
+            }
+            Self::Borrowed(s) => s,
+            Self::Owned(s) => s.as_str(),
+        }
+    }
+}
+
+impl AsRef<str> for GlyphText<'_> {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self
     }
 }
 
@@ -395,20 +461,33 @@ enum SimpleCodeTable {
 }
 
 impl SimpleCodeTable {
-    fn decode(&self, code: u8) -> Option<Cow<'_, str>> {
+    fn decode(&self, code: u8) -> Option<GlyphText<'_>> {
         match self {
             Self::None => None,
             Self::PrintableAscii => (0x20..=0x7E)
                 .contains(&code)
-                .then(|| Cow::Owned(char::from(code).to_string())),
-            Self::Base(base) => base.decode_byte(code).map(|c| Cow::Owned(c.to_string())),
+                .then(|| GlyphText::from_char(char::from(code))),
+            Self::Base(base) => base.decode_byte(code).map(GlyphText::from_char),
             Self::Custom { base, differences } => {
                 if let Some(mapped) = differences.get(&code) {
-                    return mapped.as_deref().map(Cow::Borrowed);
+                    return mapped.as_deref().map(GlyphText::Borrowed);
                 }
                 base.and_then(|b| b.decode_byte(code))
-                    .map(|c| Cow::Owned(c.to_string()))
+                    .map(GlyphText::from_char)
             }
+        }
+    }
+
+    fn estimated_bytes(&self) -> usize {
+        match self {
+            Self::Custom { differences, .. } => {
+                differences.capacity() * (std::mem::size_of::<(u8, Option<String>)>() + 8)
+                    + differences
+                        .values()
+                        .filter_map(|s| s.as_ref().map(String::capacity))
+                        .sum::<usize>()
+            }
+            _ => 0,
         }
     }
 }
@@ -480,22 +559,53 @@ enum ResolvedFontMetrics {
     Type3(Type3FontMetrics),
 }
 
-pub(super) struct DecodedGlyph {
+pub(super) struct DecodedGlyph<'a> {
     pub code: u32,
     pub advance: f64,
-    pub text: Option<String>,
+    pub text: Option<GlyphText<'a>>,
     pub from_encoding: bool,
 }
 
-pub(super) struct ResolvedFont {
+pub(crate) struct ResolvedFont {
     pub(super) style_name: String,
     pub(super) base_name: String,
     pub(super) style: PdfTextStyle,
     metrics: ResolvedFontMetrics,
     unicode: FontUnicode,
+    /// Exact CMap bytes charged to `remaining_cmap_bytes` when resolving this font,
+    /// so document-wide cache hits still enforce deterministic per-page CMap budgets.
+    decoded_cmap_bytes: usize,
+    /// Estimated heap footprint for bounding `DocumentFontCache`.
+    estimated_bytes: usize,
 }
 
 impl ResolvedFont {
+    fn compute_estimated_bytes(&self) -> usize {
+        let base = std::mem::size_of::<Self>()
+            + self.style_name.capacity()
+            + self.base_name.capacity()
+            + self.style.font_family.capacity()
+            + self.decoded_cmap_bytes;
+        let unicode_bytes = match &self.unicode {
+            FontUnicode::ActualTextOnly | FontUnicode::Type0CidUcs2 { .. } => 0,
+            FontUnicode::Simple {
+                encoding,
+                to_unicode,
+            } => {
+                encoding.estimated_bytes()
+                    + to_unicode
+                        .as_ref()
+                        .map_or(0, ToUnicodeCMap::estimated_bytes)
+            }
+            FontUnicode::Type0ToUnicode { to_unicode } => to_unicode.estimated_bytes(),
+        };
+        let type3_bytes = match &self.metrics {
+            ResolvedFontMetrics::Type3(t3) => t3.widths.capacity() * std::mem::size_of::<f64>(),
+            _ => 0,
+        };
+        base + unicode_bytes + type3_bytes
+    }
+
     pub(super) fn is_vertical(&self) -> bool {
         self.style.vertical
     }
@@ -535,12 +645,12 @@ impl ResolvedFont {
     /// for vertical / embedded-CMap / predefined-CJK `Type0` fonts) and enforcing
     /// the page glyph budget. When `omit_unmapped` is `true`, reliably measurable
     /// glyphs without a Unicode mapping yield `text: None` instead of declining.
-    pub(super) fn decode_codes(
-        &self,
+    pub(super) fn decode_codes<'a>(
+        &'a self,
         bytes: &[u8],
         glyphs_left: &mut usize,
         omit_unmapped: bool,
-    ) -> Result<Vec<DecodedGlyph>, Decline> {
+    ) -> Result<Vec<DecodedGlyph<'a>>, Decline> {
         let measured = self.measure_glyphs(bytes, glyphs_left)?;
         let mut out = Vec::with_capacity(measured.len());
         for (code, cid, advance) in measured {
@@ -562,12 +672,11 @@ impl ResolvedFont {
                         Some(cmap) => cmap.lookup_or_else(code, fallback),
                         None => fallback(),
                     }
-                    .map(Cow::into_owned)
                 }
-                FontUnicode::Type0ToUnicode { to_unicode } => {
-                    to_unicode.lookup(code).map(Cow::into_owned)
+                FontUnicode::Type0ToUnicode { to_unicode } => to_unicode.lookup(code),
+                FontUnicode::Type0CidUcs2 { collection } => {
+                    collection.lookup_unicode(cid).map(GlyphText::Owned)
                 }
-                FontUnicode::Type0CidUcs2 { collection } => collection.lookup_unicode(cid),
             };
             if text.is_none() && !omit_unmapped {
                 return Err(Decline::UnmappedCharacterCode);
@@ -635,32 +744,137 @@ impl ResolvedFont {
     }
 }
 
-pub(super) struct FontCache {
-    by_id: HashMap<ObjectId, Rc<ResolvedFont>>,
+/// Maximum retained font/CMap data per persistent viewer session (10 MiB).
+const DOCUMENT_FONT_CACHE_MAX_BYTES: usize = 10 * 1024 * 1024;
+const DOCUMENT_FONT_CACHE_MAX_ENTRIES: usize = 1_024;
+
+/// Bounded document-wide font cache persisted on `ViewerSourceSession`.
+/// Every cached `ResolvedFont` records its exact `decoded_cmap_bytes` so
+/// per-page fail-closed CMap budgets stay 100% deterministic.
+pub(crate) struct DocumentFontCache {
+    by_id: HashMap<ObjectId, (u64, Arc<ResolvedFont>)>,
+    total_bytes: usize,
+    tick: u64,
+}
+
+impl Default for DocumentFontCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DocumentFontCache {
+    pub(crate) fn new() -> Self {
+        Self {
+            by_id: HashMap::new(),
+            total_bytes: 0,
+            tick: 0,
+        }
+    }
+
+    pub(crate) fn contains(&self, id: ObjectId) -> bool {
+        self.by_id.contains_key(&id)
+    }
+
+    fn get(&mut self, id: ObjectId) -> Option<Arc<ResolvedFont>> {
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        let entry = self.by_id.get_mut(&id)?;
+        entry.0 = tick;
+        Some(Arc::clone(&entry.1))
+    }
+
+    fn insert(&mut self, id: ObjectId, font: Arc<ResolvedFont>) {
+        let entry_bytes = font.estimated_bytes;
+        if entry_bytes > DOCUMENT_FONT_CACHE_MAX_BYTES {
+            return;
+        }
+        self.tick = self.tick.wrapping_add(1);
+        let tick = self.tick;
+        if let Some((_, old)) = self.by_id.insert(id, (tick, font)) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.estimated_bytes);
+        }
+        self.total_bytes = self.total_bytes.saturating_add(entry_bytes);
+        while (self.total_bytes > DOCUMENT_FONT_CACHE_MAX_BYTES
+            || self.by_id.len() > DOCUMENT_FONT_CACHE_MAX_ENTRIES)
+            && self.by_id.len() > 1
+        {
+            let Some((&evict_id, _)) = self.by_id.iter().min_by_key(|(_, (t, _))| *t) else {
+                break;
+            };
+            if let Some((_, evicted)) = self.by_id.remove(&evict_id) {
+                self.total_bytes = self.total_bytes.saturating_sub(evicted.estimated_bytes);
+            }
+        }
+    }
+}
+
+pub(super) struct FontCache<'c> {
+    by_id: HashMap<ObjectId, Arc<ResolvedFont>>,
     inline_count: usize,
     remaining_cmap_bytes: usize,
     allow_unmapped_fonts: bool,
+    doc_cache: Option<&'c mut DocumentFontCache>,
 }
 
-impl FontCache {
-    pub(super) fn new(max_total_cmap_bytes: usize, allow_unmapped_fonts: bool) -> Self {
+impl<'c> FontCache<'c> {
+    pub(super) fn new(
+        max_total_cmap_bytes: usize,
+        allow_unmapped_fonts: bool,
+        doc_cache: Option<&'c mut DocumentFontCache>,
+    ) -> Self {
         Self {
             by_id: HashMap::new(),
             inline_count: 0,
             remaining_cmap_bytes: max_total_cmap_bytes,
             allow_unmapped_fonts,
+            doc_cache,
         }
+    }
+
+    fn admit_cached_doc_font(
+        &mut self,
+        id: ObjectId,
+        cached: Arc<ResolvedFont>,
+    ) -> Result<Arc<ResolvedFont>, Decline> {
+        if self.by_id.len() + self.inline_count >= MAX_FONTS {
+            return Err(Decline::BudgetExceeded);
+        }
+        self.remaining_cmap_bytes = self
+            .remaining_cmap_bytes
+            .checked_sub(cached.decoded_cmap_bytes)
+            .ok_or(Decline::BudgetExceeded)?;
+        if !self.allow_unmapped_fonts && matches!(cached.unicode, FontUnicode::ActualTextOnly) {
+            return Err(Decline::UnsupportedEncoding);
+        }
+        self.by_id.insert(id, Arc::clone(&cached));
+        Ok(cached)
     }
 
     pub(super) fn resolve<S: ByteSource>(
         &mut self,
         pdf: &SourcePdf<S>,
         font_obj: &Object,
-    ) -> Result<Rc<ResolvedFont>, Decline> {
+    ) -> Result<Arc<ResolvedFont>, Decline> {
+        // Fast path for direct indirect references: check per-page and
+        // document-wide caches without needing the font object loaded in `pdf.document`.
+        if let Object::Reference(id) = font_obj {
+            if let Some(cached) = self.by_id.get(id) {
+                return Ok(Arc::clone(cached));
+            }
+            if let Some(cached) = self.doc_cache.as_mut().and_then(|c| c.get(*id)) {
+                return self.admit_cached_doc_font(*id, cached);
+            }
+        }
         let (obj_id, _) =
             resolve_object(&pdf.document, font_obj).ok_or(Decline::UnsupportedFont)?;
-        if let Some(cached) = obj_id.and_then(|id| self.by_id.get(&id)) {
-            return Ok(Rc::clone(cached));
+        if let Some(id) = obj_id {
+            if let Some(cached) = self.by_id.get(&id) {
+                return Ok(Arc::clone(cached));
+            }
+            if let Some(cached) = self.doc_cache.as_mut().and_then(|c| c.get(id)) {
+                return self.admit_cached_doc_font(id, cached);
+            }
         }
         if self.by_id.len() + self.inline_count >= MAX_FONTS {
             return Err(Decline::BudgetExceeded);
@@ -672,13 +886,22 @@ impl FontCache {
                 format!("f_inline_{}", self.inline_count)
             }
         };
-        let resolved =
+        let cmap_before = self.remaining_cmap_bytes;
+        let mut resolved =
             resolve_font_uncached(pdf, font_obj, style_name, &mut self.remaining_cmap_bytes)?;
+        resolved.decoded_cmap_bytes = cmap_before.saturating_sub(self.remaining_cmap_bytes);
+        resolved.estimated_bytes = resolved.compute_estimated_bytes();
+        let resolved = Arc::new(resolved);
+        if let Some(id) = obj_id {
+            if let Some(doc_cache) = self.doc_cache.as_mut() {
+                doc_cache.insert(id, Arc::clone(&resolved));
+            }
+        }
         if !self.allow_unmapped_fonts && matches!(resolved.unicode, FontUnicode::ActualTextOnly) {
             return Err(Decline::UnsupportedEncoding);
         }
         if let Some(id) = obj_id {
-            self.by_id.insert(id, Rc::clone(&resolved));
+            self.by_id.insert(id, Arc::clone(&resolved));
         }
         Ok(resolved)
     }
@@ -724,7 +947,7 @@ fn resolve_font_uncached<S: ByteSource>(
     font_obj: &Object,
     style_name: String,
     remaining_cmap_bytes: &mut usize,
-) -> Result<Rc<ResolvedFont>, Decline> {
+) -> Result<ResolvedFont, Decline> {
     let document = &pdf.document;
     let (_, font_dict) = resolve_dict(document, font_obj).ok_or(Decline::UnsupportedFont)?;
     let subtype = font_dict
@@ -844,13 +1067,15 @@ fn resolve_font_uncached<S: ByteSource>(
                 .and_then(|v| resolve_dict(document, v))
                 .map(|(_, d)| d);
             let style = infer_font_style(document, descriptor, base_font, vertical);
-            Ok(Rc::new(ResolvedFont {
+            Ok(ResolvedFont {
                 style_name,
                 base_name,
                 style,
                 metrics,
                 unicode,
-            }))
+                decoded_cmap_bytes: 0,
+                estimated_bytes: 0,
+            })
         }
         b"Type1" | b"TrueType" => {
             let metrics = super::metric_aliases::resolve_simple_font_metrics(
@@ -872,7 +1097,7 @@ fn resolve_font_uncached<S: ByteSource>(
                 to_unicode.as_ref(),
             )?;
             let style = infer_font_style(document, descriptor, base_font, false);
-            Ok(Rc::new(ResolvedFont {
+            Ok(ResolvedFont {
                 style_name,
                 base_name,
                 style,
@@ -885,7 +1110,9 @@ fn resolve_font_uncached<S: ByteSource>(
                         to_unicode,
                     }
                 },
-            }))
+                decoded_cmap_bytes: 0,
+                estimated_bytes: 0,
+            })
         }
         b"Type3" => resolve_type3_font(pdf, font_dict, style_name, remaining_cmap_bytes),
         _ => Err(Decline::UnsupportedFont),
@@ -897,7 +1124,7 @@ fn resolve_type3_font<S: ByteSource>(
     font_dict: &Dictionary,
     style_name: String,
     remaining_cmap_bytes: &mut usize,
-) -> Result<Rc<ResolvedFont>, Decline> {
+) -> Result<ResolvedFont, Decline> {
     let document = &pdf.document;
 
     // ISO 32000-1 Table 112 requires `/CharProcs`. Never read or execute glyph
@@ -1043,7 +1270,7 @@ fn resolve_type3_font<S: ByteSource>(
         .unwrap_or(b"");
     let style = infer_font_style(document, descriptor, font_name, false);
     let base_name = style_name.clone();
-    Ok(Rc::new(ResolvedFont {
+    Ok(ResolvedFont {
         style_name,
         base_name,
         style,
@@ -1059,7 +1286,9 @@ fn resolve_type3_font<S: ByteSource>(
             encoding,
             to_unicode,
         },
-    }))
+        decoded_cmap_bytes: 0,
+        estimated_bytes: 0,
+    })
 }
 
 fn parse_rect_array(document: &Document, object: &Object) -> Result<[f64; 4], Decline> {

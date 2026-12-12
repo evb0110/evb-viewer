@@ -1,6 +1,6 @@
 import {loadBrowserPdfDocument} from '@app/platform/browser-api/loadBrowserPdfDocument';
 import {getPdfPageWithAbort} from '@app/platform/browser-api/pdfPageAbort';
-import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import * as pageOpsWorkerClient from '@app/platform/browser-api/browserPageOpsWorkerClient';
 import type {IPdfDocument, IPdfPage} from '@app/types/pdfDocument';
 import {awaitWithAbort} from '@app/utils/asyncHelpers';
 import {getErrorMessage} from '@app/utils/error';
@@ -10,6 +10,29 @@ import {probePdfPageTextAndBoxes} from '@ocr-core/paintedTextBoxes';
 
 /** Bounded window size for browser visibility requests so large selections stay bounded and partial results are retained. */
 export const BROWSER_OCR_VISIBILITY_BATCH_PAGES = 256;
+
+let nextBrowserOcrVisibilitySessionId = 1;
+
+/** Allocates a unique positive session ID for job-scoped OCR visibility inspection. */
+export function allocateBrowserOcrVisibilitySessionId(): number {
+    const id = nextBrowserOcrVisibilitySessionId;
+    nextBrowserOcrVisibilitySessionId += 1;
+    return id;
+}
+
+/** Closes a job-scoped OCR visibility session on any worker holding it. */
+export function closeBrowserOcrVisibilitySession(sessionId: number): void {
+    try {
+        if (
+            'closeBrowserOcrVisibilitySession' in pageOpsWorkerClient &&
+            typeof pageOpsWorkerClient.closeBrowserOcrVisibilitySession === 'function'
+        ) {
+            pageOpsWorkerClient.closeBrowserOcrVisibilitySession(sessionId);
+        }
+    } catch {
+        // Partial module mocks in unit tests may omit optional session-close helpers.
+    }
+}
 
 function throwIfAborted(signal: AbortSignal) {
     if (signal.aborted) {
@@ -37,6 +60,7 @@ export async function readBrowserOcrVisibility(
     source: Blob,
     pageNumbers: readonly number[],
     signal: AbortSignal,
+    sessionId?: number,
 ): Promise<{
     visibility: Map<number, IPdfOcrPageTextVisibility>;
     warning?: string;
@@ -44,32 +68,41 @@ export async function readBrowserOcrVisibility(
     const uniquePages = [...new Set(pageNumbers)];
     const visibility = new Map<number, IPdfOcrPageTextVisibility>();
     let warning: string | undefined;
-    for (let offset = 0; offset < uniquePages.length; offset += BROWSER_OCR_VISIBILITY_BATCH_PAGES) {
-        throwIfAborted(signal);
-        const batchPages = uniquePages.slice(offset, offset + BROWSER_OCR_VISIBILITY_BATCH_PAGES);
-        try {
-            const report = await runBrowserPageOpsWorkerRequest(
-                'ocrTextVisibility',
-                {
-                    source,
-                    pages: batchPages,
-                    withEvbOcrText: false,
-                },
-                {
-                    signal,
-                    admissionPriority: 'batch',
-                },
-            );
-            if (isBrowserPageOpsWasmFailure(report)) {
-                warning ??= `Existing-text inspection was unavailable: ${report.error.message}`;
-                continue;
-            }
-            for (const page of report.pages) {
-                visibility.set(page.pageNumber, page);
-            }
-        } catch (error) {
+    const ownedSessionId = sessionId === undefined ? allocateBrowserOcrVisibilitySessionId() : undefined;
+    const effectiveSessionId = sessionId ?? ownedSessionId!;
+    try {
+        for (let offset = 0; offset < uniquePages.length; offset += BROWSER_OCR_VISIBILITY_BATCH_PAGES) {
             throwIfAborted(signal);
-            warning ??= `Existing-text inspection was unavailable: ${getErrorMessage(error)}`;
+            const batchPages = uniquePages.slice(offset, offset + BROWSER_OCR_VISIBILITY_BATCH_PAGES);
+            try {
+                const report = await pageOpsWorkerClient.runBrowserPageOpsWorkerRequest(
+                    'ocrTextVisibility',
+                    {
+                        source,
+                        pages: batchPages,
+                        withEvbOcrText: false,
+                    },
+                    {
+                        signal,
+                        admissionPriority: 'batch',
+                        ocrVisibilitySessionId: effectiveSessionId,
+                    },
+                );
+                if (isBrowserPageOpsWasmFailure(report)) {
+                    warning ??= `Existing-text inspection was unavailable: ${report.error.message}`;
+                    continue;
+                }
+                for (const page of report.pages) {
+                    visibility.set(page.pageNumber, page);
+                }
+            } catch (error) {
+                throwIfAborted(signal);
+                warning ??= `Existing-text inspection was unavailable: ${getErrorMessage(error)}`;
+            }
+        }
+    } finally {
+        if (ownedSessionId !== undefined) {
+            closeBrowserOcrVisibilitySession(ownedSessionId);
         }
     }
     return warning === undefined ? {visibility} : {visibility, warning};
@@ -84,6 +117,7 @@ export async function openBrowserEvbStrippedPdf(
     source: Blob,
     pageNumbers: readonly number[],
     signal: AbortSignal,
+    sessionId?: number,
 ): Promise<IPdfDocument | null> {
     const uniquePages = [...new Set(pageNumbers)];
     if (uniquePages.length === 0) {
@@ -91,7 +125,7 @@ export async function openBrowserEvbStrippedPdf(
     }
     throwIfAborted(signal);
     try {
-        const report = await runBrowserPageOpsWorkerRequest(
+        const report = await pageOpsWorkerClient.runBrowserPageOpsWorkerRequest(
             'ocrTextVisibility',
             {
                 source,
@@ -102,6 +136,7 @@ export async function openBrowserEvbStrippedPdf(
             {
                 signal,
                 admissionPriority: 'batch',
+                ...(sessionId === undefined ? {} : {ocrVisibilitySessionId: sessionId}),
             },
         );
         if (isBrowserPageOpsWasmFailure(report) || report.stripIncrementBase64 === undefined) {
@@ -132,9 +167,10 @@ export async function openBrowserEvbStrippedPdfForPages(
     pages: readonly {pageNumber: number}[],
     visibility: ReadonlyMap<number, IPdfOcrPageTextVisibility>,
     signal: AbortSignal,
+    sessionId?: number,
 ): Promise<IPdfDocument | null> {
     const repeatPages = pages.filter((page) => isRepeatHybridVisibility(visibility.get(page.pageNumber))).map((page) => page.pageNumber);
-    return repeatPages.length > 0 ? openBrowserEvbStrippedPdf(source, repeatPages, signal) : null;
+    return repeatPages.length > 0 ? openBrowserEvbStrippedPdf(source, repeatPages, signal, sessionId) : null;
 }
 
 /**

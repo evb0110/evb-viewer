@@ -68,8 +68,11 @@ pub unsafe extern "C" fn evb_pdf_tile_free(pointer: *mut u8, byte_length: usize)
 #[allow(unsafe_code)]
 #[no_mangle]
 pub unsafe extern "C" fn evb_pdf_tile_run(request_pointer: *const u8, request_len: usize) -> i32 {
-    clear_last_result();
+    let mut reusable_output = LAST_OUTPUT.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
+    LAST_ERROR.with(|slot| *slot.borrow_mut() = Vec::new());
+
     if request_pointer.is_null() || request_len == 0 {
+        drop(reusable_output);
         set_error_envelope(NativeErrorEnvelope {
             code: NativeErrorCode::InvalidRequest,
             message: "PDF tile WASM request pointer or length is empty".to_string(),
@@ -77,6 +80,7 @@ pub unsafe extern "C" fn evb_pdf_tile_run(request_pointer: *const u8, request_le
         return -1;
     }
     if request_len > WASM_MAX_BUFFER_BYTES {
+        drop(reusable_output);
         set_error_envelope(NativeErrorEnvelope {
             code: NativeErrorCode::TooLarge,
             message: "PDF tile WASM request exceeds the admission ceiling".to_string(),
@@ -84,6 +88,7 @@ pub unsafe extern "C" fn evb_pdf_tile_run(request_pointer: *const u8, request_le
         return -1;
     }
     if !REQUEST_ALLOCATION.with(|allocation| allocation.matches(request_pointer, request_len)) {
+        drop(reusable_output);
         set_error_envelope(NativeErrorEnvelope {
             code: NativeErrorCode::InvalidRequest,
             message: "PDF tile WASM request does not match the live allocation".to_string(),
@@ -95,8 +100,14 @@ pub unsafe extern "C" fn evb_pdf_tile_run(request_pointer: *const u8, request_le
         let request = unsafe { slice::from_raw_parts(request_pointer, request_len) };
         let operation = request_operation(request)?;
         if operation != OP_OPEN {
-            return SESSION.with(|slot| slot.borrow_mut().handle_operation(operation, request));
+            SESSION.with(|slot| {
+                slot.borrow_mut()
+                    .handle_operation_into(operation, request, &mut reusable_output)
+            })?;
+            return Ok(reusable_output);
         }
+        // Release any previous tile output allocation on OP_OPEN.
+        drop(reusable_output);
         // The borrow used to check the header ends before transfer. The
         // allocation and the session can now release their shares independently.
         let bytes = REQUEST_ALLOCATION
@@ -177,6 +188,7 @@ fn set_error_envelope(mut envelope: NativeErrorEnvelope) {
     LAST_ERROR.with(|slot| *slot.borrow_mut() = envelope.to_json().into_bytes());
 }
 
+#[cfg(test)]
 fn clear_last_result() {
     LAST_OUTPUT.with(|slot| *slot.borrow_mut() = Vec::new());
     LAST_ERROR.with(|slot| *slot.borrow_mut() = Vec::new());
@@ -353,6 +365,45 @@ mod tests {
             *slot.borrow_mut() = Vec::with_capacity(4096);
         });
         clear_last_result();
+        LAST_OUTPUT.with(|slot| {
+            assert_eq!(slot.borrow().capacity(), 0);
+        });
+    }
+
+    #[test]
+    fn op_render_reuses_output_buffer_and_op_close_releases_it() {
+        let pdf = simple_single_page_pdf();
+        let mut open_req = header(OP_OPEN);
+        open_req.extend_from_slice(&pdf);
+        let (rc, _, err) = run_frame(&open_req);
+        assert_eq!(rc, 0, "err={err}");
+
+        let mut render_req = header(OP_RENDER);
+        render_req.extend_from_slice(&10u32.to_le_bytes());
+        render_req.extend_from_slice(&10u32.to_le_bytes());
+        render_req.extend_from_slice(&1u32.to_le_bytes());
+        for value in [1.0f64, 0.0, 0.0, -1.0, 0.0, 10.0] {
+            render_req.extend_from_slice(&value.to_le_bytes());
+        }
+
+        let (rc, out1, err) = run_frame(&render_req);
+        assert_eq!(rc, 0, "err={err}");
+        let ptr1 = LAST_OUTPUT.with(|slot| slot.borrow().as_ptr());
+        let cap1 = LAST_OUTPUT.with(|slot| slot.borrow().capacity());
+        assert!(cap1 >= 10 * 10 * 4);
+
+        let (rc, out2, err) = run_frame(&render_req);
+        assert_eq!(rc, 0, "err={err}");
+        assert_eq!(out1, out2);
+        let ptr2 = LAST_OUTPUT.with(|slot| slot.borrow().as_ptr());
+        assert_eq!(
+            ptr1, ptr2,
+            "repeated OP_RENDER should reuse LAST_OUTPUT buffer"
+        );
+
+        // OP_CLOSE releases LAST_OUTPUT's allocation.
+        let (rc, _, err) = run_frame(&header(OP_CLOSE));
+        assert_eq!(rc, 0, "err={err}");
         LAST_OUTPUT.with(|slot| {
             assert_eq!(slot.borrow().capacity(), 0);
         });

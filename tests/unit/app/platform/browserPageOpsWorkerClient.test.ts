@@ -1285,6 +1285,9 @@ describe('browserPageOpsWorkerClient', () => {
         const cancelReason = new Error('navigation canceled viewer data');
         controller.abort(cancelReason);
         await expect(pending).rejects.toBe(cancelReason);
+        // Short viewer reads keep the worker warm briefly for fast drain, then terminate if the drain window elapses.
+        expect(worker.terminated).toBe(false);
+        await vi.advanceTimersByTimeAsync(250);
         expect(worker.terminated).toBe(true);
 
         vi.stubGlobal('Worker', undefined);

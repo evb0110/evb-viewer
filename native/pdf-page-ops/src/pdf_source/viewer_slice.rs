@@ -149,6 +149,47 @@ pub(crate) fn read_viewer_page_slice<S: crate::ByteSource>(
     )
 }
 
+#[derive(Clone, Copy, Default)]
+struct SliceDiscovery {
+    has_oc: bool,
+    has_knockout_form: bool,
+    has_jpx_stream: bool,
+    has_packed_scan: bool,
+}
+
+impl SliceDiscovery {
+    fn note_dict(&mut self, dict: &Dictionary) {
+        if !self.has_oc
+            && (dict.has(b"OC")
+                || dict.has(b"Properties")
+                || dict.has(b"OCGs")
+                || dict.has(b"VE")
+                || dict.has(b"OCProperties")
+                || matches!(
+                    dict.get(b"Type"),
+                    Ok(Object::Name(name)) if matches!(name.as_slice(), b"OCG" | b"OCMD")
+                ))
+        {
+            self.has_oc = true;
+        }
+    }
+
+    fn note_stream_dict(&mut self, dict: &Dictionary) {
+        self.note_dict(dict);
+        if !self.has_knockout_form && dict.has(b"Group") {
+            self.has_knockout_form = true;
+        }
+    }
+
+    fn note_filter_name(&mut self, name: &[u8]) {
+        match name {
+            b"JPXDecode" => self.has_jpx_stream = true,
+            b"CCITTFaxDecode" | b"CCF" | b"JBIG2Decode" => self.has_packed_scan = true,
+            _ => {}
+        }
+    }
+}
+
 pub(super) fn read_selected_page_slice<S: crate::ByteSource>(
     source: S,
     len: u64,
@@ -157,17 +198,10 @@ pub(super) fn read_selected_page_slice<S: crate::ByteSource>(
     prefix_len: usize,
     options: &appearances::SliceOptions,
 ) -> crate::Result<Vec<u8>> {
-    if max_bytes == 0 {
-        return Err(slice_too_large(max_bytes));
-    }
-    let max_slice_objects = (max_bytes / MIN_BYTES_PER_INDIRECT_OBJECT).min(MAX_PDF_OBJECTS);
-    if max_slice_objects < 3 {
-        return Err(slice_too_large(max_bytes));
-    }
-
+    let max_slice_objects = validate_slice_limits(max_bytes)?;
     let source = RangeCacheSource::new(source);
 
-    let (catalog_dict, page_dict, admitted, alias_map, forbidden_ids, parts) = {
+    let (catalog_dict, page_dict, admitted, alias_map, forbidden_ids, discovery, parts) = {
         let (reader, index) = viewer_index(&source, len, ObjectHeaders::Viewer)?;
         let mut target = TargetedLoader::new(&reader, &index);
         let (sparse_page_id, raw_ancestors) = target.load_viewer_page_branch(page_number)?;
@@ -185,192 +219,17 @@ pub(super) fn read_selected_page_slice<S: crate::ByteSource>(
             ));
         }
 
-        let mut alias_map: HashMap<ObjectId, Option<ObjectId>> = HashMap::new();
-        let mut forbidden_ids: HashSet<ObjectId> = HashSet::new();
-
-        let root_id = target
-            .document
-            .trailer
-            .get(b"Root")?
-            .as_reference()
-            .map_err(|_| corrupt("PDF trailer /Root must be an indirect reference"))?;
-        let catalog_id =
-            resolve_alias_strict(&mut target, root_id, &mut alias_map, &forbidden_ids)?
-                .ok_or_else(|| corrupt("PDF catalog object is missing or null"))?;
-        let resolved_page_id = resolve_alias_strict(
-            &mut target,
-            verified_page_id,
-            &mut alias_map,
-            &forbidden_ids,
-        )?
-        .ok_or_else(|| corrupt("Selected PDF page object is missing or null"))?;
-
-        let mut resolved_ancestors = Vec::with_capacity(raw_ancestors.len());
-        for &ancestor_id in &raw_ancestors {
-            let resolved =
-                resolve_alias_strict(&mut target, ancestor_id, &mut alias_map, &forbidden_ids)?
-                    .ok_or_else(|| corrupt("PDF page tree ancestor is missing or null"))?;
-            resolved_ancestors.push(resolved);
-        }
-
-        preload_inherited_page_keys(
-            &mut target,
-            resolved_page_id,
-            &resolved_ancestors,
-            &mut alias_map,
-            &forbidden_ids,
-        )?;
-
-        let mut page_dict = Dictionary::new();
-        materialize_inherited_page_properties(
-            &target.document,
-            resolved_page_id,
-            &mut page_dict,
-            Some(&resolved_ancestors),
-        )?;
-
-        // Copy only direct non-inheritable paint-relevant page keys (never
-        // clone the full page dictionary, which may carry a large inline /Annots).
-        {
-            let source_page = target.document.get_dictionary(resolved_page_id)?;
-            for &key in DIRECT_PAINT_PAGE_KEYS {
-                if let Ok(value) = source_page.get(key) {
-                    if !matches!(value, Object::Null) {
-                        page_dict.set(key.to_vec(), value.clone());
-                    }
-                }
-            }
-        }
-
-        // Now that the page branch has been materialized, forbid re-entering
-        // the original catalog, page-tree ancestors, or source page object.
-        forbidden_ids.insert(root_id);
-        forbidden_ids.insert(catalog_id);
-        forbidden_ids.insert(verified_page_id);
-        forbidden_ids.insert(resolved_page_id);
-        for &id in raw_ancestors.iter().chain(resolved_ancestors.iter()) {
-            forbidden_ids.insert(id);
-        }
-        if let Ok(Object::Reference(pages_ref)) =
-            target.document.get_dictionary(catalog_id)?.get(b"Pages")
-        {
-            forbidden_ids.insert(*pages_ref);
-        }
-
-        options.select(&mut target, resolved_page_id, page_number, &mut page_dict)?;
-        let streams =
-            validate_page_contents(&mut target, &mut page_dict, &mut alias_map, &forbidden_ids)?;
-        // Selected appearances can inherit page resources. A single-annotation
-        // slice has no page content and edits may introduce new references.
-        if !streams.is_empty() && !page_dict.has(b"Annots") && !options.has_edits() {
-            if let Some(resources) = scan_image_resources(
+        let (catalog_dict, page_dict, admitted, alias_map, forbidden_ids, discovery) =
+            collect_slice_from_target(
                 &mut target,
-                &page_dict,
-                &streams,
-                &mut alias_map,
-                &forbidden_ids,
+                len,
+                page_number,
+                verified_page_id,
+                &raw_ancestors,
                 max_bytes,
-            ) {
-                page_dict.set("Resources", resources);
-            }
-        }
-
-        let mut pending: Vec<(ObjectId, VisitKind)> = Vec::new();
-        let catalog_dict = build_sanitized_catalog(
-            &mut target,
-            catalog_id,
-            &mut alias_map,
-            &forbidden_ids,
-            &mut pending,
-        )?;
-
-        sanitize_and_collect_root_page(&mut page_dict, &forbidden_ids, &mut pending)?;
-
-        let mut admitted: Vec<ObjectId> = Vec::new();
-        let mut admitted_set: HashSet<ObjectId> = HashSet::new();
-        let mut admitted_stream_bytes: u64 = 0;
-
-        while let Some((raw_id, kind)) = pending.pop() {
-            if forbidden_ids.contains(&raw_id) {
-                continue;
-            }
-            let Some(terminal_id) =
-                resolve_alias_strict(&mut target, raw_id, &mut alias_map, &forbidden_ids)?
-            else {
-                continue;
-            };
-            if forbidden_ids.contains(&terminal_id) || admitted_set.contains(&terminal_id) {
-                continue;
-            }
-            if is_forbidden_object(&mut target, terminal_id, &mut alias_map, &forbidden_ids)? {
-                forbidden_ids.insert(terminal_id);
-                alias_map.insert(raw_id, None);
-                alias_map.insert(terminal_id, None);
-                continue;
-            }
-
-            match kind {
-                VisitKind::Resources
-                    if !matches!(
-                        target.document.objects.get(&terminal_id),
-                        Some(Object::Dictionary(_))
-                    ) =>
-                {
-                    return Err(corrupt("PDF /Resources must be a dictionary"));
-                }
-                VisitKind::OcConfig
-                    if !matches!(
-                        target.document.objects.get(&terminal_id),
-                        Some(Object::Dictionary(_))
-                    ) =>
-                {
-                    return Err(corrupt("PDF catalog /OCProperties /D must be a dictionary"));
-                }
-                _ => {}
-            }
-
-            if matches!(
-                target.document.objects.get(&terminal_id),
-                Some(Object::Stream(_))
-            ) {
-                check_stream_supported(&mut target, terminal_id, &mut alias_map, &forbidden_ids)?;
-                let (offset, stream_len) = target
-                    .loader
-                    .streams
-                    .get(&terminal_id)
-                    .copied()
-                    .ok_or_else(|| {
-                        domain_error(
-                            NativeErrorCode::CorruptXref,
-                            "PDF stream is not backed by a readable byte range",
-                        )
-                    })?;
-                if offset.checked_add(stream_len).is_none_or(|end| end > len) {
-                    return Err(domain_error(
-                        NativeErrorCode::CorruptXref,
-                        "PDF stream byte range exceeds source length",
-                    ));
-                }
-                admitted_stream_bytes = admitted_stream_bytes
-                    .checked_add(stream_len)
-                    .ok_or_else(|| slice_too_large(max_bytes))?;
-                if admitted_stream_bytes > max_bytes as u64 {
-                    return Err(slice_too_large(max_bytes));
-                }
-            }
-
-            // 3 synthetic root objects (Catalog, Pages, Page) + admitted objects.
-            let next_object_count = admitted.len().saturating_add(4);
-            if next_object_count > max_slice_objects {
-                return Err(slice_too_large(max_bytes));
-            }
-            admitted_set.insert(terminal_id);
-            admitted.push(terminal_id);
-
-            if let Some(object) = target.document.objects.get_mut(&terminal_id) {
-                sanitize_and_collect_object(object, kind, &forbidden_ids, &mut pending)?;
-            }
-        }
+                max_slice_objects,
+                options,
+            )?;
 
         (
             catalog_dict,
@@ -378,10 +237,352 @@ pub(super) fn read_selected_page_slice<S: crate::ByteSource>(
             admitted,
             alias_map,
             forbidden_ids,
+            discovery,
             target.into_parts(),
         )
     };
 
+    finish_slice(
+        &source,
+        parts,
+        catalog_dict,
+        page_dict,
+        admitted,
+        alias_map,
+        forbidden_ids,
+        discovery,
+        max_bytes,
+        prefix_len,
+        options,
+    )
+}
+
+pub(super) fn read_selected_page_slice_with_session<S: crate::ByteSource>(
+    session: &mut ViewerSourceSession<S>,
+    page_number: u32,
+    max_bytes: usize,
+    prefix_len: usize,
+    options: &appearances::SliceOptions,
+) -> crate::Result<Vec<u8>> {
+    let max_slice_objects = validate_slice_limits(max_bytes)?;
+    let (seed_parts, verified_page_id, _resolved_page_id, raw_ancestors) =
+        session.resolve_page_branch_into(page_number, ObjectHeaders::Viewer)?;
+
+    let (catalog_dict, page_dict, admitted, alias_map, forbidden_ids, discovery, parts) = {
+        let index = session
+            .viewer_index
+            .as_ref()
+            .expect("viewer index ensured by resolve_page_branch_into");
+        let reader = Reader {
+            bytes: &session.source,
+            len: session.len,
+            base: session.base,
+            version: session.version.clone(),
+            strict: false,
+            conformance: false,
+            track_reals: false,
+            object_headers: ObjectHeaders::Viewer,
+        };
+        let mut target = TargetedLoader::new(&reader, index);
+        target.document = seed_parts.document;
+        target.loader.streams = seed_parts.streams;
+        target.loader.reals = seed_parts.reals;
+        target.loader.values = seed_parts.xref_budget.values;
+        target.loader.object_streams = std::mem::take(&mut session.object_streams);
+
+        let collected = collect_slice_from_target(
+            &mut target,
+            session.len,
+            page_number,
+            verified_page_id,
+            &raw_ancestors,
+            max_bytes,
+            max_slice_objects,
+            options,
+        );
+        session.object_streams = std::mem::take(&mut target.loader.object_streams);
+        let (catalog_dict, page_dict, admitted, alias_map, forbidden_ids, discovery) = collected?;
+
+        (
+            catalog_dict,
+            page_dict,
+            admitted,
+            alias_map,
+            forbidden_ids,
+            discovery,
+            target.into_parts(),
+        )
+    };
+
+    finish_slice(
+        &session.source,
+        parts,
+        catalog_dict,
+        page_dict,
+        admitted,
+        alias_map,
+        forbidden_ids,
+        discovery,
+        max_bytes,
+        prefix_len,
+        options,
+    )
+}
+
+fn validate_slice_limits(max_bytes: usize) -> Result<usize> {
+    if max_bytes == 0 {
+        return Err(slice_too_large(max_bytes));
+    }
+    let max_slice_objects = (max_bytes / MIN_BYTES_PER_INDIRECT_OBJECT).min(MAX_PDF_OBJECTS);
+    if max_slice_objects < 3 {
+        return Err(slice_too_large(max_bytes));
+    }
+    Ok(max_slice_objects)
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn collect_slice_from_target<S: ByteSource + ?Sized>(
+    target: &mut TargetedLoader<'_, '_, S>,
+    len: u64,
+    page_number: u32,
+    verified_page_id: ObjectId,
+    raw_ancestors: &[ObjectId],
+    max_bytes: usize,
+    max_slice_objects: usize,
+    options: &appearances::SliceOptions,
+) -> Result<(
+    Dictionary,
+    Dictionary,
+    Vec<ObjectId>,
+    HashMap<ObjectId, Option<ObjectId>>,
+    HashSet<ObjectId>,
+    SliceDiscovery,
+)> {
+    let mut alias_map: HashMap<ObjectId, Option<ObjectId>> = HashMap::new();
+    let mut forbidden_ids: HashSet<ObjectId> = HashSet::new();
+
+    let root_id = target
+        .document
+        .trailer
+        .get(b"Root")?
+        .as_reference()
+        .map_err(|_| corrupt("PDF trailer /Root must be an indirect reference"))?;
+    let catalog_id = resolve_alias_strict(target, root_id, &mut alias_map, &forbidden_ids)?
+        .ok_or_else(|| corrupt("PDF catalog object is missing or null"))?;
+    let resolved_page_id =
+        resolve_alias_strict(target, verified_page_id, &mut alias_map, &forbidden_ids)?
+            .ok_or_else(|| corrupt("Selected PDF page object is missing or null"))?;
+
+    let mut resolved_ancestors = Vec::with_capacity(raw_ancestors.len());
+    for &ancestor_id in raw_ancestors {
+        let resolved = resolve_alias_strict(target, ancestor_id, &mut alias_map, &forbidden_ids)?
+            .ok_or_else(|| corrupt("PDF page tree ancestor is missing or null"))?;
+        resolved_ancestors.push(resolved);
+    }
+
+    preload_inherited_page_keys(
+        target,
+        resolved_page_id,
+        &resolved_ancestors,
+        &mut alias_map,
+        &forbidden_ids,
+    )?;
+
+    let mut page_dict = Dictionary::new();
+    materialize_inherited_page_properties(
+        &target.document,
+        resolved_page_id,
+        &mut page_dict,
+        Some(&resolved_ancestors),
+    )?;
+
+    // Copy only direct non-inheritable paint-relevant page keys (never
+    // clone the full page dictionary, which may carry a large inline /Annots).
+    {
+        let source_page = target.document.get_dictionary(resolved_page_id)?;
+        for &key in DIRECT_PAINT_PAGE_KEYS {
+            if let Ok(value) = source_page.get(key) {
+                if !matches!(value, Object::Null) {
+                    page_dict.set(key.to_vec(), value.clone());
+                }
+            }
+        }
+    }
+
+    // Now that the page branch has been materialized, forbid re-entering
+    // the original catalog, page-tree ancestors, or source page object.
+    forbidden_ids.insert(root_id);
+    forbidden_ids.insert(catalog_id);
+    forbidden_ids.insert(verified_page_id);
+    forbidden_ids.insert(resolved_page_id);
+    for &id in raw_ancestors.iter().chain(resolved_ancestors.iter()) {
+        forbidden_ids.insert(id);
+    }
+    if let Ok(Object::Reference(pages_ref)) =
+        target.document.get_dictionary(catalog_id)?.get(b"Pages")
+    {
+        forbidden_ids.insert(*pages_ref);
+    }
+
+    options.select(target, resolved_page_id, page_number, &mut page_dict)?;
+    let streams = validate_page_contents(target, &mut page_dict, &mut alias_map, &forbidden_ids)?;
+    // A single-annotation slice has no page content and edits may introduce
+    // new references. When `/Annots` are present, `scan_image_resources` also
+    // inspects any annotation `/AP /N` stream that inherits page resources and
+    // fails closed if unreadable or if a Form XObject is referenced.
+    if !streams.is_empty() && !options.has_edits() {
+        if let Some(resources) = scan_image_resources(
+            target,
+            &page_dict,
+            &streams,
+            &mut alias_map,
+            &forbidden_ids,
+            max_bytes,
+        ) {
+            page_dict.set("Resources", resources);
+        }
+    }
+
+    let mut pending: Vec<(ObjectId, VisitKind)> = Vec::new();
+    let mut discovery = SliceDiscovery::default();
+    if options.has_edits() {
+        discovery.has_oc = true;
+        discovery.has_knockout_form = true;
+        discovery.has_jpx_stream = true;
+    }
+    let catalog_dict = build_sanitized_catalog(
+        target,
+        catalog_id,
+        &mut alias_map,
+        &forbidden_ids,
+        &mut pending,
+        &mut discovery,
+    )?;
+
+    sanitize_and_collect_root_page(&mut page_dict, &forbidden_ids, &mut pending, &mut discovery)?;
+
+    let mut admitted: Vec<ObjectId> = Vec::new();
+    let mut admitted_set: HashSet<ObjectId> = HashSet::new();
+    let mut admitted_stream_bytes: u64 = 0;
+
+    while let Some((raw_id, kind)) = pending.pop() {
+        if forbidden_ids.contains(&raw_id) {
+            continue;
+        }
+        let Some(terminal_id) =
+            resolve_alias_strict(target, raw_id, &mut alias_map, &forbidden_ids)?
+        else {
+            continue;
+        };
+        if forbidden_ids.contains(&terminal_id) || admitted_set.contains(&terminal_id) {
+            continue;
+        }
+        if is_forbidden_object(target, terminal_id, &mut alias_map, &forbidden_ids)? {
+            forbidden_ids.insert(terminal_id);
+            alias_map.insert(raw_id, None);
+            alias_map.insert(terminal_id, None);
+            continue;
+        }
+
+        match kind {
+            VisitKind::Resources
+                if !matches!(
+                    target.document.objects.get(&terminal_id),
+                    Some(Object::Dictionary(_))
+                ) =>
+            {
+                return Err(corrupt("PDF /Resources must be a dictionary"));
+            }
+            VisitKind::OcConfig
+                if !matches!(
+                    target.document.objects.get(&terminal_id),
+                    Some(Object::Dictionary(_))
+                ) =>
+            {
+                return Err(corrupt("PDF catalog /OCProperties /D must be a dictionary"));
+            }
+            _ => {}
+        }
+
+        if matches!(
+            target.document.objects.get(&terminal_id),
+            Some(Object::Stream(_))
+        ) {
+            check_stream_supported(
+                target,
+                terminal_id,
+                &mut alias_map,
+                &forbidden_ids,
+                &mut discovery,
+            )?;
+            let (offset, stream_len) = target
+                .loader
+                .streams
+                .get(&terminal_id)
+                .copied()
+                .ok_or_else(|| {
+                    domain_error(
+                        NativeErrorCode::CorruptXref,
+                        "PDF stream is not backed by a readable byte range",
+                    )
+                })?;
+            if offset.checked_add(stream_len).is_none_or(|end| end > len) {
+                return Err(domain_error(
+                    NativeErrorCode::CorruptXref,
+                    "PDF stream byte range exceeds source length",
+                ));
+            }
+            admitted_stream_bytes = admitted_stream_bytes
+                .checked_add(stream_len)
+                .ok_or_else(|| slice_too_large(max_bytes))?;
+            if admitted_stream_bytes > max_bytes as u64 {
+                return Err(slice_too_large(max_bytes));
+            }
+        }
+
+        // 3 synthetic root objects (Catalog, Pages, Page) + admitted objects.
+        let next_object_count = admitted.len().saturating_add(4);
+        if next_object_count > max_slice_objects {
+            return Err(slice_too_large(max_bytes));
+        }
+        admitted_set.insert(terminal_id);
+        admitted.push(terminal_id);
+
+        if let Some(object) = target.document.objects.get_mut(&terminal_id) {
+            sanitize_and_collect_object(
+                object,
+                kind,
+                &forbidden_ids,
+                &mut pending,
+                &mut discovery,
+            )?;
+        }
+    }
+
+    Ok((
+        catalog_dict,
+        page_dict,
+        admitted,
+        alias_map,
+        forbidden_ids,
+        discovery,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_slice<S: ByteSource>(
+    source: &S,
+    parts: TargetedParts,
+    catalog_dict: Dictionary,
+    page_dict: Dictionary,
+    admitted: Vec<ObjectId>,
+    alias_map: HashMap<ObjectId, Option<ObjectId>>,
+    forbidden_ids: HashSet<ObjectId>,
+    discovery: SliceDiscovery,
+    max_bytes: usize,
+    prefix_len: usize,
+    options: &appearances::SliceOptions,
+) -> Result<Vec<u8>> {
     let mut source_objects = parts.document.objects;
     let source_streams = parts.streams;
 
@@ -446,22 +647,26 @@ pub(super) fn read_selected_page_slice<S: crate::ByteSource>(
         "Root" => SLICE_CATALOG_ID,
     };
 
-    packed_scan::tile_oversized_bilevel_scan(
-        &source,
-        &mut slice_doc,
-        SLICE_PAGE_ID,
-        &mut output_streams,
-        max_bytes,
-    )?;
+    if discovery.has_packed_scan {
+        packed_scan::tile_oversized_bilevel_scan(
+            source,
+            &mut slice_doc,
+            SLICE_PAGE_ID,
+            &mut output_streams,
+            max_bytes,
+        )?;
+    }
 
     options.apply_edits(&mut slice_doc, SLICE_PAGE_ID, max_bytes)?;
 
-    layers::apply_slice_layers(
-        &mut slice_doc,
-        SLICE_CATALOG_ID,
-        SLICE_PAGE_ID,
-        options.layer_config(),
-    )?;
+    if discovery.has_oc {
+        layers::apply_slice_layers(
+            &mut slice_doc,
+            SLICE_CATALOG_ID,
+            SLICE_PAGE_ID,
+            options.layer_config(),
+        )?;
+    }
 
     flatten_viewer_appearances(
         &mut slice_doc,
@@ -470,15 +675,18 @@ pub(super) fn read_selected_page_slice<S: crate::ByteSource>(
         options.print(),
     )?;
 
-    knockout::clip_knockout_fills(&source, &mut slice_doc, &mut output_streams);
+    if discovery.has_knockout_form {
+        knockout::clip_knockout_fills(source, &mut slice_doc, &mut output_streams);
+    }
 
-    write_slice(
-        &source,
+    write_slice_with_options(
+        source,
         &slice_doc,
         &output_streams,
         max_bytes,
         prefix_len,
         slice_too_large,
+        discovery.has_jpx_stream,
     )
 }
 
@@ -555,6 +763,18 @@ pub(super) fn write_slice<S: ByteSource>(
     prefix_len: usize,
     too_large: fn(usize) -> Box<dyn Error>,
 ) -> Result<Vec<u8>> {
+    write_slice_with_options(source, doc, streams, max_bytes, prefix_len, too_large, true)
+}
+
+fn write_slice_with_options<S: ByteSource>(
+    source: &S,
+    doc: &Document,
+    streams: &HashMap<ObjectId, (u64, u64)>,
+    max_bytes: usize,
+    prefix_len: usize,
+    too_large: fn(usize) -> Box<dyn Error>,
+    check_jpx: bool,
+) -> Result<Vec<u8>> {
     let mut payload = 0u64;
     let mut overhead = 128usize;
     for (id, object) in &doc.objects {
@@ -577,7 +797,11 @@ pub(super) fn write_slice<S: ByteSource>(
     let hint = (payload as usize).saturating_add(overhead);
     let mut writer = BoundedPdfWriter::with_prefix_and_capacity(max_bytes, prefix_len, hint);
     let plain = jpx::SliceStream::original(source);
-    let rgb = jpx::rgb_streams(source, doc, streams)?;
+    let rgb = if check_jpx {
+        jpx::rgb_streams(source, doc, streams)?
+    } else {
+        HashMap::new()
+    };
     let result = write_document(
         doc,
         |id| {
@@ -639,9 +863,22 @@ fn resolve_alias_strict<S: ByteSource + ?Sized>(
         return Ok(cached.filter(|id| !forbidden_ids.contains(id)));
     }
 
-    let mut current = start;
-    let mut hops: Vec<ObjectId> = Vec::new();
-    for _ in 0..PDF_REFERENCE_LIMIT {
+    // 1-hop fast path (zero Vec allocation for direct non-alias objects).
+    target.ensure_object(start)?;
+    let mut current = match target.document.objects.get(&start) {
+        Some(Object::Reference(next_id)) => *next_id,
+        Some(Object::Null) | None => {
+            alias_map.insert(start, None);
+            return Ok(None);
+        }
+        Some(_) => {
+            alias_map.insert(start, Some(start));
+            return Ok(Some(start));
+        }
+    };
+
+    let mut hops: Vec<ObjectId> = vec![start];
+    for _ in 1..PDF_REFERENCE_LIMIT {
         if forbidden_ids.contains(&current) {
             for hop in hops {
                 alias_map.insert(hop, None);
@@ -801,12 +1038,42 @@ fn scan_image_resources<S: ByteSource + ?Sized>(
 ) -> Option<Dictionary> {
     // Inherited resources are already loaded. Avoid cloning large font
     // dictionaries on pages with no image or Form resources.
-    let raw = page
-        .get_deref(b"Resources", &target.document)
-        .ok()?
-        .as_dict()
-        .ok()?;
-    if !raw.has(b"XObject") {
+    let raw_xobjects_ref = {
+        let raw = page
+            .get_deref(b"Resources", &target.document)
+            .ok()?
+            .as_dict()
+            .ok()?;
+        if !raw.has(b"XObject") {
+            return None;
+        }
+        raw.get(b"XObject").ok().and_then(|v| v.as_reference().ok())
+    };
+
+    let page_resources_id = match page.get(b"Resources") {
+        Ok(Object::Reference(id)) => resolve_alias_strict(target, *id, aliases, forbidden).ok()?,
+        _ => None,
+    };
+    let page_xobjects_id = match raw_xobjects_ref {
+        Some(id) => resolve_alias_strict(target, id, aliases, forbidden).ok()?,
+        None => None,
+    };
+
+    // Inspect selected annotations (if any). Synthesized annotations without
+    // `/AP` never invoke page `/XObject` images; `/AP /N` streams with their
+    // own `/XObject` dict are independent; `/AP /N` streams that inherit page
+    // resources are scanned alongside page contents (failing closed if any AP
+    // stream is unreadable, shares the page's indirect `/Resources` or
+    // `/XObject`, exceeds scan budgets, or invokes a Form XObject).
+    let ap_streams = collect_inheriting_ap_streams(
+        target,
+        page,
+        page_resources_id,
+        page_xobjects_id,
+        aliases,
+        forbidden,
+    )?;
+    if streams.len().saturating_add(ap_streams.len()) > MAX_SCAN_STREAMS {
         return None;
     }
 
@@ -866,7 +1133,7 @@ fn scan_image_resources<S: ByteSource + ?Sized>(
         }
     }
 
-    let names = painted_image_names(target, streams, max_bytes)?;
+    let names = painted_image_names(target, streams, &ap_streams, max_bytes)?;
     if names.is_empty() || names.len() >= images.len() {
         return None;
     }
@@ -893,52 +1160,205 @@ fn scan_image_resources<S: ByteSource + ?Sized>(
     Some(resources)
 }
 
+fn collect_inheriting_ap_streams<S: ByteSource + ?Sized>(
+    target: &mut TargetedLoader<'_, '_, S>,
+    page: &Dictionary,
+    page_resources_id: Option<ObjectId>,
+    page_xobjects_id: Option<ObjectId>,
+    aliases: &mut HashMap<ObjectId, Option<ObjectId>>,
+    forbidden: &HashSet<ObjectId>,
+) -> Option<Vec<ObjectId>> {
+    let Ok(raw_annots) = page.get(b"Annots") else {
+        return Some(Vec::new());
+    };
+    let Object::Array(annots) = raw_annots else {
+        return None;
+    };
+    let mut ap_streams = Vec::new();
+    let mut seen_ap = HashSet::new();
+    for entry in annots {
+        let Object::Dictionary(annot) = entry else {
+            return None;
+        };
+        let Ok(ap_obj) = annot.get(b"AP") else {
+            continue;
+        };
+        if matches!(ap_obj, Object::Null) {
+            continue;
+        }
+        let Object::Dictionary(ap_dict) = ap_obj else {
+            return None;
+        };
+        let Ok(Object::Reference(ap_ref)) = ap_dict.get(b"N") else {
+            return None;
+        };
+        let ap_id = resolve_alias_strict(target, *ap_ref, aliases, forbidden).ok()??;
+        if is_forbidden_object(target, ap_id, aliases, forbidden).ok()? {
+            return None;
+        }
+        let (has_group_with_res, ap_res_entry) = {
+            let Object::Stream(ap_stream) = target.document.objects.get(&ap_id)? else {
+                return None;
+            };
+            let group_entry = ap_stream.dict.get(b"Group").ok().cloned();
+            let res_entry = ap_stream.dict.get(b"Resources").ok().cloned();
+            (group_entry, res_entry)
+        };
+        if let Some(group) = has_group_with_res {
+            let group_has_resources = match group {
+                Object::Null => false,
+                Object::Reference(id) => {
+                    match resolve_alias_strict(target, id, aliases, forbidden).ok()? {
+                        None => false,
+                        Some(resolved) => target
+                            .document
+                            .objects
+                            .get(&resolved)?
+                            .as_dict()
+                            .ok()?
+                            .has(b"Resources"),
+                    }
+                }
+                Object::Dictionary(ref dict) => dict.has(b"Resources"),
+                _ => return None,
+            };
+            if group_has_resources {
+                return None;
+            }
+        }
+        let inherits_page_xobjects = match ap_res_entry {
+            None | Some(Object::Null) => true,
+            Some(Object::Reference(res_ref)) => {
+                match resolve_alias_strict(target, res_ref, aliases, forbidden).ok()? {
+                    None => true,
+                    Some(res_id) if Some(res_id) == page_resources_id => return None,
+                    Some(res_id) => {
+                        let xobj_entry = target
+                            .document
+                            .objects
+                            .get(&res_id)?
+                            .as_dict()
+                            .ok()?
+                            .get(b"XObject")
+                            .ok()
+                            .cloned();
+                        match xobj_entry {
+                            None | Some(Object::Null) => true,
+                            Some(Object::Reference(xid)) => {
+                                let resolved =
+                                    resolve_alias_strict(target, xid, aliases, forbidden).ok()?;
+                                if resolved.is_some() && resolved == page_xobjects_id {
+                                    return None;
+                                }
+                                resolved.is_none()
+                            }
+                            Some(Object::Dictionary(_)) => false,
+                            Some(_) => return None,
+                        }
+                    }
+                }
+            }
+            Some(Object::Dictionary(ref res_dict)) => {
+                match res_dict.get(b"XObject").ok().cloned() {
+                    None | Some(Object::Null) => true,
+                    Some(Object::Reference(xid)) => {
+                        let resolved =
+                            resolve_alias_strict(target, xid, aliases, forbidden).ok()?;
+                        if resolved.is_some() && resolved == page_xobjects_id {
+                            return None;
+                        }
+                        resolved.is_none()
+                    }
+                    Some(Object::Dictionary(_)) => false,
+                    Some(_) => return None,
+                }
+            }
+            Some(_) => return None,
+        };
+        if inherits_page_xobjects && seen_ap.insert(ap_id) {
+            ap_streams.push(ap_id);
+        }
+    }
+    Some(ap_streams)
+}
+
+fn scan_content_stream_image_names<S: ByteSource + ?Sized>(
+    target: &mut TargetedLoader<'_, '_, S>,
+    id: &ObjectId,
+    append_newline: bool,
+    raw_left: &mut usize,
+    decoded_left: &mut usize,
+    names: &mut HashSet<Vec<u8>>,
+) -> Option<()> {
+    let (offset, length) = *target.loader.streams.get(id)?;
+    let length = usize::try_from(length).ok()?;
+    *raw_left = raw_left.checked_sub(length)?;
+    let dict = target
+        .document
+        .objects
+        .get(id)?
+        .as_stream()
+        .ok()?
+        .dict
+        .clone();
+    if dict.has(b"F") {
+        return None;
+    }
+    let mut bytes = vec![0; length];
+    target
+        .loader
+        .reader
+        .bytes
+        .read_at(offset, &mut bytes)
+        .ok()?;
+    if dict.has(b"Filter") {
+        target.load_stream_filters_for_scan_cleanup(&dict).ok()?;
+        bytes = crate::load_policy::decompressed_stream_with_limit_in_document(
+            &target.document,
+            &Stream::new(dict, bytes),
+            *decoded_left,
+        )
+        .ok()?;
+    }
+    *decoded_left = decoded_left.checked_sub(bytes.len())?;
+    if append_newline {
+        bytes.push(b'\n');
+    }
+    crate::content_parse::collect_direct_image_names(&bytes, names)?;
+    Some(())
+}
+
 fn painted_image_names<S: ByteSource + ?Sized>(
     target: &mut TargetedLoader<'_, '_, S>,
     streams: &[ObjectId],
+    ap_streams: &[ObjectId],
     max_bytes: usize,
 ) -> Option<HashSet<Vec<u8>>> {
     let mut names = HashSet::new();
     let mut raw_left = max_bytes.min(MAX_SCAN_BYTES);
     let mut decoded_left = raw_left;
     for (i, id) in streams.iter().enumerate() {
-        let (offset, length) = *target.loader.streams.get(id)?;
-        let length = usize::try_from(length).ok()?;
-        raw_left = raw_left.checked_sub(length)?;
-        let dict = target
-            .document
-            .objects
-            .get(id)?
-            .as_stream()
-            .ok()?
-            .dict
-            .clone();
-        if dict.has(b"F") {
-            return None;
-        }
-        let mut bytes = vec![0; length];
-        target
-            .loader
-            .reader
-            .bytes
-            .read_at(offset, &mut bytes)
-            .ok()?;
-        if dict.has(b"Filter") {
-            target.load_stream_filters_for_scan_cleanup(&dict).ok()?;
-            bytes = crate::load_policy::decompressed_stream_with_limit_in_document(
-                &target.document,
-                &Stream::new(dict, bytes),
-                decoded_left,
-            )
-            .ok()?;
-        }
-        decoded_left = decoded_left.checked_sub(bytes.len())?;
-        // A comment may end at EOF. Only the final stream has an implicit
+        // A comment may end at EOF. Only the final page stream has an implicit
         // end of line. Decline ambiguous tokens split between streams.
-        if i + 1 == streams.len() {
-            bytes.push(b'\n');
-        }
-        crate::content_parse::collect_direct_image_names(&bytes, &mut names)?;
+        scan_content_stream_image_names(
+            target,
+            id,
+            i + 1 == streams.len(),
+            &mut raw_left,
+            &mut decoded_left,
+            &mut names,
+        )?;
+    }
+    for id in ap_streams {
+        // Each appearance stream is an independent content stream with its own EOF.
+        scan_content_stream_image_names(
+            target,
+            id,
+            true,
+            &mut raw_left,
+            &mut decoded_left,
+            &mut names,
+        )?;
     }
     Some(names)
 }
@@ -1004,6 +1424,7 @@ fn build_sanitized_catalog<S: ByteSource + ?Sized>(
     alias_map: &mut HashMap<ObjectId, Option<ObjectId>>,
     forbidden_ids: &HashSet<ObjectId>,
     pending: &mut Vec<(ObjectId, VisitKind)>,
+    discovery: &mut SliceDiscovery,
 ) -> Result<Dictionary> {
     let (version_obj, intents_obj, oc_obj) = {
         let source_catalog = target.document.get_dictionary(catalog_id)?;
@@ -1046,6 +1467,7 @@ fn build_sanitized_catalog<S: ByteSource + ?Sized>(
                         VisitKind::General,
                         forbidden_ids,
                         pending,
+                        discovery,
                     )?;
                     catalog.set("OutputIntents", entry);
                 }
@@ -1091,6 +1513,7 @@ fn build_sanitized_catalog<S: ByteSource + ?Sized>(
                 if cfg_val.is_null() {
                     return Ok(catalog);
                 }
+                discovery.has_oc = true;
                 let mut sanitized_oc = Dictionary::new();
                 if let Some(mut ocgs_val) = ocgs_opt {
                     if !matches!(ocgs_val, Object::Null) {
@@ -1099,6 +1522,7 @@ fn build_sanitized_catalog<S: ByteSource + ?Sized>(
                             VisitKind::General,
                             forbidden_ids,
                             pending,
+                            discovery,
                         )?;
                         sanitized_oc.set("OCGs", ocgs_val);
                     }
@@ -1115,6 +1539,7 @@ fn build_sanitized_catalog<S: ByteSource + ?Sized>(
                             VisitKind::OcConfig,
                             forbidden_ids,
                             pending,
+                            discovery,
                         )?;
                     }
                     _ => {
@@ -1134,7 +1559,9 @@ fn sanitize_and_collect_root_page(
     page_dict: &mut Dictionary,
     forbidden_ids: &HashSet<ObjectId>,
     pending: &mut Vec<(ObjectId, VisitKind)>,
+    discovery: &mut SliceDiscovery,
 ) -> Result<()> {
+    discovery.note_dict(page_dict);
     for (key, value) in page_dict.iter_mut() {
         let kind = if key.as_slice() == b"Resources" {
             VisitKind::Resources
@@ -1147,7 +1574,7 @@ fn sanitize_and_collect_root_page(
                     pending.push((*id, kind));
                 }
             }
-            _ => sanitize_and_collect_object(value, kind, forbidden_ids, pending)?,
+            _ => sanitize_and_collect_object(value, kind, forbidden_ids, pending, discovery)?,
         }
     }
     Ok(())
@@ -1204,6 +1631,7 @@ fn check_stream_supported<S: ByteSource + ?Sized>(
     stream_id: ObjectId,
     alias_map: &mut HashMap<ObjectId, Option<ObjectId>>,
     forbidden_ids: &HashSet<ObjectId>,
+    discovery: &mut SliceDiscovery,
 ) -> Result<()> {
     let (file_spec, filter_obj) = match target.document.objects.get(&stream_id) {
         Some(Object::Stream(stream)) => (
@@ -1244,8 +1672,11 @@ fn check_stream_supported<S: ByteSource + ?Sized>(
                     "Crypt-filtered PDF streams are not supported in viewer page slices",
                 ));
             }
-            Some(Object::Name(name)) if is_indirect => {
-                inlined_filter = Some(Object::Name(name));
+            Some(Object::Name(name)) => {
+                discovery.note_filter_name(&name);
+                if is_indirect {
+                    inlined_filter = Some(Object::Name(name));
+                }
             }
             Some(Object::Array(items)) => {
                 let mut resolved_names = Vec::with_capacity(items.len());
@@ -1270,7 +1701,10 @@ fn check_stream_supported<S: ByteSource + ?Sized>(
                                 "Crypt-filtered PDF streams are not supported in viewer page slices",
                             ));
                         }
-                        Some(Object::Name(name)) => resolved_names.push(Object::Name(name)),
+                        Some(Object::Name(name)) => {
+                            discovery.note_filter_name(&name);
+                            resolved_names.push(Object::Name(name));
+                        }
                         _ => all_names = false,
                     }
                 }
@@ -1328,6 +1762,7 @@ fn sanitize_and_collect_object(
     root_kind: VisitKind,
     forbidden_ids: &HashSet<ObjectId>,
     pending: &mut Vec<(ObjectId, VisitKind)>,
+    discovery: &mut SliceDiscovery,
 ) -> Result<()> {
     let mut stack: Vec<(&mut Object, VisitKind, usize)> = vec![(root, root_kind, 0)];
     while let Some((object, kind, depth)) = stack.pop() {
@@ -1371,6 +1806,7 @@ fn sanitize_and_collect_object(
                         }
                     }
                 }
+                discovery.note_dict(dict);
                 let dict_is_typed_or_root = kind == VisitKind::General && is_typed_pdf_dict(dict);
                 for (key, value) in dict.iter_mut() {
                     let child_kind = if dict_is_typed_or_root && key.as_slice() == b"Resources" {
@@ -1386,6 +1822,7 @@ fn sanitize_and_collect_object(
                     return Err(corrupt("A PDF stream cannot appear as a direct sub-object"));
                 }
                 strip_non_paint_keys(&mut stream.dict);
+                discovery.note_stream_dict(&stream.dict);
                 for (key, value) in stream.dict.iter_mut() {
                     let child_kind = if key.as_slice() == b"Resources" {
                         VisitKind::Resources

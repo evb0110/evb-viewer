@@ -74,11 +74,20 @@ export interface IRustPdfViewerPage extends IPdfPageTextSource {
     cleanup(): void;
 }
 
+export interface IRustPdfViewerTextPage extends IPdfPageTextSource {
+    readonly pageNumber: number;
+    getTextContent(options?: IPdfPageTextOptions): Promise<TRustPdfViewerTextContent>;
+    getStructTree(): Promise<unknown>;
+    cleanup(): void;
+}
+
 export interface IRustPdfViewerDocument {
     readonly numPages: number;
     readonly hasLabels: boolean;
     readonly hasDestinations: boolean;
     getPage(pageNumber: number): Promise<IRustPdfViewerPage>;
+    /** Lightweight text-only page handle that skips `Query::Page` when `page.view` is unused (e.g. `catalog`, `ocr-probe`). */
+    getTextPage?(pageNumber: number): Promise<IRustPdfViewerTextPage>;
     cleanup(): Promise<void>;
     destroy(): Promise<void>;
     memoryBytes(): number;
@@ -596,6 +605,41 @@ export async function openRustPdfViewerDocument(options: IOpenRustPdfViewerDocum
                             );
                         }
                         return structResult.tree;
+                    },
+                    cleanup() {
+                        if (!destroyed) {
+                            runner.maybeRecycle();
+                        }
+                    },
+                };
+            },
+            async getTextPage(pageNumber: number): Promise<IRustPdfViewerTextPage> {
+                throwIfAborted(options.signal);
+                if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > numPages) {
+                    throw new RangeError(`Requested page ${pageNumber} is outside document page count ${numPages}`);
+                }
+                return {
+                    pageNumber,
+                    async getTextContent(textOptions?: IPdfPageTextOptions): Promise<TRustPdfViewerTextContent> {
+                        throwIfAborted(options.signal);
+                        const normalizedOptions = normalizeTextQueryOptions(textOptions);
+                        const textResult = runQuery({
+                            kind: 'text',
+                            pageNumber,
+                            options: normalizedOptions,
+                        });
+                        if (textResult.kind === 'unsupported') {
+                            throw new UnsupportedPdfPageTextError(pageNumber);
+                        }
+                        if (textResult.kind !== 'text') {
+                            throw new Error('Unexpected PDF text response');
+                        }
+                        return textResult.content;
+                    },
+                    async getStructTree(): Promise<unknown> {
+                        throwIfAborted(options.signal);
+                        const structResult = runQuery({kind: 'structure', pageNumber});
+                        return structResult.kind === 'structure' ? structResult.tree : null;
                     },
                     cleanup() {
                         if (!destroyed) {

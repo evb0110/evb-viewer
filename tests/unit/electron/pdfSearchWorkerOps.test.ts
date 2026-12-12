@@ -102,6 +102,7 @@ function createStubRunner(): Omit<ReturnType<typeof createPdfSearchWasmRunner>, 
         run: vi.fn(() => new Uint8Array(0)),
         dispose: vi.fn(),
         memoryBytes: () => 0,
+        generation: () => 1,
     };
 }
 
@@ -214,6 +215,7 @@ describe('pdfSearchWorkerOps bounded index reads', () => {
             }),
             dispose: vi.fn(),
             memoryBytes: () => 0,
+            generation: () => 1,
         };
 
         await executePdfSearchWorkerCommand(
@@ -272,6 +274,7 @@ describe('pdfSearchWorkerOps bounded index reads', () => {
             }),
             dispose: vi.fn(),
             memoryBytes: () => 1024,
+            generation: () => 1,
         };
         fsHooks.scenarios.set(indexPath, {
             statSize: 64,
@@ -321,6 +324,7 @@ describe('pdfSearchWorkerOps bounded index reads', () => {
             }),
             dispose: vi.fn(),
             memoryBytes: () => 1024,
+            generation: () => 1,
         };
         const indexCache = createPdfSearchWorkerIndexCache({maxBytes: 4096, idleTtlMs: 0});
         const searchCmd = {

@@ -690,6 +690,7 @@ export class BrowserWorkerRequestOwner<
                 }
             } finally {
                 this.releaseClient(request, requestId);
+                this.admitWaitingRequests();
             }
         }
         if (!canceledPending) {

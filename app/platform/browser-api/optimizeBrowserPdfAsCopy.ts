@@ -285,8 +285,23 @@ function passOptions(run: IOptimizeRun) {
     };
 }
 
-/** One page: render at `dpi`, then encode it with desktop's combiner route. */
-async function encodePage(pdf: IPdfDocument, pageNumber: number, dpi: number, encoding: TRasterPageEncoding, run: IOptimizeRun) {
+const COMBINE_ENCODE_BATCH_MAX_PAGES = 8;
+const COMBINE_ENCODE_BATCH_MAX_RASTER_BYTES = 32 * 1024 * 1024;
+
+interface IRasteredOptimizePage {
+    readonly pageNumber: number;
+    readonly pageSize: {widthPoints: number; heightPoints: number};
+    readonly pageImage: {fileName: string; data: Uint8Array};
+}
+
+/** One page: render at `dpi` into a Netpbm raster ready for batched combiner encoding. */
+async function rasterPageForCombine(
+    pdf: IPdfDocument,
+    pageNumber: number,
+    dpi: number,
+    encoding: TRasterPageEncoding,
+    run: IOptimizeRun,
+): Promise<IRasteredOptimizePage> {
     const grayscale = encoding.kind === 'black-and-white' || encoding.grayscale;
     const page = await pdf.getPage(pageNumber);
     let image: Uint8Array;
@@ -316,40 +331,51 @@ async function encodePage(pdf: IPdfDocument, pageNumber: number, dpi: number, en
     run.pages!.rendered = pageNumber;
     emit(run, 'rendering', pageNumber, run.pages!.total);
     const {width, height} = readNetpbmSize(image);
-    const pageSize = {
-        widthPoints: physicalPoints(width, dpi),
-        heightPoints: physicalPoints(height, dpi),
+    return {
+        pageNumber,
+        pageSize: {
+            widthPoints: physicalPoints(width, dpi),
+            heightPoints: physicalPoints(height, dpi),
+        },
+        pageImage: {
+            fileName: grayscale ? 'page.pgm' : 'page.ppm',
+            data: image,
+        },
     };
-    const pageImage = {
-        fileName: grayscale ? 'page.pgm' : 'page.ppm',
-        data: image,
-    };
+}
+
+async function encodeRasterBatch(
+    rasteredPages: readonly IRasteredOptimizePage[],
+    encoding: NonNullable<IResolvedPdfOptimizeSettings['pageRaster']>['encoding'],
+    run: IOptimizeRun,
+): Promise<Uint8Array> {
     const {data} = await runBrowserPdfCombineWorkerRequest(
         'combinePdfs',
         {
             inputs: [],
             wasmImagePreprocessing: {
-                pageSpecs: [
+                pageSpecs: rasteredPages.map(({pageSize, pageImage}) =>
                     encoding.kind === 'black-and-white'
                         ? {
-                              kind: 'image-bw',
+                              kind: 'image-bw' as const,
                               pageSize,
                               image: pageImage,
                           }
                         : {
-                              kind: 'image-jpeg-with-flate-fallback',
+                              kind: 'image-jpeg-with-flate-fallback' as const,
                               pageSize,
                               jpegQuality: encoding.quality,
                               image: pageImage,
                           },
-                ],
+                ),
             },
         },
         run.signal,
-        {timeoutMs: PDF_OPTIMIZE_ENCODE_TIMEOUT_MS},
+        {timeoutMs: PDF_OPTIMIZE_ENCODE_TIMEOUT_MS * rasteredPages.length},
     );
-    run.pages!.assembled = pageNumber;
-    emit(run, 'assembling', pageNumber, run.pages!.total);
+    const lastPageNumber = rasteredPages[rasteredPages.length - 1]!.pageNumber;
+    run.pages!.assembled = lastPageNumber;
+    emit(run, 'assembling', lastPageNumber, run.pages!.total);
     return data;
 }
 
@@ -423,6 +449,30 @@ async function replaceScanPages(
         current = appended.blob;
         replacedPages.push(...appended.result.report.pages.filter((page) => page.outcome === 'replaced').map((page) => page.pageNumber));
     };
+    let pendingCombine: IRasteredOptimizePage[] = [];
+    let pendingCombineBytes = 0;
+    const flushCombine = async () => {
+        if (pendingCombine.length === 0) {
+            return;
+        }
+        const rastered = pendingCombine;
+        pendingCombine = [];
+        pendingCombineBytes = 0;
+        const encoded = await encodeRasterBatch(rastered, pageRaster.encoding, run);
+        const replacementIndex = batch.pdfs.length;
+        batch.pdfs.push(new Blob([encoded as Uint8Array<ArrayBuffer>], {type: 'application/pdf'}));
+        for (let index = 0; index < rastered.length; index += 1) {
+            batch.pages.push({
+                pageNumber: rastered[index]!.pageNumber,
+                replacement: replacementIndex,
+                replacementPageNumber: index + 1,
+            });
+        }
+        batch.bytes += encoded.byteLength;
+        if (batch.bytes >= REPLACEMENT_BATCH_BYTES) {
+            await flush();
+        }
+    };
     const pdf = await loadBrowserPdfDocument(source, {signal: run.signal});
     try {
         pageCount = pdf.numPages;
@@ -433,30 +483,34 @@ async function replaceScanPages(
             if (dpi === undefined) {
                 run.pages.rendered = pageNumber;
                 emit(run, 'rendering', pageNumber, pageCount);
-                run.pages.assembled = pageNumber;
-                emit(run, 'assembling', pageNumber, pageCount);
+                if (pendingCombine.length === 0) {
+                    run.pages.assembled = pageNumber;
+                    emit(run, 'assembling', pageNumber, pageCount);
+                }
                 continue;
             }
-            let encoded: Uint8Array;
+            let rastered: IRasteredOptimizePage;
             try {
-                encoded = await encodePage(pdf, pageNumber, dpi, pageRaster.encoding, run);
+                rastered = await rasterPageForCombine(pdf, pageNumber, dpi, pageRaster.encoding, run);
             } catch (error) {
                 if (error instanceof BrowserOcrRasterTooLargeError) {
                     run.pages.rendered = pageNumber;
                     emit(run, 'rendering', pageNumber, pageCount);
-                    run.pages.assembled = pageNumber;
-                    emit(run, 'assembling', pageNumber, pageCount);
+                    if (pendingCombine.length === 0) {
+                        run.pages.assembled = pageNumber;
+                        emit(run, 'assembling', pageNumber, pageCount);
+                    }
                     continue;
                 }
                 throw error;
             }
-            batch.pages.push({pageNumber, replacement: batch.pdfs.length, replacementPageNumber: 1});
-            batch.pdfs.push(new Blob([encoded as Uint8Array<ArrayBuffer>], {type: 'application/pdf'}));
-            batch.bytes += encoded.byteLength;
-            if (batch.bytes >= REPLACEMENT_BATCH_BYTES) {
-                await flush();
+            pendingCombine.push(rastered);
+            pendingCombineBytes += rastered.pageImage.data.byteLength;
+            if (pendingCombine.length >= COMBINE_ENCODE_BATCH_MAX_PAGES || pendingCombineBytes >= COMBINE_ENCODE_BATCH_MAX_RASTER_BYTES) {
+                await flushCombine();
             }
         }
+        await flushCombine();
         await flush();
     } finally {
         await pdf.loadingTask.destroy().catch(() => undefined);

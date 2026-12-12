@@ -59,6 +59,13 @@ function hasInheritedTotalScale(container: HTMLElement): boolean {
     if (!parent) {
         return false;
     }
+    if ((parent.style?.getPropertyValue('--total-scale-factor').trim().length ?? 0) > 0) {
+        return true;
+    }
+    const grandparent = parent.parentElement;
+    if ((grandparent?.style?.getPropertyValue('--total-scale-factor').trim().length ?? 0) > 0) {
+        return true;
+    }
     const view = container.ownerDocument?.defaultView;
     if (!view || typeof view.getComputedStyle !== 'function') {
         return false;
@@ -130,12 +137,13 @@ export async function renderPdfAnnotationLayer({
     annotations,
     renderForms = false,
     imageResourcesPath,
+    inheritedTotalScale,
 }: IRenderPdfAnnotationLayerOptions): Promise<IPdfAnnotationLayer> {
     // Abort any prior render's callbacks and clear stale DOM owned by this container.
     cleanupActiveLayer(div);
 
     const controller = new AbortController();
-    const ownsScaleCssVars = !hasInheritedTotalScale(div);
+    const ownsScaleCssVars = inheritedTotalScale !== undefined ? !inheritedTotalScale : !hasInheritedTotalScale(div);
     const layerState: IActiveAnnotationLayerState = {
         controller,
         ownsScaleCssVars,

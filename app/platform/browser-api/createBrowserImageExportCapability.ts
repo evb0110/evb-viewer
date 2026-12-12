@@ -11,6 +11,8 @@ import {
     type TImageExportProgressFormat,
 } from '@contracts/imageExportPlatformFeature';
 import type {TFeatureBrowserBindings} from '@contracts/platformFeature';
+import {runBrowserPageOpsWorkerRequest} from '@app/platform/browser-api/browserPageOpsWorkerClient';
+import {isBrowserPageOpsWasmFailure} from '@contracts/browserPageOpsWorker';
 import {browserDocumentStore, getBrowserDocumentFileName} from '@app/platform/browserDocumentStore';
 import {browserImageExportConfig} from '@app/platform/browser-api/browserImageExportConfig';
 import {toUint8Array} from '@app/platform/browser-api/browserBytes';
@@ -263,7 +265,59 @@ async function collectTiffPageDescriptors(
     pageNumbers: number[],
     dpi: number,
     signal?: AbortSignal,
+    sourceRef?: TDocumentRef,
 ) {
+    if (sourceRef !== undefined && pageNumbers.length > 1) {
+        try {
+            signal?.throwIfAborted();
+            const source = await browserDocumentStore.readableBlob(sourceRef);
+            signal?.throwIfAborted();
+            const pageSizes = await runBrowserPageOpsWorkerRequest(
+                'readPageSizes',
+                {source},
+                {
+                    dedicated: true,
+                    admissionPriority: 'batch',
+                    ...(signal === undefined ? {} : {signal}),
+                },
+            );
+            signal?.throwIfAborted();
+            if (!isBrowserPageOpsWasmFailure(pageSizes) && pageSizes.pages.length >= pageNumbers.length) {
+                const descriptors: IBrowserTiffPageDescriptor[] = [];
+                let allFound = true;
+                for (const pageNumber of pageNumbers) {
+                    const entry = pageSizes.pages[pageNumber - 1];
+                    if (!entry || entry.pageNumber !== pageNumber) {
+                        allFound = false;
+                        break;
+                    }
+                    const rotation = ((Math.round(entry.rotation) % 360) + 360) % 360;
+                    const swapped = rotation === 90 || rotation === 270;
+                    const viewportWidth = (swapped ? entry.heightPoints : entry.widthPoints) * entry.userUnit;
+                    const viewportHeight = (swapped ? entry.widthPoints : entry.heightPoints) * entry.userUnit;
+                    const width = Math.ceil((viewportWidth * dpi) / 72);
+                    const height = Math.ceil((viewportHeight * dpi) / 72);
+                    descriptors.push({
+                        pageNumber,
+                        width,
+                        height,
+                        dataLength: width * height * 4,
+                        dpiX: dpi,
+                        dpiY: dpi,
+                    });
+                }
+                if (allFound) {
+                    return descriptors;
+                }
+            }
+        } catch (error) {
+            if (signal?.aborted || isAbortError(error)) {
+                throw error;
+            }
+            // Fall back to per-page viewport reads if `readPageSizes` is unavailable.
+        }
+    }
+
     const descriptors: IBrowserTiffPageDescriptor[] = [];
 
     for (const pageNumber of pageNumbers) {
@@ -1415,7 +1469,7 @@ export function createBrowserImageExportCapability(): IImageExportCapability {
 
                 const dpi = await browserImageExportConfig(pdfDocument, targetPages);
                 signal?.throwIfAborted();
-                const descriptors = await collectTiffPageDescriptors(pdfDocument, targetPages, dpi, signal);
+                const descriptors = await collectTiffPageDescriptors(pdfDocument, targetPages, dpi, signal, sourceRef);
 
                 return await withDirectoryPublication(destination, () => {
                     signal?.throwIfAborted();

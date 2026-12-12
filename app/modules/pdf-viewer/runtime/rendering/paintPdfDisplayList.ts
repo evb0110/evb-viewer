@@ -74,6 +74,25 @@ function transform(ctx: TCanvas2DContext, m: readonly number[]) {
     ctx.transform(m[0]!, m[1]!, m[2]!, m[3]!, m[4]!, m[5]!);
 }
 
+const compiledGlyphPaths = new WeakMap<TPdfPageDisplayList, Path2D[]>();
+
+function getOrCompileGlyphPaths(commands: TPdfPageDisplayList): Path2D[] {
+    let glyphs = compiledGlyphPaths.get(commands);
+    if (glyphs !== undefined) {
+        return glyphs;
+    }
+    glyphs = [];
+    for (const item of commands) {
+        if (item.op === 'defineGlyph') {
+            const glyph = new Path2D();
+            trace(glyph, item.path);
+            glyphs.push(glyph);
+        }
+    }
+    compiledGlyphPaths.set(commands, glyphs);
+    return glyphs;
+}
+
 export function paintPdfDisplayList(
     ctx: CanvasRenderingContext2D,
     commands: TPdfPageDisplayList,
@@ -82,7 +101,7 @@ export function paintPdfDisplayList(
     images?: ReadonlyMap<string, ImageBitmap>,
 ) {
     const saved: ISavedPaintState[] = [];
-    const glyphs: Path2D[] = [];
+    let glyphs: Path2D[] | undefined;
     let width = 1;
     let fillAlpha = 1;
     let strokeAlpha = 1;
@@ -134,13 +153,10 @@ export function paintPdfDisplayList(
                     paintPdfPageImage(target, item, image);
                     break;
                 }
-                case 'defineGlyph': {
-                    const glyph = new Path2D();
-                    trace(glyph, item.path);
-                    glyphs.push(glyph);
+                case 'defineGlyph':
                     break;
-                }
                 case 'drawGlyph':
+                    glyphs ??= getOrCompileGlyphPaths(commands);
                     target.save();
                     try {
                         transform(target, item.matrix);

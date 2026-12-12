@@ -418,7 +418,7 @@ describe('browserPageOps readViewerData WASM transport', () => {
         expect(runWorker).toHaveBeenCalledWith(
             'readViewerData',
             {source: blob, query: {kind: 'page', pageNumber: 2}},
-            {requireWorker: true},
+            expect.objectContaining({requireWorker: true}),
         );
         expect(assertDocumentRevisionCurrent).toHaveBeenCalledWith(docRef, token, {
             strict: true,
@@ -487,7 +487,7 @@ describe('browserPageOps readViewerData WASM transport', () => {
         const controller = new AbortController();
         const started = Promise.withResolvers<void>();
         runWorker.mockImplementationOnce((_type: string, _payload: unknown, options: {signal?: AbortSignal}) => {
-            expect(options).toEqual({requireWorker: true, signal: controller.signal});
+            expect(options).toEqual(expect.objectContaining({requireWorker: true, signal: controller.signal}));
             started.resolve();
             return new Promise((_resolve, reject) => {
                 controller.signal.addEventListener(

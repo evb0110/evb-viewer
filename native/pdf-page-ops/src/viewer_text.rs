@@ -30,6 +30,7 @@ use crate::{ByteSource, Result, SourcePdf};
 
 use annotations::collect_visible_annotation_appearances;
 pub(crate) use annotations::has_visible_rect;
+pub(crate) use fonts::DocumentFontCache;
 use interpreter::{extract_text, ExtractionContext};
 use intersector::LinkTextIntersector;
 pub(crate) use intersector::{LinkTextTarget, MAX_LINK_TARGETS};
@@ -201,7 +202,7 @@ enum PdfTextContentEntry {
 #[serde(rename_all = "camelCase")]
 struct PdfTextItem {
     str: String,
-    dir: String,
+    dir: &'static str,
     transform: [f64; 6],
     width: f64,
     height: f64,
@@ -246,12 +247,56 @@ fn is_false(value: &bool) -> bool {
 /// annotation appearance stream is unsupported, malformed, incomplete, or
 /// exceeds work/output ceilings (1 MiB JSON, 4 MiB total decompressed content
 /// streams).
+#[cfg(test)]
 pub(crate) fn read_page_text<S: ByteSource>(
     pdf: &SourcePdf<S>,
     page_id: ObjectId,
     options: &TextOptions,
 ) -> Result<Vec<u8>> {
     read_page_text_with_limits(pdf, page_id, options, Limits::PRODUCTION)
+}
+
+/// Emits `{"kind":"text","content":<IPdfTextContent>}` (or `{"kind":"unsupported"}`)
+/// directly into a single buffer preceded by `prefix_len` zero bytes so callers
+/// frame the response in place without `.concat()` or `encode_bytes` copies.
+pub(crate) fn read_page_text_framed<S: ByteSource>(
+    pdf: &SourcePdf<S>,
+    page_id: ObjectId,
+    options: &TextOptions,
+    prefix_len: usize,
+    doc_font_cache: Option<&mut DocumentFontCache>,
+) -> Result<Vec<u8>> {
+    const UNSUPPORTED: &[u8] = br#"{"kind":"unsupported"}"#;
+    const HEAD: &[u8] = br#"{"kind":"text","content":"#;
+    let limits = Limits::PRODUCTION;
+    let content =
+        match extract_page_content_inner(pdf, page_id, options, limits, None, doc_font_cache) {
+            Ok(content) => content,
+            Err(_) => {
+                let mut out = Vec::with_capacity(prefix_len + UNSUPPORTED.len());
+                out.resize(prefix_len, 0);
+                out.extend_from_slice(UNSUPPORTED);
+                return Ok(out);
+            }
+        };
+    let mut output = BoundedPdfWriter::with_prefix_and_capacity(
+        limits.max_output_json_bytes + HEAD.len() + 1,
+        prefix_len,
+        HEAD.len() + 256,
+    );
+    let _ = std::io::Write::write_all(&mut output, HEAD);
+    let result = serde_json::to_writer(&mut output, &content);
+    if !output.limit_exceeded && result.is_ok() {
+        let _ = std::io::Write::write_all(&mut output, b"}");
+    }
+    if output.limit_exceeded {
+        let mut out = Vec::with_capacity(prefix_len + UNSUPPORTED.len());
+        out.resize(prefix_len, 0);
+        out.extend_from_slice(UNSUPPORTED);
+        return Ok(out);
+    }
+    result?;
+    Ok(output.bytes)
 }
 
 /// Extracts bounded overlaid text captions for link annotation targets on
@@ -261,10 +306,20 @@ pub(crate) fn read_page_text<S: ByteSource>(
 /// Returns `Ok(None)` when the page's text/fonts are unsupported, malformed,
 /// incomplete, or over budget so callers can preserve non-fatal annotation
 /// extraction with no captions.
+#[cfg(test)]
 pub(crate) fn extract_link_captions<S: ByteSource>(
     pdf: &SourcePdf<S>,
     page_id: ObjectId,
     targets: &[LinkTextTarget],
+) -> Option<Vec<Option<intersector::LinkCaption>>> {
+    extract_link_captions_with_font_cache(pdf, page_id, targets, None)
+}
+
+pub(crate) fn extract_link_captions_with_font_cache<S: ByteSource>(
+    pdf: &SourcePdf<S>,
+    page_id: ObjectId,
+    targets: &[LinkTextTarget],
+    doc_font_cache: Option<&mut DocumentFontCache>,
 ) -> Option<Vec<Option<intersector::LinkCaption>>> {
     if targets.is_empty() {
         return Some(Vec::new());
@@ -287,20 +342,23 @@ pub(crate) fn extract_link_captions<S: ByteSource>(
         &options,
         Limits::PRODUCTION,
         Some(&mut intersector),
+        doc_font_cache,
     )
     .ok()?;
     Some(intersector.finish())
 }
 
+#[cfg(test)]
 fn extract_page_content<S: ByteSource>(
     pdf: &SourcePdf<S>,
     page_id: ObjectId,
     options: &TextOptions,
     limits: Limits,
 ) -> std::result::Result<PdfTextContent, Decline> {
-    extract_page_content_inner(pdf, page_id, options, limits, None)
+    extract_page_content_inner(pdf, page_id, options, limits, None, None)
 }
 
+#[cfg(test)]
 fn read_page_text_with_limits<S: ByteSource>(
     pdf: &SourcePdf<S>,
     page_id: ObjectId,
@@ -326,6 +384,7 @@ fn extract_page_content_inner<S: ByteSource>(
     options: &TextOptions,
     limits: Limits,
     intersector: Option<&mut LinkTextIntersector>,
+    doc_font_cache: Option<&mut DocumentFontCache>,
 ) -> std::result::Result<PdfTextContent, Decline> {
     let document = &pdf.document;
     let page_dict = document
@@ -399,6 +458,7 @@ fn extract_page_content_inner<S: ByteSource>(
         &annotation_appearances,
         context,
         intersector,
+        doc_font_cache,
     )
 }
 
@@ -548,13 +608,17 @@ fn parse_page_content_parts(parts: &[Vec<u8>]) -> std::result::Result<Vec<Operat
     }
     let newline_joined = join_content_parts(parts, b'\n');
     let newline_ops = parse_content_strict(&newline_joined)?;
-    // If any non-final stream lacks a trailing line break, a trailing `%`
-    // comment is reader-dependent (`\n` terminates it while PDF.js's `' '`
-    // separator swallows the next stream's first line). Decline honestly if
-    // the two interpretations diverge.
-    let needs_boundary_check = parts[..parts.len() - 1]
-        .iter()
-        .any(|part| !matches!(part.last(), Some(b'\n' | b'\r')));
+    // If any non-final stream has a `%` comment after its last line break,
+    // `\n` terminates it while PDF.js's `' '` separator swallows the next
+    // stream's first line. Only run the second parse when a trailing `%`
+    // exists on the last line of a non-final part.
+    let needs_boundary_check = parts[..parts.len() - 1].iter().any(|part| {
+        let last_line = match part.iter().rposition(|&b| b == b'\n' || b == b'\r') {
+            Some(pos) => &part[pos + 1..],
+            None => part.as_slice(),
+        };
+        last_line.contains(&b'%')
+    });
     if needs_boundary_check {
         let space_joined = join_content_parts(parts, b' ');
         let space_ops = parse_content_strict(&space_joined)?;

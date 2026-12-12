@@ -62,7 +62,8 @@ pub fn is_rgb_data_grayscale(pixels: &[u8], total_pixels: usize) -> bool {
 
 #[inline]
 pub fn composite_channel_over_white(value: u8, alpha: u8) -> u8 {
-    ((u32::from(value) * u32::from(alpha) + 255 * u32::from(255 - alpha) + 127) / 255) as u8
+    let v = u32::from(value) * u32::from(alpha) + 255 * u32::from(255 - alpha) + 127;
+    ((v + 1 + (v >> 8)) >> 8) as u8
 }
 
 #[inline]
@@ -71,4 +72,25 @@ pub(crate) fn read_u16_be(bytes: &[u8], offset: usize) -> Option<u16> {
         *bytes.get(offset)?,
         *bytes.get(offset + 1)?,
     ]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn composite_channel_over_white_matches_exact_division_for_all_inputs() {
+        for value in 0u8..=255 {
+            for alpha in 0u8..=255 {
+                let expected =
+                    ((u32::from(value) * u32::from(alpha) + 255 * u32::from(255 - alpha) + 127)
+                        / 255) as u8;
+                assert_eq!(
+                    composite_channel_over_white(value, alpha),
+                    expected,
+                    "value={value}, alpha={alpha}"
+                );
+            }
+        }
+    }
 }

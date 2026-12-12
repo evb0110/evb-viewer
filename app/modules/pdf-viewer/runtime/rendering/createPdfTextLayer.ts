@@ -11,6 +11,8 @@ export interface ICreatePdfTextLayerOptions {
     textContentSource: IPdfTextContent | ReadableStream;
     container: HTMLElement;
     viewport: IPdfViewport;
+    /** When known by the caller, avoids a `getComputedStyle` check for `--total-scale-factor`. */
+    inheritedTotalScale?: boolean | undefined;
 }
 
 export interface IPdfTextLayerUpdateOptions {
@@ -154,13 +156,37 @@ function isMarkedContentItem(item: IPdfTextItem | IPdfMarkedContent): item is IP
     return typeof item === 'object' && item !== null && !('str' in item) && 'type' in item && typeof item.type === 'string';
 }
 
-function createMeasureContext(doc: Document): CanvasRenderingContext2D | null {
+interface ISharedMeasureState {
+    readonly ctx: CanvasRenderingContext2D | null;
+    readonly fontAscentCache: Map<string, number>;
+    readonly lastFontRef: {value: string};
+    readonly getContextFn: unknown;
+}
+
+const sharedMeasureStates = new WeakMap<Document, ISharedMeasureState>();
+const browserMinFontSizeByWindow = new WeakMap<Window, number>();
+
+function getSharedMeasureState(doc: Document): ISharedMeasureState {
+    const currentGetContext = doc.defaultView?.HTMLCanvasElement?.prototype?.getContext;
+    const cached = sharedMeasureStates.get(doc);
+    if (cached && cached.getContextFn === currentGetContext) {
+        return cached;
+    }
+    let ctx: CanvasRenderingContext2D | null = null;
     try {
         const canvas = doc.createElement('canvas');
-        return canvas.getContext('2d');
+        ctx = canvas.getContext('2d');
     } catch {
-        return null;
+        ctx = null;
     }
+    const state: ISharedMeasureState = {
+        ctx,
+        fontAscentCache: new Map<string, number>(),
+        lastFontRef: {value: ''},
+        getContextFn: currentGetContext,
+    };
+    sharedMeasureStates.set(doc, state);
+    return state;
 }
 
 function measureCanvasTextWidth(
@@ -241,6 +267,14 @@ function hasInheritedTotalScale(container: HTMLElement): boolean {
     if (!parent) {
         return false;
     }
+    // Check inline custom property on the parent / page container first to avoid a forced style recalc.
+    if ((parent.style?.getPropertyValue('--total-scale-factor').trim().length ?? 0) > 0) {
+        return true;
+    }
+    const grandparent = parent.parentElement;
+    if ((grandparent?.style?.getPropertyValue('--total-scale-factor').trim().length ?? 0) > 0) {
+        return true;
+    }
     const view = container.ownerDocument?.defaultView;
     if (!view || typeof view.getComputedStyle !== 'function') {
         return false;
@@ -258,13 +292,19 @@ function detectBrowserMinFontSize(container: HTMLElement): number {
     if (!view || typeof view.getComputedStyle !== 'function') {
         return 0;
     }
+    const cached = browserMinFontSizeByWindow.get(view);
+    if (cached !== undefined) {
+        return cached;
+    }
     const probe = doc.createElement('span');
     probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;font-size:1px;';
     probe.textContent = 'x';
     container.appendChild(probe);
     const computed = Number.parseFloat(view.getComputedStyle(probe).fontSize);
     probe.remove();
-    return isFiniteNumber(computed) && computed > 1 ? computed : 0;
+    const minFontSize = isFiniteNumber(computed) && computed > 1 ? computed : 0;
+    browserMinFontSizeByWindow.set(view, minFontSize);
+    return minFontSize;
 }
 
 function extractValidTransform(transform: readonly number[] | undefined): TMatrix | null {
@@ -307,7 +347,8 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
         container.setAttribute('data-main-rotation', String(rotation));
 
         if (detectOwnership) {
-            ownsScaleCssVars = !hasInheritedTotalScale(container);
+            ownsScaleCssVars =
+                options.inheritedTotalScale !== undefined ? !options.inheritedTotalScale : !hasInheritedTotalScale(container);
         }
 
         if (ownsScaleCssVars) {
@@ -348,9 +389,7 @@ export function createPdfTextLayer(options: ICreatePdfTextLayerOptions): IPdfTex
         const doc = container.ownerDocument;
         const bounds = resolvePageBounds(currentViewport);
         const pageMatrix = buildUnrotatedPageMatrix(bounds, currentViewport.dontFlip);
-        const ctx = createMeasureContext(doc);
-        const fontAscentCache = new Map<string, number>();
-        const lastFontRef = {value: ''};
+        const {ctx, fontAscentCache, lastFontRef} = getSharedMeasureState(doc);
         const stylesByName: Record<string, IPdfTextStyle> = Object.create(null) as Record<string, IPdfTextStyle>;
         const markedContentStack: HTMLSpanElement[] = [];
 

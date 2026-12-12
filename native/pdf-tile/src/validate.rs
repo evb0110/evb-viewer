@@ -2,12 +2,15 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use evb_native_support::{NativeError, NativeErrorCode};
+use hayro::hayro_interpret::CacheKey;
 use hayro::hayro_syntax::object::{Array, Dict, Name, Object, ObjectIdentifier, Stream};
 use hayro::hayro_syntax::page::{Page, Resources};
 use hayro::kurbo::Affine;
+use miniz_oxide::inflate::core::inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
 use miniz_oxide::inflate::core::{decompress, DecompressorOxide};
 use miniz_oxide::inflate::TINFLStatus;
 
+use crate::image_cache::{PageImageMetadata, PredecodedFlate, MAX_PREDECODED_FLATE_BYTES};
 use crate::{
     MAX_CONTENT_STREAMS, MAX_CONTENT_STREAM_BYTES, MAX_FAX_PIXELS, MAX_FLATE_SCAN_SAMPLES,
     MAX_IMAGE_DECODED_BYTES, MAX_IMAGE_PIXELS, MAX_LARGE_SCAN_SIBLING_PIXELS, MAX_RESOURCE_DEPTH,
@@ -17,6 +20,8 @@ use crate::{
 
 const MIN_ABS_DETERMINANT: f64 = 1e-18;
 const INFLATE_RING_BYTES: usize = 32 * 1024;
+/// Only pre-inflate Flate image streams of at least 64 KiB during `OP_OPEN`.
+const MIN_PREDECODE_FLATE_BYTES: usize = 64 * 1024;
 
 pub(crate) fn invalid_request(message: impl Into<String>) -> NativeError {
     NativeError::new(NativeErrorCode::InvalidRequest, message)
@@ -63,6 +68,11 @@ pub(crate) fn validate_matrix(matrix: [f64; 6]) -> Result<Affine, NativeError> {
     Ok(Affine::new(matrix))
 }
 
+pub(crate) struct PageValidation {
+    pub image_meta: PageImageMetadata,
+    pub predecoded_flate: Vec<PredecodedFlate>,
+}
+
 struct ResourceBudget {
     visited_streams: HashSet<ObjectIdentifier>,
     visited_dicts: HashSet<ObjectIdentifier>,
@@ -71,6 +81,10 @@ struct ResourceBudget {
     total_image_decoded_bytes: usize,
     max_image_pixels: u64,
     large_flate_scan: Option<ObjectIdentifier>,
+    has_transfer_functions: bool,
+    has_form_color_spaces: bool,
+    predecoded_flate: Vec<PredecodedFlate>,
+    predecoded_bytes: usize,
 }
 
 impl ResourceBudget {
@@ -83,6 +97,10 @@ impl ResourceBudget {
             total_image_decoded_bytes: 0,
             max_image_pixels: 0,
             large_flate_scan: None,
+            has_transfer_functions: false,
+            has_form_color_spaces: false,
+            predecoded_flate: Vec::new(),
+            predecoded_bytes: 0,
         }
     }
 
@@ -154,8 +172,8 @@ impl ResourceBudget {
     }
 }
 
-/// Returns the largest image area to guide rasterizer scratch reuse.
-pub(crate) fn validate_page_resources(page: &Page<'_>) -> Result<u64, NativeError> {
+/// Validate page resources and return metadata plus any pre-decoded Flate image bytes.
+pub(crate) fn validate_page_resources(page: &Page<'_>) -> Result<PageValidation, NativeError> {
     let mut budget = ResourceBudget::new();
     validate_page_contents(page.raw(), &mut budget)?;
     validate_resources(page.resources(), 0, &mut budget)?;
@@ -166,7 +184,17 @@ pub(crate) fn validate_page_resources(page: &Page<'_>) -> Result<u64, NativeErro
             "High-resolution scan requires one direct image draw on a bounded page",
         ));
     }
-    Ok(budget.max_image_pixels)
+    let page_colors = &page.resources().color_spaces;
+    let image_meta = PageImageMetadata {
+        has_transfer_functions: budget.has_transfer_functions,
+        has_form_color_spaces: budget.has_form_color_spaces,
+        has_default_gray: page_colors.contains_key(b"DefaultGray"),
+        has_default_rgb: page_colors.contains_key(b"DefaultRGB"),
+    };
+    Ok(PageValidation {
+        image_meta,
+        predecoded_flate: budget.predecoded_flate,
+    })
 }
 
 // Only simple graphics state can accompany a large scan. In particular,
@@ -387,6 +415,9 @@ fn validate_resources_dict(
         scan_shadings(&shadings, depth, budget)?;
     }
     if let Some(color_spaces) = resources.get::<Dict<'_>>(b"ColorSpace") {
+        if !color_spaces.is_empty() {
+            budget.has_form_color_spaces = true;
+        }
         scan_color_spaces(&color_spaces, depth, budget)?;
     }
     Ok(())
@@ -527,6 +558,16 @@ fn scan_ext_g_states(
         if let Some(gs) = ext_g_states.get::<Dict<'_>>(name) {
             if !budget.enter_dict(&gs)? {
                 continue;
+            }
+            for tr_key in [b"TR".as_slice(), b"TR2"] {
+                if gs.contains_key(tr_key)
+                    && !matches!(
+                        gs.get::<Name<'_>>(tr_key).as_deref(),
+                        Some(b"Identity" | b"Default")
+                    )
+                {
+                    budget.has_transfer_functions = true;
+                }
             }
             if let Some(smask) = gs.get::<Dict<'_>>(b"SMask") {
                 if let Some(group_form) = smask.get::<Stream<'_>>(b"G") {
@@ -989,6 +1030,7 @@ fn validate_stream_decompression(
     let raw = stream.raw_data();
     let mut data: Cow<'_, [u8]> = raw;
 
+    let filter_count = filters.len();
     for (index, (filter, params)) in filters.into_iter().enumerate() {
         if index == 0 && filter == StreamFilter::Crypt {
             continue;
@@ -1001,6 +1043,33 @@ fn validate_stream_decompression(
                 data = Cow::Owned(decode_ascii85(&data, max_decoded_bytes)?);
             }
             StreamFilter::Flate => {
+                let capture_spec = if index + 1 == filter_count {
+                    image_budget.as_deref().and_then(|budget| {
+                        let remaining =
+                            MAX_PREDECODED_FLATE_BYTES.saturating_sub(budget.predecoded_bytes);
+                        flate_capture_spec(dict, &params, max_decoded_bytes, remaining)
+                    })
+                } else {
+                    None
+                };
+
+                if let Some(spec) = capture_spec {
+                    let (len, captured) =
+                        measure_or_capture_flate(&data, max_decoded_bytes, spec.expected_bytes)?;
+                    if let (Some(buf), Some(budget)) = (captured, image_budget) {
+                        budget.predecoded_bytes = budget.predecoded_bytes.saturating_add(buf.len());
+                        budget.predecoded_flate.push(PredecodedFlate {
+                            cache_key: stream.cache_key(),
+                            data: buf,
+                            predictor: spec.predictor,
+                            colors: spec.colors,
+                            bits_per_component: spec.bits_per_component,
+                            columns: spec.columns,
+                        });
+                    }
+                    return Ok(len);
+                }
+
                 return measure_flate_bounded(&data, max_decoded_bytes);
             }
             StreamFilter::RunLength => {
@@ -1082,16 +1151,184 @@ fn zlib_body(data: &[u8]) -> Option<&[u8]> {
     }
 }
 
-fn measure_flate_bounded(data: &[u8], max_bytes: usize) -> Result<usize, NativeError> {
+struct FlateCaptureSpec {
+    expected_bytes: usize,
+    predictor: u32,
+    colors: usize,
+    bits_per_component: usize,
+    columns: usize,
+}
+
+/// Check if an Image XObject's final `FlateDecode` stream should be captured during
+/// `OP_OPEN` validation so `OP_RENDER` does not decompress it a second time.
+fn flate_capture_spec(
+    dict: &Dict<'_>,
+    params: &Dict<'_>,
+    max_decoded_bytes: usize,
+    remaining_budget: usize,
+) -> Option<FlateCaptureSpec> {
+    dict.obj_id()?;
+    if dict.contains_key(b"SMask")
+        || dict.contains_key(b"Mask")
+        || dict.contains_key(b"SMaskInData")
+        || dict.contains_key(b"ImageMask")
+        || dict.contains_key(b"IM")
+    {
+        return None;
+    }
+
+    let (w, h) = image_dimensions(dict);
+    if w == 0 || h == 0 {
+        return None;
+    }
+
+    let cs_name = dict
+        .get::<Name<'_>>(b"ColorSpace")
+        .or_else(|| dict.get::<Name<'_>>(b"CS"))?;
+    let img_channels = match cs_name.as_ref() {
+        b"DeviceGray" | b"G" => 1u32,
+        b"DeviceRGB" | b"RGB" => 3u32,
+        _ => return None,
+    };
+
+    let img_bpc = dict
+        .get::<u32>(b"BitsPerComponent")
+        .or_else(|| dict.get::<u32>(b"BPC"))?;
+    if !matches!((img_channels, img_bpc), (1, 1) | (1, 8) | (3, 8)) {
+        return None;
+    }
+
+    let predictor = params.get::<u32>(b"Predictor").unwrap_or(1);
+    let (colors, bpc, columns, raw_row_bytes) = if predictor == 1 {
+        let row_bytes = (u64::from(w) * u64::from(img_channels) * u64::from(img_bpc)).div_ceil(8);
+        (1usize, 8usize, 1usize, row_bytes)
+    } else if predictor == 2 || (10..=15).contains(&predictor) {
+        let colors = params.get::<usize>(b"Colors").unwrap_or(1);
+        let bpc = params.get::<usize>(b"BitsPerComponent").unwrap_or(8);
+        let columns = params.get::<usize>(b"Columns").unwrap_or(1);
+        if !matches!(bpc, 1 | 2 | 4 | 8 | 16) || colors == 0 || columns == 0 {
+            return None;
+        }
+        let bpp = colors.checked_mul(bpc)?;
+        let row_len = columns.checked_mul(bpp)?.div_ceil(8);
+        if row_len == 0 {
+            return None;
+        }
+        let raw_row = if predictor == 2 {
+            row_len as u64
+        } else {
+            (row_len as u64).checked_add(1)?
+        };
+        (colors, bpc, columns, raw_row)
+    } else {
+        return None;
+    };
+
+    let expected_bytes = usize::try_from(u64::from(h).checked_mul(raw_row_bytes)?).ok()?;
+    if expected_bytes < MIN_PREDECODE_FLATE_BYTES
+        || expected_bytes > max_decoded_bytes
+        || expected_bytes > remaining_budget
+    {
+        return None;
+    }
+
+    Some(FlateCaptureSpec {
+        expected_bytes,
+        predictor,
+        colors,
+        bits_per_component: bpc,
+        columns,
+    })
+}
+
+fn measure_or_capture_flate(
+    data: &[u8],
+    max_bytes: usize,
+    expected_bytes: usize,
+) -> Result<(usize, Option<Vec<u8>>), NativeError> {
     let mut input = zlib_body(data).unwrap_or(data);
     let mut decompressor = Box::<DecompressorOxide>::default();
-    let mut ring = vec![0u8; INFLATE_RING_BYTES];
-    let mut out_pos = 0usize;
+
+    // Probe the first 64 KiB before committing to `expected_bytes` so truncated
+    // streams with large declared dimensions never allocate full image buffers.
+    let probe_len = expected_bytes.min(MIN_PREDECODE_FLATE_BYTES);
+    let mut out = vec![0u8; probe_len];
     let mut total_out = 0usize;
 
     loop {
-        let (status, consumed, produced) =
-            decompress(&mut decompressor, input, &mut ring, out_pos, 0);
+        let (status, consumed, produced) = decompress(
+            &mut decompressor,
+            input,
+            &mut out,
+            total_out,
+            TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF,
+        );
+        total_out = total_out.saturating_add(produced);
+        if total_out > max_bytes {
+            return Err(too_large(format!(
+                "FlateDecode stream exceeds the {max_bytes}-byte decompression ceiling"
+            )));
+        }
+        input = input.get(consumed..).unwrap_or_default();
+
+        if status != TINFLStatus::HasMoreOutput || (consumed == 0 && produced == 0) {
+            if total_out > MAX_IMAGE_DECODED_BYTES && status != TINFLStatus::Done {
+                return Err(too_large("Incomplete high-resolution Flate scan"));
+            }
+            if status == TINFLStatus::Done {
+                out.truncate(total_out);
+                return Ok((total_out, Some(out)));
+            }
+            return Ok((total_out, None));
+        }
+
+        if total_out == out.len() {
+            if out.len() < expected_bytes {
+                // Stream exceeded the 64 KiB probe: allocate exact `expected_bytes` once
+                // to avoid power-of-two `realloc` spikes in WASM linear memory.
+                let mut full = Vec::new();
+                if full.try_reserve_exact(expected_bytes).is_err() {
+                    drop(out);
+                    return measure_flate_bounded(data, max_bytes).map(|len| (len, None));
+                }
+                full.resize(expected_bytes, 0);
+                full[..total_out].copy_from_slice(&out[..total_out]);
+                out = full;
+            } else {
+                // Stream produced more bytes than declared image dimensions: drop the capture
+                // buffer and continue bounded ring-buffer validation with the exact 32 KiB window.
+                let mut ring = vec![0u8; INFLATE_RING_BYTES];
+                let window_start = total_out.saturating_sub(INFLATE_RING_BYTES);
+                for (abs_idx, &byte) in out[window_start..total_out].iter().enumerate() {
+                    let ring_idx = (window_start + abs_idx) & (INFLATE_RING_BYTES - 1);
+                    ring[ring_idx] = byte;
+                }
+                drop(out);
+                let out_pos = total_out & (INFLATE_RING_BYTES - 1);
+                let final_len = finish_flate_ring(
+                    &mut decompressor,
+                    input,
+                    &mut ring,
+                    out_pos,
+                    total_out,
+                    max_bytes,
+                )?;
+                return Ok((final_len, None));
+            }
+        }
+    }
+}
+
+fn finish_flate_ring(
+    decompressor: &mut DecompressorOxide,
+    mut input: &[u8],
+    ring: &mut [u8],
+    mut out_pos: usize,
+    mut total_out: usize,
+    max_bytes: usize,
+) -> Result<usize, NativeError> {
+    loop {
+        let (status, consumed, produced) = decompress(decompressor, input, ring, out_pos, 0);
         total_out = total_out.saturating_add(produced);
         if total_out > max_bytes {
             return Err(too_large(format!(
@@ -1110,6 +1347,13 @@ fn measure_flate_bounded(data: &[u8], max_bytes: usize) -> Result<usize, NativeE
     }
 
     Ok(total_out)
+}
+
+fn measure_flate_bounded(data: &[u8], max_bytes: usize) -> Result<usize, NativeError> {
+    let input = zlib_body(data).unwrap_or(data);
+    let mut decompressor = Box::<DecompressorOxide>::default();
+    let mut ring = vec![0u8; INFLATE_RING_BYTES];
+    finish_flate_ring(&mut decompressor, input, &mut ring, 0, 0, max_bytes)
 }
 
 fn measure_run_length_bounded(data: &[u8], max_bytes: usize) -> Result<usize, NativeError> {
@@ -1162,12 +1406,13 @@ fn measure_lzw_bounded(
     let mut prev_len: u32 = 0;
     let mut total_out = 0usize;
 
-    let mut bit_pos: usize = 0;
-    let total_bits = data.len().saturating_mul(8);
+    let mut bit_buf: u64 = 0;
+    let mut bits_in_buf: u32 = 0;
+    let mut byte_pos: usize = 0;
     let adjust = usize::from(early_change);
 
     loop {
-        let code_bits = if next_code + adjust < 512 {
+        let code_bits: u32 = if next_code + adjust < 512 {
             9
         } else if next_code + adjust < 1024 {
             10
@@ -1177,17 +1422,31 @@ fn measure_lzw_bounded(
             12
         };
 
-        if bit_pos.saturating_add(code_bits) > total_bits {
-            break;
+        if bits_in_buf < code_bits {
+            if byte_pos + 4 <= data.len() {
+                let word = u32::from_be_bytes([
+                    data[byte_pos],
+                    data[byte_pos + 1],
+                    data[byte_pos + 2],
+                    data[byte_pos + 3],
+                ]);
+                bit_buf = (bit_buf << 32) | u64::from(word);
+                byte_pos += 4;
+                bits_in_buf += 32;
+            } else {
+                while bits_in_buf < code_bits && byte_pos < data.len() {
+                    bit_buf = (bit_buf << 8) | u64::from(data[byte_pos]);
+                    byte_pos += 1;
+                    bits_in_buf += 8;
+                }
+                if bits_in_buf < code_bits {
+                    break;
+                }
+            }
         }
 
-        let mut code = 0usize;
-        for _ in 0..code_bits {
-            let byte = data[bit_pos >> 3];
-            let bit = (byte >> (7 - (bit_pos & 7))) & 1;
-            code = (code << 1) | usize::from(bit);
-            bit_pos += 1;
-        }
+        bits_in_buf -= code_bits;
+        let code = ((bit_buf >> bits_in_buf) & ((1u64 << code_bits) - 1)) as usize;
 
         if code == EOD {
             break;

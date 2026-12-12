@@ -68,20 +68,69 @@ pub(crate) fn read_viewer_slice_with_prefix<S: ByteSource>(
     tail: &[u8],
     prefix_len: usize,
 ) -> Result<Vec<u8>> {
+    let options = parse_and_prepare_slice_options(tail)?;
+    if let Some(image) = options.stamp {
+        return stamp::read_stamp_slice_with_prefix(
+            source,
+            len,
+            page_number,
+            (image.num, image.gen),
+            MAX_SLICE_BYTES,
+            prefix_len,
+        );
+    }
+    slice::read_selected_page_slice(
+        source,
+        len,
+        page_number,
+        MAX_SLICE_BYTES,
+        prefix_len,
+        &options,
+    )
+}
+
+pub(super) fn read_viewer_slice_session<S: ByteSource>(
+    session: &mut ViewerSourceSession<S>,
+    page_number: u32,
+    tail: &[u8],
+    prefix_len: usize,
+) -> Result<Vec<u8>> {
+    let options = parse_and_prepare_slice_options(tail)?;
+    if let Some(image) = options.stamp {
+        return stamp::read_stamp_slice_with_prefix(
+            &session.source,
+            session.len,
+            page_number,
+            (image.num, image.gen),
+            MAX_SLICE_BYTES,
+            prefix_len,
+        );
+    }
+    slice::read_selected_page_slice_with_session(
+        session,
+        page_number,
+        MAX_SLICE_BYTES,
+        prefix_len,
+        &options,
+    )
+}
+
+fn parse_and_prepare_slice_options(tail: &[u8]) -> Result<SliceOptions> {
     if tail.len() > edits::MAX_EDITS_TAIL_BYTES {
         return Err(domain_error(
             NativeErrorCode::TooLarge,
             "Oversized viewer appearance options",
         ));
     }
-    let options: SliceOptions = crate::parse_json_sidecar_bytes(tail, "viewer appearance options")?;
+    let mut options: SliceOptions =
+        crate::parse_json_sidecar_bytes(tail, "viewer appearance options")?;
     if options.edits.is_none() && tail.len() > edits::MAX_ORDINARY_TAIL_BYTES {
         return Err(domain_error(
             NativeErrorCode::TooLarge,
             "Oversized viewer appearance options",
         ));
     }
-    if let Some(image) = options.stamp {
+    if options.stamp.is_some() {
         if options.intent != Intent::None
             || options.annotation_id.is_some()
             || !options.hidden_annotation_ids.is_empty()
@@ -92,14 +141,7 @@ pub(crate) fn read_viewer_slice_with_prefix<S: ByteSource>(
                 "Cannot combine stamp extraction with annotation rendering",
             ));
         }
-        return stamp::read_stamp_slice_with_prefix(
-            source,
-            len,
-            page_number,
-            (image.num, image.gen),
-            MAX_SLICE_BYTES,
-            prefix_len,
-        );
+        return Ok(options);
     }
     if options.hidden_annotation_ids.len() > MAX_ANNOTATIONS
         || options
@@ -113,18 +155,11 @@ pub(crate) fn read_viewer_slice_with_prefix<S: ByteSource>(
             "Invalid viewer appearance selection",
         ));
     }
-    if let Some(ref slice_edits) = options.edits {
+    if let Some(ref mut slice_edits) = options.edits {
         let prepared = edits::prepare_slice_edits(slice_edits)?;
         *options.prepared_edits.borrow_mut() = Some(prepared);
     }
-    slice::read_selected_page_slice(
-        source,
-        len,
-        page_number,
-        MAX_SLICE_BYTES,
-        prefix_len,
-        &options,
-    )
+    Ok(options)
 }
 
 impl SliceOptions {
@@ -452,8 +487,8 @@ impl SliceOptions {
         page_id: ObjectId,
         max_bytes: usize,
     ) -> Result<()> {
-        let prepared = self.prepared_edits.borrow();
-        let Some(prepared) = prepared.as_ref() else {
+        let mut prepared = self.prepared_edits.borrow_mut();
+        let Some(prepared) = prepared.as_mut() else {
             return Ok(());
         };
         edits::apply_prepared_edits(prepared, document, page_id, max_bytes)

@@ -45,7 +45,8 @@ import {
 import {computePnmByteLength, parsePnmHeader, type IPnmHeaderInfo} from '@ocr-core/ppmRaster';
 import {normalizePdfPageRotation, resolvePdfRasterDimensions} from '@pdf-core/popplerPageGeometry';
 import {resolveNativePageOpsPath} from '@electron/features/page-ops/public/nativePageOpsPath';
-import {resolvePdfTileWasmPath} from '@node-runtime/pdfPageOpsHost';
+import {runDesktopPageOpsRenderPageToNetpbm, runDesktopPageOpsWasm} from '@electron/native-tools/pdfPageOpsWorkerClient';
+import {PdfPageOpsNativeError, resolvePdfTileWasmPath} from '@node-runtime/pdfPageOpsHost';
 import {PdfDerivedViewError, type IPdfDerivedView} from '@electron/pdf/pdfDerivedView';
 import {
     getActiveJobBrokerLease,
@@ -56,12 +57,12 @@ import {
     type JobBroker,
     type TJobBrokerPriority,
 } from '@electron/resources/jobBroker';
-import {abortErrorFromSignal} from '@electron/utils/abort';
+import {abortErrorFromSignal, isAbortError} from '@electron/utils/abort';
 import {getAppTempDir} from '@electron/utils/appTempDir';
 import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
 import {isSameFileIdentity, readFileIdentity, type IFileIdentity} from '@electron/utils/fileIdentity';
-import {markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
+import {getUnprovenNativeTerminationDetail, markUnprovenNativeTermination} from '@electron/utils/nativeTerminationProof';
 import {isRecordedProcessRunning, readProcessStartTime, startTimesMatch} from '@electron/utils/processIdentity';
 
 const logger = createLogger('pdf-raster-host');
@@ -1568,13 +1569,750 @@ interface IActivePageStream {
     streamError: Error | null;
 }
 
+function computeBoxNetpbmMatrix(
+    box: IPdfRasterBox,
+    rotation: TPdfRasterQuarterRotation,
+    userUnit: number,
+    dpi: number,
+    region: IPdfRasterRegion | undefined,
+): [number, number, number, number, number, number] {
+    const totalScale = (dpi / 72) * userUnit;
+    let a = 0;
+    let b = 0;
+    let c = 0;
+    let d = 0;
+    switch (rotation) {
+        case 0:
+            a = totalScale;
+            d = -totalScale;
+            break;
+        case 90:
+            b = totalScale;
+            c = totalScale;
+            break;
+        case 180:
+            a = -totalScale;
+            d = totalScale;
+            break;
+        case 270:
+            b = -totalScale;
+            c = -totalScale;
+            break;
+    }
+    const x0 = box.xPoints;
+    const y0 = box.yPoints;
+    const x1 = box.xPoints + box.widthPoints;
+    const y1 = box.yPoints + box.heightPoints;
+    const c0x = a * x0 + c * y0;
+    const c0y = b * x0 + d * y0;
+    const c1x = a * x1 + c * y1;
+    const c1y = b * x1 + d * y1;
+    const norm = (value: number) => (value === 0 ? 0 : value);
+    const e = norm(-Math.min(c0x, c1x) - (region?.x ?? 0));
+    const f = norm(-Math.min(c0y, c1y) - (region?.y ?? 0));
+    return [norm(a), norm(b), norm(c), norm(d), e, f];
+}
+
+function resolveDirectPageOpsWasmPaths(): {pageOpsWasmPath: string; tileWasmPath: string} | null {
+    const pageOpsWasmPath = resolveNativePageOpsPath();
+    if (!pageOpsWasmPath) {
+        return null;
+    }
+    const tileWasmPath = resolvePdfTileWasmPath({pageOpsWasmPath});
+    if (!tileWasmPath) {
+        return null;
+    }
+    return {pageOpsWasmPath, tileWasmPath};
+}
+
+function mapDirectPageOpsError(stage: TPdfRasterFailureStage, error: unknown, signal?: AbortSignal): Error {
+    if (error instanceof PdfRasterHostError || error instanceof PdfDerivedViewError) {
+        return error;
+    }
+    if (getUnprovenNativeTerminationDetail(error) !== undefined) {
+        return error instanceof Error ? error : new Error(String(error));
+    }
+    if (isAbortError(error) || signal?.aborted) {
+        return signal?.aborted ? abortErrorFromSignal(signal) : (error as Error);
+    }
+    if (error instanceof Error && /timed out after \d+ms$/u.test(error.message)) {
+        return new PdfRasterHostError(stage, 'DEADLINE_EXCEEDED', error.message, {cause: error});
+    }
+    if (error instanceof PdfPageOpsNativeError) {
+        const code: TPdfRasterFailureCode =
+            error.code === 'too-large'
+                ? 'RASTER_TOO_LARGE'
+                : error.code === 'io'
+                  ? 'SINK_FAILED'
+                  : stage === 'open'
+                    ? 'DOCUMENT_OPEN_FAILED'
+                    : 'RENDER_FAILED';
+        return new PdfRasterHostError(stage, code, error.message, {cause: error});
+    }
+    return new PdfRasterHostError(stage, stage === 'open' ? 'DOCUMENT_OPEN_FAILED' : 'RENDER_FAILED', getErrorMessage(error), {
+        cause: error,
+    });
+}
+
 /**
- * Opens one isolated hidden-renderer PDF rasterization job backed by a
- * dedicated disk-backed Electron session, bounded positional reads (<=1 MiB,
- * 1 in-flight), ACK-gated single-write staged P5/P6 tile streaming over the
- * job MessagePort, JobBroker/scratch accounting, and K1 proven OS PID+creation-time exit.
+ * Direct utility-process PDF raster job routed through the pooled
+ * `evb-pdf-page-ops` + cached `evb-pdf-tile.wasm` band-by-band Netpbm pipeline.
+ * Avoids hidden Chromium `BrowserWindow` startup, extra RSS, and per-row async
+ * file writes while enforcing identical source witnesses, revision fencing,
+ * D21 broker budgets, scratch caps, P5/P6 verification, and K1 exit proofs.
+ */
+async function openPdfRasterJobDirectPageOps(options: IOpenPdfRasterJobOptions, pageOpsWasmPath: string): Promise<IPdfRasterJob> {
+    if (!app.isReady()) {
+        throw new PdfRasterHostError('handshake', 'INVALID_STATE', 'Electron app must be ready before opening a PDF raster host job');
+    }
+    options.signal?.throwIfAborted();
+
+    const openStartedAt = performance.now();
+    const jobId = `raster-${randomUUID()}`;
+    const revisionId = options.revisionId ?? `rev-${randomBytes(8).toString('hex')}`;
+    const presetConfig: IPdfRasterLimitPreset | undefined =
+        options.limitPreset === undefined ? undefined : PDF_RASTER_LIMIT_PRESETS[options.limitPreset];
+    const effectiveMaxJobTotalPixels = options.maxJobTotalPixels ?? presetConfig?.maxJobTotalPixels;
+    const mergedLimitOverrides =
+        presetConfig === undefined
+            ? options.limits
+            : {
+                  maxPixels: presetConfig.maxPixels,
+                  maxDimensionPx: presetConfig.maxDimensionPx,
+                  ...options.limits,
+              };
+    const limits = resolvePdfRasterOpenLimits(mergedLimitOverrides, options.memoryAllowanceBytes);
+    const maxScratchBytes = options.maxScratchBytes ?? PDF_RASTER_DEFAULT_MAX_SCRATCH_BYTES;
+    const minFreeDiskHeadroomBytes = options.minFreeDiskHeadroomBytes ?? DEFAULT_MIN_FREE_DISK_HEADROOM_BYTES;
+    const flightGate = options.flightGate ?? rasterHostFlightGate;
+
+    if (options.derivedView !== undefined && resolve(options.sourcePath) !== resolve(options.derivedView.path)) {
+        throw new PdfRasterHostError(
+            'open',
+            'INVALID_STATE',
+            `Derived view path (${options.derivedView.path}) does not match raster sourcePath (${options.sourcePath})`,
+        );
+    }
+    const effectiveExpectedSourceWitness = options.expectedSourceWitness ?? options.derivedView?.witness;
+    const effectiveAssertRevisionCurrent =
+        options.derivedView !== undefined
+            ? async () => {
+                  await options.derivedView!.assertCurrent();
+                  await options.assertRevisionCurrent?.();
+              }
+            : options.assertRevisionCurrent;
+
+    let ownedLease: IJobBrokerLease | null = null;
+    let standaloneBroker: JobBroker | null = null;
+    let resolveTerminationProof!: (proven: boolean) => void;
+    let terminationProofSettled = false;
+    const terminationProofPromise = new Promise<boolean>((resolveProof) => {
+        resolveTerminationProof = (proven) => {
+            if (terminationProofSettled) {
+                return;
+            }
+            terminationProofSettled = true;
+            resolveProof(proven);
+        };
+    });
+
+    const activeEnclosingLease = getActiveJobBrokerLease(options.brokerRun);
+    if (options.brokerRun !== undefined && activeEnclosingLease === undefined) {
+        throw new PdfRasterHostError('handshake', 'INVALID_STATE', 'Enclosing JobBroker run context does not hold an active lease');
+    }
+    if (options.brokerRun !== undefined) {
+        if (options.complexity !== undefined) {
+            const explicitOpenResources = estimatePdfRasterPageResources(limits, options.complexity);
+            if (explicitOpenResources.estimatedResidentBytes > activeEnclosingLease!.resources.estimatedResidentBytes) {
+                throw new PdfRasterHostError(
+                    'open',
+                    'COMPLEXITY_BUDGET_EXCEEDED',
+                    `Estimated raster memory (${explicitOpenResources.estimatedResidentBytes} B) exceeds enclosing lease budget (${activeEnclosingLease!.resources.estimatedResidentBytes} B)`,
+                );
+            }
+        }
+        options.brokerRun.onTerminationProof(terminationProofPromise);
+    } else {
+        standaloneBroker = options.broker ?? mainJobBroker;
+        const openResources = estimatePdfRasterPageResources(limits, options.complexity);
+        const brokerCapacityBytes = standaloneBroker.getSnapshot().capacity.estimatedResidentBytes;
+        if (openResources.estimatedResidentBytes > brokerCapacityBytes) {
+            throw new PdfRasterHostError(
+                'open',
+                'COMPLEXITY_BUDGET_EXCEEDED',
+                `Estimated raster memory (${openResources.estimatedResidentBytes} B) exceeds broker capacity (${brokerCapacityBytes} B)`,
+            );
+        }
+        ownedLease = await standaloneBroker.acquire({
+            ownerId: options.ownerId ?? `pdf-raster:${jobId}`,
+            kind: 'pdf-raster-host',
+            priority: options.priority ?? 'user',
+            memoryAdmissionTimeoutMs: null,
+            resources: openResources,
+            ...(options.signal === undefined ? {} : {signal: options.signal}),
+        });
+    }
+
+    try {
+        options.derivedView?.trackConsumerTerminationProof(terminationProofPromise);
+    } catch (error) {
+        resolveTerminationProof(true);
+        ownedLease?.release();
+        ownedLease = null;
+        throw error;
+    }
+
+    const trackedProofs: Array<Promise<boolean>> = [];
+    let observedUnprovenDetail: string | null = null;
+    const onWorkerTerminationProof = (proof: Promise<boolean>) => {
+        trackedProofs.push(proof);
+        void proof
+            .then((proven) => {
+                if (proven === false && observedUnprovenDetail === null) {
+                    observedUnprovenDetail = 'PDF page-ops worker exit could not be proven';
+                }
+            })
+            .catch(() => {
+                if (observedUnprovenDetail === null) {
+                    observedUnprovenDetail = 'PDF page-ops worker exit proof failed';
+                }
+            });
+    };
+    const workerBrokerRun: IJobBrokerRunContext | undefined =
+        options.brokerRun !== undefined
+            ? {
+                  ...options.brokerRun,
+                  onTerminationProof: (proof) => {
+                      onWorkerTerminationProof(proof);
+                      options.brokerRun!.onTerminationProof(proof);
+                  },
+              }
+            : ownedLease !== null && standaloneBroker !== null
+              ? {
+                    broker: standaloneBroker,
+                    lease: ownedLease,
+                    onTerminationProof: onWorkerTerminationProof,
+                }
+              : undefined;
+
+    let jobDir: string | null = null;
+    let stagedDir: string | null = null;
+    let sourceWitness: IFileIdentity | null = null;
+    let numPages = 0;
+    let seqCounter = 0;
+    let pagesRendered = 0;
+    let cumulativeJobPixels = 0;
+    let peakScratchReservedBytes = 0;
+    let closeDurationMs: number | null = null;
+    let terminationProven: boolean | null = null;
+    let revoked = false;
+    let closePromise: Promise<IPdfRasterCloseResult> | null = null;
+    let activePageBusy = false;
+
+    const SCRATCH_RM_OPTIONS = {
+        recursive: true,
+        force: true,
+        maxRetries: 3,
+        retryDelay: 50,
+    } as const;
+
+    const removeJobScratch = async (): Promise<boolean> => {
+        if (stagedDir !== null) {
+            await rm(stagedDir, SCRATCH_RM_OPTIONS);
+        }
+        if (jobDir === null) {
+            return true;
+        }
+        try {
+            await rm(jobDir, SCRATCH_RM_OPTIONS);
+            return true;
+        } catch (error) {
+            logger.warn('Failed to remove PDF raster job scratch directory', {
+                jobId,
+                jobDir,
+                error: getErrorMessage(error),
+            });
+            return false;
+        }
+    };
+
+    const assertSourceWitnessCurrent = async (stage: TPdfRasterFailureStage) => {
+        if (sourceWitness === null) {
+            return;
+        }
+        const current = await readFileIdentity(options.sourcePath).catch(() => null);
+        if (current === null || !isSameFileIdentity(current, sourceWitness)) {
+            throw new PdfRasterHostError(stage, 'SOURCE_REPLACED', 'Source PDF file changed on disk during PDF raster job');
+        }
+    };
+
+    const performClose = async (closeOptions: {keepStagedOutputs?: boolean; reason?: string} = {}): Promise<IPdfRasterCloseResult> => {
+        if (closePromise !== null) {
+            return closePromise;
+        }
+        closePromise = (async (): Promise<IPdfRasterCloseResult> => {
+            const closeStartedAt = performance.now();
+            revoked = true;
+            const keepStagedOutputs = closeOptions.keepStagedOutputs ?? true;
+            let proven = observedUnprovenDetail === null;
+            if (trackedProofs.length > 0) {
+                const results = await Promise.allSettled(trackedProofs);
+                for (const result of results) {
+                    if (result.status !== 'fulfilled' || result.value !== true) {
+                        proven = false;
+                        observedUnprovenDetail ??= 'PDF page-ops worker exit could not be proven';
+                    }
+                }
+            }
+            terminationProven = proven;
+            resolveTerminationProof(proven);
+            let scratchRemoved = false;
+            if (proven) {
+                ownedLease?.release();
+                ownedLease = null;
+                if (!keepStagedOutputs) {
+                    scratchRemoved = await removeJobScratch();
+                }
+            } else {
+                logger.warn('Direct PDF raster worker exit could not be proven; retaining broker lease and scratch directory', {
+                    jobId,
+                    jobDir,
+                });
+            }
+            closeDurationMs = Math.round(performance.now() - closeStartedAt);
+            if (!proven) {
+                const detail = observedUnprovenDetail ?? 'PDF page-ops worker exit could not be proven';
+                throw markUnprovenNativeTermination(new PdfRasterHostError('close', 'TERMINATION_UNPROVEN', detail), detail);
+            }
+            return {
+                terminationProven: true,
+                closeDurationMs,
+                scratchRemoved,
+                stagedDir: stagedDir ?? '',
+            };
+        })();
+        return closePromise;
+    };
+
+    try {
+        await effectiveAssertRevisionCurrent?.();
+        const pinned = await readFileIdentity(options.sourcePath);
+        if (pinned === null) {
+            throw new PdfRasterHostError('open', 'DOCUMENT_OPEN_FAILED', `PDF source is not a regular file: ${options.sourcePath}`);
+        }
+        if (effectiveExpectedSourceWitness !== undefined && !isSameFileIdentity(pinned, effectiveExpectedSourceWitness)) {
+            throw new PdfRasterHostError('open', 'SOURCE_REPLACED', 'Source PDF identity no longer matches expected witness');
+        }
+        sourceWitness = pinned;
+
+        const scratchRoot = options.scratchRoot ?? getAppTempDir();
+        await mkdir(scratchRoot, {recursive: true});
+        jobDir = await mkdtemp(join(scratchRoot, 'pdf-raster-'));
+        if (process.platform !== 'win32') {
+            await chmod(jobDir, 0o700);
+        }
+        stagedDir = join(jobDir, 'staged');
+        await mkdir(stagedDir, {recursive: true, mode: 0o700});
+        if (process.platform !== 'win32') {
+            await chmod(stagedDir, 0o700);
+        }
+
+        let docInfo: Awaited<ReturnType<typeof runDesktopPageOpsWasm<'readViewerData'>>>;
+        try {
+            docInfo = await runDesktopPageOpsWasm(
+                pageOpsWasmPath,
+                {kind: 'readViewerData', inputPath: options.sourcePath, query: {kind: 'document'}},
+                {
+                    timeoutMs: options.openTimeoutMs ?? DEFAULT_OPEN_TIMEOUT_MS,
+                    commandLabel: 'evb-pdf-page-ops(raster-open)',
+                    ...(options.signal === undefined ? {} : {signal: options.signal}),
+                    ...(workerBrokerRun === undefined ? {} : {brokerRun: workerBrokerRun}),
+                    onTerminationProof: onWorkerTerminationProof,
+                },
+            );
+        } catch (error) {
+            const unproven = getUnprovenNativeTerminationDetail(error);
+            if (unproven !== undefined) {
+                observedUnprovenDetail ??= unproven;
+            }
+            throw mapDirectPageOpsError('open', error, options.signal);
+        }
+        if (docInfo.kind !== 'document' || !Number.isSafeInteger(docInfo.pageCount) || docInfo.pageCount < 1) {
+            throw new PdfRasterHostError('open', 'DOCUMENT_OPEN_FAILED', 'Cannot read the PDF page tree');
+        }
+        numPages = docInfo.pageCount;
+        await assertSourceWitnessCurrent('open');
+        await effectiveAssertRevisionCurrent?.();
+        options.signal?.throwIfAborted();
+
+        const openDurationMs = Math.round(performance.now() - openStartedAt);
+
+        const probePage = async (request: IPdfRasterPageProbeRequest): Promise<IPdfRasterPageProbeResult> => {
+            if (revoked || closePromise !== null) {
+                throw new PdfRasterHostError('probe', 'INVALID_STATE', 'Raster job is closed');
+            }
+            if (activePageBusy) {
+                throw new PdfRasterHostError(
+                    'probe',
+                    'INVALID_STATE',
+                    'PDF raster job only supports one in-flight page operation at a time',
+                );
+            }
+            if (!Number.isSafeInteger(request.page) || request.page < 1 || request.page > numPages) {
+                throw new PdfRasterHostError('probe', 'INVALID_STATE', `Page ${request.page} is out of range 1..${numPages}`);
+            }
+            const combinedController = new AbortController();
+            const onJobAbort = () => combinedController.abort(options.signal?.reason);
+            const onPageAbort = () => combinedController.abort(request.signal?.reason);
+            if (options.signal?.aborted) {
+                throw abortErrorFromSignal(options.signal);
+            }
+            if (request.signal?.aborted) {
+                throw abortErrorFromSignal(request.signal);
+            }
+            options.signal?.addEventListener('abort', onJobAbort, {once: true});
+            request.signal?.addEventListener('abort', onPageAbort, {once: true});
+            activePageBusy = true;
+            try {
+                await assertSourceWitnessCurrent('probe');
+                await effectiveAssertRevisionCurrent?.();
+                const pageData = await runDesktopPageOpsWasm(
+                    pageOpsWasmPath,
+                    {kind: 'readViewerData', inputPath: options.sourcePath, query: {kind: 'page', pageNumber: request.page}},
+                    {
+                        timeoutMs: request.timeoutMs ?? DEFAULT_PAGE_TIMEOUT_MS,
+                        commandLabel: 'evb-pdf-page-ops(raster-probe)',
+                        signal: combinedController.signal,
+                        ...(workerBrokerRun === undefined ? {} : {brokerRun: workerBrokerRun}),
+                        onTerminationProof: onWorkerTerminationProof,
+                    },
+                );
+                if (pageData.kind !== 'page') {
+                    throw new PdfRasterHostError('probe', 'DIMENSION_MISMATCH', `PDF page ${request.page} geometry could not be read`);
+                }
+                const {view, userUnit, rotation} = pageData;
+                if (
+                    !Array.isArray(view) ||
+                    view.length !== 4 ||
+                    !view.every((coord) => typeof coord === 'number' && Number.isFinite(coord)) ||
+                    typeof userUnit !== 'number' ||
+                    !Number.isFinite(userUnit) ||
+                    userUnit <= 0 ||
+                    typeof rotation !== 'number' ||
+                    !Number.isFinite(rotation)
+                ) {
+                    throw new PdfRasterHostError('probe', 'DIMENSION_MISMATCH', `PDF page ${request.page} exposed invalid geometry`);
+                }
+                await assertSourceWitnessCurrent('probe');
+                await effectiveAssertRevisionCurrent?.();
+                seqCounter += 1;
+                return {
+                    seq: seqCounter,
+                    page: request.page,
+                    view: [view[0]!, view[1]!, view[2]!, view[3]!],
+                    userUnit,
+                    rotate: normalizePdfPageRotation(rotation),
+                };
+            } catch (error) {
+                const unproven = getUnprovenNativeTerminationDetail(error);
+                if (unproven !== undefined) {
+                    observedUnprovenDetail ??= unproven;
+                }
+                throw mapDirectPageOpsError('probe', error, combinedController.signal);
+            } finally {
+                options.signal?.removeEventListener('abort', onJobAbort);
+                request.signal?.removeEventListener('abort', onPageAbort);
+                activePageBusy = false;
+            }
+        };
+
+        const renderPage = async (request: IPdfRasterPageRequest): Promise<IPdfRasterPageResult> => {
+            if (revoked || closePromise !== null) {
+                throw new PdfRasterHostError('render', 'INVALID_STATE', 'Raster job is closed');
+            }
+            if (activePageBusy) {
+                throw new PdfRasterHostError(
+                    'render',
+                    'INVALID_STATE',
+                    'PDF raster job only supports one in-flight page operation at a time',
+                );
+            }
+            if (!Number.isSafeInteger(request.page) || request.page < 1 || request.page > numPages) {
+                throw new PdfRasterHostError('render', 'INVALID_STATE', `Page ${request.page} is out of range 1..${numPages}`);
+            }
+            if (!Number.isFinite(request.dpi) || request.dpi <= 0) {
+                throw new PdfRasterHostError('render', 'INVALID_STATE', `Invalid raster DPI: ${request.dpi}`);
+            }
+            if (!Number.isFinite(request.userUnit) || request.userUnit <= 0) {
+                throw new PdfRasterHostError('render', 'INVALID_STATE', `Invalid PDF UserUnit: ${request.userUnit}`);
+            }
+            if (
+                !Number.isFinite(request.box.xPoints) ||
+                !Number.isFinite(request.box.yPoints) ||
+                !Number.isFinite(request.box.widthPoints) ||
+                !Number.isFinite(request.box.heightPoints) ||
+                request.box.widthPoints <= 0 ||
+                request.box.heightPoints <= 0
+            ) {
+                throw new PdfRasterHostError('render', 'INVALID_STATE', `Invalid page box for page ${request.page}`);
+            }
+            const rotation = normalizePdfPageRotation(request.rotation);
+            const resolvedDims = request.region
+                ? {widthPx: request.region.width, heightPx: request.region.height}
+                : resolvePdfRasterDimensions(
+                      {
+                          widthPoints: request.box.widthPoints,
+                          heightPoints: request.box.heightPoints,
+                          rotation,
+                          userUnit: request.userUnit,
+                      },
+                      request.dpi,
+                  );
+            const width = resolvedDims.widthPx;
+            const height = resolvedDims.heightPx;
+            if (
+                !Number.isSafeInteger(width) ||
+                !Number.isSafeInteger(height) ||
+                width < 1 ||
+                height < 1 ||
+                width > limits.maxDimensionPx ||
+                height > limits.maxDimensionPx ||
+                width * height > limits.maxPixels
+            ) {
+                throw new PdfRasterHostError(
+                    'render',
+                    'RASTER_TOO_LARGE',
+                    `Page ${request.page} raster ${width}x${height} exceeds limits (${limits.maxDimensionPx}px, ${limits.maxPixels} pixels)`,
+                );
+            }
+            const pagePixels = width * height;
+            if (effectiveMaxJobTotalPixels !== undefined && cumulativeJobPixels + pagePixels > effectiveMaxJobTotalPixels) {
+                throw new PdfRasterHostError(
+                    'render',
+                    'RASTER_TOO_LARGE',
+                    `Cumulative job raster pixels (${cumulativeJobPixels + pagePixels}) exceed limit (${effectiveMaxJobTotalPixels})`,
+                );
+            }
+            const channels: TPdfRasterChannels = request.channels ?? 3;
+            const expectedPnm = computePnmByteLength(width, height, channels);
+            const effectiveComplexity = resolveEffectivePageComplexity(pagePixels, request.complexity);
+            const pageResources = estimatePdfRasterPageResources(limits, effectiveComplexity);
+            const activeLease = ownedLease ?? getActiveJobBrokerLease(options.brokerRun);
+            if (activeLease === undefined) {
+                throw new PdfRasterHostError('render', 'INVALID_STATE', 'JobBroker lease is no longer active');
+            }
+            if (pageResources.estimatedResidentBytes > activeLease.resources.estimatedResidentBytes) {
+                throw new PdfRasterHostError(
+                    'render',
+                    'COMPLEXITY_BUDGET_EXCEEDED',
+                    `Page ${request.page} estimated raster memory (${pageResources.estimatedResidentBytes} B) exceeds lease budget (${activeLease.resources.estimatedResidentBytes} B)`,
+                );
+            }
+
+            const retainedCallerBytes = Math.max(0, request.retainedCallerPagesBytes ?? 0);
+            const requiredScratchBytes = retainedCallerBytes + expectedPnm.totalBytes;
+            await assertPdfRasterScratchSpaceAvailable(stagedDir!, requiredScratchBytes, maxScratchBytes, minFreeDiskHeadroomBytes);
+            peakScratchReservedBytes = Math.max(peakScratchReservedBytes, requiredScratchBytes);
+
+            const combinedController = new AbortController();
+            const onJobAbort = () => combinedController.abort(options.signal?.reason);
+            const onPageAbort = () => combinedController.abort(request.signal?.reason);
+            if (options.signal?.aborted) {
+                throw abortErrorFromSignal(options.signal);
+            }
+            if (request.signal?.aborted) {
+                throw abortErrorFromSignal(request.signal);
+            }
+            options.signal?.addEventListener('abort', onJobAbort, {once: true});
+            request.signal?.addEventListener('abort', onPageAbort, {once: true});
+
+            const pageRequiresExclusiveFlight = pageResources.estimatedResidentBytes >= PDF_RASTER_COMPLEXITY_EXCLUSIVE_THRESHOLD_BYTES;
+            let releasePageFlight: (() => void) | null = null;
+            let targetPath: string | null = null;
+            activePageBusy = true;
+            try {
+                releasePageFlight = pageRequiresExclusiveFlight
+                    ? await flightGate.acquireExclusive(combinedController.signal)
+                    : await flightGate.acquireShared(combinedController.signal);
+
+                await assertSourceWitnessCurrent('render');
+                await effectiveAssertRevisionCurrent?.();
+                combinedController.signal.throwIfAborted();
+
+                const pageStartedAt = performance.now();
+                seqCounter += 1;
+                const pageSeq = seqCounter;
+                const ext = channels === 1 ? 'pgm' : 'ppm';
+                targetPath = join(stagedDir!, `page-${String(request.page).padStart(6, '0')}-${pageSeq}.${ext}`);
+                const matrix = computeBoxNetpbmMatrix(request.box, rotation, request.userUnit, request.dpi, request.region);
+                const tileIntent: 'none' | 'display' | 'print' =
+                    request.annotations === 'disable' ? 'none' : request.intent === 'print' ? 'print' : 'display';
+                const layerIntent: 'print' | undefined = tileIntent === 'none' && request.intent === 'print' ? 'print' : undefined;
+                const layerPolicy = request.layerPolicy ?? 'intent-usage';
+
+                const renderStartedAt = performance.now();
+                await runDesktopPageOpsRenderPageToNetpbm(
+                    pageOpsWasmPath,
+                    {
+                        inputPath: options.sourcePath,
+                        outputPath: targetPath,
+                        pageNumber: request.page,
+                        width,
+                        height,
+                        channels,
+                        matrix,
+                        intent: tileIntent,
+                        ...(layerIntent === undefined ? {} : {layerIntent}),
+                        layerPolicy,
+                        tileSizePx: limits.maxTilePx,
+                    },
+                    {
+                        timeoutMs: request.timeoutMs ?? DEFAULT_PAGE_TIMEOUT_MS,
+                        commandLabel: 'evb-pdf-page-ops(raster-page)',
+                        signal: combinedController.signal,
+                        ...(workerBrokerRun === undefined ? {} : {brokerRun: workerBrokerRun}),
+                        onTerminationProof: onWorkerTerminationProof,
+                    },
+                );
+                const renderDurationMs = Math.round(performance.now() - renderStartedAt);
+
+                await assertSourceWitnessCurrent('verify');
+                await effectiveAssertRevisionCurrent?.();
+                combinedController.signal.throwIfAborted();
+
+                const verifyStartedAt = performance.now();
+                const verified = await verifyStagedNetpbmFile(targetPath, {width, height, channels});
+                const verifyDurationMs = Math.round(performance.now() - verifyStartedAt);
+                const totalDurationMs = Math.round(performance.now() - pageStartedAt);
+                pagesRendered += 1;
+                cumulativeJobPixels += pagePixels;
+                return {
+                    seq: pageSeq,
+                    page: request.page,
+                    outputPath: targetPath,
+                    width: verified.width,
+                    height: verified.height,
+                    channels: verified.channels,
+                    format: channels === 1 ? 'P5' : 'P6',
+                    bytes: verified.expectedTotalBytes,
+                    headerBytes: verified.headerBytes,
+                    renderDurationMs,
+                    downloadDurationMs: 0,
+                    verifyDurationMs,
+                    totalDurationMs,
+                    rendererWorkingSetKb: null,
+                };
+            } catch (error) {
+                if (targetPath !== null) {
+                    await rm(targetPath, {force: true}).catch(() => undefined);
+                }
+                const unproven = getUnprovenNativeTerminationDetail(error);
+                if (unproven !== undefined) {
+                    observedUnprovenDetail ??= unproven;
+                }
+                throw mapDirectPageOpsError('render', error, combinedController.signal);
+            } finally {
+                options.signal?.removeEventListener('abort', onJobAbort);
+                request.signal?.removeEventListener('abort', onPageAbort);
+                releasePageFlight?.();
+                activePageBusy = false;
+            }
+        };
+
+        return {
+            jobId,
+            revisionId,
+            numPages,
+            rendererPid: 0,
+            rendererStartTime: '',
+            engineIdentity: 'evb-pdf-tile-direct',
+            stagedDir: stagedDir!,
+            sourceWitness: sourceWitness!,
+            get isClosed() {
+                return revoked || closePromise !== null;
+            },
+            probePage,
+            renderPage,
+            getMetrics: (): IPdfRasterJobMetrics => ({
+                jobId,
+                rendererPid: 0,
+                rendererStartTime: '',
+                engineIdentity: 'evb-pdf-tile-direct',
+                rangeRequests: 0,
+                aggregateReadBytes: 0,
+                uniqueReadBytes: 0,
+                pagesRendered,
+                peakScratchReservedBytes,
+                peakRendererWorkingSetKb: 0,
+                rendererWorkingSetSamples: 0,
+                openDurationMs,
+                closeDurationMs,
+                terminationProven,
+            }),
+            close: async (closeOpts = {}) => {
+                const hadPriorClose = closePromise !== null;
+                const result = await performClose({
+                    ...(closeOpts.keepStagedOutputs === undefined ? {} : {keepStagedOutputs: closeOpts.keepStagedOutputs}),
+                    ...(closeOpts.reason === undefined ? {} : {reason: closeOpts.reason}),
+                });
+                if (
+                    hadPriorClose &&
+                    closeOpts.keepStagedOutputs === false &&
+                    result.terminationProven &&
+                    !result.scratchRemoved &&
+                    jobDir !== null
+                ) {
+                    const scratchRemoved = await removeJobScratch();
+                    return {...result, scratchRemoved};
+                }
+                return result;
+            },
+            cleanupStagedOutputs: async () => {
+                if (terminationProven !== true) {
+                    throw new PdfRasterHostError(
+                        'close',
+                        terminationProven === false ? 'TERMINATION_UNPROVEN' : 'INVALID_STATE',
+                        terminationProven === false
+                            ? 'Cannot clean up staged outputs because PDF raster worker termination was not proven'
+                            : 'Cannot clean up staged outputs before PDF raster worker exit is proven',
+                    );
+                }
+                await removeJobScratch();
+            },
+        };
+    } catch (error) {
+        let closeError: unknown;
+        try {
+            await performClose({keepStagedOutputs: false, reason: getErrorMessage(error)});
+        } catch (teardownError) {
+            closeError = teardownError;
+        }
+        if (closeError !== undefined) {
+            throw closeError;
+        }
+        throw error;
+    }
+}
+
+/**
+ * Opens one isolated PDF rasterization job. Routes production desktop callers
+ * directly through the pooled `evb-pdf-page-ops` + `evb-pdf-tile.wasm` utility
+ * process (bypassing hidden Chromium `BrowserWindow` startup), falling back to
+ * the isolated hidden-renderer path only when Chromium-specific diagnostic/test
+ * hooks are requested or native WASM artifacts are unavailable.
  */
 export async function openPdfRasterJob(options: IOpenPdfRasterJobOptions): Promise<IPdfRasterJob> {
+    if (
+        options.assetsDir === undefined &&
+        options.processOps === undefined &&
+        options.onRendererReady === undefined &&
+        options.onPageTileWritten === undefined
+    ) {
+        const directPaths = resolveDirectPageOpsWasmPaths();
+        if (directPaths !== null) {
+            return openPdfRasterJobDirectPageOps(options, directPaths.pageOpsWasmPath);
+        }
+    }
     if (!app.isReady()) {
         throw new PdfRasterHostError('handshake', 'INVALID_STATE', 'Electron app must be ready before opening a PDF raster host job');
     }

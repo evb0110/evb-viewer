@@ -248,6 +248,21 @@ export function createScanCleanupHostRasterBatchRenderer(options: ICreateScanCle
         );
         const directProofSink =
             scopedBrokerRun === undefined ? mergeTerminationProofSinks(input.onTerminationProof, recordLocalProof) : undefined;
+        let ownedBatchSessionId: number | undefined;
+        let closeOwnedBatchSession:
+            | ((input: {
+                  sessionId: number;
+                  pageOpsWasmPath?: string | null | undefined;
+                  runPageOps?: import('@electron/native-tools/pdfPageOpsWorkerClient').TRunDesktopPageOps | undefined;
+                  brokerRun?: IJobBrokerRunContext | undefined;
+                  onTerminationProof?: TTerminationProofSink | undefined;
+              }) => Promise<void>)
+            | undefined;
+        if (options.renderHostPage === undefined && options.hostOptions?.sessionId === undefined && input.targets.length > 1) {
+            const hostRasterModule = await import('@electron/features/scan-cleanup/scanCleanupHostRaster');
+            ownedBatchSessionId = hostRasterModule.allocateScanCleanupHostSessionId();
+            closeOwnedBatchSession = hostRasterModule.closeScanCleanupHostSession;
+        }
         let ownedBatchHostPool:
             | import('@electron/features/scan-cleanup/scanCleanupSharedHostJobPool').IScanCleanupSharedHostJobPool
             | undefined;
@@ -352,6 +367,7 @@ export function createScanCleanupHostRasterBatchRenderer(options: ICreateScanCle
                         },
                         {
                             ...options.hostOptions,
+                            ...(ownedBatchSessionId === undefined ? {} : {sessionId: ownedBatchSessionId}),
                             ...(ownedBatchHostPool === undefined ? {} : {openRasterJob: ownedBatchHostPool.openRasterJob}),
                             ...(scopedBrokerRun === undefined ? {} : {brokerRun: scopedBrokerRun}),
                             ...(directProofSink === undefined ? {} : {onTerminationProof: directProofSink}),
@@ -408,6 +424,19 @@ export function createScanCleanupHostRasterBatchRenderer(options: ICreateScanCle
             failure = error;
             hasFailure = true;
         } finally {
+            if (ownedBatchSessionId !== undefined && closeOwnedBatchSession !== undefined) {
+                const sessionIdToClose = ownedBatchSessionId;
+                ownedBatchSessionId = undefined;
+                if (getUnprovenNativeTerminationDetail(failure) === undefined) {
+                    await closeOwnedBatchSession({
+                        sessionId: sessionIdToClose,
+                        ...(options.hostOptions?.pageOpsWasmPath === undefined
+                            ? {}
+                            : {pageOpsWasmPath: options.hostOptions.pageOpsWasmPath}),
+                        ...(options.hostOptions?.runPageOps === undefined ? {} : {runPageOps: options.hostOptions.runPageOps}),
+                    });
+                }
+            }
             if (ownedBatchHostPool !== undefined) {
                 const proofsBeforeDispose = terminationProofs.length;
                 try {

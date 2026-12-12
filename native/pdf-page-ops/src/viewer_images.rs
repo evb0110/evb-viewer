@@ -173,13 +173,9 @@ impl<'a> Resources<'a> {
     }
 }
 
-/// Op 53 addresses an image through its page, never an arbitrary object id.
-pub(crate) fn decode_page_image<S: ByteSource>(
-    source: S,
-    len: u64,
+pub(crate) fn parse_decode_page_image_request(
     request_json: &[u8],
-    output: &mut impl Write,
-) -> Result<DecodePageImageReport> {
+) -> Result<DecodePageImageRequest> {
     let request: DecodePageImageRequest =
         crate::parse_json_sidecar_bytes(request_json, "decode page image request")?;
     if request.page_number == 0 {
@@ -200,7 +196,34 @@ pub(crate) fn decode_page_image<S: ByteSource>(
             "decodePageImageFile maxPixels is out of bounds",
         ));
     }
+    Ok(request)
+}
 
+pub(crate) fn decode_page_image_from_loaded<S: ByteSource>(
+    pdf: &crate::SourcePdf<S>,
+    page_id: ObjectId,
+    resource_name: &[u8],
+    max_pixels: u64,
+    output: &mut impl Write,
+) -> Result<DecodePageImageReport> {
+    decode_page_image_from_doc(
+        &pdf.document,
+        page_id,
+        resource_name,
+        max_pixels,
+        &|id, s, limit| pdf.with_bytes(id, s, limit),
+        output,
+    )
+}
+
+/// Op 53 addresses an image through its page, never an arbitrary object id.
+pub(crate) fn decode_page_image<S: ByteSource>(
+    source: S,
+    len: u64,
+    request_json: &[u8],
+    output: &mut impl Write,
+) -> Result<DecodePageImageReport> {
+    let request = parse_decode_page_image_request(request_json)?;
     let cached_source = crate::RangeCacheSource::new(source);
     let (pdf, page_id) = crate::load_viewer_image_source(
         cached_source,
@@ -208,13 +231,11 @@ pub(crate) fn decode_page_image<S: ByteSource>(
         request.page_number,
         request.resource.as_bytes(),
     )?;
-    let doc = &pdf.document;
-    decode_page_image_from_doc(
-        doc,
+    decode_page_image_from_loaded(
+        &pdf,
         page_id,
         request.resource.as_bytes(),
         request.max_pixels,
-        &|id, s, limit| pdf.with_bytes(id, s, limit),
         output,
     )
 }
@@ -1198,124 +1219,326 @@ fn stream_rgba8_rows(
     if base.data.len() < base_stride.saturating_mul(h) {
         return Err("decoded base image buffer is shorter than expected".into());
     }
-    if let (Some((mask_samples, _)), Some(stride)) = (soft_mask, mask_stride) {
+    if let (Some((mask_samples, mask_spec)), Some(stride)) = (soft_mask, mask_stride) {
+        if !matches!(mask_spec.bits, 1 | 8) {
+            return Err("unsupported SMask bit depth".into());
+        }
         if mask_samples.data.len() < stride.saturating_mul(h) {
             return Err("decoded soft mask buffer is shorter than expected".into());
         }
     }
 
-    for y in 0..h {
-        let base_row = &base.data[y * base_stride..(y + 1) * base_stride];
-        match *color {
-            ImageColorKind::Stencil { inverted } => {
-                for x in 0..w {
-                    let bit = (base_row[x / 8] & (0x80 >> (x % 8))) != 0;
-                    // PDF 1.7 §8.9.6.2: sample 0 paints by default; Decode [1 0] flips it.
-                    let alpha = if bit == inverted { 255 } else { 0 };
-                    let dst = x * 4;
-                    row_buf[dst] = 255;
-                    row_buf[dst + 1] = 255;
-                    row_buf[dst + 2] = 255;
-                    row_buf[dst + 3] = alpha;
-                }
-            }
-            ImageColorKind::DeviceGray { bits, inverted } => match bits {
-                1 => {
-                    for x in 0..w {
-                        let bit = (base_row[x / 8] & (0x80 >> (x % 8))) != 0;
-                        let g = if bit != inverted { 255 } else { 0 };
-                        let dst = x * 4;
-                        row_buf[dst] = g;
-                        row_buf[dst + 1] = g;
-                        row_buf[dst + 2] = g;
-                        row_buf[dst + 3] = 255;
-                    }
-                }
-                2 => {
-                    for x in 0..w {
-                        let shift = 6 - (x % 4) * 2;
-                        let code = (base_row[x / 4] >> shift) & 0x03;
-                        let g = if inverted { 255 - code * 85 } else { code * 85 };
-                        let dst = x * 4;
-                        row_buf[dst] = g;
-                        row_buf[dst + 1] = g;
-                        row_buf[dst + 2] = g;
-                        row_buf[dst + 3] = 255;
-                    }
-                }
-                4 => {
-                    for x in 0..w {
-                        let shift = 4 - (x % 2) * 4;
-                        let code = (base_row[x / 2] >> shift) & 0x0F;
-                        let g = if inverted { 255 - code * 17 } else { code * 17 };
-                        let dst = x * 4;
-                        row_buf[dst] = g;
-                        row_buf[dst + 1] = g;
-                        row_buf[dst + 2] = g;
-                        row_buf[dst + 3] = 255;
-                    }
-                }
-                8 => {
-                    for (x, &raw) in base_row.iter().enumerate().take(w) {
-                        let g = if inverted { 255 - raw } else { raw };
-                        let dst = x * 4;
-                        row_buf[dst] = g;
-                        row_buf[dst + 1] = g;
-                        row_buf[dst + 2] = g;
-                        row_buf[dst + 3] = 255;
-                    }
-                }
-                _ => return Err("unsupported DeviceGray bit depth".into()),
-            },
-            ImageColorKind::DeviceRGB => {
-                for x in 0..w {
-                    let src = x * 3;
-                    let dst = x * 4;
-                    row_buf[dst] = base_row[src];
-                    row_buf[dst + 1] = base_row[src + 1];
-                    row_buf[dst + 2] = base_row[src + 2];
-                    row_buf[dst + 3] = 255;
-                }
-            }
-            ImageColorKind::Indexed { hival, bits, .. } => {
-                let palette = indexed_palette.ok_or("missing Indexed palette")?;
-                let max_idx = usize::from(hival);
-                for x in 0..w {
-                    let code = match bits {
-                        1 => usize::from((base_row[x / 8] >> (7 - (x % 8))) & 0x01),
-                        2 => usize::from((base_row[x / 4] >> (6 - (x % 4) * 2)) & 0x03),
-                        4 => usize::from((base_row[x / 2] >> (4 - (x % 2) * 4)) & 0x0F),
-                        8 => usize::from(base_row[x]),
-                        _ => return Err("unsupported Indexed bit depth".into()),
-                    };
-                    let idx = code.min(max_idx) * 3;
-                    let dst = x * 4;
-                    row_buf[dst] = palette[idx];
-                    row_buf[dst + 1] = palette[idx + 1];
-                    row_buf[dst + 2] = palette[idx + 2];
-                    row_buf[dst + 3] = 255;
-                }
+    // Hoist lookup tables once outside the row loop.
+    const IDENTITY_U8_LUT: [u8; 256] = {
+        let mut lut = [0u8; 256];
+        let mut i = 0;
+        while i < 256 {
+            lut[i] = i as u8;
+            i += 1;
+        }
+        lut
+    };
+    const INVERTED_U8_LUT: [u8; 256] = {
+        let mut lut = [0u8; 256];
+        let mut i = 0;
+        while i < 256 {
+            lut[i] = 255 - i as u8;
+            i += 1;
+        }
+        lut
+    };
+
+    enum RowPlan {
+        Stencil { alpha_lut: [u8; 2] },
+        Gray1 { lut: [u8; 2] },
+        Gray2 { lut: [u8; 4] },
+        Gray4 { lut: [u8; 16] },
+        Gray8 { lut: &'static [u8; 256] },
+        Rgb,
+        Indexed { bits: u8, lut: Box<[[u8; 3]; 256]> },
+    }
+
+    let plan = match *color {
+        ImageColorKind::Stencil { inverted } => {
+            // PDF 1.7 §8.9.6.2: sample 0 paints by default; Decode [1 0] flips it.
+            RowPlan::Stencil {
+                alpha_lut: if inverted { [0, 255] } else { [255, 0] },
             }
         }
+        ImageColorKind::DeviceGray { bits, inverted } => match bits {
+            1 => RowPlan::Gray1 {
+                lut: if inverted { [255, 0] } else { [0, 255] },
+            },
+            2 => RowPlan::Gray2 {
+                lut: std::array::from_fn(|i| {
+                    let v = (i as u8) * 85;
+                    if inverted {
+                        255 - v
+                    } else {
+                        v
+                    }
+                }),
+            },
+            4 => RowPlan::Gray4 {
+                lut: std::array::from_fn(|i| {
+                    let v = (i as u8) * 17;
+                    if inverted {
+                        255 - v
+                    } else {
+                        v
+                    }
+                }),
+            },
+            8 => RowPlan::Gray8 {
+                lut: if inverted {
+                    &INVERTED_U8_LUT
+                } else {
+                    &IDENTITY_U8_LUT
+                },
+            },
+            _ => return Err("unsupported DeviceGray bit depth".into()),
+        },
+        ImageColorKind::DeviceRGB => RowPlan::Rgb,
+        ImageColorKind::Indexed { hival, bits, .. } => {
+            if !matches!(bits, 1 | 2 | 4 | 8) {
+                return Err("unsupported Indexed bit depth".into());
+            }
+            let palette = indexed_palette.ok_or("missing Indexed palette")?;
+            let max_idx = usize::from(hival);
+            if palette.len() < (max_idx + 1) * 3 {
+                return Err("Indexed palette is shorter than hival".into());
+            }
+            let lut = Box::new(std::array::from_fn(|code| {
+                let idx = code.min(max_idx) * 3;
+                [palette[idx], palette[idx + 1], palette[idx + 2]]
+            }));
+            RowPlan::Indexed { bits, lut }
+        }
+    };
 
-        if let (Some((mask_samples, mask_spec)), Some(stride)) = (soft_mask, mask_stride) {
-            let mask_row = &mask_samples.data[y * stride..(y + 1) * stride];
-            match mask_spec.bits {
-                1 => {
-                    for x in 0..w {
-                        let bit = (mask_row[x / 8] & (0x80 >> (x % 8))) != 0;
-                        let alpha = if bit != mask_spec.inverted { 255 } else { 0 };
-                        row_buf[x * 4 + 3] = alpha;
-                    }
+    #[derive(Clone, Copy)]
+    enum MaskPlan<'a> {
+        Opaque,
+        Bits1 {
+            data: &'a [u8],
+            stride: usize,
+            lut: [u8; 2],
+        },
+        Bits8 {
+            data: &'a [u8],
+            stride: usize,
+            lut: &'static [u8; 256],
+        },
+    }
+
+    let mask_plan = match (soft_mask, mask_stride) {
+        (Some((mask_samples, mask_spec)), Some(stride)) => match mask_spec.bits {
+            1 => MaskPlan::Bits1 {
+                data: &mask_samples.data,
+                stride,
+                lut: if mask_spec.inverted {
+                    [255, 0]
+                } else {
+                    [0, 255]
+                },
+            },
+            8 => MaskPlan::Bits8 {
+                data: &mask_samples.data,
+                stride,
+                lut: if mask_spec.inverted {
+                    &INVERTED_U8_LUT
+                } else {
+                    &IDENTITY_U8_LUT
+                },
+            },
+            _ => return Err("unsupported SMask bit depth".into()),
+        },
+        _ => MaskPlan::Opaque,
+    };
+
+    #[inline(always)]
+    fn mask_alpha(mask_plan: &MaskPlan<'_>, y: usize, x: usize) -> u8 {
+        match *mask_plan {
+            MaskPlan::Opaque => 255,
+            MaskPlan::Bits1 { data, stride, lut } => {
+                let bit = usize::from((data[y * stride + (x >> 3)] >> (7 - (x & 7))) & 1);
+                lut[bit]
+            }
+            MaskPlan::Bits8 { data, stride, lut } => lut[usize::from(data[y * stride + x])],
+        }
+    }
+
+    for y in 0..h {
+        let base_row = &base.data[y * base_stride..(y + 1) * base_stride];
+        match (&plan, &mask_plan) {
+            (RowPlan::Stencil { alpha_lut }, MaskPlan::Opaque) => {
+                for (x, px) in row_buf.chunks_exact_mut(4).enumerate() {
+                    let bit = usize::from((base_row[x >> 3] >> (7 - (x & 7))) & 1);
+                    px[0] = 255;
+                    px[1] = 255;
+                    px[2] = 255;
+                    px[3] = alpha_lut[bit];
                 }
-                8 => {
-                    for x in 0..w {
-                        let raw = mask_row[x];
-                        let alpha = if mask_spec.inverted { 255 - raw } else { raw };
-                        row_buf[x * 4 + 3] = alpha;
-                    }
+            }
+            (RowPlan::Stencil { .. }, mask) => {
+                for (x, px) in row_buf.chunks_exact_mut(4).enumerate() {
+                    px[0] = 255;
+                    px[1] = 255;
+                    px[2] = 255;
+                    px[3] = mask_alpha(mask, y, x);
                 }
-                _ => return Err("unsupported SMask bit depth".into()),
+            }
+            (RowPlan::Gray1 { lut }, MaskPlan::Opaque) => {
+                for (x, px) in row_buf.chunks_exact_mut(4).enumerate() {
+                    let g = lut[usize::from((base_row[x >> 3] >> (7 - (x & 7))) & 1)];
+                    px[0] = g;
+                    px[1] = g;
+                    px[2] = g;
+                    px[3] = 255;
+                }
+            }
+            (RowPlan::Gray1 { lut }, mask) => {
+                for (x, px) in row_buf.chunks_exact_mut(4).enumerate() {
+                    let g = lut[usize::from((base_row[x >> 3] >> (7 - (x & 7))) & 1)];
+                    px[0] = g;
+                    px[1] = g;
+                    px[2] = g;
+                    px[3] = mask_alpha(mask, y, x);
+                }
+            }
+            (RowPlan::Gray2 { lut }, mask) => {
+                for (x, px) in row_buf.chunks_exact_mut(4).enumerate() {
+                    let code = usize::from((base_row[x >> 2] >> (6 - ((x & 3) << 1))) & 0x03);
+                    let g = lut[code];
+                    px[0] = g;
+                    px[1] = g;
+                    px[2] = g;
+                    px[3] = mask_alpha(mask, y, x);
+                }
+            }
+            (RowPlan::Gray4 { lut }, mask) => {
+                for (x, px) in row_buf.chunks_exact_mut(4).enumerate() {
+                    let code = usize::from((base_row[x >> 1] >> (4 - ((x & 1) << 2))) & 0x0F);
+                    let g = lut[code];
+                    px[0] = g;
+                    px[1] = g;
+                    px[2] = g;
+                    px[3] = mask_alpha(mask, y, x);
+                }
+            }
+            (RowPlan::Gray8 { lut }, MaskPlan::Opaque) => {
+                for (&raw, px) in base_row.iter().zip(row_buf.chunks_exact_mut(4)) {
+                    let g = lut[usize::from(raw)];
+                    px[0] = g;
+                    px[1] = g;
+                    px[2] = g;
+                    px[3] = 255;
+                }
+            }
+            (
+                RowPlan::Gray8 { lut },
+                MaskPlan::Bits8 {
+                    data,
+                    stride,
+                    lut: m_lut,
+                },
+            ) => {
+                let mask_row = &data[y * *stride..(y + 1) * *stride];
+                for ((&raw, &m_raw), px) in base_row
+                    .iter()
+                    .zip(mask_row.iter())
+                    .zip(row_buf.chunks_exact_mut(4))
+                {
+                    let g = lut[usize::from(raw)];
+                    px[0] = g;
+                    px[1] = g;
+                    px[2] = g;
+                    px[3] = m_lut[usize::from(m_raw)];
+                }
+            }
+            (RowPlan::Gray8 { lut }, mask) => {
+                for (x, (&raw, px)) in base_row.iter().zip(row_buf.chunks_exact_mut(4)).enumerate()
+                {
+                    let g = lut[usize::from(raw)];
+                    px[0] = g;
+                    px[1] = g;
+                    px[2] = g;
+                    px[3] = mask_alpha(mask, y, x);
+                }
+            }
+            (RowPlan::Rgb, MaskPlan::Opaque) => {
+                for (rgb, px) in base_row.chunks_exact(3).zip(row_buf.chunks_exact_mut(4)) {
+                    px[0] = rgb[0];
+                    px[1] = rgb[1];
+                    px[2] = rgb[2];
+                    px[3] = 255;
+                }
+            }
+            (
+                RowPlan::Rgb,
+                MaskPlan::Bits8 {
+                    data,
+                    stride,
+                    lut: m_lut,
+                },
+            ) => {
+                let mask_row = &data[y * *stride..(y + 1) * *stride];
+                for ((rgb, &m_raw), px) in base_row
+                    .chunks_exact(3)
+                    .zip(mask_row.iter())
+                    .zip(row_buf.chunks_exact_mut(4))
+                {
+                    px[0] = rgb[0];
+                    px[1] = rgb[1];
+                    px[2] = rgb[2];
+                    px[3] = m_lut[usize::from(m_raw)];
+                }
+            }
+            (RowPlan::Rgb, mask) => {
+                for (x, (rgb, px)) in base_row
+                    .chunks_exact(3)
+                    .zip(row_buf.chunks_exact_mut(4))
+                    .enumerate()
+                {
+                    px[0] = rgb[0];
+                    px[1] = rgb[1];
+                    px[2] = rgb[2];
+                    px[3] = mask_alpha(mask, y, x);
+                }
+            }
+            (RowPlan::Indexed { bits: 8, lut }, MaskPlan::Opaque) => {
+                for (&code, px) in base_row.iter().zip(row_buf.chunks_exact_mut(4)) {
+                    let rgb = lut[usize::from(code)];
+                    px[0] = rgb[0];
+                    px[1] = rgb[1];
+                    px[2] = rgb[2];
+                    px[3] = 255;
+                }
+            }
+            (RowPlan::Indexed { bits: 8, lut }, mask) => {
+                for (x, (&code, px)) in base_row.iter().zip(row_buf.chunks_exact_mut(4)).enumerate()
+                {
+                    let rgb = lut[usize::from(code)];
+                    px[0] = rgb[0];
+                    px[1] = rgb[1];
+                    px[2] = rgb[2];
+                    px[3] = mask_alpha(mask, y, x);
+                }
+            }
+            (RowPlan::Indexed { bits, lut }, mask) => {
+                for (x, px) in row_buf.chunks_exact_mut(4).enumerate() {
+                    let code = match bits {
+                        1 => usize::from((base_row[x >> 3] >> (7 - (x & 7))) & 0x01),
+                        2 => usize::from((base_row[x >> 2] >> (6 - ((x & 3) << 1))) & 0x03),
+                        4 => usize::from((base_row[x >> 1] >> (4 - ((x & 1) << 2))) & 0x0F),
+                        _ => unreachable!(),
+                    };
+                    let rgb = lut[code];
+                    px[0] = rgb[0];
+                    px[1] = rgb[1];
+                    px[2] = rgb[2];
+                    px[3] = mask_alpha(mask, y, x);
+                }
             }
         }
 

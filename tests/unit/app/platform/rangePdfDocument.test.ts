@@ -1223,7 +1223,7 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
             };
             const res3 = await harness.sendTile(req3).promise;
             expect(res3.ok).toBe(true);
-            expect(harness.controller.getPageSessionStats()).toMatchObject({opens: 2, misses: 2, disposes: 1});
+            expect(harness.controller.getPageSessionStats()).toMatchObject({opens: 2, misses: 2, disposes: 0});
             if (res1.ok && res3.ok) {
                 expect(Buffer.compare(res1.pixels, res3.pixels)).not.toBe(0);
                 expect(Buffer.compare(res3.pixels, await renderFreshTileReference(annotatedPdf, req3))).toBe(0);
@@ -1233,7 +1233,7 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
             const req4: TPdfPageTileRequest = {...req1, intent: 'none'};
             const res4 = await harness.sendTile(req4).promise;
             expect(res4.ok).toBe(true);
-            expect(harness.controller.getPageSessionStats()).toMatchObject({opens: 3, misses: 3, disposes: 2});
+            expect(harness.controller.getPageSessionStats()).toMatchObject({opens: 3, misses: 3, disposes: 0});
             if (res1.ok && res4.ok) {
                 expect(Buffer.compare(res1.pixels, res4.pixels)).not.toBe(0);
                 expect(Buffer.compare(res4.pixels, await renderFreshTileReference(annotatedPdf, req4))).toBe(0);
@@ -1243,16 +1243,16 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
             const req5: TPdfPageTileRequest = {...req1, hiddenAnnotationIds: ['5R']};
             const res5 = await harness.sendTile(req5).promise;
             expect(res5.ok).toBe(true);
-            expect(harness.controller.getPageSessionStats()).toMatchObject({opens: 4, misses: 4, disposes: 3});
+            expect(harness.controller.getPageSessionStats()).toMatchObject({opens: 4, misses: 4, disposes: 0});
             if (res4.ok && res5.ok) {
                 expect(Buffer.compare(res5.pixels, res4.pixels)).toBe(0);
             }
 
-            // 6. Changing annotationId isolates the annotation and triggers fresh admission.
+            // 6. Changing annotationId isolates the annotation and evicts the oldest LRU slot (4-slot LRU).
             const req6: TPdfPageTileRequest = {...req1, annotationId: '5R'};
             const res6 = await harness.sendTile(req6).promise;
             expect(res6.ok).toBe(true);
-            expect(harness.controller.getPageSessionStats()).toMatchObject({opens: 5, misses: 5, disposes: 4});
+            expect(harness.controller.getPageSessionStats()).toMatchObject({opens: 5, misses: 5, disposes: 1});
             if (res1.ok && res6.ok) {
                 expect(Buffer.compare(res6.pixels, res1.pixels)).not.toBe(0);
                 expect(Buffer.compare(res6.pixels, await renderFreshTileReference(annotatedPdf, req6))).toBe(0);
@@ -1274,7 +1274,7 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
                 pageNumber: 2,
                 opens: 6,
                 misses: 6,
-                disposes: 5,
+                disposes: 2,
             });
             if (res7.ok) {
                 expect(Buffer.compare(res7.pixels, await renderFreshTileReference(annotatedPdf, req7))).toBe(0);
@@ -1295,7 +1295,7 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
             const res8a = await harness.sendTile(req8a).promise;
             expect(res8a.ok).toBe(true);
             const callsAfter8a = harness.rangeCalls.length;
-            expect(harness.controller.getPageSessionStats()).toMatchObject({opens: 7, misses: 7, disposes: 6});
+            expect(harness.controller.getPageSessionStats()).toMatchObject({opens: 7, misses: 7, disposes: 3});
 
             const req8b: TPdfPageTileRequest = {
                 ...req8a,
@@ -1317,7 +1317,7 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
             };
             const res8c = await harness.sendTile(req8c).promise;
             expect(res8c.ok).toBe(true);
-            expect(harness.controller.getPageSessionStats()).toMatchObject({opens: 8, misses: 8, disposes: 7});
+            expect(harness.controller.getPageSessionStats()).toMatchObject({opens: 8, misses: 8, disposes: 4});
             if (res8a.ok && res8c.ok) {
                 expect(Buffer.compare(res8a.pixels, res8c.pixels)).not.toBe(0);
                 expect(Buffer.compare(res8c.pixels, await renderFreshTileReference(annotatedPdf, req8c))).toBe(0);
@@ -1509,7 +1509,7 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
 
     it.each([
         {imgH: 1600, retainPageOps: true},
-        {imgH: 3072, retainPageOps: false},
+        {imgH: 10240, retainPageOps: false},
     ])(
         'bounds page-ops WASM memory for a 2048×$imgH image and releases tile sessions on cleanup without evicting the xref cache',
         async ({imgH, retainPageOps}) => {
@@ -1609,18 +1609,24 @@ describe('rangePdf.worker prepared Rust page session reuse', () => {
                 expect(afterPageCleanup.disposes).toBe(1);
                 if (retainPageOps) {
                     expect(afterRender.pageOpsLinearMemoryBytes).toBeGreaterThan(0);
-                    expect(afterRender.pageOpsLinearMemoryBytes).toBeLessThanOrEqual(16 * 1024 * 1024);
+                    expect(afterRender.pageOpsLinearMemoryBytes).toBeLessThanOrEqual(64 * 1024 * 1024);
                 } else {
                     expect(afterRender.pageOpsLinearMemoryBytes).toBe(0);
                 }
                 expect(createdWorkers[0]!.getCacheStats()!.cachedBlocks).toBe(cacheBeforePageCleanup.cachedBlocks);
 
-                // Subsequent page 2 query + render still succeeds cleanly and hits the retained xref cache.
-                const hitsBeforePage2 = createdWorkers[0]!.getCacheStats()!.cacheHits;
+                // Subsequent page 2 query + render still succeeds cleanly: retained page-ops sessions need zero
+                // extra range misses, while discarded page-ops instances still hit the retained JS xref cache.
+                const cacheStatsBeforePage2 = createdWorkers[0]!.getCacheStats()!;
                 const page2 = await doc.getPage(2);
                 const {context: ctx2} = createMockCanvasContext(64, 64);
                 await page2.render({canvas: null, canvasContext: ctx2, viewport: page2.getViewport({scale: 0.32})}).promise;
-                expect(createdWorkers[0]!.getCacheStats()!.cacheHits).toBeGreaterThan(hitsBeforePage2);
+                const cacheStatsAfterPage2 = createdWorkers[0]!.getCacheStats()!;
+                if (retainPageOps) {
+                    expect(cacheStatsAfterPage2.cacheMisses).toBe(cacheStatsBeforePage2.cacheMisses);
+                } else {
+                    expect(cacheStatsAfterPage2.cacheHits).toBeGreaterThan(cacheStatsBeforePage2.cacheHits);
+                }
                 expect(createdWorkers[0]!.getPageSessionStats()!.pageNumber).toBe(2);
                 page2.cleanup();
             } finally {

@@ -106,7 +106,7 @@ pub(crate) fn write_annotation_name_index_to_sink<S: ByteSource>(
     len: u64,
     mut write_chunk: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<u32> {
-    let document = SourcePdf::open(source, len)
+    let document = SourcePdf::open_for_annotation_name_index(source, len)
         .map_err(|error| classify_pdf_load_error(error, "Failed to parse PDF structure"))?
         .document;
     assert_plaintext_base(

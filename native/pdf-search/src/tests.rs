@@ -1342,3 +1342,268 @@ fn incomplete_pages_retain_verified_hits_and_coverage_across_all_index_paths() {
     verify(&[hit, hit, hit, hit, missing], 3, false, &[1, 2, 3], &[]);
     verify(&[mixed, hit, hit, hit], 3, true, &[1, 2, 3], &[]);
 }
+
+#[test]
+fn is_greek_letter_matches_unicode_script_greek_for_all_scalars() {
+    let greek_regex = Regex::new(r"\A\p{Script=Greek}\z").unwrap();
+    let mut buf = [0u8; 4];
+    for cp in 0..=0x10ffffu32 {
+        let Some(c) = char::from_u32(cp) else {
+            continue;
+        };
+        let expected = c.is_alphabetic() && greek_regex.is_match(c.encode_utf8(&mut buf));
+        assert_eq!(
+            is_greek_letter(c),
+            expected,
+            "mismatch for U+{cp:04X} ({c:?})"
+        );
+    }
+}
+
+#[test]
+fn streaming_normalizer_matches_reference_groups_and_spans() {
+    fn reference_normalize(
+        value: &str,
+        folds: MarkScripts,
+    ) -> (String, Vec<(usize, usize, usize, usize)>) {
+        let groups = Regex::new(
+            r"(?:[\u{1100}-\u{1112}][\u{1161}-\u{1175}][\u{11a8}-\u{11c2}]?|[\u{ac00}-\u{d7a3}][\u{11a8}-\u{11c2}]|\P{M})\p{M}*|\p{M}+",
+        )
+        .unwrap();
+        let mut out = String::new();
+        let mut spans = Vec::new();
+        let bytes = value.as_bytes();
+        let mut copied = 0;
+        while let Some(first) = bytes[copied..].iter().position(|byte| !byte.is_ascii()) {
+            let first = copied + first;
+            let start = first.saturating_sub(1).max(copied);
+            let end = bytes[first..]
+                .iter()
+                .position(u8::is_ascii)
+                .map_or(bytes.len(), |offset| first + offset);
+            if is_search_normalized(&value[start..end], folds) {
+                out.push_str(&value[copied..end]);
+                copied = end;
+                continue;
+            }
+            out.push_str(&value[copied..start]);
+            for group in groups.find_iter(&value[start..end]) {
+                let original = group.as_str();
+                if is_search_normalized(original, folds) {
+                    out.push_str(original);
+                    continue;
+                }
+                let mut text = normalize_search_fragment(original);
+                if folds != MarkScripts::NONE {
+                    text = fold_search_marks(&text, folds);
+                }
+                let normalized_start = out.len();
+                out.push_str(&text);
+                if text != original {
+                    spans.push((
+                        normalized_start,
+                        out.len(),
+                        start + group.start(),
+                        start + group.end(),
+                    ));
+                }
+            }
+            copied = end;
+        }
+        out.push_str(&value[copied..]);
+        (out, spans)
+    }
+
+    let samples = [
+        "שָׁלוֹם עוֹלָם בְּרֵאשִׁית בָּרָא אֱלֹהִים",
+        "بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ أَإِآئُؤٌ",
+        "ܒ݁ܪܺܫܺܝܬ݂ ܐܺܝܬ݂ܰܘܗ݈ܝ ܗ݈ܘܳܐ ܡܶܠܬ݂ܳܐ ܫܠܳܡܳܐ",
+        "Ἐν ἀρχῇ ἦν ὁ λόγος, καὶ ὁ λόγος ἦν πρὸς τὸν θεόν ῍ Ω \u{2126}",
+        "Café\u{0301} ﬁnance ﬂoor ﬃ ſtep it’s \u{1100}\u{1161}\u{11a8} \u{ac00}\u{11a8} \u{0301}\u{0308}abc",
+        "a\u{05b8}b\u{064e}c\u{0733}d\u{0301} \u{fb2a}\u{fb2b}\u{05d0}\u{05bc}\u{05b8}",
+    ];
+    for folds in [
+        MarkScripts::NONE,
+        MarkScripts::HEBREW,
+        MarkScripts::ARABIC,
+        MarkScripts::SYRIAC,
+        MarkScripts::GREEK,
+        MarkScripts::ALL,
+    ] {
+        for sample in samples {
+            let actual = NormalizedText::new(sample, folds);
+            let (expected_text, expected_spans) = reference_normalize(sample, folds);
+            assert_eq!(
+                actual.text, expected_text,
+                "text mismatch for {folds:?} {sample:?}"
+            );
+            let actual_spans: Vec<(usize, usize, usize, usize)> = actual
+                .spans
+                .iter()
+                .map(|&(a, b, c, d)| (a as usize, b as usize, c as usize, d as usize))
+                .collect();
+            assert_eq!(
+                actual_spans, expected_spans,
+                "span mismatch for {folds:?} {sample:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn wasm_resident_cache_round_trips_load_search_evict_and_lru() {
+    let run_json = |header: serde_json::Value, payload: &[u8]| -> serde_json::Value {
+        serde_json::from_slice(&handle_wasm_request(&encode_request(&header, payload)).unwrap())
+            .unwrap()
+    };
+
+    // Start clean.
+    assert_eq!(
+        run_json(serde_json::json!({"op": "evictIndex"}), &[]),
+        serde_json::json!({"evicted": true})
+    );
+
+    let rev1 = "resident-rev-1";
+    let rev2 = "resident-rev-2";
+    let rev3 = "resident-rev-3";
+    let idx1 = serialize_index(
+        &read_binary_pages(
+            &encode_pages(&[(1, "שָׁלוֹם עוֹלָם αλφα ἀρχῇ"), (2, "بِسْمِ اللَّهِ ܫܠܳܡܳܐ plain ascii")]),
+            Some(2),
+            rev1,
+            TextBudget::default(),
+        )
+        .unwrap(),
+        rev1,
+    )
+    .unwrap();
+    let idx2 = serialize_index(
+        &read_binary_pages(
+            &encode_pages(&[(1, "second document needle")]),
+            Some(1),
+            rev2,
+            TextBudget::default(),
+        )
+        .unwrap(),
+        rev2,
+    )
+    .unwrap();
+    let idx3 = serialize_index(
+        &read_binary_pages(
+            &encode_pages(&[(1, "third document needle")]),
+            Some(1),
+            rev3,
+            TextBudget::default(),
+        )
+        .unwrap(),
+        rev3,
+    )
+    .unwrap();
+
+    // Missing from cache answers notLoaded.
+    assert_eq!(
+        run_json(
+            serde_json::json!({"op": "searchLoaded", "documentRevision": rev1, "query": "שלום"}),
+            &[]
+        ),
+        serde_json::json!({"notLoaded": true})
+    );
+
+    // Load rev1 and search without passing payload bytes.
+    assert_eq!(
+        run_json(
+            serde_json::json!({"op": "loadIndex", "documentRevision": rev1}),
+            &idx1
+        ),
+        serde_json::json!({"loaded": true})
+    );
+    let hebrew_unvocalized = run_json(
+        serde_json::json!({"op": "searchLoaded", "documentRevision": rev1, "query": "שלום"}),
+        &[],
+    );
+    assert_eq!(hebrew_unvocalized["results"].as_array().unwrap().len(), 1);
+    assert_eq!(hebrew_unvocalized["results"][0]["excerpt"]["match"], "שָׁלוֹם");
+
+    // Second MarkScripts::ALL query hits the cached folded_all track.
+    let greek_unaccented = run_json(
+        serde_json::json!({"op": "searchLoaded", "documentRevision": rev1, "query": "αρχη"}),
+        &[],
+    );
+    assert_eq!(greek_unaccented["results"].as_array().unwrap().len(), 1);
+    assert_eq!(greek_unaccented["results"][0]["excerpt"]["match"], "ἀρχῇ");
+
+    // Vocalized query (MarkScripts != ALL) still matches faithfully.
+    let hebrew_vocalized = run_json(
+        serde_json::json!({"op": "searchLoaded", "documentRevision": rev1, "query": "שָׁלוֹם"}),
+        &[],
+    );
+    assert_eq!(hebrew_vocalized["results"].as_array().unwrap().len(), 1);
+    let wrong_niqqud = run_json(
+        serde_json::json!({"op": "searchLoaded", "documentRevision": rev1, "query": "שֶׁלוֹם"}),
+        &[],
+    );
+    assert_eq!(wrong_niqqud["results"].as_array().unwrap().len(), 0);
+
+    // Load rev2 and rev3 -> LRU capacity is 2, so rev1 is evicted.
+    assert_eq!(
+        run_json(
+            serde_json::json!({"op": "loadIndex", "documentRevision": rev2}),
+            &idx2
+        ),
+        serde_json::json!({"loaded": true})
+    );
+    assert_eq!(
+        run_json(
+            serde_json::json!({"op": "loadIndex", "documentRevision": rev3}),
+            &idx3
+        ),
+        serde_json::json!({"loaded": true})
+    );
+    assert_eq!(
+        run_json(
+            serde_json::json!({"op": "searchLoaded", "documentRevision": rev1, "query": "שלום"}),
+            &[]
+        ),
+        serde_json::json!({"notLoaded": true})
+    );
+    assert_eq!(
+        run_json(
+            serde_json::json!({"op": "searchLoaded", "documentRevision": rev2, "query": "needle"}),
+            &[]
+        )["results"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Evicting a single revision leaves the other loaded.
+    assert_eq!(
+        run_json(
+            serde_json::json!({"op": "evictIndex", "documentRevision": rev2}),
+            &[]
+        ),
+        serde_json::json!({"evicted": true})
+    );
+    assert_eq!(
+        run_json(
+            serde_json::json!({"op": "searchLoaded", "documentRevision": rev2, "query": "needle"}),
+            &[]
+        ),
+        serde_json::json!({"notLoaded": true})
+    );
+    assert_eq!(
+        run_json(
+            serde_json::json!({"op": "searchLoaded", "documentRevision": rev3, "query": "needle"}),
+            &[]
+        )["results"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        run_json(serde_json::json!({"op": "evictIndex"}), &[]),
+        serde_json::json!({"evicted": true})
+    );
+}

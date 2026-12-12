@@ -1962,14 +1962,46 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                     if (!scheduler) {
                         throw new DOMException('The PDF document closed', 'AbortError');
                     }
+                    const pageNumber = requirePageNumber(request.pageNumber);
+                    const rotation = documentSession.pageMetrics.value[request.pageNumber - 1]?.rotation;
+                    const hiddenAnnotationIds = pageRenderer.thumbnailHiddenAnnotationIds.value;
+                    const shown = pageResources.get(pageNumber).shown;
+                    let sourceCanvas: HTMLCanvasElement | null = null;
+                    if (
+                        shown !== null &&
+                        shown.documentToken === getRenderDocumentToken() &&
+                        shown.quality.paintsAnnotations &&
+                        shown.targetViewRotation === 0 &&
+                        !rotationPreviewCanvases.has(pageNumber) &&
+                        !isAwaitingRotationRevision(pageNumber) &&
+                        !isRenderContextLost(shown.render) &&
+                        shown.render.canvas.width >= request.widthPx &&
+                        shown.render.canvas.height > 0 &&
+                        (shown.render.annotationOutput?.ownCanvases.length ?? 0) === 0
+                    ) {
+                        const shownRotation = ((Math.round(shown.render.viewport.rotation) % 360) + 360) % 360;
+                        const targetRotation = ((Math.round(rotation ?? 0) % 360) + 360) % 360;
+                        const input = shown.render.annotationInput;
+                        const hasOverrides =
+                            Boolean(input?.nativeAnnotationAppearance) ||
+                            (input?.semanticInputs.length ?? 0) > 0 ||
+                            (input?.nativeTextBoxInputs?.length ?? 0) > 0;
+                        const excluded = input?.excludedIds;
+                        const hiddenMatch =
+                            (excluded?.size ?? 0) === hiddenAnnotationIds.size &&
+                            (hiddenAnnotationIds.size === 0 || [...hiddenAnnotationIds].every((id) => excluded?.has(id) === true));
+                        if (shownRotation === targetRotation && !hasOverrides && hiddenMatch) {
+                            sourceCanvas = shown.render.canvas;
+                        }
+                    }
                     return renderPdfDocumentThumbnail({
-                        paintPage,
+                        sourceCanvas,
                         surfaceBudget: authority.surfaceBudget,
                         scheduler,
                         sourceId: thumbnailRasterSourceId,
                         request,
-                        rotation: documentSession.pageMetrics.value[request.pageNumber - 1]?.rotation,
-                        hiddenAnnotationIds: pageRenderer.thumbnailHiddenAnnotationIds.value,
+                        rotation,
+                        hiddenAnnotationIds,
                     });
                 },
             });

@@ -1362,6 +1362,21 @@ async function usingPreparedSourcePdf<T>(pdfPath: string, options: IExportPdfOpt
     });
 }
 
+async function resolveExportPageCount(
+    preparedSourcePdf: string,
+    pageSizeStore: IPdfPageSizeStore,
+    options: IExportPdfOptions,
+): Promise<number> {
+    const requestedPageCount = getRequestedPageCount(options);
+    if (requestedPageCount !== null) {
+        return requestedPageCount;
+    }
+    if (typeof pageSizeStore.pageCount === 'number' && Number.isSafeInteger(pageSizeStore.pageCount) && pageSizeStore.pageCount >= 1) {
+        return pageSizeStore.pageCount;
+    }
+    return getPdfPageCount(preparedSourcePdf, nativeCancelOptions(options.signal, options.cancelGroup));
+}
+
 async function planExportRender(
     preparedSourcePdf: string,
     pageSizeStore: IPdfPageSizeStore,
@@ -1369,9 +1384,7 @@ async function planExportRender(
     sourceWitness: IFileIdentity | null,
     options: IExportPdfOptions,
 ) {
-    const requestedPageCount = getRequestedPageCount(options);
-    const pageCount =
-        requestedPageCount ?? (await getPdfPageCount(preparedSourcePdf, nativeCancelOptions(options.signal, options.cancelGroup)));
+    const pageCount = await resolveExportPageCount(preparedSourcePdf, pageSizeStore, options);
 
     return {
         pageCount,

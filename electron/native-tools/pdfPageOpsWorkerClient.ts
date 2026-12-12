@@ -24,7 +24,7 @@ import {
     type TPdfViewerQuery,
 } from '@contracts/pdfViewerData';
 import {readWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
-import {NATIVE_ERROR_CODES} from '@contracts/nativeErrors';
+import {NATIVE_ERROR_CODES, type TNativeErrorCode} from '@contracts/nativeErrors';
 import {
     assertPdfViewerDataMatchesQuery,
     createTempSiblingPath,
@@ -34,6 +34,7 @@ import {
     type IDesktopPageOpsAppendExtents,
     type IDesktopPageOpsHostOptions,
 } from '@node-runtime/pdfPageOpsHost';
+import type {IRenderPageToNetpbmRequest, IRenderPageToNetpbmResult} from '@node-runtime/pdfPageOpsWasmRunner';
 import {readExtentWitness, sameExtentWitness, type IExtentSegment} from '@node-runtime/pdfAppendExtents';
 import {isWasmIntegrityError} from '@node-runtime/verifiedWasmLoader';
 import {registerCommandCancelHandler} from '@electron/native-tools/commandCancellationScope';
@@ -126,7 +127,74 @@ interface IPageOpsWorkerHostWireOptions extends IDesktopPageOpsHostOptions {
     pageImageOutputPath?: string;
 }
 
-type TWorkerReply = TDesktopPageOpsReply & {telemetry?: unknown; appendExtent?: unknown; appendReplayReady?: boolean};
+type TWorkerReply =
+    | (TDesktopPageOpsReply & {telemetry?: unknown; appendExtent?: unknown; appendReplayReady?: boolean})
+    | {
+          id: number;
+          kind: 'renderPageToNetpbm';
+          ok: true;
+          data: unknown;
+          retireWorker?: boolean;
+          retirementLimitBytes?: number;
+          telemetry?: unknown;
+          appendExtent?: unknown;
+          appendReplayReady?: boolean;
+      }
+    | {
+          id: number;
+          kind: 'renderPageToNetpbm';
+          ok: false;
+          error: string;
+          nativeErrorCode?: TNativeErrorCode;
+          retireWorker?: boolean;
+          retirementLimitBytes?: number;
+          telemetry?: unknown;
+          appendExtent?: unknown;
+          appendReplayReady?: boolean;
+      };
+
+interface ILanePrivateScratchState {
+    dir: string;
+    rootDir: string;
+}
+
+const lanePrivateScratchDirs = new WeakMap<IDesktopWasmLane, ILanePrivateScratchState>();
+
+function isHostedDesktopEngineLane(worker: IDesktopWasmLane['worker']): boolean {
+    const candidate = worker as {family?: unknown; kind?: unknown};
+    return typeof candidate.family === 'string' && typeof candidate.kind === 'string';
+}
+
+function acquirePrivatePageOpsTaskDir(lane: IDesktopWasmLane, rollback: IAbortedWriteRollback): string {
+    if (rollback.privateTaskDir !== undefined) {
+        return rollback.privateTaskDir;
+    }
+    if (!isHostedDesktopEngineLane(lane.worker)) {
+        const dir = createPrivatePageOpsTaskDir();
+        rollback.privateTaskDir = dir;
+        return dir;
+    }
+    const rootDir = getAppTempDir();
+    const existing = lanePrivateScratchDirs.get(lane);
+    if (existing !== undefined && existing.rootDir === rootDir) {
+        return existing.dir;
+    }
+    const dir = createPrivatePageOpsTaskDir();
+    lanePrivateScratchDirs.set(lane, {dir, rootDir});
+    const cleanupLaneDir = () => {
+        if (lanePrivateScratchDirs.get(lane)?.dir === dir) {
+            lanePrivateScratchDirs.delete(lane);
+        }
+        void rm(dir, {recursive: true, force: true}).catch(() => undefined);
+    };
+    // K1: only delete the lane's persistent private staging dir once lane exit is proven.
+    if (lane.worker.exitProof !== undefined) {
+        void lane.worker.exitProof.then(cleanupLaneDir, () => undefined);
+    } else {
+        lane.worker.once('exit', cleanupLaneDir);
+    }
+    return dir;
+}
 
 function getWorkerSessionKeys(request: TDesktopPageOpsRequest): {
     sessionKey: string | undefined;
@@ -636,13 +704,11 @@ function prepareAbortedWriteRollback(request: TDesktopPageOpsRequest): IAbortedW
 
 /** The request the worker runs: a deferred commit keeps the staged file so this owner renames it last. */
 function toWorkerRequest(task: IPageOpsTask, rollback: IAbortedWriteRollback): TDesktopPageOpsRequest {
-    if (
-        rollback.deferredCommit !== undefined &&
-        (task.request.kind === 'renderScanCleanupRaster' || task.request.kind === 'extractMrcDecoded')
-    ) {
-        return {...task.request, keepPartials: true};
+    const request = task.request!;
+    if (rollback.deferredCommit !== undefined && (request.kind === 'renderScanCleanupRaster' || request.kind === 'extractMrcDecoded')) {
+        return {...request, keepPartials: true};
     }
-    return task.request;
+    return request;
 }
 
 function toHostOptions(
@@ -815,7 +881,9 @@ async function rollbackAbortedWrite(rollback: IAbortedWriteRollback) {
 
 interface IPageOpsTask extends IDesktopWasmTask<unknown> {
     /** Structured snapshot of the caller's request, without any raw password bytes. */
-    request: TDesktopPageOpsRequest;
+    request?: TDesktopPageOpsRequest;
+    /** Direct band-by-band Netpbm render request (additive desktop utility-process path). */
+    renderPageToNetpbm?: IRenderPageToNetpbmRequest;
     /** Private client-owned copy of nonempty decrypt password bytes, zeroed immediately on write or settlement. */
     passwordSnapshot: Uint8Array | undefined;
     /** Distinguishes an explicit empty password (`new Uint8Array(0)`) from an absent password (`undefined`). */
@@ -826,28 +894,66 @@ interface IPageOpsTask extends IDesktopWasmTask<unknown> {
     appendExtents: IDesktopPageOpsAppendExtentsOption | undefined;
 }
 
+function decodeRenderPageToNetpbmResult(raw: unknown): IRenderPageToNetpbmResult {
+    if (typeof raw !== 'object' || raw === null) {
+        throw new PdfPageOpsNativeError('native-failure', 'evb-pdf-page-ops returned an invalid renderPageToNetpbm reply');
+    }
+    const record = raw as Record<string, unknown>;
+    const {width, height, format, byteLength, tileCount} = record;
+    if (
+        typeof width !== 'number' ||
+        !Number.isSafeInteger(width) ||
+        width < 1 ||
+        typeof height !== 'number' ||
+        !Number.isSafeInteger(height) ||
+        height < 1 ||
+        (format !== 'pgm' && format !== 'ppm') ||
+        typeof byteLength !== 'number' ||
+        !Number.isSafeInteger(byteLength) ||
+        byteLength < 1 ||
+        typeof tileCount !== 'number' ||
+        !Number.isSafeInteger(tileCount) ||
+        tileCount < 1
+    ) {
+        throw new PdfPageOpsNativeError('native-failure', 'evb-pdf-page-ops returned malformed renderPageToNetpbm metadata');
+    }
+    return {width, height, format, byteLength, tileCount};
+}
+
 function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDesktopWasmExchange<unknown> {
     if (task.sessionKey !== undefined) {
         lane.sessions.add(task.sessionKey);
     }
-    const rollback = prepareAbortedWriteRollback(task.request);
-    if (task.request.kind === 'textBoxAppearance') {
-        const privateTaskDir = createPrivatePageOpsTaskDir();
-        rollback.privateTaskDir = privateTaskDir;
+    const netpbmRequest = task.renderPageToNetpbm;
+    const rollback: IAbortedWriteRollback =
+        netpbmRequest !== undefined ? {stagedOutputPath: netpbmRequest.outputPath} : prepareAbortedWriteRollback(task.request!);
+    if (task.request?.kind === 'textBoxAppearance') {
+        const privateTaskDir = acquirePrivatePageOpsTaskDir(lane, rollback);
         rollback.textBoxAppearanceOutputPath = join(privateTaskDir, `appearance-${randomUUID()}.pdf`);
-    } else if (task.request.kind === 'decodePageImage') {
-        const privateTaskDir = createPrivatePageOpsTaskDir();
-        rollback.privateTaskDir = privateTaskDir;
+    } else if (task.request?.kind === 'decodePageImage') {
+        const privateTaskDir = acquirePrivatePageOpsTaskDir(lane, rollback);
         rollback.pageImageOutputPath = join(privateTaskDir, `page-image-${randomUUID()}.rgba`);
     }
     let host = toHostOptions(task, rollback);
+    const expectedKind = netpbmRequest !== undefined ? 'renderPageToNetpbm' : task.request!.kind;
     return {
         post(id) {
+            if (netpbmRequest !== undefined) {
+                lane.worker.postMessage(
+                    {
+                        id,
+                        kind: 'renderPageToNetpbm',
+                        renderPageToNetpbm: netpbmRequest,
+                        host,
+                    },
+                    {requestId: id},
+                );
+                return;
+            }
             const workerRequest = toWorkerRequest(task, rollback);
             let wireHost = host;
             if (task.passwordSnapshot !== undefined) {
-                const privateTaskDir = rollback.privateTaskDir ?? createPrivatePageOpsTaskDir();
-                rollback.privateTaskDir = privateTaskDir;
+                const privateTaskDir = acquirePrivatePageOpsTaskDir(lane, rollback);
                 const {passwordFilePath, passwordByteLength} = writePrivatePasswordCarrier(privateTaskDir, task.passwordSnapshot);
                 task.passwordSnapshot = undefined;
                 rollback.passwordFilePath = passwordFilePath;
@@ -868,8 +974,7 @@ function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDeskt
             }
             const spilledBytes = maybeSerializeSpilledPageOpsRequest(workerRequest);
             if (spilledBytes !== null) {
-                const privateTaskDir = rollback.privateTaskDir ?? createPrivatePageOpsTaskDir();
-                rollback.privateTaskDir = privateTaskDir;
+                const privateTaskDir = acquirePrivatePageOpsTaskDir(lane, rollback);
                 const {requestJsonPath, requestJsonByteLength} = writePrivateRequestJsonCarrier(privateTaskDir, spilledBytes);
                 rollback.requestJsonPath = requestJsonPath;
                 rollback.requestJsonByteLength = requestJsonByteLength;
@@ -891,8 +996,8 @@ function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDeskt
         discard: () => cleanupStagedPartials(rollback),
         onReply(reply: TWorkerReply, dispatch) {
             const {job} = task;
-            if (reply.kind !== task.request.kind) {
-                void dispatch.fail(new Error(`evb-pdf-page-ops worker answered ${String(reply.kind)} for ${task.request.kind}`), true);
+            if (reply.kind !== expectedKind) {
+                void dispatch.fail(new Error(`evb-pdf-page-ops worker answered ${String(reply.kind)} for ${expectedKind}`), true);
                 return;
             }
             const memory = readWasmLinearMemorySample(reply, 'page-ops');
@@ -927,9 +1032,13 @@ function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDeskt
                 const {appendExtent} = reply;
                 dispatch.commit(shouldRetire, async () => {
                     try {
+                        if (netpbmRequest !== undefined) {
+                            dispatch.assertCurrent();
+                            return decodeRenderPageToNetpbmResult(rawReplyData);
+                        }
                         if (
-                            task.request.kind !== 'textBoxAppearance' &&
-                            task.request.kind !== 'decodePageImage' &&
+                            task.request!.kind !== 'textBoxAppearance' &&
+                            task.request!.kind !== 'decodePageImage' &&
                             hasPrivateTaskScratch(rollback)
                         ) {
                             await cleanupPrivateTaskScratch(rollback);
@@ -946,21 +1055,21 @@ function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDeskt
                             }
                             task.appendExtents.onSealed(bindSealedAppendExtent(appendExtent, rollback.stagedOutputPath));
                         }
-                        if (task.request.kind === 'textBoxAppearance' && expectedAppearancePath !== undefined) {
+                        if (task.request!.kind === 'textBoxAppearance' && expectedAppearancePath !== undefined) {
                             dispatch.assertCurrent();
                             return await readStagedTextBoxAppearanceResult(rawReplyData, expectedAppearancePath);
                         }
-                        if (task.request.kind === 'decodePageImage' && expectedPageImagePath !== undefined) {
+                        if (task.request!.kind === 'decodePageImage' && expectedPageImagePath !== undefined) {
                             dispatch.assertCurrent();
-                            return await readStagedPageImageResult(rawReplyData, expectedPageImagePath, task.request.request);
+                            return await readStagedPageImageResult(rawReplyData, expectedPageImagePath, task.request!.request);
                         }
-                        if (task.request.kind === 'readPageDisplayList') {
+                        if (task.request!.kind === 'readPageDisplayList') {
                             dispatch.assertCurrent();
                             return decodeDisplayListJsonChunks(rawReplyData);
                         }
-                        if (task.request.kind === 'readViewerData') {
+                        if (task.request!.kind === 'readViewerData') {
                             dispatch.assertCurrent();
-                            return decodeViewerDataJsonChunks(rawReplyData, task.request.query);
+                            return decodeViewerDataJsonChunks(rawReplyData, task.request!.query);
                         }
                         return rawReplyData;
                     } finally {
@@ -1004,8 +1113,11 @@ const pageOpsWorkerPool = createDesktopWasmWorkerPool<IPageOpsTask, unknown>({
     // A close pinned to a busy session holder must not block other requests.
     order: 'scan',
     targetGoneResult: {closed: true},
-    resources: (task) => resolvePageOpsWasmResources(task.request),
+    resources: (task) => (task.request !== undefined ? resolvePageOpsWasmResources(task.request) : PAGE_OPS_WASM_RESOURCES),
     assertHeldLease(task, lease) {
+        if (task.request === undefined) {
+            return;
+        }
         const required = resolvePageOpsWasmResources(task.request).estimatedResidentBytes;
         if (isPixelSizedRequest(task.request) && lease.resources.estimatedResidentBytes < required) {
             throw new RangeError(
@@ -1163,6 +1275,32 @@ async function closeSessionHolders(
         throw failure.error;
     }
     return {closed: true};
+}
+
+/**
+ * Renders one PDF page directly to an exclusive binary Netpbm (`P5`/`P6`) file
+ * on a pooled `page-ops` utility lane, avoiding any hidden Chromium
+ * `BrowserWindow` startup or per-row async file writes.
+ */
+export function runDesktopPageOpsRenderPageToNetpbm(
+    wasmPath: string,
+    request: IRenderPageToNetpbmRequest,
+    options: IRunDesktopPageOpsWasmOptions = {},
+): Promise<IRenderPageToNetpbmResult> {
+    return runWasmJob('page-ops', (job) => {
+        const snapshot = structuredClone(request);
+        const task: IPageOpsTask = {
+            ...pageOpsWorkerPool.createTaskLease(wasmPath, options, job, Date.now()),
+            renderPageToNetpbm: snapshot,
+            passwordSnapshot: undefined,
+            passwordEmpty: false,
+            sessionKey: undefined,
+            closeSessionKey: undefined,
+            maxResponseBytes: options.maxResponseBytes,
+            appendExtents: undefined,
+        };
+        return pageOpsWorkerPool.run(task);
+    }) as Promise<IRenderPageToNetpbmResult>;
 }
 
 /**

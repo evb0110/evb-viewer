@@ -7,15 +7,18 @@
 //! host files (`HostSource`), and byte-buffer requests all use the same code.
 use super::*;
 use lopdf::xref::{Xref, XrefType};
-use std::{io, rc::Rc};
+use std::{collections::BTreeSet, io, rc::Rc};
 
 mod range_cache;
 mod viewer;
 
 pub(crate) use range_cache::RangeCacheSource;
+#[cfg(test)]
+pub(crate) use viewer::read_viewer_data;
 pub(crate) use viewer::{
-    has_annotations, load_viewer_image_source, load_viewer_page_source, read_viewer_data,
-    read_viewer_slice_with_prefix, viewer_page_needs_appearance,
+    has_annotations, load_viewer_image_source, load_viewer_page_source,
+    read_viewer_data_with_prefix, read_viewer_slice_with_prefix, viewer_page_needs_appearance,
+    ViewerSourceSession,
 };
 
 /// The largest object, cross-reference section or object stream read whole.
@@ -45,6 +48,17 @@ pub(crate) trait ByteSource {
     fn cached_prefix(&self, _offset: u64, _max_len: usize) -> Option<Vec<u8>> {
         None
     }
+
+    /// Borrows already-cached contiguous bytes starting at `offset` (up to
+    /// `max_len`) without allocating when backed by a single span.
+    fn with_cached_prefix<R>(
+        &self,
+        offset: u64,
+        max_len: usize,
+        f: impl FnOnce(&[u8]) -> R,
+    ) -> Option<R> {
+        self.cached_prefix(offset, max_len).map(|buf| f(&buf))
+    }
 }
 
 impl<T: ByteSource + ?Sized> ByteSource for &T {
@@ -58,6 +72,15 @@ impl<T: ByteSource + ?Sized> ByteSource for &T {
 
     fn cached_prefix(&self, offset: u64, max_len: usize) -> Option<Vec<u8>> {
         (**self).cached_prefix(offset, max_len)
+    }
+
+    fn with_cached_prefix<R>(
+        &self,
+        offset: u64,
+        max_len: usize,
+        f: impl FnOnce(&[u8]) -> R,
+    ) -> Option<R> {
+        (**self).with_cached_prefix(offset, max_len, f)
     }
 }
 
@@ -468,6 +491,212 @@ impl<S: ByteSource> SourcePdf<S> {
         Ok((pdf, base))
     }
 
+    /// Targeted catalog loader for `OP_READ_CATALOG`: loads only `/Catalog`,
+    /// page tree (+ inherited geometry for outline `page_y_ratio`), and
+    /// `/Outlines`, `/PageLabels`, `/Names /Dests`, `/Dests` while skipping
+    /// `/Contents`, `/Resources`, `/Annots`, and `/StructTreeRoot`.
+    /// Falls back to `open_decrypted` when `/Encrypt` is present.
+    pub(crate) fn open_for_catalog(bytes: S, len: u64) -> Result<Self> {
+        #[cfg(test)]
+        SOURCE_PDF_OPEN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
+        let cached = RangeCacheSource::new(&bytes);
+        let mut reader = Reader::new(&cached, len)?;
+        reader.track_reals = false;
+        let index = reader.index()?;
+        let trailer_encrypted = index
+            .trailer
+            .get(b"Encrypt")
+            .is_ok_and(|v| !matches!(v, Object::Null));
+        if trailer_encrypted {
+            return Self::open_decrypted(bytes, len, index.start);
+        }
+        let parts = {
+            let mut target = TargetedLoader::new(&reader, &index);
+            target.load_page_tree_all(true)?;
+            check_indexed_page_count(&target.document)?;
+            let mut seeds = Vec::new();
+            let mut names_obj = None;
+            if let Ok(catalog) = target.document.catalog() {
+                for key in [b"Outlines".as_slice(), b"PageLabels", b"Dests"] {
+                    if let Ok(value) = catalog.get(key) {
+                        collect_object_references(value, &mut seeds);
+                    }
+                }
+                names_obj = catalog.get(b"Names").ok().cloned();
+            }
+            if let Some(names_obj) = names_obj {
+                if let Ok(Object::Dictionary(names_dict)) = target.ensure_resolved_object(names_obj)
+                {
+                    if let Ok(dests) = names_dict.get(b"Dests") {
+                        collect_object_references(dests, &mut seeds);
+                    }
+                }
+            }
+            target.load_subgraph_stopping_at_pages(seeds)?;
+            target.into_parts()
+        };
+        Ok(Self::from_targeted_parts(parts, bytes, len))
+    }
+
+    /// Targeted annotation loader for `OP_PARSE_ANNOTATIONS` and
+    /// `OP_PARSE_ANNOTATIONS_TO_SINK`: loads only `/Catalog`, page tree
+    /// (+ geometry), `/AcroForm`, and `/Annots` subgraphs (for all pages or
+    /// `page_indexes`), skipping `/Contents`, `/Resources`, and `/StructTreeRoot`.
+    /// Falls back to `open_decrypted` when `/Encrypt` is present.
+    pub(crate) fn open_for_annotations(
+        bytes: S,
+        len: u64,
+        page_indexes: Option<&BTreeSet<u32>>,
+    ) -> Result<Self> {
+        #[cfg(test)]
+        SOURCE_PDF_OPEN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
+        let cached = RangeCacheSource::new(&bytes);
+        let mut reader = Reader::new(&cached, len)?;
+        reader.track_reals = false;
+        let index = reader.index()?;
+        let trailer_encrypted = index
+            .trailer
+            .get(b"Encrypt")
+            .is_ok_and(|v| !matches!(v, Object::Null));
+        if trailer_encrypted {
+            return Self::open_decrypted(bytes, len, index.start);
+        }
+        let parts = {
+            let mut target = TargetedLoader::new(&reader, &index);
+            target.load_trailer_id();
+            target.load_page_tree_all(true)?;
+            check_indexed_page_count(&target.document)?;
+            let mut seeds = Vec::new();
+            if let Ok(catalog) = target.document.catalog() {
+                if let Ok(acro_form) = catalog.get(b"AcroForm") {
+                    collect_object_references(acro_form, &mut seeds);
+                }
+            }
+            let target_page_ids: Vec<ObjectId> = match page_indexes {
+                Some(indexes) => match PageTreeResolver::new(&target.document) {
+                    Ok(resolver) => indexes
+                        .iter()
+                        .filter_map(|&idx| {
+                            idx.checked_add(1).and_then(|page_no| {
+                                resolver.page_id(&target.document, page_no).ok()
+                            })
+                        })
+                        .collect(),
+                    Err(_) => target
+                        .document
+                        .objects
+                        .iter()
+                        .filter_map(|(&id, obj)| match obj {
+                            Object::Dictionary(d)
+                                if d.get(b"Type").and_then(Object::as_name).ok()
+                                    == Some(b"Page") =>
+                            {
+                                Some(id)
+                            }
+                            _ => None,
+                        })
+                        .collect(),
+                },
+                None => target
+                    .document
+                    .objects
+                    .iter()
+                    .filter_map(|(&id, obj)| match obj {
+                        Object::Dictionary(d)
+                            if d.get(b"Type").and_then(Object::as_name).ok() == Some(b"Page") =>
+                        {
+                            Some(id)
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+            };
+            for page_id in target_page_ids {
+                if let Ok(resolved_page_id) = target.resolve_object_id(page_id) {
+                    if let Some(Object::Dictionary(page)) =
+                        target.document.objects.get(&resolved_page_id)
+                    {
+                        if let Ok(annots) = page.get(b"Annots") {
+                            collect_object_references(annots, &mut seeds);
+                        }
+                    }
+                }
+            }
+            target.load_subgraph_stopping_at_pages(seeds)?;
+            target.into_parts()
+        };
+        Ok(Self::from_targeted_parts(parts, bytes, len))
+    }
+
+    /// Targeted annotation name index loader for `OP_ANNOTATION_NAME_INDEX`:
+    /// loads only `/Catalog`, page tree (without geometry), and each page's
+    /// `/Annots` entries with shallow keys (`/Subtype`, `/NM`, `/Popup`, `/Parent`),
+    /// skipping `/Contents`, `/Resources`, `/AP`, and `/StructTreeRoot`.
+    /// Falls back to `open_decrypted` when `/Encrypt` is present.
+    pub(crate) fn open_for_annotation_name_index(bytes: S, len: u64) -> Result<Self> {
+        #[cfg(test)]
+        SOURCE_PDF_OPEN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
+        let cached = RangeCacheSource::new(&bytes);
+        let mut reader = Reader::new(&cached, len)?;
+        reader.track_reals = false;
+        let index = reader.index()?;
+        let trailer_encrypted = index
+            .trailer
+            .get(b"Encrypt")
+            .is_ok_and(|v| !matches!(v, Object::Null));
+        if trailer_encrypted {
+            return Self::open_decrypted(bytes, len, index.start);
+        }
+        let parts = {
+            let mut target = TargetedLoader::new(&reader, &index);
+            target.load_page_tree_all(false)?;
+            check_indexed_page_count(&target.document)?;
+            let annot_objs: Vec<Object> = target
+                .document
+                .objects
+                .values()
+                .filter_map(|obj| match obj {
+                    Object::Dictionary(d)
+                        if d.get(b"Type").and_then(Object::as_name).ok() == Some(b"Page") =>
+                    {
+                        d.get(b"Annots").ok().cloned()
+                    }
+                    _ => None,
+                })
+                .collect();
+            let mut seen_annots = HashSet::new();
+            for annots in annot_objs {
+                let Ok(Object::Array(items)) = target.ensure_resolved_object(annots) else {
+                    continue;
+                };
+                for item in items {
+                    match item {
+                        Object::Reference(id) => {
+                            if !seen_annots.insert(id) {
+                                continue;
+                            }
+                            if let Ok(resolved_id) = target.resolve_object_id(id) {
+                                let _ = target.load_direct_keys(
+                                    resolved_id,
+                                    &[b"Subtype", b"NM", b"Popup", b"Parent"],
+                                );
+                            }
+                        }
+                        Object::Dictionary(dict) => {
+                            let _ = target.load_dict_keys_shallow(
+                                &dict,
+                                &[b"Subtype", b"NM", b"Popup", b"Parent"],
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            target.into_parts()
+        };
+        Ok(Self::from_targeted_parts(parts, bytes, len))
+    }
+
     fn from_targeted_parts(parts: TargetedParts, bytes: S, len: u64) -> Self {
         Self {
             document: parts.document,
@@ -513,10 +742,7 @@ impl<S: ByteSource> SourcePdf<S> {
                 return Err(unlock_encrypted_error());
             }
             (true, OpenMode::Conformance | OpenMode::StrictVerify)
-                if index
-                    .entries
-                    .values()
-                    .any(|entry| matches!(entry, XrefEntry::InStream { .. })) =>
+                if index.entries.has_in_stream() =>
             {
                 // Compressed objects live inside encrypted object streams whose
                 // payloads cannot be decoded without decrypting first; fail
@@ -542,15 +768,13 @@ impl<S: ByteSource> SourcePdf<S> {
                 .filter(|&id| index_has_object(&index, id)),
         );
         let mut orphans = if matches!(mode, OpenMode::Conformance | OpenMode::StrictVerify) {
-            index
-                .entries
-                .iter()
-                .filter_map(|(&n, e)| match *e {
-                    XrefEntry::Offset { generation, .. } => Some((n, generation)),
-                    XrefEntry::InStream { .. } => Some((n, 0)),
-                    XrefEntry::Free => None,
-                })
-                .collect::<Vec<_>>()
+            let mut list = Vec::new();
+            index.entries.for_each_live(|n, e| match e {
+                XrefEntry::Offset { generation, .. } => list.push((n, generation)),
+                XrefEntry::InStream { .. } => list.push((n, 0)),
+                XrefEntry::Free => {}
+            });
+            list
         } else {
             Vec::new()
         };
@@ -1148,47 +1372,60 @@ pub(crate) fn verify_written<'a, S: ByteSource + 'a, O: ByteSource>(
     let index = reader.index()?;
     let mut written = Document::with_version(reader.version.clone());
     written.trailer = index.trailer.clone();
-    for (&number, entry) in &index.entries {
-        let XrefEntry::Offset { offset, generation } = *entry else {
-            return Err(corrupt("The written PDF has a compressed object"));
-        };
-        let id = (number, generation);
-        let (_, object, data, _) = reader.indirect_object(offset, Some(id))?;
-        if let (Object::Dictionary(dictionary), Some(data)) = (&object, data) {
-            let start = reader.base + data;
-            let declared = dictionary
-                .get(b"Length")
-                .and_then(Object::as_i64)
-                .ok()
-                .and_then(|length| u64::try_from(length).ok())
-                .filter(|length| reader.ends_at_endstream(start, *length).unwrap_or(false))
-                .ok_or_else(|| {
-                    corrupt(format!(
-                        "Written stream {number} does not end at its length"
-                    ))
-                })?;
-            if let Some(Object::Stream(stream)) = document.objects.get(&id) {
-                let same = match raw(id).filter(|_| stream.content.is_empty()) {
-                    Some((source, origin, source_len)) => {
-                        same_ends(output, start, declared, source, origin, source_len)
+    let mut verify_error: Option<Box<dyn Error>> = None;
+    index.entries.for_each_live(|number, entry| {
+        if verify_error.is_some() {
+            return;
+        }
+        let step = (|| -> Result<()> {
+            let XrefEntry::Offset { offset, generation } = entry else {
+                return Err(corrupt("The written PDF has a compressed object"));
+            };
+            let id = (number, generation);
+            let (_, object, data, _) = reader.indirect_object(offset, Some(id))?;
+            if let (Object::Dictionary(dictionary), Some(data)) = (&object, data) {
+                let start = reader.base + data;
+                let declared = dictionary
+                    .get(b"Length")
+                    .and_then(Object::as_i64)
+                    .ok()
+                    .and_then(|length| u64::try_from(length).ok())
+                    .filter(|length| reader.ends_at_endstream(start, *length).unwrap_or(false))
+                    .ok_or_else(|| {
+                        corrupt(format!(
+                            "Written stream {number} does not end at its length"
+                        ))
+                    })?;
+                if let Some(Object::Stream(stream)) = document.objects.get(&id) {
+                    let same = match raw(id).filter(|_| stream.content.is_empty()) {
+                        Some((source, origin, source_len)) => {
+                            same_ends(output, start, declared, source, origin, source_len)
+                        }
+                        None => same_ends(
+                            output,
+                            start,
+                            declared,
+                            &stream.content[..],
+                            0,
+                            stream.content.len() as u64,
+                        ),
+                    };
+                    if !same.map_err(io_domain_error)? {
+                        return Err(corrupt(format!(
+                            "Written stream {number} differs from its source"
+                        )));
                     }
-                    None => same_ends(
-                        output,
-                        start,
-                        declared,
-                        &stream.content[..],
-                        0,
-                        stream.content.len() as u64,
-                    ),
-                };
-                if !same.map_err(io_domain_error)? {
-                    return Err(corrupt(format!(
-                        "Written stream {number} differs from its source"
-                    )));
                 }
             }
+            written.objects.insert(id, object);
+            Ok(())
+        })();
+        if let Err(err) = step {
+            verify_error = Some(err);
         }
-        written.objects.insert(id, object);
+    });
+    if let Some(err) = verify_error {
+        return Err(err);
     }
     if let Some(id) = document
         .objects
@@ -2835,8 +3072,80 @@ enum XrefEntry {
 /// One cross-reference section's entries, its trailer and its form.
 type XrefSection = (Vec<(u32, XrefEntry)>, Dictionary, XrefType);
 
+/// Compact xref storage: dense `Vec` indexed by object number when density is
+/// reasonable (2x–3x less memory & O(1) lookup), falling back to `HashMap` for
+/// sparse/adversarial high object numbers.
+enum XrefEntries {
+    Dense(Vec<XrefEntry>),
+    Sparse(HashMap<u32, XrefEntry>),
+}
+
+impl XrefEntries {
+    fn from_map(mut entries: HashMap<u32, XrefEntry>, max_number: u32) -> Self {
+        let dense_len = (max_number as usize).saturating_add(1);
+        if dense_len <= entries.len().saturating_mul(2).saturating_add(64)
+            && dense_len <= MAX_PDF_OBJECTS.saturating_add(1)
+        {
+            let mut dense = vec![XrefEntry::Free; dense_len];
+            for (number, entry) in entries {
+                if !matches!(entry, XrefEntry::Free) {
+                    if let Some(slot) = dense.get_mut(number as usize) {
+                        *slot = entry;
+                    }
+                }
+            }
+            Self::Dense(dense)
+        } else {
+            entries.retain(|_, entry| !matches!(entry, XrefEntry::Free));
+            entries.shrink_to_fit();
+            Self::Sparse(entries)
+        }
+    }
+
+    #[inline]
+    fn get(&self, number: u32) -> Option<XrefEntry> {
+        match self {
+            Self::Dense(dense) => dense
+                .get(number as usize)
+                .copied()
+                .filter(|entry| !matches!(entry, XrefEntry::Free)),
+            Self::Sparse(sparse) => sparse.get(&number).copied(),
+        }
+    }
+
+    fn has_in_stream(&self) -> bool {
+        match self {
+            Self::Dense(dense) => dense
+                .iter()
+                .any(|entry| matches!(entry, XrefEntry::InStream { .. })),
+            Self::Sparse(sparse) => sparse
+                .values()
+                .any(|entry| matches!(entry, XrefEntry::InStream { .. })),
+        }
+    }
+
+    fn for_each_live(&self, mut f: impl FnMut(u32, XrefEntry)) {
+        match self {
+            Self::Dense(dense) => {
+                for (number, &entry) in dense.iter().enumerate() {
+                    if !matches!(entry, XrefEntry::Free) {
+                        f(number as u32, entry);
+                    }
+                }
+            }
+            Self::Sparse(sparse) => {
+                for (&number, &entry) in sparse {
+                    if !matches!(entry, XrefEntry::Free) {
+                        f(number, entry);
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct XrefIndex {
-    entries: HashMap<u32, XrefEntry>,
+    entries: XrefEntries,
     /// The terminal `startxref` offset.
     start: u64,
     /// The highest object number any section lists, free ones included, so a
@@ -2878,7 +3187,7 @@ fn map_parse_at_error(offset: u64, error: ParseFailure) -> Box<dyn Error> {
 
 /// Only the viewer metadata and slice readers accept noncanonical headers.
 /// Opening, inspecting, validating or rewriting a PDF keeps standard syntax.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum ObjectHeaders {
     Standard,
     Viewer,
@@ -2957,21 +3266,24 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
         let available = usize::try_from(self.len - start)
             .unwrap_or(usize::MAX)
             .min(FIRST_WINDOW_BYTES);
-        if let Some(cached) = self.bytes.cached_prefix(start, available) {
+        if let Some(attempt) = self.bytes.with_cached_prefix(start, available, |cached| {
             let truncated = (cached.len() as u64) < self.len - start;
-            match parse(&mut Cursor {
-                bytes: &cached,
+            let res = parse(&mut Cursor {
+                bytes: cached,
                 strict: self.strict,
                 track_reals: self.track_reals,
                 ..Cursor::default()
-            }) {
-                Ok(value) => return Ok(value),
-                Err(Incomplete) if truncated => {
-                    if cached.len() >= FIRST_WINDOW_BYTES {
+            });
+            (res, truncated, cached.len())
+        }) {
+            match attempt {
+                (Ok(value), _, _) => return Ok(value),
+                (Err(Incomplete), true, cached_len) => {
+                    if cached_len >= FIRST_WINDOW_BYTES {
                         window = window.saturating_mul(8).min(MAX_OBJECT_BYTES);
                     }
                 }
-                Err(other) => return Err(map_parse_at_error(offset, other)),
+                (Err(other), _, _) => return Err(map_parse_at_error(offset, other)),
             }
         }
         loop {
@@ -3132,7 +3444,7 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
             values: 0,
         };
         let max_number = entries.keys().copied().max().unwrap_or(0);
-        entries.retain(|_, entry| !matches!(entry, XrefEntry::Free));
+        let entries = XrefEntries::from_map(entries, max_number);
         offsets.sort_unstable();
         offsets.dedup();
         offsets.shrink_to_fit();
@@ -3196,39 +3508,61 @@ impl<'a, S: ByteSource + ?Sized> Reader<'a, S> {
     }
 
     fn xref_section(&self, offset: u64) -> Result<XrefSection> {
-        let classic = self.parse_at(offset, |cursor| {
-            if !cursor.keyword(b"xref")? {
-                return Ok(None);
-            }
-            let mut entries = Vec::new();
-            while !cursor.keyword(b"trailer")? {
-                let start = cursor.unsigned()?;
-                let count = cursor.unsigned()?;
-                for number in start..start.checked_add(count).ok_or(Invalid)? {
-                    let entry_offset = cursor.unsigned()?;
-                    let generation = cursor.unsigned()?;
-                    let entry = match cursor.token()? {
-                        b"n" => self
-                            .xref_offset_entry(entry_offset, generation)
-                            .ok_or(Invalid)?,
-                        b"f" => XrefEntry::Free,
-                        _ => return Err(Invalid),
-                    };
-                    entries.push((u32::try_from(number).map_err(|_| Invalid)?, entry));
-                    if entries.len() > MAX_PDF_OBJECTS {
-                        return Err(TooManyObjects);
+        enum ParsedXrefHead {
+            Classic(Vec<(u32, XrefEntry)>, Dictionary),
+            Stream(Object, Option<u64>),
+        }
+        let viewer = self.object_headers == ObjectHeaders::Viewer;
+        let head = self.parse_at(offset, |cursor| {
+            if cursor.keyword(b"xref")? {
+                let mut entries = Vec::new();
+                while !cursor.keyword(b"trailer")? {
+                    let start = cursor.unsigned()?;
+                    let count = cursor.unsigned()?;
+                    for number in start..start.checked_add(count).ok_or(Invalid)? {
+                        let entry_offset = cursor.unsigned()?;
+                        let generation = cursor.unsigned()?;
+                        let entry = match cursor.token()? {
+                            b"n" => self
+                                .xref_offset_entry(entry_offset, generation)
+                                .ok_or(Invalid)?,
+                            b"f" => XrefEntry::Free,
+                            _ => return Err(Invalid),
+                        };
+                        entries.push((u32::try_from(number).map_err(|_| Invalid)?, entry));
+                        if entries.len() > MAX_PDF_OBJECTS {
+                            return Err(TooManyObjects);
+                        }
                     }
                 }
+                return match cursor.object(0)? {
+                    Object::Dictionary(trailer) => Ok(ParsedXrefHead::Classic(entries, trailer)),
+                    _ => Err(Invalid),
+                };
             }
-            match cursor.object(0)? {
-                Object::Dictionary(trailer) => Ok(Some((entries, trailer))),
-                _ => Err(Invalid),
+            // Single-pass xref stream indirect object parse without re-reading `offset`.
+            let _number = u32::try_from(cursor.unsigned_header(viewer)?).map_err(|_| Invalid)?;
+            let _generation =
+                u16::try_from(cursor.unsigned_header(viewer)?).map_err(|_| Invalid)?;
+            let header = cursor.token()?;
+            if header != b"obj" {
+                return Err(Invalid);
             }
+            let object = cursor.object(0)?;
+            let data = match object {
+                Object::Dictionary(_) if cursor.keyword(b"stream")? => {
+                    Some(offset + cursor.stream_data_start()? as u64)
+                }
+                _ => None,
+            };
+            Ok(ParsedXrefHead::Stream(object, data))
         })?;
-        if let Some((entries, trailer)) = classic {
-            return Ok((entries, trailer, XrefType::CrossReferenceTable));
-        }
-        let (_, dictionary, data, _) = self.indirect_object(offset, None)?;
+        let (dictionary, data) = match head {
+            ParsedXrefHead::Classic(entries, trailer) => {
+                return Ok((entries, trailer, XrefType::CrossReferenceTable));
+            }
+            ParsedXrefHead::Stream(dictionary, data) => (dictionary, data),
+        };
         let dictionary = dictionary
             .as_dict()
             .map_err(|_| corrupt("Invalid xref stream"))?;
@@ -3584,19 +3918,40 @@ impl ObjectStreamData {
 }
 
 /// Decoded object streams, least recently used first, within
-/// `MAX_CACHED_OBJECT_STREAMS` and `OBJECT_STREAM_CACHE_BYTES`. A member is
+/// `MAX_CACHED_OBJECT_STREAMS` and `max_bytes`. A member is
 /// parsed from its stream when it is read, so a stream evicted while some of
 /// its members are unread is decoded again only when one of them is.
-#[derive(Default)]
 struct ObjectStreamCache {
     /// Each stream by the extent of its data, as the reading revision
     /// resolved its `/Length`: the same bytes decode the same way, whichever
     /// revision reads them.
     entries: Vec<((u64, u64), Rc<ObjectStreamData>)>,
     bytes: usize,
+    max_bytes: usize,
+    trim_on_insert: bool,
+}
+
+impl Default for ObjectStreamCache {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            bytes: 0,
+            max_bytes: OBJECT_STREAM_CACHE_BYTES,
+            trim_on_insert: true,
+        }
+    }
 }
 
 impl ObjectStreamCache {
+    fn for_session(max_bytes: usize) -> Self {
+        Self {
+            entries: Vec::new(),
+            bytes: 0,
+            max_bytes,
+            trim_on_insert: false,
+        }
+    }
+
     fn get(&mut self, extent: (u64, u64)) -> Option<Rc<ObjectStreamData>> {
         let at = self.entries.iter().position(|(at, _)| *at == extent)?;
         let entry = self.entries.remove(at);
@@ -3608,16 +3963,16 @@ impl ObjectStreamCache {
     /// Keeps `data` as the most recent stream, unless it alone exceeds the
     /// byte budget: then it serves the read at hand and is not kept.
     fn insert(&mut self, extent: (u64, u64), mut data: ObjectStreamData) -> Rc<ObjectStreamData> {
-        data.shrink();
+        if self.trim_on_insert {
+            data.shrink();
+        }
         let data = Rc::new(data);
-        if data.bytes() > OBJECT_STREAM_CACHE_BYTES {
+        if data.bytes() > self.max_bytes {
             return data;
         }
         self.bytes += data.bytes();
         self.entries.push((extent, data.clone()));
-        while self.entries.len() > MAX_CACHED_OBJECT_STREAMS
-            || self.bytes > OBJECT_STREAM_CACHE_BYTES
-        {
+        while self.entries.len() > MAX_CACHED_OBJECT_STREAMS || self.bytes > self.max_bytes {
             let (_, evicted) = self.entries.remove(0);
             self.bytes -= evicted.bytes();
         }
@@ -3637,7 +3992,7 @@ trait XrefView {
 
 impl XrefView for XrefIndex {
     fn entry(&self, number: u32) -> Option<XrefEntry> {
-        self.entries.get(&number).copied()
+        self.entries.get(number)
     }
 
     fn next_offset(&self, offset: u64) -> Option<u64> {
@@ -3824,7 +4179,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> Loader<'r, 'a, S> {
         let Some(data) = self.compressed(container)? else {
             return Ok(None);
         };
-        if data.bytes() > OBJECT_STREAM_CACHE_BYTES {
+        if data.bytes() > self.object_streams.max_bytes {
             self.prefetch(container, &data)?;
             return self.member(container, number, slot, take);
         }
@@ -4265,6 +4620,37 @@ pub(crate) fn decimal(text: &str) -> (bool, &str, &str) {
     )
 }
 
+/// Checks whether `text` spells a different decimal number than `value.to_string()`,
+/// formatting `value` into a stack buffer to avoid heap allocation per float.
+fn real_differs_from_f32_spelling(text: &str, value: f32) -> bool {
+    struct StackBuf {
+        buf: [u8; 64],
+        len: usize,
+    }
+    impl std::fmt::Write for StackBuf {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            let bytes = s.as_bytes();
+            let end = self.len.checked_add(bytes.len()).ok_or(std::fmt::Error)?;
+            if end > self.buf.len() {
+                return Err(std::fmt::Error);
+            }
+            self.buf[self.len..end].copy_from_slice(bytes);
+            self.len = end;
+            Ok(())
+        }
+    }
+    let mut stack = StackBuf {
+        buf: [0u8; 64],
+        len: 0,
+    };
+    if std::fmt::Write::write_fmt(&mut stack, format_args!("{value}")).is_ok() {
+        if let Ok(formatted) = std::str::from_utf8(&stack.buf[..stack.len]) {
+            return decimal(text) != decimal(formatted);
+        }
+    }
+    decimal(text) != decimal(&value.to_string())
+}
+
 /// A PDF object parser over a window of the file, with lopdf's value rules.
 /// It keeps the spelling of each real `f32` does not print back exactly.
 #[derive(Default)]
@@ -4462,7 +4848,7 @@ impl<'a> Cursor<'a> {
             }
         }
         let value = text.parse::<f32>().map_err(|_| Invalid)?;
-        if self.track_reals && decimal(text) != decimal(&value.to_string()) {
+        if self.track_reals && real_differs_from_f32_spelling(text, value) {
             self.reals
                 .entry(self.path.as_slice().into())
                 .or_insert_with(|| (value.to_bits(), text.into()));

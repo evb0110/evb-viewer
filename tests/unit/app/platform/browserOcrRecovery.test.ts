@@ -616,10 +616,9 @@ describe('browser OCR Rust raster fast path and fallback', () => {
         });
 
         expect(outcome.kind).toBe('written');
-        // probePdf + dpi-inspection renderPdf opened once each, and page 1 was opened only once on renderPdf (for DPI inspection, never for rasterization).
-        expect(harness.loadPdfCalls).toHaveLength(2);
-        expect(harness.loadPdfCalls[1]!.stored).toBe(harness.loadPdfCalls[0]!.stored);
-        expect(harness.pageOpensByDoc[1]).toEqual([1]);
+        // Single shared revision-pinned document handle reused across probe and DPI inspection (never opened twice).
+        expect(harness.loadPdfCalls).toHaveLength(1);
+        expect(harness.pageOpensByDoc[0]).toContain(1);
         expect(harness.browserOcrRenderSpy).not.toHaveBeenCalled();
     });
 
@@ -681,9 +680,8 @@ describe('browser OCR Rust raster fast path and fallback', () => {
             });
             expect(outcome.kind).toBe('written');
             expect(harness.browserOcrRenderSpy).toHaveBeenCalledOnce();
-            // Fallback renderPdf opened on the exact same revision-pinned Blob.
-            expect(harness.loadPdfCalls).toHaveLength(2);
-            expect(harness.loadPdfCalls[1]!.stored).toBe(harness.loadPdfCalls[0]!.stored);
+            // Single revision-pinned document handle reused for fallback rasterization.
+            expect(harness.loadPdfCalls).toHaveLength(1);
         }
     });
 

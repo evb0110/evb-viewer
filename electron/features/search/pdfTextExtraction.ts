@@ -14,6 +14,7 @@ import {
     PDF_SOURCE_CHANGED_ERROR_MESSAGE,
     type IRustPdfViewerDocument,
     type IRustPdfViewerPage,
+    type IRustPdfViewerTextPage,
 } from '@electron/features/search/rustPdfViewerSource';
 
 const PDF_TEXT_CLEANUP_HEAP_RATIO = 0.5;
@@ -147,7 +148,8 @@ export async function extractPdfPageTexts(
                 remainingBatchBytes !== undefined &&
                 (options.maxPageBytes === undefined || remainingBatchBytes < options.maxPageBytes);
             const effectiveMaxBytes = cappedByBatch ? remainingBatchBytes : options.maxPageBytes;
-            const page = await doc.getPage(pageNumber);
+            const page =
+                purpose === 'catalog' && doc.getTextPage !== undefined ? await doc.getTextPage(pageNumber) : await doc.getPage(pageNumber);
             let result: TPdfPageTextResult;
             try {
                 result = await readPdfPageText(page, {
@@ -348,9 +350,9 @@ export async function probePdfOcrPageBatchInWorker(input: {
                 continue;
             }
 
-            let page: IRustPdfViewerPage;
+            let page: IRustPdfViewerTextPage;
             try {
-                page = await doc.getPage(pageNumber);
+                page = doc.getTextPage !== undefined ? await doc.getTextPage(pageNumber) : await doc.getPage(pageNumber);
             } catch (pageError) {
                 if (isPropagatedProbeError(pageError, input.signal)) {
                     throw pageError;

@@ -43,6 +43,11 @@ overflow-checks = true
 panic = "unwind"
 strip = "symbols"
 
+# Keep checked arithmetic in all workspace crates while unlocking LLVM vectorization
+# and removing trap bloat in third-party raster/codec/font/regex dependencies.
+[profile.release.package."*"]
+overflow-checks = false
+
 [profile.test]
 opt-level = 0
 debug = false

@@ -28,10 +28,13 @@ import {
 import {PDF_PRINT_LAYOUT_REPORT_SCHEMA} from '@contracts/documentsPlatformFeatureSchemas';
 import {SCAN_CLEANUP_PAGE_OPS_REPORT_SCHEMA} from '@contracts/browserPageOpsWriters';
 import {
+    callNativeWasmToolWithWriterAndConsumer,
     createNativeWasmToolLoader,
+    isWasmRuntimeError,
     type ICallNativeWasmToolOptions,
     type INativeWasmRequestObserver,
     type INativeWasmTool,
+    type TNativeWasmOutputConsumer,
 } from '@app/platform/browser/nativeWasmTool';
 import {fillCheckedWasmCryptoRandom} from '@contracts/getCheckedWasmMemoryView';
 import type {TNativeErrorCode} from '@contracts/nativeErrors';
@@ -139,7 +142,7 @@ export function createPageOpsHostImports(memory: () => WebAssembly.Memory) {
 
 // Release oversized slice builders before opening the rendering instance.
 // Small tools stay warm for subsequent page metadata and text queries.
-export const PAGE_OPS_SLICE_RETAIN_BYTES = 16 * 1024 * 1024;
+export const PAGE_OPS_SLICE_RETAIN_BYTES = 64 * 1024 * 1024;
 
 const pageOpsWasm = createNativeWasmToolLoader({
     path: PDF_PAGE_OPS_WASM_PATH,
@@ -247,7 +250,7 @@ export interface IFileRequest {
     payload?: Uint8Array;
 }
 
-export function runFileRequest(tool: IPdfPageOpsWasmExports, file: IFileRequest, options?: {skipHighWaterRelease?: boolean}) {
+function buildFileRequestFrame(file: IFileRequest): Uint8Array<ArrayBuffer> {
     const pages = file.pages ?? [];
     const payload = file.payload ?? new Uint8Array();
     const request = new Uint8Array(FILE_REQUEST_HEADER.bytes + pages.length * U32_BYTES + payload.byteLength);
@@ -262,6 +265,11 @@ export function runFileRequest(tool: IPdfPageOpsWasmExports, file: IFileRequest,
         offset = writeU32(view, offset, toWasmU32(page));
     }
     request.set(payload, offset);
+    return request;
+}
+
+export function runFileRequest(tool: IPdfPageOpsWasmExports, file: IFileRequest, options?: {skipHighWaterRelease?: boolean}) {
+    const request = buildFileRequestFrame(file);
     const result = callPdfPageOpsWasm(tool, request, {
         afterRun: () => {
             if (openFiles?.error !== undefined) {
@@ -272,6 +280,67 @@ export function runFileRequest(tool: IPdfPageOpsWasmExports, file: IFileRequest,
         ...(options?.skipHighWaterRelease ? {skipHighWaterRelease: true} : {}),
     });
     return result.status === 'succeeded' ? result.output : result;
+}
+
+/**
+ * Like `runFileRequest`, but passes the checked WASM linear memory output view directly
+ * to `consumeOutput` before clearing `LAST_OUTPUT`, allowing zero-copy WASM-to-WASM
+ * transfers (e.g. `evb-pdf-page-ops` slice -> `evb-pdf-tile` open) without an intermediate
+ * JS `Uint8Array` copy.
+ */
+export function runFileRequestWithConsumer<TOutput>(
+    tool: IPdfPageOpsWasmExports,
+    file: IFileRequest,
+    consumeOutput: TNativeWasmOutputConsumer<TOutput>,
+    options?: {skipHighWaterRelease?: boolean},
+): {status: 'succeeded'; output: TOutput} | IBrowserPageOpsWasmFailure {
+    const request = buildFileRequestFrame(file);
+    const observeCapacity = () => {
+        if (requestObserver !== undefined) {
+            requestObserver.peakLinearBytes = Math.max(requestObserver.peakLinearBytes, tool.memory.buffer.byteLength);
+        }
+    };
+    observeCapacity();
+    try {
+        const result = callNativeWasmToolWithWriterAndConsumer(
+            tool,
+            {
+                label: 'browser page tool',
+                maxRequestBytes: BROWSER_PAGE_OPS_MAX_REQUEST_BYTES,
+                maxOutputBytes: BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES,
+            },
+            request.byteLength,
+            (target) => target.set(request),
+            consumeOutput,
+            {
+                afterRun: () => {
+                    if (openFiles?.error !== undefined) {
+                        throw openFiles.error;
+                    }
+                },
+                rethrowNonTrapErrors: true,
+                ...(options?.skipHighWaterRelease ? {skipHighWaterRelease: true} : {}),
+            },
+        );
+        observeCapacity();
+        if (result.status === 'failed' && result.error.code === 'panic') {
+            pageOpsWasm.discard(tool);
+        } else if (!options?.skipHighWaterRelease) {
+            pageOpsWasm.releaseIfAboveHighWater(tool);
+        }
+        return result;
+    } catch (error) {
+        observeCapacity();
+        if (isWasmRuntimeError(error)) {
+            if (typeof WebAssembly.RuntimeError === 'function' && error instanceof WebAssembly.RuntimeError) {
+                requestObserver?.telemetry?.recordTrap(error);
+            }
+            pageOpsWasm.discard(tool);
+            return createWasmFailure('too-large', `The browser page tool ran out of memory: ${getErrorMessage(error)}`);
+        }
+        pageOpsWasm.releaseIfAboveHighWater(tool);
+        throw error;
+    }
 }
 
 /** A WRITTEN_HEADER answer: what the engine wrote, and a save's identity bindings or report JSON after it. */
@@ -365,7 +434,7 @@ export interface IPdfAppendResult {
 }
 
 const SYNC_SOURCE_BLOCK_BYTES = 64 * 1024;
-const SYNC_SOURCE_CACHED_BLOCKS = 16;
+const SYNC_SOURCE_CACHED_BLOCKS = 64;
 const SYNC_SOURCE_UNCACHED_READ_BYTES = 256 * 1024;
 
 interface ISyncBlobReader {
@@ -378,12 +447,16 @@ interface IBoundedBlockBacking {
 }
 
 /**
- * Synchronous range reader backed by a bounded 1 MiB LRU block cache so
+ * Synchronous range reader backed by a bounded 4 MiB LRU block cache so
  * repeated small xref and page-tree reads do not issue one host syscall per
  * parse while never loading large PDFs into JS heap.
  */
-function createBoundedBlockReader(size: number, backing: IBoundedBlockBacking) {
-    const blocks = new Map<number, Uint8Array>();
+function createBoundedBlockReader(
+    size: number,
+    backing: IBoundedBlockBacking,
+    blocks: Map<number, Uint8Array> = new Map<number, Uint8Array>(),
+    maxCachedBlocks = SYNC_SOURCE_CACHED_BLOCKS,
+) {
     /** `demandStart`/`demandEnd` bound what the read asked of this block; the rest of a fill is read-ahead. */
     const readBlock = (index: number, demandStart: number, demandEnd: number) => {
         let bytes = blocks.get(index);
@@ -397,7 +470,7 @@ function createBoundedBlockReader(size: number, backing: IBoundedBlockBacking) {
                 throw new Error('The document ended before its cross-reference said');
             }
             requestTelemetry()?.readAhead(length - Math.max(0, Math.min(length, demandEnd) - demandStart));
-            if (blocks.size >= SYNC_SOURCE_CACHED_BLOCKS) {
+            if (blocks.size >= maxCachedBlocks) {
                 blocks.delete(blocks.keys().next().value!);
             }
         }
@@ -437,11 +510,17 @@ function createBoundedBlockReader(size: number, backing: IBoundedBlockBacking) {
 const SYNC_SOURCE_DIRECT_SLICE_BYTES = 1024 * 1024;
 
 /**
- * Synchronous range reader over a Blob in a worker, backed by a bounded 1 MiB
- * LRU block cache so repeated small xref and page-tree reads do not issue one
- * slice syscall per parse while never loading large PDFs into JS heap.
+ * Synchronous range reader over a Blob in a worker, backed by a bounded 4 MiB
+ * LRU block cache (optionally shared across requests for the same immutable
+ * revision) so repeated small xref and page-tree reads do not issue one slice
+ * syscall per parse while never loading large PDFs into JS heap.
  */
-export function createSyncBlobSource(blob: Blob, reader: ISyncBlobReader) {
+export function createSyncBlobSource(
+    blob: Blob,
+    reader: ISyncBlobReader,
+    sharedBlocks?: Map<number, Uint8Array>,
+    maxCachedBlocks = SYNC_SOURCE_CACHED_BLOCKS,
+) {
     const readRange = (at: number, length: number) => {
         let raw: ArrayBuffer | null = null;
         try {
@@ -454,15 +533,20 @@ export function createSyncBlobSource(blob: Blob, reader: ISyncBlobReader) {
         }
         return new Uint8Array(raw);
     };
-    return createBoundedBlockReader(blob.size, {
-        readBlock: readRange,
-        readDirect(into, at) {
-            for (let done = 0; done < into.byteLength; done += SYNC_SOURCE_DIRECT_SLICE_BYTES) {
-                const count = Math.min(SYNC_SOURCE_DIRECT_SLICE_BYTES, into.byteLength - done);
-                into.set(readRange(at + done, count), done);
-            }
+    return createBoundedBlockReader(
+        blob.size,
+        {
+            readBlock: readRange,
+            readDirect(into, at) {
+                for (let done = 0; done < into.byteLength; done += SYNC_SOURCE_DIRECT_SLICE_BYTES) {
+                    const count = Math.min(SYNC_SOURCE_DIRECT_SLICE_BYTES, into.byteLength - done);
+                    into.set(readRange(at + done, count), done);
+                }
+            },
         },
-    });
+        sharedBlocks,
+        maxCachedBlocks,
+    );
 }
 
 /** A Blob read by range: synchronous slices in a worker, its bytes in a window, which has no synchronous reader. */

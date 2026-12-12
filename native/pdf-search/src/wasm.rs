@@ -84,6 +84,11 @@ pub extern "C" fn evb_pdf_search_output_len() -> usize {
 }
 
 #[no_mangle]
+pub extern "C" fn evb_pdf_search_clear_output() {
+    clear_last_result();
+}
+
+#[no_mangle]
 pub extern "C" fn evb_pdf_search_error_ptr() -> *const u8 {
     LAST_ERROR.with(|slot| slot.borrow().as_ptr())
 }
@@ -99,7 +104,7 @@ fn set_error_envelope(envelope: NativeErrorEnvelope) {
 
 fn clear_last_result() {
     LAST_OUTPUT.with(|slot| *slot.borrow_mut() = Vec::new());
-    LAST_ERROR.with(|slot| slot.borrow_mut().clear());
+    LAST_ERROR.with(|slot| *slot.borrow_mut() = Vec::new());
 }
 
 #[cfg(test)]
@@ -140,7 +145,7 @@ mod tests {
         LAST_OUTPUT.with(|slot| {
             *slot.borrow_mut() = Vec::with_capacity(1024);
         });
-        clear_last_result();
+        evb_pdf_search_clear_output();
         LAST_OUTPUT.with(|slot| {
             assert_eq!(slot.borrow().capacity(), 0);
         });

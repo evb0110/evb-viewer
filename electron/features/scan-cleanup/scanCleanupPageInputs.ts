@@ -31,6 +31,8 @@ import {
     type IScanCleanupDetectionService,
 } from '@electron/features/scan-cleanup/scanCleanupDetectionDependencies';
 import {
+    allocateScanCleanupHostSessionId,
+    closeScanCleanupHostSession,
     resolveScanCleanupPageComplexityFromI1,
     tryRenderScanCleanupExactOp47P6,
 } from '@electron/features/scan-cleanup/scanCleanupHostRaster';
@@ -143,6 +145,8 @@ interface IActiveSenderPreviewInput {
     readonly activeOps: Set<Promise<unknown>>;
     derivedView: IActiveDerivedMediaView | null;
     derivedViewPromise: Promise<IActiveDerivedMediaView> | null;
+    scanCleanupSessionId?: number | undefined;
+    scanCleanupSessionWasmPath?: string | null | undefined;
     retired: boolean;
     retirePromise: Promise<void> | null;
 }
@@ -330,6 +334,14 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
         const pending = (async () => {
             if (input.activeOps.size > 0) {
                 await Promise.allSettled([...input.activeOps]);
+            }
+            if (input.scanCleanupSessionId !== undefined) {
+                const sessionIdToClose = input.scanCleanupSessionId;
+                input.scanCleanupSessionId = undefined;
+                await closeScanCleanupHostSession({
+                    sessionId: sessionIdToClose,
+                    pageOpsWasmPath: input.scanCleanupSessionWasmPath,
+                });
             }
             if (input.derivedViewPromise !== null) {
                 await input.derivedViewPromise.catch(() => undefined);
@@ -616,8 +628,11 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                     claimId,
                                 );
                                 let decryptScope: ReturnType<typeof createPdfJobDecryptScope> | undefined;
+                                let pageOpsBinary: string | null = null;
+                                let scanCleanupSessionId: number | undefined;
+                                let sessionTransferredToActiveInput = false;
                                 try {
-                                    const pageOpsBinary = nativeDeps.resolvePageOpsBinary();
+                                    pageOpsBinary = nativeDeps.resolvePageOpsBinary();
                                     scratchDir = await mkdtemp(join(nativeDeps.getTempDir(), 'scan-cleanup-facts-'));
                                     decryptScope = createPdfJobDecryptScope({
                                         sourcePath: physicalPath,
@@ -784,6 +799,12 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                         sourceDpiCandidate = await resolveSourceDpiCandidate();
                                     }
 
+                                    const useRealScanCleanupSession =
+                                        pageOpsBinary !== null &&
+                                        dependencies.resolvePageComplexity === undefined &&
+                                        dependencies.tryRenderExactOp47P6 === undefined;
+                                    scanCleanupSessionId = useRealScanCleanupSession ? allocateScanCleanupHostSessionId() : undefined;
+                                    sessionTransferredToActiveInput = false;
                                     const complexity =
                                         pageOpsBinary === null
                                             ? undefined
@@ -795,6 +816,7 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                                   pageOpsWasmPath: pageOpsBinary,
                                                   runPageOps: (await import('@electron/native-tools/pdfPageOpsWorkerClient'))
                                                       .runDesktopPageOpsWasm,
+                                                  ...(scanCleanupSessionId === undefined ? {} : {sessionId: scanCleanupSessionId}),
                                                   brokerRun: activeLease.brokerRun,
                                                   signal,
                                               });
@@ -838,9 +860,13 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                         activeOps: new Set(),
                                         derivedView: null,
                                         derivedViewPromise: null,
+                                        ...(scanCleanupSessionId === undefined
+                                            ? {}
+                                            : {scanCleanupSessionId, scanCleanupSessionWasmPath: pageOpsBinary}),
                                         retired: false,
                                         retirePromise: null,
                                     };
+                                    sessionTransferredToActiveInput = true;
                                     activeBySender.set(context.senderId, activeInput);
                                     const onLeaseAbort = () => {
                                         if (activeBySender.get(context.senderId) === activeInput) {
@@ -884,6 +910,14 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                         ...(complexity === undefined ? {} : {complexity}),
                                     };
                                 } finally {
+                                    if (!sessionTransferredToActiveInput && scanCleanupSessionId !== undefined) {
+                                        const sessionIdToClose = scanCleanupSessionId;
+                                        scanCleanupSessionId = undefined;
+                                        void closeScanCleanupHostSession({
+                                            sessionId: sessionIdToClose,
+                                            pageOpsWasmPath: pageOpsBinary,
+                                        });
+                                    }
                                     const releaseDocResources = async () => {
                                         await decryptScope?.dispose().catch(() => undefined);
                                         await dependencies.detection.rasterRetention.release(document, claimId).catch(() => undefined);
@@ -1081,6 +1115,9 @@ export function createScanCleanupPageInputsService(dependencies: IScanCleanupPag
                                         annotations: 'exclude',
                                         outputPath: op47OutputPath,
                                         pageOpsWasmPath: nativeDeps.resolvePageOpsBinary(),
+                                        ...(activeInput.scanCleanupSessionId === undefined
+                                            ? {}
+                                            : {sessionId: activeInput.scanCleanupSessionId}),
                                         brokerRun: activeLease.brokerRun,
                                         signal,
                                         log: logScanCleanupMessage,

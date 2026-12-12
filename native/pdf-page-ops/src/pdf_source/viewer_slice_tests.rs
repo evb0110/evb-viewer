@@ -2378,3 +2378,190 @@ fn jpx_color_changes_only_for_explicit_rgb_without_a_mask_or_palette() {
         }
     }
 }
+
+#[test]
+fn scan_image_resources_prunes_shared_images_with_annotations_and_fails_closed_on_form_ap() {
+    let make_image = |doc: &mut Document, tag: &[u8]| -> ObjectId {
+        let mut payload = Vec::with_capacity(4096);
+        while payload.len() < 4096 {
+            payload.extend_from_slice(tag);
+        }
+        doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 1_i64,
+                "Height" => 1_i64,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8_i64,
+            },
+            payload,
+        ))
+    };
+
+    // Build a PDF with 16 shared images in page /Resources /XObject where page 1
+    // only paints /Im0, plus a synthesized highlight annotation (no /AP) and an
+    // annotation whose /AP /N inherits page resources and draws /Im1.
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let mut xobjs = Dictionary::new();
+    for i in 0..16 {
+        let tag = format!("IMG_{i:02}_PAYLOAD_");
+        let id = make_image(&mut doc, tag.as_bytes());
+        xobjs.set(format!("Im{i}"), id);
+    }
+    let shared_res = doc.add_object(dictionary! { "XObject" => xobjs });
+    let content = doc.add_object(Stream::new(
+        Dictionary::new(),
+        b"q 100 0 0 100 0 0 cm /Im0 Do Q".to_vec(),
+    ));
+    let inheriting_ap = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 20.into(), 20.into()],
+        },
+        b"q 20 0 0 20 0 0 cm /Im1 Do Q".to_vec(),
+    ));
+    let annot_with_ap = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Stamp",
+        "Rect" => vec![10.into(), 10.into(), 30.into(), 30.into()],
+        "F" => 4_i64,
+        "AP" => dictionary! { "N" => inheriting_ap },
+    });
+    let synth_annot = doc.add_object(dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Highlight",
+        "Rect" => vec![40.into(), 40.into(), 90.into(), 55.into()],
+        "QuadPoints" => vec![40.into(), 55.into(), 90.into(), 55.into(), 40.into(), 40.into(), 90.into(), 40.into()],
+        "C" => vec![1.into(), 1.into(), 0.into()],
+        "F" => 4_i64,
+    });
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 200.into(), 200.into()],
+        "Resources" => shared_res,
+        "Contents" => content,
+        "Annots" => vec![Object::Reference(annot_with_ap), Object::Reference(synth_annot)],
+    });
+    doc.set_object(
+        pages_id,
+        dictionary! { "Type" => "Pages", "Kids" => vec![Object::Reference(page_id)], "Count" => 1_i64 },
+    );
+    let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog_id);
+
+    let pdf_bytes = save_pdf(&mut doc);
+    let sliced = appearances::read_viewer_slice(
+        pdf_bytes.as_slice(),
+        pdf_bytes.len() as u64,
+        1,
+        br#"{"intent":"display"}"#,
+    )
+    .unwrap();
+    // Im0 (page) and Im1 (inheriting AP) must be kept; unused Im2..Im15 must be pruned!
+    assert!(find_subslice(&sliced, b"IMG_00_PAYLOAD_").is_some());
+    assert!(find_subslice(&sliced, b"IMG_01_PAYLOAD_").is_some());
+    assert!(
+        find_subslice(&sliced, b"IMG_02_PAYLOAD_").is_none(),
+        "unused shared image Im2 should have been pruned despite /Annots"
+    );
+    assert!(
+        sliced.len() < 20_000,
+        "pruned slice should be tiny, got {} bytes",
+        sliced.len()
+    );
+
+    // Now add a Form XObject to shared resources and have the inheriting AP invoke it:
+    // scan_image_resources MUST fail closed and retain all shared resources.
+    let form_id = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 10.into(), 10.into()],
+        },
+        b"0 0 10 10 re f".to_vec(),
+    ));
+    if let Object::Dictionary(res_dict) = doc.get_object_mut(shared_res).unwrap() {
+        if let Ok(Object::Dictionary(xobj_dict)) = res_dict.get_mut(b"XObject") {
+            xobj_dict.set("Fm0", form_id);
+        }
+    }
+    doc.get_object_mut(inheriting_ap)
+        .unwrap()
+        .as_stream_mut()
+        .unwrap()
+        .set_plain_content(b"/Fm0 Do".to_vec());
+    let pdf_with_form = save_pdf(&mut doc);
+    let unpruned = appearances::read_viewer_slice(
+        pdf_with_form.as_slice(),
+        pdf_with_form.len() as u64,
+        1,
+        br#"{"intent":"display"}"#,
+    )
+    .unwrap();
+    assert!(
+        find_subslice(&unpruned, b"IMG_02_PAYLOAD_").is_some(),
+        "inheriting AP invoking a Form must fail closed and retain shared resources"
+    );
+}
+
+#[test]
+fn knockout_culls_non_overlapping_complement_clips() {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    // Three rectangles: rect 0 [0,0,10,10] does not overlap rect 1 [50,50,60,60],
+    // while rect 1 [50,50,60,60] overlaps rect 2 [55,55,65,65].
+    let form = doc.add_object(Stream::new(
+        dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+            "Group" => dictionary! { "S" => "Transparency", "I" => true, "K" => true },
+        },
+        b"1 0 0 rg 0 0 10 10 re f 0 1 0 rg 50 50 10 10 re f 0 0 1 rg 55 55 10 10 re f".to_vec(),
+    ));
+    let content = doc.add_object(Stream::new(Dictionary::new(), b"/F1 Do".to_vec()));
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+        "Resources" => dictionary! { "XObject" => dictionary! { "F1" => form } },
+        "Contents" => content,
+    });
+    doc.set_object(
+        pages_id,
+        dictionary! { "Type" => "Pages", "Kids" => vec![Object::Reference(page_id)], "Count" => 1_i64 },
+    );
+    let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", catalog_id);
+
+    let pdf_bytes = save_pdf(&mut doc);
+    let sliced =
+        read_viewer_page_slice(pdf_bytes.as_slice(), pdf_bytes.len() as u64, 1, 256 * 1024)
+            .unwrap();
+    let out = load_slice(&sliced);
+    let form_content = out
+        .objects
+        .values()
+        .find_map(|obj| {
+            let stream = obj.as_stream().ok()?;
+            (stream.dict.get(b"Subtype").ok()?.as_name().ok()? == b"Form").then(|| {
+                stream
+                    .decompressed_content()
+                    .unwrap_or_else(|_| stream.content.clone())
+            })
+        })
+        .expect("knockout Form stream");
+    let ops = crate::content_parse::parse_content(&form_content)
+        .unwrap()
+        .unwrap()
+        .operations;
+    let clip_count = ops.iter().filter(|op| op.operator == "W*").count();
+    assert_eq!(
+        clip_count, 1,
+        "only overlapping pair (rect 1 vs rect 2) should emit a complement clip; got {clip_count}"
+    );
+}

@@ -1102,10 +1102,15 @@ export const usePdfTextLayerRenderer = (deps: {
                 ? rawTextContentSource.pipeThrough(createMirroredRtlTextContentTransformStream())
                 : coalesceMirroredRtlTextContent(rawTextContentSource);
 
+        const pageContainer = textLayerDiv.closest<HTMLElement>('.page_container');
+        const inheritedTotalScale = pageContainer?.style.getPropertyValue(PDF_PAGE_SCALE_CSS_VARS.totalScaleFactor).trim().length
+            ? true
+            : undefined;
         const textLayer = createPdfTextLayer({
             textContentSource,
             container: textLayerDiv,
             viewport,
+            ...(inheritedTotalScale ? {inheritedTotalScale} : {}),
         });
         const abortTextLayer = () => {
             textLayer.cancel();

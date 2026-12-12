@@ -11,10 +11,13 @@ use crate::page_tree_ops::BoundedPdfWriter;
 use crate::scan_cleanup_pdf::written_real;
 use crate::text_box_appearance::parse_default_appearance_bytes;
 use crate::viewer_text::{
-    extract_link_captions, LinkTextTarget, MAX_LINK_TARGETS, MAX_OUTPUT_JSON_BYTES,
+    extract_link_captions_with_font_cache, DocumentFontCache, LinkTextTarget, MAX_LINK_TARGETS,
+    MAX_OUTPUT_JSON_BYTES,
 };
 use serde::Serialize;
-use serde_json::{json, Value};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 use std::cell::Cell;
 use std::io;
 
@@ -98,6 +101,17 @@ impl<S: ByteSource + ?Sized> ByteSource for BoundedByteSource<'_, S> {
         let prefix = self.inner.cached_prefix(offset, max_len)?;
         self.charge(prefix.len() as u64).ok()?;
         Some(prefix)
+    }
+
+    fn with_cached_prefix<R>(
+        &self,
+        offset: u64,
+        max_len: usize,
+        f: impl FnOnce(&[u8]) -> R,
+    ) -> Option<R> {
+        self.inner.with_cached_prefix(offset, max_len, |slice| {
+            self.charge(slice.len() as u64).ok().map(|()| f(slice))
+        })?
     }
 }
 
@@ -360,10 +374,17 @@ struct ViewerAnnotation {
     default_appearance_data: Option<DefaultAppearanceData>,
 }
 
-fn unsupported() -> Value {
-    json!({"kind": "unsupported"})
+const UNSUPPORTED_BYTES: &[u8] = br#"{"kind":"unsupported"}"#;
+const EMPTY_ANNOTATIONS_BYTES: &[u8] = br#"{"kind":"annotations","annotations":[]}"#;
+
+fn framed_static(prefix_len: usize, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(prefix_len + payload.len());
+    out.resize(prefix_len, 0);
+    out.extend_from_slice(payload);
+    out
 }
 
+#[cfg(test)]
 pub(super) fn read_annotations<S: crate::ByteSource>(
     source: S,
     len: u64,
@@ -372,11 +393,35 @@ pub(super) fn read_annotations<S: crate::ByteSource>(
     include_link_text: bool,
     start_index: Option<usize>,
 ) -> crate::Result<serde_json::Value> {
+    let bytes = read_annotations_with_prefix(
+        source,
+        len,
+        page_number,
+        intent,
+        include_link_text,
+        start_index,
+        0,
+        None,
+    )?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn read_annotations_with_prefix<S: crate::ByteSource>(
+    source: S,
+    len: u64,
+    page_number: u32,
+    intent: &str,
+    include_link_text: bool,
+    start_index: Option<usize>,
+    prefix_len: usize,
+    doc_font_cache: Option<&mut DocumentFontCache>,
+) -> crate::Result<Vec<u8>> {
     let Some(intent) = AnnotationIntent::parse(intent) else {
-        return Ok(unsupported());
+        return Ok(framed_static(prefix_len, UNSUPPORTED_BYTES));
     };
     let bounded = BoundedByteSource::new(&source, MAX_RANGE_BYTES);
-    match read_annotations_inner(
+    match read_annotations_inner_bytes(
         &bounded,
         len,
         page_number,
@@ -384,13 +429,54 @@ pub(super) fn read_annotations<S: crate::ByteSource>(
         include_link_text,
         start_index,
         MAX_LINK_TEXT_RANGE_BYTES,
+        prefix_len,
+        None,
+        doc_font_cache,
     ) {
-        Ok(value) => Ok(value),
-        Err(_) if bounded.exceeded.get() => Ok(unsupported()),
+        Ok(bytes) => Ok(bytes),
+        Err(_) if bounded.exceeded.get() => Ok(framed_static(prefix_len, UNSUPPORTED_BYTES)),
         Err(error) => Err(error),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(super) fn read_annotations_with_session<S: crate::ByteSource>(
+    source: &S,
+    len: u64,
+    page_number: u32,
+    intent: &str,
+    include_link_text: bool,
+    start_index: Option<usize>,
+    prefix_len: usize,
+    base: u64,
+    version: &str,
+    index: &XrefIndex,
+    object_streams: &mut ObjectStreamCache,
+    doc_font_cache: &mut DocumentFontCache,
+) -> crate::Result<Vec<u8>> {
+    let Some(intent) = AnnotationIntent::parse(intent) else {
+        return Ok(framed_static(prefix_len, UNSUPPORTED_BYTES));
+    };
+    let bounded = BoundedByteSource::new(source, MAX_RANGE_BYTES);
+    match read_annotations_inner_bytes(
+        &bounded,
+        len,
+        page_number,
+        intent,
+        include_link_text,
+        start_index,
+        MAX_LINK_TEXT_RANGE_BYTES,
+        prefix_len,
+        Some((base, version, index, object_streams)),
+        Some(doc_font_cache),
+    ) {
+        Ok(bytes) => Ok(bytes),
+        Err(_) if bounded.exceeded.get() => Ok(framed_static(prefix_len, UNSUPPORTED_BYTES)),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
 fn read_annotations_inner<S: ByteSource + ?Sized>(
     source: &BoundedByteSource<'_, S>,
     len: u64,
@@ -400,160 +486,300 @@ fn read_annotations_inner<S: ByteSource + ?Sized>(
     start_index: Option<usize>,
     link_text_range_budget: u64,
 ) -> Result<Value> {
-    let mut annotations;
+    let bytes = read_annotations_inner_bytes(
+        source,
+        len,
+        page_number,
+        intent,
+        include_link_text,
+        start_index,
+        link_text_range_budget,
+        0,
+        None,
+        None,
+    )?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn read_annotations_inner_bytes<S: ByteSource + ?Sized>(
+    source: &BoundedByteSource<'_, S>,
+    len: u64,
+    page_number: u32,
+    intent: AnnotationIntent,
+    include_link_text: bool,
+    start_index: Option<usize>,
+    link_text_range_budget: u64,
+    prefix_len: usize,
+    session_ctx: Option<(u64, &str, &XrefIndex, &mut ObjectStreamCache)>,
+    doc_font_cache: Option<&mut DocumentFontCache>,
+) -> Result<Vec<u8>> {
+    let mut annotations = Vec::new();
     let mut next_index = None;
     let resolved_page_id;
     let mut link_targets = Vec::new();
-    let link_text_parts: Option<TargetedParts> = {
-        let (reader, index) = viewer_index(source, len, ObjectHeaders::Viewer)?;
-        let mut target = TargetedLoader::new(&reader, &index);
-        let (sparse_page_id, ancestors) = target.load_viewer_page_branch(page_number)?;
+    const HEAD: &[u8] = br#"{"kind":"annotations","annotations":["#;
+    // Charge exact escaped UTF-8 bytes before retaining the next item,
+    // writing directly into the framed output buffer so the common non-caption
+    // path serializes each annotation only once. Leave 32 bytes for `],"nextIndex":4096}`.
+    let mut budget = BoundedPdfWriter::with_prefix_and_capacity(
+        MAX_OUTPUT_JSON_BYTES - 32,
+        prefix_len,
+        HEAD.len() + 256,
+    );
+    let _ = io::Write::write_all(&mut budget, HEAD);
 
-        let resolver = PageTreeResolver::new(&target.document)?;
-        check_page_count_ceiling(resolver.page_count() as usize)?;
-        let verified_page_id = resolver.page_id(&target.document, page_number)?;
-        if verified_page_id != sparse_page_id {
-            return Ok(unsupported());
-        }
-
-        resolved_page_id = target.resolve_object_id(verified_page_id)?;
-        let annots_raw = match target
-            .document
-            .get_dictionary(resolved_page_id)?
-            .get(b"Annots")
-            .cloned()
-        {
-            Ok(value) => value,
-            Err(_) => {
-                return Ok(json!({"kind": "annotations", "annotations": []}));
+    let (link_text_parts, early_return): (Option<TargetedParts>, Option<Vec<u8>>) = {
+        let owned_index;
+        let owned_reader;
+        let (reader_ref, index_ref, mut session_streams) = match session_ctx {
+            Some((base, version, index, streams)) => {
+                owned_reader = Reader {
+                    bytes: source,
+                    len,
+                    base,
+                    version: version.to_string(),
+                    strict: false,
+                    conformance: false,
+                    track_reals: false,
+                    object_headers: ObjectHeaders::Viewer,
+                };
+                (&owned_reader, index, Some(streams))
+            }
+            None => {
+                let (r, idx) = viewer_index(source, len, ObjectHeaders::Viewer)?;
+                owned_reader = r;
+                owned_index = idx;
+                (&owned_reader, &owned_index, None)
             }
         };
-
-        let annots_items = match target.ensure_resolved_object(annots_raw)? {
-            Object::Null => {
-                return Ok(json!({"kind": "annotations", "annotations": []}));
-            }
-            Object::Array(items) => items,
-            _ => return Ok(unsupported()),
-        };
-
-        if annots_items.len() > MAX_PAGE_ANNOTATIONS
-            || start_index.unwrap_or(0) > annots_items.len()
-        {
-            return Ok(unsupported());
+        let mut target = TargetedLoader::new(reader_ref, index_ref);
+        if let Some(streams) = session_streams.as_deref_mut() {
+            target.loader.object_streams = std::mem::take(streams);
         }
-        if annots_items.is_empty() {
-            return Ok(json!({"kind": "annotations", "annotations": []}));
-        }
+        let body = (|target: &mut TargetedLoader<'_, '_, BoundedByteSource<'_, S>>| -> Result<(bool, Option<Vec<u8>>, ObjectId)> {
+            let (sparse_page_id, ancestors) = target.load_viewer_page_branch(page_number)?;
 
-        let mut work = WorkBudget::for_page();
-        let mut uri_base_cache: Option<Option<String>> = None;
-        let mut acroform_da_cache: Option<Option<DefaultAppearanceData>> = None;
-        let mut seen_ids = HashSet::new();
-        annotations = Vec::with_capacity(annots_items.len().min(64));
-
-        // Charge exact escaped UTF-8 bytes before retaining the next item. Leave
-        // space for the response envelope and its bounded /Annots array index.
-        let mut budget = BoundedPdfWriter::new(MAX_OUTPUT_JSON_BYTES - 64);
-        for (entry_index, item) in annots_items
-            .into_iter()
-            .enumerate()
-            .skip(start_index.unwrap_or(0))
-        {
-            if !work.take(1) {
-                return Ok(unsupported());
+            let resolver = PageTreeResolver::new(&target.document)?;
+            check_page_count_ceiling(resolver.page_count() as usize)?;
+            let verified_page_id = resolver.page_id(&target.document, page_number)?;
+            if verified_page_id != sparse_page_id {
+                return Ok((false, Some(framed_static(prefix_len, UNSUPPORTED_BYTES)), (0, 0)));
             }
-            let (id, dict) = match item {
-                Object::Null => continue,
-                Object::Reference(raw_id) => {
-                    if raw_id.0 == 0 {
-                        return Ok(unsupported());
-                    }
-                    let resolved_id = match target.resolve_object_id(raw_id) {
-                        Err(_)
-                            if source.exceeded.get()
-                                && start_index.is_some()
-                                && !annotations.is_empty() =>
-                        {
-                            next_index = Some(entry_index);
-                            source.clear_exceeded();
-                            break;
-                        }
-                        result => result?,
-                    };
-                    if !seen_ids.insert(resolved_id) {
-                        continue;
-                    }
-                    match target.document.objects.get(&resolved_id).cloned() {
-                        Some(Object::Null) | None => continue,
-                        Some(Object::Dictionary(dict)) => {
-                            (format_pdfjs_annotation_ref(resolved_id), dict)
-                        }
-                        Some(_) => return Ok(unsupported()),
-                    }
+
+            let resolved_page_id = target.resolve_object_id(verified_page_id)?;
+            let annots_raw = match target
+                .document
+                .get_dictionary(resolved_page_id)?
+                .get(b"Annots")
+                .cloned()
+            {
+                Ok(value) => value,
+                Err(_) => {
+                    return Ok((
+                        false,
+                        Some(framed_static(prefix_len, EMPTY_ANNOTATIONS_BYTES)),
+                        resolved_page_id,
+                    ));
                 }
-                Object::Dictionary(dict) => (format!("inline_{page_number}_{entry_index}"), dict),
-                _ => return Ok(unsupported()),
             };
 
-            let result = extract_annotation(
-                &mut target,
-                id,
-                &dict,
-                intent,
-                &mut work,
-                &mut uri_base_cache,
-                &mut acroform_da_cache,
-            );
-            if source.exceeded.get() && start_index.is_some() && !annotations.is_empty() {
-                next_index = Some(entry_index);
-                source.clear_exceeded();
-                break;
-            }
-            match result? {
-                Step::Ok(Some(annotation)) => {
-                    let encoded = serde_json::to_writer(&mut budget, &annotation);
-                    if budget.limit_exceeded {
-                        // Never split a record, return an incomplete unpaged
-                        // response or issue a cursor that makes no progress.
-                        if start_index.is_none() || annotations.is_empty() {
-                            return Ok(unsupported());
-                        }
-                        next_index = Some(entry_index);
-                        break;
-                    }
-                    encoded?;
-                    budget.bytes.push(b',');
-                    annotations.push(annotation);
+            let annots_items = match target.ensure_resolved_object(annots_raw)? {
+                Object::Null => {
+                    return Ok((
+                        false,
+                        Some(framed_static(prefix_len, EMPTY_ANNOTATIONS_BYTES)),
+                        resolved_page_id,
+                    ));
                 }
-                Step::Ok(None) => {}
-                Step::Unsupported => return Ok(unsupported()),
+                Object::Array(items) => items,
+                _ => {
+                    return Ok((
+                        false,
+                        Some(framed_static(prefix_len, UNSUPPORTED_BYTES)),
+                        resolved_page_id,
+                    ))
+                }
+            };
+
+            if annots_items.len() > MAX_PAGE_ANNOTATIONS
+                || start_index.unwrap_or(0) > annots_items.len()
+            {
+                return Ok((
+                    false,
+                    Some(framed_static(prefix_len, UNSUPPORTED_BYTES)),
+                    resolved_page_id,
+                ));
             }
-        }
+            if annots_items.is_empty() {
+                return Ok((
+                    false,
+                    Some(framed_static(prefix_len, EMPTY_ANNOTATIONS_BYTES)),
+                    resolved_page_id,
+                ));
+            }
 
-        if include_link_text && intent != AnnotationIntent::Print {
-            link_targets = collect_actionable_link_targets(&annotations);
-        }
+            let mut work = WorkBudget::for_page();
+            let mut uri_base_cache: Option<Option<String>> = None;
+            let mut acroform_da_cache: Option<Option<DefaultAppearanceData>> = None;
+            let mut seen_ids = HashSet::new();
+            annotations = Vec::with_capacity(annots_items.len().min(64));
 
-        if !link_targets.is_empty() && link_targets.len() <= MAX_LINK_TARGETS {
-            source.reset_budget(link_text_range_budget);
-            let loaded = target.load_viewer_page_link_text_metadata(resolved_page_id, &ancestors);
-            if loaded.is_ok() && !source.exceeded.get() {
-                Some(target.into_parts())
+            for (entry_index, item) in annots_items
+                .into_iter()
+                .enumerate()
+                .skip(start_index.unwrap_or(0))
+            {
+                if !work.take(1) {
+                    return Ok((
+                        false,
+                        Some(framed_static(prefix_len, UNSUPPORTED_BYTES)),
+                        resolved_page_id,
+                    ));
+                }
+                let (id, dict) = match item {
+                    Object::Null => continue,
+                    Object::Reference(raw_id) => {
+                        if raw_id.0 == 0 {
+                            return Ok((
+                                false,
+                                Some(framed_static(prefix_len, UNSUPPORTED_BYTES)),
+                                resolved_page_id,
+                            ));
+                        }
+                        let resolved_id = match target.resolve_object_id(raw_id) {
+                            Err(_)
+                                if source.exceeded.get()
+                                    && start_index.is_some()
+                                    && !annotations.is_empty() =>
+                            {
+                                next_index = Some(entry_index);
+                                source.clear_exceeded();
+                                break;
+                            }
+                            result => result?,
+                        };
+                        if !seen_ids.insert(resolved_id) {
+                            continue;
+                        }
+                        match target.document.objects.get(&resolved_id).cloned() {
+                            Some(Object::Null) | None => continue,
+                            Some(Object::Dictionary(dict)) => {
+                                (format_pdfjs_annotation_ref(resolved_id), dict)
+                            }
+                            Some(_) => {
+                                return Ok((
+                                    false,
+                                    Some(framed_static(prefix_len, UNSUPPORTED_BYTES)),
+                                    resolved_page_id,
+                                ))
+                            }
+                        }
+                    }
+                    Object::Dictionary(dict) => {
+                        (format!("inline_{page_number}_{entry_index}"), dict)
+                    }
+                    _ => {
+                        return Ok((
+                            false,
+                            Some(framed_static(prefix_len, UNSUPPORTED_BYTES)),
+                            resolved_page_id,
+                        ))
+                    }
+                };
+
+                let result = extract_annotation(
+                    target,
+                    id,
+                    &dict,
+                    intent,
+                    &mut work,
+                    &mut uri_base_cache,
+                    &mut acroform_da_cache,
+                );
+                if source.exceeded.get() && start_index.is_some() && !annotations.is_empty() {
+                    next_index = Some(entry_index);
+                    source.clear_exceeded();
+                    break;
+                }
+                match result? {
+                    Step::Ok(Some(annotation)) => {
+                        let mark = budget.bytes.len();
+                        if !annotations.is_empty() {
+                            let _ = io::Write::write_all(&mut budget, b",");
+                        }
+                        let encoded = if budget.limit_exceeded {
+                            Ok(())
+                        } else {
+                            serde_json::to_writer(&mut budget, &annotation)
+                        };
+                        if budget.limit_exceeded {
+                            budget.bytes.truncate(mark);
+                            budget.limit_exceeded = false;
+                            // Never split a record, return an incomplete unpaged
+                            // response or issue a cursor that makes no progress.
+                            if start_index.is_none() || annotations.is_empty() {
+                                return Ok((
+                                    false,
+                                    Some(framed_static(prefix_len, UNSUPPORTED_BYTES)),
+                                    resolved_page_id,
+                                ));
+                            }
+                            next_index = Some(entry_index);
+                            break;
+                        }
+                        encoded?;
+                        annotations.push(annotation);
+                    }
+                    Step::Ok(None) => {}
+                    Step::Unsupported => {
+                        return Ok((
+                            false,
+                            Some(framed_static(prefix_len, UNSUPPORTED_BYTES)),
+                            resolved_page_id,
+                        ))
+                    }
+                }
+            }
+
+            if include_link_text && intent != AnnotationIntent::Print {
+                link_targets = collect_actionable_link_targets(&annotations);
+            }
+
+            let needs_link_text = if !link_targets.is_empty() && link_targets.len() <= MAX_LINK_TARGETS {
+                source.reset_budget(link_text_range_budget);
+                let loaded =
+                    target.load_viewer_page_link_text_metadata(resolved_page_id, &ancestors);
+                if loaded.is_ok() && !source.exceeded.get() {
+                    true
+                } else {
+                    source.clear_exceeded();
+                    false
+                }
             } else {
-                source.clear_exceeded();
-                None
-            }
-        } else {
-            None
+                false
+            };
+            Ok((needs_link_text, None, resolved_page_id))
+        })(&mut target);
+        if let Some(streams) = session_streams {
+            *streams = std::mem::take(&mut target.loader.object_streams);
         }
+        let (needs_link_text, early, pid) = body?;
+        resolved_page_id = pid;
+        (needs_link_text.then(|| target.into_parts()), early)
     };
+
+    if let Some(early) = early_return {
+        return Ok(early);
+    }
 
     let mut attached_captions = false;
     if let Some(parts) = link_text_parts {
         let targets: Vec<LinkTextTarget> = link_targets.iter().map(|(_, t)| t.clone()).collect();
         let pdf = SourcePdf::from_targeted_parts(parts, source, len);
-        if let Some(captions) = extract_link_captions(&pdf, resolved_page_id, &targets) {
+        if let Some(captions) =
+            extract_link_captions_with_font_cache(&pdf, resolved_page_id, &targets, doc_font_cache)
+        {
             if !source.exceeded.get() {
                 for ((annot_idx, _), caption) in link_targets.into_iter().zip(captions) {
                     if let Some(caption) = caption {
@@ -568,26 +794,35 @@ fn read_annotations_inner<S: ByteSource + ?Sized>(
         source.clear_exceeded();
     }
 
-    let mut payload = ViewerAnnotationsResponse {
-        kind: "annotations",
-        annotations,
-        next_index,
-    };
-    // Captions are optional. Preserve the exact batch selected above if the
-    // text pass would push it over the wire limit.
+    // Captions are optional. If captions were attached and fit in the wire
+    // limit, emit that directly; otherwise reuse the already-serialized
+    // non-caption buffer without a second serialization pass.
     if attached_captions {
-        let mut writer = BoundedPdfWriter::new(MAX_OUTPUT_JSON_BYTES);
+        let payload = ViewerAnnotationsResponse {
+            kind: "annotations",
+            annotations,
+            next_index,
+        };
+        let mut writer = BoundedPdfWriter::with_prefix_and_capacity(
+            MAX_OUTPUT_JSON_BYTES,
+            prefix_len,
+            budget.bytes.len().saturating_sub(prefix_len) + 256,
+        );
         let result = serde_json::to_writer(&mut writer, &payload);
-        if writer.limit_exceeded {
-            for annotation in &mut payload.annotations {
-                annotation.overlaid_text = None;
-                annotation.overlaid_text_clipped = None;
-            }
-        } else {
+        if !writer.limit_exceeded {
             result?;
+            return Ok(writer.bytes);
         }
     }
-    Ok(serde_json::to_value(&payload)?)
+
+    // Finish the already-serialized `budget.bytes` envelope in place.
+    let mut out = budget.bytes;
+    out.push(b']');
+    if let Some(next) = next_index {
+        let _ = io::Write::write_fmt(&mut out, format_args!(",\"nextIndex\":{next}"));
+    }
+    out.push(b'}');
+    Ok(out)
 }
 
 fn collect_actionable_link_targets(

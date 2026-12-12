@@ -10,14 +10,18 @@ use std::io::{self, Write};
 
 use super::ByteSource;
 
-/// Maximum total bytes retained across all cached spans.
+/// Maximum total bytes retained across all cached spans (default one-shot budget).
 pub(crate) const RANGE_CACHE_MAX_BYTES: usize = 256 * 1024;
-/// Maximum number of cached spans retained at once.
+/// Maximum number of cached spans retained at once (default one-shot budget).
 pub(crate) const RANGE_CACHE_MAX_SPANS: usize = 64;
 /// Largest single span admitted into the cache (matches `TAIL_BYTES` = 64 KiB
 /// so the terminal xref window is cached while multi-hundred-KiB image streams
 /// do not evict metadata).
 pub(crate) const RANGE_CACHE_MAX_SINGLE_SPAN_BYTES: usize = 64 * 1024;
+/// Session-scoped range-cache limits (2 MiB, zero speculative read-ahead).
+pub(crate) const SESSION_RANGE_CACHE_MAX_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const SESSION_RANGE_CACHE_MAX_SPANS: usize = 256;
+pub(crate) const SESSION_RANGE_CACHE_MAX_SINGLE_SPAN_BYTES: usize = 128 * 1024;
 /// Minimum interior cache hit worth splitting a host read into multiple calls.
 const READ_SPLIT_MIN_SAVINGS: usize = 8 * 1024;
 
@@ -33,45 +37,99 @@ impl CachedSpan {
     }
 }
 
-#[derive(Default)]
 struct RangeCache {
+    /// Spans kept sorted by `start` ascending for O(log S) lookup and
+    /// low-churn adjacent appending without speculative read-ahead.
     spans: Vec<CachedSpan>,
     total_bytes: usize,
     tick: u64,
+    max_bytes: usize,
+    max_spans: usize,
+    max_single_span_bytes: usize,
+}
+
+impl Default for RangeCache {
+    fn default() -> Self {
+        Self::with_limits(
+            RANGE_CACHE_MAX_BYTES,
+            RANGE_CACHE_MAX_SPANS,
+            RANGE_CACHE_MAX_SINGLE_SPAN_BYTES,
+        )
+    }
 }
 
 impl RangeCache {
+    fn with_limits(max_bytes: usize, max_spans: usize, max_single_span_bytes: usize) -> Self {
+        Self {
+            spans: Vec::new(),
+            total_bytes: 0,
+            tick: 0,
+            max_bytes,
+            max_spans,
+            max_single_span_bytes,
+        }
+    }
+
     fn next_tick(&mut self) -> u64 {
         self.tick = self.tick.wrapping_add(1);
         self.tick
     }
 
-    fn read_cached_prefix(&mut self, offset: u64, max_len: usize) -> Option<Vec<u8>> {
+    /// Finds the index of the span covering `cursor` that reaches the farthest.
+    fn best_span_covering(&self, cursor: u64) -> Option<usize> {
+        let upper = self.spans.partition_point(|span| span.start <= cursor);
+        let mut best: Option<(usize, u64)> = None;
+        for (idx, span) in self.spans[..upper].iter().enumerate() {
+            let end = span.end();
+            if end > cursor && best.is_none_or(|(_, best_end)| end > best_end) {
+                best = Some((idx, end));
+            }
+        }
+        best.map(|(idx, _)| idx)
+    }
+
+    fn with_cached_prefix<R>(
+        &mut self,
+        offset: u64,
+        max_len: usize,
+        f: impl FnOnce(&[u8]) -> R,
+    ) -> Option<R> {
         if max_len == 0 || self.spans.is_empty() {
             return None;
         }
-        let mut cursor = offset;
-        let mut out: Option<Vec<u8>> = None;
+        let first_idx = self.best_span_covering(offset)?;
         let tick = self.next_tick();
+        self.spans[first_idx].tick = tick;
+        let rel = (offset - self.spans[first_idx].start) as usize;
+        let first_take = (self.spans[first_idx].data.len() - rel).min(max_len);
+        let next_cursor = offset.saturating_add(first_take as u64);
 
-        while out.as_ref().map_or(0, Vec::len) < max_len {
-            let Some(span) = self
-                .spans
-                .iter_mut()
-                .filter(|span| span.start <= cursor && cursor < span.end())
-                .max_by_key(|span| span.end())
-            else {
+        // Zero-copy fast path: single span covers `max_len` or no adjacent span continues.
+        if first_take == max_len || self.best_span_covering(next_cursor).is_none() {
+            let slice = &self.spans[first_idx].data[rel..rel + first_take];
+            return Some(f(slice));
+        }
+
+        // Multi-span fallback: stitch adjacent cached spans into a temporary buffer.
+        let mut out = Vec::with_capacity(first_take.saturating_mul(2).min(max_len));
+        out.extend_from_slice(&self.spans[first_idx].data[rel..rel + first_take]);
+        let mut cursor = next_cursor;
+        while out.len() < max_len {
+            let Some(idx) = self.best_span_covering(cursor) else {
                 break;
             };
-            span.tick = tick;
-            let rel = (cursor - span.start) as usize;
-            let current_len = out.as_ref().map_or(0, Vec::len);
-            let take = (span.data.len() - rel).min(max_len - current_len);
-            let buf = out.get_or_insert_with(|| Vec::with_capacity(take));
-            buf.extend_from_slice(&span.data[rel..rel + take]);
+            self.spans[idx].tick = tick;
+            let span = &self.spans[idx];
+            let s_rel = (cursor - span.start) as usize;
+            let take = (span.data.len() - s_rel).min(max_len - out.len());
+            out.extend_from_slice(&span.data[s_rel..s_rel + take]);
             cursor = cursor.saturating_add(take as u64);
         }
-        out
+        Some(f(&out))
+    }
+
+    fn read_cached_prefix(&mut self, offset: u64, max_len: usize) -> Option<Vec<u8>> {
+        self.with_cached_prefix(offset, max_len, |slice| slice.to_vec())
     }
 
     /// Copies every cached byte overlapping `[offset, offset + buffer.len())`
@@ -89,11 +147,12 @@ impl RangeCache {
             return vec![(0, len)];
         }
 
+        let upper = self.spans.partition_point(|span| span.start < req_end);
         let tick = self.next_tick();
         let mut covered: Vec<(usize, usize)> = Vec::new();
-        for span in &mut self.spans {
+        for span in &mut self.spans[..upper] {
             let s_end = span.end();
-            if span.start >= req_end || s_end <= offset {
+            if s_end <= offset {
                 continue;
             }
             let overlap_start = span.start.max(offset);
@@ -132,7 +191,7 @@ impl RangeCache {
     }
 
     fn insert(&mut self, start: u64, bytes: &[u8]) {
-        if bytes.is_empty() || bytes.len() > RANGE_CACHE_MAX_SINGLE_SPAN_BYTES {
+        if bytes.is_empty() || bytes.len() > self.max_single_span_bytes {
             return;
         }
         let Some(end) = start.checked_add(bytes.len() as u64) else {
@@ -140,21 +199,19 @@ impl RangeCache {
         };
         let tick = self.next_tick();
 
-        // Check whether an existing span already covers `[start, end)`.
-        for span in &mut self.spans {
-            if span.start <= start && span.end() >= end {
-                span.tick = tick;
-                return;
-            }
-        }
-
-        // Collect overlapping or directly adjacent spans.
+        // Check whether an existing span already covers `[start, end)` and collect
+        // overlapping/adjacent span indices (only spans with `span.start <= end`).
+        let upper = self.spans.partition_point(|span| span.start <= end);
         let mut merged_start = start;
         let mut merged_end = end;
         let mut overlapping_indices = Vec::new();
-        for (idx, span) in self.spans.iter().enumerate() {
+        for (idx, span) in self.spans[..upper].iter_mut().enumerate() {
             let s_end = span.end();
-            if span.start <= end && s_end >= start {
+            if span.start <= start && s_end >= end {
+                span.tick = tick;
+                return;
+            }
+            if s_end >= start {
                 overlapping_indices.push(idx);
                 merged_start = merged_start.min(span.start);
                 merged_end = merged_end.max(s_end);
@@ -163,7 +220,23 @@ impl RangeCache {
 
         let merged_len =
             usize::try_from(merged_end.saturating_sub(merged_start)).unwrap_or(usize::MAX);
-        if !overlapping_indices.is_empty() && merged_len <= RANGE_CACHE_MAX_SINGLE_SPAN_BYTES {
+        if overlapping_indices.len() == 1
+            && merged_len <= self.max_single_span_bytes
+            && self.spans[overlapping_indices[0]].start <= start
+        {
+            // Fast path: extend the single preceding/overlapping span in place
+            // without reallocating and copying its existing prefix every time.
+            let idx = overlapping_indices[0];
+            let span = &mut self.spans[idx];
+            let old_end = span.end();
+            let append_from = (old_end - start) as usize;
+            if append_from < bytes.len() {
+                let tail = &bytes[append_from..];
+                span.data.extend_from_slice(tail);
+                self.total_bytes += tail.len();
+            }
+            span.tick = tick;
+        } else if !overlapping_indices.is_empty() && merged_len <= self.max_single_span_bytes {
             let mut combined = vec![0u8; merged_len];
             for &idx in &overlapping_indices {
                 let span = &self.spans[idx];
@@ -174,38 +247,43 @@ impl RangeCache {
             combined[new_dst..new_dst + bytes.len()].copy_from_slice(bytes);
 
             for &idx in overlapping_indices.iter().rev() {
-                let removed = self.spans.swap_remove(idx);
+                let removed = self.spans.remove(idx);
                 self.total_bytes -= removed.data.len();
             }
             self.total_bytes += combined.len();
-            self.spans.push(CachedSpan {
-                start: merged_start,
-                data: combined,
-                tick,
-            });
+            let pos = self.spans.partition_point(|span| span.start < merged_start);
+            self.spans.insert(
+                pos,
+                CachedSpan {
+                    start: merged_start,
+                    data: combined,
+                    tick,
+                },
+            );
         } else {
             if !overlapping_indices.is_empty() {
                 // Remove spans strictly covered by the new span so we don't
-                // retain redundant duplicates when a merge exceeds the 64 KiB cap.
-                let mut idx = 0;
-                while idx < self.spans.len() {
+                // retain redundant duplicates when a merge exceeds the single-span cap.
+                for &idx in overlapping_indices.iter().rev() {
                     if self.spans[idx].start >= start && self.spans[idx].end() <= end {
-                        let removed = self.spans.swap_remove(idx);
+                        let removed = self.spans.remove(idx);
                         self.total_bytes -= removed.data.len();
-                    } else {
-                        idx += 1;
                     }
                 }
             }
             self.total_bytes += bytes.len();
-            self.spans.push(CachedSpan {
-                start,
-                data: bytes.to_vec(),
-                tick,
-            });
+            let pos = self.spans.partition_point(|span| span.start < start);
+            self.spans.insert(
+                pos,
+                CachedSpan {
+                    start,
+                    data: bytes.to_vec(),
+                    tick,
+                },
+            );
         }
 
-        while (self.total_bytes > RANGE_CACHE_MAX_BYTES || self.spans.len() > RANGE_CACHE_MAX_SPANS)
+        while (self.total_bytes > self.max_bytes || self.spans.len() > self.max_spans)
             && self.spans.len() > 1
         {
             if let Some((evict_idx, _)) = self
@@ -214,7 +292,7 @@ impl RangeCache {
                 .enumerate()
                 .min_by_key(|(_, span)| span.tick)
             {
-                let removed = self.spans.swap_remove(evict_idx);
+                let removed = self.spans.remove(evict_idx);
                 self.total_bytes -= removed.data.len();
             } else {
                 break;
@@ -223,7 +301,7 @@ impl RangeCache {
     }
 }
 
-/// Request-scoped range-caching wrapper around any immutable [`ByteSource`].
+/// Request-scoped or session-scoped range-caching wrapper around any immutable [`ByteSource`].
 pub(crate) struct RangeCacheSource<S> {
     inner: S,
     cache: RefCell<RangeCache>,
@@ -234,6 +312,17 @@ impl<S> RangeCacheSource<S> {
         Self {
             inner,
             cache: RefCell::new(RangeCache::default()),
+        }
+    }
+
+    pub(crate) fn for_session(inner: S) -> Self {
+        Self {
+            inner,
+            cache: RefCell::new(RangeCache::with_limits(
+                SESSION_RANGE_CACHE_MAX_BYTES,
+                SESSION_RANGE_CACHE_MAX_SPANS,
+                SESSION_RANGE_CACHE_MAX_SINGLE_SPAN_BYTES,
+            )),
         }
     }
 
@@ -265,7 +354,7 @@ impl<S: ByteSource> ByteSource for RangeCacheSource<S> {
                 gaps.push((start, end));
             }
         }
-        let cacheable = buffer.len() <= RANGE_CACHE_MAX_SINGLE_SPAN_BYTES;
+        let cacheable = buffer.len() <= self.cache.borrow().max_single_span_bytes;
         for (start, end) in gaps {
             let slice = &mut buffer[start..end];
             self.inner.read_at(offset + start as u64, slice)?;
@@ -280,12 +369,12 @@ impl<S: ByteSource> ByteSource for RangeCacheSource<S> {
         if len == 0 {
             return Ok(());
         }
-        let max_prefix = usize::try_from(len)
-            .unwrap_or(usize::MAX)
-            .min(RANGE_CACHE_MAX_BYTES);
-        if let Some(prefix) = self.cached_prefix(offset, max_prefix) {
-            output.write_all(&prefix)?;
-            let consumed = prefix.len() as u64;
+        let max_bytes = self.cache.borrow().max_bytes;
+        let max_prefix = usize::try_from(len).unwrap_or(usize::MAX).min(max_bytes);
+        if let Some(write_res) = self.with_cached_prefix(offset, max_prefix, |prefix| {
+            output.write_all(prefix).map(|()| prefix.len() as u64)
+        }) {
+            let consumed = write_res?;
             if consumed == len {
                 return Ok(());
             }
@@ -298,5 +387,16 @@ impl<S: ByteSource> ByteSource for RangeCacheSource<S> {
 
     fn cached_prefix(&self, offset: u64, max_len: usize) -> Option<Vec<u8>> {
         self.cache.borrow_mut().read_cached_prefix(offset, max_len)
+    }
+
+    fn with_cached_prefix<R>(
+        &self,
+        offset: u64,
+        max_len: usize,
+        f: impl FnOnce(&[u8]) -> R,
+    ) -> Option<R> {
+        self.cache
+            .borrow_mut()
+            .with_cached_prefix(offset, max_len, f)
     }
 }

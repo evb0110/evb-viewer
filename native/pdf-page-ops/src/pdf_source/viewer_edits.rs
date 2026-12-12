@@ -194,8 +194,18 @@ pub(super) struct PendingImport {
     pub(super) ap_stream_id: ObjectId,
 }
 
+struct PreparedWriterDocument {
+    bytes: Vec<u8>,
+    base: u64,
+    version: String,
+    index: XrefIndex,
+    parts: TargetedParts,
+    alias_map: HashMap<ObjectId, Option<ObjectId>>,
+    forbidden_ids: HashSet<ObjectId>,
+}
+
 pub(super) struct PreparedSliceEdits {
-    decoded_documents: Vec<Vec<u8>>,
+    writer_docs: Vec<Option<PreparedWriterDocument>>,
     pub(super) by_id: HashMap<String, SourceEntryKind>,
     pub(super) required_source_count: usize,
     pub(super) appends: Vec<AppendEntry>,
@@ -230,7 +240,7 @@ fn slice_too_large(max_bytes: usize) -> Box<dyn Error> {
     )
 }
 
-pub(super) fn prepare_slice_edits(edits: &SliceEdits) -> Result<PreparedSliceEdits> {
+pub(super) fn prepare_slice_edits(edits: &mut SliceEdits) -> Result<PreparedSliceEdits> {
     if edits.documents.len() > MAX_EDIT_DOCUMENTS {
         return Err(edit_too_large(
             "Viewer edit appearance document count exceeds its limit",
@@ -274,17 +284,22 @@ pub(super) fn prepare_slice_edits(edits: &SliceEdits) -> Result<PreparedSliceEdi
     }
 
     let max_doc_base64_bytes = MAX_EDIT_DOCUMENT_BYTES.div_ceil(3) * 4;
-    let mut decoded_documents = Vec::with_capacity(edits.documents.len());
+    let doc_count = edits.documents.len();
+    let mut decoded_documents = Vec::with_capacity(doc_count);
     let mut aggregate_bytes = 0usize;
-    for encoded in &edits.documents {
+    // Drain base64 strings as they decode so we never retain both base64 and
+    // decoded PDF bytes simultaneously, while preserving aggregate size checks
+    // before parsing any individual document.
+    for encoded in edits.documents.drain(..) {
         if encoded.len() > max_doc_base64_bytes {
             return Err(edit_too_large(
                 "Viewer edit appearance document exceeds the 16 MiB ceiling",
             ));
         }
         let decoded = base64::engine::general_purpose::STANDARD
-            .decode(encoded)
+            .decode(&encoded)
             .map_err(|_| invalid_edit("Invalid base64 in viewer edit appearance document"))?;
+        drop(encoded);
         if decoded.len() > MAX_EDIT_DOCUMENT_BYTES {
             return Err(edit_too_large(
                 "Viewer edit appearance document exceeds the 16 MiB ceiling",
@@ -301,27 +316,35 @@ pub(super) fn prepare_slice_edits(edits: &SliceEdits) -> Result<PreparedSliceEdi
         decoded_documents.push(decoded);
     }
 
+    // Validate and keep each referenced parsed writer document once so
+    // `apply_prepared_edits` never double-parses it.
+    let mut writer_docs = Vec::with_capacity(doc_count);
     let mut validated: HashMap<(usize, usize), ValidatedWriterAnnotation> = HashMap::new();
-    for (doc_idx, doc_bytes) in decoded_documents.iter().enumerate() {
-        let empty = HashSet::new();
-        let indices = referenced_by_doc.get(&doc_idx).unwrap_or(&empty);
-        let validated_doc = validate_writer_document(doc_bytes, indices)?;
+    let empty_indices = HashSet::new();
+    for (doc_idx, decoded) in decoded_documents.drain(..).enumerate() {
+        let indices = referenced_by_doc.get(&doc_idx).unwrap_or(&empty_indices);
+        let (validated_doc, prepared_doc) = validate_writer_document(decoded, indices)?;
         for (annot_idx, info) in validated_doc {
             validated.insert((doc_idx, annot_idx), info);
         }
+        writer_docs.push(if indices.is_empty() {
+            None
+        } else {
+            Some(prepared_doc)
+        });
     }
 
     let mut by_id = HashMap::with_capacity(edits.entries.len());
     let mut appends = Vec::new();
     let mut required_source_count = 0usize;
-    for entry in &edits.entries {
+    for entry in edits.entries.drain(..) {
         match entry {
             SliceEditEntry::Retain { id } => {
-                by_id.insert(id.clone(), SourceEntryKind::Retain);
+                by_id.insert(id, SourceEntryKind::Retain);
                 required_source_count += 1;
             }
             SliceEditEntry::Delete { id } => {
-                by_id.insert(id.clone(), SourceEntryKind::Delete);
+                by_id.insert(id, SourceEntryKind::Delete);
                 required_source_count += 1;
             }
             SliceEditEntry::Replace {
@@ -329,11 +352,11 @@ pub(super) fn prepare_slice_edits(edits: &SliceEdits) -> Result<PreparedSliceEdi
                 appearance_document,
                 appearance_index,
             } => {
-                let info = validated[&(*appearance_document, *appearance_index)];
+                let info = validated[&(appearance_document, appearance_index)];
                 by_id.insert(
-                    id.clone(),
+                    id,
                     SourceEntryKind::Replace {
-                        appearance_document: *appearance_document,
+                        appearance_document,
                         rect: info.rect,
                         ap_stream_id: info.ap_stream_id,
                     },
@@ -345,11 +368,11 @@ pub(super) fn prepare_slice_edits(edits: &SliceEdits) -> Result<PreparedSliceEdi
                 appearance_document,
                 appearance_index,
             } => {
-                let info = validated[&(*appearance_document, *appearance_index)];
+                let info = validated[&(appearance_document, appearance_index)];
                 by_id.insert(id.clone(), SourceEntryKind::Append);
                 appends.push(AppendEntry {
-                    id: id.clone(),
-                    appearance_document: *appearance_document,
+                    id,
+                    appearance_document,
                     rect: info.rect,
                     flags: info.flags,
                     ap_stream_id: info.ap_stream_id,
@@ -359,7 +382,7 @@ pub(super) fn prepare_slice_edits(edits: &SliceEdits) -> Result<PreparedSliceEdi
     }
 
     Ok(PreparedSliceEdits {
-        decoded_documents,
+        writer_docs,
         by_id,
         required_source_count,
         appends,
@@ -472,131 +495,169 @@ fn open_writer_document<'r, 'a>(
 }
 
 fn validate_writer_document(
-    doc_bytes: &[u8],
+    doc_bytes: Vec<u8>,
     referenced_indices: &HashSet<usize>,
-) -> Result<HashMap<usize, ValidatedWriterAnnotation>> {
-    let (reader, index) = viewer_index(doc_bytes, doc_bytes.len() as u64, ObjectHeaders::Standard)?;
-    let mut doc = open_writer_document(&reader, &index)?;
-    let mut results = HashMap::with_capacity(referenced_indices.len());
+) -> Result<(
+    HashMap<usize, ValidatedWriterAnnotation>,
+    PreparedWriterDocument,
+)> {
+    let (base, version, index, results, parts, alias_map, forbidden_ids) = {
+        let bytes = doc_bytes.as_slice();
+        let (reader, index) = viewer_index(bytes, bytes.len() as u64, ObjectHeaders::Standard)?;
+        let base = reader.base;
+        let version = reader.version.clone();
+        let mut doc = open_writer_document(&reader, &index)?;
+        let mut results = HashMap::with_capacity(referenced_indices.len());
 
-    let mut sorted_indices: Vec<usize> = referenced_indices.iter().copied().collect();
-    sorted_indices.sort_unstable();
+        let mut sorted_indices: Vec<usize> = referenced_indices.iter().copied().collect();
+        sorted_indices.sort_unstable();
 
-    for annot_idx in sorted_indices {
-        let entry = doc
-            .annots
-            .get(annot_idx)
-            .cloned()
-            .ok_or_else(|| invalid_edit("Viewer edit appearance index is out of bounds"))?;
-        let mut annot_forbidden = doc.forbidden_ids.clone();
-        if let Object::Reference(annot_ref) = entry {
-            annot_forbidden.remove(&annot_ref);
-        }
-        let Some(Object::Dictionary(annot_dict)) =
-            resolve_object_strict(&mut doc.target, entry, &mut doc.alias_map, &annot_forbidden)?
-        else {
-            return Err(invalid_edit(
-                "Viewer edit appearance entry is not an annotation dictionary",
-            ));
-        };
+        for annot_idx in sorted_indices {
+            let entry = doc
+                .annots
+                .get(annot_idx)
+                .cloned()
+                .ok_or_else(|| invalid_edit("Viewer edit appearance index is out of bounds"))?;
+            let mut annot_forbidden = doc.forbidden_ids.clone();
+            if let Object::Reference(annot_ref) = entry {
+                annot_forbidden.remove(&annot_ref);
+            }
+            let Some(Object::Dictionary(annot_dict)) = resolve_object_strict(
+                &mut doc.target,
+                entry,
+                &mut doc.alias_map,
+                &annot_forbidden,
+            )?
+            else {
+                return Err(invalid_edit(
+                    "Viewer edit appearance entry is not an annotation dictionary",
+                ));
+            };
 
-        doc.target
-            .load_dict_keys_shallow(&annot_dict, &[b"Subtype", b"F"])?;
-        let subtype = annot_dict
-            .get(b"Subtype")
-            .ok()
-            .and_then(|value| doc.target.document.resolved(value).ok())
-            .and_then(|value| value.as_name().ok());
-        if subtype != Some(b"FreeText") {
-            return Err(invalid_edit(
-                "Viewer edit appearance entry must be a FreeText annotation",
-            ));
-        }
+            doc.target
+                .load_dict_keys_shallow(&annot_dict, &[b"Subtype", b"F"])?;
+            let subtype = annot_dict
+                .get(b"Subtype")
+                .ok()
+                .and_then(|value| doc.target.document.resolved(value).ok())
+                .and_then(|value| value.as_name().ok());
+            if subtype != Some(b"FreeText") {
+                return Err(invalid_edit(
+                    "Viewer edit appearance entry must be a FreeText annotation",
+                ));
+            }
 
-        let rect_raw = annot_dict
-            .get(b"Rect")
-            .cloned()
-            .map_err(|_| invalid_edit("Viewer edit FreeText appearance is missing /Rect"))?;
-        preload_shallow_array_refs(
-            &mut doc.target,
-            &rect_raw,
-            &mut doc.alias_map,
-            &doc.forbidden_ids,
-        )?;
-        let rect = read_normalized_rect(&doc.target.document, &rect_raw)?
-            .filter(|rect| {
-                rect.x1.is_finite()
-                    && rect.y1.is_finite()
-                    && rect.x2.is_finite()
-                    && rect.y2.is_finite()
-                    && rect.width() > 0.0
-                    && rect.height() > 0.0
-            })
-            .ok_or_else(|| invalid_edit("Viewer edit FreeText appearance has invalid /Rect"))?;
+            let rect_raw = annot_dict
+                .get(b"Rect")
+                .cloned()
+                .map_err(|_| invalid_edit("Viewer edit FreeText appearance is missing /Rect"))?;
+            preload_shallow_array_refs(
+                &mut doc.target,
+                &rect_raw,
+                &mut doc.alias_map,
+                &doc.forbidden_ids,
+            )?;
+            let rect = read_normalized_rect(&doc.target.document, &rect_raw)?
+                .filter(|rect| {
+                    rect.x1.is_finite()
+                        && rect.y1.is_finite()
+                        && rect.x2.is_finite()
+                        && rect.y2.is_finite()
+                        && rect.width() > 0.0
+                        && rect.height() > 0.0
+                })
+                .ok_or_else(|| invalid_edit("Viewer edit FreeText appearance has invalid /Rect"))?;
 
-        let flags = annotation_print_flags(&doc.target.document, &annot_dict);
+            let flags = annotation_print_flags(&doc.target.document, &annot_dict);
 
-        let ap_raw = annot_dict
-            .get(b"AP")
-            .cloned()
-            .map_err(|_| invalid_edit("Viewer edit FreeText appearance is missing /AP"))?;
-        let Some(Object::Dictionary(ap_dict)) = resolve_object_strict(
-            &mut doc.target,
-            ap_raw,
-            &mut doc.alias_map,
-            &doc.forbidden_ids,
-        )?
-        else {
-            return Err(invalid_edit(
-                "Viewer edit FreeText appearance /AP must be a dictionary",
-            ));
-        };
-        let normal_raw = ap_dict
-            .get(b"N")
-            .cloned()
-            .map_err(|_| invalid_edit("Viewer edit FreeText appearance is missing /AP /N"))?;
-        let Object::Reference(raw_ap_id) = normal_raw else {
-            return Err(invalid_edit(
-                "Viewer edit FreeText appearance /AP /N must be an indirect Form XObject stream",
-            ));
-        };
-        let ap_stream_id = resolve_alias_strict(
-            &mut doc.target,
-            raw_ap_id,
-            &mut doc.alias_map,
-            &doc.forbidden_ids,
-        )?
-        .ok_or_else(|| {
-            invalid_edit("Viewer edit FreeText appearance /AP /N stream is missing or forbidden")
-        })?;
-        if !matches!(
-            doc.target.document.objects.get(&ap_stream_id),
-            Some(Object::Stream(_))
-        ) {
-            return Err(invalid_edit(
-                "Viewer edit FreeText appearance /AP /N must resolve to a Form XObject stream",
-            ));
-        }
+            let ap_raw = annot_dict
+                .get(b"AP")
+                .cloned()
+                .map_err(|_| invalid_edit("Viewer edit FreeText appearance is missing /AP"))?;
+            let Some(Object::Dictionary(ap_dict)) = resolve_object_strict(
+                &mut doc.target,
+                ap_raw,
+                &mut doc.alias_map,
+                &doc.forbidden_ids,
+            )?
+            else {
+                return Err(invalid_edit(
+                    "Viewer edit FreeText appearance /AP must be a dictionary",
+                ));
+            };
+            let normal_raw = ap_dict
+                .get(b"N")
+                .cloned()
+                .map_err(|_| invalid_edit("Viewer edit FreeText appearance is missing /AP /N"))?;
+            let Object::Reference(raw_ap_id) = normal_raw else {
+                return Err(invalid_edit(
+                    "Viewer edit FreeText appearance /AP /N must be an indirect Form XObject stream",
+                ));
+            };
+            let ap_stream_id = resolve_alias_strict(
+                &mut doc.target,
+                raw_ap_id,
+                &mut doc.alias_map,
+                &doc.forbidden_ids,
+            )?
+            .ok_or_else(|| {
+                invalid_edit(
+                    "Viewer edit FreeText appearance /AP /N stream is missing or forbidden",
+                )
+            })?;
+            if !matches!(
+                doc.target.document.objects.get(&ap_stream_id),
+                Some(Object::Stream(_))
+            ) {
+                return Err(invalid_edit(
+                    "Viewer edit FreeText appearance /AP /N must resolve to a Form XObject stream",
+                ));
+            }
 
-        validate_writer_ap_stream_header(
-            &mut doc.target,
-            ap_stream_id,
-            doc_bytes.len() as u64,
-            &mut doc.alias_map,
-            &doc.forbidden_ids,
-        )?;
-
-        results.insert(
-            annot_idx,
-            ValidatedWriterAnnotation {
-                rect,
-                flags,
+            validate_writer_ap_stream_header(
+                &mut doc.target,
                 ap_stream_id,
-            },
-        );
-    }
+                bytes.len() as u64,
+                &mut doc.alias_map,
+                &doc.forbidden_ids,
+            )?;
 
-    Ok(results)
+            results.insert(
+                annot_idx,
+                ValidatedWriterAnnotation {
+                    rect,
+                    flags,
+                    ap_stream_id,
+                },
+            );
+        }
+
+        let parts = doc.target.into_parts();
+        let alias_map = doc.alias_map;
+        let forbidden_ids = doc.forbidden_ids;
+        (
+            base,
+            version,
+            index,
+            results,
+            parts,
+            alias_map,
+            forbidden_ids,
+        )
+    };
+
+    Ok((
+        results,
+        PreparedWriterDocument {
+            bytes: doc_bytes,
+            base,
+            version,
+            index,
+            parts,
+            alias_map,
+            forbidden_ids,
+        },
+    ))
 }
 
 fn validate_writer_ap_stream_header(
@@ -672,7 +733,7 @@ fn validate_writer_ap_stream_header(
 }
 
 pub(super) fn apply_prepared_edits(
-    prepared: &PreparedSliceEdits,
+    prepared: &mut PreparedSliceEdits,
     slice_doc: &mut Document,
     page_id: ObjectId,
     max_bytes: usize,
@@ -694,10 +755,34 @@ pub(super) fn apply_prepared_edits(
         Vec::with_capacity(prepared.pending_imports.len());
 
     for (doc_idx, entries) in by_doc {
-        let doc_bytes = prepared.decoded_documents[doc_idx].as_slice();
-        let (reader, index) =
-            viewer_index(doc_bytes, doc_bytes.len() as u64, ObjectHeaders::Standard)?;
-        let mut writer_doc = open_writer_document(&reader, &index)?;
+        let Some(mut prepared_doc) = prepared.writer_docs.get_mut(doc_idx).and_then(Option::take)
+        else {
+            return Err(invalid_edit(
+                "Viewer edit appearance document was not prepared for import",
+            ));
+        };
+        let doc_bytes = prepared_doc.bytes.as_slice();
+        let reader = Reader {
+            bytes: doc_bytes,
+            len: doc_bytes.len() as u64,
+            base: prepared_doc.base,
+            version: prepared_doc.version,
+            strict: false,
+            conformance: false,
+            track_reals: false,
+            object_headers: ObjectHeaders::Standard,
+        };
+        let mut target = TargetedLoader::new(&reader, &prepared_doc.index);
+        target.document = prepared_doc.parts.document;
+        target.loader.streams = prepared_doc.parts.streams;
+        target.loader.reals = prepared_doc.parts.reals;
+        target.loader.values = prepared_doc.parts.xref_budget.values;
+        let mut writer_doc = OpenedWriterDoc {
+            target,
+            alias_map: std::mem::take(&mut prepared_doc.alias_map),
+            forbidden_ids: std::mem::take(&mut prepared_doc.forbidden_ids),
+            annots: Vec::new(),
+        };
 
         let mut pending: Vec<(ObjectId, VisitKind)> = Vec::new();
         for &(_, ap_stream_id) in &entries {

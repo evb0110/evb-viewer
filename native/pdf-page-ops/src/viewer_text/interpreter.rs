@@ -2,12 +2,12 @@
 //! content tracking, and PDF.js-compatible chunk/whitespace/EOL assembly.
 
 use std::collections::{BTreeMap, HashMap};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use lopdf::{content::Operation, Dictionary, Document, Object, ObjectId, Stream};
 
 use super::annotations::{resolve_appearance_resources, AnnotationAppearance};
-use super::fonts::{FontCache, ResolvedFont};
+use super::fonts::{DocumentFontCache, FontCache, ResolvedFont};
 use super::intersector::LinkTextIntersector;
 use super::pdf_helpers::{
     normalize_zero, object_to_finite_f64, parse_content_strict, read_and_decode_stream,
@@ -41,7 +41,7 @@ struct TextState {
     text_rise: f64,
     rendering_mode: i64,
     font_key: Option<Vec<u8>>,
-    font: Option<Rc<ResolvedFont>>,
+    font: Option<Arc<ResolvedFont>>,
 }
 
 impl TextState {
@@ -177,8 +177,9 @@ pub(super) fn extract_text<S: ByteSource>(
     annotation_appearances: &[AnnotationAppearance<'_>],
     context: ExtractionContext<'_>,
     intersector: Option<&mut LinkTextIntersector>,
+    doc_font_cache: Option<&mut DocumentFontCache>,
 ) -> Result<PdfTextContent, Decline> {
-    let mut engine = TextExtractor::new(pdf, context, intersector);
+    let mut engine = TextExtractor::new(pdf, context, intersector, doc_font_cache);
     engine.run_root(operations, resources, annotation_appearances)
 }
 
@@ -192,7 +193,7 @@ enum TextEnd {
     Omission,
 }
 
-struct TextExtractor<'a, 'b, S: ByteSource> {
+struct TextExtractor<'a, 'b, 'c, S: ByteSource> {
     pdf: &'a SourcePdf<S>,
     options: &'a TextOptions,
     view_box: [f64; 4],
@@ -204,7 +205,7 @@ struct TextExtractor<'a, 'b, S: ByteSource> {
     glyphs_left: usize,
     visited_forms: usize,
     form_path: Vec<ObjectId>,
-    fonts: FontCache,
+    fonts: FontCache<'c>,
     items: Vec<PdfTextContentEntry>,
     output_bytes: usize,
     styles: BTreeMap<String, PdfTextStyle>,
@@ -215,11 +216,12 @@ struct TextExtractor<'a, 'b, S: ByteSource> {
     intersector: Option<&'b mut LinkTextIntersector>,
 }
 
-impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
+impl<'a, 'b, 'c, S: ByteSource> TextExtractor<'a, 'b, 'c, S> {
     fn new(
         pdf: &'a SourcePdf<S>,
         context: ExtractionContext<'a>,
         intersector: Option<&'b mut LinkTextIntersector>,
+        doc_font_cache: Option<&'c mut DocumentFontCache>,
     ) -> Self {
         let glyphs_left = context.limits.max_glyphs;
         let max_total_cmap_bytes = context.limits.max_total_cmap_bytes;
@@ -238,6 +240,7 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
             fonts: FontCache::new(
                 max_total_cmap_bytes,
                 context.options.apply_actual_text || context.options.omit_unmapped_text,
+                doc_font_cache,
             ),
             items: Vec::new(),
             output_bytes: 0,
@@ -321,7 +324,7 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
                     } else {
                         " ".to_string()
                     },
-                    dir: "ltr".to_string(),
+                    dir: "ltr",
                     transform: item.transform,
                     width: 0.0,
                     height: 0.0,
@@ -379,7 +382,7 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
         let mut current_snapshot: Option<ActiveTextSnapshot> = None;
         let mut two_last_chars = [' ', ' '];
         let mut two_last_chars_pos = 0usize;
-        let mut scoped_font_cache: HashMap<Vec<u8>, Rc<ResolvedFont>> = HashMap::new();
+        let mut scoped_font_cache: HashMap<Vec<u8>, Arc<ResolvedFont>> = HashMap::new();
 
         for operation in operations {
             self.operations_executed += 1;
@@ -578,7 +581,6 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
                                 let num =
                                     object_to_finite_f64(item).ok_or(Decline::MalformedOperator)?;
                                 if num != 0.0 {
-                                    let run = std::mem::take(&mut buf);
                                     self.build_text_content_item(
                                         &mut state,
                                         &mut current_snapshot,
@@ -589,9 +591,10 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
                                             &mut parent_actual_text,
                                             &mut actual_text_stack,
                                         ),
-                                        &run,
+                                        &buf,
                                         num * space_factor,
                                     )?;
+                                    buf.clear();
                                 }
                             }
                             _ => return Err(Decline::MalformedOperator),
@@ -949,19 +952,19 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
         &mut self,
         state: &mut TextState,
         resources: &LoadedResources,
-        scoped_cache: &mut HashMap<Vec<u8>, Rc<ResolvedFont>>,
+        scoped_cache: &mut HashMap<Vec<u8>, Arc<ResolvedFont>>,
     ) -> Result<(), Decline> {
         if state.font.is_some() {
             return Ok(());
         }
         let key = state.font_key.as_ref().ok_or(Decline::ShowWithoutFont)?;
         if let Some(cached) = scoped_cache.get(key) {
-            state.font = Some(Rc::clone(cached));
+            state.font = Some(Arc::clone(cached));
             return Ok(());
         }
         let font_obj = resources.fonts.get(key).ok_or(Decline::UnsupportedFont)?;
         let resolved = self.fonts.resolve(self.pdf, font_obj)?;
-        scoped_cache.insert(key.clone(), Rc::clone(&resolved));
+        scoped_cache.insert(key.clone(), Arc::clone(&resolved));
         state.font = Some(resolved);
         Ok(())
     }
@@ -978,7 +981,7 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
         raw_bytes: &[u8],
         extra_spacing: f64,
     ) -> Result<(), Decline> {
-        let font = Rc::clone(state.font.as_ref().ok_or(Decline::ShowWithoutFont)?);
+        let font = Arc::clone(state.font.as_ref().ok_or(Decline::ShowWithoutFont)?);
         let vertical = font.is_vertical();
         let needs_font_flush = match current_snapshot.as_ref() {
             None => true,
@@ -1140,8 +1143,11 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
         let count = glyphs.len();
         for (i, glyph) in glyphs.into_iter().enumerate() {
             let omitted = glyph.text.is_none();
-            let glyph_unicode = glyph.text.unwrap_or_default();
-            let category = classify_glyph_text(&glyph_unicode);
+            let glyph_unicode: &str = match &glyph.text {
+                Some(text) => text.as_ref(),
+                None => "",
+            };
+            let category = classify_glyph_text(glyph_unicode);
             if category.is_invisible_format_mark {
                 continue;
             }
@@ -1234,14 +1240,14 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
                 };
                 let mid_x = 0.5 * (before.e + after.e);
                 let mid_y = 0.5 * (before.f + after.f);
-                intersector.add_glyph(mid_x, mid_y, &glyph_unicode)?;
+                intersector.add_glyph(mid_x, mid_y, glyph_unicode)?;
                 chunk.has_content = true;
             } else {
                 if pending_space {
                     chunk.str_buf.push_space();
                 }
                 chunk.str_buf.push_glyph(
-                    &glyph_unicode,
+                    glyph_unicode,
                     self.options.disable_normalization,
                     glyph.from_encoding,
                 );
@@ -1594,7 +1600,7 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
             let font_name = state.font.as_ref().map(|f| f.style_name.clone());
             self.push_entry(PdfTextContentEntry::Item(PdfTextItem {
                 str: String::new(),
-                dir: "ltr".to_string(),
+                dir: "ltr",
                 transform: trm.as_array(),
                 width: 0.0,
                 height: 0.0,
@@ -1619,7 +1625,7 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
         }
         self.push_entry(PdfTextContentEntry::Item(PdfTextItem {
             str: " ".to_string(),
-            dir: "ltr".to_string(),
+            dir: "ltr",
             transform: transform.as_array(),
             width: normalize_zero(width.abs()),
             height: normalize_zero(height.abs()),
@@ -1646,10 +1652,10 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
             return Ok(());
         }
         let text = std::mem::take(&mut chunk.str_buf);
-        let (final_str, dir) = run_bidi_transform(&text, chunk.is_actual_text, chunk.vertical);
+        let (final_str, dir) = run_bidi_transform(text, chunk.is_actual_text, chunk.vertical);
         let item = PdfTextItem {
             str: final_str,
-            dir: dir.to_string(),
+            dir,
             transform: chunk.transform.as_array(),
             width: normalize_zero(chunk.total_width.abs()),
             height: normalize_zero(chunk.total_height.abs()),

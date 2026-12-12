@@ -132,6 +132,12 @@ pub extern "C" fn evb_pdf_page_ops_error_len() -> usize {
     LAST_ERROR.with(|slot| slot.borrow().len())
 }
 
+#[cfg_attr(target_family = "wasm", no_mangle)]
+#[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
+pub extern "C" fn evb_pdf_page_ops_clear_output() {
+    LAST_OUTPUT.with(|slot| *slot.borrow_mut() = Vec::new());
+}
+
 #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 fn clear_last_result() {
     LAST_OUTPUT.with(|slot| *slot.borrow_mut() = Vec::new());
@@ -1608,5 +1614,17 @@ mod text_box_appearance_tests {
                 .content
         );
         assert!(super::tests::save(&current_bytes, &payload, None).is_err());
+    }
+
+    #[test]
+    fn clear_output_releases_last_output_buffer() {
+        LAST_OUTPUT.with(|slot| *slot.borrow_mut() = vec![0xAB; 4096]);
+        LAST_OUTPUT.with(|slot| assert_eq!(slot.borrow().len(), 4096));
+        evb_pdf_page_ops_clear_output();
+        LAST_OUTPUT.with(|slot| {
+            let buf = slot.borrow();
+            assert!(buf.is_empty());
+            assert_eq!(buf.capacity(), 0);
+        });
     }
 }

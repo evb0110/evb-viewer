@@ -1,6 +1,7 @@
 import {runDesktopPageOpsWasm, type TRunDesktopPageOps} from '@electron/native-tools/pdfPageOpsWorkerClient';
 import type {IJobBrokerRunContext, TTerminationProofSink} from '@electron/resources/jobBroker';
 import {
+    createPdfPageSizeStore as createCorePdfPageSizeStore,
     PdfPageSizeStore,
     readPdfPageSizeChunks as readCorePdfPageSizeChunks,
     type IPdfPageSize,
@@ -77,14 +78,12 @@ export function createPdfPageSizeStore(pdfPath: string, options: IReadPdfPageSiz
     } = options;
     const baseRunPageOps = runPageOps ?? runDesktopPageOpsWasm;
     if (resolveCallerContext === undefined) {
-        return new PdfPageSizeStore(() =>
-            readCorePdfPageSizeChunks(pdfPath, {
-                ...coreOptions,
-                ...(initialSignal === undefined ? {} : {signal: initialSignal}),
-                log: options.log ?? (() => undefined),
-                runPageOps: bindPageOpsRunContext(baseRunPageOps, initialBrokerRun, initialProof),
-            }),
-        );
+        return createCorePdfPageSizeStore(pdfPath, {
+            ...coreOptions,
+            ...(initialSignal === undefined ? {} : {signal: initialSignal}),
+            log: options.log ?? (() => undefined),
+            runPageOps: bindPageOpsRunContext(baseRunPageOps, initialBrokerRun, initialProof),
+        });
     }
     return new PdfPageSizeStore(async function* () {
         const dynamic = resolveCallerContext();

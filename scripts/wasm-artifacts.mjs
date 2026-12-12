@@ -100,6 +100,7 @@ const firstPartyAbis = {
     'wasm/evb-pdf-page-ops.wasm': createStandardWasmToolAbi('evb_pdf_page_ops', 'run', {
         exports: {
             evb_pdf_page_ops_append_admission: wasmFunction(['i32', 'i32']),
+            evb_pdf_page_ops_clear_output: wasmFunction([], []),
             __getrandom_v03_custom: wasmFunction(['i32', 'i32']),
         },
         imports: functionImports('evb_host', {
@@ -111,7 +112,11 @@ const firstPartyAbis = {
             evb_host_source_len: wasmFunction(['i32'], ['f64']),
         }),
     }),
-    'wasm/evb-pdf-search.wasm': createStandardWasmToolAbi('evb_pdf_search', 'run'),
+    'wasm/evb-pdf-search.wasm': createStandardWasmToolAbi('evb_pdf_search', 'run', {
+        exports: {
+            evb_pdf_search_clear_output: wasmFunction([], []),
+        },
+    }),
     'wasm/evb-pdf-tile.wasm': createStandardWasmToolAbi('evb_pdf_tile', 'run'),
     'wasm/evb-raster-io.wasm': createStandardWasmToolAbi('evb_raster_io', 'run'),
     'wasm/evb-scan-cleanup.wasm': createStandardWasmToolAbi('evb_scan_cleanup', 'run', {

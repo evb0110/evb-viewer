@@ -1626,6 +1626,56 @@ pub(crate) fn inspect_scan_cleanup_pdf_range_session<S: ByteSource>(
     inspect_scan_cleanup_pdf_session(session, &page_numbers)
 }
 
+pub(crate) struct SourceDpiRasterUse {
+    pub(crate) kind: &'static str,
+    pub(crate) width_px: i64,
+    pub(crate) height_px: i64,
+    pub(crate) bits_per_component: i64,
+    pub(crate) placement: [f64; 6],
+}
+
+pub(crate) struct SourceDpiPageInspection {
+    pub(crate) user_unit: f64,
+    pub(crate) raster_uses: Vec<SourceDpiRasterUse>,
+    pub(crate) raster_inventory_complete: bool,
+}
+
+/// Typed single-page inspection helper for `Query::SourceDpi`, operating on an
+/// already sparsely loaded page without `load_page_tree_all` or JSON round-tripping.
+pub(crate) fn inspect_page_for_source_dpi<S: ByteSource>(
+    source: &crate::SourcePdf<S>,
+    page_id: ObjectId,
+) -> Result<SourceDpiPageInspection> {
+    let document = &source.document;
+    let user_unit = crate::resolve_page_user_unit(source, page_id)?;
+    let inventory = page_raster_inventory_read(
+        document,
+        page_id,
+        MAX_DECOMPRESSED_PDF_STREAM_BYTES,
+        |id, stream, max_bytes| source.with_bytes(id, stream, max_bytes),
+        |id, stream| {
+            id.and_then(|object_id| source.stream_range(object_id).map(|(_, _, len)| len))
+                .or_else(|| in_memory_stream_length(id, stream))
+        },
+    )?;
+    let raster_uses = inventory
+        .uses
+        .into_iter()
+        .map(|use_row| SourceDpiRasterUse {
+            kind: use_row.kind,
+            width_px: use_row.width_px,
+            height_px: use_row.height_px,
+            bits_per_component: use_row.bits_per_component,
+            placement: use_row.placement,
+        })
+        .collect();
+    Ok(SourceDpiPageInspection {
+        user_unit,
+        raster_uses,
+        raster_inventory_complete: inventory.complete,
+    })
+}
+
 /// Range-backed I1 scan-cleanup inspection over a one-shot `ByteSource`.
 pub(crate) fn inspect_scan_cleanup_pdf_source<S: ByteSource>(
     source: S,
@@ -3138,7 +3188,6 @@ fn image_samples_read<'d>(
             }
             let mut data = data.into_owned();
             data.truncate(expected_bytes);
-            data.shrink_to_fit();
             Some(DecodedSamples {
                 width,
                 height,

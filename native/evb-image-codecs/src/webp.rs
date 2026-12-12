@@ -91,7 +91,6 @@ pub fn decode_webp(bytes: &[u8], max_pixels: u64) -> Result<DecodedRaster> {
             }
         }
         raw.truncate(pixel_count * 3);
-        raw.shrink_to_fit();
         raw
     } else {
         raw

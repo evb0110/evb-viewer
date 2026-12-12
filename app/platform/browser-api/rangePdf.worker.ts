@@ -1,4 +1,4 @@
-import {loadPdfTileWasm} from '@app/platform/browser-api/loadPdfTileWasm';
+import * as tileWasmLoader from '@app/platform/browser-api/loadPdfTileWasm';
 import {createAsyncRangeBlockReader, type IAsyncRangeBlockReader} from '@app/platform/browser-api/rangePdfBlockCache';
 import {
     createRangePdfAbortError,
@@ -44,6 +44,7 @@ import {
     decodePdfViewerSliceResponse,
     encodePdfViewerSliceOptions,
     openPdfPageTileSession,
+    openPdfPageTileSessionFromReader,
     type IPdfPageTileSession,
 } from '@wasm-runtime/pdfPageTile';
 import * as v from 'valibot';
@@ -53,10 +54,14 @@ const TOOL_LABEL = 'range PDF page tool';
 const INLINE_SLICE_OPTIONS_KEY_MAX_BYTES = 64 * 1024;
 const DEFAULT_PAGE_SESSION_IDLE_MS = 30_000;
 const DEFAULT_HIGH_WATER_PAGE_SESSION_IDLE_MS = 5_000;
+const MAX_PREPARED_PAGE_SESSIONS = 4;
+const MAX_PREPARED_PAGE_SESSIONS_MEMORY_BYTES = 96 * 1024 * 1024;
+const CLOSE_SESSION_BYTES = new TextEncoder().encode('close');
 
 type TRangePdfWorkerPostReply = (message: TRangePdfWorkerToMainMessage, transfer?: Transferable[]) => void;
 
-type TJspiCallResult = {status: 'succeeded'; output: Uint8Array<ArrayBuffer>} | {status: 'failed'; error: INativeErrorEnvelope};
+type TJspiConsumedResult<TOutput> = {status: 'succeeded'; output: TOutput} | {status: 'failed'; error: INativeErrorEnvelope};
+type TJspiCallResult = TJspiConsumedResult<Uint8Array<ArrayBuffer>>;
 
 type TPreparedSliceOptionsKey =
     | {readonly kind: 'bytes'; readonly bytes: Uint8Array}
@@ -230,13 +235,21 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
     let pageOpsLoader: ReturnType<typeof createNativeWasmToolLoader> | null = null;
     const promisingRuns = new WeakMap<INativeWasmTool, (ptr: number, len: number) => Promise<number>>();
     let sessionEpoch = 0;
-    let preparedPageSession: IPreparedPageSession | null = null;
+    const preparedPageSessions: IPreparedPageSession[] = [];
     let pageSessionIdleTimer: ReturnType<typeof setTimeout> | null = null;
     let sessionOpens = 0;
     let sessionHits = 0;
     let sessionMisses = 0;
     let sessionDisposes = 0;
     let sessionExpiredLoads = 0;
+    let nextViewerSessionId = 1;
+    let activeViewerSessionId = 0;
+    let activeViewerSessionTool: INativeWasmTool | null = null;
+    const viewerSessionUnsupportedTools = new WeakSet<INativeWasmTool>();
+
+    function isUnsupportedViewerSessionError(result: TJspiConsumedResult<unknown>): boolean {
+        return result.status === 'failed' && result.error.message.includes('A read takes one source and no other input');
+    }
 
     function clearPageSessionIdleTimer() {
         if (pageSessionIdleTimer !== null) {
@@ -245,27 +258,109 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
         }
     }
 
-    function disposePreparedPageSession() {
-        clearPageSessionIdleTimer();
-        sessionEpoch += 1;
-        const current = preparedPageSession;
-        preparedPageSession = null;
-        if (current !== null) {
-            sessionDisposes += 1;
-            current.session.close();
+    function totalPreparedSessionsMemoryBytes(): number {
+        let total = 0;
+        for (const entry of preparedPageSessions) {
+            total += entry.session.memory?.buffer.byteLength ?? 0;
+        }
+        return total;
+    }
+
+    function disposePreparedPageEntry(entry: IPreparedPageSession) {
+        const index = preparedPageSessions.indexOf(entry);
+        if (index !== -1) {
+            preparedPageSessions.splice(index, 1);
+        }
+        sessionDisposes += 1;
+        entry.session.close();
+        if (preparedPageSessions.length === 0) {
+            clearPageSessionIdleTimer();
         }
     }
 
-    function armPageSessionIdleTimer(entry: IPreparedPageSession) {
-        clearPageSessionIdleTimer();
-        if (disposed || preparedPageSession !== entry || entry.session.closed) {
+    function disposePreparedPageSessions(pageNumber?: number) {
+        if (pageNumber === undefined) {
+            clearPageSessionIdleTimer();
+            sessionEpoch += 1;
+            const current = preparedPageSessions.splice(0, preparedPageSessions.length);
+            for (const entry of current) {
+                sessionDisposes += 1;
+                entry.session.close();
+            }
             return;
         }
-        const memory = entry.session.memory;
-        const highWater = memory !== null && exceedsWasmMemoryHighWater(memory);
+        for (let index = preparedPageSessions.length - 1; index >= 0; index -= 1) {
+            const entry = preparedPageSessions[index]!;
+            if (entry.pageNumber === pageNumber) {
+                preparedPageSessions.splice(index, 1);
+                sessionDisposes += 1;
+                entry.session.close();
+            }
+        }
+        if (preparedPageSessions.length === 0) {
+            clearPageSessionIdleTimer();
+        }
+    }
+
+    function evictPreparedSessionsToBudget(keep?: IPreparedPageSession) {
+        while (
+            preparedPageSessions.length > MAX_PREPARED_PAGE_SESSIONS ||
+            totalPreparedSessionsMemoryBytes() > MAX_PREPARED_PAGE_SESSIONS_MEMORY_BYTES
+        ) {
+            const victim = preparedPageSessions.find((candidate) => candidate !== keep);
+            if (!victim) {
+                break;
+            }
+            disposePreparedPageEntry(victim);
+        }
+    }
+
+    function findPreparedPageSession(pageNumber: number, optionsKey: TPreparedSliceOptionsKey): IPreparedPageSession | null {
+        for (let index = preparedPageSessions.length - 1; index >= 0; index -= 1) {
+            const entry = preparedPageSessions[index]!;
+            if (entry.session.closed) {
+                preparedPageSessions.splice(index, 1);
+                continue;
+            }
+            if (entry.pageNumber === pageNumber && sliceOptionsKeysEqual(entry.optionsKey, optionsKey)) {
+                // Promote to MRU (tail of array).
+                if (index !== preparedPageSessions.length - 1) {
+                    preparedPageSessions.splice(index, 1);
+                    preparedPageSessions.push(entry);
+                }
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    function peekPrecompiledTileWasm(): WebAssembly.Module | null {
+        try {
+            if ('peekPdfTileWasm' in tileWasmLoader && typeof tileWasmLoader.peekPdfTileWasm === 'function') {
+                return tileWasmLoader.peekPdfTileWasm();
+            }
+        } catch {
+            // Partial mocks may only provide `loadPdfTileWasm`.
+        }
+        return null;
+    }
+
+    function armPageSessionIdleTimer() {
+        clearPageSessionIdleTimer();
+        if (disposed || preparedPageSessions.length === 0) {
+            return;
+        }
+        let highWater = false;
+        for (const entry of preparedPageSessions) {
+            const memory = entry.session.memory;
+            if (memory != null && exceedsWasmMemoryHighWater(memory)) {
+                highWater = true;
+                break;
+            }
+        }
         const delayMs = highWater ? highWaterPageSessionIdleTimeoutMs : pageSessionIdleTimeoutMs;
         if (delayMs === 0) {
-            disposePreparedPageSession();
+            disposePreparedPageSessions();
             return;
         }
         if (!Number.isFinite(delayMs) || delayMs < 0) {
@@ -273,9 +368,7 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
         }
         const timer = setTimeout(() => {
             pageSessionIdleTimer = null;
-            if (preparedPageSession === entry) {
-                disposePreparedPageSession();
-            }
+            disposePreparedPageSessions();
         }, delayMs);
         if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof timer.unref === 'function') {
             timer.unref();
@@ -380,7 +473,11 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
         return promisingRun;
     }
 
-    async function runPageOpsFileRequest(file: IFileRequest): Promise<TJspiCallResult> {
+    async function runPageOpsFileRequestWithConsumer<TOutput>(
+        file: IFileRequest,
+        consumeOutput: (view: Uint8Array) => TOutput,
+        options?: {useViewerSession?: boolean | undefined},
+    ): Promise<TJspiConsumedResult<TOutput>> {
         const {jspi, loader} = ensureJspiRuntime();
         let tool: INativeWasmTool;
         try {
@@ -395,80 +492,146 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
             };
         }
 
-        const request = buildFileRequestFrame(file);
-        const {byteLength} = request;
-        if (!Number.isSafeInteger(byteLength) || byteLength <= 0 || byteLength > BROWSER_PAGE_OPS_MAX_REQUEST_BYTES) {
-            return {
-                status: 'failed',
-                error: {code: 'too-large', message: `${TOOL_LABEL} request exceeds the admission ceiling`},
-            };
-        }
+        const executeOnce = async (effectiveFile: IFileRequest): Promise<TJspiConsumedResult<TOutput>> => {
+            const request = buildFileRequestFrame(effectiveFile);
+            const {byteLength} = request;
+            if (!Number.isSafeInteger(byteLength) || byteLength <= 0 || byteLength > BROWSER_PAGE_OPS_MAX_REQUEST_BYTES) {
+                return {
+                    status: 'failed',
+                    error: {code: 'too-large', message: `${TOOL_LABEL} request exceeds the admission ceiling`},
+                };
+            }
 
-        const pointer = tool.alloc(byteLength);
-        if (pointer === 0) {
-            return {
-                status: 'failed',
-                error: {code: 'too-large', message: `${TOOL_LABEL} could not allocate request memory`},
-            };
-        }
+            const pointer = tool.alloc(byteLength);
+            if (pointer === 0) {
+                return {
+                    status: 'failed',
+                    error: {code: 'too-large', message: `${TOOL_LABEL} could not allocate request memory`},
+                };
+            }
 
-        const promisingRun = getPromisingRun(tool, jspi);
-        activeHostError = undefined;
-        let skipFree = false;
-        try {
-            getCheckedWasmMemoryView(tool.memory, pointer, byteLength, `${TOOL_LABEL} allocation`).set(request);
-            const resultCode = await promisingRun(pointer, byteLength);
-            if (activeHostError !== undefined) {
-                throw activeHostError;
-            }
-            if (resultCode !== 0) {
-                return {
-                    status: 'failed',
-                    error: readToolErrorEnvelope(tool, resultCode),
-                };
-            }
-            const outputLength = tool.outputLen();
-            if (outputLength === 0 || outputLength > BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES) {
-                return {
-                    status: 'failed',
-                    error: {
-                        code: outputLength > BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES ? 'too-large' : 'invalid-request',
-                        message: `${TOOL_LABEL} returned an invalid output envelope`,
-                    },
-                };
-            }
-            return {
-                status: 'succeeded',
-                output: getCheckedWasmMemoryView(tool.memory, tool.outputPtr(), outputLength, TOOL_LABEL).slice(),
-            };
-        } catch (error) {
-            if (isWasmTrapError(error)) {
-                skipFree = true;
-                loader.discard(tool);
-                return {
-                    status: 'failed',
-                    error: {
-                        code: 'too-large',
-                        message: `The ${TOOL_LABEL} ran out of memory: ${getErrorMessage(error)}`,
-                    },
-                };
-            }
-            throw error;
-        } finally {
+            const promisingRun = getPromisingRun(tool, jspi);
             activeHostError = undefined;
-            if (!skipFree) {
-                try {
-                    tool.free(pointer, byteLength);
-                } catch {
-                    loader.discard(tool);
+            let skipFree = false;
+            try {
+                getCheckedWasmMemoryView(tool.memory, pointer, byteLength, `${TOOL_LABEL} allocation`).set(request);
+                const resultCode = await promisingRun(pointer, byteLength);
+                if (activeHostError !== undefined) {
+                    throw activeHostError;
                 }
-                if (
-                    exceedsWasmMemoryHighWater(tool.memory) ||
-                    (file.operation === OPERATION_CODES.readViewerSlice && tool.memory.buffer.byteLength > PAGE_OPS_SLICE_RETAIN_BYTES)
-                ) {
+                if (resultCode !== 0) {
+                    return {
+                        status: 'failed',
+                        error: readToolErrorEnvelope(tool, resultCode),
+                    };
+                }
+                const outputLength = tool.outputLen();
+                if (outputLength === 0 || outputLength > BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES) {
+                    if (outputLength > 0) {
+                        tool.clearOutput?.();
+                    }
+                    return {
+                        status: 'failed',
+                        error: {
+                            code: outputLength > BROWSER_PAGE_OPS_MAX_OUTPUT_BYTES ? 'too-large' : 'invalid-request',
+                            message: `${TOOL_LABEL} returned an invalid output envelope`,
+                        },
+                    };
+                }
+                try {
+                    const view = getCheckedWasmMemoryView(tool.memory, tool.outputPtr(), outputLength, TOOL_LABEL);
+                    return {
+                        status: 'succeeded',
+                        output: consumeOutput(view),
+                    };
+                } finally {
+                    tool.clearOutput?.();
+                }
+            } catch (error) {
+                if (isWasmTrapError(error)) {
+                    skipFree = true;
                     loader.discard(tool);
+                    if (activeViewerSessionTool === tool) {
+                        activeViewerSessionTool = null;
+                    }
+                    return {
+                        status: 'failed',
+                        error: {
+                            code: 'too-large',
+                            message: `The ${TOOL_LABEL} ran out of memory: ${getErrorMessage(error)}`,
+                        },
+                    };
+                }
+                throw error;
+            } finally {
+                activeHostError = undefined;
+                if (!skipFree) {
+                    try {
+                        tool.free(pointer, byteLength);
+                    } catch {
+                        loader.discard(tool);
+                        if (activeViewerSessionTool === tool) {
+                            activeViewerSessionTool = null;
+                        }
+                    }
+                    if (
+                        exceedsWasmMemoryHighWater(tool.memory) ||
+                        (effectiveFile.operation === OPERATION_CODES.readViewerSlice &&
+                            tool.memory.buffer.byteLength > PAGE_OPS_SLICE_RETAIN_BYTES)
+                    ) {
+                        loader.discard(tool);
+                        if (activeViewerSessionTool === tool) {
+                            activeViewerSessionTool = null;
+                        }
+                    }
                 }
             }
+        };
+
+        const useSession = options?.useViewerSession === true && activeViewerSessionId > 0 && !viewerSessionUnsupportedTools.has(tool);
+        if (useSession) {
+            activeViewerSessionTool = tool;
+            const first = await executeOnce({...file, afterPage: activeViewerSessionId});
+            if (isUnsupportedViewerSessionError(first)) {
+                viewerSessionUnsupportedTools.add(tool);
+                return executeOnce({...file, afterPage: 0});
+            }
+            return first;
+        }
+        return executeOnce(file);
+    }
+
+    function runPageOpsFileRequest(file: IFileRequest, options?: {useViewerSession?: boolean | undefined}): Promise<TJspiCallResult> {
+        return runPageOpsFileRequestWithConsumer(file, (view) => view.slice(), options);
+    }
+
+    function closeActiveViewerSourceSessionBestEffort() {
+        const sessionId = activeViewerSessionId;
+        const tool = activeViewerSessionTool;
+        activeViewerSessionId = 0;
+        activeViewerSessionTool = null;
+        if (sessionId <= 0 || tool === null || viewerSessionUnsupportedTools.has(tool)) {
+            return;
+        }
+        try {
+            const frame = buildFileRequestFrame({
+                operation: OPERATION_CODES.readViewerData,
+                sourceCount: 0,
+                afterPage: sessionId,
+                payload: CLOSE_SESSION_BYTES,
+            });
+            const ptr = tool.alloc(frame.byteLength);
+            if (ptr !== 0) {
+                try {
+                    getCheckedWasmMemoryView(tool.memory, ptr, frame.byteLength, `${TOOL_LABEL} close`).set(frame);
+                    tool.run(ptr, frame.byteLength);
+                    tool.clearOutput?.();
+                } finally {
+                    tool.free(ptr, frame.byteLength);
+                }
+            }
+        } catch {
+            // Closing a cached viewer source session is best-effort.
         }
     }
 
@@ -493,11 +656,14 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
             return;
         }
         try {
-            const result = await runPageOpsFileRequest({
-                operation: OPERATION_CODES.readViewerData,
-                sourceCount: 1,
-                payload: new TextEncoder().encode(JSON.stringify(query)),
-            });
+            const result = await runPageOpsFileRequest(
+                {
+                    operation: OPERATION_CODES.readViewerData,
+                    sourceCount: 1,
+                    payload: new TextEncoder().encode(JSON.stringify(query)),
+                },
+                {useViewerSession: true},
+            );
             if (disposed) {
                 return;
             }
@@ -538,19 +704,128 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
         tail: Uint8Array,
         optionsKey: TPreparedSliceOptionsKey,
     ): Promise<TPrepareSessionResult> {
-        // Release any previous page session before reading or allocating the next page slice.
-        disposePreparedPageSession();
+        // Evict oldest entries ahead of reading when already at capacity to bound peak memory.
+        while (preparedPageSessions.length >= MAX_PREPARED_PAGE_SESSIONS) {
+            disposePreparedPageEntry(preparedPageSessions[0]!);
+        }
         const loadEpoch = sessionEpoch;
+
+        // Fast path: when tile WASM is already compiled in this thread, copy the slice
+        // straight from `evb-pdf-page-ops` linear memory into `evb-pdf-tile` linear memory
+        // without allocating an intermediate JS `Uint8Array`.
+        const precompiledTileModule = peekPrecompiledTileWasm();
+        if (precompiledTileModule !== null) {
+            type TDirectOpenOutcome =
+                | {readonly status: 'session'; readonly session: IPdfPageTileSession}
+                | {readonly status: 'error'; readonly error: Error; readonly code: TNativeErrorCode};
+
+            let directResult: TJspiConsumedResult<TDirectOpenOutcome>;
+            try {
+                directResult = await runPageOpsFileRequestWithConsumer(
+                    {
+                        operation: OPERATION_CODES.readViewerSlice,
+                        sourceCount: 1,
+                        afterPage: 0,
+                        pages: [pageNumber],
+                        payload: tail,
+                    },
+                    (outputView): TDirectOpenOutcome => {
+                        if (outputView.byteLength > VIEWER_SLICE_MAX_RESPONSE_BYTES) {
+                            return {status: 'error', error: new Error('Viewer slice response exceeded size limit'), code: 'too-large'};
+                        }
+                        let sliceView: Uint8Array;
+                        try {
+                            sliceView = decodePdfViewerSliceResponse(outputView);
+                        } catch {
+                            return {
+                                status: 'error',
+                                error: new Error('Page operation WASM returned malformed output'),
+                                code: 'invalid-request',
+                            };
+                        }
+                        if (sliceView.byteLength > PDF_VIEWER_SLICE_MAX_BYTES) {
+                            return {status: 'error', error: new Error('Viewer slice exceeded size limit'), code: 'too-large'};
+                        }
+                        try {
+                            const session = openPdfPageTileSessionFromReader(precompiledTileModule, sliceView.byteLength, (target) =>
+                                target.set(sliceView),
+                            );
+                            return {status: 'session', session};
+                        } catch (error) {
+                            return {
+                                status: 'error',
+                                error: new Error(`Page tile rendering failed: ${getErrorMessage(error)}`, {cause: error}),
+                                code: isWasmTrapError(error) ? 'too-large' : 'native-failure',
+                            };
+                        }
+                    },
+                    {useViewerSession: true},
+                );
+            } catch (error) {
+                if (disposed || loadEpoch !== sessionEpoch || cancelledIds.has(id)) {
+                    sessionExpiredLoads += 1;
+                    if (disposed) {
+                        return {status: 'expired'};
+                    }
+                }
+                throw error;
+            }
+            if (directResult.status === 'failed') {
+                if (cancelledIds.has(id)) {
+                    sessionExpiredLoads += 1;
+                    return {status: 'aborted'};
+                }
+                if (disposed || loadEpoch !== sessionEpoch) {
+                    sessionExpiredLoads += 1;
+                    return {status: 'expired'};
+                }
+                return {status: 'failed', error: new Error(directResult.error.message), code: directResult.error.code};
+            }
+            const outcome = directResult.output;
+            if (outcome.status === 'error') {
+                if (cancelledIds.has(id)) {
+                    sessionExpiredLoads += 1;
+                    return {status: 'aborted'};
+                }
+                if (disposed || loadEpoch !== sessionEpoch) {
+                    sessionExpiredLoads += 1;
+                    return {status: 'expired'};
+                }
+                return {status: 'failed', error: outcome.error, code: outcome.code};
+            }
+            if (cancelledIds.has(id)) {
+                sessionExpiredLoads += 1;
+                outcome.session.close();
+                return {status: 'aborted'};
+            }
+            if (disposed || loadEpoch !== sessionEpoch) {
+                sessionExpiredLoads += 1;
+                outcome.session.close();
+                return {status: 'expired'};
+            }
+            const entry: IPreparedPageSession = {
+                pageNumber,
+                optionsKey,
+                session: outcome.session,
+            };
+            preparedPageSessions.push(entry);
+            evictPreparedSessionsToBudget(entry);
+            sessionOpens += 1;
+            return {status: 'ready', entry};
+        }
 
         let result: TJspiCallResult;
         try {
-            result = await runPageOpsFileRequest({
-                operation: OPERATION_CODES.readViewerSlice,
-                sourceCount: 1,
-                afterPage: 0,
-                pages: [pageNumber],
-                payload: tail,
-            });
+            result = await runPageOpsFileRequest(
+                {
+                    operation: OPERATION_CODES.readViewerSlice,
+                    sourceCount: 1,
+                    afterPage: 0,
+                    pages: [pageNumber],
+                    payload: tail,
+                },
+                {useViewerSession: true},
+            );
         } catch (error) {
             if (disposed || loadEpoch !== sessionEpoch || cancelledIds.has(id)) {
                 sessionExpiredLoads += 1;
@@ -586,7 +861,7 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
 
         let tileModule: WebAssembly.Module;
         try {
-            tileModule = await loadPdfTileWasm();
+            tileModule = await tileWasmLoader.loadPdfTileWasm();
         } catch (error) {
             return {
                 status: 'failed',
@@ -630,7 +905,8 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
             optionsKey,
             session,
         };
-        preparedPageSession = entry;
+        preparedPageSessions.push(entry);
+        evictPreparedSessionsToBudget(entry);
         sessionOpens += 1;
         // Local `result.output` and `slice` fall out of scope here; only the open Rust WASM session is retained.
         return {status: 'ready', entry};
@@ -662,13 +938,8 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
                 return;
             }
 
-            let entry = preparedPageSession;
-            if (
-                entry !== null &&
-                !entry.session.closed &&
-                entry.pageNumber === request.pageNumber &&
-                sliceOptionsKeysEqual(entry.optionsKey, optionsKey)
-            ) {
+            let entry = findPreparedPageSession(request.pageNumber, optionsKey);
+            if (entry !== null) {
                 sessionHits += 1;
                 clearPageSessionIdleTimer();
             } else {
@@ -695,7 +966,7 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
             try {
                 pixels = entry.session.render(request);
             } catch (error) {
-                disposePreparedPageSession();
+                disposePreparedPageEntry(entry);
                 postOperationFailure(
                     'tile-result',
                     id,
@@ -707,18 +978,19 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
 
             const expectedBytes = request.width * request.height * 4;
             if (!(pixels instanceof Uint8Array) || pixels.byteLength !== expectedBytes) {
-                disposePreparedPageSession();
+                disposePreparedPageEntry(entry);
                 postOperationFailure('tile-result', id, new Error('Page tile renderer returned malformed output'), 'invalid-request');
                 return;
             }
             const transferable = toTransferableUint8Array(pixels);
             const parsedResult = v.safeParse(PDF_PAGE_IMAGE_RESULT_SCHEMA, {pixels: transferable}, {abortEarly: true});
             if (!parsedResult.success || parsedResult.output.pixels === null) {
-                disposePreparedPageSession();
+                disposePreparedPageEntry(entry);
                 postOperationFailure('tile-result', id, new Error('Page tile renderer returned malformed output'), 'invalid-request');
                 return;
             }
-            armPageSessionIdleTimer(entry);
+            evictPreparedSessionsToBudget(entry);
+            armPageSessionIdleTimer();
             postReply(
                 {
                     type: 'tile-result',
@@ -740,7 +1012,10 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
             return;
         }
         if (message.type === 'init') {
-            disposePreparedPageSession();
+            disposePreparedPageSessions();
+            closeActiveViewerSourceSessionBestEffort();
+            activeViewerSessionId = nextViewerSessionId;
+            nextViewerSessionId += 1;
             blockReader?.clear();
             blockReader = createAsyncRangeBlockReader({
                 totalLength: message.length,
@@ -750,10 +1025,11 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
             return;
         }
         if (message.type === 'cleanup') {
-            if (message.pageNumber === undefined || preparedPageSession?.pageNumber === message.pageNumber) {
-                disposePreparedPageSession();
-            }
+            disposePreparedPageSessions(message.pageNumber);
             if (message.pageNumber === undefined) {
+                closeActiveViewerSourceSessionBestEffort();
+                activeViewerSessionId = nextViewerSessionId;
+                nextViewerSessionId += 1;
                 blockReader?.clear();
                 pageOpsLoader?.discard();
             }
@@ -782,7 +1058,8 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
             return;
         }
         disposed = true;
-        disposePreparedPageSession();
+        disposePreparedPageSessions();
+        closeActiveViewerSourceSessionBestEffort();
         const pending = pendingRange;
         pendingRange = null;
         if (pending !== null) {
@@ -851,11 +1128,12 @@ export function createRangePdfWorkerController(postReply: TRangePdfWorkerPostRep
             return blockReader?.stats() ?? null;
         },
         getPageSessionStats(): IRangePdfPageSessionStats {
-            const current = preparedPageSession;
+            const activeEntries = preparedPageSessions.filter((entry) => !entry.session.closed);
+            const current = activeEntries.at(-1) ?? null;
             return {
-                active: current !== null && !current.session.closed,
-                pageNumber: current !== null && !current.session.closed ? current.pageNumber : null,
-                linearMemoryBytes: current?.session.memory?.buffer.byteLength ?? 0,
+                active: activeEntries.length > 0,
+                pageNumber: current?.pageNumber ?? null,
+                linearMemoryBytes: activeEntries.reduce((sum, entry) => sum + (entry.session.memory?.buffer.byteLength ?? 0), 0),
                 pageOpsLinearMemoryBytes: pageOpsLoader?.beginRequest().peakLinearBytes ?? 0,
                 opens: sessionOpens,
                 hits: sessionHits,

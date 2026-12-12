@@ -149,7 +149,18 @@ impl<H: FileRequestIo> ByteSource for HostSource<H> {
             self.sink_len.set(at + len);
             return Ok(());
         }
-        let mut buffer = vec![0; len.min(1 << 20) as usize];
+        // Use a small stack buffer for streams <= 16 KiB and a bounded 256 KiB
+        // chunk buffer for larger streams to avoid 1 MiB zero-fill churn per stream.
+        const STACK_COPY_BYTES: usize = 16 * 1024;
+        const HEAP_COPY_BYTES: usize = 256 * 1024;
+        if len <= STACK_COPY_BYTES as u64 {
+            let mut stack_buf = [0u8; STACK_COPY_BYTES];
+            let count = len as usize;
+            self.read_at(offset, &mut stack_buf[..count])?;
+            output.write_all(&stack_buf[..count])?;
+            return Ok(());
+        }
+        let mut buffer = vec![0u8; len.min(HEAP_COPY_BYTES as u64) as usize];
         while len > 0 {
             let count = len.min(buffer.len() as u64) as usize;
             self.read_at(offset, &mut buffer[..count])?;
@@ -199,6 +210,7 @@ pub struct FileRequestRunner<H> {
     written: RefCell<Option<PendingVerification<H>>>,
     visibility_sessions: RefCell<Vec<(u32, OcrTextVisibilitySession<HostSource<H>>)>>,
     scan_cleanup_sessions: RefCell<Vec<(u32, ScanCleanupSourceSession<HostSource<H>>)>>,
+    viewer_sessions: RefCell<Vec<(u32, ViewerSourceSession<HostSource<H>>)>>,
 }
 
 impl<H: FileRequestIo> FileRequestRunner<H> {
@@ -209,6 +221,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             written: RefCell::new(None),
             visibility_sessions: RefCell::new(Vec::new()),
             scan_cleanup_sessions: RefCell::new(Vec::new()),
+            viewer_sessions: RefCell::new(Vec::new()),
         }
     }
 
@@ -366,19 +379,26 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             });
             return encode_bytes(RESPONSE_JSON, b"{}".to_vec());
         }
+        if operation == ReadViewerData
+            && after_page != 0
+            && source_count == 0
+            && pages.is_empty()
+            && tail == b"close"
+        {
+            with_sessions(&self.viewer_sessions, |sessions| {
+                sessions.borrow_mut().retain(|(id, _)| *id != after_page);
+            });
+            return encode_bytes(RESPONSE_JSON, b"{}".to_vec());
+        }
         let valid_shape = source_count == 1
             && match operation {
                 OcrTextVisibility | InspectScanCleanupPdfFile => true,
                 ClassifyPageImages => tail.is_empty(),
                 ReadCatalog => pages.is_empty(),
-                ReadViewerSlice => {
-                    after_page == 0 && pages.len() == 1 && pages[0] != 0 && !tail.is_empty()
-                }
-                ReadViewerData => after_page == 0 && pages.is_empty() && !tail.is_empty(),
+                ReadViewerSlice => pages.len() == 1 && pages[0] != 0 && !tail.is_empty(),
+                ReadViewerData => pages.is_empty() && !tail.is_empty(),
                 GetPageGeometry => pages.len() == 1 && tail.is_empty(),
-                ReadPageDisplayList => {
-                    after_page == 0 && pages.len() == 1 && pages[0] != 0 && tail.is_empty()
-                }
+                ReadPageDisplayList => pages.len() == 1 && pages[0] != 0 && tail.is_empty(),
                 _ => pages.is_empty() && tail.is_empty(),
             };
         if !valid_shape {
@@ -391,26 +411,48 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 // through the same bounded writer as their dictionaries and xref.
                 // Reserve the 8-byte BYTES_HEADER in the bounded writer so the slice
                 // is framed in place without a second full-sized WASM allocation.
-                let mut input = self.source(0);
-                input.copy_to_host_sink = false;
-                finish_framed_bytes(
-                    RESPONSE_VIEWER_SLICE,
+                let framed = if after_page == 0 {
+                    let mut input = self.source(0);
+                    input.copy_to_host_sink = false;
                     crate::pdf_source::read_viewer_slice_with_prefix(
                         input,
                         len,
                         pages[0],
                         tail,
                         BYTES_HEADER.bytes,
-                    )?,
-                )
+                    )?
+                } else {
+                    self.with_viewer_session(after_page, len, |session| {
+                        session.read_viewer_slice_with_prefix(pages[0], tail, BYTES_HEADER.bytes)
+                    })?
+                };
+                finish_framed_bytes(RESPONSE_VIEWER_SLICE, framed)
             }
-            ReadViewerData => encode_bytes(
-                RESPONSE_JSON,
-                crate::pdf_source::read_viewer_data(self.source(0), len, tail)?,
-            ),
+            ReadViewerData => {
+                let framed = if after_page == 0 {
+                    crate::pdf_source::read_viewer_data_with_prefix(
+                        self.source(0),
+                        len,
+                        tail,
+                        BYTES_HEADER.bytes,
+                    )?
+                } else {
+                    self.with_viewer_session(after_page, len, |session| {
+                        session.read_viewer_data_with_prefix(tail, BYTES_HEADER.bytes)
+                    })?
+                };
+                finish_framed_bytes(RESPONSE_JSON, framed)
+            }
             ReadPageDisplayList => {
-                let (pdf, id) = crate::load_viewer_page_source(self.source(0), len, pages[0])?;
-                let data = crate::scan_cleanup_pdf::viewer::viewer_program(&pdf, id)?;
+                let data = if after_page == 0 {
+                    let cached = RangeCacheSource::new(self.source(0));
+                    let (pdf, id) = crate::load_viewer_page_source(cached, len, pages[0])?;
+                    crate::scan_cleanup_pdf::viewer::viewer_program(&pdf, id)?
+                } else {
+                    self.with_viewer_session(after_page, len, |session| {
+                        session.read_page_display_list(pages[0])
+                    })?
+                };
                 encode_bytes(RESPONSE_JSON, data)
             }
             GetPageGeometry => encode_bytes(
@@ -445,7 +487,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
                 )?,
             ),
             ReadCatalog => {
-                let source = &SourcePdf::open(self.source(0), len)?.document;
+                let source = &SourcePdf::open_for_catalog(self.source(0), len)?.document;
                 let catalog = if tail.is_empty() {
                     read_pdf_document_catalog(source)
                 } else {
@@ -875,6 +917,39 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         Ok(written_response(page_count, self.sink_len.get()))
     }
 
+    fn with_viewer_session<T>(
+        &self,
+        session_id: u32,
+        len: u64,
+        work: impl FnOnce(&mut ViewerSourceSession<HostSource<H>>) -> Result<T>,
+    ) -> Result<T> {
+        let cached = with_sessions(&self.viewer_sessions, |sessions| {
+            let mut sessions = sessions.borrow_mut();
+            sessions
+                .iter()
+                .position(|(id, _)| *id == session_id)
+                .map(|index| sessions.remove(index).1)
+        });
+        let mut session = match cached {
+            Some(session) if session.source_len() == len => session,
+            _ => {
+                let mut input = self.source(0);
+                input.copy_to_host_sink = false;
+                ViewerSourceSession::open(input, len)?
+            }
+        };
+        let result = work(&mut session);
+        with_sessions(&self.viewer_sessions, |sessions| {
+            let mut sessions = sessions.borrow_mut();
+            sessions.retain(|(id, _)| *id != session_id);
+            if sessions.len() >= MAX_CACHED_VISIBILITY_SESSIONS {
+                sessions.remove(0);
+            }
+            sessions.push((session_id, session));
+        });
+        result
+    }
+
     fn with_scan_cleanup_session<T>(
         &self,
         session_id: u32,
@@ -996,7 +1071,7 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
     ) -> Result<Vec<u8>> {
         use crate::scan_cleanup_pdf::viewer::images::{decode_page_image, DecodePageImageReport};
 
-        if after_page != 0 || source_count != 1 || !pages.is_empty() || tail.is_empty() {
+        if source_count != 1 || !pages.is_empty() || tail.is_empty() {
             return Err(domain_error(
                 NativeErrorCode::InvalidRequest,
                 "decode-page-image takes one source and a JSON request",
@@ -1004,7 +1079,13 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         }
         let len = self.source_len(0)?;
         self.sink_len.set(0);
-        let report = decode_page_image(self.source(0), len, tail, &mut self.sink())?;
+        let report = if after_page == 0 {
+            decode_page_image(self.source(0), len, tail, &mut self.sink())?
+        } else {
+            self.with_viewer_session(after_page, len, |session| {
+                session.decode_page_image(tail, &mut self.sink())
+            })?
+        };
         let written_pages = match &report {
             DecodePageImageReport::Decoded { .. } => 1,
             DecodePageImageReport::Unsupported { .. } => 0,
@@ -1192,4 +1273,311 @@ fn written_response(page_count: u32, len: u64) -> Vec<u8> {
     output[WRITTEN_HEADER.length..WRITTEN_HEADER.length + F64_BYTES]
         .copy_from_slice(&(len as f64).to_le_bytes());
     output
+}
+
+#[cfg(test)]
+mod viewer_session_tests {
+    use super::*;
+    use lopdf::{dictionary, Document, Object, Stream};
+    use std::cell::Cell;
+
+    #[derive(Clone)]
+    struct CountingMemoryHost {
+        files: Rc<Vec<Vec<u8>>>,
+        reads: Rc<Cell<usize>>,
+        sink: Rc<RefCell<Vec<u8>>>,
+    }
+
+    impl CountingMemoryHost {
+        fn new(files: Vec<Vec<u8>>) -> Self {
+            Self {
+                files: Rc::new(files),
+                reads: Rc::new(Cell::new(0)),
+                sink: Rc::new(RefCell::new(Vec::new())),
+            }
+        }
+
+        fn reset_reads(&self) -> usize {
+            self.reads.replace(0)
+        }
+
+        fn take_sink(&self) -> Vec<u8> {
+            std::mem::take(&mut *self.sink.borrow_mut())
+        }
+    }
+
+    impl FileRequestIo for CountingMemoryHost {
+        fn source_len(&self, index: u32) -> io::Result<u64> {
+            self.files
+                .get(index as usize)
+                .map(|buf| buf.len() as u64)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "missing source"))
+        }
+
+        fn source_read(&self, index: u32, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+            self.reads.set(self.reads.get() + 1);
+            let file = self
+                .files
+                .get(index as usize)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "missing source"))?;
+            let start = usize::try_from(offset)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "offset overflow"))?;
+            let end = start
+                .checked_add(buffer.len())
+                .filter(|&end| end <= file.len())
+                .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "out of bounds"))?;
+            buffer.copy_from_slice(&file[start..end]);
+            Ok(())
+        }
+
+        fn source_copy(&self, _source: u32, _offset: u64, _len: u64, _at: u64) -> io::Result<bool> {
+            Ok(false)
+        }
+
+        fn sink_write(&self, offset: u64, buffer: &[u8]) -> io::Result<()> {
+            let mut sink = self.sink.borrow_mut();
+            let start = offset as usize;
+            let end = start + buffer.len();
+            if sink.len() < end {
+                sink.resize(end, 0);
+            }
+            sink[start..end].copy_from_slice(buffer);
+            Ok(())
+        }
+
+        fn sink_read(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+            let sink = self.sink.borrow();
+            let start = offset as usize;
+            let end = start + buffer.len();
+            buffer.copy_from_slice(&sink[start..end]);
+            Ok(())
+        }
+    }
+
+    fn build_multipage_pdf(page_count: usize) -> Vec<u8> {
+        let mut doc = Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+            "Encoding" => "WinAnsiEncoding",
+        });
+        let img_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 2_i64,
+                "Height" => 2_i64,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8_i64,
+            },
+            vec![0x10, 0x40, 0x80, 0xF0],
+        ));
+        let mut kids = Vec::with_capacity(page_count);
+        for p in 1..=page_count {
+            let content = doc.add_object(Stream::new(
+                Dictionary::new(),
+                format!(
+                    "BT /F1 12 Tf 72 720 Td (Page {p} Hello) Tj ET q 72 0 0 72 72 500 cm /Im1 Do Q"
+                )
+                .into_bytes(),
+            ));
+            let page_id = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                "Resources" => dictionary! {
+                    "Font" => dictionary! { "F1" => font_id },
+                    "XObject" => dictionary! { "Im1" => img_id },
+                },
+                "Contents" => content,
+            });
+            kids.push(Object::Reference(page_id));
+        }
+        doc.set_object(
+            pages_id,
+            dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => page_count as i64 },
+        );
+        let catalog_id = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog_id);
+        let mut out = Vec::new();
+        doc.save_to(&mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn viewer_session_reuses_cache_matches_stateless_and_closes_cleanly() {
+        let pdf = build_multipage_pdf(12);
+        let host = CountingMemoryHost::new(vec![pdf]);
+        let runner = FileRequestRunner::new(host.clone());
+
+        let mut stateless_reads = 0usize;
+        let mut session_reads = 0usize;
+
+        for page in 1..=6u32 {
+            let text_tail = format!(r#"{{"kind":"text","pageNumber":{page},"options":{{}}}}"#);
+            let dpi_tail = format!(r#"{{"kind":"sourceDpi","pageNumber":{page}}}"#);
+            let img_tail = format!(r#"{{"pageNumber":{page},"resource":"Im1","maxPixels":1024}}"#);
+
+            host.reset_reads();
+            let s_text = runner
+                .execute(FileRequest {
+                    operation: ReadViewerData,
+                    source_count: 1,
+                    after_page: 0,
+                    pages: &[],
+                    payload: text_tail.as_bytes(),
+                })
+                .unwrap();
+            let s_dpi = runner
+                .execute(FileRequest {
+                    operation: ReadViewerData,
+                    source_count: 1,
+                    after_page: 0,
+                    pages: &[],
+                    payload: dpi_tail.as_bytes(),
+                })
+                .unwrap();
+            let s_dl = runner
+                .execute(FileRequest {
+                    operation: ReadPageDisplayList,
+                    source_count: 1,
+                    after_page: 0,
+                    pages: &[page],
+                    payload: &[],
+                })
+                .unwrap();
+            let s_slice = runner
+                .execute(FileRequest {
+                    operation: ReadViewerSlice,
+                    source_count: 1,
+                    after_page: 0,
+                    pages: &[page],
+                    payload: br#"{"intent":"none"}"#,
+                })
+                .unwrap();
+            let s_img = runner
+                .execute(FileRequest {
+                    operation: DecodePageImageFile,
+                    source_count: 1,
+                    after_page: 0,
+                    pages: &[],
+                    payload: img_tail.as_bytes(),
+                })
+                .unwrap();
+            let s_img_pixels = host.take_sink();
+            stateless_reads += host.reset_reads();
+
+            let p_text = runner
+                .execute(FileRequest {
+                    operation: ReadViewerData,
+                    source_count: 1,
+                    after_page: 7,
+                    pages: &[],
+                    payload: text_tail.as_bytes(),
+                })
+                .unwrap();
+            let p_dpi = runner
+                .execute(FileRequest {
+                    operation: ReadViewerData,
+                    source_count: 1,
+                    after_page: 7,
+                    pages: &[],
+                    payload: dpi_tail.as_bytes(),
+                })
+                .unwrap();
+            let p_dl = runner
+                .execute(FileRequest {
+                    operation: ReadPageDisplayList,
+                    source_count: 1,
+                    after_page: 7,
+                    pages: &[page],
+                    payload: &[],
+                })
+                .unwrap();
+            let p_slice = runner
+                .execute(FileRequest {
+                    operation: ReadViewerSlice,
+                    source_count: 1,
+                    after_page: 7,
+                    pages: &[page],
+                    payload: br#"{"intent":"none"}"#,
+                })
+                .unwrap();
+            let p_img = runner
+                .execute(FileRequest {
+                    operation: DecodePageImageFile,
+                    source_count: 1,
+                    after_page: 7,
+                    pages: &[],
+                    payload: img_tail.as_bytes(),
+                })
+                .unwrap();
+            let p_img_pixels = host.take_sink();
+            session_reads += host.reset_reads();
+
+            assert_eq!(p_text, s_text, "text mismatch on page {page}");
+            assert_eq!(p_dpi, s_dpi, "sourceDpi mismatch on page {page}");
+            assert_eq!(p_dl, s_dl, "display list mismatch on page {page}");
+            assert_eq!(p_slice, s_slice, "slice mismatch on page {page}");
+            assert_eq!(p_img, s_img, "decode image report mismatch on page {page}");
+            assert_eq!(
+                p_img_pixels, s_img_pixels,
+                "decode image pixels mismatch on page {page}"
+            );
+        }
+
+        assert!(
+            session_reads * 4 < stateless_reads,
+            "persistent viewer session should drastically reduce host reads (session={session_reads}, stateless={stateless_reads})"
+        );
+        assert_eq!(runner.viewer_sessions.borrow().len(), 1);
+
+        // Verify LRU eviction at MAX_CACHED_VISIBILITY_SESSIONS (4).
+        for sid in [11u32, 12, 13, 14] {
+            runner
+                .execute(FileRequest {
+                    operation: ReadViewerData,
+                    source_count: 1,
+                    after_page: sid,
+                    pages: &[],
+                    payload: br#"{"kind":"sourceDpi","pageNumber":1}"#,
+                })
+                .unwrap();
+        }
+        assert_eq!(
+            runner.viewer_sessions.borrow().len(),
+            MAX_CACHED_VISIBILITY_SESSIONS
+        );
+        assert!(!runner
+            .viewer_sessions
+            .borrow()
+            .iter()
+            .any(|(id, _)| *id == 7));
+
+        // Verify close protocol releases session and returns RESPONSE_JSON `{}`.
+        let close_resp = runner
+            .execute(FileRequest {
+                operation: ReadViewerData,
+                source_count: 0,
+                after_page: 14,
+                pages: &[],
+                payload: b"close",
+            })
+            .unwrap();
+        assert_eq!(
+            close_resp,
+            encode_bytes(RESPONSE_JSON, b"{}".to_vec()).unwrap()
+        );
+        assert_eq!(
+            runner.viewer_sessions.borrow().len(),
+            MAX_CACHED_VISIBILITY_SESSIONS - 1
+        );
+        assert!(!runner
+            .viewer_sessions
+            .borrow()
+            .iter()
+            .any(|(id, _)| *id == 14));
+    }
 }

@@ -17,9 +17,13 @@ import {PdfPageOpsNativeError, type IDesktopPageOpsAppendOutcome, type IDesktopP
 import {
     createPdfPageOpsWasmRunner,
     executeDesktopPageOpsDecodePageImageStaged,
+    executeDesktopPageOpsReadPageDisplayListRawJson,
+    executeDesktopPageOpsReadViewerDataRawJson,
+    executeDesktopPageOpsRenderPageToNetpbm,
     executeDesktopPageOpsRequest,
     loadPdfTileWasmModule,
     type IPdfPageOpsWasmRunner,
+    type IRenderPageToNetpbmRequest,
 } from '@node-runtime/pdfPageOpsWasmRunner';
 import type {TQpdfCommand} from '@pdf-core/qpdfCommands';
 import {executeDesktopQpdfCommand, loadQpdfModuleFactory, type IExecuteDesktopQpdfOptions} from '@node-runtime/qpdfWasmRunner';
@@ -99,25 +103,42 @@ interface IPageOpsWorkerHostOptions extends IDesktopPageOpsHostOptions {
     pageImageOutputPath?: string;
 }
 
-function encodeBoundedJsonChunks(value: unknown, maxChars: number, label: string): string[] {
-    const serialized = JSON.stringify(value);
-    if (typeof serialized !== 'string' || serialized.length === 0) {
-        throw new PdfPageOpsNativeError('native-failure', `evb-pdf-page-ops ${label} reply could not be serialized`);
+const SCIENTIFIC_NOTATION_EXPANSION_RE = /\d[eE]\+?(\d{2,})/g;
+
+function chunkBoundedRawJson(rawJson: string, maxChars: number, label: string): string[] {
+    if (rawJson.length === 0) {
+        throw new PdfPageOpsNativeError('native-failure', `evb-pdf-page-ops ${label} reply was empty`);
     }
-    if (serialized.length > maxChars) {
+    if (rawJson.length > maxChars) {
         throw new PdfPageOpsNativeError('too-large', `evb-pdf-page-ops ${label} reply exceeded ${maxChars} characters`);
     }
+    if (rawJson.length >= 64 * 1024) {
+        let expandedLength = rawJson.length;
+        SCIENTIFIC_NOTATION_EXPANSION_RE.lastIndex = 0;
+        let match = SCIENTIFIC_NOTATION_EXPANSION_RE.exec(rawJson);
+        while (match !== null) {
+            const exponent = Number(match[1]);
+            if (exponent >= 10 && exponent <= 20) {
+                expandedLength += exponent + 1 - match[0].length;
+                if (expandedLength > maxChars) {
+                    throw new PdfPageOpsNativeError('too-large', `evb-pdf-page-ops ${label} reply exceeded ${maxChars} characters`);
+                }
+            }
+            match = SCIENTIFIC_NOTATION_EXPANSION_RE.exec(rawJson);
+        }
+    }
     const chunks: string[] = [];
-    for (let offset = 0; offset < serialized.length; offset += BOUNDED_JSON_CHUNK_MAX_CHARS) {
-        chunks.push(serialized.slice(offset, offset + BOUNDED_JSON_CHUNK_MAX_CHARS));
+    for (let offset = 0; offset < rawJson.length; offset += BOUNDED_JSON_CHUNK_MAX_CHARS) {
+        chunks.push(rawJson.slice(offset, offset + BOUNDED_JSON_CHUNK_MAX_CHARS));
     }
     return chunks;
 }
 
 interface IPageOpsWorkerMessage {
     id: number;
-    kind?: TDesktopPageOpsRequest['kind'];
+    kind?: TDesktopPageOpsRequest['kind'] | 'renderPageToNetpbm';
     request?: TDesktopPageOpsRequest;
+    renderPageToNetpbm?: IRenderPageToNetpbmRequest;
     requestJsonPath?: string;
     requestJsonByteLength?: number;
     host: IPageOpsWorkerHostOptions;
@@ -351,161 +372,181 @@ if (startupData.kind === 'page-ops-raster-capability') {
         return cachedTileModulePromise;
     };
 
-    port.on('message', async ({id, kind, request, requestJsonPath, requestJsonByteLength, host}: IPageOpsWorkerMessage) => {
-        runner.beginRequestMemorySample();
-        const telemetry = new WasmJobCollector();
-        runner.attachRequestTelemetry?.(telemetry);
-        telemetry.begin('executeMs');
-        let resolvedKind = request?.kind ?? kind;
-        let passwordBytes: Uint8Array | undefined = request?.kind === 'decrypt' ? request.passwordBytes : undefined;
-        const readMemory = () => {
-            telemetry.end('executeMs');
-            return {
-                ...runner.readWorkerMemoryDisposition(),
-                telemetry: telemetry.summary(),
+    port.on(
+        'message',
+        async ({id, kind, request, renderPageToNetpbm, requestJsonPath, requestJsonByteLength, host}: IPageOpsWorkerMessage) => {
+            runner.beginRequestMemorySample();
+            const telemetry = new WasmJobCollector();
+            runner.attachRequestTelemetry?.(telemetry);
+            telemetry.begin('executeMs');
+            let resolvedKind = request?.kind ?? kind;
+            let passwordBytes: Uint8Array | undefined = request?.kind === 'decrypt' ? request.passwordBytes : undefined;
+            const readMemory = () => {
+                telemetry.end('executeMs');
+                return {
+                    ...runner.readWorkerMemoryDisposition(),
+                    telemetry: telemetry.summary(),
+                };
             };
-        };
-        try {
-            let effectiveRequest: TDesktopPageOpsRequest;
-            if (typeof requestJsonPath === 'string' && requestJsonPath.length > 0) {
-                effectiveRequest = readSpilledPageOpsRequestSync(requestJsonPath, requestJsonByteLength, kind);
-                resolvedKind = effectiveRequest.kind;
-            } else if (request !== undefined) {
-                effectiveRequest = request;
-            } else {
-                throw new PdfPageOpsNativeError('invalid-request', 'Missing PageOps request payload');
-            }
-            if (effectiveRequest.kind === 'decrypt') {
-                if (typeof host.passwordFilePath === 'string' && host.passwordFilePath.length > 0) {
-                    passwordBytes = readAndUnlinkPasswordCarrierSync(host.passwordFilePath, host.passwordByteLength);
-                    effectiveRequest = {...effectiveRequest, passwordBytes};
-                } else if (host.passwordEmpty === true) {
-                    passwordBytes = new Uint8Array(0);
-                    effectiveRequest = {...effectiveRequest, passwordBytes};
+            try {
+                if (kind === 'renderPageToNetpbm' && renderPageToNetpbm !== undefined) {
+                    const tileWasmModule = await loadTileModule();
+                    const netpbmResult = executeDesktopPageOpsRenderPageToNetpbm(runner, renderPageToNetpbm, {
+                        ...host,
+                        tileWasmModule,
+                    });
+                    port.postMessage({
+                        id,
+                        kind: 'renderPageToNetpbm',
+                        ok: true,
+                        data: netpbmResult,
+                        ...readMemory(),
+                    });
+                    return;
                 }
-            }
-            let effectiveHost: IPageOpsWorkerHostOptions = host;
-            if (effectiveRequest.kind === 'decodePageImage' && isValidPdfPageTileRequest(effectiveRequest.request)) {
-                const tileWasmModule = await loadTileModule();
-                effectiveHost = {...host, tileWasmModule};
-            }
-            if (
-                effectiveRequest.kind === 'decodePageImage' &&
-                typeof effectiveHost.pageImageOutputPath === 'string' &&
-                effectiveHost.pageImageOutputPath.length > 0
-            ) {
-                const staged = executeDesktopPageOpsDecodePageImageStaged(
-                    runner,
-                    effectiveRequest,
-                    effectiveHost,
-                    effectiveHost.pageImageOutputPath,
-                );
-                port.postMessage({
-                    id,
-                    kind: effectiveRequest.kind,
-                    ok: true,
-                    data: {
-                        pixelsPath: staged.written ? effectiveHost.pageImageOutputPath : null,
-                        byteLength: staged.byteLength,
-                    },
-                    ...readMemory(),
-                });
-                return;
-            }
-            const appendOutcome: IDesktopPageOpsAppendOutcome = {sealed: null};
-            const rawData = executeDesktopPageOpsRequest(
-                runner,
-                effectiveRequest,
-                {...effectiveHost, deferAppendReplay: true},
-                appendOutcome,
-            );
-            // The sealed tail is posted only after the request settled and closed every handle it opened.
-            const appendExtent = appendOutcome.sealed === null ? {} : {appendExtent: appendOutcome.sealed};
-            if (effectiveRequest.kind === 'textBoxAppearance') {
-                const appearance = rawData as {pdfBytes: Uint8Array<ArrayBuffer>; metadata: unknown};
-                if (typeof host.textBoxAppearanceOutputPath === 'string' && host.textBoxAppearanceOutputPath.length > 0) {
-                    if (
-                        appearance.pdfBytes.byteLength <= 0 ||
-                        appearance.pdfBytes.byteLength > PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS.outputBytes
-                    ) {
-                        throw new RangeError('Native text appearance exceeds the output budget');
+                let effectiveRequest: TDesktopPageOpsRequest;
+                if (typeof requestJsonPath === 'string' && requestJsonPath.length > 0) {
+                    effectiveRequest = readSpilledPageOpsRequestSync(
+                        requestJsonPath,
+                        requestJsonByteLength,
+                        kind === 'renderPageToNetpbm' ? undefined : kind,
+                    );
+                    resolvedKind = effectiveRequest.kind;
+                } else if (request !== undefined) {
+                    effectiveRequest = request;
+                } else {
+                    throw new PdfPageOpsNativeError('invalid-request', 'Missing PageOps request payload');
+                }
+                if (effectiveRequest.kind === 'decrypt') {
+                    if (typeof host.passwordFilePath === 'string' && host.passwordFilePath.length > 0) {
+                        passwordBytes = readAndUnlinkPasswordCarrierSync(host.passwordFilePath, host.passwordByteLength);
+                        effectiveRequest = {...effectiveRequest, passwordBytes};
+                    } else if (host.passwordEmpty === true) {
+                        passwordBytes = new Uint8Array(0);
+                        effectiveRequest = {...effectiveRequest, passwordBytes};
                     }
-                    writeExclusivePrivateFileSync(host.textBoxAppearanceOutputPath, appearance.pdfBytes);
+                }
+                let effectiveHost: IPageOpsWorkerHostOptions = host;
+                if (effectiveRequest.kind === 'decodePageImage' && isValidPdfPageTileRequest(effectiveRequest.request)) {
+                    const tileWasmModule = await loadTileModule();
+                    effectiveHost = {...host, tileWasmModule};
+                }
+                if (effectiveRequest.kind === 'readViewerData') {
+                    const rawJson = executeDesktopPageOpsReadViewerDataRawJson(runner, effectiveRequest, effectiveHost);
+                    const viewerDataJsonChunks = chunkBoundedRawJson(rawJson, VIEWER_DATA_JSON_MAX_CHARS, 'read-viewer-data');
+                    port.postMessage({
+                        id,
+                        kind: effectiveRequest.kind,
+                        ok: true,
+                        data: {viewerDataJsonChunks},
+                        ...readMemory(),
+                    });
+                    return;
+                }
+                if (effectiveRequest.kind === 'readPageDisplayList') {
+                    const rawJson = executeDesktopPageOpsReadPageDisplayListRawJson(runner, effectiveRequest, effectiveHost);
+                    const displayListJsonChunks = chunkBoundedRawJson(rawJson, DISPLAY_LIST_JSON_MAX_CHARS, 'read-page-display-list');
+                    port.postMessage({
+                        id,
+                        kind: effectiveRequest.kind,
+                        ok: true,
+                        data: {displayListJsonChunks},
+                        ...readMemory(),
+                    });
+                    return;
+                }
+                if (
+                    effectiveRequest.kind === 'decodePageImage' &&
+                    typeof effectiveHost.pageImageOutputPath === 'string' &&
+                    effectiveHost.pageImageOutputPath.length > 0
+                ) {
+                    const staged = executeDesktopPageOpsDecodePageImageStaged(
+                        runner,
+                        effectiveRequest,
+                        effectiveHost,
+                        effectiveHost.pageImageOutputPath,
+                    );
                     port.postMessage({
                         id,
                         kind: effectiveRequest.kind,
                         ok: true,
                         data: {
-                            pdfBytesPath: host.textBoxAppearanceOutputPath,
-                            pdfBytesLength: appearance.pdfBytes.byteLength,
-                            metadata: appearance.metadata,
+                            pixelsPath: staged.written ? effectiveHost.pageImageOutputPath : null,
+                            byteLength: staged.byteLength,
                         },
-                        ...appendExtent,
                         ...readMemory(),
                     });
-                } else {
-                    const transfer: Transferable[] = [appearance.pdfBytes.buffer];
-                    port.postMessage(
-                        {id, kind: effectiveRequest.kind, ok: true, data: rawData, ...appendExtent, ...readMemory()},
-                        transfer,
-                    );
+                    return;
                 }
-            } else if (effectiveRequest.kind === 'decodePageImage') {
-                const imageResult = rawData as IDesktopPageOpsReplyMap['decodePageImage'];
-                if (imageResult.pixels !== null && imageResult.pixels.buffer instanceof ArrayBuffer) {
-                    const transfer: Transferable[] = [imageResult.pixels.buffer];
-                    port.postMessage(
-                        {id, kind: effectiveRequest.kind, ok: true, data: imageResult, ...appendExtent, ...readMemory()},
-                        transfer,
-                    );
-                } else {
-                    port.postMessage({id, kind: effectiveRequest.kind, ok: true, data: imageResult, ...appendExtent, ...readMemory()});
-                }
-            } else if (effectiveRequest.kind === 'readPageDisplayList') {
-                const displayList = rawData as IDesktopPageOpsReplyMap['readPageDisplayList'];
-                const displayListJsonChunks = encodeBoundedJsonChunks(
-                    displayList.commands,
-                    DISPLAY_LIST_JSON_MAX_CHARS,
-                    'read-page-display-list',
+                const appendOutcome: IDesktopPageOpsAppendOutcome = {sealed: null};
+                const rawData = executeDesktopPageOpsRequest(
+                    runner,
+                    effectiveRequest,
+                    {...effectiveHost, deferAppendReplay: true},
+                    appendOutcome,
                 );
+                // The sealed tail is posted only after the request settled and closed every handle it opened.
+                const appendExtent = appendOutcome.sealed === null ? {} : {appendExtent: appendOutcome.sealed};
+                if (effectiveRequest.kind === 'textBoxAppearance') {
+                    const appearance = rawData as {pdfBytes: Uint8Array<ArrayBuffer>; metadata: unknown};
+                    if (typeof host.textBoxAppearanceOutputPath === 'string' && host.textBoxAppearanceOutputPath.length > 0) {
+                        if (
+                            appearance.pdfBytes.byteLength <= 0 ||
+                            appearance.pdfBytes.byteLength > PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS.outputBytes
+                        ) {
+                            throw new RangeError('Native text appearance exceeds the output budget');
+                        }
+                        writeExclusivePrivateFileSync(host.textBoxAppearanceOutputPath, appearance.pdfBytes);
+                        port.postMessage({
+                            id,
+                            kind: effectiveRequest.kind,
+                            ok: true,
+                            data: {
+                                pdfBytesPath: host.textBoxAppearanceOutputPath,
+                                pdfBytesLength: appearance.pdfBytes.byteLength,
+                                metadata: appearance.metadata,
+                            },
+                            ...appendExtent,
+                            ...readMemory(),
+                        });
+                    } else {
+                        const transfer: Transferable[] = [appearance.pdfBytes.buffer];
+                        port.postMessage(
+                            {id, kind: effectiveRequest.kind, ok: true, data: rawData, ...appendExtent, ...readMemory()},
+                            transfer,
+                        );
+                    }
+                } else if (effectiveRequest.kind === 'decodePageImage') {
+                    const imageResult = rawData as IDesktopPageOpsReplyMap['decodePageImage'];
+                    if (imageResult.pixels !== null && imageResult.pixels.buffer instanceof ArrayBuffer) {
+                        const transfer: Transferable[] = [imageResult.pixels.buffer];
+                        port.postMessage(
+                            {id, kind: effectiveRequest.kind, ok: true, data: imageResult, ...appendExtent, ...readMemory()},
+                            transfer,
+                        );
+                    } else {
+                        port.postMessage({id, kind: effectiveRequest.kind, ok: true, data: imageResult, ...appendExtent, ...readMemory()});
+                    }
+                } else {
+                    port.postMessage({id, kind: effectiveRequest.kind, ok: true, data: rawData, ...appendExtent, ...readMemory()});
+                }
+            } catch (error) {
+                const memory = readMemory();
                 port.postMessage({
                     id,
-                    kind: effectiveRequest.kind,
-                    ok: true,
-                    data: {displayListJsonChunks},
-                    ...appendExtent,
-                    ...readMemory(),
+                    kind: resolvedKind,
+                    ok: false,
+                    error: getErrorMessage(error),
+                    ...memory,
+                    ...(error instanceof AppendExtentUnsupportedError ? {appendReplayReady: true} : {}),
+                    ...(hasNativeErrorCode(error) ? {nativeErrorCode: error.code} : {}),
+                    // A trap discards the instance that held the password without wiping it; retire the worker too.
+                    ...(passwordBytes !== undefined && memory.retainedLinearBytes === 0 ? {retireWorker: true} : {}),
                 });
-            } else if (effectiveRequest.kind === 'readViewerData') {
-                const viewerData = rawData as IDesktopPageOpsReplyMap['readViewerData'];
-                const viewerDataJsonChunks = encodeBoundedJsonChunks(viewerData, VIEWER_DATA_JSON_MAX_CHARS, 'read-viewer-data');
-                port.postMessage({
-                    id,
-                    kind: effectiveRequest.kind,
-                    ok: true,
-                    data: {viewerDataJsonChunks},
-                    ...appendExtent,
-                    ...readMemory(),
-                });
-            } else {
-                port.postMessage({id, kind: effectiveRequest.kind, ok: true, data: rawData, ...appendExtent, ...readMemory()});
+            } finally {
+                passwordBytes?.fill(0);
+                runner.attachRequestTelemetry?.(null);
             }
-        } catch (error) {
-            const memory = readMemory();
-            port.postMessage({
-                id,
-                kind: resolvedKind,
-                ok: false,
-                error: getErrorMessage(error),
-                ...memory,
-                ...(error instanceof AppendExtentUnsupportedError ? {appendReplayReady: true} : {}),
-                ...(hasNativeErrorCode(error) ? {nativeErrorCode: error.code} : {}),
-                // A trap discards the instance that held the password without wiping it; retire the worker too.
-                ...(passwordBytes !== undefined && memory.retainedLinearBytes === 0 ? {retireWorker: true} : {}),
-            });
-        } finally {
-            passwordBytes?.fill(0);
-            runner.attachRequestTelemetry?.(null);
-        }
-    });
+        },
+    );
 }

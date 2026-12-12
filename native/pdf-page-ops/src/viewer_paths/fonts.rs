@@ -24,6 +24,7 @@ pub(super) struct Fonts<'a> {
     selected: Vec<FontEntry<'a>>,
     bytes_left: usize,
     definitions: usize,
+    draw_scratch: Vec<u8>,
 }
 
 struct FontEntry<'a> {
@@ -68,6 +69,7 @@ impl<'a> Fonts<'a> {
             selected: Vec::new(),
             bytes_left: 24 * 1024 * 1024,
             definitions: 0,
+            draw_scratch: Vec::new(),
         }
     }
 
@@ -158,7 +160,9 @@ impl<'a> Fonts<'a> {
         if let Some(entry) = program.outlines.get(&gid) {
             return Ok(entry.map(|i| (i, program.units)));
         }
-        let path = program.path(gid).ok_or("invalid outline")?;
+        let path = program
+            .path(gid, &mut self.draw_scratch)
+            .ok_or("invalid outline")?;
         compiler.path.charge_ops(path.ops.len())?;
         let entry = if path.ops.is_empty() {
             None
@@ -574,10 +578,16 @@ impl Program {
         Some((scaler, units, num_glyphs, encoding))
     }
 
-    fn path(&self, id: u16) -> Option<PathData> {
+    fn path(&self, id: u16, scratch: &mut Vec<u8>) -> Option<PathData> {
         let outline = self.scaler.outline(GlyphId::new(u32::from(id)))?;
         let mut pen = Pen::default();
-        outline.draw(DrawMemory::Scratch, &mut pen).ok()?;
+        let needed = outline.required_memory_size();
+        if scratch.len() < needed {
+            scratch.resize(needed, 0);
+        }
+        outline
+            .draw(DrawMemory::Buffer(&mut scratch[..needed]), &mut pen)
+            .ok()?;
         (!pen.invalid).then_some(pen.path)
     }
 }

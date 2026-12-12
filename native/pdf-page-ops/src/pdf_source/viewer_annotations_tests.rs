@@ -3,6 +3,10 @@ use lopdf::{dictionary, Stream};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
+fn unsupported() -> Value {
+    json!({ "kind": "unsupported" })
+}
+
 struct RecordingSource<'a> {
     bytes: &'a [u8],
     reads: RefCell<Vec<(u64, u64)>>,

@@ -1,5 +1,5 @@
 const DEFAULT_BLOCK_BYTES = 64 * 1024;
-const DEFAULT_MAX_CACHE_BYTES = 1024 * 1024;
+const DEFAULT_MAX_CACHE_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_CACHED_BLOCKS = 64;
 const DEFAULT_UNCACHED_READ_BYTES = 256 * 1024;
 const DEFAULT_DIRECT_CHUNK_BYTES = 1024 * 1024;
@@ -46,7 +46,7 @@ function assertPositiveSafeInteger(value: number, label: string) {
  * - Every `fetchRange(offset, length)` call satisfies `1 <= length <= maxRangeBytes`
  *   and `0 <= offset` with `offset + length <= totalLength`.
  * - At most one `fetchRange` call is in flight at any time.
- * - Overlapping small reads reuse cached blocks (<= `maxCacheBytes`, default 1 MiB)
+ * - Overlapping small reads reuse cached blocks (<= `maxCacheBytes`, default 4 MiB)
  *   without repeating range fetches, while large reads stream directly in bounded
  *   sequential chunks without thrashing the xref/page-tree cache.
  */

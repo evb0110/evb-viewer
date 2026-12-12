@@ -1501,3 +1501,421 @@ fn large_flate_scans_preserve_icc_color_and_charge_overlays_per_draw() {
         resources,
     );
 }
+
+/// Assert that stitching a `grid_x x grid_y` tile grid produces pixels matching a single
+/// full-page render within `max_diff` LSBs per channel (0 = bit-exact).
+fn assert_tiled_matches_full(
+    slice: &mut SinglePageSlice,
+    full_w: u32,
+    full_h: u32,
+    grid_x: u32,
+    grid_y: u32,
+    bg: TileBackground,
+    full_matrix: [f64; 6],
+    max_diff: u8,
+    label: &str,
+) {
+    assert_eq!(full_w % grid_x, 0);
+    assert_eq!(full_h % grid_y, 0);
+    let tw = full_w / grid_x;
+    let th = full_h / grid_y;
+
+    let full = slice.render_tile(full_w, full_h, bg, full_matrix).unwrap();
+    let mut worst_diff = 0u8;
+    let mut worst_pos = (0u32, 0u32);
+
+    for gy in 0..grid_y {
+        for gx in 0..grid_x {
+            let tx = gx * tw;
+            let ty = gy * th;
+            let tile_matrix = [
+                full_matrix[0],
+                full_matrix[1],
+                full_matrix[2],
+                full_matrix[3],
+                full_matrix[4] - f64::from(tx),
+                full_matrix[5] - f64::from(ty),
+            ];
+            let tile = slice.render_tile(tw, th, bg, tile_matrix).unwrap();
+            for row in 0..th {
+                for col in 0..tw {
+                    let tp = pixel_at(&tile, tw, col, row);
+                    let fp = pixel_at(&full, full_w, tx + col, ty + row);
+                    for ch in 0..4 {
+                        let d = tp[ch].abs_diff(fp[ch]);
+                        if d > worst_diff {
+                            worst_diff = d;
+                            worst_pos = (tx + col, ty + row);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    assert!(
+        worst_diff <= max_diff,
+        "{label}: stitched tiles diverged from full render by {worst_diff} LSB (max allowed {max_diff}) at {:?}",
+        worst_pos
+    );
+}
+
+#[test]
+fn multi_tile_roi_matches_full_render_across_bilevel_rgb_masks_jpeg_and_transforms() {
+    use TileBackground::{OpaqueWhite, Transparent};
+
+    // 1. 1-bit bilevel Flate (normal [0 1], inverted [1 0], custom [0.2 0.8]) at 1:1, zoomed-out, rotated, sheared, reflected.
+    {
+        let w = 240u32;
+        let h = 160u32;
+        let row_bytes = (w / 8) as usize;
+        let mut raw = vec![0u8; row_bytes * h as usize];
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                // Non-trivial diagonal stripes + checkerboard pattern.
+                let bit = (((x + y) / 7) ^ ((x / 19) + (y / 13))) & 1;
+                if bit != 0 {
+                    raw[y * row_bytes + (x / 8)] |= 0x80 >> (x & 7);
+                }
+            }
+        }
+        let flate = miniz_oxide::deflate::compress_to_vec_zlib(&raw, 1);
+
+        for (tag, decode_attr) in [
+            ("bilevel-default", ""),
+            ("bilevel-inverted", "/Decode [1 0]"),
+            ("bilevel-custom", "/Decode [0.2 0.8]"),
+        ] {
+            let img = scan_image(
+                &format!(
+                    "/Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 1 \
+                     /Filter /FlateDecode /Interpolate true {decode_attr}"
+                ),
+                &flate,
+            );
+            let mut slice = scan_page(
+                &[&img],
+                &[&format!("q {w} 0 0 {h} 0 0 cm /Im Do Q")],
+                "/XObject << /Im 1 0 R >>",
+            )
+            .unwrap();
+            // Override MediaBox? `scan_page` uses [0 0 100 100]; test both clipped CropBox and full transform!
+            // 1:1 zoom (100x100 clipped to MediaBox)
+            assert_tiled_matches_full(
+                &mut slice,
+                100,
+                100,
+                4,
+                4,
+                OpaqueWhite,
+                [1.0, 0.0, 0.0, -1.0, 0.0, 100.0],
+                0,
+                &format!("{tag}-1x"),
+            );
+            // Zoomed-out 0.4x (downscale ROI path)
+            assert_tiled_matches_full(
+                &mut slice,
+                80,
+                80,
+                4,
+                4,
+                OpaqueWhite,
+                [0.4, 0.0, 0.0, -0.4, 10.0, 60.0],
+                1,
+                &format!("{tag}-0.4x"),
+            );
+            // 90-degree rotation
+            assert_tiled_matches_full(
+                &mut slice,
+                100,
+                100,
+                2,
+                2,
+                OpaqueWhite,
+                [0.0, 0.8, 0.8, 0.0, 10.0, 10.0],
+                1,
+                &format!("{tag}-rot90"),
+            );
+            // Arbitrary 35-degree rotation
+            let a = 35.0_f64.to_radians();
+            let (c, s) = (a.cos() * 0.7, a.sin() * 0.7);
+            assert_tiled_matches_full(
+                &mut slice,
+                120,
+                120,
+                3,
+                3,
+                Transparent,
+                [c, s, s, -c, 25.0, 85.0],
+                1,
+                &format!("{tag}-rot35"),
+            );
+            // Shear + horizontal reflection
+            assert_tiled_matches_full(
+                &mut slice,
+                120,
+                100,
+                3,
+                2,
+                Transparent,
+                [-0.6, 0.0, -0.25, -0.7, 95.0, 85.0],
+                1,
+                &format!("{tag}-shear-reflect"),
+            );
+        }
+    }
+
+    // 2. 8-bit RGB Flate (plain, inverted Decode, PNG predictor) across 4x4 tiles.
+    {
+        let w = 160u32;
+        let h = 160u32;
+        let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                rgb.push(((x * 255) / w) as u8);
+                rgb.push(((y * 255) / h) as u8);
+                rgb.push((((x ^ y) * 3) & 0xff) as u8);
+            }
+        }
+        let flate = miniz_oxide::deflate::compress_to_vec_zlib(&rgb, 1);
+        for (tag, extra) in [("rgb-plain", ""), ("rgb-inverted", "/Decode [1 0 1 0 1 0]")] {
+            let img = scan_image(
+                &format!(
+                    "/Width {w} /Height {h} /ColorSpace /DeviceRGB /BitsPerComponent 8 \
+                     /Filter /FlateDecode /Interpolate true {extra}"
+                ),
+                &flate,
+            );
+            let mut slice = scan_page(
+                &[&img],
+                &["q 100 0 0 100 0 0 cm /Im Do Q"],
+                "/XObject << /Im 1 0 R >>",
+            )
+            .unwrap();
+            // 1:1 (scale 1.6x upscaling into 160x160 -> exact 1:1 with source pixels)
+            assert_tiled_matches_full(
+                &mut slice,
+                160,
+                160,
+                4,
+                4,
+                OpaqueWhite,
+                [1.6, 0.0, 0.0, -1.6, 0.0, 160.0],
+                0,
+                &format!("{tag}-1x"),
+            );
+            // Downscale 0.5x into 80x80 across 4x4 tiles
+            assert_tiled_matches_full(
+                &mut slice,
+                80,
+                80,
+                4,
+                4,
+                OpaqueWhite,
+                [0.8, 0.0, 0.0, -0.8, 0.0, 80.0],
+                0,
+                &format!("{tag}-down0.5x"),
+            );
+        }
+    }
+
+    // 3. Soft-masked RGB image (same-size SMask + mismatched-size SMask + Matte + ColorKey Mask).
+    {
+        let w = 96u32;
+        let h = 96u32;
+        let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+        let mut smask_same = Vec::with_capacity((w * h) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                rgb.push(((x * 2) & 0xff) as u8);
+                rgb.push(((y * 2) & 0xff) as u8);
+                rgb.push(180);
+                smask_same.push((((x + y) * 255) / (w + h)) as u8);
+            }
+        }
+        let smask_half = vec![140u8; 48 * 48];
+
+        // 3a. Same-size SMask
+        let mask_obj = scan_image(
+            "/Width 96 /Height 96 /ColorSpace /DeviceGray /BitsPerComponent 8",
+            &smask_same,
+        );
+        let img_obj = scan_image(
+            "/Width 96 /Height 96 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 1 0 R /Interpolate true",
+            &rgb,
+        );
+        let mut slice = scan_page(
+            &[&mask_obj, &img_obj],
+            &["q 100 0 0 100 0 0 cm /Im Do Q"],
+            "/XObject << /Im 2 0 R >>",
+        )
+        .unwrap();
+        assert_tiled_matches_full(
+            &mut slice,
+            64,
+            64,
+            4,
+            4,
+            Transparent,
+            [0.64, 0.0, 0.0, -0.64, 0.0, 64.0],
+            1,
+            "smask-same-downscale",
+        );
+
+        // 3b. Mismatched-size SMask (48x48 mask on 96x96 RGB)
+        let mask_half_obj = scan_image(
+            "/Width 48 /Height 48 /ColorSpace /DeviceGray /BitsPerComponent 8",
+            &smask_half,
+        );
+        let img_mismatch = scan_image(
+            "/Width 96 /Height 96 /ColorSpace /DeviceRGB /BitsPerComponent 8 /SMask 1 0 R",
+            &rgb,
+        );
+        let mut slice = scan_page(
+            &[&mask_half_obj, &img_mismatch],
+            &["q 100 0 0 100 0 0 cm /Im Do Q"],
+            "/XObject << /Im 2 0 R >>",
+        )
+        .unwrap();
+        assert_tiled_matches_full(
+            &mut slice,
+            64,
+            64,
+            4,
+            4,
+            Transparent,
+            [0.64, 0.0, 0.0, -0.64, 0.0, 64.0],
+            1,
+            "smask-mismatch-downscale",
+        );
+
+        // 3c. Color-key mask
+        let img_ck = scan_image(
+            "/Width 96 /Height 96 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Mask [0 40 0 40 170 190]",
+            &rgb,
+        );
+        let mut slice = scan_page(
+            &[&img_ck],
+            &["q 100 0 0 100 0 0 cm /Im Do Q"],
+            "/XObject << /Im 1 0 R >>",
+        )
+        .unwrap();
+        assert_tiled_matches_full(
+            &mut slice,
+            96,
+            96,
+            4,
+            4,
+            Transparent,
+            [0.96, 0.0, 0.0, -0.96, 0.0, 96.0],
+            0,
+            "color-key-mask",
+        );
+    }
+
+    // 4. Baseline JPEG fixture across 4x4 tiles at 1x, 0.5x, 2x, and 45-deg rotation.
+    {
+        let jpeg = include_bytes!("fixtures/red-blue-interleaved.jpg");
+        let img = scan_image(
+            "/Width 43 /Height 49 /BitsPerComponent 8 /ColorSpace /DeviceRGB /Filter /DCTDecode /Interpolate true",
+            jpeg,
+        );
+        let mut slice = scan_page(
+            &[&img],
+            &["q 100 0 0 100 0 0 cm /Im Do Q"],
+            "/XObject << /Im 1 0 R >>",
+        )
+        .unwrap();
+        assert_tiled_matches_full(
+            &mut slice,
+            80,
+            80,
+            4,
+            4,
+            OpaqueWhite,
+            [0.8, 0.0, 0.0, -0.8, 0.0, 80.0],
+            0,
+            "jpeg-upscale-4x4",
+        );
+        assert_tiled_matches_full(
+            &mut slice,
+            32,
+            32,
+            4,
+            4,
+            OpaqueWhite,
+            [0.32, 0.0, 0.0, -0.32, 0.0, 32.0],
+            1,
+            "jpeg-downscale-4x4",
+        );
+        let a = std::f64::consts::FRAC_PI_4;
+        let (c, s) = (a.cos() * 0.6, a.sin() * 0.6);
+        assert_tiled_matches_full(
+            &mut slice,
+            96,
+            96,
+            3,
+            3,
+            OpaqueWhite,
+            [c, s, s, -c, 20.0, 76.0],
+            1,
+            "jpeg-rot45-3x3",
+        );
+    }
+
+    // 5. JBIG2 image across 4x4 tiles (downscale + 1:1).
+    {
+        let mut jbig2 = vec![0, 0, 0, 1, 48, 0, 1, 0, 0, 0, 19];
+        jbig2.extend(128u32.to_be_bytes());
+        jbig2.extend(128u32.to_be_bytes());
+        jbig2.extend([0; 8]);
+        jbig2.extend([5, 0, 0]);
+        let img = scan_image(
+            "/Width 128 /Height 128 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /JBIG2Decode",
+            &jbig2,
+        );
+        let mut slice = scan_page(
+            &[&img],
+            &["q 100 0 0 100 0 0 cm /Im Do Q"],
+            "/XObject << /Im 1 0 R >>",
+        )
+        .unwrap();
+        assert_tiled_matches_full(
+            &mut slice,
+            64,
+            64,
+            4,
+            4,
+            OpaqueWhite,
+            [0.64, 0.0, 0.0, -0.64, 0.0, 64.0],
+            0,
+            "jbig2-4x4",
+        );
+    }
+
+    // 6. Real scanned + dense-text repo fixtures: 4x4 tile stitching matches full render.
+    for (rel_path, w, h, matrix) in [
+        (
+            "tests/fixtures/electron/scans/reckendorf-1895-scan-1-page.pdf",
+            256u32,
+            256u32,
+            [0.5, 0.0, 0.0, -0.5, 0.0, 396.0],
+        ),
+        (
+            "tests/fixtures/electron/generated-text.pdf",
+            256u32,
+            256u32,
+            [0.5, 0.0, 0.0, -0.5, 0.0, 396.0],
+        ),
+        (
+            "tests/fixtures/optimize-typeset-photo.pdf",
+            256u32,
+            256u32,
+            [0.5, 0.0, 0.0, -0.5, 0.0, 396.0],
+        ),
+    ] {
+        let bytes = read_fixture(rel_path);
+        let mut slice = SinglePageSlice::open(bytes).unwrap();
+        assert_tiled_matches_full(&mut slice, w, h, 4, 4, OpaqueWhite, matrix, 1, rel_path);
+    }
+}

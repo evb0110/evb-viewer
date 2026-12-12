@@ -1,6 +1,11 @@
 import {BYTES_HEADER, RESPONSE_VIEWER_SLICE} from '@contracts/browserPageOpsWasm.generated';
 import {PDF_PAGE_IMAGE_MAX_PIXELS, PDF_VIEWER_SLICE_MAX_BYTES, type TPdfPageTileRequest} from '@contracts/pdfPageImage';
-import {callNativeWasmToolWithWriter, instantiateNativeWasmTool, type INativeWasmTool} from './nativeWasmTool';
+import {
+    callNativeWasmToolWithWriter,
+    callNativeWasmToolWithWriterAndConsumer,
+    instantiateNativeWasmTool,
+    type INativeWasmTool,
+} from './nativeWasmTool';
 
 const HEADER = 12;
 const RENDER_SIZE = 72;
@@ -66,6 +71,14 @@ export function decodePdfViewerSliceResponse(bytes: Uint8Array) {
     return bytes.subarray(BYTES_HEADER.bytes);
 }
 
+function writeEnvelopeHeader(bytes: Uint8Array, operation: number, write?: (target: Uint8Array, view: DataView) => void) {
+    bytes.set([69, 86, 80, 84]); // EVPT
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    view.setUint32(4, 1, true);
+    view.setUint32(8, operation, true);
+    write?.(bytes, view);
+}
+
 function invoke(
     tool: INativeWasmTool,
     operation: number,
@@ -77,13 +90,7 @@ function invoke(
         tool,
         {label: 'PDF tile', maxRequestBytes: PDF_VIEWER_SLICE_MAX_BYTES + HEADER, maxOutputBytes: expected},
         size,
-        (bytes) => {
-            bytes.set([69, 86, 80, 84]); // EVPT
-            const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-            view.setUint32(4, 1, true);
-            view.setUint32(8, operation, true);
-            write?.(bytes, view);
-        },
+        (bytes) => writeEnvelopeHeader(bytes, operation, write),
     );
     if (result.status === 'failed') {
         throw new Error(result.error.message);
@@ -92,6 +99,49 @@ function invoke(
         throw new Error('Unexpected PDF tile length');
     }
     return result.output;
+}
+
+function invokeWithConsumer(
+    tool: INativeWasmTool,
+    operation: number,
+    size: number,
+    expected: number,
+    write: (target: Uint8Array, view: DataView) => void,
+    consume: (view: Uint8Array) => void,
+) {
+    const result = callNativeWasmToolWithWriterAndConsumer(
+        tool,
+        {label: 'PDF tile', maxRequestBytes: PDF_VIEWER_SLICE_MAX_BYTES + HEADER, maxOutputBytes: expected},
+        size,
+        (bytes) => writeEnvelopeHeader(bytes, operation, write),
+        (view) => {
+            if (view.byteLength !== expected) {
+                throw new Error('Unexpected PDF tile length');
+            }
+            consume(view);
+        },
+    );
+    if (result.status === 'failed') {
+        throw new Error(result.error.message);
+    }
+}
+
+function writeRenderRequest(
+    view: DataView,
+    opaque: boolean,
+    matrix: TPdfPageTileRequest['matrix'],
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+) {
+    view.setUint32(12, w, true);
+    view.setUint32(16, h, true);
+    view.setUint32(20, Number(opaque), true);
+    for (let i = 0; i < matrix.length; i++) {
+        const origin = i === 4 ? x : i === 5 ? y : 0;
+        view.setFloat64(24 + i * 8, matrix[i]! - origin, true);
+    }
 }
 
 function renderSubtile(
@@ -103,15 +153,7 @@ function renderSubtile(
     w: number,
     h: number,
 ) {
-    return invoke(tool, RENDER, RENDER_SIZE, w * h * 4, (_, view) => {
-        view.setUint32(12, w, true);
-        view.setUint32(16, h, true);
-        view.setUint32(20, Number(opaque), true);
-        for (let i = 0; i < matrix.length; i++) {
-            const origin = i === 4 ? x : i === 5 ? y : 0;
-            view.setFloat64(24 + i * 8, matrix[i]! - origin, true);
-        }
-    });
+    return invoke(tool, RENDER, RENDER_SIZE, w * h * 4, (_, view) => writeRenderRequest(view, opaque, matrix, x, y, w, h));
 }
 
 function renderFromTool(tool: INativeWasmTool, {width, height, opaque, matrix}: TPdfPageTileRenderRequest): Uint8Array<ArrayBuffer> {
@@ -135,6 +177,8 @@ function renderFromTool(tool: INativeWasmTool, {width, height, opaque, matrix}: 
     }
 
     // Preserve antialiasing at internal edges by cropping a small overlap.
+    // Copy each subtile directly out of WASM linear memory into `pixels` to avoid
+    // allocating a temporary ~16 MiB JS copy per subtile.
     const {innerWidth, innerHeight} = chooseSubtileGrid(width, height);
     const pixels = new Uint8Array(width * height * 4);
     for (let y = 0; y < height; y += innerHeight) {
@@ -145,34 +189,49 @@ function renderFromTool(tool: INativeWasmTool, {width, height, opaque, matrix}: 
             const left = Math.max(0, x - GUTTER);
             const right = Math.min(width, x + innerWidth + GUTTER);
             const w = right - left;
-            const tile = renderSubtile(tool, opaque, matrix, left, top, w, bottom - top);
-            if (innerWidth === width) {
-                const start = (y - top) * width * 4;
-                pixels.set(tile.subarray(start, start + outHeight * width * 4), y * width * 4);
-            } else {
-                const lineLength = Math.min(width - x, innerWidth) * 4;
-                for (let row = y; row < y + outHeight; row++) {
-                    const start = ((row - top) * w + x - left) * 4;
-                    pixels.set(tile.subarray(start, start + lineLength), (row * width + x) * 4);
-                }
-            }
+            const h = bottom - top;
+            invokeWithConsumer(
+                tool,
+                RENDER,
+                RENDER_SIZE,
+                w * h * 4,
+                (_, view) => writeRenderRequest(view, opaque, matrix, left, top, w, h),
+                (tile) => {
+                    if (innerWidth === width) {
+                        const start = (y - top) * width * 4;
+                        pixels.set(tile.subarray(start, start + outHeight * width * 4), y * width * 4);
+                    } else {
+                        const lineLength = Math.min(width - x, innerWidth) * 4;
+                        for (let row = y; row < y + outHeight; row++) {
+                            const start = ((row - top) * w + x - left) * 4;
+                            pixels.set(tile.subarray(start, start + lineLength), (row * width + x) * 4);
+                        }
+                    }
+                },
+            );
         }
     }
     return pixels;
 }
 
 /**
- * Opens a reusable `evb-pdf-tile` WASM instance for one prepared page slice.
- * The caller can drop the JS `slice` bytes as soon as this returns; repeated
- * `render()` calls reuse the parsed page until `close()` or a render failure.
- * The renderer releases scratch buffers between tiles on large scans.
+ * Opens a reusable `evb-pdf-tile` WASM instance by streaming slice bytes directly
+ * into the tile module's linear memory via `writeInto` (e.g. directly from
+ * `evb-pdf-page-ops` linear memory), avoiding an intermediate JS `Uint8Array` copy.
  */
-export function openPdfPageTileSession(module: WebAssembly.Module, slice: Uint8Array): IPdfPageTileSession {
+export function openPdfPageTileSessionFromReader(
+    module: WebAssembly.Module,
+    byteLength: number,
+    writeInto: (target: Uint8Array) => void,
+): IPdfPageTileSession {
+    if (!Number.isSafeInteger(byteLength) || byteLength < 0 || byteLength > PDF_VIEWER_SLICE_MAX_BYTES) {
+        throw new Error('PDF page slice exceeds its bounds');
+    }
     const instance = instantiateNativeWasmTool(module, {prefix: 'evb_pdf_tile', runExport: 'run'});
     if (!instance) {
         throw new Error('Incompatible PDF tile renderer');
     }
-    invoke(instance, OPEN, HEADER + slice.length, 0, (bytes) => bytes.set(slice, HEADER));
+    invoke(instance, OPEN, HEADER + byteLength, 0, (bytes) => writeInto(bytes.subarray(HEADER, HEADER + byteLength)));
 
     let tool: INativeWasmTool | null = instance;
 
@@ -221,6 +280,16 @@ export function openPdfPageTileSession(module: WebAssembly.Module, slice: Uint8A
             return tool === null;
         },
     };
+}
+
+/**
+ * Opens a reusable `evb-pdf-tile` WASM instance for one prepared page slice.
+ * The caller can drop the JS `slice` bytes as soon as this returns; repeated
+ * `render()` calls reuse the parsed page until `close()` or a render failure.
+ * The renderer releases scratch buffers between tiles on large scans.
+ */
+export function openPdfPageTileSession(module: WebAssembly.Module, slice: Uint8Array): IPdfPageTileSession {
+    return openPdfPageTileSessionFromReader(module, slice.byteLength, (target) => target.set(slice));
 }
 
 /**

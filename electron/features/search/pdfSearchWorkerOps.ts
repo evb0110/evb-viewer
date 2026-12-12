@@ -4,8 +4,10 @@ import {
     decodePdfSearchIndexWasmOutput,
     decodePdfSearchJsonOutput,
     encodePdfSearchWasmRequest,
+    isNotLoadedSearchIndexAnswer,
     isStaleSearchIndexAnswer,
     PDF_SEARCH_WASM_MAX_INDEX_BYTES,
+    PDF_SEARCH_WASM_RESIDENT_CACHE_MAX_BYTES,
     type IPdfSearchWasmQueryFields,
     type ISearchIndexCoverage,
 } from '@contracts/searchIndexWire';
@@ -719,6 +721,72 @@ async function maybeSpillJsonResponse(
     }
 }
 
+interface IResidentPathEntry {
+    readonly documentRevision: string;
+    readonly fileStamp: IWorkerIndexFileStamp | undefined;
+}
+
+interface IRunnerResidentState {
+    generation: number | undefined;
+    supportsResidentOps: boolean | null;
+    readonly loadedByPath: Map<string, IResidentPathEntry>;
+}
+
+const runnerResidentStates = new WeakMap<object, IRunnerResidentState>();
+
+function readRunnerGeneration(runner: object): number | undefined {
+    const candidate = runner as {generation?: unknown};
+    return typeof candidate.generation === 'function' ? (candidate.generation as () => number)() : undefined;
+}
+
+function getRunnerResidentState(runner: Pick<ReturnType<typeof createPdfSearchWasmRunner>, 'run' | 'memoryBytes'>): IRunnerResidentState {
+    let state = runnerResidentStates.get(runner);
+    if (state === undefined) {
+        state = {
+            generation: readRunnerGeneration(runner),
+            supportsResidentOps: null,
+            loadedByPath: new Map(),
+        };
+        runnerResidentStates.set(runner, state);
+    }
+    const currentGeneration = readRunnerGeneration(runner);
+    if (state.generation !== currentGeneration || runner.memoryBytes() === 0) {
+        state.loadedByPath.clear();
+        state.generation = currentGeneration;
+    }
+    return state;
+}
+
+function recordRunnerResidentLoaded(
+    state: IRunnerResidentState,
+    indexPath: string,
+    documentRevision: string,
+    fileStamp: IWorkerIndexFileStamp | undefined,
+) {
+    // Prevent two distinct index files sharing a revision from aliasing in WASM's revision-keyed LRU.
+    for (const [existingPath, entry] of state.loadedByPath) {
+        if (existingPath !== indexPath && entry.documentRevision === documentRevision) {
+            state.loadedByPath.delete(existingPath);
+        }
+    }
+    state.loadedByPath.set(indexPath, {documentRevision, fileStamp});
+}
+
+function tryEvictResidentWasm(
+    runner: Pick<ReturnType<typeof createPdfSearchWasmRunner>, 'run' | 'memoryBytes'>,
+    state: IRunnerResidentState,
+    documentRevision?: string,
+) {
+    if (state.supportsResidentOps !== true || runner.memoryBytes() === 0) {
+        return;
+    }
+    try {
+        runner.run(encodePdfSearchWasmRequest(documentRevision === undefined ? {op: 'evictIndex'} : {op: 'evictIndex', documentRevision}));
+    } catch {
+        state.loadedByPath.clear();
+    }
+}
+
 export async function executePdfSearchWorkerCommand(
     runner: Pick<ReturnType<typeof createPdfSearchWasmRunner>, 'run' | 'memoryBytes'>,
     command: TPdfSearchWorkerDirectCommand,
@@ -726,6 +794,7 @@ export async function executePdfSearchWorkerCommand(
 ): Promise<unknown> {
     const maxIndexBytes = resolveMaxIndexBytes(options.maxIndexBytes);
     const {indexCache, telemetry} = options;
+    const residentState = getRunnerResidentState(runner);
     // A request served from memory reports zero I/O rather than none observed.
     telemetry?.observeIo();
     const runWithPressureGuard = (request: Uint8Array) => {
@@ -734,12 +803,14 @@ export async function executePdfSearchWorkerCommand(
             const output = runner.run(request);
             // If the WASM runner dropped its linear memory after crossing highWaterBytes,
             // release cached index bytes from other documents under memory pressure.
-            if (indexCache && memoryBefore > 0 && runner.memoryBytes() === 0) {
-                indexCache.evict();
+            if (memoryBefore > 0 && runner.memoryBytes() === 0) {
+                residentState.loadedByPath.clear();
+                indexCache?.evict();
             }
             return output;
         } catch (error) {
             if (error instanceof PdfSearchNativeError && (error.code === 'too-large' || error.code === 'panic')) {
+                residentState.loadedByPath.clear();
                 indexCache?.evict();
             }
             throw error;
@@ -780,10 +851,21 @@ export async function executePdfSearchWorkerCommand(
     switch (command.op) {
         case 'evict': {
             indexCache?.evict(command.indexPath);
+            if (command.indexPath === undefined) {
+                residentState.loadedByPath.clear();
+                tryEvictResidentWasm(runner, residentState);
+            } else {
+                const previous = residentState.loadedByPath.get(command.indexPath);
+                residentState.loadedByPath.delete(command.indexPath);
+                if (previous !== undefined) {
+                    tryEvictResidentWasm(runner, residentState, previous.documentRevision);
+                }
+            }
             return {evicted: true};
         }
         case 'index': {
             // Immediately drop any previous cached revision for this document.
+            residentState.loadedByPath.delete(command.indexPath);
             indexCache?.evict(command.indexPath);
             const cacheToken = indexCache?.captureToken(command.indexPath);
             const pagesBytes = await resolveCommandPagesBytes(command, maxIndexBytes, telemetry);
@@ -851,29 +933,87 @@ export async function executePdfSearchWorkerCommand(
         case 'search': {
             const loaded = await loadIndexForCommand(command.indexPath, command.documentRevision);
             if (loaded === null) {
+                const previous = residentState.loadedByPath.get(command.indexPath);
+                residentState.loadedByPath.delete(command.indexPath);
+                if (previous !== undefined) {
+                    tryEvictResidentWasm(runner, residentState, previous.documentRevision);
+                }
                 return {stale: true};
             }
             const {op: _op, indexPath: _indexPath, responsePath, responseMaxBytes, ...headerFields} = command;
-            const request = encodePdfSearchWasmRequest(
-                {
-                    op: 'search',
-                    ...headerFields,
-                },
-                loaded.bytes,
-            );
-            const output = runWithPressureGuard(request);
+            const residentEntry = residentState.loadedByPath.get(command.indexPath);
+            const canTrySearchLoaded =
+                loaded.fromCache &&
+                residentState.supportsResidentOps !== false &&
+                runner.memoryBytes() > 0 &&
+                residentEntry !== undefined &&
+                residentEntry.documentRevision === command.documentRevision &&
+                fileStampsMatch(residentEntry.fileStamp, loaded.fileStamp);
+
+            let output: Uint8Array | null = null;
+            if (canTrySearchLoaded) {
+                try {
+                    const candidate = runWithPressureGuard(
+                        encodePdfSearchWasmRequest({
+                            op: 'searchLoaded',
+                            ...headerFields,
+                        }),
+                    );
+                    if (candidate.byteLength <= 64) {
+                        const maybeNotLoaded = decodePdfSearchJsonOutput(candidate);
+                        if (isNotLoadedSearchIndexAnswer(maybeNotLoaded)) {
+                            residentState.supportsResidentOps = true;
+                            residentState.loadedByPath.delete(command.indexPath);
+                        } else {
+                            residentState.supportsResidentOps = true;
+                            output = candidate;
+                        }
+                    } else {
+                        residentState.supportsResidentOps = true;
+                        output = candidate;
+                    }
+                } catch (error) {
+                    if (error instanceof PdfSearchNativeError && error.code === 'invalid-request') {
+                        residentState.supportsResidentOps = false;
+                        residentState.loadedByPath.delete(command.indexPath);
+                    } else {
+                        throw error;
+                    }
+                }
+            }
+
+            if (output === null) {
+                const request = encodePdfSearchWasmRequest(
+                    {
+                        op: 'search',
+                        ...headerFields,
+                    },
+                    loaded.bytes,
+                );
+                output = runWithPressureGuard(request);
+            }
+
             const spilled = await maybeSpillJsonResponse(output, responsePath, responseMaxBytes, telemetry);
             if (spilled !== null) {
                 if (!loaded.fromCache) {
                     indexCache?.set(command.indexPath, command.documentRevision, loaded.bytes, loaded.cacheToken, loaded.fileStamp);
                 }
+                if (runner.memoryBytes() > 0 && loaded.bytes.byteLength <= PDF_SEARCH_WASM_RESIDENT_CACHE_MAX_BYTES) {
+                    recordRunnerResidentLoaded(residentState, command.indexPath, command.documentRevision, loaded.fileStamp);
+                }
                 return spilled;
             }
             const decoded = decodePdfSearchJsonOutput(output);
             if (isStaleSearchIndexAnswer(decoded)) {
+                residentState.loadedByPath.delete(command.indexPath);
                 indexCache?.evict(command.indexPath);
-            } else if (!loaded.fromCache) {
-                indexCache?.set(command.indexPath, command.documentRevision, loaded.bytes, loaded.cacheToken, loaded.fileStamp);
+            } else {
+                if (!loaded.fromCache) {
+                    indexCache?.set(command.indexPath, command.documentRevision, loaded.bytes, loaded.cacheToken, loaded.fileStamp);
+                }
+                if (runner.memoryBytes() > 0 && loaded.bytes.byteLength <= PDF_SEARCH_WASM_RESIDENT_CACHE_MAX_BYTES) {
+                    recordRunnerResidentLoaded(residentState, command.indexPath, command.documentRevision, loaded.fileStamp);
+                }
             }
             return decoded;
         }

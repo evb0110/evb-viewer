@@ -18,9 +18,11 @@ import {
     TILE_RENDER_RELEASE_SCHEMA,
 } from '@contracts/browserPageOpsWorker';
 import {
+    closeOcrVisibilitySession,
     tryRunBrowserPageOpsWithWasm,
     isBrowserPageOpsWasmFailure,
     releaseTileRender,
+    type IBrowserPageOpsExecutionOptions,
 } from '@app/platform/browser-api/tryRunBrowserPageOpsWithWasm';
 import {
     beginPdfPageOpsRequestTelemetry,
@@ -249,10 +251,30 @@ function handleScanCleanupPageOpsFileRequest(
     });
 }
 
-async function handleRequest(request: TBrowserPageOpsWorkerRequest, observeIdentity?: TObserveWasmIdentity) {
-    if (request.type !== 'decodePageImage') {
-        releaseTileRender();
+const CLOSE_OCR_VISIBILITY_SESSION_SCHEMA = v.strictObject({
+    type: v.literal('closeOcrVisibilitySession'),
+    sessionId: v.pipe(v.number(), v.safeInteger(), v.minValue(1)),
+});
+
+function readWorkerExecutionExtras(raw: unknown): Pick<IBrowserPageOpsExecutionOptions, 'sourceKey' | 'ocrVisibilitySessionId'> {
+    if (typeof raw !== 'object' || raw === null) {
+        return {};
     }
+    const rawSourceKey = Reflect.get(raw, 'sourceKey');
+    const rawOcrSessionId = Reflect.get(raw, 'ocrVisibilitySessionId');
+    return {
+        ...(typeof rawSourceKey === 'string' && rawSourceKey.length > 0 && rawSourceKey.length <= 512 ? {sourceKey: rawSourceKey} : {}),
+        ...(typeof rawOcrSessionId === 'number' && Number.isSafeInteger(rawOcrSessionId) && rawOcrSessionId >= 1
+            ? {ocrVisibilitySessionId: rawOcrSessionId}
+            : {}),
+    };
+}
+
+async function handleRequest(
+    request: TBrowserPageOpsWorkerRequest,
+    observeIdentity?: TObserveWasmIdentity,
+    executionExtras?: Pick<IBrowserPageOpsExecutionOptions, 'sourceKey' | 'ocrVisibilitySessionId'>,
+) {
     switch (request.type) {
         case 'printAppearances':
             return runPrintAppearances(request.payload.source, observeIdentity);
@@ -274,9 +296,12 @@ async function handleRequest(request: TBrowserPageOpsWorkerRequest, observeIdent
         case 'classifyPageImages':
         case 'inspectPdfOptimize':
         case 'sha256SourceFile':
-            return tryRunBrowserPageOpsWithWasm(request.type, request.payload as never, undefined, observeIdentity);
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload as never, undefined, observeIdentity, executionExtras);
         case 'decodePageImage':
-            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity, request.tileRenderId);
+            return tryRunBrowserPageOpsWithWasm(request.type, request.payload, undefined, observeIdentity, {
+                ...(request.tileRenderId === undefined ? {} : {tileRenderId: request.tileRenderId}),
+                ...executionExtras,
+            });
         case 'inspectScanCleanupPdf':
             if (request.payload.source !== undefined || request.payload.closeSession !== undefined) {
                 return inspectScanCleanupPdfFile(
@@ -320,6 +345,11 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
         releaseTileRender(event.data.id);
         return;
     }
+    if (v.is(CLOSE_OCR_VISIBILITY_SESSION_SCHEMA, event.data)) {
+        await closeOcrVisibilitySession(event.data.sessionId);
+        return;
+    }
+    const executionExtras = readWorkerExecutionExtras(event.data);
     const request = parseBrowserPageOpsWorkerRequest(event.data);
     let engineSha256: string | undefined;
     let requestTelemetry: WasmJobCollector | null = null;
@@ -351,7 +381,7 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
     requestTelemetry.begin('executeMs');
     try {
         const identity = createWasmIdentityObserver(request.requireEngineIdentity === true);
-        const data = await handleRequest(request, identity.observe);
+        const data = await handleRequest(request, identity.observe, executionExtras);
         engineSha256 = identity.finish(data);
         if (typeof data === 'object' && data !== null && !isBrowserPageOpsWasmFailure(data)) {
             const bufferKey =

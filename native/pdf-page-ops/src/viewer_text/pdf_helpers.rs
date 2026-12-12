@@ -16,13 +16,33 @@ pub(super) fn resolve_object<'a>(
     document: &'a Document,
     mut object: &'a Object,
 ) -> Option<(Option<ObjectId>, &'a Object)> {
+    const STACK_CAP: usize = 8;
     let mut last_id = None;
-    let mut seen = HashSet::new();
+    let mut stack = [(0u32, 0u16); STACK_CAP];
+    let mut stack_len = 0usize;
+    let mut overflow: Option<HashSet<ObjectId>> = None;
     for _ in 0..MAX_REF_DEPTH {
         match object {
             Object::Reference(id) => {
-                if !seen.insert(*id) {
-                    return None;
+                if let Some(seen) = overflow.as_mut() {
+                    if !seen.insert(*id) {
+                        return None;
+                    }
+                } else {
+                    if stack[..stack_len].contains(id) {
+                        return None;
+                    }
+                    if stack_len < STACK_CAP {
+                        stack[stack_len] = *id;
+                        stack_len += 1;
+                    } else {
+                        let mut seen = HashSet::with_capacity(STACK_CAP * 2);
+                        for &prev in &stack {
+                            seen.insert(prev);
+                        }
+                        seen.insert(*id);
+                        overflow = Some(seen);
+                    }
                 }
                 last_id = Some(*id);
                 object = document.objects.get(id)?;

@@ -1,5 +1,6 @@
 use super::*;
 use lopdf::{dictionary, Stream};
+use serde_json::json;
 use std::cell::RefCell;
 
 struct RecordingSource<'a> {

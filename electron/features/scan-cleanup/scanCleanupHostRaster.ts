@@ -119,6 +119,45 @@ export interface IScanCleanupHostRasterOptions {
     createDerivedView?: typeof createPdfDerivedView | undefined;
     /** Optional existing open `pdfRasterHost` job for sequential batch reuse. */
     sharedHostJob?: IPdfRasterJob | undefined;
+    /** Optional job/lease-scoped Rust ScanCleanupSession ID for Op 46/47 reuse. */
+    sessionId?: number | undefined;
+}
+
+const MAX_SCAN_CLEANUP_SESSION_ID = 0x7fff_ffff;
+let nextScanCleanupHostSessionId = 1;
+
+export function allocateScanCleanupHostSessionId(): number {
+    const id = nextScanCleanupHostSessionId;
+    nextScanCleanupHostSessionId = id >= MAX_SCAN_CLEANUP_SESSION_ID ? 1 : id + 1;
+    return id;
+}
+
+export async function closeScanCleanupHostSession(input: {
+    sessionId: number;
+    pageOpsWasmPath?: string | null | undefined;
+    runPageOps?: TRunDesktopPageOps | undefined;
+    brokerRun?: IJobBrokerRunContext | undefined;
+    onTerminationProof?: TTerminationProofSink | undefined;
+}): Promise<void> {
+    const wasmPath = input.pageOpsWasmPath === undefined ? resolveNativePageOpsPath() : input.pageOpsWasmPath;
+    if (!wasmPath) {
+        return;
+    }
+    const runPageOps = input.runPageOps ?? runDesktopPageOpsWasm;
+    try {
+        await runPageOps(
+            wasmPath,
+            {kind: 'closeScanCleanupSession', sessionId: input.sessionId},
+            {
+                timeoutMs: 10_000,
+                commandLabel: 'evb-pdf-page-ops(close-scan-cleanup-session)',
+                ...(input.brokerRun === undefined ? {} : {brokerRun: input.brokerRun}),
+                ...(input.onTerminationProof === undefined ? {} : {onTerminationProof: input.onTerminationProof}),
+            },
+        );
+    } catch {
+        // Best-effort close; session disposal must not mask primary results or errors.
+    }
 }
 
 interface IFileDigestCacheEntry {
@@ -400,6 +439,7 @@ export async function resolveScanCleanupPageComplexityFromI1(input: {
     pagePixels: number;
     pageOpsWasmPath: string | null;
     runPageOps: TRunDesktopPageOps;
+    sessionId?: number | undefined;
     brokerRun?: IJobBrokerRunContext | undefined;
     onTerminationProof?: TTerminationProofSink | undefined;
     signal?: AbortSignal | undefined;
@@ -426,7 +466,12 @@ export async function resolveScanCleanupPageComplexityFromI1(input: {
         const scopedBrokerRun = chainJobBrokerRunContext(input.brokerRun, input.onTerminationProof);
         const parsed = await input.runPageOps(
             input.pageOpsWasmPath,
-            {kind: 'inspectScanCleanupPdf', inputPath: input.sourcePdfPath, selector: {kind: 'pages', pages: [input.pageNumber]}},
+            {
+                kind: 'inspectScanCleanupPdf',
+                inputPath: input.sourcePdfPath,
+                selector: {kind: 'pages', pages: [input.pageNumber]},
+                ...(input.sessionId === undefined ? {} : {sessionId: input.sessionId}),
+            },
             {
                 timeoutMs: I1_COMPLEXITY_TIMEOUT_MS,
                 maxResponseBytes: I1_COMPLEXITY_MAX_RESPONSE_BYTES,
@@ -747,7 +792,7 @@ export async function resolveScanCleanupHostExpectedRasterBackend(
     input: Parameters<TScanCleanupResolveExpectedRasterBackend>[0],
     options?: Pick<
         IScanCleanupHostRasterOptions,
-        'brokerRun' | 'onTerminationProof' | 'scratchRoot' | 'pageOpsWasmPath' | 'paintPolicy' | 'runPageOps'
+        'brokerRun' | 'onTerminationProof' | 'scratchRoot' | 'pageOpsWasmPath' | 'paintPolicy' | 'runPageOps' | 'sessionId'
     >,
 ): Promise<TScanCleanupRasterBackend | null> {
     input.signal?.throwIfAborted();
@@ -848,7 +893,13 @@ export async function resolveScanCleanupHostExpectedRasterBackend(
         };
         const op47Result = await runPageOps(
             pageOpsWasmPath,
-            {kind: 'renderScanCleanupRaster', inputPath: input.sourcePdfPath, outputPath: op47TempPath, instructions: op47Payload},
+            {
+                kind: 'renderScanCleanupRaster',
+                inputPath: input.sourcePdfPath,
+                outputPath: op47TempPath,
+                instructions: op47Payload,
+                ...(options?.sessionId === undefined ? {} : {sessionId: options.sessionId}),
+            },
             {
                 timeoutMs: SCAN_CLEANUP_HOST_RASTER_TIMEOUT_MS,
                 maxResponseBytes: 64 * 1024,
@@ -916,6 +967,7 @@ export async function tryRenderScanCleanupExactOp47P6(input: {
     timeoutMs?: number | undefined;
     pageOpsWasmPath?: string | null | undefined;
     runPageOps?: TRunDesktopPageOps | undefined;
+    sessionId?: number | undefined;
     brokerRun?: IJobBrokerRunContext | undefined;
     onTerminationProof?: TTerminationProofSink | undefined;
     signal?: AbortSignal | undefined;
@@ -971,7 +1023,13 @@ export async function tryRenderScanCleanupExactOp47P6(input: {
         };
         const op47Result = await runPageOps(
             pageOpsWasmPath,
-            {kind: 'renderScanCleanupRaster', inputPath: input.sourcePdfPath, outputPath: input.outputPath, instructions: op47Payload},
+            {
+                kind: 'renderScanCleanupRaster',
+                inputPath: input.sourcePdfPath,
+                outputPath: input.outputPath,
+                instructions: op47Payload,
+                ...(input.sessionId === undefined ? {} : {sessionId: input.sessionId}),
+            },
             {
                 timeoutMs,
                 maxResponseBytes: 64 * 1024,
@@ -1169,6 +1227,7 @@ export async function renderScanCleanupHostPage(
         timeoutMs,
         pageOpsWasmPath,
         runPageOps,
+        ...(options?.sessionId === undefined ? {} : {sessionId: options.sessionId}),
         brokerRun: options?.brokerRun,
         onTerminationProof: combinedProofSink,
         signal: request.signal,
@@ -1233,6 +1292,7 @@ export async function renderScanCleanupHostPage(
             pagePixels: expectedPixels,
             pageOpsWasmPath: pageOpsWasmPath ?? null,
             runPageOps,
+            ...(options?.sessionId === undefined ? {} : {sessionId: options.sessionId}),
             brokerRun: scopedBrokerRun,
             onTerminationProof: combinedProofSink,
             signal: request.signal,

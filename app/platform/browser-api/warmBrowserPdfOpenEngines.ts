@@ -5,8 +5,9 @@ import {BrowserLogger} from '@app/utils/browserLogger';
 let prefetch: AbortController | null = null;
 
 /**
- * Downloads the engines every PDF open runs before its first page shows, the page engine and qpdf, into the HTTP
- * cache once the site or extension has started, so an open's workers read them from the cache instead of the network.
+ * Downloads the engines every PDF open runs before its first page shows, the page engine and tile renderer,
+ * into the HTTP cache once the site or extension has started, so an open's workers read them from the cache
+ * instead of the network. qpdf is deferred until an operation actually needs it.
  * Viewer chunks stay cold on the web (`warmupDesktopViewerChunks`); these engines are fetched on the owner's request.
  */
 export function warmBrowserPdfOpenEngines() {
@@ -14,7 +15,7 @@ export function warmBrowserPdfOpenEngines() {
         return;
     }
     prefetch = new AbortController();
-    for (const path of [PDF_PAGE_OPS_WASM_PATH, browserWasmPath('evb-qpdf.wasm')]) {
+    for (const path of [PDF_PAGE_OPS_WASM_PATH, browserWasmPath('evb-pdf-tile.wasm')]) {
         void fetch(path, {priority: 'low', signal: prefetch.signal})
             .then((response) => response.body?.pipeTo(new WritableStream()))
             .catch((error: unknown) => {

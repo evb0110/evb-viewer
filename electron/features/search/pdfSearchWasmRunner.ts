@@ -98,7 +98,8 @@ export function createPdfSearchWasmRunner(wasmModule: WebAssembly.Module, option
         } finally {
             requestPeakLinearBytes = Math.max(requestPeakLinearBytes, active.memory.buffer.byteLength);
         }
-        if ((outcome.status === 'failed' && outcome.error.code === 'panic') || exceedsNativeWasmHighWater(active.memory, highWaterBytes)) {
+        const failedWithPanic = outcome.status === 'failed' && outcome.error.code === 'panic';
+        if (failedWithPanic || exceedsNativeWasmHighWater(active.memory, highWaterBytes)) {
             dispose();
         }
         if (outcome.status === 'failed') {
@@ -111,6 +112,7 @@ export function createPdfSearchWasmRunner(wasmModule: WebAssembly.Module, option
         run,
         dispose,
         memoryBytes: () => tool?.memory.buffer.byteLength ?? 0,
+        generation: () => generation,
         /** Starts one request's memory sample and local telemetry; the peak restarts at the held capacity. */
         beginRequest(collector: WasmJobCollector | null) {
             telemetry = collector;

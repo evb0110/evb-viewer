@@ -306,11 +306,15 @@ mod c_decoders {
         }
     }
 
-    fn output(width: u32, height: u32, components: u8) -> crate::Result<Vec<u8>> {
-        let length = (width as usize)
+    fn output_len(width: u32, height: u32, components: u8) -> crate::Result<usize> {
+        (width as usize)
             .checked_mul(height as usize)
             .and_then(|pixels| pixels.checked_mul(usize::from(components)))
-            .ok_or("image size overflows")?;
+            .ok_or_else(|| "image size overflows".into())
+    }
+
+    fn output_zeroed(width: u32, height: u32, components: u8) -> crate::Result<Vec<u8>> {
+        let length = output_len(width, height, components)?;
         let mut pixels = Vec::new();
         pixels
             .try_reserve_exact(length)
@@ -319,13 +323,24 @@ mod c_decoders {
         Ok(pixels)
     }
 
+    fn output_uninit(width: u32, height: u32, components: u8) -> crate::Result<(Vec<u8>, usize)> {
+        let length = output_len(width, height, components)?;
+        let mut pixels = Vec::new();
+        pixels
+            .try_reserve_exact(length)
+            .map_err(|_| "image exceeds available memory")?;
+        Ok((pixels, length))
+    }
+
     pub(super) fn decode_jpeg(
         bytes: &[u8],
         width: u32,
         height: u32,
         components: u8,
     ) -> crate::Result<Option<Vec<u8>>> {
-        let mut pixels = output(width, height, components)?;
+        // Must stay zero-initialized because a truncated JPEG stream leaves
+        // unread trailing scanlines untouched in `pixels`.
+        let mut pixels = output_zeroed(width, height, components)?;
         // SAFETY: the input and the output buffer outlive the call, the
         // output holds width * height * components bytes, and the adapter
         // allocates only through the allocator, releasing all it took.
@@ -353,8 +368,12 @@ mod c_decoders {
         height: u32,
         components: u8,
     ) -> crate::Result<Option<Vec<u8>>> {
-        let mut pixels = output(width, height, components)?;
-        // SAFETY: as for `decode_jpeg`.
+        // Avoid zero-filling up to 48 MiB before OpenJPEG decodes: `evb_jpx_decode`
+        // never reads from `pixels` and writes every byte `0..length` before returning 0.
+        let (mut pixels, length) = output_uninit(width, height, components)?;
+        // SAFETY: `pixels` has spare capacity for `length = width * height * components`
+        // bytes, outlives the call, and `evb_jpx_decode` initializes all `length` bytes
+        // whenever it returns `0`.
         let status = unsafe {
             evb_jpx_decode(
                 &ALLOCATOR,
@@ -367,7 +386,13 @@ mod c_decoders {
             )
         };
         match status {
-            0 => Ok(Some(pixels)),
+            0 => {
+                // SAFETY: `evb_jpx_decode` returned 0 after writing every pixel byte.
+                unsafe {
+                    pixels.set_len(length);
+                }
+                Ok(Some(pixels))
+            }
             2 => Ok(None),
             3 => Err("JPEG 2000 image does not match its image dictionary".into()),
             _ => Err("JPEG 2000 image is not decodable".into()),

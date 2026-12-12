@@ -16,7 +16,7 @@ import {
     type IRunDesktopPageOpsWasmOptions,
     type TRunDesktopPageOps,
 } from '@electron/native-tools/pdfPageOpsWorkerClient';
-import {readPdfNativePageGeometry, type IPdfPageSize} from '@electron/pdf/pdfPageSizes';
+import type {IPageGeometry} from '@contracts/decodePageGeometry';
 import {
     chainJobBrokerRunContext,
     getActiveJobBrokerLease,
@@ -214,34 +214,18 @@ function approxEqual(left: number, right: number, tolerance = GEOMETRY_TOLERANCE
     return Math.abs(left - right) <= tolerance;
 }
 
-function resolveIntendedMediaBox(page: IPdfPageSize) {
-    return {
-        x: page.mediaXPoints ?? page.xPoints,
-        y: page.mediaYPoints ?? page.yPoints,
-        width: page.mediaWidthPoints ?? page.widthPoints,
-        height: page.mediaHeightPoints ?? page.heightPoints,
-    };
-}
-
-function verifyRemoveCropGeometry(
-    sourcePages: readonly IPdfPageSize[],
-    stagedPages: readonly IPdfPageSize[],
-    selectedPages: ReadonlySet<number>,
+function verifyRemoveCropSelectedGeometry(
+    selectedPages: readonly number[],
+    sourceGeometryByPage: ReadonlyMap<number, IPageGeometry>,
+    stagedGeometryByPage: ReadonlyMap<number, IPageGeometry>,
 ) {
-    if (stagedPages.length !== sourcePages.length) {
-        throw new PdfDerivedViewError(
-            'GEOMETRY_VERIFICATION_FAILED',
-            `Staged remove-crop PDF page count (${stagedPages.length}) does not match source page count (${sourcePages.length})`,
-        );
-    }
-    for (let index = 0; index < sourcePages.length; index += 1) {
-        const sourcePage = sourcePages[index]!;
-        const stagedPage = stagedPages[index]!;
-        const pageNumber = index + 1;
-        if (sourcePage.pageNumber !== pageNumber || stagedPage.pageNumber !== pageNumber) {
+    for (const pageNumber of selectedPages) {
+        const sourcePage = sourceGeometryByPage.get(pageNumber);
+        const stagedPage = stagedGeometryByPage.get(pageNumber);
+        if (sourcePage === undefined || stagedPage === undefined) {
             throw new PdfDerivedViewError(
                 'GEOMETRY_VERIFICATION_FAILED',
-                `Unexpected page numbering at index ${index}: source=${sourcePage.pageNumber}, staged=${stagedPage.pageNumber}`,
+                `Missing page geometry for selected page ${pageNumber} during remove-crop verification`,
             );
         }
         if (stagedPage.rotation !== sourcePage.rotation) {
@@ -250,36 +234,23 @@ function verifyRemoveCropGeometry(
                 `Page ${pageNumber} rotation changed after remove-crop (${sourcePage.rotation} -> ${stagedPage.rotation})`,
             );
         }
-        const sourceUserUnit = sourcePage.userUnit ?? 1;
-        const stagedUserUnit = stagedPage.userUnit ?? 1;
-        if (!approxEqual(stagedUserUnit, sourceUserUnit, 1e-6)) {
+        if (!approxEqual(stagedPage.userUnit, sourcePage.userUnit, 1e-6)) {
             throw new PdfDerivedViewError(
                 'GEOMETRY_VERIFICATION_FAILED',
-                `Page ${pageNumber} UserUnit changed after remove-crop (${sourceUserUnit} -> ${stagedUserUnit})`,
+                `Page ${pageNumber} UserUnit changed after remove-crop (${sourcePage.userUnit} -> ${stagedPage.userUnit})`,
             );
         }
-        if (selectedPages.has(pageNumber)) {
-            const intendedMediaBox = resolveIntendedMediaBox(sourcePage);
-            if (
-                !approxEqual(stagedPage.xPoints, intendedMediaBox.x) ||
-                !approxEqual(stagedPage.yPoints, intendedMediaBox.y) ||
-                !approxEqual(stagedPage.widthPoints, intendedMediaBox.width) ||
-                !approxEqual(stagedPage.heightPoints, intendedMediaBox.height)
-            ) {
-                throw new PdfDerivedViewError(
-                    'GEOMETRY_VERIFICATION_FAILED',
-                    `Selected page ${pageNumber} view (${stagedPage.xPoints},${stagedPage.yPoints} ${stagedPage.widthPoints}x${stagedPage.heightPoints}) does not match intended MediaBox (${intendedMediaBox.x},${intendedMediaBox.y} ${intendedMediaBox.width}x${intendedMediaBox.height})`,
-                );
-            }
-        } else if (
-            !approxEqual(stagedPage.xPoints, sourcePage.xPoints) ||
-            !approxEqual(stagedPage.yPoints, sourcePage.yPoints) ||
-            !approxEqual(stagedPage.widthPoints, sourcePage.widthPoints) ||
-            !approxEqual(stagedPage.heightPoints, sourcePage.heightPoints)
+        const intendedMediaBox = sourcePage.mediaBox;
+        const stagedViewBox = stagedPage.cropBox ?? stagedPage.mediaBox;
+        if (
+            !approxEqual(stagedViewBox.x, intendedMediaBox.x) ||
+            !approxEqual(stagedViewBox.y, intendedMediaBox.y) ||
+            !approxEqual(stagedViewBox.width, intendedMediaBox.width) ||
+            !approxEqual(stagedViewBox.height, intendedMediaBox.height)
         ) {
             throw new PdfDerivedViewError(
                 'GEOMETRY_VERIFICATION_FAILED',
-                `Unselected page ${pageNumber} view changed after remove-crop (${sourcePage.xPoints},${sourcePage.yPoints} ${sourcePage.widthPoints}x${sourcePage.heightPoints} -> ${stagedPage.xPoints},${stagedPage.yPoints} ${stagedPage.widthPoints}x${stagedPage.heightPoints})`,
+                `Selected page ${pageNumber} view (${stagedViewBox.x},${stagedViewBox.y} ${stagedViewBox.width}x${stagedViewBox.height}) does not match intended MediaBox (${intendedMediaBox.x},${intendedMediaBox.y} ${intendedMediaBox.width}x${intendedMediaBox.height})`,
             );
         }
     }
@@ -375,7 +346,6 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
     }
     const resolvedSourcePath = resolve(options.sourcePath);
     const selectedPages = options.kind === 'remove-crop' ? normalizeSelectedPages(options.pages) : [];
-    const selectedPageSet = new Set(selectedPages);
 
     await options.assertRevisionCurrent?.();
     if (options.signal?.aborted) {
@@ -544,20 +514,44 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
         let encryptionRevision: number | null | undefined;
 
         if (options.kind === 'remove-crop') {
-            const sourcePages = await readPdfNativePageGeometry(resolvedSourcePath, {
-                pdfPageOpsBinary: pageOpsBinary,
-                tempDir: stageDir,
-                ...(options.signal === undefined ? {} : {signal: options.signal}),
-                runPageOps: runTrackedPageOps,
-            });
-            for (const page of selectedPages) {
-                if (page > sourcePages.length) {
-                    throw new PdfDerivedViewError(
-                        'INVALID_REQUEST',
-                        `Selected remove-crop page ${page} exceeds document page count (${sourcePages.length})`,
-                    );
+            const readSelectedGeometries = async (
+                pdfPath: string,
+                label: string,
+                onSource: boolean,
+            ): Promise<Map<number, IPageGeometry>> => {
+                const byPage = new Map<number, IPageGeometry>();
+                for (const pageNumber of selectedPages) {
+                    if (options.signal?.aborted) {
+                        throw abortErrorFromSignal(options.signal);
+                    }
+                    try {
+                        const geometry = await runTrackedTypedPageOps(
+                            {kind: 'pageGeometry', inputPath: pdfPath, pageNumber},
+                            {
+                                timeoutMs,
+                                commandLabel: `${label}(page=${String(pageNumber)})`,
+                                ...(options.signal === undefined ? {} : {signal: options.signal}),
+                            },
+                        );
+                        byPage.set(pageNumber, geometry);
+                    } catch (error) {
+                        if (onSource && hasNativeErrorCode(error) && error.code === 'invalid-request') {
+                            throw new PdfDerivedViewError(
+                                'INVALID_REQUEST',
+                                `Selected remove-crop page ${pageNumber} is outside document page range`,
+                                {cause: error},
+                            );
+                        }
+                        throw error;
+                    }
                 }
-            }
+                return byPage;
+            };
+            const sourceGeometryByPage = await readSelectedGeometries(
+                resolvedSourcePath,
+                'evb-pdf-page-ops(remove-crop-source-geometry)',
+                true,
+            );
             if (options.signal?.aborted) {
                 throw abortErrorFromSignal(options.signal);
             }
@@ -578,13 +572,12 @@ export async function createPdfDerivedView(options: ICreatePdfDerivedViewOptions
 
             finalWitness = await assertDistinctRegularOutput(resolvedSourcePath, stagedPdfPath);
 
-            const stagedPages = await readPdfNativePageGeometry(stagedPdfPath, {
-                pdfPageOpsBinary: pageOpsBinary,
-                tempDir: stageDir,
-                ...(options.signal === undefined ? {} : {signal: options.signal}),
-                runPageOps: runTrackedPageOps,
-            });
-            verifyRemoveCropGeometry(sourcePages, stagedPages, selectedPageSet);
+            const stagedGeometryByPage = await readSelectedGeometries(
+                stagedPdfPath,
+                'evb-pdf-page-ops(remove-crop-staged-geometry)',
+                false,
+            );
+            verifyRemoveCropSelectedGeometry(selectedPages, sourceGeometryByPage, stagedGeometryByPage);
             await assertOriginalSourceCurrent();
             const recheckedStageWitness = await readFileIdentity(stagedPdfPath);
             if (!isSameFileIdentity(recheckedStageWitness, finalWitness)) {

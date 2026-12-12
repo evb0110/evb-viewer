@@ -7,7 +7,7 @@ import {
     type TBrowserSearchWorkerRequestType,
     type TBrowserSearchWorkerResponse,
 } from '@app/platform/browser-api/browserSearchWorker.types';
-import {createNativeWasmToolLoader, type INativeWasmRequestObserver} from '@app/platform/browser/nativeWasmTool';
+import {createNativeWasmToolLoader, type INativeWasmRequestObserver, type INativeWasmTool} from '@app/platform/browser/nativeWasmTool';
 import {handlePrecompiledWasmModuleMessage} from '@app/platform/browser/loadWasmWithDeadline';
 import {getErrorMessage} from '@app/utils/error';
 import {isRecord} from '@contracts/runtimeGuards';
@@ -15,11 +15,14 @@ import {
     decodePdfSearchIndexWasmOutput,
     decodePdfSearchJsonOutput,
     encodePdfSearchWasmRequest,
+    isLoadedSearchIndexAnswer,
+    isNotLoadedSearchIndexAnswer,
     isStaleSearchIndexAnswer,
     PDF_SEARCH_MATCH_PAGE_RESPONSE_SCHEMA,
     PDF_SEARCH_WASM_EXPORT_PREFIX,
     PDF_SEARCH_WASM_MAX_OUTPUT_BYTES,
     PDF_SEARCH_WASM_MAX_REQUEST_BYTES,
+    PDF_SEARCH_WASM_RESIDENT_CACHE_MAX_BYTES,
     SEARCH_INDEX_RESPONSE_SCHEMA,
     SEARCH_INDEX_TEXT_BUDGET,
 } from '@contracts/searchIndexWire';
@@ -37,10 +40,54 @@ interface IWorkerCachedIndex {
     readonly byteLength: number;
 }
 
+interface IWasmResidentDocument {
+    readonly documentRevision: string;
+    readonly tool: INativeWasmTool;
+}
+
 const workerIndexCache = new Map<string, IWorkerCachedIndex>();
+const wasmResidentDocs = new Map<string, IWasmResidentDocument>();
 let workerIndexCacheBytes = 0;
 let workerIndexCacheEvictionEpoch = 0;
 let workerIndexCacheIdleTimer: ReturnType<typeof setTimeout> | null = null;
+let supportsResidentOps: boolean | null = null;
+let activeWasmTool: INativeWasmTool | null = null;
+
+const pdfSearchWasm = createNativeWasmToolLoader({
+    path: browserWasmPath('evb-pdf-search.wasm'),
+    prefix: PDF_SEARCH_WASM_EXPORT_PREFIX,
+    runExport: 'run',
+    label: 'PDF search WASM',
+    maxRequestBytes: PDF_SEARCH_WASM_MAX_REQUEST_BYTES,
+    maxOutputBytes: PDF_SEARCH_WASM_MAX_OUTPUT_BYTES,
+});
+
+async function ensureSearchWasmTool(observer?: INativeWasmRequestObserver): Promise<INativeWasmTool> {
+    const tool = await pdfSearchWasm.load(observer);
+    if (activeWasmTool !== tool) {
+        activeWasmTool = tool;
+        wasmResidentDocs.clear();
+        if (tool.clearOutput !== undefined && supportsResidentOps === null) {
+            supportsResidentOps = true;
+        }
+    }
+    return tool;
+}
+
+function tryEvictWasmResidentSync(documentRevision?: string) {
+    if (activeWasmTool === null || supportsResidentOps !== true) {
+        return;
+    }
+    try {
+        pdfSearchWasm.callLoaded(
+            activeWasmTool,
+            encodePdfSearchWasmRequest(documentRevision === undefined ? {op: 'evictIndex'} : {op: 'evictIndex', documentRevision}),
+        );
+    } catch {
+        activeWasmTool = null;
+        wasmResidentDocs.clear();
+    }
+}
 
 function clearWorkerIndexCacheIdleTimer() {
     if (workerIndexCacheIdleTimer !== null) {
@@ -51,7 +98,7 @@ function clearWorkerIndexCacheIdleTimer() {
 
 function scheduleWorkerIndexCacheIdleClear() {
     clearWorkerIndexCacheIdleTimer();
-    if (workerIndexCache.size === 0) {
+    if (workerIndexCache.size === 0 && wasmResidentDocs.size === 0) {
         return;
     }
     workerIndexCacheIdleTimer = setTimeout(() => {
@@ -59,6 +106,8 @@ function scheduleWorkerIndexCacheIdleClear() {
         workerIndexCacheEvictionEpoch += 1;
         workerIndexCache.clear();
         workerIndexCacheBytes = 0;
+        wasmResidentDocs.clear();
+        tryEvictWasmResidentSync();
     }, WORKER_INDEX_CACHE_IDLE_TTL_MS);
 }
 
@@ -67,16 +116,22 @@ function evictWorkerIndexCache(documentKey?: string) {
     if (documentKey === undefined) {
         workerIndexCache.clear();
         workerIndexCacheBytes = 0;
+        wasmResidentDocs.clear();
+        tryEvictWasmResidentSync();
         clearWorkerIndexCacheIdleTimer();
         return;
     }
-    const existing = workerIndexCache.get(documentKey);
-    if (!existing) {
-        return;
+    const resident = wasmResidentDocs.get(documentKey);
+    if (resident !== undefined) {
+        wasmResidentDocs.delete(documentKey);
+        tryEvictWasmResidentSync(resident.documentRevision);
     }
-    workerIndexCache.delete(documentKey);
-    workerIndexCacheBytes -= existing.byteLength;
-    if (workerIndexCache.size === 0) {
+    const existing = workerIndexCache.get(documentKey);
+    if (existing) {
+        workerIndexCache.delete(documentKey);
+        workerIndexCacheBytes -= existing.byteLength;
+    }
+    if (workerIndexCache.size === 0 && wasmResidentDocs.size === 0) {
         clearWorkerIndexCacheIdleTimer();
     }
 }
@@ -118,17 +173,41 @@ function storeCachedWorkerIndex(documentKey: string, documentRevision: string, i
     scheduleWorkerIndexCacheIdleClear();
 }
 
-const pdfSearchWasm = createNativeWasmToolLoader({
-    path: browserWasmPath('evb-pdf-search.wasm'),
-    prefix: PDF_SEARCH_WASM_EXPORT_PREFIX,
-    runExport: 'run',
-    label: 'PDF search WASM',
-    maxRequestBytes: PDF_SEARCH_WASM_MAX_REQUEST_BYTES,
-    maxOutputBytes: PDF_SEARCH_WASM_MAX_OUTPUT_BYTES,
-});
+function recordWasmResidentDoc(documentKey: string, documentRevision: string, tool: INativeWasmTool) {
+    // Remove any duplicate JS-side index copy for this document since WASM holds the parsed index.
+    const existingJs = workerIndexCache.get(documentKey);
+    if (existingJs) {
+        workerIndexCache.delete(documentKey);
+        workerIndexCacheBytes -= existingJs.byteLength;
+    }
+    for (const [key, entry] of wasmResidentDocs) {
+        if (key !== documentKey && entry.documentRevision === documentRevision) {
+            wasmResidentDocs.delete(key);
+        }
+    }
+    wasmResidentDocs.delete(documentKey);
+    wasmResidentDocs.set(documentKey, {documentRevision, tool});
+    scheduleWorkerIndexCacheIdleClear();
+}
+
+function hasWasmResidentDoc(documentKey: string, documentRevision: string): boolean {
+    const entry = wasmResidentDocs.get(documentKey);
+    if (entry === undefined) {
+        return false;
+    }
+    if (entry.documentRevision !== documentRevision || activeWasmTool === null || entry.tool !== activeWasmTool) {
+        wasmResidentDocs.delete(documentKey);
+        return false;
+    }
+    wasmResidentDocs.delete(documentKey);
+    wasmResidentDocs.set(documentKey, entry);
+    scheduleWorkerIndexCacheIdleClear();
+    return true;
+}
 
 async function runWasm(request: Uint8Array, observer: INativeWasmRequestObserver) {
-    const outcome = await pdfSearchWasm.call(request, undefined, observer);
+    const tool = await ensureSearchWasmTool(observer);
+    const outcome = pdfSearchWasm.callLoaded(tool, request, undefined, observer);
     if (outcome.status === 'failed') {
         // Release cached index bytes on WASM failure/memory pressure.
         evictWorkerIndexCache();
@@ -166,10 +245,37 @@ async function handleIndexRequest(
     if (
         documentKey !== undefined &&
         workerIndexCacheEvictionEpoch === cacheEpoch &&
+        decoded.indexBytes.byteLength > 0 &&
         decoded.indexBytes.byteLength <= WORKER_INDEX_CACHE_MAX_BYTES
     ) {
-        // Retain a worker-owned copy before transferring `decoded.indexBytes.buffer` to the main thread.
-        storeCachedWorkerIndex(documentKey, documentRevision, decoded.indexBytes.slice());
+        let loadedInWasm = false;
+        if (supportsResidentOps !== false && decoded.indexBytes.byteLength <= PDF_SEARCH_WASM_RESIDENT_CACHE_MAX_BYTES) {
+            const tool = await ensureSearchWasmTool(observer);
+            const loadOutcome = pdfSearchWasm.callLoaded(
+                tool,
+                encodePdfSearchWasmRequest({op: 'loadIndex', documentRevision}, decoded.indexBytes),
+                undefined,
+                observer,
+            );
+            if (loadOutcome.status === 'succeeded') {
+                const parsedLoad = decodePdfSearchJsonOutput(loadOutcome.output);
+                if (isLoadedSearchIndexAnswer(parsedLoad)) {
+                    supportsResidentOps = true;
+                    if (parsedLoad.loaded && workerIndexCacheEvictionEpoch === cacheEpoch) {
+                        recordWasmResidentDoc(documentKey, documentRevision, tool);
+                        loadedInWasm = true;
+                    } else if (parsedLoad.loaded) {
+                        tryEvictWasmResidentSync(documentRevision);
+                    }
+                }
+            } else if (loadOutcome.error.code === 'invalid-request') {
+                supportsResidentOps = false;
+            }
+        }
+        if (!loadedInWasm && workerIndexCacheEvictionEpoch === cacheEpoch) {
+            // Fallback for older WASM binaries without resident LRU: retain a worker-owned copy before transferring.
+            storeCachedWorkerIndex(documentKey, documentRevision, decoded.indexBytes.slice());
+        }
     }
     return {
         data: decoded,
@@ -184,34 +290,95 @@ async function handleSearchRequest(
     const {documentKey, indexBytes, documentRevision, query, options, limit, contextChars, resultOffset} = request.payload;
     validateSearchQuery(query, options);
     const cacheEpoch = workerIndexCacheEvictionEpoch;
-    const effectiveIndexBytes = indexBytes ?? (documentKey === undefined ? null : getCachedWorkerIndex(documentKey, documentRevision));
-    if (effectiveIndexBytes === null) {
+    const queryHeaderFields = {
+        documentRevision,
+        query,
+        limit,
+        contextChars,
+        ...(resultOffset === undefined ? {} : {resultOffset}),
+        matchCase: options.matchCase,
+        wholeWord: options.wholeWord,
+        useRegex: options.useRegex,
+    };
+
+    const residentHit =
+        indexBytes === undefined &&
+        documentKey !== undefined &&
+        supportsResidentOps !== false &&
+        hasWasmResidentDoc(documentKey, documentRevision);
+    const effectiveIndexBytes =
+        indexBytes ?? (residentHit || documentKey === undefined ? null : getCachedWorkerIndex(documentKey, documentRevision));
+
+    if (!residentHit && effectiveIndexBytes === null) {
         return {cacheMiss: true};
     }
+
     // Warm the WASM instance before signaling start so cold download/compile never spends the timeout.
-    await pdfSearchWasm.load(observer);
+    const tool = await ensureSearchWasmTool(observer);
     self.postMessage({
         id: request.id,
         started: true,
     } satisfies TBrowserSearchWorkerResponse);
-    const output = await runWasm(
-        encodePdfSearchWasmRequest(
-            {
-                op: 'search',
-                documentRevision,
-                query,
-                limit,
-                contextChars,
-                ...(resultOffset === undefined ? {} : {resultOffset}),
-                matchCase: options.matchCase,
-                wholeWord: options.wholeWord,
-                useRegex: options.useRegex,
-            },
-            effectiveIndexBytes,
-        ),
-        observer,
-    );
-    const decoded = decodePdfSearchJsonOutput(output);
+
+    let decoded: unknown = null;
+    if (residentHit) {
+        const residentOutcome = pdfSearchWasm.callLoaded(
+            tool,
+            encodePdfSearchWasmRequest({
+                op: 'searchLoaded',
+                ...queryHeaderFields,
+            }),
+            undefined,
+            observer,
+        );
+        if (residentOutcome.status === 'succeeded') {
+            const candidate = decodePdfSearchJsonOutput(residentOutcome.output);
+            supportsResidentOps = true;
+            if (isNotLoadedSearchIndexAnswer(candidate)) {
+                if (documentKey !== undefined) {
+                    wasmResidentDocs.delete(documentKey);
+                }
+                const fallbackBytes = documentKey === undefined ? null : getCachedWorkerIndex(documentKey, documentRevision);
+                if (fallbackBytes === null) {
+                    return {cacheMiss: true};
+                }
+                decoded = decodePdfSearchJsonOutput(
+                    await runWasm(encodePdfSearchWasmRequest({op: 'search', ...queryHeaderFields}, fallbackBytes), observer),
+                );
+            } else {
+                decoded = candidate;
+            }
+        } else if (residentOutcome.error.code === 'invalid-request') {
+            supportsResidentOps = false;
+            if (documentKey !== undefined) {
+                wasmResidentDocs.delete(documentKey);
+            }
+            const fallbackBytes = documentKey === undefined ? null : getCachedWorkerIndex(documentKey, documentRevision);
+            if (fallbackBytes === null) {
+                return {cacheMiss: true};
+            }
+            decoded = decodePdfSearchJsonOutput(
+                await runWasm(encodePdfSearchWasmRequest({op: 'search', ...queryHeaderFields}, fallbackBytes), observer),
+            );
+        } else {
+            evictWorkerIndexCache();
+            throw new Error(residentOutcome.error.message);
+        }
+    }
+
+    if (decoded === null) {
+        const output = await runWasm(
+            encodePdfSearchWasmRequest(
+                {
+                    op: 'search',
+                    ...queryHeaderFields,
+                },
+                effectiveIndexBytes!,
+            ),
+            observer,
+        );
+        decoded = decodePdfSearchJsonOutput(output);
+    }
     if (isStaleSearchIndexAnswer(decoded)) {
         if (documentKey !== undefined) {
             evictWorkerIndexCache(documentKey);
@@ -222,8 +389,17 @@ async function handleSearchRequest(
     if (!parsed.success) {
         throw new Error('evb-pdf-search returned an invalid search response');
     }
-    if (indexBytes !== undefined && documentKey !== undefined && workerIndexCacheEvictionEpoch === cacheEpoch) {
-        storeCachedWorkerIndex(documentKey, documentRevision, indexBytes);
+    if (indexBytes !== undefined && documentKey !== undefined) {
+        if (workerIndexCacheEvictionEpoch === cacheEpoch) {
+            if (supportsResidentOps === true && indexBytes.byteLength <= PDF_SEARCH_WASM_RESIDENT_CACHE_MAX_BYTES) {
+                recordWasmResidentDoc(documentKey, documentRevision, tool);
+            } else {
+                storeCachedWorkerIndex(documentKey, documentRevision, indexBytes);
+            }
+        } else {
+            // An eviction arrived while this hydrating search was awaiting WASM; do not retain it.
+            tryEvictWasmResidentSync(documentRevision);
+        }
     }
     return parsed.output;
 }

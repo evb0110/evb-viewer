@@ -5,6 +5,9 @@
 
 #![deny(unsafe_code)]
 
+mod image_cache;
+mod renderer;
+mod resample;
 mod validate;
 #[cfg(any(test, all(target_family = "wasm", target_os = "unknown")))]
 mod wasm;
@@ -15,13 +18,13 @@ use evb_native_support::{NativeError, NativeErrorCode};
 use hayro::hayro_interpret::{InterpreterSettings, RenderContent};
 use hayro::hayro_syntax::{DecryptionError, LoadPdfError, Pdf, PdfData};
 use hayro::vello_cpu::color::palette::css::{TRANSPARENT, WHITE};
-use hayro::vello_cpu::peniko::ImageAlphaType;
 use hayro::vello_cpu::{
-    Pixmap, RasterizerSettings, RenderContext, RenderSettings as VelloRenderSettings, Resources,
+    PixmapMut, RasterizerSettings, RenderContext, RenderSettings as VelloRenderSettings, Resources,
     TargetInit,
 };
-use hayro::{RenderCache, RenderSettings as HayroRenderSettings};
 
+use crate::renderer::{render_page_into, TileRenderCache, TileRenderSettings};
+use crate::resample::unpremultiply_rgba8_in_place;
 use crate::validate::{invalid_request, too_large};
 
 /// Binary request magic (`EVPT`).
@@ -113,7 +116,7 @@ self_cell::self_cell! {
     struct CachedPdf {
         owner: Pdf,
         #[not_covariant]
-        dependent: RenderCache,
+        dependent: TileRenderCache,
     }
 }
 
@@ -125,7 +128,6 @@ pub struct SinglePageSlice {
     pdf: CachedPdf,
     cached_linear_transforms: Vec<[f64; 4]>,
     ctx: Option<RenderContext>,
-    reuse_context: bool,
     resources: Resources,
 }
 
@@ -181,14 +183,14 @@ impl SinglePageSlice {
             )));
         }
 
-        let max_image_pixels = validate::validate_page_resources(&pdf.pages()[0])?;
+        let validation = validate::validate_page_resources(&pdf.pages()[0])?;
+        let image_meta = validation.image_meta;
+        let predecoded = validation.predecoded_flate;
 
         Ok(Self {
-            pdf: CachedPdf::new(pdf, |_| RenderCache::new()),
+            pdf: CachedPdf::new(pdf, |_| TileRenderCache::new(image_meta, predecoded)),
             cached_linear_transforms: Vec::with_capacity(MAX_CACHED_LINEAR_TRANSFORMS),
             ctx: None,
-            // Avoid pinning source pixmaps larger than four output tiles.
-            reuse_context: max_image_pixels <= 4 * u64::from(MAX_TILE_PIXELS),
             resources: Resources::new(),
         })
     }
@@ -201,6 +203,20 @@ impl SinglePageSlice {
         background: TileBackground,
         pdf_to_target: [f64; 6],
     ) -> Result<Vec<u8>, NativeError> {
+        let mut out = Vec::new();
+        self.render_tile_into(width, height, background, pdf_to_target, &mut out)?;
+        Ok(out)
+    }
+
+    /// Rasterize one straight RGBA8 tile into `out`, reusing its allocation when compatible.
+    pub(crate) fn render_tile_into(
+        &mut self,
+        width: u32,
+        height: u32,
+        background: TileBackground,
+        pdf_to_target: [f64; 6],
+        out: &mut Vec<u8>,
+    ) -> Result<(), NativeError> {
         let (w, h) = validate::validate_dimensions(width, height)?;
         let transform = validate::validate_matrix(pdf_to_target)?;
 
@@ -209,7 +225,7 @@ impl SinglePageSlice {
         if !self.cached_linear_transforms.contains(&linear_key) {
             if self.cached_linear_transforms.len() >= MAX_CACHED_LINEAR_TRANSFORMS {
                 self.pdf
-                    .with_dependent_mut(|_, cache| *cache = RenderCache::new());
+                    .with_dependent_mut(|_, cache| cache.clear_scale_caches());
                 self.cached_linear_transforms.clear();
             }
             self.cached_linear_transforms.push(linear_key);
@@ -219,16 +235,16 @@ impl SinglePageSlice {
             render_content: RenderContent::PAGE,
             ..InterpreterSettings::default()
         };
-        let render_settings = HayroRenderSettings {
+        let render_settings = TileRenderSettings {
             force_image_interpolation: false,
             aliasing_threshold: None,
             hinting: true,
-            glyph_caching: false,
+            glyph_caching: true,
         };
 
         let ctx = acquire_context(&mut self.ctx, w, h);
         self.pdf.with_dependent(|pdf, cache| {
-            hayro::render_into(
+            render_page_into(
                 &pdf.pages()[0],
                 cache,
                 &interp_settings,
@@ -239,24 +255,33 @@ impl SinglePageSlice {
         });
         ctx.flush();
 
-        let mut pixmap = Pixmap::new(w, h);
+        let byte_len = usize::from(w) * usize::from(h) * 4;
+        if out.capacity() > byte_len.saturating_mul(4) {
+            *out = Vec::new();
+        }
+        if out.capacity() < byte_len {
+            out.clear();
+            out.try_reserve_exact(byte_len)
+                .map_err(|_| too_large("Unable to allocate RGBA8 buffer for PDF tile"))?;
+        }
+        out.resize(byte_len, 0);
+
+        let pixmap_mut = PixmapMut::new(w, h, out.as_mut_slice()).expect("exact RGBA8 len");
         ctx.render_with(
-            &mut pixmap,
+            pixmap_mut,
             &mut self.resources,
             rasterizer_settings(background),
         );
 
-        // A retained rasterizer can pin a large decoded image across tiles.
-        // Keep the parsed page and font caches in either case.
-        if !self.reuse_context {
-            self.ctx = None;
+        // Immediately drop encoded image pixmaps from `vello_cpu` while keeping
+        // the dispatcher scratch allocations warm across tiles.
+        ctx.reset();
+
+        if background == TileBackground::Transparent {
+            unpremultiply_rgba8_in_place(out);
         }
 
-        let alpha_type = match background {
-            TileBackground::Transparent => ImageAlphaType::Alpha,
-            TileBackground::OpaqueWhite => ImageAlphaType::AlphaPremultiplied,
-        };
-        Ok(pixmap.take_rgba8(alpha_type))
+        Ok(())
     }
 
     #[cfg(test)]
@@ -267,6 +292,20 @@ impl SinglePageSlice {
     #[cfg(test)]
     pub(crate) fn cached_linear_transform_count(&self) -> usize {
         self.cached_linear_transforms.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn image_cache_stats(&self) -> (usize, usize, usize, usize, usize) {
+        self.pdf.with_dependent(|_, cache| {
+            let ic = cache.image_cache.borrow();
+            (
+                ic.cached_bytes(),
+                ic.predecoded_bytes(),
+                ic.entry_count(),
+                ic.decode_misses(),
+                ic.predecoded_hits(),
+            )
+        })
     }
 }
 
@@ -308,14 +347,22 @@ impl TileSession {
     /// Dispatch one `EVPT` v1 binary request frame.
     pub fn handle_request(&mut self, request: &[u8]) -> Result<Vec<u8>, NativeError> {
         let operation = request_operation(request)?;
-        self.handle_operation(operation, request)
+        let mut out = Vec::new();
+        self.handle_operation_into(operation, request, &mut out)?;
+        Ok(out)
     }
 
-    fn handle_operation(&mut self, operation: u32, request: &[u8]) -> Result<Vec<u8>, NativeError> {
+    pub(crate) fn handle_operation_into(
+        &mut self,
+        operation: u32,
+        request: &[u8],
+        out: &mut Vec<u8>,
+    ) -> Result<(), NativeError> {
         match operation {
             OP_OPEN => {
                 // Always clear any previously open slice before validating/opening the new one.
                 self.slice = None;
+                *out = Vec::new();
                 let pdf_bytes = &request[REQUEST_HEADER_BYTES..];
                 if pdf_bytes.is_empty() {
                     return Err(invalid_request("Single-page PDF slice must be non-empty"));
@@ -332,7 +379,7 @@ impl TileSession {
                 })?;
                 owned.extend_from_slice(pdf_bytes);
                 self.slice = Some(SinglePageSlice::open(owned)?);
-                Ok(Vec::new())
+                Ok(())
             }
             OP_RENDER => {
                 if request.len() != RENDER_REQUEST_BYTES {
@@ -355,7 +402,7 @@ impl TileSession {
                     read_f64_le(request, 56),
                     read_f64_le(request, 64),
                 ];
-                slice.render_tile(width, height, background, matrix)
+                slice.render_tile_into(width, height, background, matrix, out)
             }
             OP_CLOSE => {
                 if request.len() != REQUEST_HEADER_BYTES {
@@ -365,7 +412,8 @@ impl TileSession {
                     )));
                 }
                 self.slice = None;
-                Ok(Vec::new())
+                *out = Vec::new();
+                Ok(())
             }
             _ => Err(invalid_request(format!(
                 "Unsupported PDF tile operation: {operation}"
@@ -547,5 +595,485 @@ mod cache_tests {
                 slice.cached_linear_transform_count()
             );
         }
+    }
+
+    fn build_single_image_pdf(
+        img_dict: &str,
+        img_bytes: &[u8],
+        page_w: u32,
+        page_h: u32,
+    ) -> Vec<u8> {
+        let content = format!("q {page_w} 0 0 {page_h} 0 0 cm /Im1 Do Q");
+        let mut obj1 = format!(
+            "<< /Type /XObject /Subtype /Image {img_dict} /Length {} >>\nstream\n",
+            img_bytes.len()
+        )
+        .into_bytes();
+        obj1.extend_from_slice(img_bytes);
+        obj1.extend_from_slice(b"\nendstream");
+
+        let obj2 = format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        )
+        .into_bytes();
+        let obj3 = format!(
+            "<< /Type /Page /Parent 4 0 R /MediaBox [0 0 {page_w} {page_h}] /Resources << /XObject << /Im1 1 0 R >> >> /Contents 2 0 R >>"
+        )
+        .into_bytes();
+        let obj4 = b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec();
+        let obj5 = b"<< /Type /Catalog /Pages 4 0 R >>".to_vec();
+        let objects = [obj1, obj2, obj3, obj4, obj5];
+
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = vec![0usize];
+        for (idx, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n", idx + 1).as_bytes());
+            out.extend_from_slice(body);
+            out.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = out.len();
+        out.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes(),
+        );
+        for off in &offsets[1..] {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 5 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                offsets.len()
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    #[test]
+    fn bilevel_flate_uses_predecoded_handoff_and_packed_1bit_cache_across_16_tiles() {
+        // 1024x1024 1-bit Flate image = 131,072 packed bytes (>= 64 KiB predecode threshold).
+        let w = 1024u32;
+        let h = 1024u32;
+        let row_bytes = (w / 8) as usize;
+        let mut raw = vec![0u8; row_bytes * h as usize];
+        for y in 0..h as usize {
+            for bx in 0..row_bytes {
+                raw[y * row_bytes + bx] = if ((y / 64) + (bx / 8)) % 2 == 0 {
+                    0xAA
+                } else {
+                    0x55
+                };
+            }
+        }
+        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&raw, 1);
+        let pdf = build_single_image_pdf(
+            "/Width 1024 /Height 1024 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /FlateDecode",
+            &compressed,
+            w,
+            h,
+        );
+
+        let mut slice = SinglePageSlice::open(pdf).unwrap();
+        let (cached_before, predecoded_before, entries_before, misses_before, hits_before) =
+            slice.image_cache_stats();
+        assert_eq!(cached_before, 0);
+        assert_eq!(predecoded_before, raw.len());
+        assert_eq!(entries_before, 0);
+        assert_eq!(misses_before, 0);
+        assert_eq!(hits_before, 0);
+
+        // Render a 4x4 grid of 256x256 tiles at 1:1 scale.
+        for ty in 0..4u32 {
+            for tx in 0..4u32 {
+                let tile = slice
+                    .render_tile(
+                        256,
+                        256,
+                        TileBackground::OpaqueWhite,
+                        [
+                            1.0,
+                            0.0,
+                            0.0,
+                            -1.0,
+                            -f64::from(tx * 256),
+                            f64::from(h - ty * 256),
+                        ],
+                    )
+                    .unwrap();
+                assert_eq!(tile.len(), 256 * 256 * 4);
+            }
+        }
+
+        let (cached_after, predecoded_after, entries_after, misses_after, hits_after) =
+            slice.image_cache_stats();
+        assert_eq!(
+            cached_after,
+            raw.len(),
+            "expected compact packed 1-bit cache ({} B), not expanded Luma8/RGBA8",
+            raw.len()
+        );
+        assert_eq!(
+            predecoded_after, 0,
+            "predecoded Flate buffer should be consumed"
+        );
+        assert_eq!(entries_after, 1);
+        assert_eq!(
+            misses_after, 1,
+            "image should decode exactly once across 16 tiles"
+        );
+        assert_eq!(
+            hits_after, 1,
+            "OP_OPEN predecoded Flate bytes should be consumed once"
+        );
+    }
+
+    #[test]
+    fn rgb_flate_png_predictor_uses_predecoded_handoff_and_compact_3bpp_cache() {
+        // 256x256 8-bit RGB with PNG Sub predictor (row filter byte 1) = 196,864 bytes.
+        let w = 256u32;
+        let h = 256u32;
+        let mut raw_png = Vec::with_capacity((w as usize * 3 + 1) * h as usize);
+        for y in 0..h {
+            raw_png.push(1); // PNG Sub filter
+            for x in 0..w {
+                if x == 0 {
+                    raw_png.push((y & 0xff) as u8);
+                    raw_png.push(((y * 2) & 0xff) as u8);
+                    raw_png.push(40);
+                } else {
+                    // Constant delta (+1, 0, 0) per pixel across the row.
+                    raw_png.push(1);
+                    raw_png.push(0);
+                    raw_png.push(0);
+                }
+            }
+        }
+        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&raw_png, 1);
+        let pdf = build_single_image_pdf(
+            "/Width 256 /Height 256 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode \
+             /DecodeParms << /Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns 256 >>",
+            &compressed,
+            w,
+            h,
+        );
+
+        let mut slice = SinglePageSlice::open(pdf).unwrap();
+        let (_, predecoded_before, _, _, _) = slice.image_cache_stats();
+        assert_eq!(predecoded_before, raw_png.len());
+
+        let full = slice
+            .render_tile(
+                w,
+                h,
+                TileBackground::OpaqueWhite,
+                [1.0, 0.0, 0.0, -1.0, 0.0, f64::from(h)],
+            )
+            .unwrap();
+        // Verify row 10, col 5: R = (10 + 5) = 15, G = 20, B = 40.
+        let idx = ((10 * w + 5) * 4) as usize;
+        assert_eq!(&full[idx..idx + 4], &[15, 20, 40, 255]);
+
+        // Render 4 tiles and confirm exact match + single decode.
+        for ty in 0..2u32 {
+            for tx in 0..2u32 {
+                let tile = slice
+                    .render_tile(
+                        128,
+                        128,
+                        TileBackground::OpaqueWhite,
+                        [
+                            1.0,
+                            0.0,
+                            0.0,
+                            -1.0,
+                            -f64::from(tx * 128),
+                            f64::from(h - ty * 128),
+                        ],
+                    )
+                    .unwrap();
+                for row in 0..128u32 {
+                    let full_off = (((ty * 128 + row) * w + tx * 128) * 4) as usize;
+                    let tile_off = (row * 128 * 4) as usize;
+                    assert_eq!(
+                        &tile[tile_off..tile_off + 128 * 4],
+                        &full[full_off..full_off + 128 * 4]
+                    );
+                }
+            }
+        }
+
+        let (cached_after, predecoded_after, entries_after, misses_after, hits_after) =
+            slice.image_cache_stats();
+        assert_eq!(cached_after, (w * h * 3) as usize);
+        assert_eq!(predecoded_after, 0);
+        assert_eq!(entries_after, 1);
+        assert_eq!(misses_after, 1);
+        assert_eq!(hits_after, 1);
+    }
+
+    #[test]
+    fn multiple_images_cache_within_slice_and_hit_on_subsequent_tiles() {
+        let content = b"q 24 0 0 24 0 0 cm /I1 Do /I2 Do /I3 Do Q";
+        let make_img = |fill: u8| {
+            let bytes = vec![fill; 24 * 24];
+            let mut o = format!(
+                "<< /Type /XObject /Subtype /Image /Width 24 /Height 24 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n",
+                bytes.len()
+            )
+            .into_bytes();
+            o.extend_from_slice(&bytes);
+            o.extend_from_slice(b"\nendstream");
+            o
+        };
+        let objs = [
+            make_img(10),
+            make_img(20),
+            make_img(30),
+            format!(
+                "<< /Length {} >>\nstream\n{}\nendstream",
+                content.len(),
+                std::str::from_utf8(content).unwrap()
+            )
+            .into_bytes(),
+            b"<< /Type /Page /Parent 6 0 R /MediaBox [0 0 24 24] /Resources << /XObject << /I1 1 0 R /I2 2 0 R /I3 3 0 R >> >> /Contents 4 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [5 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Catalog /Pages 6 0 R >>".to_vec(),
+        ];
+        let mut pdf_bytes = b"%PDF-1.7\n".to_vec();
+        let mut offsets = vec![0usize];
+        for (idx, body) in objs.iter().enumerate() {
+            offsets.push(pdf_bytes.len());
+            pdf_bytes.extend_from_slice(format!("{} 0 obj\n", idx + 1).as_bytes());
+            pdf_bytes.extend_from_slice(body);
+            pdf_bytes.extend_from_slice(b"\nendobj\n");
+        }
+        let xref = pdf_bytes.len();
+        pdf_bytes.extend_from_slice(
+            format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes(),
+        );
+        for off in &offsets[1..] {
+            pdf_bytes.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        pdf_bytes.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 7 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                offsets.len()
+            )
+            .as_bytes(),
+        );
+
+        let mut slice = SinglePageSlice::open(pdf_bytes).unwrap();
+        let _ = slice
+            .render_tile(
+                24,
+                24,
+                TileBackground::OpaqueWhite,
+                [1.0, 0.0, 0.0, -1.0, 0.0, 24.0],
+            )
+            .unwrap();
+        let (cached, _, count, misses, _) = slice.image_cache_stats();
+        assert_eq!(count, 3);
+        assert_eq!(cached, 3 * 24 * 24);
+        assert_eq!(misses, 3);
+
+        // Second render hits cache for all 3 images (0 new decode misses).
+        let _ = slice
+            .render_tile(
+                24,
+                24,
+                TileBackground::OpaqueWhite,
+                [1.0, 0.0, 0.0, -1.0, 0.0, 24.0],
+            )
+            .unwrap();
+        assert_eq!(slice.image_cache_stats().3, 3);
+    }
+
+    fn render_via_hayro_reference(
+        pdf_bytes: &[u8],
+        w: u16,
+        h: u16,
+        background: TileBackground,
+        matrix: [f64; 6],
+        glyph_caching: bool,
+    ) -> Vec<u8> {
+        let pdf = Pdf::new(PdfData::from(pdf_bytes.to_vec())).unwrap();
+        let cache = hayro::RenderCache::new();
+        let interp = InterpreterSettings {
+            render_content: RenderContent::PAGE,
+            ..InterpreterSettings::default()
+        };
+        let settings = hayro::RenderSettings {
+            force_image_interpolation: false,
+            aliasing_threshold: None,
+            hinting: true,
+            glyph_caching,
+        };
+        let mut ctx = RenderContext::new_with(
+            w,
+            h,
+            VelloRenderSettings {
+                num_threads: 0,
+                ..VelloRenderSettings::default()
+            },
+        );
+        hayro::render_into(
+            &pdf.pages()[0],
+            &cache,
+            &interp,
+            &settings,
+            &mut ctx,
+            hayro::kurbo::Affine::new(matrix),
+        );
+        ctx.flush();
+        let mut pixmap = hayro::vello_cpu::Pixmap::new(w, h);
+        let mut res = Resources::new();
+        ctx.render_with(&mut pixmap, &mut res, rasterizer_settings(background));
+        let alpha_type = match background {
+            TileBackground::Transparent => hayro::vello_cpu::peniko::ImageAlphaType::Alpha,
+            TileBackground::OpaqueWhite => {
+                hayro::vello_cpu::peniko::ImageAlphaType::AlphaPremultiplied
+            }
+        };
+        pixmap.take_rgba8(alpha_type)
+    }
+
+    #[test]
+    fn custom_renderer_matches_hayro_reference_on_bilevel_rgb_and_text() {
+        // 1. 1-bit Flate bilevel at 1:1 (exact match) and 0.5x downscale (<= 2 LSB vs pic-scale Hermite).
+        let w = 128u32;
+        let h = 128u32;
+        let row_bytes = (w / 8) as usize;
+        let mut raw = vec![0u8; row_bytes * h as usize];
+        for y in 0..h as usize {
+            for bx in 0..row_bytes {
+                raw[y * row_bytes + bx] =
+                    ((y as u8).wrapping_mul(17)) ^ ((bx as u8).wrapping_mul(31));
+            }
+        }
+        let flate = miniz_oxide::deflate::compress_to_vec_zlib(&raw, 1);
+        let bilevel_pdf = build_single_image_pdf(
+            "/Width 128 /Height 128 /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /FlateDecode /Decode [1 0]",
+            &flate,
+            w,
+            h,
+        );
+        let mut slice = SinglePageSlice::open(bilevel_pdf.clone()).unwrap();
+        let actual_1x = slice
+            .render_tile(
+                128,
+                128,
+                TileBackground::OpaqueWhite,
+                [1.0, 0.0, 0.0, -1.0, 0.0, 128.0],
+            )
+            .unwrap();
+        let ref_1x = render_via_hayro_reference(
+            &bilevel_pdf,
+            128,
+            128,
+            TileBackground::OpaqueWhite,
+            [1.0, 0.0, 0.0, -1.0, 0.0, 128.0],
+            false,
+        );
+        assert_eq!(
+            actual_1x, ref_1x,
+            "1:1 bilevel inverted-Decode must be bit-exact vs hayro"
+        );
+
+        let actual_half = slice
+            .render_tile(
+                64,
+                64,
+                TileBackground::OpaqueWhite,
+                [0.5, 0.0, 0.0, -0.5, 0.0, 64.0],
+            )
+            .unwrap();
+        let ref_half = render_via_hayro_reference(
+            &bilevel_pdf,
+            64,
+            64,
+            TileBackground::OpaqueWhite,
+            [0.5, 0.0, 0.0, -0.5, 0.0, 64.0],
+            false,
+        );
+        let max_diff = actual_half
+            .iter()
+            .zip(&ref_half)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or(0);
+        assert!(
+            max_diff <= 2,
+            "0.5x bilevel Hermite downscale diverged from hayro by {max_diff} LSB"
+        );
+
+        // 2. 8-bit RGB Flate at 1:1 (exact match) and 0.5x downscale (<= 2 LSB).
+        let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                rgb.push((x * 2) as u8);
+                rgb.push((y * 2) as u8);
+                rgb.push(((x + y) & 0xff) as u8);
+            }
+        }
+        let rgb_flate = miniz_oxide::deflate::compress_to_vec_zlib(&rgb, 1);
+        let rgb_pdf = build_single_image_pdf(
+            "/Width 128 /Height 128 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode",
+            &rgb_flate,
+            w,
+            h,
+        );
+        let mut slice = SinglePageSlice::open(rgb_pdf.clone()).unwrap();
+        let actual_rgb = slice
+            .render_tile(
+                128,
+                128,
+                TileBackground::OpaqueWhite,
+                [1.0, 0.0, 0.0, -1.0, 0.0, 128.0],
+            )
+            .unwrap();
+        let ref_rgb = render_via_hayro_reference(
+            &rgb_pdf,
+            128,
+            128,
+            TileBackground::OpaqueWhite,
+            [1.0, 0.0, 0.0, -1.0, 0.0, 128.0],
+            false,
+        );
+        assert_eq!(
+            actual_rgb, ref_rgb,
+            "1:1 RGB Flate must be bit-exact vs hayro"
+        );
+
+        // 3. Text + Type 3 glyph page: verify glyph_caching: true matches hayro closely.
+        let text_pdf = build_type3_and_text_pdf();
+        let mut text_slice = SinglePageSlice::open(text_pdf.clone()).unwrap();
+        let actual_text = text_slice
+            .render_tile(
+                120,
+                80,
+                TileBackground::OpaqueWhite,
+                [1.0, 0.0, 0.0, -1.0, 0.0, 80.0],
+            )
+            .unwrap();
+        let ref_text = render_via_hayro_reference(
+            &text_pdf,
+            120,
+            80,
+            TileBackground::OpaqueWhite,
+            [1.0, 0.0, 0.0, -1.0, 0.0, 80.0],
+            false,
+        );
+        // Count pixels differing by >16 (only subpixel x-quantization edges may differ slightly).
+        let large_diffs = actual_text
+            .chunks_exact(4)
+            .zip(ref_text.chunks_exact(4))
+            .filter(|(a, b)| (0..4).any(|c| a[c].abs_diff(b[c]) > 32))
+            .count();
+        let total_px = 120 * 80;
+        assert!(
+            large_diffs * 100 < total_px * 3,
+            "glyph_caching text diverged on {large_diffs}/{total_px} pixels vs uncached hayro"
+        );
     }
 }

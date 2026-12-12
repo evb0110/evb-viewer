@@ -11,6 +11,7 @@ mod wasm;
 use evb_native_support::{NativeError, NativeErrorCode};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::{BTreeSet, VecDeque};
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::sync::OnceLock;
@@ -689,15 +690,24 @@ impl MarkScripts {
 }
 
 /// A Greek letter; spacing accents such as `῍` are symbols, so their marks
-/// never fold.
+/// never fold. Matches `\p{Script=Greek}` intersected with `char::is_alphabetic`
+/// without invoking the regex engine per scalar.
+#[inline]
 fn is_greek_letter(character: char) -> bool {
-    static GREEK: OnceLock<Regex> = OnceLock::new();
-    character.is_alphabetic()
-        && GREEK
-            .get_or_init(|| {
-                Regex::new(r"\A\p{Script=Greek}\z").expect("Greek script class is valid")
-            })
-            .is_match(character.encode_utf8(&mut [0; 4]))
+    matches!(
+        character,
+        '\u{0370}'..='\u{0373}'
+            | '\u{0376}'..='\u{03e1}'
+            | '\u{03f0}'..='\u{03ff}'
+            | '\u{1d26}'..='\u{1d2a}'
+            | '\u{1d5d}'..='\u{1d61}'
+            | '\u{1d66}'..='\u{1d6a}'
+            | '\u{1dbf}'
+            | '\u{1f00}'..='\u{1fff}'
+            | '\u{2126}'
+            | '\u{ab65}'
+            | '\u{10140}'..='\u{10174}'
+    ) && character.is_alphabetic()
 }
 
 /// The script a decomposed combining mark belongs to for folding: Hebrew
@@ -736,6 +746,7 @@ fn search_mark_folds(query: &str) -> MarkScripts {
 
 /// Drops the combining marks of `folds` scripts attached to a base
 /// character, leaving the text composed. Latin and Cyrillic stay as written.
+#[cfg(test)]
 fn fold_search_marks(value: &str, folds: MarkScripts) -> String {
     let mut base = None;
     let folded: String = value
@@ -771,23 +782,47 @@ fn may_fold_search_mark(character: char, folds: MarkScripts) -> bool {
     }
 }
 
+/// Reusable scratch buffers for single-pass cluster normalization so vocalized
+/// text normalizes without per-cluster heap allocations.
+#[derive(Default)]
+struct NormalizerScratch {
+    folded: String,
+    out: String,
+}
+
 /// Only changed composition spans need a mapping back to original bytes.
 #[derive(Debug)]
 struct NormalizedText {
     text: String,
-    spans: Vec<(std::ops::Range<usize>, std::ops::Range<usize>)>,
+    /// `(norm_start, norm_end, orig_start, orig_end)` — page text is bounded
+    /// by `MAX_PAGE_TEXT_BYTES` (32 MiB), so every offset fits in `u32`.
+    spans: Vec<(u32, u32, u32, u32)>,
+}
+
+/// Whether `character` is an un-decomposable non-Greek base letter whose own
+/// NFD/NFC form is invariant and has no search ligature fold.
+#[inline]
+fn is_nfd_invariant_semitic_letter(character: char) -> bool {
+    matches!(
+        character,
+        '\u{05d0}'..='\u{05ea}'
+            | '\u{0620}'..='\u{0621}'
+            | '\u{0627}'..='\u{064a}'
+            | '\u{0710}'..='\u{072f}'
+    )
 }
 
 impl NormalizedText {
     fn new(value: &str, folds: MarkScripts) -> Self {
+        let mut scratch = NormalizerScratch::default();
+        Self::new_with_scratch(value, folds, &mut scratch)
+    }
+
+    fn new_with_scratch(value: &str, folds: MarkScripts, scratch: &mut NormalizerScratch) -> Self {
         let mut normalized = Self {
             text: String::with_capacity(value.len()),
             spans: Vec::new(),
         };
-        static GROUPS: OnceLock<Regex> = OnceLock::new();
-        let groups = GROUPS.get_or_init(|| Regex::new(
-            r"(?:[\u{1100}-\u{1112}][\u{1161}-\u{1175}][\u{11a8}-\u{11c2}]?|[\u{ac00}-\u{d7a3}][\u{11a8}-\u{11c2}]|\P{M})\p{M}*|\p{M}+",
-        ).expect("canonical search grouping is valid"));
         let bytes = value.as_bytes();
         let mut copied = 0;
         while let Some(first) = bytes[copied..].iter().position(|byte| !byte.is_ascii()) {
@@ -803,22 +838,109 @@ impl NormalizedText {
                 continue;
             }
             normalized.text.push_str(&value[copied..start]);
-            for group in groups.find_iter(&value[start..end]) {
-                let original = group.as_str();
+            let run = &value[start..end];
+            let mut iter = run.char_indices().peekable();
+            while let Some((rel_start, first_char)) = iter.next() {
+                if is_combining_mark(first_char) {
+                    while iter.peek().is_some_and(|&(_, c)| is_combining_mark(c)) {
+                        iter.next();
+                    }
+                } else {
+                    if ('\u{1100}'..='\u{1112}').contains(&first_char) {
+                        if iter
+                            .peek()
+                            .is_some_and(|&(_, c)| ('\u{1161}'..='\u{1175}').contains(&c))
+                        {
+                            iter.next();
+                            if iter
+                                .peek()
+                                .is_some_and(|&(_, c)| ('\u{11a8}'..='\u{11c2}').contains(&c))
+                            {
+                                iter.next();
+                            }
+                        }
+                    } else if ('\u{ac00}'..='\u{d7a3}').contains(&first_char)
+                        && iter
+                            .peek()
+                            .is_some_and(|&(_, c)| ('\u{11a8}'..='\u{11c2}').contains(&c))
+                    {
+                        iter.next();
+                    }
+                    while iter.peek().is_some_and(|&(_, c)| is_combining_mark(c)) {
+                        iter.next();
+                    }
+                }
+                let rel_end = iter.peek().map_or(run.len(), |&(idx, _)| idx);
+                let original = &run[rel_start..rel_end];
+                let first_len = first_char.len_utf8();
+
+                // Fast path 1: single character that is already normalized.
+                if rel_end - rel_start == first_len {
+                    if is_stable_starter(first_char)
+                        && (folds == MarkScripts::NONE || !may_fold_search_mark(first_char, folds))
+                    {
+                        normalized.text.push_str(original);
+                        continue;
+                    }
+                } else if folds != MarkScripts::NONE
+                    && is_nfd_invariant_semitic_letter(first_char)
+                    && original[first_len..].chars().all(|mark| {
+                        search_mark_script(mark, Some(first_char))
+                            .is_some_and(|script| folds.contains(script))
+                    })
+                {
+                    // Fast path 2: Hebrew/Arabic/Syriac base letter whose attached marks all fold away.
+                    let normalized_start = normalized.text.len();
+                    normalized.text.push(first_char);
+                    normalized.spans.push((
+                        normalized_start as u32,
+                        normalized.text.len() as u32,
+                        (start + rel_start) as u32,
+                        (start + rel_end) as u32,
+                    ));
+                    continue;
+                }
+
                 if is_search_normalized(original, folds) {
                     normalized.text.push_str(original);
                     continue;
                 }
-                let mut text = normalize_search_fragment(original);
-                if folds != MarkScripts::NONE {
-                    text = fold_search_marks(&text, folds);
+
+                scratch.folded.clear();
+                for character in original.chars() {
+                    match fold_search_ligature(character) {
+                        Some(replacement) => scratch.folded.push_str(replacement),
+                        None => scratch.folded.push(character),
+                    }
                 }
+
+                scratch.out.clear();
+                if folds == MarkScripts::NONE {
+                    scratch.out.extend(scratch.folded.nfc());
+                } else {
+                    // By Unicode canonical equivalence, NFD(NFC(x)) == NFD(x), so we can
+                    // stream directly from NFD -> mark filter -> NFC without intermediate Strings.
+                    let mut base = None;
+                    let filtered = scratch.folded.nfd().filter(|&character| {
+                        if !is_combining_mark(character) {
+                            base = Some(character);
+                            return true;
+                        }
+                        !(base.is_some()
+                            && search_mark_script(character, base)
+                                .is_some_and(|script| folds.contains(script)))
+                    });
+                    scratch.out.extend(filtered.nfc());
+                }
+
                 let normalized_start = normalized.text.len();
-                normalized.text.push_str(&text);
-                if text != original {
+                normalized.text.push_str(&scratch.out);
+                if scratch.out.as_str() != original {
                     normalized.spans.push((
-                        normalized_start..normalized.text.len(),
-                        start + group.start()..start + group.end(),
+                        normalized_start as u32,
+                        normalized.text.len() as u32,
+                        (start + rel_start) as u32,
+                        (start + rel_end) as u32,
                     ));
                 }
             }
@@ -828,26 +950,35 @@ impl NormalizedText {
         normalized
     }
 
+    fn heap_bytes(&self) -> usize {
+        self.text.capacity() + self.spans.capacity() * std::mem::size_of::<(u32, u32, u32, u32)>()
+    }
+
     fn original_byte_range(&self, start: usize, end: usize) -> (usize, usize) {
-        let original_offset = |offset, end_boundary| {
-            let index = self.spans.partition_point(|(range, _)| {
+        let original_offset = |offset: usize, end_boundary: bool| {
+            let offset_u32 = offset as u32;
+            let index = self.spans.partition_point(|&(norm_start, ..)| {
                 if end_boundary {
-                    range.start < offset
+                    norm_start < offset_u32
                 } else {
-                    range.start <= offset
+                    norm_start <= offset_u32
                 }
             });
-            self.spans
-                .get(index.wrapping_sub(1))
-                .map_or(offset, |(range, original)| {
-                    if offset >= range.end {
-                        original.end + (offset - range.end)
+            self.spans.get(index.wrapping_sub(1)).map_or(
+                offset,
+                |&(_, norm_end, orig_start, orig_end)| {
+                    let norm_end = norm_end as usize;
+                    let orig_start = orig_start as usize;
+                    let orig_end = orig_end as usize;
+                    if offset >= norm_end {
+                        orig_end + (offset - norm_end)
                     } else if end_boundary {
-                        original.end
+                        orig_end
                     } else {
-                        original.start
+                        orig_start
                     }
-                })
+                },
+            )
         };
         (original_offset(start, false), original_offset(end, true))
     }
@@ -1076,9 +1207,10 @@ fn search_with_visitor(
     let mut results = VecDeque::new();
     let mut truncated = false;
     let mut match_count = 0;
+    let mut scratch = NormalizerScratch::default();
     visit_pages(selected, &mut |record_index, _, text| {
         let normalized = needs_normalization(text, matcher.mark_folds)
-            .then(|| NormalizedText::new(text, matcher.mark_folds));
+            .then(|| NormalizedText::new_with_scratch(text, matcher.mark_folds, &mut scratch));
         let haystack = normalized
             .as_ref()
             .map_or(text, |value| value.text.as_str());
@@ -1360,6 +1492,343 @@ impl WireSearchQuery {
     }
 }
 
+/// Bounded resident LRU cache of parsed `EVBSIDX4` indexes and their lazily
+/// computed `MarkScripts::ALL` folded page tracks.
+const MAX_RESIDENT_CACHE_ENTRIES: usize = 2;
+const MAX_RESIDENT_CACHE_BYTES: usize = 48 * 1024 * 1024;
+
+#[derive(Debug)]
+enum CachedPageFold {
+    Uncomputed,
+    Identity,
+    Normalized(NormalizedText),
+}
+
+#[derive(Debug)]
+struct ResidentIndexEntry {
+    document_revision: String,
+    sample_hash: u64,
+    index: SearchIndex<Cursor<Vec<u8>>>,
+    folded_all: Vec<CachedPageFold>,
+    folded_all_bytes: usize,
+}
+
+impl ResidentIndexEntry {
+    fn from_parsed(
+        document_revision: String,
+        payload: &[u8],
+        sample_hash: u64,
+        parsed: SearchIndex<Cursor<&[u8]>>,
+    ) -> Self {
+        let record_count = parsed.records.len();
+        let mut folded_all = Vec::with_capacity(record_count);
+        folded_all.resize_with(record_count, || CachedPageFold::Uncomputed);
+        Self {
+            document_revision,
+            sample_hash,
+            index: SearchIndex {
+                meta: parsed.meta,
+                records: parsed.records,
+                data: Cursor::new(payload.to_vec()),
+            },
+            folded_all,
+            folded_all_bytes: 0,
+        }
+    }
+
+    fn base_bytes(&self) -> usize {
+        self.index.data.get_ref().capacity()
+            + self.index.records.capacity() * std::mem::size_of::<PageRecord>()
+            + self.folded_all.capacity() * std::mem::size_of::<CachedPageFold>()
+            + self.document_revision.capacity()
+    }
+
+    fn total_bytes(&self) -> usize {
+        self.base_bytes().saturating_add(self.folded_all_bytes)
+    }
+
+    fn raw_bytes(&self) -> &[u8] {
+        self.index.data.get_ref().as_slice()
+    }
+}
+
+fn fast_sample_hash(bytes: &[u8]) -> u64 {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let mut hash = OFFSET_BASIS ^ (bytes.len() as u64);
+    hash = hash.wrapping_mul(PRIME);
+    if bytes.len() <= 512 {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0u8; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            hash ^= u64::from_le_bytes(word);
+            hash = hash.wrapping_mul(PRIME);
+        }
+        return hash;
+    }
+    const SAMPLES: usize = 64;
+    let max_start = bytes.len() - 8;
+    for i in 0..SAMPLES {
+        let pos = (i * max_start) / (SAMPLES - 1);
+        let word = u64::from_le_bytes(bytes[pos..pos + 8].try_into().unwrap());
+        hash ^= word;
+        hash = hash.wrapping_mul(PRIME);
+    }
+    hash
+}
+
+fn page_text_at(
+    index: &SearchIndex<Cursor<Vec<u8>>>,
+    record_index: usize,
+) -> Result<(u32, &str), NativeError> {
+    let record = index.records[record_index];
+    let end = record
+        .offset
+        .checked_add(record.byte_len)
+        .ok_or_else(|| NativeError::new(NativeErrorCode::Io, "Search index page range overflow"))?;
+    let bytes = index
+        .data
+        .get_ref()
+        .get(record.offset..end)
+        .ok_or_else(|| NativeError::new(NativeErrorCode::Io, "failed to fill whole buffer"))?;
+    let text = std::str::from_utf8(bytes).map_err(|_| {
+        NativeError::new(
+            NativeErrorCode::CorruptXref,
+            "Search index text is not UTF-8",
+        )
+    })?;
+    Ok((record.page_number, text))
+}
+
+struct ResidentIndexCache {
+    /// Ordered from least-recently-used (front) to most-recently-used (back).
+    entries: VecDeque<ResidentIndexEntry>,
+    total_bytes: usize,
+}
+
+impl ResidentIndexCache {
+    const fn new() -> Self {
+        Self {
+            entries: VecDeque::new(),
+            total_bytes: 0,
+        }
+    }
+
+    fn evict_all(&mut self) {
+        self.entries.clear();
+        self.total_bytes = 0;
+    }
+
+    fn evict_revision(&mut self, document_revision: &str) {
+        if let Some(pos) = self
+            .entries
+            .iter()
+            .position(|entry| entry.document_revision == document_revision)
+        {
+            if let Some(removed) = self.entries.remove(pos) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.total_bytes());
+            }
+        }
+    }
+
+    fn promote_to_mru(&mut self, index: usize) -> &mut ResidentIndexEntry {
+        let last = self.entries.len() - 1;
+        if index != last {
+            let entry = self.entries.remove(index).expect("valid cache index");
+            self.entries.push_back(entry);
+        }
+        self.entries.back_mut().expect("non-empty cache")
+    }
+
+    fn insert_or_return(&mut self, entry: ResidentIndexEntry) -> Option<ResidentIndexEntry> {
+        let entry_bytes = entry.total_bytes();
+        self.evict_revision(&entry.document_revision);
+        if entry_bytes > MAX_RESIDENT_CACHE_BYTES {
+            return Some(entry);
+        }
+        while self.entries.len() >= MAX_RESIDENT_CACHE_ENTRIES
+            || self.total_bytes.saturating_add(entry_bytes) > MAX_RESIDENT_CACHE_BYTES
+        {
+            let Some(oldest) = self.entries.pop_front() else {
+                break;
+            };
+            self.total_bytes = self.total_bytes.saturating_sub(oldest.total_bytes());
+        }
+        self.total_bytes = self.total_bytes.saturating_add(entry_bytes);
+        self.entries.push_back(entry);
+        None
+    }
+
+    /// Searches the MRU entry (the back of `self.entries`), lazily populating
+    /// its `MarkScripts::ALL` folded page track within `MAX_RESIDENT_CACHE_BYTES`.
+    fn search_mru(&mut self, options: &SearchOptions) -> Result<SearchResponse, NativeError> {
+        let matcher = Matcher::new(
+            &options.query,
+            options.match_case,
+            options.whole_word,
+            options.use_regex,
+        )?;
+        let mut results = VecDeque::new();
+        let mut truncated = false;
+        let mut match_count = 0usize;
+        let mut scratch = NormalizerScratch::default();
+
+        let (selected, page_count, coverage) = {
+            let entry = self.entries.back().expect("mru entry present");
+            let selected: Vec<usize> = (0..entry.index.records.len())
+                .filter(|&record_index| {
+                    options.pages.as_ref().is_none_or(|pages| {
+                        pages.contains(&entry.index.records[record_index].page_number)
+                    })
+                })
+                .collect();
+            (
+                selected,
+                entry.index.meta.page_count,
+                entry.index.coverage(),
+            )
+        };
+
+        for &record_index in &selected {
+            // Compute folded text if needed, evicting older entries if that makes room.
+            let mut ephemeral: Option<NormalizedText> = None;
+            let use_all_cache = matcher.mark_folds == MarkScripts::ALL;
+
+            if use_all_cache {
+                let is_uncomputed = matches!(
+                    self.entries.back().expect("mru").folded_all[record_index],
+                    CachedPageFold::Uncomputed
+                );
+                if is_uncomputed {
+                    let computed = {
+                        let entry = self.entries.back().expect("mru");
+                        let (_, text) = page_text_at(&entry.index, record_index)?;
+                        needs_normalization(text, MarkScripts::ALL).then(|| {
+                            NormalizedText::new_with_scratch(text, MarkScripts::ALL, &mut scratch)
+                        })
+                    };
+                    match computed {
+                        None => {
+                            self.entries.back_mut().expect("mru").folded_all[record_index] =
+                                CachedPageFold::Identity;
+                        }
+                        Some(norm) => {
+                            let norm_bytes = norm.heap_bytes();
+                            while self.entries.len() > 1
+                                && self.total_bytes.saturating_add(norm_bytes)
+                                    > MAX_RESIDENT_CACHE_BYTES
+                            {
+                                if let Some(oldest) = self.entries.pop_front() {
+                                    self.total_bytes =
+                                        self.total_bytes.saturating_sub(oldest.total_bytes());
+                                }
+                            }
+                            if self.total_bytes.saturating_add(norm_bytes)
+                                <= MAX_RESIDENT_CACHE_BYTES
+                            {
+                                let entry = self.entries.back_mut().expect("mru");
+                                entry.folded_all_bytes =
+                                    entry.folded_all_bytes.saturating_add(norm_bytes);
+                                entry.folded_all[record_index] = CachedPageFold::Normalized(norm);
+                                self.total_bytes = self.total_bytes.saturating_add(norm_bytes);
+                            } else {
+                                ephemeral = Some(norm);
+                            }
+                        }
+                    }
+                }
+            }
+
+            let entry = self.entries.back().expect("mru");
+            let (_, text) = page_text_at(&entry.index, record_index)?;
+            let cached_norm = if use_all_cache {
+                match &entry.folded_all[record_index] {
+                    CachedPageFold::Normalized(norm) => Some(norm),
+                    CachedPageFold::Identity | CachedPageFold::Uncomputed => None,
+                }
+            } else {
+                // If the page is already normalized for MarkScripts::ALL, it is
+                // normalized for every subset (including MarkScripts::NONE).
+                if !matches!(entry.folded_all[record_index], CachedPageFold::Identity)
+                    && needs_normalization(text, matcher.mark_folds)
+                {
+                    ephemeral = Some(NormalizedText::new_with_scratch(
+                        text,
+                        matcher.mark_folds,
+                        &mut scratch,
+                    ));
+                }
+                None
+            };
+            let normalized = cached_norm.or(ephemeral.as_ref());
+            let haystack = normalized.map_or(text, |value| value.text.as_str());
+            let mut ascii = None;
+            let (mut mapped_byte, mut mapped_utf16) = (0, 0);
+            let mut stop_early = false;
+            for (page_match_index, (start, end)) in matcher.matches(haystack).enumerate() {
+                let match_index = match_count;
+                match_count += 1;
+                if options
+                    .result_offset
+                    .is_some_and(|offset| match_index < offset)
+                {
+                    continue;
+                }
+                if options.result_offset.is_some() && results.len() >= options.limit {
+                    truncated = true;
+                    stop_early = true;
+                    break;
+                }
+                let bytes = match normalized {
+                    Some(value) => value.original_byte_range(start, end),
+                    None => (start, end),
+                };
+                let utf16 = if *ascii.get_or_insert_with(|| text.is_ascii()) {
+                    bytes
+                } else {
+                    mapped_utf16 += text[mapped_byte..bytes.0].encode_utf16().count();
+                    mapped_byte = bytes.0;
+                    (
+                        mapped_utf16,
+                        mapped_utf16 + text[bytes.0..bytes.1].encode_utf16().count(),
+                    )
+                };
+                results.push_back((record_index, page_match_index, match_index, utf16, bytes));
+                if results.len() > options.limit {
+                    results.pop_front();
+                }
+            }
+            if stop_early {
+                break;
+            }
+        }
+
+        let entry = self.entries.back().expect("mru");
+        let mut kept = Vec::with_capacity(results.len());
+        for (record_index, page_match_index, match_index, utf16, bytes) in results {
+            let (page_number, text) = page_text_at(&entry.index, record_index)?;
+            kept.push(SearchMatch {
+                page_number,
+                page_match_index,
+                match_index,
+                start_offset: utf16.0,
+                end_offset: utf16.1,
+                excerpt: build_excerpt(text, bytes, options.context_chars),
+            });
+        }
+        Ok(SearchResponse {
+            results: kept,
+            truncated,
+            page_count,
+            coverage,
+        })
+    }
+}
+
+thread_local! {
+    static RESIDENT_CACHE: RefCell<ResidentIndexCache> = const { RefCell::new(ResidentIndexCache::new()) };
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
 enum WasmRequestHeader {
@@ -1375,6 +1844,19 @@ enum WasmRequestHeader {
     },
     #[serde(rename_all = "camelCase")]
     Stat { document_revision: String },
+    #[serde(rename_all = "camelCase")]
+    LoadIndex { document_revision: String },
+    #[serde(rename_all = "camelCase")]
+    SearchLoaded {
+        document_revision: String,
+        #[serde(flatten)]
+        search: WireSearchQuery,
+    },
+    #[serde(rename_all = "camelCase")]
+    EvictIndex {
+        #[serde(default)]
+        document_revision: Option<String>,
+    },
     #[serde(rename_all = "camelCase")]
     Search {
         document_revision: String,
@@ -1414,6 +1896,15 @@ fn default_true() -> bool {
     true
 }
 
+fn validate_document_revision(document_revision: &str) -> Result<(), NativeError> {
+    if document_revision.is_empty() || document_revision.len() > MAX_DOCUMENT_REVISION_BYTES {
+        return Err(invalid_request(
+            "Search index document revision has an invalid length",
+        ));
+    }
+    Ok(())
+}
+
 fn encode_json(value: &impl Serialize) -> Result<Vec<u8>, NativeError> {
     serde_json::to_vec(value)
         .map_err(|error| NativeError::new(NativeErrorCode::NativeFailure, error.to_string()))
@@ -1451,6 +1942,7 @@ pub fn handle_wasm_request(request: &[u8]) -> Result<Vec<u8>, NativeError> {
             max_page_text_bytes,
             max_total_text_bytes,
         } => {
+            RESIDENT_CACHE.with(|cache| cache.borrow_mut().evict_revision(&document_revision));
             let budget = TextBudget::validated(max_page_text_bytes, max_total_text_bytes)?;
             let parsed = parse_binary_pages(payload, page_count, &document_revision, budget)?;
             let coverage_json = encode_json(&parsed.coverage())?;
@@ -1485,31 +1977,137 @@ pub fn handle_wasm_request(request: &[u8]) -> Result<Vec<u8>, NativeError> {
             Ok(output)
         }
         WasmRequestHeader::Stat { document_revision } => {
-            if document_revision.is_empty() || document_revision.len() > MAX_DOCUMENT_REVISION_BYTES
-            {
-                return Err(invalid_request(
-                    "Search index document revision has an invalid length",
-                ));
-            }
+            validate_document_revision(&document_revision)?;
             match load_index_bytes(payload, &document_revision)? {
                 None => encode_json(&serde_json::json!({ "stale": true })),
                 Some(index) => encode_json(&index.coverage()),
             }
         }
+        WasmRequestHeader::LoadIndex { document_revision } => {
+            validate_document_revision(&document_revision)?;
+            let sample_hash = fast_sample_hash(payload);
+            let already_loaded = RESIDENT_CACHE.with(|cache| {
+                let mut cache = cache.borrow_mut();
+                if let Some(pos) = cache.entries.iter().position(|entry| {
+                    entry.document_revision == document_revision
+                        && entry.sample_hash == sample_hash
+                        && entry.raw_bytes() == payload
+                }) {
+                    cache.promote_to_mru(pos);
+                    return true;
+                }
+                false
+            });
+            if already_loaded {
+                return encode_json(&serde_json::json!({ "loaded": true }));
+            }
+            match load_index_bytes(payload, &document_revision)? {
+                None => {
+                    RESIDENT_CACHE
+                        .with(|cache| cache.borrow_mut().evict_revision(&document_revision));
+                    encode_json(&serde_json::json!({ "stale": true }))
+                }
+                Some(parsed) => {
+                    if payload.len() > MAX_RESIDENT_CACHE_BYTES {
+                        RESIDENT_CACHE
+                            .with(|cache| cache.borrow_mut().evict_revision(&document_revision));
+                        return encode_json(&serde_json::json!({ "loaded": false }));
+                    }
+                    let entry = ResidentIndexEntry::from_parsed(
+                        document_revision,
+                        payload,
+                        sample_hash,
+                        parsed,
+                    );
+                    let loaded = RESIDENT_CACHE
+                        .with(|cache| cache.borrow_mut().insert_or_return(entry).is_none());
+                    encode_json(&serde_json::json!({ "loaded": loaded }))
+                }
+            }
+        }
+        WasmRequestHeader::SearchLoaded {
+            document_revision,
+            search,
+        } => {
+            validate_document_revision(&document_revision)?;
+            if !payload.is_empty() {
+                return Err(invalid_request(
+                    "searchLoaded request must not include an index payload",
+                ));
+            }
+            let options = search.into_options()?;
+            let response = RESIDENT_CACHE.with(|cache| {
+                let mut cache = cache.borrow_mut();
+                let Some(pos) = cache
+                    .entries
+                    .iter()
+                    .position(|entry| entry.document_revision == document_revision)
+                else {
+                    return Ok(None);
+                };
+                cache.promote_to_mru(pos);
+                cache.search_mru(&options).map(Some)
+            })?;
+            match response {
+                None => encode_json(&serde_json::json!({ "notLoaded": true })),
+                Some(result) => encode_json(&result),
+            }
+        }
+        WasmRequestHeader::EvictIndex { document_revision } => {
+            if let Some(ref revision) = document_revision {
+                validate_document_revision(revision)?;
+                RESIDENT_CACHE.with(|cache| cache.borrow_mut().evict_revision(revision));
+            } else {
+                RESIDENT_CACHE.with(|cache| cache.borrow_mut().evict_all());
+            }
+            encode_json(&serde_json::json!({ "evicted": true }))
+        }
         WasmRequestHeader::Search {
             document_revision,
             search,
         } => {
-            if document_revision.is_empty() || document_revision.len() > MAX_DOCUMENT_REVISION_BYTES
-            {
-                return Err(invalid_request(
-                    "Search index document revision has an invalid length",
-                ));
-            }
+            validate_document_revision(&document_revision)?;
             let options = search.into_options()?;
+            let sample_hash = fast_sample_hash(payload);
+            let cached_response = RESIDENT_CACHE.with(|cache| {
+                let mut cache = cache.borrow_mut();
+                let pos = cache.entries.iter().position(|entry| {
+                    entry.document_revision == document_revision
+                        && entry.sample_hash == sample_hash
+                        && entry.raw_bytes() == payload
+                })?;
+                cache.promote_to_mru(pos);
+                Some(cache.search_mru(&options))
+            });
+            if let Some(result) = cached_response {
+                return encode_json(&result?);
+            }
             match load_index_bytes(payload, &document_revision)? {
-                None => encode_json(&serde_json::json!({ "stale": true })),
-                Some(index) => encode_json(&search_index_borrowed(&index, &options)?),
+                None => {
+                    RESIDENT_CACHE
+                        .with(|cache| cache.borrow_mut().evict_revision(&document_revision));
+                    encode_json(&serde_json::json!({ "stale": true }))
+                }
+                Some(index) => {
+                    if payload.len() <= MAX_RESIDENT_CACHE_BYTES {
+                        let entry = ResidentIndexEntry::from_parsed(
+                            document_revision,
+                            payload,
+                            sample_hash,
+                            index,
+                        );
+                        let response = RESIDENT_CACHE.with(|cache| {
+                            let mut cache = cache.borrow_mut();
+                            match cache.insert_or_return(entry) {
+                                None => cache.search_mru(&options),
+                                Some(entry) => search_index_borrowed(&entry.index, &options),
+                            }
+                        })?;
+                        encode_json(&response)
+                    } else {
+                        encode_json(&search_index_borrowed(&index, &options)?)
+                    }
+                }
             }
         }
         WasmRequestHeader::SearchPages {

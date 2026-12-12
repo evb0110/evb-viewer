@@ -55,6 +55,7 @@ export type TOcrPdfTextVisibilityAnalysis =
 
 export interface IPdfPageTextVisibilitySession {
     inspectPages(pageNumbers: readonly number[], signal?: AbortSignal): Promise<TOcrPdfTextVisibilityAnalysis>;
+    readEvbOcrStripIncrement(pageNumbers: readonly number[], signal?: AbortSignal): Promise<Uint8Array | null>;
     close(): Promise<void>;
 }
 
@@ -89,6 +90,27 @@ export function openPdfPageTextVisibilitySession(input: {
                 pdfPageOpsBinary: input.pdfPageOpsBinary,
                 ...(signal === undefined ? {} : {signal}),
                 ...(input.withEvbOcrText === undefined ? {} : {withEvbOcrText: input.withEvbOcrText}),
+                ...(activeSessionId === undefined ? {} : {sessionId: activeSessionId}),
+            });
+            if (activeSessionId !== undefined) {
+                inFlightSessionInspections.add(request);
+                const removeRequest = () => {
+                    inFlightSessionInspections.delete(request);
+                };
+                void request.then(removeRequest, removeRequest);
+            }
+            return request;
+        },
+        async readEvbOcrStripIncrement(pageNumbers, signal) {
+            const activeSessionId = sessionId !== undefined && !closed ? sessionId : undefined;
+            if (activeSessionId !== undefined) {
+                opened = true;
+            }
+            const request = readEvbOcrStripIncrement({
+                pdfPath: input.pdfPath,
+                pageNumbers,
+                pdfPageOpsBinary: input.pdfPageOpsBinary,
+                ...(signal === undefined ? {} : {signal}),
                 ...(activeSessionId === undefined ? {} : {sessionId: activeSessionId}),
             });
             if (activeSessionId !== undefined) {
@@ -192,6 +214,7 @@ export async function readEvbOcrStripIncrement(input: {
     pageNumbers: readonly number[];
     pdfPageOpsBinary?: string | undefined;
     signal?: AbortSignal;
+    sessionId?: number;
 }): Promise<Uint8Array | null> {
     const uniquePages = [...new Set(input.pageNumbers)];
     if (input.pdfPageOpsBinary === undefined || uniquePages.length === 0) {
@@ -200,7 +223,13 @@ export async function readEvbOcrStripIncrement(input: {
     try {
         const report = await runDesktopPageOpsWasm(
             input.pdfPageOpsBinary,
-            {kind: 'ocrTextVisibility', inputPath: input.pdfPath, pages: uniquePages, stripEvbOcrIncrement: true},
+            {
+                kind: 'ocrTextVisibility',
+                inputPath: input.pdfPath,
+                pages: uniquePages,
+                stripEvbOcrIncrement: true,
+                ...(input.sessionId === undefined ? {} : {sessionId: input.sessionId}),
+            },
             {
                 commandLabel: 'evb-pdf-page-ops(ocr-strip-evb-increment)',
                 timeoutMs: OCR_TEXT_VISIBILITY_TIMEOUT_MS,

@@ -239,6 +239,7 @@ export function createBrowserDocumentsFileCapability(
             source: Blob,
             parsedOptions: v.InferOutput<TSchema>,
             signal: AbortSignal | undefined,
+            sourceKey: string,
         ) => Promise<TWorkerResult | IBrowserPageOpsWasmFailure>,
     ): Promise<TWorkerResult> {
         const signal = options?.signal;
@@ -257,7 +258,8 @@ export function createBrowserDocumentsFileCapability(
         if (signal?.aborted) {
             throw abortErrorFromSignal(signal);
         }
-        const result = await run(source, parsedOptions, signal);
+        const sourceKey = `${path}:${token}:${byteRevision === undefined ? '' : String(byteRevision)}`;
+        const result = await run(source, parsedOptions, signal, sourceKey);
         if (signal?.aborted) {
             throw abortErrorFromSignal(signal);
         }
@@ -578,12 +580,14 @@ export function createBrowserDocumentsFileCapability(
                 path,
                 options,
                 PDF_PAGE_DISPLAY_LIST_OPTIONS_SCHEMA,
-                (source, parsedOptions, signal) =>
+                (source, parsedOptions, signal, sourceKey) =>
                     runBrowserPageOpsWorkerRequest(
                         'readPageDisplayList',
                         {source, pageNumber: parsedOptions.pageNumber},
                         {
                             requireWorker: true,
+                            sourceKey,
+                            affinityKey: `${sourceKey}:p${String(parsedOptions.pageNumber)}`,
                             ...(signal ? {signal} : {}),
                         },
                     ),
@@ -591,25 +595,34 @@ export function createBrowserDocumentsFileCapability(
             return {commands: result.commands};
         },
         async getPdfPageImage(path, options) {
-            const result = await runRevisionFencedPageRead(path, options, PDF_PAGE_IMAGE_OPTIONS_SCHEMA, (source, parsedOptions, signal) =>
-                runBrowserPageOpsWorkerRequest(
-                    'decodePageImage',
-                    {source, request: parsedOptions.request},
-                    {
-                        requireWorker: true,
-                        ...(signal ? {signal} : {}),
-                    },
-                ),
+            const result = await runRevisionFencedPageRead(
+                path,
+                options,
+                PDF_PAGE_IMAGE_OPTIONS_SCHEMA,
+                (source, parsedOptions, signal, sourceKey) =>
+                    runBrowserPageOpsWorkerRequest(
+                        'decodePageImage',
+                        {source, request: parsedOptions.request},
+                        {
+                            requireWorker: true,
+                            sourceKey,
+                            affinityKey: `${sourceKey}:p${String(parsedOptions.request.pageNumber)}`,
+                            ...(signal ? {signal} : {}),
+                        },
+                    ),
             );
             return {pixels: result.pixels};
         },
         getPdfViewerData(path, options) {
-            return runRevisionFencedPageRead(path, options, PDF_VIEWER_DATA_OPTIONS_SCHEMA, (source, parsedOptions, signal) =>
+            return runRevisionFencedPageRead(path, options, PDF_VIEWER_DATA_OPTIONS_SCHEMA, (source, parsedOptions, signal, sourceKey) =>
                 runBrowserPageOpsWorkerRequest(
                     'readViewerData',
                     {source, query: parsedOptions.query},
                     {
                         requireWorker: true,
+                        sourceKey,
+                        affinityKey:
+                            'pageNumber' in parsedOptions.query ? `${sourceKey}:p${String(parsedOptions.query.pageNumber)}` : sourceKey,
                         ...(signal ? {signal} : {}),
                     },
                 ),

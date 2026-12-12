@@ -3,10 +3,7 @@ use super::*;
 #[path = "xref_admission.rs"]
 mod xref_admission;
 use lopdf::{encryption::DecryptionError, DecompressError, Error as LopdfError, LoadOptions};
-use std::sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering},
-    Mutex,
-};
+use std::cell::Cell;
 pub(crate) use xref_admission::check_xref_chain;
 #[cfg(test)]
 pub(crate) use xref_admission::path_has_encryption_entry;
@@ -49,9 +46,34 @@ pub(crate) const PDF_PATH_LOAD_POLICY: PdfLoadPolicy = PdfLoadPolicy {
     ..PDF_LOAD_POLICY
 };
 
-static PDF_LOAD_GUARD: Mutex<()> = Mutex::new(());
-static ACTIVE_STREAM_LIMIT: AtomicUsize = AtomicUsize::new(MAX_DECOMPRESSED_PDF_STREAM_BYTES);
-static OBJECT_STREAM_LIMIT_HIT: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    static ACTIVE_STREAM_LIMIT: Cell<usize> = const { Cell::new(MAX_DECOMPRESSED_PDF_STREAM_BYTES) };
+    static OBJECT_STREAM_LIMIT_HIT: Cell<bool> = const { Cell::new(false) };
+}
+
+struct ThreadLocalLoadGuard {
+    prev_limit: usize,
+    prev_hit: bool,
+}
+
+impl ThreadLocalLoadGuard {
+    fn enter(max_decompressed_stream_bytes: usize) -> Self {
+        let prev_limit =
+            ACTIVE_STREAM_LIMIT.with(|limit| limit.replace(max_decompressed_stream_bytes));
+        let prev_hit = OBJECT_STREAM_LIMIT_HIT.with(|hit| hit.replace(false));
+        Self {
+            prev_limit,
+            prev_hit,
+        }
+    }
+}
+
+impl Drop for ThreadLocalLoadGuard {
+    fn drop(&mut self) {
+        ACTIVE_STREAM_LIMIT.with(|limit| limit.set(self.prev_limit));
+        OBJECT_STREAM_LIMIT_HIT.with(|hit| hit.set(self.prev_hit));
+    }
+}
 
 impl PdfLoadPolicy {
     /// The largest encoded file this policy's reader loads eagerly.
@@ -634,16 +656,13 @@ fn admit_loaded_object(object_id: ObjectId, object: &mut Object) -> Option<(Obje
     if let Ok(stream) = object.as_stream() {
         let limit_exceeded = stream.dict.has_type(b"ObjStm")
             && matches!(
-                decompressed_stream_with_limit(
-                    stream,
-                    ACTIVE_STREAM_LIMIT.load(AtomicOrdering::SeqCst),
-                ),
+                decompressed_stream_with_limit(stream, ACTIVE_STREAM_LIMIT.with(Cell::get),),
                 Err(LopdfError::Decompress(
                     DecompressError::MemoryLimitExceeded { .. }
                 ))
             );
         if limit_exceeded {
-            OBJECT_STREAM_LIMIT_HIT.store(true, AtomicOrdering::SeqCst);
+            OBJECT_STREAM_LIMIT_HIT.with(|hit| hit.set(true));
             return None;
         }
         // Streams only reach `filter_func` as top-level indirect objects (lopdf's
@@ -751,15 +770,11 @@ pub(crate) fn load_pdf_bytes_with_policy_and_password(
         )));
     }
     preflight_pdf_structure(bytes, policy)?;
-    let _load_guard = PDF_LOAD_GUARD
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    ACTIVE_STREAM_LIMIT.store(policy.max_decompressed_stream_bytes, AtomicOrdering::SeqCst);
-    OBJECT_STREAM_LIMIT_HIT.store(false, AtomicOrdering::SeqCst);
+    let _load_guard = ThreadLocalLoadGuard::enter(policy.max_decompressed_stream_bytes);
     let mut options = policy.lopdf_options();
     options.password = password.map(str::to_string);
     let loaded = Document::load_mem_with_options(bytes, options);
-    if OBJECT_STREAM_LIMIT_HIT.load(AtomicOrdering::SeqCst) {
+    if OBJECT_STREAM_LIMIT_HIT.with(Cell::get) {
         return Err(limit_error(format!(
             "PDF object stream exceeds the {}-byte decompression ceiling",
             policy.max_decompressed_stream_bytes
@@ -1083,42 +1098,43 @@ enum AdmissionToken<'a> {
     Name(&'a [u8]),
 }
 
-thread_local! {
-    // Set when a lexer or cursor asks for a byte past the end of its input. A
-    // cross-reference section that failed to parse after that may only need a
-    // longer window; one that failed before it is damaged.
-    static INPUT_END_REACHED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-fn input_byte(bytes: &[u8], index: usize) -> Option<&u8> {
-    let byte = bytes.get(index);
-    if byte.is_none() {
-        INPUT_END_REACHED.with(|reached| reached.set(true));
-    }
-    byte
-}
-
 struct AdmissionLexer<'a> {
     bytes: &'a [u8],
     cursor: usize,
+    end_reached: bool,
 }
 
 impl<'a> AdmissionLexer<'a> {
     fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, cursor: 0 }
+        Self {
+            bytes,
+            cursor: 0,
+            end_reached: false,
+        }
+    }
+
+    #[inline]
+    fn byte_at(&mut self, index: usize) -> Option<u8> {
+        match self.bytes.get(index) {
+            Some(&byte) => Some(byte),
+            None => {
+                self.end_reached = true;
+                None
+            }
+        }
     }
 
     fn next_token(&mut self) -> Option<AdmissionToken<'a>> {
         loop {
             self.skip_whitespace_and_comments();
             let start = self.cursor;
-            let byte = *input_byte(self.bytes, start)?;
+            let byte = self.byte_at(start)?;
             match byte {
-                b'<' if input_byte(self.bytes, start + 1) == Some(&b'<') => {
+                b'<' if self.byte_at(start + 1) == Some(b'<') => {
                     self.cursor += 2;
                     return Some(AdmissionToken::DictionaryStart);
                 }
-                b'>' if input_byte(self.bytes, start + 1) == Some(&b'>') => {
+                b'>' if self.byte_at(start + 1) == Some(b'>') => {
                     self.cursor += 2;
                     return Some(AdmissionToken::DictionaryEnd);
                 }
@@ -1165,14 +1181,15 @@ impl<'a> AdmissionLexer<'a> {
 
     fn skip_whitespace_and_comments(&mut self) {
         loop {
-            while input_byte(self.bytes, self.cursor).is_some_and(|byte| is_pdf_whitespace(*byte)) {
+            while self.byte_at(self.cursor).is_some_and(is_pdf_whitespace) {
                 self.cursor += 1;
             }
-            if input_byte(self.bytes, self.cursor) != Some(&b'%') {
+            if self.byte_at(self.cursor) != Some(b'%') {
                 return;
             }
-            while input_byte(self.bytes, self.cursor)
-                .is_some_and(|byte| !matches!(*byte, b'\r' | b'\n'))
+            while self
+                .byte_at(self.cursor)
+                .is_some_and(|byte| !matches!(byte, b'\r' | b'\n'))
             {
                 self.cursor += 1;
             }
@@ -1180,21 +1197,25 @@ impl<'a> AdmissionLexer<'a> {
     }
 
     fn skip_regular_bytes(&mut self) {
-        while input_byte(self.bytes, self.cursor)
-            .is_some_and(|byte| !is_pdf_whitespace(*byte) && !is_pdf_delimiter(*byte))
+        while self
+            .byte_at(self.cursor)
+            .is_some_and(|byte| !is_pdf_whitespace(byte) && !is_pdf_delimiter(byte))
         {
             self.cursor += 1;
         }
     }
 
     fn skip_digits(&mut self) {
-        while input_byte(self.bytes, self.cursor).is_some_and(u8::is_ascii_digit) {
+        while self
+            .byte_at(self.cursor)
+            .is_some_and(|byte| byte.is_ascii_digit())
+        {
             self.cursor += 1;
         }
     }
 
     fn read_unsigned_integer(&mut self) -> Option<u64> {
-        if input_byte(self.bytes, self.cursor) == Some(&b'+') {
+        if self.byte_at(self.cursor) == Some(b'+') {
             self.cursor += 1;
         }
         let digit_start = self.cursor;
@@ -1216,11 +1237,11 @@ impl<'a> AdmissionLexer<'a> {
     fn skip_literal_string(&mut self) {
         self.cursor += 1;
         let mut depth = 1_usize;
-        while let Some(byte) = input_byte(self.bytes, self.cursor).copied() {
+        while let Some(byte) = self.byte_at(self.cursor) {
             self.cursor += 1;
             match byte {
                 b'\\' => {
-                    if input_byte(self.bytes, self.cursor).is_some() {
+                    if self.byte_at(self.cursor).is_some() {
                         self.cursor += 1;
                     }
                 }
@@ -1238,7 +1259,7 @@ impl<'a> AdmissionLexer<'a> {
 
     fn skip_hex_string(&mut self) {
         self.cursor += 1;
-        while let Some(byte) = input_byte(self.bytes, self.cursor).copied() {
+        while let Some(byte) = self.byte_at(self.cursor) {
             self.cursor += 1;
             if byte == b'>' {
                 return;
@@ -1698,23 +1719,40 @@ fn preflight_pdf_structure(bytes: &[u8], policy: PdfLoadPolicy) -> Result<()> {
 struct XrefCursor<'a> {
     bytes: &'a [u8],
     cursor: usize,
+    end_reached: bool,
 }
 
 impl<'a> XrefCursor<'a> {
     fn at(bytes: &'a [u8], cursor: usize) -> Self {
-        Self { bytes, cursor }
+        Self {
+            bytes,
+            cursor,
+            end_reached: false,
+        }
+    }
+
+    #[inline]
+    fn byte_at(&mut self, index: usize) -> Option<u8> {
+        match self.bytes.get(index) {
+            Some(&byte) => Some(byte),
+            None => {
+                self.end_reached = true;
+                None
+            }
+        }
     }
 
     fn skip_whitespace_and_comments(&mut self) {
         loop {
-            while input_byte(self.bytes, self.cursor).is_some_and(|byte| is_pdf_whitespace(*byte)) {
+            while self.byte_at(self.cursor).is_some_and(is_pdf_whitespace) {
                 self.cursor += 1;
             }
-            if input_byte(self.bytes, self.cursor) != Some(&b'%') {
+            if self.byte_at(self.cursor) != Some(b'%') {
                 return;
             }
-            while input_byte(self.bytes, self.cursor)
-                .is_some_and(|byte| !matches!(*byte, b'\r' | b'\n'))
+            while self
+                .byte_at(self.cursor)
+                .is_some_and(|byte| !matches!(byte, b'\r' | b'\n'))
             {
                 self.cursor += 1;
             }
@@ -1724,15 +1762,16 @@ impl<'a> XrefCursor<'a> {
     fn token(&mut self) -> Option<&'a [u8]> {
         self.skip_whitespace_and_comments();
         let start = self.cursor;
-        let first = *input_byte(self.bytes, start)?;
+        let first = self.byte_at(start)?;
         if is_pdf_delimiter(first) {
             self.cursor += 1;
-            if matches!(first, b'<' | b'>') && input_byte(self.bytes, self.cursor) == Some(&first) {
+            if matches!(first, b'<' | b'>') && self.byte_at(self.cursor) == Some(first) {
                 self.cursor += 1;
             }
         } else {
-            while input_byte(self.bytes, self.cursor)
-                .is_some_and(|byte| !is_pdf_whitespace(*byte) && !is_pdf_delimiter(*byte))
+            while self
+                .byte_at(self.cursor)
+                .is_some_and(|byte| !is_pdf_whitespace(byte) && !is_pdf_delimiter(byte))
             {
                 self.cursor += 1;
             }

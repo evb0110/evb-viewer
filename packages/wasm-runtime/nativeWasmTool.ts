@@ -9,6 +9,8 @@ import {decodeSerializableErrorEnvelope} from '@contracts/serializableError';
  * or error envelope. The Rust side is `evb_native_support::wasm_request_allocation`.
  */
 export interface INativeWasmTool extends INativeWasmStandardExports {
+    /** Releases the module's retained `LAST_OUTPUT` buffer immediately after copying output out. */
+    clearOutput?: () => void;
     /** Ends what the instance runs besides itself, such as its threads. */
     dispose?: () => void;
     /** Why one of its threads died, after a run returned the engine fault. */
@@ -64,15 +66,19 @@ export interface INativeWasmRequestWriter {
 
 export type TNativeWasmRequestInput = Uint8Array | INativeWasmRequestWriter;
 
-export type TNativeWasmCallResult =
+export type TNativeWasmOutputConsumer<TOutput> = (view: Uint8Array) => TOutput;
+
+export type TNativeWasmConsumedCallResult<TOutput> =
     | {
           status: 'succeeded';
-          output: Uint8Array<ArrayBuffer>;
+          output: TOutput;
       }
     | {
           status: 'failed';
           error: INativeErrorEnvelope;
       };
+
+export type TNativeWasmCallResult = TNativeWasmConsumedCallResult<Uint8Array<ArrayBuffer>>;
 
 /** Whether `error` is a WASM trap, including one thrown from another realm's engine. */
 export function isWasmRuntimeError(error: unknown): boolean {
@@ -87,7 +93,17 @@ export function isWasmRuntimeError(error: unknown): boolean {
 /** The tool's exports, or null when the module is not this tool's ABI. */
 export function readNativeWasmTool(exports: WebAssembly.Exports, descriptor: INativeWasmToolAbi): INativeWasmTool | null {
     const admitted = admitNativeWasmTool(exports, descriptor);
-    return admitted.ok ? admitted.tool : null;
+    if (!admitted.ok) {
+        return null;
+    }
+    const clearOutputExport = exports[`${descriptor.prefix}_clear_output`];
+    if (typeof clearOutputExport === 'function' && clearOutputExport.length === 0) {
+        return {
+            ...admitted.tool,
+            clearOutput: clearOutputExport as () => void,
+        };
+    }
+    return admitted.tool;
 }
 
 /** Instantiates a compiled module as the tool, or null when it is not this tool's ABI. Constructor errors propagate. */
@@ -104,7 +120,7 @@ export function exceedsNativeWasmHighWater(memory: WebAssembly.Memory, highWater
     return memory.buffer.byteLength > highWaterBytes;
 }
 
-function failure(code: INativeErrorEnvelope['code'], message: string): TNativeWasmCallResult {
+function failure(code: INativeErrorEnvelope['code'], message: string): {status: 'failed'; error: INativeErrorEnvelope} {
     return {
         status: 'failed',
         error: {
@@ -127,7 +143,12 @@ function readError(tool: INativeWasmTool, label: string, resultCode: number): IN
     );
 }
 
-function readResult(tool: INativeWasmTool, {label, maxOutputBytes}: INativeWasmCallLimits, resultCode: number): TNativeWasmCallResult {
+function readResult<TOutput>(
+    tool: INativeWasmTool,
+    {label, maxOutputBytes}: INativeWasmCallLimits,
+    resultCode: number,
+    consumeOutput: TNativeWasmOutputConsumer<TOutput>,
+): TNativeWasmConsumedCallResult<TOutput> {
     if (resultCode !== 0) {
         return {
             status: 'failed',
@@ -137,17 +158,28 @@ function readResult(tool: INativeWasmTool, {label, maxOutputBytes}: INativeWasmC
     const outputLength = tool.outputLen();
     // Stateful commands such as open and close acknowledge success with no payload.
     if (outputLength === 0 && maxOutputBytes === 0) {
-        return {status: 'succeeded', output: new Uint8Array(0)};
+        return {status: 'succeeded', output: consumeOutput(new Uint8Array(0))};
     }
     if (outputLength === 0 || outputLength > maxOutputBytes) {
+        if (outputLength > 0) {
+            tool.clearOutput?.();
+        }
         return failure(outputLength > maxOutputBytes ? 'too-large' : 'invalid-request', `${label} returned an invalid output envelope`);
     }
-    // A fresh, offset-zero ArrayBuffer copy, even when the module runs on shared memory.
-    return {
-        status: 'succeeded',
-        output: getCheckedWasmMemoryView(tool.memory, tool.outputPtr(), outputLength, label).slice(),
-    };
+    try {
+        const view = getCheckedWasmMemoryView(tool.memory, tool.outputPtr(), outputLength, label);
+        return {
+            status: 'succeeded',
+            output: consumeOutput(view),
+        };
+    } finally {
+        tool.clearOutput?.();
+    }
 }
+
+const copyOutputBytes: TNativeWasmOutputConsumer<Uint8Array<ArrayBuffer>> = (view) =>
+    // A fresh, offset-zero ArrayBuffer copy, even when the module runs on shared memory.
+    view.byteLength === 0 ? new Uint8Array(0) : view.slice();
 
 interface INativeWasmRequestPayload {
     readonly byteLength: number;
@@ -167,13 +199,14 @@ function byteRequestPayload(request: Uint8Array): INativeWasmRequestPayload {
     };
 }
 
-function invokeNativeWasmTool(
+function invokeNativeWasmTool<TOutput>(
     tool: INativeWasmTool,
     descriptor: INativeWasmCallLimits,
     payload: INativeWasmRequestPayload,
     options: ICallNativeWasmToolOptions | undefined,
+    consumeOutput: TNativeWasmOutputConsumer<TOutput>,
     recovery?: INativeWasmCallRecovery,
-): TNativeWasmCallResult {
+): TNativeWasmConsumedCallResult<TOutput> {
     const {label} = descriptor;
     const {byteLength} = payload;
     const scrub = options?.scrubRange;
@@ -204,7 +237,7 @@ function invokeNativeWasmTool(
             engineFault = true;
             return failure('panic', `${label} stopped: one of its threads failed`);
         }
-        return readResult(tool, descriptor, resultCode);
+        return readResult(tool, descriptor, resultCode, consumeOutput);
     } catch (error) {
         if (recovery === undefined) {
             skipFree = isWasmRuntimeError(error);
@@ -253,7 +286,7 @@ export function callNativeWasmTool(
     request: Uint8Array,
     options?: ICallNativeWasmToolOptions,
 ): TNativeWasmCallResult {
-    return invokeNativeWasmTool(tool, descriptor, byteRequestPayload(request), options);
+    return invokeNativeWasmTool(tool, descriptor, byteRequestPayload(request), options, copyOutputBytes);
 }
 
 /**
@@ -269,7 +302,23 @@ export function callNativeWasmToolWithWriter(
     writeInto: TNativeWasmRequestWriter,
     options?: ICallNativeWasmToolOptions,
 ): TNativeWasmCallResult {
-    return invokeNativeWasmTool(tool, descriptor, {byteLength, writeInto}, options);
+    return invokeNativeWasmTool(tool, descriptor, {byteLength, writeInto}, options, copyOutputBytes);
+}
+
+/**
+ * Like `callNativeWasmToolWithWriter`, but passes the checked WASM linear memory
+ * output view directly to `consumeOutput` before clearing `LAST_OUTPUT` and
+ * freeing the request, eliminating intermediate full-buffer copies.
+ */
+export function callNativeWasmToolWithWriterAndConsumer<TOutput>(
+    tool: INativeWasmTool,
+    descriptor: INativeWasmCallLimits,
+    byteLength: number,
+    writeInto: TNativeWasmRequestWriter,
+    consumeOutput: TNativeWasmOutputConsumer<TOutput>,
+    options?: ICallNativeWasmToolOptions,
+): TNativeWasmConsumedCallResult<TOutput> {
+    return invokeNativeWasmTool(tool, descriptor, {byteLength, writeInto}, options, consumeOutput);
 }
 
 /**
@@ -284,5 +333,5 @@ export function callNativeWasmToolWithRecovery(
     request: Uint8Array,
     recovery: INativeWasmCallRecovery,
 ): TNativeWasmCallResult {
-    return invokeNativeWasmTool(tool, descriptor, byteRequestPayload(request), undefined, recovery);
+    return invokeNativeWasmTool(tool, descriptor, byteRequestPayload(request), undefined, copyOutputBytes, recovery);
 }

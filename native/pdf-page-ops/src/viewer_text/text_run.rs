@@ -187,37 +187,38 @@ fn is_invisible_format(c: char) -> bool {
 /// For vertical chunks, preserves text order verbatim and emits `"ttb"`.
 /// For `is_actual_text == true`, preserves the logical string verbatim and computes `dir` only.
 pub(super) fn run_bidi_transform(
-    run: &TextRun,
+    run: TextRun,
     is_actual_text: bool,
     vertical: bool,
 ) -> (String, &'static str) {
-    let text = run.text.as_str();
     if vertical {
-        return (text.to_string(), "ttb");
+        return (run.text, "ttb");
     }
-    if text.is_empty() {
-        return (String::new(), "ltr");
+    if run.text.is_empty() {
+        return (run.text, "ltr");
     }
     let mut char_count = 0usize;
     let mut num_bidi = 0usize;
-    for ch in text.chars() {
+    for ch in run.text.chars() {
         char_count += 1;
-        if matches!(bidi_class(ch), BidiClass::R | BidiClass::AL | BidiClass::AN) {
+        if !ch.is_ascii() && matches!(bidi_class(ch), BidiClass::R | BidiClass::AL | BidiClass::AN)
+        {
             num_bidi += 1;
         }
     }
     if num_bidi == 0 {
-        return (text.to_string(), "ltr");
+        return (run.text, "ltr");
     }
     let is_ltr = (num_bidi as f64 / char_count as f64) < 0.3 && char_count > 4;
     let dir = if is_ltr { "ltr" } else { "rtl" };
     if is_actual_text {
-        return (text.to_string(), dir);
+        return (run.text, dir);
     }
+    let text = run.text.as_str();
     let start_level = if is_ltr { Level::ltr() } else { Level::rtl() };
     let bidi = BidiInfo::new(text, Some(start_level));
     let Some(paragraph) = bidi.paragraphs.first() else {
-        return (text.to_string(), dir);
+        return (run.text, dir);
     };
     if run.rtl_glyphs.is_empty() {
         return (

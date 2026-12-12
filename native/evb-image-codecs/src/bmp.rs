@@ -180,20 +180,71 @@ pub fn read_bmp_dimensions(bytes: &[u8]) -> Result<(u32, u32)> {
     Ok((header.width, header.height))
 }
 
-fn extract_masked_channel(word: u32, mask: u32) -> u8 {
-    if mask == 0 {
-        return 0;
+#[derive(Clone, Copy)]
+enum ChannelScale {
+    Zero,
+    Identity8,
+    Bit1,
+    Bit4,
+    Bit5,
+    Bit6,
+    General { max_val: u64, half: u64 },
+}
+
+#[derive(Clone, Copy)]
+struct ChannelMask {
+    mask: u32,
+    shift: u32,
+    scale: ChannelScale,
+}
+
+impl ChannelMask {
+    #[inline]
+    fn new(mask: u32) -> Self {
+        if mask == 0 {
+            return Self {
+                mask: 0,
+                shift: 0,
+                scale: ChannelScale::Zero,
+            };
+        }
+        let shift = mask.trailing_zeros();
+        let max_val = mask >> shift;
+        let scale = match max_val {
+            0 => ChannelScale::Zero,
+            1 => ChannelScale::Bit1,
+            15 => ChannelScale::Bit4,
+            31 => ChannelScale::Bit5,
+            63 => ChannelScale::Bit6,
+            255 => ChannelScale::Identity8,
+            other => ChannelScale::General {
+                max_val: u64::from(other),
+                half: u64::from(other) / 2,
+            },
+        };
+        Self { mask, shift, scale }
     }
-    let shift = mask.trailing_zeros();
-    let max_val = mask >> shift;
-    if max_val == 0 {
-        return 0;
-    }
-    let value = (word & mask) >> shift;
-    if max_val == 255 {
-        value as u8
-    } else {
-        ((u64::from(value) * 255 + u64::from(max_val) / 2) / u64::from(max_val)) as u8
+
+    #[inline]
+    fn extract(self, word: u32) -> u8 {
+        let value = (word & self.mask) >> self.shift;
+        match self.scale {
+            ChannelScale::Zero => 0,
+            ChannelScale::Identity8 => value as u8,
+            ChannelScale::Bit1 => {
+                if value != 0 {
+                    255
+                } else {
+                    0
+                }
+            }
+            ChannelScale::Bit4 => (value * 17) as u8,
+            ChannelScale::Bit5 => ((value * 527 + 23) >> 6) as u8,
+            ChannelScale::Bit6 => ((value * 259 + 33) >> 6) as u8,
+            ChannelScale::General { max_val, half } => {
+                ((u64::from(value) * 255 + half) / max_val) as u8
+            }
+        }
     }
 }
 
@@ -286,16 +337,22 @@ pub fn decode_bmp(bytes: &[u8], max_pixels: u64) -> Result<DecodedRaster> {
                 if pixel_data.len() < required {
                     return Err("Truncated BMP 16-bit pixel data".into());
                 }
+                let r_mask = ChannelMask::new(0x7C00);
+                let g_mask = ChannelMask::new(0x03E0);
+                let b_mask = ChannelMask::new(0x001F);
                 for src_y in 0..height {
                     let src_row = &pixel_data[src_y * row_stride..(src_y + 1) * row_stride];
                     let dst_y = row_index(src_y);
                     let dst_row = &mut rgb[dst_y * width * 3..(dst_y + 1) * width * 3];
-                    for x in 0..width {
-                        let word =
-                            u32::from(u16::from_le_bytes([src_row[x * 2], src_row[x * 2 + 1]]));
-                        dst_row[x * 3] = extract_masked_channel(word, 0x7C00);
-                        dst_row[x * 3 + 1] = extract_masked_channel(word, 0x03E0);
-                        dst_row[x * 3 + 2] = extract_masked_channel(word, 0x001F);
+                    for (src_px, dst_px) in src_row
+                        .chunks_exact(2)
+                        .take(width)
+                        .zip(dst_row.chunks_exact_mut(3))
+                    {
+                        let word = u32::from(u16::from_le_bytes([src_px[0], src_px[1]]));
+                        dst_px[0] = r_mask.extract(word);
+                        dst_px[1] = g_mask.extract(word);
+                        dst_px[2] = b_mask.extract(word);
                     }
                 }
             }
@@ -379,33 +436,56 @@ pub fn decode_bmp(bytes: &[u8], max_pixels: u64) -> Result<DecodedRaster> {
             if pixel_data.len() < required {
                 return Err("Truncated BMP bitfields pixel data".into());
             }
+            let r_mask = ChannelMask::new(rm);
+            let g_mask = ChannelMask::new(gm);
+            let b_mask = ChannelMask::new(bm);
+            let a_mask = ChannelMask::new(am);
+            let has_alpha = am != 0;
             for src_y in 0..height {
                 let src_row = &pixel_data[src_y * row_stride..(src_y + 1) * row_stride];
                 let dst_y = row_index(src_y);
                 let dst_row = &mut rgb[dst_y * width * 3..(dst_y + 1) * width * 3];
-                for x in 0..width {
-                    let word = if bytes_per_pixel == 2 {
-                        u32::from(u16::from_le_bytes([src_row[x * 2], src_row[x * 2 + 1]]))
-                    } else {
-                        u32::from_le_bytes([
-                            src_row[x * 4],
-                            src_row[x * 4 + 1],
-                            src_row[x * 4 + 2],
-                            src_row[x * 4 + 3],
-                        ])
-                    };
-                    let r = extract_masked_channel(word, rm);
-                    let g = extract_masked_channel(word, gm);
-                    let b = extract_masked_channel(word, bm);
-                    if am != 0 {
-                        let a = extract_masked_channel(word, am);
-                        dst_row[x * 3] = composite_channel_over_white(r, a);
-                        dst_row[x * 3 + 1] = composite_channel_over_white(g, a);
-                        dst_row[x * 3 + 2] = composite_channel_over_white(b, a);
-                    } else {
-                        dst_row[x * 3] = r;
-                        dst_row[x * 3 + 1] = g;
-                        dst_row[x * 3 + 2] = b;
+                if bytes_per_pixel == 2 {
+                    for (src_px, dst_px) in src_row
+                        .chunks_exact(2)
+                        .take(width)
+                        .zip(dst_row.chunks_exact_mut(3))
+                    {
+                        let word = u32::from(u16::from_le_bytes([src_px[0], src_px[1]]));
+                        let r = r_mask.extract(word);
+                        let g = g_mask.extract(word);
+                        let b = b_mask.extract(word);
+                        if has_alpha {
+                            let a = a_mask.extract(word);
+                            dst_px[0] = composite_channel_over_white(r, a);
+                            dst_px[1] = composite_channel_over_white(g, a);
+                            dst_px[2] = composite_channel_over_white(b, a);
+                        } else {
+                            dst_px[0] = r;
+                            dst_px[1] = g;
+                            dst_px[2] = b;
+                        }
+                    }
+                } else {
+                    for (src_px, dst_px) in src_row
+                        .chunks_exact(4)
+                        .take(width)
+                        .zip(dst_row.chunks_exact_mut(3))
+                    {
+                        let word = u32::from_le_bytes([src_px[0], src_px[1], src_px[2], src_px[3]]);
+                        let r = r_mask.extract(word);
+                        let g = g_mask.extract(word);
+                        let b = b_mask.extract(word);
+                        if has_alpha {
+                            let a = a_mask.extract(word);
+                            dst_px[0] = composite_channel_over_white(r, a);
+                            dst_px[1] = composite_channel_over_white(g, a);
+                            dst_px[2] = composite_channel_over_white(b, a);
+                        } else {
+                            dst_px[0] = r;
+                            dst_px[1] = g;
+                            dst_px[2] = b;
+                        }
                     }
                 }
             }
@@ -601,5 +681,46 @@ mod tests {
     fn rejects_bmp_exceeding_pixel_limit_before_decoding() {
         let bmp = make_24bit_bmp(2, 2, &[0u8; 16]);
         assert!(decode_bmp(&bmp, 3).is_err());
+    }
+
+    #[test]
+    fn channel_mask_matches_reference_division_for_all_bit_widths() {
+        fn ref_extract(word: u32, mask: u32) -> u8 {
+            if mask == 0 {
+                return 0;
+            }
+            let shift = mask.trailing_zeros();
+            let max_val = mask >> shift;
+            if max_val == 0 {
+                return 0;
+            }
+            let value = (word & mask) >> shift;
+            if max_val == 255 {
+                value as u8
+            } else {
+                ((u64::from(value) * 255 + u64::from(max_val) / 2) / u64::from(max_val)) as u8
+            }
+        }
+
+        for (mask, max_val) in [
+            (0x0000_0000u32, 0u32),
+            (0x8000_0000u32, 1),
+            (0x0000_00F0u32, 15),
+            (0x0000_7C00u32, 31),
+            (0x0000_07E0u32, 63),
+            (0x00FF_0000u32, 255),
+            (0x3FF0_0000u32, 1023),
+        ] {
+            let cm = ChannelMask::new(mask);
+            let shift = if mask == 0 { 0 } else { mask.trailing_zeros() };
+            for value in 0..=max_val {
+                let word = value << shift;
+                assert_eq!(
+                    cm.extract(word),
+                    ref_extract(word, mask),
+                    "mask={mask:#x}, value={value}"
+                );
+            }
+        }
     }
 }

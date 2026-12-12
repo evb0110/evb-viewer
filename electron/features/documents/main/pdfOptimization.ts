@@ -37,7 +37,7 @@ import {
     type IPdfRasterPageComplexity,
 } from '@electron/pdf/pdfRasterHost';
 import {assertNonEmptyPdfOutput, getPdfPageCount, resolveNativePageOpsPath} from '@electron/features/page-ops/public';
-import {createPdfPageSizeStore, type IPdfPageSize} from '@electron/pdf/pdfPageSizes';
+import {createPdfPageSizeStore, type IPdfPageSize, type IPdfPageSizeStore} from '@electron/pdf/pdfPageSizes';
 import {isAbortError} from '@electron/utils/abort';
 import {createLogger} from '@electron/utils/createLogger';
 import {getErrorMessage} from '@electron/utils/error';
@@ -806,6 +806,7 @@ async function renderScanPageReplacements(
     pageCount: number,
     resolved: IResolvedPdfOptimizeSettings & {pageRaster: NonNullable<IResolvedPdfOptimizeSettings['pageRaster']>},
     context: IOptimizeProgressContext,
+    sharedPageSizeStore?: IPdfPageSizeStore,
 ): Promise<IReplacementPage[]> {
     const replacements: IReplacementPage[] = [];
     const {encoding} = resolved.pageRaster;
@@ -820,12 +821,15 @@ async function renderScanPageReplacements(
     if (!pdfPageOpsBinary) {
         throw new Error('evb-pdf-page-ops is unavailable for PDF optimization');
     }
-    const pageSizeStore = createPdfPageSizeStore(inputPath, {
-        pdfPageOpsBinary,
-        tempDir,
-        nativeMetadataOnly: true,
-        ...signalOptions(context),
-    });
+    const ownsPageSizeStore = sharedPageSizeStore === undefined;
+    const pageSizeStore =
+        sharedPageSizeStore ??
+        createPdfPageSizeStore(inputPath, {
+            pdfPageOpsBinary,
+            tempDir,
+            nativeMetadataOnly: true,
+            ...signalOptions(context),
+        });
     let derivedView: IPdfDerivedView | null = null;
     let rasterError: unknown;
     let hasRasterError = false;
@@ -981,7 +985,9 @@ async function renderScanPageReplacements(
             }
             derivedView = null;
         }
-        await pageSizeStore.close().catch(() => undefined);
+        if (ownsPageSizeStore) {
+            await pageSizeStore.close().catch(() => undefined);
+        }
     }
     if (disposeError !== undefined && (getUnprovenNativeTerminationDetail(disposeError) !== undefined || !hasRasterError)) {
         throw disposeError;
@@ -1065,6 +1071,7 @@ async function runOptimizePasses(
     resolved: IResolvedPdfOptimizeSettings,
     context: IOptimizeProgressContext,
     chain: OptimizeAppendChain | null,
+    sharedPageSizeStore?: IPdfPageSizeStore,
 ): Promise<IOptimizePassesResult> {
     const cancellation = signalOptions(context);
     const tally: IOptimizeTally = {
@@ -1102,7 +1109,14 @@ async function runOptimizePasses(
     } else {
         const {pageRaster} = resolved;
         if (pageRaster !== null && pageCount > 0) {
-            const replacements = await renderScanPageReplacements(inputPath, tempDir, pageCount, {...resolved, pageRaster}, context);
+            const replacements = await renderScanPageReplacements(
+                inputPath,
+                tempDir,
+                pageCount,
+                {...resolved, pageRaster},
+                context,
+                sharedPageSizeStore,
+            );
             emitProgress(context, 'compressingImages', pageCount, pageCount);
             if (replacements.length > 0) {
                 const replacedPath = join(tempDir, 'replaced-pages.pdf');
@@ -1218,24 +1232,64 @@ export async function optimizePdfCandidateFile(
         const originalBytes = (await stat(inputPath)).size;
         await assertPdfOptimizationEligible(inputPath, optimizeOptions.signal);
         emitProgress(context, 'preparing', 0, 1);
-        const pageCount = await getPdfPageCount(inputPath, signalOptions(context));
         const assertSourceCurrent = async () => {
             await chain?.assertSourceUnchanged();
             optimizeOptions.signal?.throwIfAborted();
         };
-        const {passes, optimizedBytes} = await usingManagedScratchScope('pdfExport-scope-', scratchRoot, async (tempDir) => {
-            const validationPath = chain ? join(tempDir, 'optimized.pdf') : candidatePath;
-            const passes = await runOptimizePasses(inputPath, validationPath, tempDir, pageCount, resolved, context, chain);
-            if (!passes.validation.isValid) {
-                return {passes, optimizedBytes: null};
+        const {pageCount, passes, optimizedBytes} = await usingManagedScratchScope('pdfExport-scope-', scratchRoot, async (tempDir) => {
+            const pdfPageOpsBinary = resolved.pageRaster !== null ? resolveNativePageOpsPath() : null;
+            const sharedPageSizeStore =
+                pdfPageOpsBinary !== null
+                    ? createPdfPageSizeStore(inputPath, {
+                          pdfPageOpsBinary,
+                          tempDir,
+                          nativeMetadataOnly: true,
+                          ...signalOptions(context),
+                      })
+                    : undefined;
+            try {
+                let resolvedPageCount: number | null = null;
+                if (sharedPageSizeStore !== undefined && typeof sharedPageSizeStore.getPage === 'function') {
+                    try {
+                        await sharedPageSizeStore.getPage(1);
+                        if (
+                            typeof sharedPageSizeStore.pageCount === 'number' &&
+                            Number.isSafeInteger(sharedPageSizeStore.pageCount) &&
+                            sharedPageSizeStore.pageCount >= 1
+                        ) {
+                            resolvedPageCount = sharedPageSizeStore.pageCount;
+                        }
+                    } catch (error) {
+                        if (context.signal?.aborted || isAbortError(error) || getUnprovenNativeTerminationDetail(error) !== undefined) {
+                            throw error;
+                        }
+                    }
+                }
+                const pageCount = resolvedPageCount ?? (await getPdfPageCount(inputPath, signalOptions(context)));
+                const validationPath = chain ? join(tempDir, 'optimized.pdf') : candidatePath;
+                const passes = await runOptimizePasses(
+                    inputPath,
+                    validationPath,
+                    tempDir,
+                    pageCount,
+                    resolved,
+                    context,
+                    chain,
+                    sharedPageSizeStore,
+                );
+                if (!passes.validation.isValid) {
+                    return {pageCount, passes, optimizedBytes: null};
+                }
+                const optimizedBytes = (await stat(validationPath)).size;
+                if (chain && optimizedBytes < originalBytes) {
+                    await assertSourceCurrent();
+                    await moveFileToMissingPath(validationPath, candidatePath);
+                    ownsCandidate = true;
+                }
+                return {pageCount, passes, optimizedBytes};
+            } finally {
+                await sharedPageSizeStore?.close().catch(() => undefined);
             }
-            const optimizedBytes = (await stat(validationPath)).size;
-            if (chain && optimizedBytes < originalBytes) {
-                await assertSourceCurrent();
-                await moveFileToMissingPath(validationPath, candidatePath);
-                ownsCandidate = true;
-            }
-            return {passes, optimizedBytes};
         });
         const result = {
             preset: resolved.preset,

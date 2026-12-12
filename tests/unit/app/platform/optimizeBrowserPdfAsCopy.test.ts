@@ -178,9 +178,19 @@ vi.mock('@app/platform/browser-api/browserPdfRaster', () => ({
 }));
 
 vi.mock('@app/platform/browser-api/browserPdfCombineWorkerClient', () => ({
-    runBrowserPdfCombineWorkerRequest: async () => {
+    runBrowserPdfCombineWorkerRequest: async (_type: string, payload?: {wasmImagePreprocessing?: {pageSpecs?: unknown[]}}) => {
         state.combineCalls += 1;
-        return {data: state.compactReplacementPdf};
+        const pageCount = Math.max(1, payload?.wasmImagePreprocessing?.pageSpecs?.length ?? 1);
+        if (pageCount === 1) {
+            return {data: state.compactReplacementPdf};
+        }
+        const single = await PDFDocument.load(state.compactReplacementPdf);
+        const multi = await PDFDocument.create();
+        for (let i = 0; i < pageCount; i += 1) {
+            const [copied] = await multi.copyPages(single, [0]);
+            multi.addPage(copied);
+        }
+        return {data: new Uint8Array(await multi.save())};
     },
 }));
 
@@ -331,7 +341,7 @@ describe('optimizeBrowserPdfAsCopy preflight', () => {
         expect(result.pageCount).toBe(5);
         expect(state.documentOpenedCount).toBe(1);
         expect(state.renderedPageNumbers).toEqual([2, 4]);
-        expect(state.combineCalls).toBe(2);
+        expect(state.combineCalls).toBe(1);
         // The engine replaced both scan pages, read by range, in one appended revision.
         expect(result.diagnostics).toMatchObject({replacedPages: 2, changedPageNumbers: [2, 4]});
         for (let i = 1; i < state.progressEvents.length; i += 1) {

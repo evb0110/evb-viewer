@@ -68,34 +68,33 @@ pub fn decode_gif(bytes: &[u8], max_pixels: u64) -> Result<DecodedRaster> {
     let frame_top = usize::from(frame.top);
     let frame_w = usize::from(frame.width);
     let frame_h = usize::from(frame.height);
-    let transparent = frame.transparent;
+    let copy_w = frame_w.min(canvas_w.saturating_sub(frame_left));
+    let copy_h = frame_h.min(canvas_h.saturating_sub(frame_top));
     let src = frame.buffer.as_ref();
 
-    for fy in 0..frame_h {
-        let dst_y = frame_top + fy;
-        if dst_y >= canvas_h {
-            break;
-        }
-        for fx in 0..frame_w {
-            let dst_x = frame_left + fx;
-            if dst_x >= canvas_w {
+    // Prebuild a 256-entry RGB lookup table defaulting to white for out-of-range
+    // and transparent indices so the inner loop has no per-pixel branches or `.get()`.
+    let mut palette_lut = [[255u8; 3]; 256];
+    for (slot, chunk) in palette_lut.iter_mut().zip(palette.chunks_exact(3)) {
+        *slot = [chunk[0], chunk[1], chunk[2]];
+    }
+    if let Some(transparent_idx) = frame.transparent {
+        palette_lut[usize::from(transparent_idx)] = [255, 255, 255];
+    }
+
+    if copy_w > 0 && copy_h > 0 {
+        for fy in 0..copy_h {
+            let src_start = fy * frame_w;
+            let row_len = src.len().saturating_sub(src_start).min(copy_w);
+            if row_len == 0 {
                 break;
             }
-            let s_off = fy * frame_w + fx;
-            let Some(&index) = src.get(s_off) else {
-                break;
-            };
-            if transparent == Some(index) {
-                continue;
+            let src_row = &src[src_start..src_start + row_len];
+            let dst_start = ((frame_top + fy) * canvas_w + frame_left) * 3;
+            let dst_row = &mut rgb[dst_start..dst_start + row_len * 3];
+            for (&index, dst_px) in src_row.iter().zip(dst_row.chunks_exact_mut(3)) {
+                dst_px.copy_from_slice(&palette_lut[usize::from(index)]);
             }
-            let plte_offset = usize::from(index) * 3;
-            let Some(colors) = palette.get(plte_offset..plte_offset + 3) else {
-                continue;
-            };
-            let d_off = (dst_y * canvas_w + dst_x) * 3;
-            rgb[d_off] = colors[0];
-            rgb[d_off + 1] = colors[1];
-            rgb[d_off + 2] = colors[2];
         }
     }
 
