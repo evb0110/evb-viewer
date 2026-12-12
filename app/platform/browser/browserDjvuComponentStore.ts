@@ -229,7 +229,7 @@ export async function listBrowserDjvuComponentGroupKeys() {
         return [];
     }
     const keys = await runStoreTransaction<IDBValidKey[]>('readonly', (store) => store.getAllKeys());
-    return keys.filter((key): key is string => typeof key === 'string');
+    return keys.filter((key) => typeof key === 'string');
 }
 
 export async function deleteBrowserDjvuComponentGroup(id: string) {

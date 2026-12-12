@@ -137,14 +137,14 @@ function readVersionOnlyParent(targetSha, runCommand) {
     try {
         parentSha = getCommitParentSha(targetSha, { runCommand });
     } catch (error) {
-        throw new Error(`Could not inspect the parent of release target ${targetSha}: ${getCliErrorMessage(error)}`);
+        throw new Error(`Could not inspect the parent of release target ${targetSha}: ${getCliErrorMessage(error)}`, { cause: error });
     }
 
     return isVersionOnlyPackageCommit(parentSha, targetSha, { runCommand }) ? parentSha : null;
 }
 
-/** @param {string} targetSha @param {string} parentSha @param {TCommandRunner} runCommand @returns {{id: number, parentSha: string, url: string, verifiedByParent: true}} */
-function verifyByParent(targetSha, parentSha, runCommand) {
+/** @param {string} parentSha @param {TCommandRunner} runCommand @returns {{id: number, parentSha: string, url: string, verifiedByParent: true}} */
+function verifyByParent(parentSha, runCommand) {
     const parentRun = findLatestMatchingRun(parentSha, runCommand);
     if (!parentRun) {
         throw new Error(
@@ -173,6 +173,7 @@ function verifyByParent(targetSha, parentSha, runCommand) {
     } catch (error) {
         throw new Error(
             `Release parent ${parentSha} ${describeRun(parentRun)} succeeded but the gates_ok lookup failed: ${getCliErrorMessage(error)}`,
+            { cause: error },
         );
     }
     if (gatesConclusion !== 'success') {
@@ -222,7 +223,7 @@ export async function waitForExactShaCiGates(
 ) {
     const versionOnlyParentSha = readVersionOnlyParent(targetSha, runCommand);
     if (versionOnlyParentSha !== null) {
-        return verifyByParent(targetSha, versionOnlyParentSha, runCommand);
+        return verifyByParent(versionOnlyParentSha, runCommand);
     }
 
     const startedAt = nowFn();
@@ -341,6 +342,7 @@ export function resolveTargetSha(argument, runCommand = defaultCommandRunner) {
         throw new Error(
             `Could not resolve '${argument}' to a commit: ${getCliErrorMessage(error).split('\n')[0]}. ` +
                 'Pass a commit this checkout contains, such as HEAD or a short SHA.',
+            { cause: error },
         );
     }
 

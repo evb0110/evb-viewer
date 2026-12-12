@@ -9,7 +9,7 @@
             :model-value="zoneKind"
             :items="kindItems"
             :group-label="t('scanCleanup.zones.kindLabel')"
-            @update:model-value="emit('update:zoneKind', $event as TScanCleanupZoneKind)"
+            @update:model-value="updateZoneKind"
         />
         <!-- The Processing pass keeps its slot while no picture zone is
              selected, so pressing an unselected zone to drag it never mounts a
@@ -86,6 +86,12 @@ const layerItems = computed(() =>
         value,
     })),
 );
+
+function updateZoneKind(value: string) {
+    if (value === 'picture' || value === 'fill') {
+        emit('update:zoneKind', value);
+    }
+}
 
 function updateLayer(value: string | number) {
     if (selectedLayer !== null && (value === 'eraser1' || value === 'painter2' || value === 'eraser3')) {

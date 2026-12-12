@@ -1,6 +1,8 @@
 import { getErrorMessage } from '@contracts/getErrorMessage';
+import { isRecord } from '@contracts/runtimeGuards';
 import puppeteer, { type Browser, type ConsoleMessage, type HTTPResponse, type Page } from 'puppeteer-core';
 import { delay } from 'es-toolkit/promise';
+import * as v from 'valibot';
 import { waitForReusableNuxtServer } from '@scripts/electron-run/electronRunNuxtServer';
 import { logLauncher } from '@scripts/electron-run/terminalLog';
 import { getRendererAppUrl, isElectronAppPageUrl, isNuxtDevServerUrl, usesBuiltRenderer } from '@scripts/electron-run/appRendererUrl';
@@ -316,6 +318,14 @@ function isNavigationAbortedError(error: unknown) {
     return getErrorMessage(error).includes('net::ERR_ABORTED');
 }
 
+const cdpTargetListSchema = v.array(
+    v.object({
+        type: v.string(),
+        url: v.string(),
+        webSocketDebuggerUrl: v.optional(v.string()),
+    }),
+);
+
 async function waitForElectronPageTarget(cdpPort: number, timeoutMs = 30_000) {
     const start = Date.now();
     let lastLoggedTargets = '';
@@ -323,11 +333,8 @@ async function waitForElectronPageTarget(cdpPort: number, timeoutMs = 30_000) {
         try {
             const res = await fetch(`http://127.0.0.1:${cdpPort}/json/list`);
             if (res.ok) {
-                const targets = (await res.json()) as Array<{
-                    type: string;
-                    url: string;
-                    webSocketDebuggerUrl?: string;
-                }>;
+                const rawTargets: unknown = await res.json();
+                const targets = v.parse(cdpTargetListSchema, rawTargets);
                 const pageTarget = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
                 if (pageTarget?.webSocketDebuggerUrl) {
                     logLauncher('debug', 'cdp', 'Discovered page target', { url: pageTarget.url });
@@ -357,8 +364,8 @@ async function getBrowserWsEndpoint(cdpPort: number) {
     if (!res.ok) {
         throw new Error(`Failed to fetch /json/version: HTTP ${res.status}`);
     }
-    const data = (await res.json()) as { webSocketDebuggerUrl?: string };
-    if (!data.webSocketDebuggerUrl) {
+    const data: unknown = await res.json();
+    if (!isRecord(data) || typeof data.webSocketDebuggerUrl !== 'string' || !data.webSocketDebuggerUrl) {
         throw new Error('/json/version did not include webSocketDebuggerUrl');
     }
     return data.webSocketDebuggerUrl;

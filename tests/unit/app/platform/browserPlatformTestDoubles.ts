@@ -72,7 +72,11 @@ function isIdbValidKey(value: unknown): value is IDBValidKey {
 }
 
 class FakeDomStringList implements DOMStringList {
-    public constructor(private readonly getNames: () => readonly string[]) {}
+    private readonly getNames: () => readonly string[];
+
+    public constructor(getNames: () => readonly string[]) {
+        this.getNames = getNames;
+    }
 
     readonly [index: number]: string;
 
@@ -163,12 +167,10 @@ class FakeIndex implements IDBIndex {
     public readonly name: string;
     public readonly objectStore!: IDBObjectStore;
     public readonly unique = false;
+    private readonly state: IFakeStoreState;
 
-    public constructor(
-        private readonly state: IFakeStoreState,
-        keyPathValue: string,
-        name = 'fake-index',
-    ) {
+    public constructor(state: IFakeStoreState, keyPathValue: string, name = 'fake-index') {
+        this.state = state;
         this.keyPath = keyPathValue;
         this.name = name;
     }
@@ -257,11 +259,10 @@ class FakeObjectStore implements IDBObjectStore {
     public readonly keyPath: string;
     public readonly name: string;
     public readonly transaction!: IDBTransaction;
+    private readonly state: IFakeStoreState;
 
-    public constructor(
-        private readonly state: IFakeStoreState,
-        name = 'fake-store',
-    ) {
+    public constructor(state: IFakeStoreState, name = 'fake-store') {
+        this.state = state;
         this.indexNames = new FakeDomStringList(() => Array.from(this.state.indexes.keys()));
         this.keyPath = state.keyPath;
         this.name = name;
@@ -420,12 +421,11 @@ class FakeTransaction extends EventTarget implements IDBTransaction {
     public oncomplete: IDBTransaction['oncomplete'] = null;
 
     private completionScheduled = false;
+    private readonly stores: Map<string, FakeObjectStore>;
 
-    public constructor(
-        private readonly stores: Map<string, FakeObjectStore>,
-        mode: IDBTransactionMode,
-    ) {
+    public constructor(stores: Map<string, FakeObjectStore>, mode: IDBTransactionMode) {
         super();
+        this.stores = stores;
         this.mode = mode;
         this.objectStoreNames = new FakeDomStringList(() => Array.from(this.stores.keys()));
     }

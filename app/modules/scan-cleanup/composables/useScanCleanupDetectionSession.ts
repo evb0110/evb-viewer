@@ -1,3 +1,4 @@
+import * as v from 'valibot';
 import type {
     IScanCleanupDetectionResult,
     IScanCleanupDocumentPrior,
@@ -10,7 +11,7 @@ import type {
     IScanCleanupPreviewResult,
     TScanCleanupErrorCode,
     TScanCleanupDetectionJobState,
-    TScanCleanupJobClosure,
+    IScanCleanupJobClosure,
     TScanCleanupOutputMode,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import { isScanCleanupJobClosure } from '@contracts/scan-cleanup/ipc';
@@ -211,13 +212,21 @@ function detectionOverrideSignature(pageOverride: IScanCleanupPageOverride) {
     });
 }
 
-function signatureRotation(pageSignature: string) {
-    return (JSON.parse(pageSignature) as Pick<IScanCleanupPageOverride, 'rotationDegrees'>).rotationDegrees;
+const JSON_OBJECT_SCHEMA = v.record(v.string(), v.unknown());
+const PAGE_SIGNATURE_ROTATION_SCHEMA = v.object({
+    rotationDegrees: v.picklist([0, 90, 180, 270] as const),
+});
+const DOCUMENT_SIGNATURE_SCHEMA = v.looseObject({
+    pageOverrideDefaults: v.string(),
+});
+
+function signatureRotation(pageSignature: string): IScanCleanupPageOverride['rotationDegrees'] {
+    return v.parse(PAGE_SIGNATURE_ROTATION_SCHEMA, JSON.parse(pageSignature)).rotationDegrees;
 }
 
 function withoutMargins(documentSignature: string) {
     return JSON.stringify({
-        ...(JSON.parse(documentSignature) as object),
+        ...v.parse(JSON_OBJECT_SCHEMA, JSON.parse(documentSignature)),
         marginsMm: null,
     });
 }
@@ -227,18 +236,18 @@ function withoutMargins(documentSignature: string) {
 // to pages already measured, so the index keeps the pages of each turn apart
 // under one signature, as a page's own turn keeps its unturned text axis.
 function reviewIndexSignature(documentSignature: string) {
-    const parsed = JSON.parse(withoutMargins(documentSignature)) as { pageOverrideDefaults: string };
+    const parsed = v.parse(DOCUMENT_SIGNATURE_SCHEMA, JSON.parse(withoutMargins(documentSignature)));
     return JSON.stringify({
         ...parsed,
         pageOverrideDefaults: JSON.stringify({
-            ...(JSON.parse(parsed.pageOverrideDefaults) as object),
+            ...v.parse(JSON_OBJECT_SCHEMA, JSON.parse(parsed.pageOverrideDefaults)),
             rotationDegrees: null,
         }),
     });
 }
 
 function documentRotation(documentSignature: string) {
-    return signatureRotation((JSON.parse(documentSignature) as { pageOverrideDefaults: string }).pageOverrideDefaults);
+    return signatureRotation(v.parse(DOCUMENT_SIGNATURE_SCHEMA, JSON.parse(documentSignature)).pageOverrideDefaults);
 }
 
 export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetectionSessionOptions) => {
@@ -898,7 +907,7 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
         }
     }
 
-    function applyState(state: TScanCleanupDetectionJobState | TScanCleanupJobClosure) {
+    function applyState(state: TScanCleanupDetectionJobState | IScanCleanupJobClosure) {
         if (isScanCleanupJobClosure(state)) {
             abandonUnobservedDetection(state.jobId);
             return;

@@ -13,7 +13,9 @@ interface IIndexedGlyphBox extends IOcrWord {
     endOffset?: number;
 }
 
-type TWordWithGlyphs = IOcrWord & { chars?: IIndexedGlyphBox[] };
+interface IWordWithGlyphs extends IOcrWord {
+    chars?: IIndexedGlyphBox[];
+}
 
 function getGlyphOffset(value: number | undefined, fallback: number): number {
     return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
@@ -72,7 +74,7 @@ function cropWordByCharacterRatio(word: IOcrWord, relativeStart: number, relativ
     };
 }
 
-function cropWordToMatch(word: TWordWithGlyphs, relativeStart: number, relativeEnd: number) {
+function cropWordToMatch(word: IWordWithGlyphs, relativeStart: number, relativeEnd: number) {
     const selectedGlyphs = Array.isArray(word.chars)
         ? word.chars.filter((glyph, index) => {
               const glyphStart = getGlyphOffset(glyph.startOffset, index);

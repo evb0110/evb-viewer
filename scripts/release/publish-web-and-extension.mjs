@@ -88,7 +88,7 @@ export function buildTargetEnv(targetId, env = process.env) {
     /** @type {NodeJS.ProcessEnv} */
     const sanitized = { ...env };
     for (const key of EXTENSION_STRIPPED_ENV_KEYS) {
-        delete sanitized[key];
+        Reflect.deleteProperty(sanitized, key);
     }
     return sanitized;
 }

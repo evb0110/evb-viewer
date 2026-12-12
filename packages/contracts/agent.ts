@@ -457,12 +457,12 @@ const agentWorkspaceSnapshotRequestSchemaWithoutScope = v.object({
     scope: v.optional(v.nullable(agentCommandExecutionScopeSchemaWithTarget)),
 });
 type TAgentWorkspaceSnapshotRequestInput = v.InferOutput<typeof agentWorkspaceSnapshotRequestSchemaWithoutScope>;
-type TAgentWorkspaceSnapshotRequestOutput = Omit<TAgentWorkspaceSnapshotRequestInput, 'scope'> & {
+interface IAgentWorkspaceSnapshotRequestOutput extends Omit<TAgentWorkspaceSnapshotRequestInput, 'scope'> {
     scope?: Exclude<TAgentWorkspaceSnapshotRequestInput['scope'], null | undefined>;
-};
+}
 const agentWorkspaceSnapshotRequestSchema = v.pipe(
     agentWorkspaceSnapshotRequestSchemaWithoutScope,
-    v.transform((request): TAgentWorkspaceSnapshotRequestOutput => {
+    v.transform((request): IAgentWorkspaceSnapshotRequestOutput => {
         const { scope, ...rest } = request;
         return scope == null
             ? rest
@@ -479,12 +479,12 @@ const agentCommandRequestSchemaInput = v.object({
     command: agentCommandSchema,
 });
 type TAgentCommandRequestInput = v.InferOutput<typeof agentCommandRequestSchemaInput>;
-type TAgentCommandRequestOutput = Omit<TAgentCommandRequestInput, 'scope'> & {
+interface IAgentCommandRequestOutput extends Omit<TAgentCommandRequestInput, 'scope'> {
     scope?: Exclude<TAgentCommandRequestInput['scope'], null | undefined>;
-};
+}
 const agentCommandRequestSchema = v.pipe(
     agentCommandRequestSchemaInput,
-    v.transform((request): TAgentCommandRequestOutput => {
+    v.transform((request): IAgentCommandRequestOutput => {
         const { scope, ...rest } = request;
         return scope == null
             ? rest

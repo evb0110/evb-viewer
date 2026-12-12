@@ -23,7 +23,7 @@ import {
 } from '@tests/e2e/electron/helpers/viewerAnnotations';
 import { callWorkspaceCommand, readWorkspaceStateValues, requireWorkspaceCommand } from '@tests/e2e/electron/helpers/workspaceExpose';
 import { startElectronE2ESession, type IElectronE2ESession } from '@tests/e2e/electron/helpers/startElectronE2ESession';
-import { evaluateInPage } from '@tests/e2e/electron/helpers/pageRuntime';
+import type { evaluateInPage } from '@tests/e2e/electron/helpers/pageRuntime';
 import { clickAsUser } from '@tests/e2e/electron/helpers/userInput';
 import type { KeyInput } from 'puppeteer-core';
 import type { IE2EWindow } from '@tests/e2e/electron/helpers/e2EWindow';

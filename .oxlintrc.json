@@ -117,12 +117,58 @@
     "promise/no-multiple-resolved": "error",
     "promise/no-new-statics": "error",
     "promise/valid-params": "error",
+    "typescript/adjacent-overload-signatures": "error",
+    "typescript/ban-ts-comment": [
+      "error",
+      {
+        "ts-check": false,
+        "ts-expect-error": "allow-with-description",
+        "ts-ignore": true,
+        "ts-nocheck": true
+      }
+    ],
+    "typescript/ban-tslint-comment": "error",
+    "typescript/consistent-generic-constructors": "error",
+    "typescript/consistent-indexed-object-style": "error",
+    "typescript/consistent-type-assertions": "error",
+    "typescript/consistent-type-definitions": ["error", "interface"],
+    "typescript/consistent-type-imports": [
+      "error",
+      {
+        "disallowTypeAnnotations": false
+      }
+    ],
+    "typescript/no-confusing-non-null-assertion": "error",
     "typescript/no-duplicate-enum-values": "error",
+    "typescript/no-dynamic-delete": "error",
+    "typescript/no-empty-object-type": [
+      "error",
+      {
+        "allowInterfaces": "with-single-extends"
+      }
+    ],
+    "typescript/no-explicit-any": "error",
+    "typescript/no-extra-non-null-assertion": "error",
+    "typescript/no-import-type-side-effects": "error",
+    "typescript/no-inferrable-types": "error",
     "typescript/no-misused-new": "error",
+    "typescript/no-namespace": "error",
+    "typescript/no-non-null-asserted-nullish-coalescing": "error",
     "typescript/no-non-null-asserted-optional-chain": "error",
+    "typescript/no-require-imports": "error",
+    "typescript/no-this-alias": "error",
+    "typescript/no-unnecessary-parameter-property-assignment": "error",
     "typescript/no-unnecessary-type-constraint": "error",
     "typescript/no-unsafe-declaration-merging": "error",
+    "typescript/no-useless-empty-export": "error",
     "typescript/no-wrapper-object-types": "error",
+    "typescript/parameter-properties": "error",
+    "typescript/prefer-as-const": "error",
+    "typescript/prefer-enum-initializers": "error",
+    "typescript/prefer-literal-enum-member": "error",
+    "typescript/prefer-namespace-keyword": "error",
+    "typescript/prefer-ts-expect-error": "error",
+    "typescript/triple-slash-reference": "error",
     "unicorn/no-accessor-recursion": "error",
     "unicorn/no-array-fill-with-reference-type": "error",
     "unicorn/no-await-in-promise-methods": "error",
@@ -176,6 +222,11 @@
     "invariants/vue-computed-purity": "error",
     "invariants/vue-reactivity-integrity": "error",
     "invariants/vue-lifecycle-and-scope": "error",
+    "invariants/ts-no-unsafe-type-escapes": "error",
+    "invariants/ts-no-redundant-inline-type-predicate": "error",
+    "invariants/ts-no-async-message-listener": "error",
+    "invariants/no-legacy-eslint-disable": "error",
+    "invariants/ts-interface-naming": "error",
     "invariants/annotation-storage-public-access": "error",
     "invariants/pdfjs-read-only-surface": "error",
     "invariants/save-to-original-boundary": "error",
@@ -210,14 +261,29 @@
     {
       "files": ["app/**", "electron/**", "packages/**", "server/**", "landing/**"],
       "rules": {
-        "invariants/no-interpolated-log-message": "error",
-        "preserve-caught-error": "error"
+        "invariants/no-interpolated-log-message": "error"
       }
     },
     {
       "files": ["app/**", "electron/**", "packages/**", "server/**", "landing/**", "scripts/**"],
       "rules": {
-        "invariants/no-raw-wasm-instantiation": "error"
+        "invariants/no-raw-wasm-instantiation": "error",
+        "preserve-caught-error": "error",
+        "typescript/ban-ts-comment": [
+          "error",
+          {
+            "ts-check": false,
+            "ts-expect-error": true,
+            "ts-ignore": true,
+            "ts-nocheck": true
+          }
+        ]
+      }
+    },
+    {
+      "files": ["**/*.cjs"],
+      "rules": {
+        "typescript/no-require-imports": "off"
       }
     },
     {

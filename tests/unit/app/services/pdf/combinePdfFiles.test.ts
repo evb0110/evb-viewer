@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { IDocumentsBatchProgress } from '@contracts/electronApiDocuments';
 import { combinePdfFiles } from '@app/modules/combine/combinePdfFiles';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { SerializableError } from '@contracts/serializableError';
 import { createElectronPlatformApiFixture } from '@tests/helpers/createElectronPlatformApiFixture';
 import type { IPlatformApiFixtureEventMethod } from '@tests/helpers/createDefaultPlatformApiFixtureMethod';
@@ -35,7 +35,7 @@ const mocks = vi.hoisted(() => {
             code: 'UNCLASSIFIED_RENDERER_ERROR',
             occurredAt: 1,
             severity: 'error',
-        } as FailureReceipt,
+        } as IFailureReceipt,
         logError: vi.fn(),
     };
 });

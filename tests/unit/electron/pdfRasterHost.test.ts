@@ -25,7 +25,7 @@ import {
 import { JobBroker } from '@electron/resources/jobBroker';
 import { getUnprovenNativeTerminationDetail } from '@electron/utils/nativeTerminationProof';
 import { computePnmByteLength, createPpmRaster, encodePnm, packRgbaRowToPnm, writePpmTile } from '@ocr-core/ppmRaster';
-import { type TPdfRasterMainToRendererMessage, type TPdfRasterRendererToMainMessage } from '@contracts/pdfRasterJob';
+import type { TPdfRasterMainToRendererMessage, TPdfRasterRendererToMainMessage } from '@contracts/pdfRasterJob';
 
 let uninstallPageOpsQpdfLane: (() => void) | null = null;
 

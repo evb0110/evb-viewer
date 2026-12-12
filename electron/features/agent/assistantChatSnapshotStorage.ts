@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, constants as fsConstants, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { mkdir, readFile, rename, writeFile } from 'fs/promises';
 import { basename, dirname, join } from 'path';
+import { isErrnoException } from '@contracts/runtimeGuards';
 import { fsyncParentDirectory } from '@electron/utils/atomicReplace';
 import { fsyncFile, fsyncFileSync } from '@electron/utils/fsyncPath';
 
@@ -154,7 +155,7 @@ export class AssistantChatSnapshotStorage<TSession, TVersion extends number> {
         try {
             payload = await readFile(filePath, 'utf8');
         } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+            if (isErrnoException(error) && error.code === 'ENOENT') {
                 return {
                     exists: false,
                     reference: null,
@@ -182,7 +183,7 @@ export class AssistantChatSnapshotStorage<TSession, TVersion extends number> {
         try {
             payload = readFileSync(filePath, 'utf8');
         } catch (error) {
-            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+            if (isErrnoException(error) && error.code === 'ENOENT') {
                 return {
                     exists: false,
                     reference: null,

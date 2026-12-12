@@ -38,7 +38,7 @@ import { markUnprovenNativeTermination } from '@electron/utils/nativeTermination
 import {
     DJVU_ENGINE_MAX_RESPONSE_BYTES,
     type IDjvuEngineStagedResponse,
-    type TDjvuEngineResultMap,
+    type IDjvuEngineResultMap,
     type TDjvuEngineWireRequest,
     type TDjvuEngineWorkerReply,
     type TDjvuEngineWorkerRequest,
@@ -351,10 +351,12 @@ class DjvuEnginePool {
     private largeRenderActive = false;
     private closed = false;
 
-    public constructor(
-        private readonly openLane: TDjvuEngineLaneFactory = defaultOpenDjvuLane,
-        private readonly resolveEngineDirFn: () => string = resolveDjvuEngineDir,
-    ) {
+    private readonly openLane: TDjvuEngineLaneFactory;
+    private readonly resolveEngineDirFn: () => string;
+
+    public constructor(openLane: TDjvuEngineLaneFactory = defaultOpenDjvuLane, resolveEngineDirFn: () => string = resolveDjvuEngineDir) {
+        this.openLane = openLane;
+        this.resolveEngineDirFn = resolveEngineDirFn;
         this.unregisterFamilyIdlePolicy = registerDesktopEngineFamilyIdleLanePolicy('djvu', {
             hasProtectedLanes: () =>
                 this.waiters.length > 0 || [...this.workers].some((entry) => !entry.ending && !entry.exited && entry.busy),
@@ -788,7 +790,7 @@ class DjvuEnginePool {
             onTerminationProof?: TTerminationProofSink;
             serializeLargeRender?: boolean;
         } = {},
-    ): Promise<TDjvuEngineResultMap[TType]> {
+    ): Promise<IDjvuEngineResultMap[TType]> {
         const typedPayload = payload as TDjvuEngineRequestPayload;
         if (
             (typedPayload.type === 'getPageSizes' || typedPayload.type === 'getPageStructures') &&
@@ -807,17 +809,18 @@ class DjvuEnginePool {
                 if (offset > 0 && remainingTimeoutMs === 0) {
                     throw new Error('DjVuLibre engine timed out');
                 }
-                const slicePayload = {
-                    ...typedPayload,
-                    pageNumbers: pageNumbers.slice(offset, offset + DJVU_ENGINE_MAX_PAGE_NUMBERS_PER_REQUEST),
-                } as unknown as TDjvuEngineRequestPayloadMap[TType] & { type: TType };
-                const sliceResult = await this.requestSingle<TType>(slicePayload, {
+                const pageSlice = pageNumbers.slice(offset, offset + DJVU_ENGINE_MAX_PAGE_NUMBERS_PER_REQUEST);
+                const sliceOptions = {
                     ...options,
                     timeoutMs: remainingTimeoutMs,
-                });
-                combined.push(...(sliceResult as unknown[]));
+                };
+                const sliceResult =
+                    typedPayload.type === 'getPageSizes'
+                        ? await this.requestSingle<'getPageSizes'>({ ...typedPayload, pageNumbers: pageSlice }, sliceOptions)
+                        : await this.requestSingle<'getPageStructures'>({ ...typedPayload, pageNumbers: pageSlice }, sliceOptions);
+                combined.push(...sliceResult);
             }
-            return combined as TDjvuEngineResultMap[TType];
+            return combined as IDjvuEngineResultMap[TType];
         }
         return this.requestSingle<TType>(payload, options);
     }
@@ -830,7 +833,7 @@ class DjvuEnginePool {
             onTerminationProof?: TTerminationProofSink;
             serializeLargeRender?: boolean;
         } = {},
-    ): Promise<TDjvuEngineResultMap[TType]> {
+    ): Promise<IDjvuEngineResultMap[TType]> {
         const { signal, timeoutMs = ENGINE_TASK_TIMEOUT_MS, onTerminationProof, serializeLargeRender = false } = options;
         if (signal?.aborted) {
             throw abortErrorFromSignal(signal);
@@ -870,7 +873,7 @@ class DjvuEnginePool {
         const { lane } = entry;
         const responsePath = responseDir !== undefined ? join(responseDir, `djvu-reply-${id}-${randomUUID()}.json`) : undefined;
 
-        return new Promise<TDjvuEngineResultMap[TType]>((resolvePromise, rejectPromise) => {
+        return new Promise<IDjvuEngineResultMap[TType]>((resolvePromise, rejectPromise) => {
             let settled = false;
             let terminating = false;
             let replyReceived = false;
@@ -892,7 +895,7 @@ class DjvuEnginePool {
                 signal?.removeEventListener('abort', onAbort);
                 detachLaneListeners();
             };
-            const finish = (error: Error | null, result?: TDjvuEngineResultMap[TType]) => {
+            const finish = (error: Error | null, result?: IDjvuEngineResultMap[TType]) => {
                 if (settled) {
                     return;
                 }
@@ -901,7 +904,7 @@ class DjvuEnginePool {
                 if (error) {
                     rejectPromise(error);
                 } else {
-                    resolvePromise(result as TDjvuEngineResultMap[TType]);
+                    resolvePromise(result as IDjvuEngineResultMap[TType]);
                 }
             };
             const failAfterExit = (baseError: Error) => {
@@ -1016,7 +1019,7 @@ class DjvuEnginePool {
                             return;
                         }
                         this.recordResultPageSizes(payload as TDjvuEngineRequestPayload, resolvedResult);
-                        finish(null, resolvedResult as TDjvuEngineResultMap[TType]);
+                        finish(null, resolvedResult as IDjvuEngineResultMap[TType]);
                     } else {
                         if (responsePath !== undefined) {
                             await rm(responsePath, { force: true }).catch(() => undefined);
@@ -1235,7 +1238,7 @@ export function setDjvuEngineLaneFactoryForTests(factory: TDjvuEngineLaneFactory
 export async function runDjvuEngine<TType extends TDjvuEngineWorkerRequest['type']>(
     payload: TDjvuEngineRequestPayloadMap[TType] & { type: TType },
     options: TRunDjvuEngineOptions,
-): Promise<TDjvuEngineResultMap[TType]> {
+): Promise<IDjvuEngineResultMap[TType]> {
     const signal = options.signal;
     const timeoutMs = options.timeoutMs;
     const pool = getPool();

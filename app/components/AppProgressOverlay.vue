@@ -103,7 +103,7 @@ const titleId = useId();
 const detailId = useId();
 const subDetailId = useId();
 const descriptionIds = computed(
-    () => [detail ? detailId : null, subDetail ? subDetailId : null].filter((id): id is string => id !== null).join(' ') || undefined,
+    () => [detail ? detailId : null, subDetail ? subDetailId : null].filter((id) => id !== null).join(' ') || undefined,
 );
 
 let previouslyFocusedElement: HTMLElement | null = null;

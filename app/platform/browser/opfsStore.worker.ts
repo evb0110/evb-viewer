@@ -23,12 +23,15 @@ type TOpfsOperationsContract = Omit<IStorePort, 'open' | 'move' | 'copy'> &
         appendPdfMutations(id: number, base: number, request: IPdfAppendRequest | IOcrTextLayerAppendRequest): Promise<unknown>;
     };
 
-export type TOpfsSerializedError = { name: string; message: string };
+export interface IOpfsSerializedError {
+    name: string;
+    message: string;
+}
 export interface IOpfsResponse {
     id?: number;
     result?: unknown;
-    error?: TOpfsSerializedError;
-    transportError?: TOpfsSerializedError;
+    error?: IOpfsSerializedError;
+    transportError?: IOpfsSerializedError;
 }
 
 const COPY_BYTES = 4 * 1024 * 1024;
@@ -453,7 +456,7 @@ self.addEventListener('message', (event: MessageEvent<TOpfsRequest>) => {
     const { id } = request;
     void (async () => {
         let result: unknown;
-        let failed: TOpfsSerializedError | null = null;
+        let failed: IOpfsSerializedError | null = null;
         try {
             result = await invokeOperation(request);
         } catch (error) {

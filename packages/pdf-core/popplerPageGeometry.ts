@@ -1,3 +1,4 @@
+import { assertNever } from '@contracts/assertNever';
 import { PDF_POINTS_PER_INCH } from '@pdf-core/imageExportResolution';
 
 const BOX_EQUALITY_EPSILON = 1e-4;
@@ -316,6 +317,8 @@ export function resolvePopplerPageRenderPlan(page: IPdfPageBoxGeometry, physical
             offsetXRaw = my1 - cy1;
             offsetYRaw = mx1 - cx1;
             break;
+        default:
+            return assertNever(physical.rotation);
     }
 
     const scale = popplerDpi / PDF_POINTS_PER_INCH;

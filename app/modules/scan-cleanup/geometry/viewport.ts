@@ -60,9 +60,7 @@ export function resolvePreviewCutterStyle({
     }
     const orderedHalves = readingOrder === 'rtl' && outputs.length > 1 ? [...outputs].reverse() : [...outputs];
     const renderedCanvases = orderedHalves.map((half) => canvases[half] ?? fallbackCanvas);
-    const renderedAreas = orderedHalves
-        .map((half) => fitAreas[half])
-        .filter((area): area is IScanCleanupPreviewFitArea => area !== undefined);
+    const renderedAreas = orderedHalves.map((half) => fitAreas[half]).filter((area) => area !== undefined);
     const renderedBoxes =
         renderedAreas.length === renderedCanvases.length
             ? resolvePreviewOutputFitRects(renderedAreas, renderedCanvases).filter(

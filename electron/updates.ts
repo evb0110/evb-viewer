@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { accessSync, constants } from 'node:fs';
 import { resolve } from 'node:path';
 import { clamp } from 'es-toolkit/math';
-import type { CancellationToken, ProgressInfo, UpdateDownloadedEvent, UpdateInfo } from 'electron-updater';
+import type { ProgressInfo, UpdateDownloadedEvent, UpdateInfo } from 'electron-updater';
 import {
     UPDATES_PLATFORM_FEATURE,
     type IAppUpdateStatus,
@@ -34,12 +34,46 @@ import { fetchLatestReleaseMetadataVersion } from '@electron/updates/fetchLatest
 type TElectronUpdaterModule = typeof import('electron-updater') & {
     default?: Partial<typeof import('electron-updater')>;
 };
-type TAutoUpdater = TElectronUpdaterModule['autoUpdater'];
-type TCancellationTokenConstructor = TElectronUpdaterModule['CancellationToken'];
+
+interface IUpdaterFeedOptions {
+    provider: 'generic';
+    url: string;
+    channel?: string;
+    useMultipleRangeRequest?: boolean;
+}
+
+interface IUpdaterDownloadToken {
+    readonly cancelled: boolean;
+    cancel(): void;
+    dispose(): void;
+    download(): Promise<unknown>;
+}
+
+interface IAppAutoUpdater {
+    autoDownload: boolean;
+    autoInstallOnAppQuit: boolean;
+    setFeedURL(options: IUpdaterFeedOptions): void;
+    checkForUpdates(): Promise<unknown>;
+    quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean): void;
+    on(event: 'update-available', listener: (info: UpdateInfo) => void): unknown;
+    on(event: 'download-progress', listener: (progress: ProgressInfo) => void): unknown;
+    on(event: 'update-not-available', listener: (info: UpdateInfo) => void): unknown;
+    on(event: 'error', listener: (error: unknown) => void): unknown;
+    on(event: 'update-downloaded', listener: (event: UpdateDownloadedEvent) => void): unknown;
+    removeListener(event: 'update-available', listener: (info: UpdateInfo) => void): unknown;
+    removeListener(event: 'download-progress', listener: (progress: ProgressInfo) => void): unknown;
+    removeListener(event: 'update-not-available', listener: (info: UpdateInfo) => void): unknown;
+    removeListener(event: 'error', listener: (error: unknown) => void): unknown;
+    removeListener(event: 'update-downloaded', listener: (event: UpdateDownloadedEvent) => void): unknown;
+}
+
+interface ILoadedUpdaterRuntime {
+    readonly autoUpdater: IAppAutoUpdater;
+    createDownloadToken(): IUpdaterDownloadToken;
+}
 
 let electronUpdaterModulePromise: Promise<TElectronUpdaterModule> | null = null;
-let loadedAutoUpdater: TAutoUpdater | null = null;
-let loadedCancellationToken: TCancellationTokenConstructor | null = null;
+let loadedUpdaterRuntime: ILoadedUpdaterRuntime | null = null;
 
 const logger = createLogger('updates');
 const METADATA_REQUEST_TIMEOUT_MS = 10_000;
@@ -324,7 +358,7 @@ function getUpdaterReleaseFeedUrl(version: string, baseUrl = resolvedReleaseFeed
     return `${baseUrl}/${encodeURIComponent(getReleaseTag(version))}`;
 }
 
-function configureUpdaterFeed(autoUpdater: TAutoUpdater, targetVersion: string) {
+function configureUpdaterFeed(autoUpdater: IAppAutoUpdater, targetVersion: string) {
     const url = getUpdaterReleaseFeedUrl(targetVersion);
     configuredUpdaterFeedUrl = url;
     autoUpdater.setFeedURL({
@@ -635,29 +669,40 @@ function createAutomationLoopbackUpdaterModule() {
                 cancellationToken?.removeListener('cancel', onCancel);
             }
         },
-        quitAndInstall() {
+        quitAndInstall(_isSilent?: boolean, _isForceRunAfter?: boolean) {
             // Unpackaged automation never overwrites the running Electron binary.
         },
     });
 
     return {
-        autoUpdater: loopbackUpdater as unknown as TAutoUpdater,
-        CancellationToken: LoopbackCancellationToken as unknown as TCancellationTokenConstructor,
-    };
+        autoUpdater: loopbackUpdater,
+        createDownloadToken(): IUpdaterDownloadToken {
+            const token = new LoopbackCancellationToken();
+            return {
+                get cancelled() {
+                    return token.cancelled;
+                },
+                cancel() {
+                    token.cancel();
+                },
+                dispose() {
+                    token.dispose();
+                },
+                download() {
+                    return loopbackUpdater.downloadUpdate(token);
+                },
+            };
+        },
+    } satisfies ILoadedUpdaterRuntime;
 }
 
-async function loadElectronUpdaterModule() {
-    if (loadedAutoUpdater && loadedCancellationToken) {
-        return {
-            autoUpdater: loadedAutoUpdater,
-            CancellationToken: loadedCancellationToken,
-        };
+async function loadElectronUpdaterModule(): Promise<ILoadedUpdaterRuntime> {
+    if (loadedUpdaterRuntime) {
+        return loadedUpdaterRuntime;
     }
     if (resolveAutomationUpdateFeedBaseUrl() !== null) {
-        const loopback = createAutomationLoopbackUpdaterModule();
-        loadedAutoUpdater = loopback.autoUpdater;
-        loadedCancellationToken = loopback.CancellationToken;
-        return loopback;
+        loadedUpdaterRuntime = createAutomationLoopbackUpdaterModule();
+        return loadedUpdaterRuntime;
     }
     electronUpdaterModulePromise ??= import('electron-updater').catch((error) => {
         electronUpdaterModulePromise = null;
@@ -666,12 +711,27 @@ async function loadElectronUpdaterModule() {
     const module = (await electronUpdaterModulePromise) as TElectronUpdaterModule;
     const autoUpdater = module.default?.autoUpdater ?? module.autoUpdater;
     const CancellationTokenCtor = module.CancellationToken ?? module.default?.CancellationToken ?? module.CancellationToken;
-    loadedAutoUpdater = autoUpdater;
-    loadedCancellationToken = CancellationTokenCtor;
-    return {
+    loadedUpdaterRuntime = {
         autoUpdater,
-        CancellationToken: CancellationTokenCtor,
+        createDownloadToken(): IUpdaterDownloadToken {
+            const token = new CancellationTokenCtor();
+            return {
+                get cancelled() {
+                    return token.cancelled;
+                },
+                cancel() {
+                    token.cancel();
+                },
+                dispose() {
+                    token.dispose();
+                },
+                download() {
+                    return autoUpdater.downloadUpdate(token);
+                },
+            };
+        },
     };
+    return loadedUpdaterRuntime;
 }
 
 async function ensureAutoUpdaterReady() {
@@ -682,7 +742,7 @@ async function ensureAutoUpdaterReady() {
     return loaded;
 }
 
-function setAutoUpdaterListeners(autoUpdater: TAutoUpdater) {
+function setAutoUpdaterListeners(autoUpdater: IAppAutoUpdater) {
     if (listenersRegistered || isShuttingDown) {
         return;
     }
@@ -1234,7 +1294,7 @@ export function downloadAvailableUpdate(requester: IUpdateRequester) {
     });
 
     let downloadCancelled = false;
-    let downloadCancellationToken: CancellationToken | null = loadedCancellationToken ? new loadedCancellationToken() : null;
+    let downloadCancellationToken: IUpdaterDownloadToken | null = loadedUpdaterRuntime ? loadedUpdaterRuntime.createDownloadToken() : null;
     const cancelDownload = () => {
         downloadCancelled = true;
         downloadCancellationToken?.cancel();
@@ -1245,7 +1305,7 @@ export function downloadAvailableUpdate(requester: IUpdateRequester) {
             if (isShuttingDown || downloadCancelled) {
                 return false;
             }
-            const { autoUpdater, CancellationToken: CancellationTokenCtor } = await ensureAutoUpdaterReady();
+            const { autoUpdater, createDownloadToken } = await ensureAutoUpdaterReady();
             if (isShuttingDown || downloadCancelled) {
                 return false;
             }
@@ -1316,12 +1376,12 @@ export function downloadAvailableUpdate(requester: IUpdateRequester) {
                     lastCheckCompletedAt = performance.now();
                 }
             }
-            downloadCancellationToken ??= new CancellationTokenCtor();
+            downloadCancellationToken ??= createDownloadToken();
             if (isShuttingDown || downloadCancelled) {
                 downloadCancellationToken.cancel();
                 return false;
             }
-            await autoUpdater.downloadUpdate(downloadCancellationToken);
+            await downloadCancellationToken.download();
             return true;
         })
         .then((downloaded) => {

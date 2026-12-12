@@ -17,6 +17,7 @@ import {
     writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { isErrnoException, isRecord } from '@contracts/runtimeGuards';
 import { projectRoot } from '@scripts/electron-run/projectRoot';
 import { getCurrentSessionName, sessionDir } from '@scripts/electron-run/electronRunSessionPaths';
 import type { PackageJson } from 'type-fest';
@@ -194,7 +195,7 @@ function aliasShortTempDir(tempDir: string) {
         symlinkSync(target, alias);
     } catch (error) {
         // A concurrent launch from the same directory made the same link.
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || !reuseExisting()) {
+        if (!isErrnoException(error) || error.code !== 'EEXIST' || !reuseExisting()) {
             throw error;
         }
     }
@@ -414,8 +415,8 @@ export interface IHiddenAppBundleDirCandidate {
 }
 
 function readElectronDistVersion(rootDir = projectRoot) {
-    const packageJson = JSON.parse(readFileSync(join(rootDir, 'node_modules', 'electron', 'package.json'), 'utf8')) as PackageJson;
-    const version = typeof packageJson.version === 'string' ? packageJson.version.trim() : '';
+    const packageJson: unknown = JSON.parse(readFileSync(join(rootDir, 'node_modules', 'electron', 'package.json'), 'utf8'));
+    const version = isRecord(packageJson) && typeof packageJson.version === 'string' ? packageJson.version.trim() : '';
     if (!version) {
         throw new Error('node_modules/electron/package.json must define the installed Electron version.');
     }
@@ -716,8 +717,8 @@ export function buildAutomationAppEntryPackage(appVersion: string) {
 }
 
 function readCanonicalApplicationVersion() {
-    const packageJson = JSON.parse(readFileSync(join(projectRoot, 'package.json'), 'utf8')) as PackageJson;
-    if (typeof packageJson.version !== 'string') {
+    const packageJson: unknown = JSON.parse(readFileSync(join(projectRoot, 'package.json'), 'utf8'));
+    if (!isRecord(packageJson) || typeof packageJson.version !== 'string') {
         throw new Error('The root package.json must define the canonical application version.');
     }
     return packageJson.version;

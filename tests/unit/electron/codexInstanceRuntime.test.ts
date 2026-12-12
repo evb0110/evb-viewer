@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { IAssistantLaunchContext } from '@electron/features/agent/assistantInstances';
 import { CodexInstanceRuntime } from '@electron/features/agent/codexInstanceRuntime';
-import { CodexAppServerClient } from '@electron/features/agent/codexAppServerClient';
+import type { CodexAppServerClient } from '@electron/features/agent/codexAppServerClient';
 
 const { logInfo } = vi.hoisted(() => ({ logInfo: vi.fn() }));
 

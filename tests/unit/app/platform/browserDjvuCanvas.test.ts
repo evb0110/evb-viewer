@@ -29,10 +29,12 @@ describe('canAllocateDjvuCanvas and drawDjvuImageDataScaled', () => {
         const constructed = vi.fn();
         const getImageData = vi.fn();
         class SpyOffscreenCanvas {
-            public constructor(
-                public width: number,
-                public height: number,
-            ) {
+            public width: number;
+            public height: number;
+
+            public constructor(width: number, height: number) {
+                this.width = width;
+                this.height = height;
                 constructed(width, height);
             }
             public getContext() {

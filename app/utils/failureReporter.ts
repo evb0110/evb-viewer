@@ -1,6 +1,6 @@
 import { markRaw, type Raw } from 'vue';
 import type { captureException, getClient } from '@sentry/browser';
-import type { CaptureFailureInput, FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { ICaptureFailureInput, IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { parseClientDiagnosticsPreference, type TClientDiagnosticsPreference } from '@contracts/diagnostics/diagnosticsPreference';
 import { beforeSendSentryEvent, SENTRY_EXCLUDED_INTEGRATIONS } from '@contracts/diagnostics/scrubSentryEvent';
 import { createEpochMs } from '@contracts/timestamps';
@@ -12,14 +12,14 @@ import { hasFutureLegacyBrowserSettingsCookie, isFutureBrowserSettingsPayload } 
 
 /** A report held back until the user answers the first-error consent prompt. */
 export interface ILiveDiagnosticLease {
-    readonly failure: FailureReceipt;
+    readonly failure: IFailureReceipt;
     readonly isLive: boolean;
     resendOnceAfterGrant(): boolean;
     discard(): void;
 }
 
 export interface IPresentedFailureCapture {
-    failure: FailureReceipt;
+    failure: IFailureReceipt;
     pendingDiagnostic?: Raw<ILiveDiagnosticLease>;
 }
 
@@ -42,7 +42,7 @@ let hostedConfig: IHostedSentryConfig | null = null;
 let sdk: ISentrySdk | null = null;
 let sdkLoad: Promise<void> | null = null;
 let pendingCaptures: Array<{
-    input: CaptureFailureInput;
+    input: ICaptureFailureInput;
     eventId: string;
 }> = [];
 let suppressionDepth = 0;
@@ -166,7 +166,7 @@ function createEventId() {
 }
 
 /** The Error ID is chosen here so a held report can be resent under the ID the user already saw. */
-function sendToSentry(input: CaptureFailureInput, eventId = createEventId()) {
+function sendToSentry(input: ICaptureFailureInput, eventId = createEventId()) {
     if (preference !== 'granted') {
         return eventId;
     }
@@ -190,7 +190,7 @@ function sendToSentry(input: CaptureFailureInput, eventId = createEventId()) {
 }
 
 /** Sends the failure to Sentry when consent allows it. Callers log it locally with the returned receipt. */
-export function captureRendererFailure(input: CaptureFailureInput): FailureReceipt {
+export function captureRendererFailure(input: ICaptureFailureInput): IFailureReceipt {
     return {
         eventId: suppressionDepth > 0 ? createEventId() : sendToSentry(input),
         code: input.code,
@@ -203,7 +203,7 @@ export function captureRendererFailure(input: CaptureFailureInput): FailureRecei
  * Captures a failure the UI shows. While consent is unanswered, the report is
  * held so the prompt can send it once, with the same Error ID, after a grant.
  */
-export function captureFailureForPresentation(input: CaptureFailureInput): IPresentedFailureCapture {
+export function captureFailureForPresentation(input: ICaptureFailureInput): IPresentedFailureCapture {
     const failure = captureRendererFailure(input);
     if (suppressionDepth > 0 || preference !== 'unknown') {
         return { failure };

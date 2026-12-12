@@ -22,7 +22,7 @@ import {
     type IDetectSourceDpiOptions,
     type TSourceDpiLog,
 } from '@evb/scan-cleanup/core/sourceDpiDetection';
-import { type ISourceDpiDetectionResult, type TPdfEncryptedAccessOutcome, type TScanCleanupRunPageOps } from '@evb/scan-cleanup/core/types';
+import type { ISourceDpiDetectionResult, TPdfEncryptedAccessOutcome, TScanCleanupRunPageOps } from '@evb/scan-cleanup/core/types';
 export { detectSourceDpiFromPageSizes } from '@evb/scan-cleanup/core/types';
 export type { IDetectSourceDpiOptions, TPdfEncryptedAccessOutcome, TSourceDpiLog };
 

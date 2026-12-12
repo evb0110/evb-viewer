@@ -4,7 +4,7 @@ import type { TDocumentRef } from '@contracts/documentRef';
 import { parseDocumentRef } from '@contracts/documentRef';
 import { createRequestId, type TRequestId } from '@contracts/shared';
 import { SerializableError } from '@contracts/serializableError';
-import { getFailureReceipt, isExpectedOutcome, type ExpectedOutcome, type FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { getFailureReceipt, isExpectedOutcome, type IExpectedOutcome, type IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { getPerformanceProfile } from '@app/utils/performanceProfile';
 import type {
     IDjvuConvertResult,
@@ -66,11 +66,11 @@ type TOpenConvertedPdf = (path: TDocumentRef, options?: IPdfRasterDisplayProfile
 
 type TSupersededOpenReason = 'stale-after-native-result' | 'stale-after-pdf-close' | 'stale-before-source-activation';
 
-function isPromiseLike(value: unknown): value is PromiseLike<void> {
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
     return typeof value === 'object' && value !== null && 'then' in value && typeof value.then === 'function';
 }
 
-function getDjvuExpectedOutcome(value: unknown): ExpectedOutcome | undefined {
+function getDjvuExpectedOutcome(value: unknown): IExpectedOutcome | undefined {
     if (typeof value !== 'object' || value === null || !('expected' in value)) {
         return undefined;
     }
@@ -94,7 +94,7 @@ function createDjvuOpenFailure(result: IDjvuOpenResult, fallbackMessage: string)
     return Object.assign(error, { failure });
 }
 
-function classifyDjvuConversionExpectedOutcome(error: unknown): ExpectedOutcome | undefined {
+function classifyDjvuConversionExpectedOutcome(error: unknown): IExpectedOutcome | undefined {
     if (
         isAbortError(error) ||
         (error instanceof Error && error.name === 'DjvuCanceledError') ||
@@ -246,7 +246,7 @@ export const useDjvu = (
         sourceError.value = null;
     }
 
-    function showConversionError(message: string, failure: FailureReceipt) {
+    function showConversionError(message: string, failure: IFailureReceipt) {
         // A conversion can run for minutes; its failure stays until dismissed.
         presentFailureToast({
             failure,
@@ -256,7 +256,7 @@ export const useDjvu = (
         });
     }
 
-    function showExpectedConversionOutcome(message: string, expected: ExpectedOutcome) {
+    function showExpectedConversionOutcome(message: string, expected: IExpectedOutcome) {
         if (expected.code === 'canceled') {
             return;
         }
@@ -267,7 +267,7 @@ export const useDjvu = (
         });
     }
 
-    function presentConversionFailure(message: string, existingFailure?: FailureReceipt, expected?: ExpectedOutcome) {
+    function presentConversionFailure(message: string, existingFailure?: IFailureReceipt, expected?: IExpectedOutcome) {
         if (expected !== undefined) {
             showExpectedConversionOutcome(message, expected);
             return;

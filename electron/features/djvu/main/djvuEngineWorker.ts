@@ -608,7 +608,12 @@ function maybeStageResponse(
 let queue: Promise<void> = Promise.resolve();
 const canceledRequestIds = new Set<number>();
 
-parentPort!.on('message', (request: TDjvuEngineWireRequest) => {
+if (!parentPort) {
+    throw new Error('DjVu engine worker requires a parentPort');
+}
+const port = parentPort;
+
+port.on('message', (request: TDjvuEngineWireRequest) => {
     if (!request || typeof request !== 'object') {
         return;
     }
@@ -627,7 +632,7 @@ parentPort!.on('message', (request: TDjvuEngineWireRequest) => {
     queue = queue.then(async () => {
         if (canceledRequestIds.delete(request.id)) {
             const memory = engine.readMemorySample();
-            parentPort!.postMessage({
+            port.postMessage({
                 id: request.id,
                 ok: false,
                 heapBytes: memory.retainedLinearBytes,
@@ -641,7 +646,7 @@ parentPort!.on('message', (request: TDjvuEngineWireRequest) => {
             const result = await handleRequest(request);
             const memory = engine.readMemorySample();
             const payload = maybeStageResponse(result, request.responsePath, request.responseMaxBytes);
-            parentPort!.postMessage({
+            port.postMessage({
                 id: request.id,
                 ok: true,
                 heapBytes: memory.retainedLinearBytes,
@@ -650,7 +655,7 @@ parentPort!.on('message', (request: TDjvuEngineWireRequest) => {
             } satisfies TDjvuEngineWorkerReply);
         } catch (error) {
             const memory = engine.readMemorySample();
-            parentPort!.postMessage({
+            port.postMessage({
                 id: request.id,
                 ok: false,
                 ...(isWasmIntegrityErrorLike(error) ? { errorCode: 'wasm-integrity' as const } : {}),

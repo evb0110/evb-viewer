@@ -1,5 +1,6 @@
 import {
     asAnnotationId,
+    parseSemanticFingerprintRecord,
     semanticEntityFingerprint,
     type AnnotationEntity,
     type AnnotationId,
@@ -390,7 +391,7 @@ export function validateCanonicalAnnotationRecovery(value: unknown): ICanonicalA
 
 /** An entity's semantic fields, at the precision the working baseline compares them. */
 function semanticFields(entity: AnnotationEntity) {
-    return JSON.parse(semanticEntityFingerprint(entity)) as Record<string, unknown>;
+    return parseSemanticFingerprintRecord(semanticEntityFingerprint(entity));
 }
 
 /**

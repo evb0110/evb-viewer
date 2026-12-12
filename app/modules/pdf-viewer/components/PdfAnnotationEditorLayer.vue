@@ -139,7 +139,6 @@ import type {
     INoteEntity,
     IShapeEntity,
     ITextBoxEntity,
-    ITextMarkupEntity,
 } from '@app/modules/pdf-viewer/engine/annotations/domain/annotationEntity';
 import { parseEpochMs } from '@contracts/timestamps';
 import {
@@ -375,9 +374,7 @@ const selectedDisplayRect = computed(() =>
     selectedEntity.value && selectedEntity.value.kind !== 'text-markup' ? displayRectFor(selectedEntity.value) : undefined,
 );
 const isSelected = (id: AnnotationId) => surface.selectedIds.value.has(id);
-const baseTextMarkupEntities = computed(() =>
-    entities.value.filter((entity): entity is ITextMarkupEntity => entity.kind === 'text-markup'),
-);
+const baseTextMarkupEntities = computed(() => entities.value.filter((entity) => entity.kind === 'text-markup'));
 const activeTextMarkupMoveDelta = computed(() => {
     const delta = moveDelta.value;
     return delta && baseTextMarkupEntities.value.some((entity) => delta.ids.has(entity.identity.id)) ? delta : null;
@@ -430,7 +427,7 @@ const hasHighlightFills = computed(() =>
     textMarkupRows.value.some((row) => row.entity.subtype === 'Highlight' && (row.highlightPaintQuads ?? row.entity.quadPoints).length > 0),
 );
 
-const baseShapeEntities = computed(() => entities.value.filter((entity): entity is IShapeEntity => entity.kind === 'shape'));
+const baseShapeEntities = computed(() => entities.value.filter((entity) => entity.kind === 'shape'));
 const activeShapeMoveDelta = computed(() => {
     const delta = moveDelta.value;
     return delta && baseShapeEntities.value.some((entity) => delta.ids.has(entity.identity.id)) ? delta : null;
@@ -536,9 +533,9 @@ const shapeDraftEntity = computed(() => {
     } satisfies IShapeEntity;
 });
 const htmlEntities = computed(() => ({
-    textBoxes: entities.value.filter((entity): entity is ITextBoxEntity => entity.kind === 'text-box'),
-    notes: entities.value.filter((entity): entity is INoteEntity => entity.kind === 'note'),
-    stamps: entities.value.filter((entity): entity is IPlacedImageEntity => entity.kind === 'placed-image'),
+    textBoxes: entities.value.filter((entity) => entity.kind === 'text-box'),
+    notes: entities.value.filter((entity) => entity.kind === 'note'),
+    stamps: entities.value.filter((entity) => entity.kind === 'placed-image'),
 }));
 
 function setTextBoxRef(annotationId: AnnotationId, element: Element | ComponentPublicInstance | null) {

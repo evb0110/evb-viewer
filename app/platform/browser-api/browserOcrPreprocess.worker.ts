@@ -36,11 +36,11 @@ type TPreprocessWorkerPayload =
 
 /** The threaded engine did not start; the page gets the page back, as the raster this worker assembled. */
 class ThreadedEngineUnavailable extends Error {
-    public constructor(
-        cause: Error,
-        public readonly payload: TPreprocessWorkerPayload & { image: Uint8Array },
-    ) {
+    public readonly payload: TPreprocessWorkerPayload & { image: Uint8Array };
+
+    public constructor(cause: Error, payload: TPreprocessWorkerPayload & { image: Uint8Array }) {
         super(cause.message, { cause });
+        this.payload = payload;
     }
 }
 

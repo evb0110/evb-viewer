@@ -1462,7 +1462,7 @@ describe('changed-area classifier', () => {
                     ['scan_cleanup_catastrophe', makeNeeds(['native/Cargo.toml'])],
                 ] as const) {
                     if (result === 'missing') {
-                        delete needs[job];
+                        Reflect.deleteProperty(needs, job);
                     } else {
                         needs[job] = { result };
                     }

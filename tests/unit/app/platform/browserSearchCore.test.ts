@@ -56,19 +56,25 @@ function toArrayBuffer(data: Uint8Array): ArrayBuffer {
 
 class RangeBlob extends Blob {
     public readonly log: { slices: Array<{ start: number; end: number }>; wholeReads: number; bytesRead: number };
+    private readonly length: number;
+    private readonly readAt: (start: number, end: number) => Uint8Array;
+    private readonly offset: number;
 
     public constructor(
-        private readonly length: number,
-        private readonly readAt: (start: number, end: number) => Uint8Array,
+        length: number,
+        readAt: (start: number, end: number) => Uint8Array,
         log: { slices: Array<{ start: number; end: number }>; wholeReads: number; bytesRead: number } = {
             slices: [],
             wholeReads: 0,
             bytesRead: 0,
         },
-        private readonly offset = 0,
+        offset = 0,
     ) {
         super([]);
+        this.length = length;
+        this.readAt = readAt;
         this.log = log;
+        this.offset = offset;
     }
 
     public override get size() {

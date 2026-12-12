@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import { parentPort, workerData, type Transferable } from 'node:worker_threads';
 import * as v from 'valibot';
 import { hasNativeErrorCode } from '@contracts/nativeErrors';
+import { isRecord } from '@contracts/runtimeGuards';
 import { PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS } from '@contracts/nativePdfTextBoxAppearance';
 import { PDF_PAGE_IMAGE_REQUEST_SCHEMA } from '@contracts/pdfPageImage';
 import type { IWasmLinearMemorySample } from '@contracts/wasmLinearMemory';
@@ -265,7 +266,7 @@ if (startupData.kind === 'page-ops-raster-capability') {
     port.postMessage({ type: 'result', ok: true, data: await probeRasterCapabilities(startupData.wasmModule) });
     port.close();
 } else if (startupData.kind === 'qpdf') {
-    port.on('message', async ({ id, command, options, stagedStdoutPath, stagedStderrPath }: IQpdfWorkerRequest) => {
+    const handleQpdfMessage = async ({ id, command, options, stagedStdoutPath, stagedStderrPath }: IQpdfWorkerRequest) => {
         // A factory import that fails before execution leaves no instance to sample.
         let memorySample: IWasmLinearMemorySample = { peakLinearBytes: 0, retainedLinearBytes: 0, generation: 0, scope: 'qpdf' };
         const telemetry = new WasmJobCollector();
@@ -322,8 +323,7 @@ if (startupData.kind === 'page-ops-raster-capability') {
             });
         } catch (error) {
             telemetry.end('executeMs');
-            const exitCode =
-                typeof (error as { exitCode?: unknown })?.exitCode === 'number' ? (error as { exitCode: number }).exitCode : undefined;
+            const exitCode = isRecord(error) && typeof error.exitCode === 'number' ? error.exitCode : undefined;
             port.postMessage({
                 id,
                 ok: false,
@@ -334,6 +334,21 @@ if (startupData.kind === 'page-ops-raster-capability') {
                 ...(exitCode === undefined ? {} : { exitCode }),
             });
         }
+    };
+
+    port.on('message', (message: IQpdfWorkerRequest) => {
+        void handleQpdfMessage(message).catch((error: unknown) => {
+            port.postMessage({
+                id: message.id,
+                ok: false,
+                error: getErrorMessage(error),
+                peakLinearBytes: 0,
+                retainedLinearBytes: 0,
+                generation: 0,
+                scope: 'qpdf',
+                ...(hasNativeErrorCode(error) ? { nativeErrorCode: error.code } : {}),
+            });
+        });
     });
 } else {
     const runner = createPdfPageOpsWasmRunner(startupData.wasmModule, { workerOwnsRetirement: true });
@@ -351,7 +366,7 @@ if (startupData.kind === 'page-ops-raster-capability') {
         return cachedTileModulePromise;
     };
 
-    port.on('message', async ({ id, kind, request, requestJsonPath, requestJsonByteLength, host }: IPageOpsWorkerMessage) => {
+    const handlePageOpsMessage = async ({ id, kind, request, requestJsonPath, requestJsonByteLength, host }: IPageOpsWorkerMessage) => {
         runner.beginRequestMemorySample();
         const telemetry = new WasmJobCollector();
         runner.attachRequestTelemetry?.(telemetry);
@@ -507,5 +522,18 @@ if (startupData.kind === 'page-ops-raster-capability') {
             passwordBytes?.fill(0);
             runner.attachRequestTelemetry?.(null);
         }
+    };
+
+    port.on('message', (message: IPageOpsWorkerMessage) => {
+        void handlePageOpsMessage(message).catch((error: unknown) => {
+            port.postMessage({
+                id: message.id,
+                kind: message.request?.kind ?? message.kind,
+                ok: false,
+                error: getErrorMessage(error),
+                ...runner.readWorkerMemoryDisposition(),
+                ...(hasNativeErrorCode(error) ? { nativeErrorCode: error.code } : {}),
+            });
+        });
     });
 }

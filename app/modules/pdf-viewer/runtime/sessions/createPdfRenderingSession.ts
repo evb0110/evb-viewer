@@ -525,15 +525,15 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
                       }
                       return nextMaxPixels;
                   };
+            const annotationCommit = job.renderOptions.annotationCommit;
             const render = await canvasRenderer.prepareCanvasRender(page, job.targetScale, {
                 ...job.renderOptions,
                 ...(effectiveMaxCanvasPixels === undefined ? {} : { maxCanvasPixels: effectiveMaxCanvasPixels }),
                 ...(resolvePostAnnotationMaxCanvasPixels === undefined ? {} : { resolvePostAnnotationMaxCanvasPixels }),
                 ...(reusable ? { reuseCanvasOf: reusable } : {}),
-                ...(job.renderOptions.annotationCommit
+                ...(annotationCommit
                     ? {
-                          annotationInput: () =>
-                              job.renderOptions.annotationCommit!.prepare(page, captureSettlement, signal, reserveAppearanceBytes),
+                          annotationInput: () => annotationCommit.prepare(page, captureSettlement, signal, reserveAppearanceBytes),
                       }
                     : {}),
                 hiddenAnnotationIds: () => pageRenderer.canvasHiddenAnnotationIds.value,
@@ -1599,7 +1599,7 @@ export const createPdfRenderingSession = (options: ICreatePdfRenderingSessionOpt
         }
         const reusableInFlightDemands = requiredPages
             .map((page) => pageResources.get(page).job)
-            .filter((job): job is IPdfRasterJob => job !== null && isStretchFirstPaintReusable(job.demand.pageNumber, job))
+            .filter((job) => job !== null && isStretchFirstPaintReusable(job.demand.pageNumber, job))
             .map((job) => job.demand);
         activeRasterScheduler = scheduler;
         syncHeadroomSubscription(scheduler);

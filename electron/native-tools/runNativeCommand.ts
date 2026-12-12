@@ -206,12 +206,12 @@ interface ICommandRunContext {
 }
 
 class NativeToolError extends Error {
-    constructor(
-        readonly code: TNativeErrorCode,
-        message: string,
-    ) {
+    readonly code: TNativeErrorCode;
+
+    constructor(code: TNativeErrorCode, message: string) {
         super(message);
         this.name = 'NativeToolError';
+        this.code = code;
     }
 }
 
@@ -508,7 +508,7 @@ function runNativeCommandCore(command: string, args: string[], options: IRunComm
         let timeoutHandle: NodeJS.Timeout | null = null;
         let forceRejectHandle: NodeJS.Timeout | null = null;
         let pendingTerminationError = null as Error | null;
-        let settled = false as boolean;
+        let settled = false;
         let settlementOutcome: 'resolved' | 'rejected' | null = null;
         let settlementExitCode: number | null = null;
         let settlementSignal: NodeJS.Signals | null = null;

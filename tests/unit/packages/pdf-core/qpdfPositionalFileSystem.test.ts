@@ -24,8 +24,11 @@ interface ITestMountNode extends IQpdfFsNode {
 }
 
 class GuestErrno extends Error {
-    constructor(readonly errno: number) {
+    readonly errno: number;
+
+    constructor(errno: number) {
         super(`Guest errno ${errno}`);
+        this.errno = errno;
     }
 }
 

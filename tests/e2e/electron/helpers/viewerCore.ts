@@ -60,7 +60,7 @@ function describeError(error: unknown) {
     return String(error);
 }
 
-async function runWithExecutionContextRetry<T>(page: Page, task: () => Promise<T>) {
+async function runWithExecutionContextRetry<T>(_page: Page, task: () => Promise<T>) {
     try {
         return await task();
     } catch (error) {

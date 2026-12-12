@@ -34,10 +34,13 @@ export class BrowserDurableDjvuJobs {
     readonly #states = new Map<TJobId, TDocumentOutputJobState>();
     readonly #terminalJobs = new Map<TJobId, ITerminalBrowserDjvuJob>();
 
-    constructor(
-        private readonly terminalJobTtlMs = DEFAULT_TERMINAL_JOB_TTL_MS,
-        private readonly maxTerminalJobs = DEFAULT_MAX_TERMINAL_JOBS,
-    ) {}
+    private readonly terminalJobTtlMs: number;
+    private readonly maxTerminalJobs: number;
+
+    constructor(terminalJobTtlMs = DEFAULT_TERMINAL_JOB_TTL_MS, maxTerminalJobs = DEFAULT_MAX_TERMINAL_JOBS) {
+        this.terminalJobTtlMs = terminalJobTtlMs;
+        this.maxTerminalJobs = maxTerminalJobs;
+    }
 
     startOpen(jobId: TJobId, requestId: TRequestId, run: () => Promise<IDjvuOpenResult>) {
         if (!this.#openJobs.has(jobId)) {

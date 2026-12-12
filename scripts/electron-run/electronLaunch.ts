@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import type { Browser, Page } from 'puppeteer-core';
 import { delay } from 'es-toolkit/promise';
 import { safeJsonParse } from '@contracts/safeJsonParse';
+import { isJsonRecord } from '@scripts/electron-run/isJsonRecord';
 import {
     buildElectronAutomationArgs,
     buildElectronExecutablePath,
@@ -262,8 +263,8 @@ async function waitForElectronCdp(
         if (browserPath) {
             try {
                 const res = await fetch(`http://127.0.0.1:${cdpPort}/json/version`);
-                const version = res.ok ? ((await res.json()) as { webSocketDebuggerUrl?: unknown }) : null;
-                if (version?.webSocketDebuggerUrl === `ws://127.0.0.1:${cdpPort}${browserPath}`) {
+                const version: unknown = res.ok ? await res.json() : null;
+                if (isJsonRecord(version) && version.webSocketDebuggerUrl === `ws://127.0.0.1:${cdpPort}${browserPath}`) {
                     logLauncher('debug', 'electron', 'App started');
                     return electron;
                 }
@@ -338,7 +339,8 @@ export function readInitialOpenPathsFromEnv(env: NodeJS.ProcessEnv = process.env
         if (!Array.isArray(parsed)) {
             return [];
         }
-        return normalizeInitialOpenPaths(parsed.filter((value): value is string => typeof value === 'string'));
+        const items: readonly unknown[] = parsed;
+        return normalizeInitialOpenPaths(items.filter((value) => typeof value === 'string'));
     } catch {
         return [];
     }
@@ -406,6 +408,7 @@ export async function launchAutomationSessionWithRecovery(options: {
                 if (options.otherRunning.length > 0) {
                     throw new Error(
                         `Detected Vite optimize-dep failure, but other sessions are active (${options.otherRunning.join(', ')}). Stop them and run cleanstart.`,
+                        { cause: error },
                     );
                 }
                 logLauncher('warn', 'recovery', 'Detected Vite optimize-dep issue. Restarting Nuxt with cleared cache...');

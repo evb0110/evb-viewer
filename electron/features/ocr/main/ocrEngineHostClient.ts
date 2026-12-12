@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import * as electron from 'electron';
+import { assertNever } from '@contracts/assertNever';
 import { isConstrainedHostMemory } from '@contracts/hostResourceProfile';
 import type { IOcrEngineWorkerData } from '@electron/features/ocr/main/ocrEngineWorker';
 import {
@@ -44,17 +45,27 @@ export interface IOcrEngineLane {
 /** The OCR utility process ended while main had not asked it to. */
 export class OcrEngineHostExitError extends Error {
     readonly code = 'OCR_ENGINE_HOST_EXITED';
+    readonly exitCode: number;
+    readonly pid: number | undefined;
+    readonly lanes: number;
+    /** The fatal error Electron reported before the exit, such as `FatalError`. */
+    readonly failure: string | undefined;
+
     constructor(
-        readonly exitCode: number,
-        readonly pid: number | undefined,
-        readonly lanes: number,
+        exitCode: number,
+        pid: number | undefined,
+        lanes: number,
         /** The fatal error Electron reported before the exit, such as `FatalError`. */
-        readonly failure?: string,
+        failure?: string,
     ) {
         super(
             `The OCR engine process exited unexpectedly (exit code ${exitCode}, pid ${pid ?? 'unknown'}, ${lanes} running engine${lanes === 1 ? '' : 's'}${failure ? `, ${failure}` : ''})`,
         );
         this.name = 'OcrEngineHostExitError';
+        this.exitCode = exitCode;
+        this.pid = pid;
+        this.lanes = lanes;
+        this.failure = failure;
     }
 }
 
@@ -99,14 +110,24 @@ class HostLane extends EventEmitter implements IOcrEngineLane {
     private terminating = false;
     failure: Error | undefined;
 
+    private readonly dispatchToHost: (host: IHostProcess, request: TOcrEngineHostRequest) => void;
+    readonly id: number;
+    /** Called when the lane has not confirmed its end within its grace time. */
+    private readonly onEndUnconfirmed: (host: IHostProcess, lane: HostLane) => void;
+    private readonly onCancelPendingLaunch: (lane: HostLane) => void;
+
     constructor(
-        private readonly dispatchToHost: (host: IHostProcess, request: TOcrEngineHostRequest) => void,
-        readonly id: number,
+        dispatchToHost: (host: IHostProcess, request: TOcrEngineHostRequest) => void,
+        id: number,
         /** Called when the lane has not confirmed its end within its grace time. */
-        private readonly onEndUnconfirmed: (host: IHostProcess, lane: HostLane) => void,
-        private readonly onCancelPendingLaunch: (lane: HostLane) => void,
+        onEndUnconfirmed: (host: IHostProcess, lane: HostLane) => void,
+        onCancelPendingLaunch: (lane: HostLane) => void,
     ) {
         super();
+        this.dispatchToHost = dispatchToHost;
+        this.id = id;
+        this.onEndUnconfirmed = onEndUnconfirmed;
+        this.onCancelPendingLaunch = onCancelPendingLaunch;
         this.exitedPromise = new Promise((resolve) => {
             this.resolveExited = resolve;
         });
@@ -507,6 +528,8 @@ export function createOcrEngineHost(options: IOcrEngineHostOptions) {
                 case 'exit':
                     laneExited(host, lane, event.code);
                     return;
+                default:
+                    assertNever(event, 'Unexpected OCR engine host event');
             }
         });
         child.once('exit', (code) => hostExited(host, code));

@@ -112,12 +112,12 @@ export type TBrowserOcrJobOutcome =
 
 /** A failure the workspace explains in the user's language, by its code. */
 export class BrowserOcrJobError extends Error {
-    public constructor(
-        public readonly code: 'OCR_MODEL_DOWNLOAD_FAILED' | 'OCR_STORAGE_QUOTA_EXCEEDED',
-        message: string,
-    ) {
+    public readonly code: 'OCR_MODEL_DOWNLOAD_FAILED' | 'OCR_STORAGE_QUOTA_EXCEEDED';
+
+    public constructor(code: 'OCR_MODEL_DOWNLOAD_FAILED' | 'OCR_STORAGE_QUOTA_EXCEEDED', message: string) {
         super(message);
         this.name = 'BrowserOcrJobError';
+        this.code = code;
     }
 }
 

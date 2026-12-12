@@ -14,7 +14,7 @@ import {
 import { browserHeavyWorkerAdmission, type TBrowserHeavyWorkerPriority } from '@app/platform/browser-api/browserWorkerAdmission';
 import { settleBrowserWorkerResult, type IPendingBrowserWorkerRequest } from '@app/platform/browser-api/settleBrowserWorkerResult';
 import { BROWSER_SCAN_CLEANUP_THREADS_WASM_PATH, BROWSER_SCAN_CLEANUP_WASM_PATH } from '@app/platform/browser/browserToolWasmPaths';
-import { type IScanCleanupWasmSubPageProgress } from '@contracts/scan-cleanup/browserScanCleanupWasm';
+import type { IScanCleanupWasmSubPageProgress } from '@contracts/scan-cleanup/browserScanCleanupWasm';
 import { readScanCleanupEngineWorkerThreads } from '@app/platform/browser-api/scanCleanupEngineWorkerName';
 import {
     observeScanCleanupEngineReply,

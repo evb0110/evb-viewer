@@ -1,8 +1,8 @@
 import { isEpochMs, type TEpochMs } from '@contracts/timestamps';
 
-export type FailureSeverity = 'error' | 'fatal';
+export type TFailureSeverity = 'error' | 'fatal';
 
-export interface LocalFailureDetail {
+export interface ILocalFailureDetail {
     source: string;
     message: string;
     cause?: unknown;
@@ -10,10 +10,10 @@ export interface LocalFailureDetail {
 }
 
 /** `code` is a free-form tag such as `MAIN_SAVE_FAILED`; Sentry groups by stack. */
-export interface CaptureFailureInput {
+export interface ICaptureFailureInput {
     code: string;
-    severity?: FailureSeverity;
-    local: LocalFailureDetail;
+    severity?: TFailureSeverity;
+    local: ILocalFailureDetail;
 }
 
 /**
@@ -21,11 +21,11 @@ export interface CaptureFailureInput {
  * event ID when the report was sent, and a local ID of the same shape when it
  * was not.
  */
-export interface FailureReceipt {
+export interface IFailureReceipt {
     eventId: string;
     code: string;
     occurredAt: TEpochMs;
-    severity: FailureSeverity;
+    severity: TFailureSeverity;
 }
 
 const FAILURE_RECEIPT_KEYS = ['eventId', 'code', 'occurredAt', 'severity'] as const;
@@ -40,11 +40,11 @@ export function isFailureCode(value: unknown): value is string {
     return typeof value === 'string' && CODE_PATTERN.test(value);
 }
 
-export function isFailureSeverity(value: unknown): value is FailureSeverity {
+export function isFailureSeverity(value: unknown): value is TFailureSeverity {
     return value === 'error' || value === 'fatal';
 }
 
-export function decodeFailureReceipt(value: unknown): FailureReceipt | null {
+export function decodeFailureReceipt(value: unknown): IFailureReceipt | null {
     if (!isPlainRecord(value)) {
         return null;
     }
@@ -71,7 +71,7 @@ export function decodeFailureReceipt(value: unknown): FailureReceipt | null {
     }
 }
 
-export function getFailureReceipt(value: unknown): FailureReceipt | undefined {
+export function getFailureReceipt(value: unknown): IFailureReceipt | undefined {
     if (typeof value !== 'object' || value === null || !('failure' in value)) {
         return undefined;
     }
@@ -86,11 +86,11 @@ export const EXPECTED_OUTCOME_CODES = [
     'temporarily-unavailable',
 ] as const;
 
-export type ExpectedOutcomeCode = (typeof EXPECTED_OUTCOME_CODES)[number];
+export type TExpectedOutcomeCode = (typeof EXPECTED_OUTCOME_CODES)[number];
 
-export interface ExpectedOutcome {
+export interface IExpectedOutcome {
     kind: 'expected';
-    code: ExpectedOutcomeCode;
+    code: TExpectedOutcomeCode;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -105,7 +105,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
     }
 }
 
-export function isExpectedOutcome(value: unknown): value is ExpectedOutcome {
+export function isExpectedOutcome(value: unknown): value is IExpectedOutcome {
     if (!isPlainRecord(value)) {
         return false;
     }

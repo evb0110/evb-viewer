@@ -320,12 +320,11 @@ describe('browser image export DPI planning', () => {
 
         class RangeBlob extends Blob {
             public readonly log: { wholeReads: number };
+            private readonly payload: Uint8Array;
 
-            public constructor(
-                private readonly payload: Uint8Array,
-                log: { wholeReads: number } = { wholeReads: 0 },
-            ) {
+            public constructor(payload: Uint8Array, log: { wholeReads: number } = { wholeReads: 0 }) {
                 super([]);
+                this.payload = payload;
                 this.log = log;
             }
 

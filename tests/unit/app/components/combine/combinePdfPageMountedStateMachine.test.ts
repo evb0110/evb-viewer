@@ -3,7 +3,7 @@
 import { createApp, defineComponent, effectScope, h, nextTick, ref } from 'vue';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TOpenFileResult } from '@contracts/electronApiDocuments';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import type { TTranslateFn } from '@i18n-app';
 import EN_MESSAGES from '@i18n-app/messages/en';
 import { CombinePdfError } from '@app/modules/combine/combinePdfFiles';
@@ -26,21 +26,23 @@ const mocks = vi.hoisted(() => ({
         code: 'UNCLASSIFIED_RENDERER_ERROR',
         occurredAt: 1,
         severity: 'error',
-    } as FailureReceipt,
+    } as IFailureReceipt,
 }));
 
 vi.mock('@app/modules/combine/combinePdfFiles', () => ({
     CombinePdfError: class CombinePdfError extends Error {
-        public readonly failure: FailureReceipt | undefined;
+        public readonly code: string;
+        public readonly failure: IFailureReceipt | undefined;
 
         public constructor(
-            public readonly code: string,
+            code: string,
             options?: {
-                failure?: FailureReceipt;
+                failure?: IFailureReceipt;
                 cause?: unknown;
             },
         ) {
             super(`PDF combine failed (${code})`, { cause: options?.cause });
+            this.code = code;
             this.failure = options?.failure;
         }
     },

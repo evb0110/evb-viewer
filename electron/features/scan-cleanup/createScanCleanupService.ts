@@ -9,12 +9,13 @@ import type {
     TScanCleanupSummary,
     TScanCleanupStartResult,
     TScanCleanupJobState,
-    TScanCleanupJobClosure,
+    IScanCleanupJobClosure,
     IScanCleanupErrorEnvelope,
 } from '@contracts/scan-cleanup/electronApiScanCleanup';
 import type { IHostResourceProfileSnapshot } from '@contracts/hostResourceProfile';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import type { IScanCleanupRuntimePolicy } from '@contracts/resourcePolicies';
+import { isRecord } from '@contracts/runtimeGuards';
 import { createStableJobBrokerOwnerId, mainJobBroker } from '@electron/resources/jobBroker';
 import { getHostResourceProfileSnapshot } from '@electron/resources/hostResourceProfile';
 import { createPdfPageSizeStore } from '@electron/pdf/pdfPageSizes';
@@ -106,7 +107,7 @@ interface IScanCleanupJobResult {
     summary: TScanCleanupSummary;
 }
 
-type TScanCleanupJobError = IScanCleanupErrorEnvelope & { failure?: FailureReceipt };
+type TScanCleanupJobError = IScanCleanupErrorEnvelope & { failure?: IFailureReceipt };
 type TScanCleanupJobRegistry = IMainJobRegistry<TScanCleanupJobState, IScanCleanupJobResult, TScanCleanupJobError>;
 const scanCleanupJobLogger = createLogger('scan-cleanup-job');
 
@@ -187,7 +188,7 @@ function registerScanCleanupOutputAccess(outputPath: string, sender: WebContents
     }
 }
 
-function sendScanCleanupState(sender: WebContents, state: TScanCleanupJobState | TScanCleanupJobClosure) {
+function sendScanCleanupState(sender: WebContents, state: TScanCleanupJobState | IScanCleanupJobClosure) {
     if (sender.isDestroyed()) {
         return;
     }
@@ -993,7 +994,7 @@ export function createScanCleanupService(
                                     const missingTools = [
                                         scanCleanupBinary ? null : 'evb-scan-cleanup',
                                         pdfImageCombineBinary ? null : 'evb-pdf-image-combine',
-                                    ].filter((name): name is string => name !== null);
+                                    ].filter((name) => name !== null);
                                     if (missingTools.length > 0 || !scanCleanupBinary || !pdfImageCombineBinary) {
                                         throw new ScanCleanupNativeToolUnavailableError(
                                             missingTools[0] ?? 'unknown scan-cleanup native tool',
@@ -1100,7 +1101,7 @@ export function createScanCleanupService(
                             // Core keeps an invalid staged PDF in the scratch it
                             // was given and names it in the error; this service
                             // owns that scratch, so it keeps it too.
-                            const errorCode = (error as { code?: unknown } | null)?.code;
+                            const errorCode = isRecord(error) ? error.code : undefined;
                             if (
                                 errorCode === SCAN_CLEANUP_PDF_VALIDATION_ERROR_CODE ||
                                 errorCode === SCAN_CLEANUP_STREAMING_EVIDENCE_ERROR_CODE

@@ -1,4 +1,5 @@
 import { getErrorMessage } from '@contracts/getErrorMessage';
+import { isRecord } from '@contracts/runtimeGuards';
 import { existsSync, readFileSync, watchFile } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
@@ -221,7 +222,14 @@ function runAppLogs(options: IDevLogsOptions) {
 
 function readManifest(path: string): ILogManifest | null {
     try {
-        return JSON.parse(readFileSync(path, 'utf8')) as ILogManifest;
+        const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'));
+        if (!isRecord(parsed)) {
+            return null;
+        }
+        return {
+            ...(typeof parsed.sessionLogFile === 'string' ? { sessionLogFile: parsed.sessionLogFile } : {}),
+            ...(typeof parsed.runDir === 'string' ? { runDir: parsed.runDir } : {}),
+        };
     } catch {
         return null;
     }

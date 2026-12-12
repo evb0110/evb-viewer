@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { requirePageNumber } from '@contracts/pageNumbers';
 import type { IAnnotationCreationFailureReport } from '@app/modules/pdf-viewer/public';
 import { BrowserLogger } from '@app/utils/browserLogger';
@@ -120,7 +120,7 @@ describe('useWorkspaceFailureSurface', () => {
             eventId: '0123456789abcdef0123456789abcdef',
             occurredAt: 1,
             severity: 'error',
-        } as FailureReceipt;
+        } as IFailureReceipt;
         const cause = Object.assign(new Error(message), { failure: receipt });
         const surface = useWorkspaceFailureSurface();
         surface.reportSaveFailure('save-native', 'persist-rejected', undefined, undefined, {
@@ -309,7 +309,7 @@ describe('useWorkspaceFailureSurface', () => {
             eventId: 'annotation-failure-123456789',
             occurredAt: 1,
             severity: 'error',
-        } as FailureReceipt;
+        } as IFailureReceipt;
         const capture = vi.spyOn(BrowserLogger, 'error');
         const surface = useWorkspaceFailureSurface();
 
@@ -349,7 +349,7 @@ describe('useWorkspaceFailureSurface describing a failed open', () => {
             eventId: 'd'.repeat(32),
             occurredAt: 1,
             severity: 'error',
-        } as FailureReceipt;
+        } as IFailureReceipt;
         const capture = vi.spyOn(BrowserLogger, 'error');
         const error = Object.assign(
             new SerializableError({

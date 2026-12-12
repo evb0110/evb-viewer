@@ -1,5 +1,6 @@
 import { getAssistantShellEnvironment } from '@electron/features/agent/assistantShellEnvironment';
 import { stat } from 'node:fs/promises';
+import { isRecord } from '@contracts/runtimeGuards';
 import { getErrorMessage } from '@electron/utils/error';
 import { resolveCodexProcessLaunch } from '@electron/features/agent/codexProcessLaunch';
 import { resolveInstalledAssistantExecutable } from '@electron/features/agent/assistantLocalSetups';
@@ -59,13 +60,14 @@ export async function runCodexCli(
         // what it printed before the deadline followed by the runner's message;
         // a launch failure returns the message.
         const failed = error instanceof NativeProcessError ? error : null;
-        const captured = error as { stdout?: string; stderr?: string } | null | undefined;
+        const capturedStdout = isRecord(error) && typeof error.stdout === 'string' ? error.stdout : undefined;
+        const capturedStderr = isRecord(error) && typeof error.stderr === 'string' ? error.stderr : undefined;
         const message = getErrorMessage(error);
-        const diagnostic = failed ? failed.stderr : captured?.stderr ? `${captured.stderr.trimEnd()}\n${message}` : message;
+        const diagnostic = failed ? failed.stderr : capturedStderr ? `${capturedStderr.trimEnd()}\n${message}` : message;
         const unproven = getUnprovenNativeTerminationDetail(error);
         return {
             ok: false,
-            stdout: captured?.stdout ?? '',
+            stdout: capturedStdout ?? '',
             stderr: unproven ? `${diagnostic}; ${unproven}` : diagnostic,
             exitCode: failed?.exitCode ?? null,
         };

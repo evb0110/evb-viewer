@@ -252,7 +252,7 @@ export async function publishReleaseMirror({
                     );
                 } catch (rollbackError) {
                     throw new Error(`Mirror publication failed and stable-channel rollback failed: ${getCliErrorMessage(rollbackError)}`, {
-                        cause: error,
+                        cause: rollbackError,
                     });
                 }
                 console.error(`Mirror publication failed; stable channel rolled back to ${previousChannel.tag}.`);

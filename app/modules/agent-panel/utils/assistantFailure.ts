@@ -7,8 +7,8 @@ import { isRecord } from '@contracts/runtimeGuards';
 import {
     getFailureReceipt,
     isExpectedOutcome,
-    type ExpectedOutcome,
-    type ExpectedOutcomeCode,
+    type IExpectedOutcome,
+    type TExpectedOutcomeCode,
 } from '@contracts/diagnostics/failureReceipt';
 export type TAssistantFailureAction =
     | 'refresh'
@@ -27,7 +27,7 @@ export type TAssistantFailureAction =
     | 'mcp-update'
     | 'mcp-install';
 
-const EXPECTED_ASSISTANT_ERROR_OUTCOMES: Readonly<Record<string, ExpectedOutcomeCode>> = {
+const EXPECTED_ASSISTANT_ERROR_OUTCOMES: Readonly<Record<string, TExpectedOutcomeCode>> = {
     AUTH_REQUIRED: 'handled-absence',
     INSTALL_MISSING: 'handled-absence',
     LOGIN_CANCELLED: 'canceled',
@@ -58,7 +58,7 @@ function isCancellationError(error: unknown) {
     return code === 'ERR_CANCELED';
 }
 
-export function getAssistantExpectedOutcome(error: unknown, forcedCode?: ExpectedOutcomeCode): ExpectedOutcome | null {
+export function getAssistantExpectedOutcome(error: unknown, forcedCode?: TExpectedOutcomeCode): IExpectedOutcome | null {
     if (forcedCode) {
         return {
             kind: 'expected',

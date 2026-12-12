@@ -9,17 +9,29 @@ export interface IProcessResult {
 export type TNativeProcessFailureKind = 'exit-code' | 'signal';
 
 export class NativeProcessError extends Error {
+    readonly kind: TNativeProcessFailureKind;
+    readonly exitCode: number | null;
+    readonly closeSignal: NodeJS.Signals | null;
+    // The failed process's captured output, within the command's byte caps.
+    readonly stdout: string;
+    readonly stderr: string;
+
     constructor(
-        readonly kind: TNativeProcessFailureKind,
-        readonly exitCode: number | null,
-        readonly closeSignal: NodeJS.Signals | null,
+        kind: TNativeProcessFailureKind,
+        exitCode: number | null,
+        closeSignal: NodeJS.Signals | null,
         message: string,
         // The failed process's captured output, within the command's byte caps.
-        readonly stdout = '',
-        readonly stderr = '',
+        stdout = '',
+        stderr = '',
     ) {
         super(message);
         this.name = 'NativeProcessError';
+        this.kind = kind;
+        this.exitCode = exitCode;
+        this.closeSignal = closeSignal;
+        this.stdout = stdout;
+        this.stderr = stderr;
     }
 }
 

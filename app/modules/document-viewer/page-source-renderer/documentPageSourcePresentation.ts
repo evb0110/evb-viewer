@@ -15,7 +15,7 @@ import type {
     IDocumentPageSourceFeaturePackEmit,
     TDocumentPageSourceOpenJob,
 } from '@app/modules/document-viewer/page-source-renderer/documentPageSourceFeaturePackState';
-import { getFailureReceipt, type FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import { getFailureReceipt, type IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import type { IFailurePresentation } from '@app/composables/useFailureToast';
 import { DOCUMENT_OPEN_ERROR_ENVELOPE_SCHEMA } from '@contracts/documentOpenErrors';
 import { findSerializableErrorEnvelope } from '@contracts/serializableError';
@@ -45,7 +45,7 @@ export interface IDocumentPageSourceVisualState {
 }
 export type TDocumentPageSourceVisual = 'none' | 'skeleton' | 'fresh' | 'error';
 
-function attachFailureReceipt(error: unknown, receipt: FailureReceipt) {
+function attachFailureReceipt(error: unknown, receipt: IFailureReceipt) {
     if (!error || typeof error !== 'object' || getFailureReceipt(error)) {
         return;
     }

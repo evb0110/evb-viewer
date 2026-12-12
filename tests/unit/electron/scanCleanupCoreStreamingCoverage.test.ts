@@ -1186,7 +1186,7 @@ describe('scan-cleanup-core conversion coverage', () => {
                     afterRelease.push(await readFile(page.inputPath));
                 }
             }),
-            runCommand: vi.fn(async (command, args) => {
+            runCommand: vi.fn(async (_command, args) => {
                 const outputIndex = args.indexOf('--output');
                 if (outputIndex >= 0) {
                     await writeFile(args[outputIndex + 1]!, '%PDF-1.7\n%%EOF\n');

@@ -2,7 +2,7 @@ import type { Ref } from 'vue';
 import { clamp } from 'es-toolkit/math';
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { IPageMoveRangeSegment, TPageSelection, TPageMoveOperation } from '@pdf-core/pdfPageSelection';
-import { getFailureReceipt, type ExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
+import { getFailureReceipt, type IExpectedOutcome } from '@contracts/diagnostics/failureReceipt';
 import {
     buildPageMoveOrder,
     createPageMoveRange,
@@ -582,7 +582,7 @@ export const usePageDragDrop = (deps: IPageDragDropDeps) => {
                     BrowserLogger.warn('page-drag-drop', 'Dropped page file type is unsupported', {
                         kind: 'expected',
                         code: 'unsupported-input',
-                    } satisfies ExpectedOutcome);
+                    } satisfies IExpectedOutcome);
                     void getDocumentWorkingCopyCapability()
                         .cleanupFile(filePath)
                         .catch(() => undefined);

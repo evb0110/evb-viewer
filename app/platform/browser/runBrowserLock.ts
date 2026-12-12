@@ -39,7 +39,7 @@ export function holdBrowserLock(name: string, waitMs = 0): Promise<(() => void) 
         return Promise.resolve(() => undefined);
     }
     return new Promise((resolve, reject) => {
-        let release = () => undefined as void;
+        let release: () => void = () => undefined;
         const held = new Promise<void>((resolveHeld) => {
             release = resolveHeld;
         });

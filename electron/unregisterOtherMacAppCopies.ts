@@ -23,7 +23,7 @@ async function listRegisteredCopies() {
     `;
     const { stdout } = await execFileAsync('osascript', ['-l', 'JavaScript', '-e', script], { timeout: 10_000 });
     const paths: unknown = JSON.parse(stdout.trim());
-    return Array.isArray(paths) ? paths.filter((path): path is string => typeof path === 'string') : [];
+    return Array.isArray(paths) ? paths.filter((path) => typeof path === 'string') : [];
 }
 
 /**

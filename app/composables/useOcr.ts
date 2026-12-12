@@ -376,21 +376,21 @@ export const useOcr = () => {
         selection: TOcrPageSelectionScope,
         workingCopyPath: TDocumentRef | null,
         runSettings: IOcrSettings,
-    ): workingCopyPath is TDocumentRef {
+    ): TDocumentRef | null {
         const languageValidation = validateOcrLanguageSelection(runSettings.selectedLanguages);
         if (!languageValidation.ok) {
             error.value = runSettings.selectedLanguages.length === 0 ? t('errors.ocr.noLanguages') : languageValidation.problem;
-            return false;
+            return null;
         }
         if (getPageSelectionCount(selection) === 0) {
             error.value = t('errors.ocr.noValidPages');
-            return false;
+            return null;
         }
         if (!workingCopyPath) {
             error.value = t('errors.file.invalid');
-            return false;
+            return null;
         }
-        return true;
+        return workingCopyPath;
     }
 
     function getSelectedOcrPages(currentPage: number, totalPages: number, runSettings: IOcrSettings): TOcrPageSelectionScope {
@@ -484,7 +484,8 @@ export const useOcr = () => {
         const selection = getSelectedOcrPages(currentPage, totalPages, runSettings);
         clearResults();
 
-        if (!validateOcrRunRequest(selection, workingCopyPath, runSettings)) {
+        const validatedWorkingCopyPath = validateOcrRunRequest(selection, workingCopyPath, runSettings);
+        if (validatedWorkingCopyPath === null) {
             return;
         }
 
@@ -499,7 +500,7 @@ export const useOcr = () => {
         pendingRunToken = null;
 
         const requestId = createOcrRequestId(selection);
-        const run = startOcrJob(requestId, selection, workingCopyPath, runSettings);
+        const run = startOcrJob(requestId, selection, validatedWorkingCopyPath, runSettings);
         activeRun = run;
         try {
             const response = await run.result;

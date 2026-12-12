@@ -312,7 +312,7 @@ async function* readStreamingCacheRecords(path: string): AsyncGenerator<IScanCle
         try {
             parsed = JSON.parse(normalized) as unknown;
         } catch (error) {
-            throw new Error(`Scan cleanup detection cache contains invalid JSON: ${String(error)}`);
+            throw new Error(`Scan cleanup detection cache contains invalid JSON: ${String(error)}`, { cause: error });
         }
         if (!isDetectionResult(parsed)) {
             throw new Error('Scan cleanup detection cache contains an invalid result record');

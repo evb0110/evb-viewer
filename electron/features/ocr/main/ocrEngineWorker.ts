@@ -29,13 +29,18 @@ const recognize = createTesseractEngine({
     loadModel: (code) => readFileBytes(join(tessdataDir, `${code}.traineddata`)),
 });
 
-parentPort!.on('message', async ({ id, request }: IOcrEngineLaneRequest) => {
+if (!parentPort) {
+    throw new Error('OCR engine worker requires a parentPort');
+}
+const port = parentPort;
+
+async function handleLaneRequest({ id, request }: IOcrEngineLaneRequest) {
     try {
         const result = await recognize({
             ...request,
             image: await readOcrEngineImage(request.image),
         });
-        parentPort!.postMessage(
+        port.postMessage(
             {
                 id,
                 ok: true,
@@ -45,7 +50,7 @@ parentPort!.on('message', async ({ id, request }: IOcrEngineLaneRequest) => {
             result.passes.flatMap((pass) => pass.outputs.map((output) => output.buffer as ArrayBuffer)),
         );
     } catch (error) {
-        parentPort!.postMessage({
+        port.postMessage({
             id,
             ok: false,
             ...(isWasmIntegrityError(error) ? { errorCode: error.code } : {}),
@@ -53,4 +58,16 @@ parentPort!.on('message', async ({ id, request }: IOcrEngineLaneRequest) => {
             wasmMemoryBytes: recognize.getWasmMemoryBytes(),
         } satisfies IOcrEngineLaneReply);
     }
+}
+
+port.on('message', (message: IOcrEngineLaneRequest) => {
+    void handleLaneRequest(message).catch((error: unknown) => {
+        port.postMessage({
+            id: message.id,
+            ok: false,
+            ...(isWasmIntegrityError(error) ? { errorCode: error.code } : {}),
+            error: error instanceof Error ? error.message : String(error),
+            wasmMemoryBytes: recognize.getWasmMemoryBytes(),
+        } satisfies IOcrEngineLaneReply);
+    });
 });

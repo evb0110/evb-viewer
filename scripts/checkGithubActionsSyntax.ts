@@ -2,6 +2,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseForESLint } from 'yaml-eslint-parser';
+import { isRecord } from '@contracts/runtimeGuards';
 
 const GITHUB_CONFIGURATION_ROOTS = ['.github/actions', '.github/workflows'];
 
@@ -23,12 +24,11 @@ export function assertGithubActionsYamlSyntax(source: string, filePath: string) 
     try {
         parseForESLint(source, { filePath });
     } catch (error) {
-        const parserError = error as Error & {
-            column?: number;
-            lineNumber?: number;
-        };
-        const location = parserError.lineNumber ? `:${parserError.lineNumber}:${parserError.column ?? 1}` : '';
-        throw new Error(`${filePath}${location}: ${parserError.message}`, { cause: error });
+        const lineNumber = isRecord(error) && typeof error.lineNumber === 'number' ? error.lineNumber : undefined;
+        const column = isRecord(error) && typeof error.column === 'number' ? error.column : undefined;
+        const message = error instanceof Error ? error.message : String(error);
+        const location = lineNumber ? `:${lineNumber}:${column ?? 1}` : '';
+        throw new Error(`${filePath}${location}: ${message}`, { cause: error });
     }
 }
 

@@ -352,11 +352,14 @@ describe('document page sources', () => {
 
         const imageDataConstructs = vi.fn();
         class SpyImageData {
-            public constructor(
-                public data: Uint8ClampedArray,
-                public width: number,
-                public height: number,
-            ) {
+            public data: Uint8ClampedArray;
+            public width: number;
+            public height: number;
+
+            public constructor(data: Uint8ClampedArray, width: number, height: number) {
+                this.data = data;
+                this.width = width;
+                this.height = height;
                 imageDataConstructs(width, height);
             }
         }
@@ -364,10 +367,13 @@ describe('document page sources', () => {
         vi.stubGlobal(
             'OffscreenCanvas',
             class {
-                public constructor(
-                    public width: number,
-                    public height: number,
-                ) {}
+                public width: number;
+                public height: number;
+
+                public constructor(width: number, height: number) {
+                    this.width = width;
+                    this.height = height;
+                }
                 public getContext() {
                     return { putImageData: vi.fn() };
                 }

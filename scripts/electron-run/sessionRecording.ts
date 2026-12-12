@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } fr
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import type { Browser, Page, Target } from 'puppeteer-core';
+import * as v from 'valibot';
 import { assertRecordingTools, inspectRecordingVideo, startRendererVideo } from '@scripts/electron-run/recordingVideo';
 import { isElectronAppPageUrl } from '@scripts/electron-run/appRendererUrl';
 import { recordingReviewHtml } from '@scripts/electron-run/recordingReviewHtml';
@@ -383,9 +384,65 @@ export async function startSessionRecording(
 
 export type TSessionRecording = Awaited<ReturnType<typeof startSessionRecording>>;
 
+const recordingTrackVideoSchema = v.object({
+    sampledFrames: v.number(),
+    writtenFrames: v.exactOptional(v.number()),
+    streamFrames: v.exactOptional(v.number()),
+    duration: v.number(),
+    width: v.number(),
+    height: v.number(),
+    bytes: v.number(),
+});
+
+const recordingTrackSchema: v.GenericSchema<unknown, IRecordingTrack> = v.object({
+    id: v.string(),
+    file: v.string(),
+    atMs: v.number(),
+    status: v.picklist(['starting', 'recording', 'complete', 'failed']),
+    endedAtMs: v.exactOptional(v.number()),
+    video: v.exactOptional(recordingTrackVideoSchema),
+});
+
+const sessionRecordingManifestSchema: v.GenericSchema<unknown, TSessionRecording['manifest']> = v.object({
+    version: v.number(),
+    session: v.string(),
+    platform: v.picklist([
+        'aix',
+        'android',
+        'darwin',
+        'freebsd',
+        'haiku',
+        'linux',
+        'openbsd',
+        'sunos',
+        'win32',
+        'cygwin',
+        'netbsd',
+    ] as const),
+    scope: v.string(),
+    source: v.union([
+        v.object({
+            sha: v.string(),
+            dirty: v.boolean(),
+        }),
+        v.object({
+            sha: v.null(),
+            dirty: v.null(),
+        }),
+    ]),
+    startedAt: v.string(),
+    endedAt: v.nullable(v.string()),
+    status: v.picklist(['starting', 'recording', 'complete', 'failed']),
+    reviewPath: v.string(),
+    manifestPath: v.string(),
+    errors: v.array(v.string()),
+    tracks: v.array(recordingTrackSchema),
+});
+
 /** Only call after proving that the owning controller has exited. Never upgrades interrupted footage to a pass. */
 export async function recoverSessionRecording(path: string) {
-    const manifest = JSON.parse(readFileSync(path, 'utf8')) as TSessionRecording['manifest'];
+    const rawManifest: unknown = JSON.parse(readFileSync(path, 'utf8'));
+    const manifest = v.parse(sessionRecordingManifestSchema, rawManifest);
     const directory = join(path, '..');
     if (!manifest.endedAt) {
         manifest.status = 'failed';

@@ -28,7 +28,7 @@ export function plural<const TForms extends IPluralForms>(forms: TForms): IPlura
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null;
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 export function isPluralMessage(value: unknown): value is IPluralMessage {
@@ -36,7 +36,7 @@ export function isPluralMessage(value: unknown): value is IPluralMessage {
         return false;
     }
 
-    return value.kind === PLURAL_MESSAGE_KIND && isRecord(value.forms);
+    return value.kind === PLURAL_MESSAGE_KIND && isRecord(value.forms) && typeof value.forms.other === 'string';
 }
 
 export function normalizeTranslationParams(rawParams?: number | TMessageParams): TMessageParams | undefined {

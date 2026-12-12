@@ -1,6 +1,7 @@
 import { mkdtemp, open, rm } from 'fs/promises';
 import type { FileHandle } from 'fs/promises';
 import { join } from 'path';
+import { isRecord } from '@contracts/runtimeGuards';
 import { SCAN_CLEANUP_STREAMING_BATCH_PAGES } from '@contracts/scan-cleanup/inputLimits';
 import type { IScanCleanupDetectionResultStore, IScanCleanupResultStore } from '@evb/scan-cleanup/core/types';
 import type { IScanCleanupDetectionResult } from '@contracts/scan-cleanup/electronApiScanCleanup';
@@ -94,12 +95,17 @@ export async function writeFully(handle: Pick<FileHandle, 'write'>, data: Buffer
     }
 }
 
-function parseRecordLine<TRecord>(line: Buffer) {
+function parseRecordLine<TRecord>(line: Buffer): TRecord {
+    let parsed: unknown;
     try {
-        return JSON.parse(line.toString('utf8')) as TRecord;
+        parsed = JSON.parse(line.toString('utf8'));
     } catch (error) {
         throw new Error(`Scan cleanup result store contains invalid JSON: ${String(error)}`, { cause: error });
     }
+    if (!isRecord(parsed)) {
+        throw new Error('Scan cleanup result store contains a non-object JSON record');
+    }
+    return parsed as TRecord;
 }
 
 function serializeRecord<TRecord>(record: TRecord) {
@@ -344,7 +350,7 @@ class FileBackedScanCleanupResultStore<TRecord> implements IScanCleanupResultSto
             }
             records[index] = newline < 0 ? await this.readRecordAt(offset) : parseRecordLine<TRecord>(block.subarray(start, newline));
         }
-        return records.filter((record): record is TRecord => record !== undefined);
+        return records.filter((record) => record !== undefined);
     }
 
     public readRange(firstPageNumber: number, lastPageNumberExclusive: number) {

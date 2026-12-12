@@ -38,14 +38,20 @@ class FakeSearchLane extends EventEmitter implements IDesktopEngineLane {
     failure: Error | undefined;
     private readonly readyDeferred = Promise.withResolvers<IDesktopEngineLaneReadyInfo>();
     private readonly exitDeferred = Promise.withResolvers<number>();
+    readonly start: IDesktopEngineLaneStartDescriptor;
+    private readonly onPost: (lane: FakeSearchLane, message: TPostedLaneMessage) => void;
+    private readonly onTerminate: (lane: FakeSearchLane) => Promise<number>;
 
     constructor(
-        readonly start: IDesktopEngineLaneStartDescriptor,
-        private readonly onPost: (lane: FakeSearchLane, message: TPostedLaneMessage) => void,
-        private readonly onTerminate: (lane: FakeSearchLane) => Promise<number>,
+        start: IDesktopEngineLaneStartDescriptor,
+        onPost: (lane: FakeSearchLane, message: TPostedLaneMessage) => void,
+        onTerminate: (lane: FakeSearchLane) => Promise<number>,
         readyPromise?: Promise<IDesktopEngineLaneReadyInfo>,
     ) {
         super();
+        this.start = start;
+        this.onPost = onPost;
+        this.onTerminate = onTerminate;
         void this.readyDeferred.promise.catch(() => undefined);
         if (readyPromise) {
             readyPromise.then(

@@ -492,6 +492,7 @@
 </template>
 
 <script setup lang="ts">
+import { assertNever } from '@contracts/assertNever';
 import AppProgressBar from '@app/components/AppProgressBar.vue';
 import type { IPdfOptimizeDraft, TPdfOptimizeDraftOptions } from '@app/types/pdfOptimizeDraft';
 import PdfOptimizePreviewCompare from '@app/modules/pdf-viewer/components/PdfOptimizePreviewCompare.vue';
@@ -973,6 +974,8 @@ const compositionSummary = computed(() => {
             return '';
         case 'ready':
             break;
+        default:
+            assertNever(inspection.status);
     }
     const data = inspection.data;
     if (!data) {

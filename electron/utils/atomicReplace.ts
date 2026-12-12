@@ -1,15 +1,20 @@
 import { randomBytes } from 'node:crypto';
 import { chmod, link, lstat, open, readFile, copyFile, rename, stat, unlink, writeFile } from 'fs/promises';
 import { dirname, join } from 'path';
+import * as v from 'valibot';
 import { isErrnoException } from '@contracts/runtimeGuards';
 import { isNoHardLinkError } from '@electron/utils/isNoHardLinkError';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { assertNoSymlinkPathSegments } from '@electron/file-access/assertNoSymlinkPathSegments';
 import { createLogger } from '@electron/utils/createLogger';
 import { getErrorMessage } from '@electron/utils/error';
 import { markActiveWorkingCopyMutationCommitStarted } from '@electron/file-access/workingCopyMutationCommitSignal';
 import { assertPathMatchesSaveWitnessSnapshot, capturePathSaveWitness } from '@electron/file-access/originalPathSaveWitness';
-import type { IOriginalPathSaveJournalSnapshot } from '@electron/file-access/originalPathSnapshot';
+import {
+    deserializeSnapshot,
+    journalSnapshotSchema,
+    type IOriginalPathSaveJournalSnapshot,
+} from '@electron/file-access/originalPathSnapshot';
 import { fsyncDirectory, fsyncFile as fsyncPath } from '@electron/utils/fsyncPath';
 import { isSameFile } from '@electron/utils/fileIdentity';
 
@@ -118,6 +123,15 @@ async function retryPreDisplacementRename(
     );
 }
 
+const windowsAtomicReplaceJournalSchema = v.object({
+    version: v.literal(ATOMIC_REPLACE_JOURNAL_VERSION),
+    sourcePath: v.string(),
+    destinationPath: v.string(),
+    backupPath: v.string(),
+    destinationSnapshot: journalSnapshotSchema,
+    sourceSnapshot: journalSnapshotSchema,
+});
+
 interface IWindowsAtomicReplaceJournal {
     version: typeof ATOMIC_REPLACE_JOURNAL_VERSION;
     sourcePath: string;
@@ -127,7 +141,7 @@ interface IWindowsAtomicReplaceJournal {
     sourceSnapshot: IOriginalPathSaveJournalSnapshot;
 }
 
-function attachFailureReceipt(error: Error, receipt: FailureReceipt | undefined) {
+function attachFailureReceipt(error: Error, receipt: IFailureReceipt | undefined) {
     if (!receipt) {
         return error;
     }
@@ -194,19 +208,17 @@ async function readWindowsAtomicReplaceJournal(destinationPath: string, retryOpt
         }
         throw new Error(`Windows atomic replace journal is unreadable: ${path}`, { cause: error });
     }
+    const parsed = v.safeParse(windowsAtomicReplaceJournalSchema, value);
     if (
-        !value ||
-        typeof value !== 'object' ||
-        (value as Record<string, unknown>).version !== ATOMIC_REPLACE_JOURNAL_VERSION ||
-        (value as Record<string, unknown>).destinationPath !== destinationPath ||
-        typeof (value as Record<string, unknown>).sourcePath !== 'string' ||
-        !isOwnedAtomicReplaceBackupPath(destinationPath, (value as Record<string, unknown>).backupPath) ||
-        !(value as Record<string, unknown>).destinationSnapshot ||
-        !(value as Record<string, unknown>).sourceSnapshot
+        !parsed.success ||
+        parsed.output.destinationPath !== destinationPath ||
+        !isOwnedAtomicReplaceBackupPath(destinationPath, parsed.output.backupPath) ||
+        deserializeSnapshot(parsed.output.destinationSnapshot) === null ||
+        deserializeSnapshot(parsed.output.sourceSnapshot) === null
     ) {
         throw new Error(`Windows atomic replace journal is invalid: ${path}`);
     }
-    return value as IWindowsAtomicReplaceJournal;
+    return parsed.output satisfies IWindowsAtomicReplaceJournal;
 }
 
 export async function recoverWindowsAtomicReplace(

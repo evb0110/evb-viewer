@@ -7,7 +7,7 @@ import {
     retainDocumentOpenWorkingCopyForRetry,
 } from '@app/modules/workspace-shell/public/documentOpenWorkingCopyRetention';
 import { removeCompletedCombineSnapshot } from '@app/modules/combine/removeCompletedCombineSnapshot';
-import type { FailureReceipt } from '@contracts/diagnostics/failureReceipt';
+import type { IFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import type { TTranslateFn } from '@i18n-app';
 import { BrowserLogger } from '@app/utils/browserLogger';
 import { NATIVE_ERROR_ENVELOPE_SCHEMA } from '@contracts/nativeErrors';
@@ -35,7 +35,7 @@ export const useCombinePdfOperation = <
     const isCombining = computed(() => phase.value !== 'idle');
     const progress = shallowRef<IDocumentsBatchProgress | null>(null);
     const combineError = ref<string | null>(null);
-    const combineFailure = shallowRef<FailureReceipt | null>(null);
+    const combineFailure = shallowRef<IFailureReceipt | null>(null);
     const combineErrorIsExpected = ref(false);
     const pendingCombinedResult = shallowRef<IOpenPdfResult | null>(null);
     const activeSaveResults = new Set<IOpenPdfResult>();

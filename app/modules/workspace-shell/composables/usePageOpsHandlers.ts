@@ -80,7 +80,7 @@ export interface IPageOpsHandlersDeps {
     /** Returns the job that loads the written revision in every view, or null when nothing was published. */
     reloadWorkingCopyIntoHistory: (opts?: {
         pageIdentityDelta?: IPageIdentityDelta;
-        beforePageIdentityMap?: () => (() => void) | void;
+        beforePageIdentityMap?: () => (() => void) | undefined;
     }) => Promise<IPdfSourceJob | null>;
     clearOcrCache: (path: TDocumentRef) => void;
     resetSearchCache: () => void;

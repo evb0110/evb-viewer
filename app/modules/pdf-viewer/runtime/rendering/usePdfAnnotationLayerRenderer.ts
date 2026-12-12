@@ -342,7 +342,7 @@ export const usePdfAnnotationLayerRenderer = (deps: {
     numPages: Ref<number>;
     currentPage: Ref<number>;
     pdfDocument: Ref<IPdfDocument | null>;
-    hiddenAnnotationIds?: MaybeRefOrGetter<Set<string>>;
+    hiddenAnnotationIds?: MaybeRefOrGetter<ReadonlySet<string>>;
     annotationProjectionReady?: MaybeRefOrGetter<boolean>;
     navigateToDestination: (dest: string | unknown[]) => void | Promise<void>;
     scrollToPage?: (pageNumber: number) => void;
