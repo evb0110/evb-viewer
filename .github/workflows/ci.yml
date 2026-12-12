@@ -373,12 +373,14 @@ jobs:
             ) &
           }
 
+          # shellcheck disable=SC2329
           run_policy_checks() {
             pnpm run check:electron-builder:asar-unpack \
               && pnpm run check:static:assets \
               && pnpm run check:locales
           }
 
+          # shellcheck disable=SC2329
           run_workflow_checks() {
             "$RUNNER_TEMP/actionlint-1.7.12/actionlint" -config-file .github/actionlint.yaml \
               && {
