@@ -73,6 +73,8 @@ const mocks = vi.hoisted(() => ({
     workerRunFileRequest: null as
         | ((request: Uint8Array, io: IHostIoContext, options?: { wipeInput?: boolean; maxOutputBytes?: number }) => Uint8Array<ArrayBuffer>)
         | null,
+    closeTile: vi.fn(),
+    tileMemoryBytes: 0,
     renderPdfPageTile: vi.fn<(module: WebAssembly.Module, slice: Uint8Array, request: TPdfPageTileRequest) => Uint8Array<ArrayBuffer>>(),
     readExpectedDesktopWasmSha256: vi.fn<typeof TVerifiedWasmLoaderModule.readExpectedDesktopWasmSha256>(),
     loadVerifiedWasmModule: vi.fn<typeof TVerifiedWasmLoaderModule.loadVerifiedWasmModule>(),
@@ -95,7 +97,13 @@ vi.mock('@wasm-runtime/pdfPageTile', async (importOriginal) => {
     const actual = await importOriginal<typeof TPdfPageTileModule>();
     return {
         ...actual,
-        renderPdfPageTile: (...args: Parameters<typeof actual.renderPdfPageTile>) => mocks.renderPdfPageTile(...args),
+        openPdfPageTileSession: (module: WebAssembly.Module, slice: Uint8Array) => ({
+            render: (request: TPdfPageTileRequest) => mocks.renderPdfPageTile(module, slice, request),
+            close: mocks.closeTile,
+            get memory() {
+                return { buffer: { byteLength: mocks.tileMemoryBytes } };
+            },
+        }),
     };
 });
 
@@ -363,6 +371,8 @@ function createFakeWorkerLane(
 }
 
 function resetTileMocks() {
+    mocks.tileMemoryBytes = 1024;
+    mocks.closeTile.mockReset();
     mocks.readExpectedDesktopWasmSha256.mockReset().mockReturnValue(FAKE_TILE_SHA256);
     mocks.loadVerifiedWasmModule.mockReset().mockResolvedValue({ module: FAKE_TILE_MODULE, sha256: FAKE_TILE_SHA256 });
     mocks.loadVerifiedWasmModuleSync.mockReset().mockReturnValue({ module: FAKE_TILE_MODULE, sha256: FAKE_TILE_SHA256 });
@@ -477,6 +487,39 @@ describe('desktop PageOps tile runner transport', () => {
             source0HasFd: true,
             maxOutputBytes: PDF_VIEWER_SLICE_MAX_BYTES + BYTES_HEADER.bytes,
         });
+    });
+
+    it('keeps one prepared page within the memory and slice limits and discards it on failure', () => {
+        const read = vi.fn(() => encodeViewerSliceReply(SAMPLE_SLICE_BYTES));
+        const runner = createMockRunner(read);
+        runner.viewerSessionId = () => 1;
+        const paint = (request = SAMPLE_TILE_REQUEST, maxResponseBytes = PDF_VIEWER_SLICE_MAX_BYTES) =>
+            executeDesktopPageOpsRequest(
+                runner,
+                { kind: 'decodePageImage', inputPath, request },
+                { tileWasmModule: FAKE_TILE_MODULE, maxResponseBytes },
+            );
+
+        paint();
+        paint({ ...SAMPLE_TILE_REQUEST, width: 4 });
+        expect(read).toHaveBeenCalledTimes(1);
+        paint({ ...SAMPLE_TILE_REQUEST, hiddenAnnotationIds: [] });
+        expect(mocks.closeTile).toHaveBeenCalledTimes(1);
+        expect(read).toHaveBeenCalledTimes(2);
+        paint();
+        expect(() => paint(SAMPLE_TILE_REQUEST, 1)).toThrow(expect.objectContaining({ code: 'too-large' }));
+        expect(read).toHaveBeenCalledTimes(4);
+        paint();
+        mocks.renderPdfPageTile.mockImplementationOnce(() => {
+            throw new Error('tile trap');
+        });
+        expect(() => paint()).toThrow('tile trap');
+        paint();
+        expect(read).toHaveBeenCalledTimes(6);
+        mocks.tileMemoryBytes = 17 * 1024 * 1024;
+        paint();
+        paint();
+        expect(read).toHaveBeenCalledTimes(7);
     });
 
     it('preserves op 53 image requests untouched without calling tile loader or renderer', () => {
