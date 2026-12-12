@@ -196,14 +196,22 @@ function startTouchPinch(event: TouchEvent) {
     endTouchPinch();
     pinch = start;
     const targets = new Set(Array.from(event.touches, (touch) => touch.target));
-    const stops = [...targets].flatMap((target) => [
-        useEventListener(target, 'touchmove', moveTouchPinch, { passive: false }),
-        useEventListener(target, ['touchend', 'touchcancel'], (touchEvent: TouchEvent) => {
-            if (touchEvent.touches.length < 2) {
-                endTouchPinch();
-            }
-        }),
-    ]);
+    const onTouchMove: EventListener = (touchEvent) => moveTouchPinch(touchEvent as TouchEvent);
+    const onTouchEndOrCancel: EventListener = (touchEvent) => {
+        if ((touchEvent as TouchEvent).touches.length < 2) {
+            endTouchPinch();
+        }
+    };
+    const stops = [...targets].map((target) => {
+        target.addEventListener('touchmove', onTouchMove, { passive: false });
+        target.addEventListener('touchend', onTouchEndOrCancel);
+        target.addEventListener('touchcancel', onTouchEndOrCancel);
+        return () => {
+            target.removeEventListener('touchmove', onTouchMove);
+            target.removeEventListener('touchend', onTouchEndOrCancel);
+            target.removeEventListener('touchcancel', onTouchEndOrCancel);
+        };
+    });
     stopFollowingPinch = () => stops.forEach((stop) => stop());
 }
 
@@ -241,64 +249,57 @@ function handleTouchStart(event: TouchEvent) {
         const startY = touch.clientY;
         const startScrollLeft = viewport.scrollLeft;
         const startScrollTop = viewport.scrollTop;
-        const stops = [
-            useEventListener(
-                viewport,
-                'touchmove',
-                (moveEvent: TouchEvent) => {
-                    const current = moveEvent.touches.length === 1 ? moveEvent.touches.item(0) : null;
-                    if (!current || Math.hypot(current.clientX - startX, current.clientY - startY) > DOUBLE_TAP_MAX_DRIFT_PX) {
-                        endSingleTouch();
-                        lastCompletedTap = null;
-                    }
-                },
-                { passive: true },
-            ),
-            useEventListener(
-                viewport,
-                'touchend',
-                (endEvent: TouchEvent) => {
-                    endSingleTouch();
-                    const ended =
-                        endEvent.touches.length === 0 && endEvent.changedTouches.length === 1 ? endEvent.changedTouches.item(0) : null;
-                    if (!ended || isPageMagnified()) {
-                        return;
-                    }
-                    if (
-                        Math.abs(viewport.scrollLeft - startScrollLeft) > DOUBLE_TAP_MAX_DRIFT_PX ||
-                        Math.abs(viewport.scrollTop - startScrollTop) > DOUBLE_TAP_MAX_DRIFT_PX
-                    ) {
-                        lastCompletedTap = null;
-                        return;
-                    }
-                    const now = endEvent.timeStamp;
-                    if (
-                        lastCompletedTap &&
-                        now - lastCompletedTap.timeStamp <= DOUBLE_TAP_MAX_DELAY_MS &&
-                        Math.hypot(ended.clientX - lastCompletedTap.clientX, ended.clientY - lastCompletedTap.clientY) <=
-                            DOUBLE_TAP_MAX_DISTANCE_PX
-                    ) {
-                        lastCompletedTap = null;
-                        if (endEvent.cancelable) {
-                            endEvent.preventDefault();
-                        }
-                        emit('touch-double-tap', {
-                            clientX: ended.clientX,
-                            clientY: ended.clientY,
-                            timeStamp: now,
-                        });
-                        return;
-                    }
-                    lastCompletedTap = { clientX: ended.clientX, clientY: ended.clientY, timeStamp: now };
-                },
-                { passive: false },
-            ),
-            useEventListener(viewport, 'touchcancel', () => {
+        const onTouchMove = (moveEvent: TouchEvent) => {
+            const current = moveEvent.touches.length === 1 ? moveEvent.touches.item(0) : null;
+            if (!current || Math.hypot(current.clientX - startX, current.clientY - startY) > DOUBLE_TAP_MAX_DRIFT_PX) {
                 endSingleTouch();
                 lastCompletedTap = null;
-            }),
-        ];
-        stopFollowingTap = () => stops.forEach((stop) => stop());
+            }
+        };
+        const onTouchEnd = (endEvent: TouchEvent) => {
+            endSingleTouch();
+            const ended = endEvent.touches.length === 0 && endEvent.changedTouches.length === 1 ? endEvent.changedTouches.item(0) : null;
+            if (!ended || isPageMagnified()) {
+                return;
+            }
+            if (
+                Math.abs(viewport.scrollLeft - startScrollLeft) > DOUBLE_TAP_MAX_DRIFT_PX ||
+                Math.abs(viewport.scrollTop - startScrollTop) > DOUBLE_TAP_MAX_DRIFT_PX
+            ) {
+                lastCompletedTap = null;
+                return;
+            }
+            const now = endEvent.timeStamp;
+            if (
+                lastCompletedTap &&
+                now - lastCompletedTap.timeStamp <= DOUBLE_TAP_MAX_DELAY_MS &&
+                Math.hypot(ended.clientX - lastCompletedTap.clientX, ended.clientY - lastCompletedTap.clientY) <= DOUBLE_TAP_MAX_DISTANCE_PX
+            ) {
+                lastCompletedTap = null;
+                if (endEvent.cancelable) {
+                    endEvent.preventDefault();
+                }
+                emit('touch-double-tap', {
+                    clientX: ended.clientX,
+                    clientY: ended.clientY,
+                    timeStamp: now,
+                });
+                return;
+            }
+            lastCompletedTap = { clientX: ended.clientX, clientY: ended.clientY, timeStamp: now };
+        };
+        const onTouchCancel = () => {
+            endSingleTouch();
+            lastCompletedTap = null;
+        };
+        viewport.addEventListener('touchmove', onTouchMove, { passive: true });
+        viewport.addEventListener('touchend', onTouchEnd, { passive: false });
+        viewport.addEventListener('touchcancel', onTouchCancel);
+        stopFollowingTap = () => {
+            viewport.removeEventListener('touchmove', onTouchMove);
+            viewport.removeEventListener('touchend', onTouchEnd);
+            viewport.removeEventListener('touchcancel', onTouchCancel);
+        };
         return;
     }
     lastCompletedTap = null;

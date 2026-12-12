@@ -81,7 +81,8 @@ import PrintCurrentPageIcon from '@app/components/icons/PrintCurrentPageIcon.vue
 import { isReaderPrintCommandDisabled } from '@app/utils/isReaderPrintCommandDisabled';
 import { useRuntimeEnvironment } from '@app/composables/useRuntimeEnvironment';
 import { getReaderCommandMenuIcon } from '@app/utils/readerCommandIcons';
-import { keepMenuFocusWhenItemsChange, keepMovedFocus } from '@app/utils/menuFocus';
+import { useMenuFocusPreservation } from '@app/composables/useMenuFocusPreservation';
+import { keepMovedFocus } from '@app/utils/menuFocus';
 import { useRecentFiles } from '@app/composables/useRecentFiles';
 import {
     dispatchBrowserMenuEvent,
@@ -464,7 +465,7 @@ const menuOpen = computed({
     set: (open: boolean) => emit('update:open', open),
 });
 const isCompactViewport = useMediaQuery('(max-width: 640px)');
-const activeSubmenuTrail = ref<string[]>([]);
+const activeSubmenuTrail = shallowRef<string[]>([]);
 
 watch([menuOpen, isCompactViewport], ([isOpen, isCompact]) => {
     if (!isOpen || !isCompact) {
@@ -569,7 +570,7 @@ const appMenuItems = computed((): TToolbarAppMenuItem[][] => {
         ],
     ];
 });
-keepMenuFocusWhenItemsChange(
+useMenuFocusPreservation(
     () => menuOpen.value,
     () => appMenuItems.value,
     '.app-menu.toolbar-menu-panel',
@@ -910,23 +911,23 @@ function getMenuShortcut(item: unknown) {
 }
 </script>
 
-<style lang="scss">
-.app-menu {
+<style lang="scss" scoped>
+:global(.app-menu) {
     z-index: var(--app-z-menu);
     min-width: min(var(--app-toolbar-app-menu-min-width), var(--app-floating-panel-viewport-width));
 }
 
 @media (width <= 640px) {
-    .app-menu.toolbar-menu-panel {
+    :global(.app-menu.toolbar-menu-panel) {
         inline-size: min(20rem, var(--app-floating-panel-viewport-width));
     }
 
-    .app-menu .app-menu-label {
+    :global(.app-menu .app-menu-label) {
         @include app.truncate-single-line;
     }
 }
 
-.app-menu-submenu-icon {
+:global(.app-menu-submenu-icon) {
     width: var(--app-icon-size-xs);
     height: var(--app-icon-size-xs);
     flex-shrink: 0;
@@ -934,13 +935,11 @@ function getMenuShortcut(item: unknown) {
 }
 
 /* A version's build suffix is a commit hash, which uppercase would misquote. */
-.app-menu-version {
+:global(.app-menu-version) {
     text-transform: none;
     letter-spacing: normal;
 }
-</style>
 
-<style lang="scss" scoped>
 .app-menu-bar {
     display: inline-flex;
     align-items: center;

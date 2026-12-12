@@ -142,8 +142,8 @@ const { t, locale } = useTypedI18n();
 const NOTE_WINDOW_INITIAL_OFFSET_X = 14;
 const NOTE_WINDOW_INITIAL_OFFSET_Y = 72;
 
-const noteInputRef = ref<HTMLTextAreaElement | null>(null);
-const noteWindowRef = ref<HTMLElement | null>(null);
+const noteInputRef = useTemplateRef<HTMLTextAreaElement>('noteInputRef');
+const noteWindowRef = useTemplateRef<HTMLElement>('noteWindowRef');
 const offsetX = ref(NOTE_WINDOW_INITIAL_OFFSET_X);
 const offsetY = ref(NOTE_WINDOW_INITIAL_OFFSET_Y);
 // The displayed size, which a short or narrow pane clamps. The size the reader
@@ -155,11 +155,11 @@ const requestedSize = {
     width: NOTE_WINDOW.DEFAULT_WIDTH,
     height: NOTE_WINDOW.DEFAULT_HEIGHT,
 };
-const dragStartX = ref(0);
-const dragStartY = ref(0);
-const frameStartX = ref(0);
-const frameStartY = ref(0);
-const isDragging = ref(false);
+let dragStartX = 0;
+let dragStartY = 0;
+let frameStartX = 0;
+let frameStartY = 0;
+let isDragging = false;
 let activeDragPointerId: number | null = null;
 // Published on the element because a drag deliberately suspends page
 // following, so a window the reader is moving breaks the anchor delta on
@@ -168,6 +168,7 @@ let activeDragPointerId: number | null = null;
 // the reader is placing the window.
 const userPlacementSequence = ref(0);
 let initialFocusRepairFrame: number | null = null;
+let unmounted = false;
 const dragWindowTarget = shallowRef<Window | undefined>();
 const clipPath = ref<string | undefined>();
 const isPageOffscreen = ref(false);
@@ -231,6 +232,9 @@ const isPaneSizedPresentation = computed(() => width.value < NOTE_WINDOW.MIN_WID
 
 async function focusTextInput() {
     await nextTick();
+    if (unmounted) {
+        return;
+    }
     const input = noteInputRef.value;
     if (!input) {
         return;
@@ -338,7 +342,7 @@ function placeClamped(x: number, y: number, nextWidth: number, nextHeight: numbe
         }
     }
     refreshClipPath();
-    if (!isDragging.value) {
+    if (!isDragging) {
         followPage();
     }
 }
@@ -347,7 +351,7 @@ function placeClamped(x: number, y: number, nextWidth: number, nextHeight: numbe
 // anchor. A visible page keeps the whole note inside the pane; an offscreen
 // page hides the note without discarding its open state or anchor.
 function followPage() {
-    if (isDragging.value) {
+    if (isDragging) {
         return;
     }
     const bounds = paneBounds;
@@ -373,12 +377,12 @@ function followPage() {
 }
 
 function handlePointerMove(event: PointerEvent) {
-    if (!isDragging.value || (activeDragPointerId !== null && event.pointerId !== activeDragPointerId)) {
+    if (!isDragging || (activeDragPointerId !== null && event.pointerId !== activeDragPointerId)) {
         return;
     }
 
-    const nextX = frameStartX.value + (event.clientX - dragStartX.value);
-    const nextY = frameStartY.value + (event.clientY - dragStartY.value);
+    const nextX = frameStartX + (event.clientX - dragStartX);
+    const nextY = frameStartY + (event.clientY - dragStartY);
     userPlacementSequence.value += 1;
     placeClamped(nextX, nextY, width.value, height.value);
     emitPositionUpdate();
@@ -387,7 +391,7 @@ function handlePointerMove(event: PointerEvent) {
 const noteDragMove = createRafCoalescedCallback(handlePointerMove);
 
 function stopDrag(event?: PointerEvent) {
-    if (!isDragging.value) {
+    if (!isDragging) {
         return;
     }
     if (event && activeDragPointerId !== null && event.pointerId !== activeDragPointerId) {
@@ -399,7 +403,7 @@ function stopDrag(event?: PointerEvent) {
     } else {
         noteDragMove.flushPending();
     }
-    isDragging.value = false;
+    isDragging = false;
     activeDragPointerId = null;
     dragWindowTarget.value = undefined;
     followPage();
@@ -416,12 +420,12 @@ function startDrag(event: PointerEvent) {
     event.preventDefault();
     emit('focus');
     userPlacementSequence.value += 1;
-    isDragging.value = true;
+    isDragging = true;
     activeDragPointerId = event.pointerId;
-    dragStartX.value = event.clientX;
-    dragStartY.value = event.clientY;
-    frameStartX.value = offsetX.value;
-    frameStartY.value = offsetY.value;
+    dragStartX = event.clientX;
+    dragStartY = event.clientY;
+    frameStartX = offsetX.value;
+    frameStartY = offsetY.value;
 
     if (typeof window === 'undefined') {
         return;
@@ -478,7 +482,7 @@ useResizeObserver(
     noteWindowRef,
     (entries) => {
         const entry = entries[0];
-        if (!entry || isDragging.value) {
+        if (!entry || isDragging) {
             return;
         }
         const measuredSize = measureObservedWindowSize(entry);
@@ -521,11 +525,15 @@ onMounted(async () => {
     }
     scheduleInitialFocusRepair();
     await focusTextInput();
+    if (unmounted) {
+        return;
+    }
     emit('position-applied');
 });
 watch(getCurrentPosition, () => emit('position-applied'), { flush: 'post' });
 
 onBeforeUnmount(() => {
+    unmounted = true;
     clearInitialFocusRepair();
     stopDrag();
 });
@@ -533,7 +541,7 @@ onBeforeUnmount(() => {
 watch(
     () => position,
     (nextPosition) => {
-        if (isDragging.value) {
+        if (isDragging) {
             return;
         }
         if (syncPosition(nextPosition)) {

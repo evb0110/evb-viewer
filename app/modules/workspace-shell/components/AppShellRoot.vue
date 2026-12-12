@@ -236,8 +236,8 @@
         <AppUpdatesDialog
             :open="updatesDialogOpen"
             :phase="updatesDialog.phase"
-            :title="updatesDialogBindings.updatesDialogTitle"
-            :description="updatesDialogBindings.updatesDialogDescription"
+            :title="updatesDialogBindings.updatesDialogTitle.value"
+            :description="updatesDialogBindings.updatesDialogDescription.value"
             :available="updatesDialog.kind === 'available'"
             :ready="updatesDialog.kind === 'ready'"
             @update:open="handleUpdatesDialogOpenUpdate"
@@ -248,6 +248,16 @@
         />
     </div>
 </template>
+
+<script lang="ts">
+import { defineAsyncComponent } from 'vue';
+
+// User-initiated surfaces load on first open; split policy: warmupDesktopViewerChunks.ts.
+const AgentAssistantPanel = defineAsyncComponent(() =>
+    import('@app/modules/agent-panel/public/component-exports/agentAssistantPanel').then((module) => module.AgentAssistantPanel),
+);
+</script>
+
 <script setup lang="ts">
 import { rememberReadingView } from '@app/modules/workspace-shell/document-sessions/recentReadingView';
 import { useEventListener } from '@vueuse/core';
@@ -319,10 +329,6 @@ import { getHostCapability } from '@app/utils/getHostCapability';
 import { getDocumentWindowCapability } from '@app/utils/platformDocuments';
 traceRendererStartup('index.vue script setup start');
 useDirectOpenAutomationDispatcherShell();
-// User-initiated surfaces load on first open; split policy: warmupDesktopViewerChunks.ts.
-const AgentAssistantPanel = defineAsyncComponent(() =>
-    import('@app/modules/agent-panel/public/component-exports/agentAssistantPanel').then((module) => module.AgentAssistantPanel),
-);
 const editorPanesManager = useEditorPanesManager({
     isTabEmpty: (tabId) => isTabEmpty(tabId) && !startBusyTabIds.value.has(tabId),
 });
@@ -387,7 +393,7 @@ onDeactivated(() => {
 });
 const startPresentationByTabId = ref<Record<string, IStartPresentation>>({});
 // Start tabs running a combine: unmounting one would cancel the run.
-const startBusyTabIds = ref<ReadonlySet<string>>(new Set());
+const startBusyTabIds = shallowRef<ReadonlySet<string>>(new Set());
 const isStartupOpenClaimPending = ref(true);
 const { isBrowserRuntime, isDesktopRuntime } = useRuntimeEnvironment();
 const { browserInstallUrl, dismissBrowserInstallHint, handleBrowserInstallHintClick, showBrowserInstallHint } = useBrowserInstallHint({
@@ -408,7 +414,7 @@ const isWorkspaceLayoutResizing = computed(
 const fullscreenSupported = ref(true);
 let zenModeRequestInFlight = false;
 const workspaceMemoryBudget = useWorkspaceMemoryPressureMonitor();
-const tabActivationOrder = ref<string[]>([]);
+const tabActivationOrder = shallowRef<string[]>([]);
 watch(
     [activeTabId, tabs],
     ([tabId, nextTabs], previous) => {
@@ -754,19 +760,17 @@ const shellScanCleanupTrigger = computed(() =>
     describeScanCleanupTrigger(shellToolbarOcrWorkingCopyPath.value, shellToolbarSnapshot.value.totalPages, t),
 );
 
-const updatesDialogBindings = reactive(
-    useAppShellUpdatesDialog({
-        updatesStatus,
-        updatesDialog,
-        checkForUpdates,
-        updatesDialogVersion,
-        closeUpdatesDialog,
-        deferUpdate,
-        downloadUpdate,
-        skipUpdateVersion,
-        installUpdateNow,
-    }),
-);
+const updatesDialogBindings = useAppShellUpdatesDialog({
+    updatesStatus,
+    updatesDialog,
+    checkForUpdates,
+    updatesDialogVersion,
+    closeUpdatesDialog,
+    deferUpdate,
+    downloadUpdate,
+    skipUpdateVersion,
+    installUpdateNow,
+});
 
 const { handleIncomingTabTransfer, moveTabToNewWindow, moveTabToWindow, mergeWindowInto } = useWindowTabTransfers({
     activePaneId,

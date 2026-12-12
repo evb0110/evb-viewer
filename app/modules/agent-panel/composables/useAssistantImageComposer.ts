@@ -21,7 +21,7 @@ export const useAssistantImageComposer = (options: {
     let imageIngestionQueue: Promise<void> = Promise.resolve();
     const pendingImageIngestions = ref(0);
     const isImageIngestionPending = computed(() => pendingImageIngestions.value > 0);
-    const expandedImage = ref<IExpandedImagePreview | null>(null);
+    const expandedImage = shallowRef<IExpandedImagePreview | null>(null);
     const expandedImageItem = computed(() => {
         const preview = expandedImage.value;
         return preview?.images[preview.index] ?? null;

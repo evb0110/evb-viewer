@@ -3,7 +3,7 @@ import type { IDocumentMutationRevisionOptions, IDocumentsFileCapability, IPdfNa
 import { readBrowserPdfCatalogPart } from '@contracts/browserPdfCatalog';
 import { PDF_PAGE_LABEL_STYLE_VALUES, type IPdfPageLabelRange } from '@contracts/pdfPageLabels';
 import type { IPdfValidationResult } from '@contracts/pdfConformance';
-import { createSessionId, type IRecentFile, type TSessionId } from '@contracts/shared';
+import { createSessionId, type TSessionId } from '@contracts/shared';
 import type { IDocxExportFileCapability } from '@contracts/docxExport';
 import { browserDocumentStore, getBrowserDocumentFileName, isBrowserDocumentRef } from '@app/platform/browserDocumentStore';
 import { syncBrowserWindowTitle } from '@app/platform/browserWindowTabs';
@@ -59,7 +59,6 @@ import {
 import { isBrowserPageOpsWasmFailure, type IBrowserPageOpsWasmFailure } from '@contracts/browserPageOpsWorker';
 import { appendPdfMutationsToStoreFile } from '@app/platform/browser/browserStorePort';
 import { decodeBrowserPdfAnnotationsOutput } from '@app/platform/browser-api/decodeBrowserPdfAnnotationsOutput';
-import { browserSettingsCapability } from '@app/platform/browser-api/browserSettingsCapability';
 import { createBrowserStoreStagedArtifact } from '@app/platform/browser/browserStagedArtifact';
 import { nativePdfSemanticScope } from '@contracts/nativePdfSemanticScope';
 import { parseDocumentRef, requireDocumentRef, type TDocumentRef } from '@contracts/documentRef';
@@ -92,7 +91,8 @@ interface IBrowserNativeMutationLease {
 interface ICreateBrowserDocumentsFileCapabilityOptions {
     clearSearchCaches: (pdfPath?: string) => void | Promise<void>;
 }
-type TCanonicalDocumentsFileCapability = IDocumentsFileCapability & IDocxExportFileCapability;
+// Recent Files belong to the documents facade, which lists them without loading this capability.
+type TCanonicalDocumentsFileCapability = Omit<IDocumentsFileCapability, 'recentFiles'> & IDocxExportFileCapability;
 const DOCX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 function abortErrorFromSignal(signal: AbortSignal) {
@@ -774,48 +774,6 @@ export function createBrowserDocumentsFileCapability(
             return Promise.resolve();
         },
         showItemInFolder: showBrowserDocumentInDownloads,
-        recentFiles: {
-            // An entry whose file or stored copy is gone leaves the list; storage that cannot answer keeps it.
-            async get() {
-                const recentFiles = browserDocumentStore.getRecentFiles();
-                const kept: IRecentFile[] = [];
-                for (const file of recentFiles) {
-                    const stored = await browserDocumentStore.isStored(file.originalPath).catch(() => true);
-                    if (stored) {
-                        kept.push(file);
-                    } else {
-                        await browserDocumentStore.removeRecentFile(file.originalPath);
-                    }
-                }
-                return kept;
-            },
-            async remove(path) {
-                await browserDocumentStore.removeRecentFile(path);
-                await clearSearchCaches(path);
-            },
-            // Gone means its file or stored copy is gone; storage that cannot answer keeps the entry.
-            async removeIfMissing(path) {
-                if (await browserDocumentStore.isStored(path).catch(() => true)) {
-                    return false;
-                }
-                const removed = await browserDocumentStore.removeRecentFile(path);
-                await clearSearchCaches(path);
-                return removed;
-            },
-            async clear() {
-                await browserDocumentStore.clearRecentFiles();
-                await clearSearchCaches();
-            },
-            async readingView(workingCopy) {
-                return (await browserSettingsCapability.get()).rememberDocumentView
-                    ? browserDocumentStore.readRecentReadingView(workingCopy)
-                    : null;
-            },
-            async rememberReadingView(workingCopy, view) {
-                await browserDocumentStore.rememberRecentReadingView(workingCopy, view);
-                return undefined;
-            },
-        },
         getPathForFile(file) {
             return browserDocumentStore.getRefForFile(file);
         },

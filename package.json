@@ -44,9 +44,9 @@
     "typecheck:clean": "node scripts/run-nuxt-typecheck.mjs --cold --all",
     "format": "prettier --write \"**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx,vue,css,scss,json,jsonc}\"",
     "format:check": "prettier --check --cache --cache-location .devkit/cache/prettier --cache-strategy content \"**/*.{js,cjs,mjs,jsx,ts,cts,mts,tsx,vue,css,scss,json,jsonc}\"",
-    "lint": "oxlint app electron packages scripts server tests landing vitest.config.ts vitest.shared.config.ts oxlint-plugin-invariants.mjs .dependency-cruiser.cjs nuxt.config.ts --deny-warnings --report-unused-disable-directives && pnpm run check:architecture && stylelint 'app/**/*.{vue,scss,css}' --cache --cache-location .devkit/cache/stylelint --cache-strategy content",
-    "lint:clean": "oxlint app electron packages scripts server tests landing vitest.config.ts vitest.shared.config.ts oxlint-plugin-invariants.mjs .dependency-cruiser.cjs nuxt.config.ts --deny-warnings --report-unused-disable-directives && pnpm run check:architecture && stylelint 'app/**/*.{vue,scss,css}' --no-cache",
-    "lint:fix": "oxlint app electron packages scripts server tests landing vitest.config.ts vitest.shared.config.ts oxlint-plugin-invariants.mjs .dependency-cruiser.cjs nuxt.config.ts --deny-warnings --report-unused-disable-directives --fix && pnpm run check:architecture && stylelint 'app/**/*.{vue,scss,css}' --fix && pnpm run format",
+    "lint": "oxlint app electron packages scripts server tests landing vitest.config.ts vitest.shared.config.ts oxlint-plugin-invariants.mjs .dependency-cruiser.cjs nuxt.config.ts --deny-warnings --report-unused-disable-directives && pnpm run check:architecture && stylelint 'app/**/*.{vue,scss,css}' 'landing/app/**/*.{vue,scss,css}' --cache --cache-location .devkit/cache/stylelint --cache-strategy content",
+    "lint:clean": "oxlint app electron packages scripts server tests landing vitest.config.ts vitest.shared.config.ts oxlint-plugin-invariants.mjs .dependency-cruiser.cjs nuxt.config.ts --deny-warnings --report-unused-disable-directives && pnpm run check:architecture && stylelint 'app/**/*.{vue,scss,css}' 'landing/app/**/*.{vue,scss,css}' --no-cache",
+    "lint:fix": "oxlint app electron packages scripts server tests landing vitest.config.ts vitest.shared.config.ts oxlint-plugin-invariants.mjs .dependency-cruiser.cjs nuxt.config.ts --deny-warnings --report-unused-disable-directives --fix && pnpm run check:architecture && stylelint 'app/**/*.{vue,scss,css}' 'landing/app/**/*.{vue,scss,css}' --fix && pnpm run format",
     "lint:all": "pnpm run lint",
     "fallow": "fallow dead-code",
     "fallow:all": "pnpm run fallow && pnpm run fallow:dupes",
@@ -102,7 +102,7 @@
   },
   "lint-staged": {
     "*.{ts,tsx,mts,cts,js,jsx,mjs,cjs,vue}": "oxlint --fix --deny-warnings --report-unused-disable-directives",
-    "app/**/*.{vue,scss,css}": "stylelint --fix",
+    "{app,landing/app}/**/*.{vue,scss,css}": "stylelint --fix",
     "*.{js,cjs,mjs,jsx,ts,cts,mts,tsx,vue,css,scss,json,jsonc}": "prettier --write"
   },
   "dependencies": {

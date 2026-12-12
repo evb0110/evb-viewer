@@ -47,7 +47,7 @@ const {
 }>();
 
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>();
-const group = ref<HTMLElement | null>(null);
+const group = useTemplateRef<HTMLElement>('group');
 const hasSelectedItem = computed(() => items.some((item) => item.value === modelValue));
 
 function select(value: string) {

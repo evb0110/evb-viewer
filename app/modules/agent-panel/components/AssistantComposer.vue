@@ -151,7 +151,7 @@ function handleKeydown(event: KeyboardEvent) {
 function focus() {
     input.value?.focus({ preventScroll: true });
 }
-const picker = ref<{ open: () => void } | null>(null);
+const picker = useTemplateRef<{ open: () => void }>('picker');
 onMounted(() => {
     if (hasDocument) {
         focus();
@@ -159,12 +159,12 @@ onMounted(() => {
 });
 watch(
     () => [hasDocument, images.length] as const,
-    async ([available, count], [wasAvailable, previousCount]) => {
+    ([available, count], [wasAvailable, previousCount]) => {
         if ((!wasAvailable && available) || count > previousCount) {
-            await nextTick();
             focus();
         }
     },
+    { flush: 'post' },
 );
 defineExpose({
     focus,

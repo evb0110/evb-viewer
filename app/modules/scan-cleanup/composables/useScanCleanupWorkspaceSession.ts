@@ -229,15 +229,22 @@ export const useScanCleanupWorkspaceSession = (options: IUseScanCleanupWorkspace
     // run can start instead of misreporting its deliberate cancellation as
     // missing evidence. If an ordinary hidden tab returns while cancellation
     // is crossing the bridge, resume only after that old job has settled.
+    let deactivationGeneration = 0;
+    let disposed = false;
+    onScopeDispose(() => {
+        disposed = true;
+        deactivationGeneration += 1;
+    });
     watch(options.active, (active) => {
         if (active || run.waitingForDetection.value) {
             return;
         }
+        const generation = ++deactivationGeneration;
         void detection
             .cancelAndWaitForTerminal()
             .catch(() => undefined)
             .then(() => {
-                if (options.active()) {
+                if (!disposed && generation === deactivationGeneration && options.active()) {
                     void detection.maybeAutoDetect();
                 }
             });

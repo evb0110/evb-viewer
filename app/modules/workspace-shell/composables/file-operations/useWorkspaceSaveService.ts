@@ -1283,7 +1283,7 @@ export const useWorkspaceSaveService = (deps: IWorkspaceSaveDependencies) => {
         handleRepairSave: save.bind(null, { kind: 'repair' }),
         handleOptimizePdfForInteraction: async (onCommitted?: TDocumentCommitReceipt) =>
             (!canSave.value || (await saveIfDirty())) && save({ kind: 'optimize' }, onCommitted),
-        optimizeCandidateEditGeneration: readonly(editGeneration),
+        optimizeCandidateEditGeneration: shallowReadonly(editGeneration),
         optimizeDraftSource,
         capturePdfOptimizeDraftSample,
         isOptimizedPdfCandidateCurrent,

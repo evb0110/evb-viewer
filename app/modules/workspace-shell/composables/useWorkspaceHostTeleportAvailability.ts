@@ -1,4 +1,4 @@
-import { useMutationObserver, useTimeoutFn } from '@vueuse/core';
+import { useTimeoutFn } from '@vueuse/core';
 
 interface IWorkspaceHostTeleportAvailability {
     toolbarHostId: string;
@@ -8,11 +8,11 @@ interface IWorkspaceHostTeleportAvailability {
 export const useWorkspaceHostTeleportAvailability = (options: IWorkspaceHostTeleportAvailability) => {
     const canTeleportToolbar = ref(false);
     const canTeleportStatus = ref(false);
-    let stopHostObserver: (() => void) | null = null;
+    let hostObserver: MutationObserver | null = null;
 
     function stopObservation() {
-        stopHostObserver?.();
-        stopHostObserver = null;
+        hostObserver?.disconnect();
+        hostObserver = null;
         stopObserverTimeout();
     }
 
@@ -31,17 +31,23 @@ export const useWorkspaceHostTeleportAvailability = (options: IWorkspaceHostTele
 
     onMounted(() => {
         refreshTeleportHosts();
-        if (!canTeleportToolbar.value || !canTeleportStatus.value) {
-            stopHostObserver = useMutationObserver(document.documentElement, refreshTeleportHosts, {
+        if (
+            (!canTeleportToolbar.value || !canTeleportStatus.value) &&
+            typeof MutationObserver !== 'undefined' &&
+            typeof document !== 'undefined' &&
+            document.documentElement
+        ) {
+            hostObserver = new MutationObserver(refreshTeleportHosts);
+            hostObserver.observe(document.documentElement, {
                 childList: true,
                 subtree: true,
-            }).stop;
+            });
             startObserverTimeout();
         }
         void nextTick(refreshTeleportHosts);
     });
 
-    onBeforeUnmount(stopObservation);
+    onScopeDispose(stopObservation);
 
     return {
         canTeleportStatus,

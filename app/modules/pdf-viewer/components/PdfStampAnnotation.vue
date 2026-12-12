@@ -57,14 +57,22 @@ async function resolveImage(targetEntity: IPlacedImageEntity) {
 }
 
 watch(
-    () => entity.image,
+    [
+        () => entity.pageIndex,
+        () => ('kind' in entity.image ? entity.image.kind : null),
+        () => ('kind' in entity.image ? entity.image.mimeType : null),
+        () => ('kind' in entity.image ? entity.image.dataBase64 : null),
+        () => ('kind' in entity.image ? entity.image.width : null),
+        () => ('kind' in entity.image ? entity.image.height : null),
+        () => ('objectNumber' in entity.image ? entity.image.objectNumber : null),
+        () => ('generationNumber' in entity.image ? entity.image.generationNumber : null),
+        () => entity.image.byteLength,
+        () => entity.image.sha256,
+    ],
     () => {
         void resolveImage(entity);
     },
-    {
-        immediate: true,
-        deep: true,
-    },
+    { immediate: true },
 );
 
 onBeforeUnmount(() => {

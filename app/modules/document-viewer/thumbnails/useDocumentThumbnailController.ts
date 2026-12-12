@@ -882,8 +882,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
 
     watch(
         [() => virtualItems.value.map((item) => item.pageNumber).join(','), options.itemMetricsKey],
-        async () => {
-            await nextTick();
+        () => {
             if (hasMeasuredRenderedItem && measuredItemMetricsKey === options.itemMetricsKey.value) {
                 readCurrentAnchor();
                 return;
@@ -896,7 +895,11 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
 
     watch(
         options.source,
-        async (source, previous) => {
+        async (source, previous, onCleanup) => {
+            let cancelled = false;
+            onCleanup(() => {
+                cancelled = true;
+            });
             measureSlotShape(source);
             const previousPageAt = previous?.sourcePageAt;
             const nextPageAt = source?.sourcePageAt;
@@ -953,8 +956,14 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
             lastObservedScrollTop = 0;
             layoutRevision.value += 1;
             await nextTick();
+            if (cancelled || !mounted) {
+                return;
+            }
             measureViewport();
             await (keptAnchor ? place({ anchor: keptAnchor }, 'thumbnail-source') : revealPage(options.currentPage.value, { force: true }));
+            if (cancelled || !mounted) {
+                return;
+            }
             readCurrentAnchor();
             scheduleRefresh();
         },
@@ -978,15 +987,29 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         }
         scheduleRefresh();
     });
-    watch(options.currentPage, async () => {
+    watch(options.currentPage, async (_page, _previous, onCleanup) => {
+        let cancelled = false;
+        onCleanup(() => {
+            cancelled = true;
+        });
         setActiveScrollSegmentForPage(options.currentPage.value);
         await nextTick();
+        if (cancelled || !mounted) {
+            return;
+        }
         await revealPage(options.currentPage.value);
+        if (cancelled || !mounted) {
+            return;
+        }
         readCurrentAnchor();
         viewportRevision.value += 1;
         scheduleRefresh();
     });
-    watch(options.isActive, async (active) => {
+    watch(options.isActive, async (active, _previous, onCleanup) => {
+        let cancelled = false;
+        onCleanup(() => {
+            cancelled = true;
+        });
         if (!active) {
             slotShapeRequest?.abort();
             slotShapeRequest = null;
@@ -1008,8 +1031,14 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
             measureSlotShape(deferredSlotShapeSource);
         }
         await nextTick();
+        if (cancelled || !mounted) {
+            return;
+        }
         measureViewport();
         await revealPage(options.currentPage.value, { force: true });
+        if (cancelled || !mounted) {
+            return;
+        }
         readCurrentAnchor();
         viewportRevision.value += 1;
         scheduleRefresh();
@@ -1051,7 +1080,7 @@ export const useDocumentThumbnailController = (options: IUseDocumentThumbnailCon
         { immediate: true },
     );
 
-    useEventListener(window, 'resize', scheduleRefresh);
+    useEventListener('resize', scheduleRefresh);
     const unsubscribeWheelScrollSequence = getHostCapability().onWheelScrollSequenceChange((boundary) => {
         viewportWritePort.observeWheelScrollSequence(boundary);
     });

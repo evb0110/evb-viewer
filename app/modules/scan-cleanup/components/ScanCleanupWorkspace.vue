@@ -320,11 +320,15 @@ useResizeObserver(workspaceSurface, (entries) => {
     }
 });
 // A hidden tab measures zero; the panels then keep their last real bounds.
-watchEffect(() => {
-    if (workspaceWidth.value > 0) {
-        setPageListContainerWidth(resolveScanCleanupPageListContainerWidth(workspaceWidth.value, settingsPresentedWidth.value));
-    }
-});
+watch(
+    [workspaceWidth, settingsPresentedWidth],
+    ([width, settingsWidth]) => {
+        if (width > 0) {
+            setPageListContainerWidth(resolveScanCleanupPageListContainerWidth(width, settingsWidth));
+        }
+    },
+    { immediate: true },
+);
 const {
     sourcePath,
     currentPage = 1,
@@ -365,11 +369,11 @@ onMounted(() => emit('ready'));
 // not: toolbar ownership is the shell's existing signal that this workspace is
 // the visible tab.
 const workspaceActive = computed(() => sourcePath !== null && toolbarActive);
-const previewPane = ref<{
+const previewPane = useTemplateRef<{
     scheduleDetailRequest: () => void;
     focusContentBox: (half: TScanCleanupOutputHalf) => Promise<void>;
-} | null>(null);
-const thumbnailRail = ref<{ showNeedsReview: () => void } | null>(null);
+}>('previewPane');
+const thumbnailRail = useTemplateRef<{ showNeedsReview: () => void }>('thumbnailRail');
 const workspaceSession = useScanCleanupWorkspaceSession({
     // Losing the source ends the session: detection and preview cancel instead
     // of queueing IPC against a working copy the main process has already
@@ -640,7 +644,7 @@ function keyboardOwnedByControl(event: KeyboardEvent) {
         return owner !== null && owner.closest('[data-compare-hold-allowed]') === null;
     });
 }
-useEventListener(window, 'keydown', (event: KeyboardEvent) => {
+useEventListener('keydown', (event: KeyboardEvent) => {
     if (
         compareOriginalAvailable.value &&
         event.code === 'KeyC' &&
@@ -654,12 +658,12 @@ useEventListener(window, 'keydown', (event: KeyboardEvent) => {
     }
 });
 // Release ends the hold even after focus or modifiers changed mid-press.
-useEventListener(window, 'keyup', (event: KeyboardEvent) => {
+useEventListener('keyup', (event: KeyboardEvent) => {
     if (event.code === 'KeyC') {
         compareOriginalHeld.value = false;
     }
 });
-useEventListener(window, 'blur', () => {
+useEventListener('blur', () => {
     compareOriginalHeld.value = false;
 });
 watch(compareOriginalAvailable, (available) => {
@@ -1130,7 +1134,7 @@ whenever(isRunning, () => {
 });
 </script>
 
-<style>
+<style scoped>
 .scan-cleanup-surface {
     grid-area: 1 / 1;
     display: flex;
@@ -1211,7 +1215,7 @@ whenever(isRunning, () => {
     min-height: 0;
 }
 
-.scan-thumbnail-rail {
+:deep(.scan-thumbnail-rail) {
     min-width: 0;
     flex: 1;
 }

@@ -73,19 +73,22 @@ const passwordInput = useTemplateRef<{ inputRef: HTMLInputElement | null }>('pas
 
 // Clear the field on visibility changes and after a failed password check
 // finishes while the dialog stays open (also returning focus).
-watch([open, checking], async ([isOpen, isChecking], [wasOpen, wasChecking]) => {
-    const checkEndedWhileOpen = wasChecking && !isChecking && isOpen;
-    if (isOpen !== wasOpen || checkEndedWhileOpen) {
-        password.value = '';
-    }
-    if (!checkEndedWhileOpen) {
-        return;
-    }
-    await nextTick();
-    if (open.value && !checking.value) {
-        passwordInput.value?.inputRef?.focus();
-    }
-});
+watch(
+    [open, checking],
+    ([isOpen, isChecking], [wasOpen, wasChecking]) => {
+        const checkEndedWhileOpen = wasChecking && !isChecking && isOpen;
+        if (isOpen !== wasOpen || checkEndedWhileOpen) {
+            password.value = '';
+        }
+        if (!checkEndedWhileOpen) {
+            return;
+        }
+        if (open.value && !checking.value) {
+            passwordInput.value?.inputRef?.focus();
+        }
+    },
+    { flush: 'post' },
+);
 
 function handleOpenUpdate(open: boolean) {
     if (!open) {

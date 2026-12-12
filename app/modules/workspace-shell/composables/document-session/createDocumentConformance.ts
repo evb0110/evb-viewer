@@ -277,6 +277,7 @@ export function createDocumentConformance(
     }
 
     return {
+        cancelScheduledConformanceAnalysis,
         clearPdfConformanceProfile,
         deferPdfConformanceProfile,
         notifyPdfInitialVisualReady,

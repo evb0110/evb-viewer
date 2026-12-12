@@ -118,8 +118,8 @@ const { instances, selection } = defineProps<{
 const emit = defineEmits<{ select: [selection: IAssistantSelection] }>();
 const { t } = useTypedI18n();
 const open = ref(false);
-const content = ref<InstanceType<typeof AssistantModelPickerContent> | null>(null);
-const effortColumn = ref<InstanceType<typeof AssistantModelEffortColumn> | null>(null);
+const content = useTemplateRef<InstanceType<typeof AssistantModelPickerContent>>('content');
+const effortColumn = useTemplateRef<InstanceType<typeof AssistantModelEffortColumn>>('effortColumn');
 const selectedInstance = computed(() => instances.find((instance) => instance.id === selection?.instanceId));
 const selectedModel = computed(() => selectedInstance.value?.models.find((model) => model.id === selection?.model));
 const supportsFast = computed(
@@ -149,6 +149,15 @@ const triggerDetail = computed(() =>
         .join(' · '),
 );
 
+let focusEffortFrame: number | null = null;
+
+function cancelFocusEffortFrame() {
+    if (focusEffortFrame !== null) {
+        cancelAnimationFrame(focusEffortFrame);
+        focusEffortFrame = null;
+    }
+}
+
 // Picking a model keeps the picker open and moves to its levels, as in T3 Code's docked picker.
 function pickModel(instanceId: string, model: string) {
     const nextSelection = resolveAssistantSelection(
@@ -165,8 +174,14 @@ function pickModel(instanceId: string, model: string) {
         return;
     }
     emit('select', nextSelection);
-    requestAnimationFrame(() => effortColumn.value?.focusLevel());
+    cancelFocusEffortFrame();
+    focusEffortFrame = requestAnimationFrame(() => {
+        focusEffortFrame = null;
+        effortColumn.value?.focusLevel();
+    });
 }
+
+onBeforeUnmount(cancelFocusEffortFrame);
 
 function pickEffort(effort: string) {
     if (selection) {
@@ -177,7 +192,7 @@ function pickEffort(effort: string) {
     }
 }
 
-const speedControl = ref<HTMLElement | null>(null);
+const speedControl = useTemplateRef<HTMLElement>('speedControl');
 const currentSpeed = computed(() => selection?.speedMode ?? 'standard');
 
 // One tab stop; the arrow keys move between and select the speeds.

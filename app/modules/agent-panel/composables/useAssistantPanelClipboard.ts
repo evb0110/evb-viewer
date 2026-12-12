@@ -6,7 +6,7 @@ import { defaultDocument, tryOnScopeDispose, useClipboard, useTimeoutFn } from '
 
 export const useAssistantPanelClipboard = (options: { t: TTranslateFn }) => {
     const copiedMessageId = ref<string | null>(null);
-    const panelRef = ref<HTMLElement | null>(null);
+    const panelRef = shallowRef<HTMLElement | null>(null);
     const { reportRuntimeError } = useRuntimeErrorReports();
     const { copy } = useClipboard();
     const copiedReset = useTimeoutFn(
@@ -77,12 +77,17 @@ export const useAssistantPanelClipboard = (options: { t: TTranslateFn }) => {
         event.stopPropagation();
         void copyText(text, 'Failed to copy selected assistant text');
     };
+    let disposed = false;
+    tryOnScopeDispose(() => {
+        disposed = true;
+    });
+
     const handleCopyMessageText = (messageId: string, text: string) => {
         if (text.trim().length === 0) {
             return;
         }
         void (async () => {
-            if (!(await copyText(text, 'Failed to copy assistant message text'))) {
+            if (!(await copyText(text, 'Failed to copy assistant message text')) || disposed) {
                 return;
             }
             copiedReset.stop();
@@ -91,7 +96,6 @@ export const useAssistantPanelClipboard = (options: { t: TTranslateFn }) => {
         })();
     };
 
-    tryOnScopeDispose(copiedReset.stop);
     return {
         handleAssistantCopyShortcut,
         handleCopyMessageText,
