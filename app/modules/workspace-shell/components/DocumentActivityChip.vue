@@ -31,7 +31,12 @@
                 size="xs"
                 tone="muted"
             />
-            <span class="document-activity-label">{{ activity.label }}</span>
+            <span
+                class="document-activity-label"
+                :class="{'document-activity-label-only': !activity.detail}"
+            >
+                {{ activity.label }}
+            </span>
             <AppTooltip
                 :text="activity.detail ?? ''"
                 :delay-duration="600"
@@ -285,12 +290,16 @@ watch(
     text-overflow: ellipsis;
 }
 
+.document-activity-label-only {
+    grid-row: 1 / -1;
+    align-self: center;
+}
+
 .document-activity-detail {
     display: block;
     grid-area: detail;
     align-self: start;
     min-inline-size: 0;
-    min-block-size: 1lh;
     overflow: hidden;
     color: var(--ui-text-muted);
     font-size: var(--app-activity-detail-font-size);
