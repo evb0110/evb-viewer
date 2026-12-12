@@ -9,7 +9,6 @@ import {
     readDownloadBytes,
     readRecoveries,
     lifecycle,
-    settleActiveOpen,
     waitForOpenFileReady,
     collectConsoleProblems,
 } from './documentLifecycleTestHelpers';
@@ -24,7 +23,7 @@ describe('browser document lifecycle UI', () => {
                 mimeType: 'application/pdf',
                 buffer: freeTextAppearanceFixture(),
             });
-            await settleActiveOpen(page);
+            const original = await page.evaluate(() => window.__evbTestApi!.waitForAutomationEvent('first-page-rendered'));
             await page.getByRole('button', { name: 'Toggle Sidebar', exact: true }).click();
             await page.getByRole('tab', { name: /Annotations/u }).click();
             await page.locator('.notes-panel [data-tool="select"]').click();
@@ -36,17 +35,17 @@ describe('browser document lifecycle UI', () => {
             await editor.press('ControlOrMeta+Enter');
             await editor.waitFor({ state: 'hidden' });
 
-            const download = page.waitForEvent('download');
             await page.getByRole('button', { name: 'Save options', exact: true }).click();
-            await page.getByRole('menuitem', { name: /^Save As/u }).click();
-            const saved = await PDFDocument.load(await readDownloadBytes(await download));
-            const annotation = saved.getPage(0).node.lookup(PDFName.of('Annots'), PDFArray).lookup(0, PDFDict);
-            expect(annotation.lookupMaybe(PDFName.of('Contents'), PDFString, PDFHexString)?.decodeText()).toBe(replacement);
-
-            await settleActiveOpen(page);
-            // A resize or reopen can repair a bad first paint. Sample the current PDF raster directly.
-            const canvas = page.locator('.page_container--rendered[data-page-raster="current"] .page_canvas__render-layer canvas');
-            const ink = await canvas.evaluate((node: HTMLCanvasElement) => {
+            // Observe the first frame before triggering Save As. The download can finish
+            // while the original canvas is still current, then that canvas is disposed.
+            const firstSavedPaint = page.evaluate(async (originalPath) => {
+                await window.__evbTestApi!.waitForAutomationEvent('first-page-rendered', ({ detail }) => detail.path !== originalPath);
+                const node = document.querySelector<HTMLCanvasElement>(
+                    '.page_container--rendered[data-page-raster="current"] .page_canvas__render-layer canvas',
+                );
+                if (!node) {
+                    throw new Error('The saved PDF did not present a current page canvas');
+                }
                 // Inset the annotation's [100, 600, 400, 640] rectangle on its 600 by 800 pt page.
                 const x = node.width / 600;
                 const y = node.height / 800;
@@ -61,7 +60,16 @@ describe('browser document lifecycle UI', () => {
                     }
                 }
                 return { black, white, pixels: data.length / 4 };
-            });
+            }, original.detail.path);
+            const [ink, download] = await Promise.all([
+                firstSavedPaint,
+                page.waitForEvent('download'),
+                page.getByRole('menuitem', { name: /^Save As/u }).click(),
+            ]);
+            const saved = await PDFDocument.load(await readDownloadBytes(download));
+            const annotation = saved.getPage(0).node.lookup(PDFName.of('Annots'), PDFArray).lookup(0, PDFDict);
+            expect(annotation.lookupMaybe(PDFName.of('Contents'), PDFString, PDFHexString)?.decodeText()).toBe(replacement);
+
             expect(ink.black).toBeGreaterThan(ink.pixels * 0.8);
             expect(ink.white).toBeGreaterThan(20);
             expect(problems).toEqual([]);
