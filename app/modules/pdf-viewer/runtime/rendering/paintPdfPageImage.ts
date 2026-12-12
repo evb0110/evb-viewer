@@ -1,4 +1,4 @@
-import type {TPdfPageImageCommand} from '@contracts/pdfPageDisplayList';
+import type { TPdfPageImageCommand } from '@contracts/pdfPageDisplayList';
 
 type TImage = ImageBitmap | OffscreenCanvas;
 type TCanvas2DContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
@@ -41,7 +41,7 @@ function downsample(original: TImage, matrix: DOMMatrix) {
     return image;
 }
 
-function shouldSmooth({a, b, c, d}: DOMMatrix) {
+function shouldSmooth({ a, b, c, d }: DOMMatrix) {
     // The maximum singular value includes shear and non-uniform scaling.
     const x = a * a + b * b;
     const y = c * c + d * d;
@@ -52,7 +52,7 @@ function shouldSmooth({a, b, c, d}: DOMMatrix) {
 // Round shared edges in device pixels for axis-aligned tiles, including
 // quarter turns and reflections. Keep arbitrary rotations in image space.
 function draw(ctx: TCanvas2DContext, image: TImage, width: number, height: number, matrix: DOMMatrix) {
-    const {a, b, c, d, e, f} = matrix;
+    const { a, b, c, d, e, f } = matrix;
     if ((b === 0 && c === 0) || (a === 0 && d === 0)) {
         const left = Math.round(e - height * c);
         const top = Math.round(f - height * d);
@@ -66,7 +66,7 @@ function draw(ctx: TCanvas2DContext, image: TImage, width: number, height: numbe
 }
 
 export function paintPdfPageImage(ctx: TCanvas2DContext, item: TPdfPageImageCommand, bitmap: ImageBitmap) {
-    const {width, height} = item;
+    const { width, height } = item;
     let reduced: TImage | undefined;
     let tinted: OffscreenCanvas | undefined;
     ctx.save();

@@ -1,4 +1,4 @@
-import type {IPdfDocument} from '@app/types/pdfDocument';
+import type { IPdfDocument } from '@app/types/pdfDocument';
 
 /**
  * Decoded display-list images shared by every view of an open document, so a
@@ -74,7 +74,7 @@ function resolveDocumentImages(document: IPdfDocument, teardown: AbortSignal | u
     if (current?.teardown === teardown) {
         return current;
     }
-    const images: IDocumentImages = {teardown, entries: new Map()};
+    const images: IDocumentImages = { teardown, entries: new Map() };
     documents.set(document, images);
     teardown.addEventListener(
         'abort',
@@ -86,7 +86,7 @@ function resolveDocumentImages(document: IPdfDocument, teardown: AbortSignal | u
                 documents.delete(document);
             }
         },
-        {once: true},
+        { once: true },
     );
     return images;
 }
@@ -114,7 +114,7 @@ export function storePdfPageImage(document: IPdfDocument, teardown: AbortSignal 
         return lease(existing);
     }
     const cached = owner !== null && bytes <= PDF_PAGE_IMAGE_CACHE_BYTES;
-    const entry: IEntry = {key, bitmap, bytes, owner, leases: 0, cached};
+    const entry: IEntry = { key, bitmap, bytes, owner, leases: 0, cached };
     if (cached) {
         for (const oldest of lru) {
             if (cachedBytes + bytes <= PDF_PAGE_IMAGE_CACHE_BYTES) {

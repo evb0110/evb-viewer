@@ -1,15 +1,15 @@
-import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {join, resolve} from 'node:path';
-import {build} from 'esbuild';
-import {afterAll, beforeAll, describe, expect, it} from 'vitest';
-import {closeChromiumBrowser, connectOrLaunchChromium} from './browserIntegrationChromium';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { build } from 'esbuild';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { closeChromiumBrowser, connectOrLaunchChromium } from './browserIntegrationChromium';
 
 const BROWSER_TEST_TIMEOUT_MS = 120_000;
 
 let temporaryDirectory = '';
 
 beforeAll(async () => {
-    await mkdir(join(process.cwd(), '.devkit'), {recursive: true});
+    await mkdir(join(process.cwd(), '.devkit'), { recursive: true });
     temporaryDirectory = await mkdtemp(join(process.cwd(), '.devkit/viewer-invariants-'));
 });
 
@@ -103,7 +103,7 @@ describe('continuous DjVu navigation in Chromium', () => {
                     {
                         name: 'controlled-djvu-preview',
                         setup(builder) {
-                            builder.onResolve({filter: /^@app\/platform\/browser-api\/public$/}, () => ({
+                            builder.onResolve({ filter: /^@app\/platform\/browser-api\/public$/ }, () => ({
                                 path: 'preview',
                                 namespace: 'long-djvu',
                             }));
@@ -133,7 +133,7 @@ describe('continuous DjVu navigation in Chromium', () => {
                 ],
             });
             const evidenceDirectory = resolve(process.cwd(), '.devkit/b03-long-djvu');
-            await mkdir(evidenceDirectory, {recursive: true});
+            await mkdir(evidenceDirectory, { recursive: true });
             const observations: unknown[] = [];
             const browser = await connectOrLaunchChromium();
             try {
@@ -142,7 +142,7 @@ describe('continuous DjVu navigation in Chromium', () => {
                         width: 1000,
                         height: 800,
                     },
-                    recordVideo: {dir: evidenceDirectory},
+                    recordVideo: { dir: evidenceDirectory },
                 });
                 const errors: string[] = [];
                 page.on('console', (message) => {
@@ -158,15 +158,15 @@ describe('continuous DjVu navigation in Chromium', () => {
                     }),
                 );
                 await page.goto('http://long-djvu.test/');
-                await page.addScriptTag({path: longSurfaceBundle});
+                await page.addScriptTag({ path: longSurfaceBundle });
 
                 await page.locator('[data-page-number="1"] img').waitFor({
                     state: 'visible',
                     timeout: 10000,
                 });
                 await expect.poll(() => page.locator('#indicator').getAttribute('data-lifecycle')).toBe('ready');
-                await page.getByRole('textbox', {name: 'Page'}).fill('5010');
-                await page.getByRole('textbox', {name: 'Page'}).press('Enter');
+                await page.getByRole('textbox', { name: 'Page' }).fill('5010');
+                await page.getByRole('textbox', { name: 'Page' }).press('Enter');
                 const read = () =>
                     page.evaluate(() => {
                         const viewport = document.querySelector<HTMLElement>('#viewport')!;
@@ -201,7 +201,7 @@ describe('continuous DjVu navigation in Chromium', () => {
                 expect(aligned.lastHeight).toBe(8000);
                 expect(aligned.previousTop).toBe(-8000);
                 expect(aligned.physicalHeight).toBeLessThan(8_400_000);
-                await page.screenshot({path: join(evidenceDirectory, 'last-page.png')});
+                await page.screenshot({ path: join(evidenceDirectory, 'last-page.png') });
                 await page.locator('#viewport').hover();
                 await page.mouse.wheel(0, 1200);
                 await expect.poll(async () => (await read()).lastTop).toBe(-1180);
@@ -242,8 +242,8 @@ describe('continuous DjVu navigation in Chromium', () => {
                     ...(await read()),
                 });
                 // Crossing a physical segment end keeps document-space movement.
-                await page.getByRole('textbox', {name: 'Page'}).fill('1');
-                await page.getByRole('textbox', {name: 'Page'}).press('Enter');
+                await page.getByRole('textbox', { name: 'Page' }).fill('1');
+                await page.getByRole('textbox', { name: 'Page' }).press('Enter');
                 await expect
                     .poll(async () =>
                         page
@@ -254,8 +254,8 @@ describe('continuous DjVu navigation in Chromium', () => {
                             ),
                     )
                     .toBe(20);
-                await page.getByRole('textbox', {name: 'Page'}).fill('1046');
-                await page.getByRole('textbox', {name: 'Page'}).press('Enter');
+                await page.getByRole('textbox', { name: 'Page' }).fill('1046');
+                await page.getByRole('textbox', { name: 'Page' }).press('Enter');
                 await expect
                     .poll(async () =>
                         page
@@ -361,21 +361,21 @@ describe('stencil mask painting in Chromium', () => {
             try {
                 const page = await browser.newPage();
                 await page.route('http://stencil-mask.test/', (route) =>
-                    route.fulfill({contentType: 'text/html', body: '<!doctype html>'}),
+                    route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }),
                 );
                 await page.goto('http://stencil-mask.test/');
-                await page.addScriptTag({path: bundle});
+                await page.addScriptTag({ path: bundle });
                 // Rail thumbnail, fit width and 100% on a 2x display.
                 const results = await page.evaluate(
                     (scales) =>
                         (
                             Reflect.get(globalThis, 'compareStencilMask') as (
                                 scales: number[],
-                            ) => Promise<{scale: number; maxDiff: number; inked: number}[]>
+                            ) => Promise<{ scale: number; maxDiff: number; inked: number }[]>
                         )(scales),
                     [0.4, 1.5, 2.67],
                 );
-                for (const {maxDiff, inked} of results) {
+                for (const { maxDiff, inked } of results) {
                     expect(inked).toBeGreaterThan(1000);
                     // 8-bit premultiplied alpha rounds the two orders differently.
                     expect(maxDiff).toBeLessThanOrEqual(2);

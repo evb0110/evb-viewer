@@ -1,28 +1,31 @@
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
-import {requireDocumentRef} from '@contracts/documentRef';
-import {requireDocumentRevisionToken} from '@contracts/documentRevision';
-import type {TPdfPageDisplayList} from '@contracts/pdfPageDisplayList';
-import type {IPdfDocument, IPdfPage, IPdfRenderTask, TPdfPageRenderOptions} from '@app/types/pdfDocument';
-import {recordPdfDocumentLoadedRevision} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
-import {createPdfPageViewport} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
-import {createPdfPagePainter} from '@app/modules/pdf-viewer/runtime/rendering/createPdfPagePainter';
-import {createPdfDocumentPageCache} from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
-import {PDF_PAGE_IMAGE_CACHE_BYTES} from '@app/modules/pdf-viewer/runtime/rendering/pdfPageImageBitmapCache';
-import {cast} from '@tests/helpers/cast';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { requireDocumentRef } from '@contracts/documentRef';
+import { requireDocumentRevisionToken } from '@contracts/documentRevision';
+import type { TPdfPageDisplayList } from '@contracts/pdfPageDisplayList';
+import type { IPdfDocument, IPdfPage, IPdfRenderTask, TPdfPageRenderOptions } from '@app/types/pdfDocument';
+import { recordPdfDocumentLoadedRevision } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentLoadedRevision';
+import { createPdfPageViewport } from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageViewport';
+import { createPdfPagePainter } from '@app/modules/pdf-viewer/runtime/rendering/createPdfPagePainter';
+import { createPdfDocumentPageCache } from '@app/modules/pdf-viewer/engine/pdf-document-source/pdfDocumentSource';
+import { PDF_PAGE_IMAGE_CACHE_BYTES } from '@app/modules/pdf-viewer/runtime/rendering/pdfPageImageBitmapCache';
+import { cast } from '@tests/helpers/cast';
 
 const read = vi.hoisted(() => vi.fn());
 const readImage = vi.hoisted(() => vi.fn());
 vi.mock('@app/utils/platformDocuments', () => ({
-    getDocumentFilesCapability: () => ({getPdfPageDisplayList: read, getPdfPageImage: readImage}),
+    getDocumentFilesCapability: () => ({ getPdfPageDisplayList: read, getPdfPageImage: readImage }),
 }));
 
 const commands: TPdfPageDisplayList = [
-    {op: 'setFillColor', rgb: [255, 0, 0]},
-    {op: 'paint', path: {ops: [3], coords: [1, 2, 3, 4]}, fill: 'evenodd'},
+    { op: 'setFillColor', rgb: [255, 0, 0] },
+    { op: 'paint', path: { ops: [3], coords: [1, 2, 3, 4] }, fill: 'evenodd' },
 ];
 const revision = requireDocumentRevisionToken('revision-1');
 const path = requireDocumentRef('/managed/example.pdf');
-const withImage: TPdfPageDisplayList = [...commands, {op: 'image', resource: 'Fm/Im0', width: 1, height: 1, matrix: [10, 0, 0, 10, 0, 0]}];
+const withImage: TPdfPageDisplayList = [
+    ...commands,
+    { op: 'image', resource: 'Fm/Im0', width: 1, height: 1, matrix: [10, 0, 0, 10, 0, 0] },
+];
 
 function setup() {
     const document = cast<IPdfDocument>({});
@@ -33,11 +36,11 @@ function setup() {
         path,
         revision,
     };
-    const fallback: IPdfRenderTask = {promise: Promise.resolve(), cancel: vi.fn(), separateAnnots: true};
+    const fallback: IPdfRenderTask = { promise: Promise.resolve(), cancel: vi.fn(), separateAnnots: true };
     const render = vi.fn(() => fallback);
-    const page = cast<IPdfPage>({pageNumber: 1, render});
+    const page = cast<IPdfPage>({ pageNumber: 1, render });
     const context = {
-        canvas: {width: 400, height: 200},
+        canvas: { width: 400, height: 200 },
         transform: vi.fn(),
         save: vi.fn(),
         restore: vi.fn(),
@@ -49,16 +52,16 @@ function setup() {
     const options: TPdfPageRenderOptions = {
         canvas: cast(context.canvas),
         canvasContext: cast(context),
-        viewport: createPdfPageViewport({viewBox: [0, 0, 200, 100], scale: 1, rotation: 0}),
+        viewport: createPdfPageViewport({ viewBox: [0, 0, 200, 100], scale: 1, rotation: 0 }),
         transform: [2, 0, 0, 2, -40, -20],
     };
     const paint = createPdfPagePainter(() => source);
-    return {paint, source, page, render, context, options, fallback};
+    return { paint, source, page, render, context, options, fallback };
 }
 
 describe('PDF page painting on a scheduler lease', () => {
     beforeEach(() => {
-        read.mockReset().mockResolvedValue({commands});
+        read.mockReset().mockResolvedValue({ commands });
         readImage.mockReset();
     });
 
@@ -69,13 +72,13 @@ describe('PDF page painting on a scheduler lease', () => {
     it.each([null, new Uint8Array(3)])(
         'falls back before painting any paths if the image is unavailable or incomplete (%s)',
         async (pixels) => {
-            const {paint, page, render, context, options} = setup();
-            read.mockResolvedValueOnce({commands: withImage});
-            readImage.mockResolvedValueOnce({pixels});
+            const { paint, page, render, context, options } = setup();
+            read.mockResolvedValueOnce({ commands: withImage });
+            readImage.mockResolvedValueOnce({ pixels });
             await paint(page, options).promise;
             expect(readImage).toHaveBeenCalledWith(path, {
                 expectedDocumentRevisionToken: revision,
-                request: {pageNumber: 1, resource: 'Fm/Im0', width: 1, height: 1},
+                request: { pageNumber: 1, resource: 'Fm/Im0', width: 1, height: 1 },
                 signal: expect.any(AbortSignal),
             });
             expect(render).toHaveBeenCalledTimes(1);
@@ -84,11 +87,11 @@ describe('PDF page painting on a scheduler lease', () => {
     );
 
     it('releases a bitmap that finishes converting after cancellation without painting or falling back', async () => {
-        const {paint, page, render, context, options} = setup();
-        read.mockResolvedValueOnce({commands: withImage});
-        readImage.mockResolvedValueOnce({pixels: new Uint8Array([0, 255, 0, 255])});
+        const { paint, page, render, context, options } = setup();
+        read.mockResolvedValueOnce({ commands: withImage });
+        readImage.mockResolvedValueOnce({ pixels: new Uint8Array([0, 255, 0, 255]) });
         const started = Promise.withResolvers<void>();
-        const bitmap = Promise.withResolvers<{close: () => void}>();
+        const bitmap = Promise.withResolvers<{ close: () => void }>();
         const close = vi.fn();
         vi.stubGlobal('ImageData', class {});
         vi.stubGlobal('createImageBitmap', () => {
@@ -98,25 +101,29 @@ describe('PDF page painting on a scheduler lease', () => {
         const task = paint(page, options);
         await started.promise;
         task.cancel();
-        bitmap.resolve({close});
-        await expect(task.promise).rejects.toMatchObject({name: 'AbortError'});
+        bitmap.resolve({ close });
+        await expect(task.promise).rejects.toMatchObject({ name: 'AbortError' });
         expect(close).toHaveBeenCalledTimes(1);
         expect(context.fillRect).not.toHaveBeenCalled();
         expect(render).not.toHaveBeenCalled();
     });
 
     it('replays one display list at the requested device grid, zoom and thumbnail scale for linked views', async () => {
-        const {paint, source, page, render, context, options} = setup();
+        const { paint, source, page, render, context, options } = setup();
         await paint(page, options).promise;
-        expect(read).toHaveBeenCalledWith(path, {expectedDocumentRevisionToken: revision, pageNumber: 1, signal: expect.any(AbortSignal)});
+        expect(read).toHaveBeenCalledWith(path, {
+            expectedDocumentRevisionToken: revision,
+            pageNumber: 1,
+            signal: expect.any(AbortSignal),
+        });
         expect(context.transform.mock.calls).toEqual([options.transform, options.viewport.transform]);
         expect(context.fillRect).toHaveBeenCalledWith(0, 0, 400, 200);
         expect(context.rect).toHaveBeenCalledWith(1, 2, 3, 4);
         expect(context.fill).toHaveBeenCalledWith('evenodd');
         const other = createPdfPagePainter(() => source);
         for (const scale of [3, 0.2]) {
-            const viewport = options.viewport.clone({scale});
-            await other(page, {...options, transform: undefined, viewport}).promise;
+            const viewport = options.viewport.clone({ scale });
+            await other(page, { ...options, transform: undefined, viewport }).promise;
             expect(context.transform).toHaveBeenLastCalledWith(...viewport.transform);
         }
         expect(read).toHaveBeenCalledTimes(1);
@@ -124,15 +131,15 @@ describe('PDF page painting on a scheduler lease', () => {
     });
 
     it('distinguishes a supported blank page from a declined one and retries temporary failures', async () => {
-        const {paint, page, render, context, options} = setup();
-        read.mockRejectedValueOnce(new Error('worker busy')).mockResolvedValueOnce({commands: []});
+        const { paint, page, render, context, options } = setup();
+        read.mockRejectedValueOnce(new Error('worker busy')).mockResolvedValueOnce({ commands: [] });
         await paint(page, options).promise;
         await paint(page, options).promise;
         expect(render).toHaveBeenCalledTimes(1);
         expect(context.fillRect).toHaveBeenCalledTimes(1);
         expect(context.fill).not.toHaveBeenCalled();
-        const next = {...page, pageNumber: 2};
-        read.mockResolvedValueOnce({commands: null});
+        const next = { ...page, pageNumber: 2 };
+        read.mockResolvedValueOnce({ commands: null });
         await paint(next, options).promise;
         await paint(next, options).promise;
         expect(read).toHaveBeenCalledTimes(3);
@@ -140,15 +147,15 @@ describe('PDF page painting on a scheduler lease', () => {
     });
 
     it('never substitutes newer working-copy bytes or a different document for the leased page', async () => {
-        const {paint, page, source, render, context, options} = setup();
+        const { paint, page, source, render, context, options } = setup();
         const pending = paint(page, options);
         source.revision = requireDocumentRevisionToken('revision-2');
         await pending.promise;
         await paint(page, options).promise;
         source.revision = revision;
-        source.source = {kind: 'path', path: requireDocumentRef('/managed/other.pdf'), size: 300};
+        source.source = { kind: 'path', path: requireDocumentRef('/managed/other.pdf'), size: 300 };
         await paint(page, options).promise;
-        source.source = {kind: 'path', path, size: 300, revision: requireDocumentRevisionToken('other')};
+        source.source = { kind: 'path', path, size: 300, revision: requireDocumentRevisionToken('other') };
         await paint(page, options).promise;
         source.document = cast<IPdfDocument>({});
         source.source = new Blob(['other']);
@@ -159,24 +166,24 @@ describe('PDF page painting on a scheduler lease', () => {
     });
 
     it('preserves native annotation appearance inputs and edits on a cached page', async () => {
-        const {paint, source, page, render, options} = setup();
+        const { paint, source, page, render, options } = setup();
         await paint(page, options).promise;
-        const appearance = {digest: 'new', pdf: new Uint8Array([1, 2, 3]), annotations: []};
-        await paint(page, {...options, nativeAnnotationAppearance: appearance}).promise;
-        await paint(page, options, cast({document: source.document, semanticInputs: [{id: 'new'}]})).promise;
-        expect(render).toHaveBeenCalledWith(expect.objectContaining({nativeAnnotationAppearance: appearance}));
+        const appearance = { digest: 'new', pdf: new Uint8Array([1, 2, 3]), annotations: [] };
+        await paint(page, { ...options, nativeAnnotationAppearance: appearance }).promise;
+        await paint(page, options, cast({ document: source.document, semanticInputs: [{ id: 'new' }] })).promise;
+        expect(render).toHaveBeenCalledWith(expect.objectContaining({ nativeAnnotationAppearance: appearance }));
         expect(render).toHaveBeenCalledTimes(2);
     });
 
     it('settles cancellation immediately even if a worker ignores it, and ignores the late reply', async () => {
-        const response = Promise.withResolvers<{commands: TPdfPageDisplayList}>();
+        const response = Promise.withResolvers<{ commands: TPdfPageDisplayList }>();
         read.mockReturnValueOnce(response.promise);
-        const {paint, page, render, context, options} = setup();
+        const { paint, page, render, context, options } = setup();
         const task = paint(page, options);
         task.cancel();
-        await expect(task.promise).rejects.toMatchObject({name: 'AbortError'});
+        await expect(task.promise).rejects.toMatchObject({ name: 'AbortError' });
         expect(read.mock.calls[0]![1].signal.aborted).toBe(true);
-        response.resolve({commands});
+        response.resolve({ commands });
         await response.promise;
         expect(context.fillRect).not.toHaveBeenCalled();
         expect(render).not.toHaveBeenCalled();
@@ -186,7 +193,7 @@ describe('PDF page painting on a scheduler lease', () => {
     });
 
     it('uses the scheduler continuation without letting a cancelled continuation paint', async () => {
-        const {paint, page, render, context, options} = setup();
+        const { paint, page, render, context, options } = setup();
         const queued = Promise.withResolvers<() => void>();
         const task = paint(page, options);
         task.onContinue = queued.resolve;
@@ -194,19 +201,19 @@ describe('PDF page painting on a scheduler lease', () => {
         expect(context.fillRect).not.toHaveBeenCalled();
         task.cancel();
         resume();
-        await expect(task.promise).rejects.toMatchObject({name: 'AbortError'});
+        await expect(task.promise).rejects.toMatchObject({ name: 'AbortError' });
         expect(context.fillRect).not.toHaveBeenCalled();
         expect(render).not.toHaveBeenCalled();
     });
 
     it('keeps cancellations, continuation and separate annotation results attached to a deferred fallback', async () => {
-        const {paint, page, fallback, render, options} = setup();
+        const { paint, page, fallback, render, options } = setup();
         const settled = Promise.withResolvers<void>();
         const started = Promise.withResolvers<void>();
-        read.mockResolvedValueOnce({commands: null});
+        read.mockResolvedValueOnce({ commands: null });
         render.mockImplementation(() => {
             started.resolve();
-            return {...fallback, promise: settled.promise};
+            return { ...fallback, promise: settled.promise };
         });
         const task = paint(page, options);
         task.onContinue = vi.fn();
@@ -222,18 +229,18 @@ describe('PDF page painting on a scheduler lease', () => {
 });
 
 describe('decoded page images across repaints', () => {
-    const bitmaps: Array<{width: number; height: number; close: ReturnType<typeof vi.fn>}> = [];
+    const bitmaps: Array<{ width: number; height: number; close: ReturnType<typeof vi.fn> }> = [];
 
     beforeEach(() => {
         bitmaps.length = 0;
         render.mockClear();
-        read.mockReset().mockImplementation((_path, {pageNumber}: {pageNumber: number}) =>
-            Promise.resolve({commands: imagePage(pageNumber === 9 ? 'Im9' : 'Im0')}),
+        read.mockReset().mockImplementation((_path, { pageNumber }: { pageNumber: number }) =>
+            Promise.resolve({ commands: imagePage(pageNumber === 9 ? 'Im9' : 'Im0') }),
         );
         readImage
             .mockReset()
-            .mockImplementation((_path, {request}: {request: {width: number; height: number}}) =>
-                Promise.resolve({pixels: new Uint8Array(request.width * request.height * 4)}),
+            .mockImplementation((_path, { request }: { request: { width: number; height: number } }) =>
+                Promise.resolve({ pixels: new Uint8Array(request.width * request.height * 4) }),
             );
         vi.stubGlobal(
             'ImageData',
@@ -246,8 +253,8 @@ describe('decoded page images across repaints', () => {
             },
         );
         vi.stubGlobal('OffscreenCanvas', class {});
-        vi.stubGlobal('createImageBitmap', ({width, height}: {width: number; height: number}) => {
-            const bitmap = {width, height, close: vi.fn()};
+        vi.stubGlobal('createImageBitmap', ({ width, height }: { width: number; height: number }) => {
+            const bitmap = { width, height, close: vi.fn() };
             bitmaps.push(bitmap);
             return Promise.resolve(bitmap);
         });
@@ -260,24 +267,24 @@ describe('decoded page images across repaints', () => {
     // 2048 x 2048 RGBA is 16 MiB: four fill the budget.
     const SIDE = 2048;
     function imagePage(resource: string): TPdfPageDisplayList {
-        return [{op: 'image', resource, width: SIDE, height: SIDE, matrix: [10, 0, 0, 10, 0, 0]}];
+        return [{ op: 'image', resource, width: SIDE, height: SIDE, matrix: [10, 0, 0, 10, 0, 0] }];
     }
 
     function openDocument(name: string) {
         const document = cast<IPdfDocument>({
             numPages: 20,
-            getPage: (pageNumber: number) => Promise.resolve(cast<IPdfPage>({pageNumber, cleanup: vi.fn(), render})),
+            getPage: (pageNumber: number) => Promise.resolve(cast<IPdfPage>({ pageNumber, cleanup: vi.fn(), render })),
         });
         const documentRevision = requireDocumentRevisionToken(name);
         recordPdfDocumentLoadedRevision(document, documentRevision);
-        const pages = createPdfDocumentPageCache({getDocument: () => document, getRenderVersion: () => 1, maxCachedPages: 20});
-        return {document, revision: documentRevision, pages};
+        const pages = createPdfDocumentPageCache({ getDocument: () => document, getRenderVersion: () => 1, maxCachedPages: 20 });
+        return { document, revision: documentRevision, pages };
     }
 
-    const fallback: IPdfRenderTask = {promise: Promise.resolve(), cancel: vi.fn(), separateAnnots: false};
+    const fallback: IPdfRenderTask = { promise: Promise.resolve(), cancel: vi.fn(), separateAnnots: false };
     const render = vi.fn(() => fallback);
 
-    function createView(initial: ReturnType<typeof openDocument>, canvas = {width: 1200, height: 900}) {
+    function createView(initial: ReturnType<typeof openDocument>, canvas = { width: 1200, height: 900 }) {
         let shown = initial;
         const context = {
             canvas,
@@ -290,7 +297,7 @@ describe('decoded page images across repaints', () => {
             scale: vi.fn(),
             setTransform: vi.fn(),
             getTransform() {
-                const identity = {a: 1, b: 0, c: 0, d: 1, e: 0, f: 0, inverse: () => identity};
+                const identity = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0, inverse: () => identity };
                 return identity;
             },
         };
@@ -309,7 +316,7 @@ describe('decoded page images across repaints', () => {
                 await paint(page, {
                     canvas: cast(context.canvas),
                     canvasContext: cast(context),
-                    viewport: createPdfPageViewport({viewBox: [0, 0, 200, 100], scale, rotation: 0}),
+                    viewport: createPdfPageViewport({ viewBox: [0, 0, 200, 100], scale, rotation: 0 }),
                 }).promise;
             },
             context,
@@ -385,7 +392,7 @@ describe('decoded page images across repaints', () => {
 
     it('draws a thumbnail of an undecoded scan with the tile renderer and reuses images the page view decoded', async () => {
         const opened = openDocument('revision-a');
-        const thumbnails = createView(opened, {width: 240, height: 340});
+        const thumbnails = createView(opened, { width: 240, height: 340 });
         await thumbnails.paint(2, 0.2);
         expect(readImage).not.toHaveBeenCalled();
         expect(render).toHaveBeenCalledOnce();
@@ -402,7 +409,7 @@ describe('decoded page images across repaints', () => {
     it('sends a page whose codec declines an image straight to the tile renderer on later repaints', async () => {
         const opened = openDocument('revision-a');
         const view = createView(opened);
-        readImage.mockResolvedValue({pixels: null});
+        readImage.mockResolvedValue({ pixels: null });
         await view.paint(9);
         await view.paint(9, 2);
         await view.paint(9, 3);
