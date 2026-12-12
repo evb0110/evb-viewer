@@ -13,10 +13,9 @@ mod range_cache;
 mod viewer;
 
 pub(crate) use range_cache::RangeCacheSource;
-pub(crate) use viewer::{
-    has_annotations, load_viewer_image_source, load_viewer_page_source, read_viewer_data,
-    read_viewer_slice_with_prefix, viewer_page_needs_appearance,
-};
+pub(crate) use viewer::{has_annotations, viewer_page_needs_appearance, ViewerSourceSession};
+#[cfg(test)]
+pub(crate) use viewer::{load_viewer_page_source, read_viewer_data};
 
 /// The largest object, cross-reference section or object stream read whole.
 const MAX_OBJECT_BYTES: usize = MAX_DECOMPRESSED_PDF_STREAM_BYTES;
@@ -1084,7 +1083,7 @@ pub(crate) struct ScanCleanupSourceSession<S> {
     base: u64,
     version: String,
     index: XrefIndex,
-    object_streams: ObjectStreamCache,
+    object_streams: SharedObjectStreams,
     deep_loaded: HashSet<ObjectId>,
     loaded_pages: HashSet<ObjectId>,
     values: usize,
@@ -1603,13 +1602,31 @@ impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
         }
     }
 
-    fn into_parts(self) -> TargetedParts {
+    /// A loader that decodes object streams into `object_streams`, which
+    /// other loaders of the same source may share.
+    fn sharing_object_streams(
+        reader: &'r Reader<'a, S>,
+        index: &'r XrefIndex,
+        object_streams: SharedObjectStreams,
+    ) -> Self {
+        let mut target = Self::new(reader, index);
+        target.loader.object_streams = object_streams;
+        target
+    }
+
+    fn into_parts(mut self) -> TargetedParts {
+        self.take_parts()
+    }
+
+    /// The loaded objects, leaving the loader empty but its object stream
+    /// cache in place for its owner to keep.
+    fn take_parts(&mut self) -> TargetedParts {
         let mut xref_budget = self.index.budget;
         xref_budget.values = self.loader.values;
         TargetedParts {
-            document: self.document,
-            streams: self.loader.streams,
-            reals: self.loader.reals,
+            document: std::mem::take(&mut self.document),
+            streams: std::mem::take(&mut self.loader.streams),
+            reals: std::mem::take(&mut self.loader.reals),
             tracks_reals: self.loader.reader.track_reals,
             xref_start: self.index.start,
             xref_budget,
@@ -3769,19 +3786,35 @@ impl ObjectStreamData {
 }
 
 /// Decoded object streams, least recently used first, within
-/// `MAX_CACHED_OBJECT_STREAMS` and `OBJECT_STREAM_CACHE_BYTES`. A member is
-/// parsed from its stream when it is read, so a stream evicted while some of
-/// its members are unread is decoded again only when one of them is.
-#[derive(Default)]
+/// `MAX_CACHED_OBJECT_STREAMS` and `max_bytes`. A member is parsed from its
+/// stream when it is read, so a stream evicted while some of its members are
+/// unread is decoded again only when one of them is.
 struct ObjectStreamCache {
     /// Each stream by the extent of its data, as the reading revision
     /// resolved its `/Length`: the same bytes decode the same way, whichever
     /// revision reads them.
     entries: Vec<((u64, u64), Rc<ObjectStreamData>)>,
     bytes: usize,
+    /// `OBJECT_STREAM_CACHE_BYTES` for one request; less for a viewer
+    /// session, which keeps its streams between requests.
+    max_bytes: usize,
+}
+
+impl Default for ObjectStreamCache {
+    fn default() -> Self {
+        Self::with_max_bytes(OBJECT_STREAM_CACHE_BYTES)
+    }
 }
 
 impl ObjectStreamCache {
+    fn with_max_bytes(max_bytes: usize) -> Self {
+        Self {
+            entries: Vec::new(),
+            bytes: 0,
+            max_bytes,
+        }
+    }
+
     fn get(&mut self, extent: (u64, u64)) -> Option<Rc<ObjectStreamData>> {
         let at = self.entries.iter().position(|(at, _)| *at == extent)?;
         let entry = self.entries.remove(at);
@@ -3795,20 +3828,22 @@ impl ObjectStreamCache {
     fn insert(&mut self, extent: (u64, u64), mut data: ObjectStreamData) -> Rc<ObjectStreamData> {
         data.shrink();
         let data = Rc::new(data);
-        if data.bytes() > OBJECT_STREAM_CACHE_BYTES {
+        if data.bytes() > self.max_bytes {
             return data;
         }
         self.bytes += data.bytes();
         self.entries.push((extent, data.clone()));
-        while self.entries.len() > MAX_CACHED_OBJECT_STREAMS
-            || self.bytes > OBJECT_STREAM_CACHE_BYTES
-        {
+        while self.entries.len() > MAX_CACHED_OBJECT_STREAMS || self.bytes > self.max_bytes {
             let (_, evicted) = self.entries.remove(0);
             self.bytes -= evicted.bytes();
         }
         data
     }
 }
+
+/// The decoded object streams a loader reads through, which a viewer session
+/// shares between the loaders of its requests.
+type SharedObjectStreams = Rc<std::cell::RefCell<ObjectStreamCache>>;
 
 /// The cross-references a loader reads objects through: the terminal
 /// revision's merged index, or one revision's view of a file's history.
@@ -3837,7 +3872,7 @@ type DirectObject = (Object, RealSpellings, Option<(u64, u64)>);
 struct Loader<'r, 'a, S: ?Sized> {
     reader: &'r Reader<'a, S>,
     index: &'r dyn XrefView,
-    object_streams: ObjectStreamCache,
+    object_streams: SharedObjectStreams,
     /// Object streams being decoded, which read as empty meanwhile, so a
     /// stream whose `/Length` lives in itself cannot recurse.
     decoding: HashSet<u32>,
@@ -3860,7 +3895,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> Loader<'r, 'a, S> {
         Self {
             reader,
             index,
-            object_streams: ObjectStreamCache::default(),
+            object_streams: SharedObjectStreams::default(),
             decoding: HashSet::new(),
             containers: HashMap::new(),
             prefetched_streams: HashSet::new(),
@@ -4009,7 +4044,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> Loader<'r, 'a, S> {
         let Some(data) = self.compressed(container)? else {
             return Ok(None);
         };
-        if data.bytes() > OBJECT_STREAM_CACHE_BYTES {
+        if data.bytes() > self.object_streams.borrow().max_bytes {
             self.prefetch(container, &data)?;
             return self.member(container, number, slot, take);
         }
@@ -4098,7 +4133,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> Loader<'r, 'a, S> {
             return Err(corrupt(format!("PDF object stream {container} is missing")));
         };
         if let Some((_, extent)) = self.containers.get(&offset) {
-            if let Some(data) = self.object_streams.get(*extent) {
+            if let Some(data) = self.object_streams.borrow_mut().get(*extent) {
                 return Ok(Some(data));
             }
         }
@@ -4134,7 +4169,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> Loader<'r, 'a, S> {
                 (stream.dict, extent)
             }
         };
-        if let Some(data) = self.object_streams.get(extent) {
+        if let Some(data) = self.object_streams.borrow_mut().get(extent) {
             return Ok(data);
         }
         let first = match dict.get(b"First") {
@@ -4218,7 +4253,7 @@ impl<'r, 'a, S: ByteSource + ?Sized> Loader<'r, 'a, S> {
             slots,
             first: usable,
         };
-        Ok(self.object_streams.insert(extent, data))
+        Ok(self.object_streams.borrow_mut().insert(extent, data))
     }
 }
 
@@ -4247,7 +4282,7 @@ struct RevisionHistory<'a> {
     /// body ends before the next of them.
     boundaries: Vec<u64>,
     /// The object streams any revision's lookups decoded, by their extent.
-    object_streams: ObjectStreamCache,
+    object_streams: SharedObjectStreams,
     /// The values every lookup parsed, against one read-wide ceiling.
     values: usize,
 }
@@ -4318,7 +4353,7 @@ impl<'a> IndirectStreamEnds<'a> {
                 entries,
                 objects,
                 boundaries,
-                object_streams: ObjectStreamCache::default(),
+                object_streams: SharedObjectStreams::default(),
                 values: 0,
             });
         }
@@ -4333,7 +4368,7 @@ impl<'a> IndirectStreamEnds<'a> {
             (
                 indexed.entries.values().map(Vec::len).sum(),
                 indexed.objects.len(),
-                indexed.object_streams.bytes,
+                indexed.object_streams.borrow().bytes,
                 indexed.values,
             )
         })
@@ -5185,8 +5220,8 @@ mod tests {
             .as_str()
             .unwrap();
         assert_eq!(read.len(), OBJECT_STREAM_CACHE_BYTES + 1);
-        assert!(loader.object_streams.entries.is_empty());
-        assert_eq!(loader.object_streams.bytes, 0);
+        assert!(loader.object_streams.borrow().entries.is_empty());
+        assert_eq!(loader.object_streams.borrow().bytes, 0);
         let source = SourcePdf::open(&pdf[..], pdf.len() as u64).unwrap();
         assert!(source.document.get_object((20, 0)).is_ok());
     }
@@ -5210,7 +5245,7 @@ mod tests {
         // serves the rest without decoding again.
         assert!(loader.prefetched_streams.contains(&10));
         assert_eq!(loader.prefetched.len(), 3);
-        assert!(loader.object_streams.entries.is_empty());
+        assert!(loader.object_streams.borrow().entries.is_empty());
         for (number, value) in [(21, 21), (22, 22), (23, 23)] {
             assert_eq!(loader.load((number, 0)).unwrap().as_i64().unwrap(), value);
         }

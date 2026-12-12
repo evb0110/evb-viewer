@@ -116,12 +116,21 @@ fn resolve_page_source_dpi(uses: &[SourceDpiRasterUse], user_unit: f64) -> Optio
 /// - `{"kind": "sourceDpi", "dpi": null}` when the page paints no image.
 /// - `{"kind": "unsupported"}` when the sparse raster inventory is incomplete
 ///   or exceeds bounded inspection limits.
-pub(super) fn read_source_dpi<S: crate::ByteSource>(
+#[cfg(test)]
+fn read_source_dpi<S: crate::ByteSource>(
     source: S,
     len: u64,
     page_number: u32,
 ) -> crate::Result<serde_json::Value> {
-    let inspected = read_page(source, len, page_number, PageRead::SourceDpi)
+    source_dpi(&mut ViewerSourceSession::request(source, len)?, page_number)
+}
+
+pub(super) fn source_dpi<S: crate::ByteSource>(
+    session: &mut ViewerSourceSession<S>,
+    page_number: u32,
+) -> crate::Result<serde_json::Value> {
+    let inspected = session
+        .page(page_number, PageRead::SourceDpi)
         .and_then(|(pdf, page_id)| inspect_page_for_source_dpi(&pdf, page_id));
     let inspected = match inspected {
         Ok(inspected) => inspected,

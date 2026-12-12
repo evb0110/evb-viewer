@@ -47,13 +47,14 @@ fn unsupported() -> Value {
 ///   when structure extraction succeeds.
 /// - `{"kind": "unsupported"}` when the structure graph is ambiguous,
 ///   incomplete, cyclic, malformed, or exceeds traversal or 1 MiB JSON bounds.
-pub(super) fn read_structure<S: crate::ByteSource>(
-    source: S,
+pub(super) fn read_structure<B: crate::ByteSource + ?Sized>(
+    source: &B,
     len: u64,
+    indexes: &mut ViewerIndexes,
     page_number: u32,
 ) -> crate::Result<Value> {
-    let (reader, index) = viewer_index(&source, len, ObjectHeaders::Viewer)?;
-    let mut target = TargetedLoader::new(&reader, &index);
+    let (reader, index, object_streams) = indexes.reader(source, len, ObjectHeaders::Viewer)?;
+    let mut target = TargetedLoader::sharing_object_streams(&reader, index, object_streams);
     let (sparse_page_id, _ancestors) = target.load_viewer_page_branch(page_number)?;
 
     let resolver = PageTreeResolver::new(&target.document)?;

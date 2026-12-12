@@ -1,4 +1,9 @@
 use super::*;
+
+fn read_structure<S: crate::ByteSource>(source: S, len: u64, page_number: u32) -> Result<Value> {
+    let mut session = ViewerSourceSession::request(source, len)?;
+    super::read_structure(&session.source, len, &mut session.indexes, page_number)
+}
 use lopdf::{dictionary, Stream};
 use std::cell::RefCell;
 

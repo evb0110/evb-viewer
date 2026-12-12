@@ -129,6 +129,14 @@ const MAX_U32 = 0xffff_ffff;
 const CONFORMANCE_FLAG_STRICT = 1 << 0;
 const CONFORMANCE_FLAG_WITH_MARKERS = 1 << 1;
 const CONFORMANCE_FLAG_MARKERS_ONLY = 1 << 2;
+/**
+ * Viewer documents whose parsed source state (cross-reference indexes, a
+ * 2 MiB byte-range cache and up to 8 MiB of decoded object streams; see
+ * `viewer_session.rs`) one page-ops instance keeps between requests. Matches
+ * the guest's `MAX_CACHED_VISIBILITY_SESSIONS`, so the guest never evicts a
+ * session the runner still names.
+ */
+export const PAGE_OPS_VIEWER_SESSIONS = 4;
 export const HOST_SOURCE_READ_CACHE_BLOCK_BYTES = 128 * 1024;
 export const HOST_SOURCE_READ_CACHE_MAX_BLOCKS = 16;
 
@@ -1062,6 +1070,13 @@ export interface IPdfPageOpsWasmRunner {
         options?: {wipeInput?: boolean; maxOutputBytes?: number},
     ): Uint8Array<ArrayBuffer>;
     runRawRequest(request: Uint8Array): Uint8Array<ArrayBuffer>;
+    /**
+     * The guest session a viewer read of `io`'s source runs in (`afterPage`),
+     * or 0 to read statelessly. The runner owns these sessions: one per file
+     * path, replaced when the file's identity changes, at most
+     * `PAGE_OPS_VIEWER_SESSIONS` open, least recently used closed first.
+     */
+    viewerSessionId(io: IHostIoContext): number;
     getVisibilitySessionIdentity?(sessionId: number): string | undefined;
     setVisibilitySessionIdentity?(sessionId: number, identity: string | null): void;
     getScanCleanupSessionIdentity?(sessionId: number): string | undefined;
@@ -1492,6 +1507,9 @@ export function createPdfPageOpsWasmRunner(
 
     const visibilitySessionIdentities = new Map<number, string>();
     const scanCleanupSessionIdentities = new Map<number, string>();
+    /** Viewer sessions by source path, least recently used first. */
+    const viewerSessions = new Map<string, {id: number; identity: string}>();
+    let nextViewerSessionId = 1;
     let peakLinearMemoryBytes = 0;
     let requestPeakLinearBytes = 0;
     let generation = 0;
@@ -1526,6 +1544,53 @@ export function createPdfPageOpsWasmRunner(
         tool = null;
         visibilitySessionIdentities.clear();
         scanCleanupSessionIdentities.clear();
+        viewerSessions.clear();
+    }
+
+    function closeViewerSession(id: number) {
+        if (tool === null) {
+            return;
+        }
+        readJsonResponseBytes(
+            runInternal(
+                encodeFileRequest({
+                    operation: OPERATION_CODES.readViewerData,
+                    sourceCount: 0,
+                    afterPage: id,
+                    tail: textEncoder.encode('close'),
+                }),
+                EMPTY_HOST_IO(),
+            ),
+        );
+    }
+
+    function viewerSessionId(io: IHostIoContext): number {
+        const source = io.sources[0];
+        // An append extent chain is a composed view, not one file.
+        if (source === undefined || source.fdIdentity === undefined || source.chain !== undefined) {
+            return 0;
+        }
+        const open = viewerSessions.get(source.path);
+        if (open !== undefined) {
+            viewerSessions.delete(source.path);
+            if (open.identity === source.fdIdentity) {
+                viewerSessions.set(source.path, open);
+                return open.id;
+            }
+            // The file changed: nothing the session parsed may answer for it.
+            closeViewerSession(open.id);
+        }
+        for (const [path, oldest] of viewerSessions) {
+            if (viewerSessions.size < PAGE_OPS_VIEWER_SESSIONS) {
+                break;
+            }
+            viewerSessions.delete(path);
+            closeViewerSession(oldest.id);
+        }
+        const id = nextViewerSessionId;
+        nextViewerSessionId = id >= MAX_U32 ? 1 : id + 1;
+        viewerSessions.set(source.path, {id, identity: source.fdIdentity});
+        return id;
     }
 
     function getVisibilitySessionIdentity(sessionId: number) {
@@ -1553,7 +1618,7 @@ export function createPdfPageOpsWasmRunner(
     }
 
     function retirementLimitBytes() {
-        const hasSessions = visibilitySessionIdentities.size > 0 || scanCleanupSessionIdentities.size > 0;
+        const hasSessions = visibilitySessionIdentities.size > 0 || scanCleanupSessionIdentities.size > 0 || viewerSessions.size > 0;
         return hasSessions ? highWaterBytes * 2 : highWaterBytes;
     }
 
@@ -1674,6 +1739,7 @@ export function createPdfPageOpsWasmRunner(
     return {
         runFileRequest: (request, io, runOptions) => runInternal(request, io, runOptions),
         runRawRequest: (request) => runInternal(request, null),
+        viewerSessionId,
         getVisibilitySessionIdentity,
         setVisibilitySessionIdentity,
         getScanCleanupSessionIdentity,
@@ -2779,7 +2845,7 @@ function runReadViewerSlice(
                 encodeFileRequest({
                     operation: OPERATION_CODES.readViewerSlice,
                     sourceCount: 1,
-                    afterPage: 0,
+                    afterPage: runner.viewerSessionId(io),
                     pages: [request.pageNumber],
                     tail,
                 }),
@@ -2897,7 +2963,7 @@ function runDecodePageImageStaged(
                     encodeFileRequest({
                         operation: OPERATION_CODES.decodePageImageFile,
                         sourceCount: 1,
-                        afterPage: 0,
+                        afterPage: runner.viewerSessionId(io),
                         pages: [],
                         tail,
                     }),
@@ -3150,7 +3216,7 @@ function dispatchDesktopPageOpsRequest(
                         encodeFileRequest({
                             operation: OPERATION_CODES.readPageDisplayList,
                             sourceCount: 1,
-                            afterPage: 0,
+                            afterPage: runner.viewerSessionId(io),
                             pages: [pageNumber],
                         }),
                         io,
@@ -3180,7 +3246,7 @@ function dispatchDesktopPageOpsRequest(
                         encodeFileRequest({
                             operation: OPERATION_CODES.readViewerData,
                             sourceCount: 1,
-                            afterPage: 0,
+                            afterPage: runner.viewerSessionId(io),
                             pages: [],
                             tail,
                         }),

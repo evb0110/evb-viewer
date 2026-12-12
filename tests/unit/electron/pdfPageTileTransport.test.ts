@@ -127,6 +127,7 @@ vi.mock('@node-runtime/pdfPageOpsWasmRunner', async (importOriginal) => {
                 }
                 return mocks.workerRunFileRequest(request, io, options);
             },
+            viewerSessionId: () => 0,
             runRawRequest() {
                 throw new Error('Unexpected raw request');
             },
@@ -234,6 +235,7 @@ function createMockRunner(
 ): IPdfPageOpsWasmRunner {
     return {
         runFileRequest,
+        viewerSessionId: () => 0,
         runRawRequest: () => {
             throw new Error('Unexpected raw request');
         },

@@ -1,4 +1,44 @@
 use super::*;
+
+fn read_selected_page_slice<S: crate::ByteSource>(
+    source: S,
+    len: u64,
+    page_number: u32,
+    max_bytes: usize,
+    prefix_len: usize,
+    options: &appearances::SliceOptions,
+) -> crate::Result<Vec<u8>> {
+    let mut session = ViewerSourceSession::request(source, len)?;
+    super::read_selected_page_slice(
+        &session.source,
+        len,
+        &mut session.indexes,
+        page_number,
+        max_bytes,
+        prefix_len,
+        options,
+    )
+}
+
+fn read_stamp_slice_with_prefix<S: crate::ByteSource>(
+    source: S,
+    len: u64,
+    page_number: u32,
+    image_id: ObjectId,
+    max_bytes: usize,
+    prefix_len: usize,
+) -> crate::Result<Vec<u8>> {
+    let mut session = ViewerSourceSession::request(source, len)?;
+    stamp::read_stamp_slice_with_prefix(
+        &session.source,
+        len,
+        &mut session.indexes,
+        page_number,
+        image_id,
+        max_bytes,
+        prefix_len,
+    )
+}
 use lopdf::{dictionary, Stream};
 use std::cell::RefCell;
 
@@ -1777,7 +1817,7 @@ fn framed_viewer_slice_matches_encode_bytes_in_place_and_preserves_max_bytes_adm
     );
 
     // Same exact max_bytes boundary for stamp slices with prefix reserved.
-    let exact_stamp_raw = stamp::read_stamp_slice_with_prefix(
+    let exact_stamp_raw = read_stamp_slice_with_prefix(
         pdf_bytes.as_slice(),
         pdf_bytes.len() as u64,
         1,
@@ -1786,7 +1826,7 @@ fn framed_viewer_slice_matches_encode_bytes_in_place_and_preserves_max_bytes_adm
         0,
     )
     .unwrap();
-    let exact_stamp_prefixed = stamp::read_stamp_slice_with_prefix(
+    let exact_stamp_prefixed = read_stamp_slice_with_prefix(
         pdf_bytes.as_slice(),
         pdf_bytes.len() as u64,
         1,
@@ -1799,7 +1839,7 @@ fn framed_viewer_slice_matches_encode_bytes_in_place_and_preserves_max_bytes_adm
         &exact_stamp_prefixed[BYTES_HEADER.bytes..],
         exact_stamp_raw.as_slice()
     );
-    let over_stamp_prefixed = stamp::read_stamp_slice_with_prefix(
+    let over_stamp_prefixed = read_stamp_slice_with_prefix(
         pdf_bytes.as_slice(),
         pdf_bytes.len() as u64,
         1,

@@ -49,99 +49,120 @@ enum Query {
 
 const UNSUPPORTED: &[u8] = br#"{"kind":"unsupported"}"#;
 
+#[cfg(test)]
 pub(crate) fn read_viewer_data<S: ByteSource>(source: S, len: u64, tail: &[u8]) -> Result<Vec<u8>> {
-    let query: Query = crate::parse_json_sidecar_bytes(tail, "viewer query")?;
-    let source = RangeCacheSource::new(source);
-    let response = match query {
-        Query::Annotations {
-            page_number,
-            intent,
-            include_link_text,
-            start_index,
-        } => annotations::read_annotations(
-            source,
-            len,
-            page_number,
-            &intent,
-            include_link_text,
-            start_index,
-        )?,
-        Query::StampSize {
-            page_number,
-            r#ref: reference,
-        } => stamp::read_stamp_size(source, len, page_number, (reference.num, reference.gen))?,
-        Query::SourceDpi { page_number } => dpi::read_source_dpi(source, len, page_number)?,
-        Query::Structure { page_number } => structure::read_structure(source, len, page_number)?,
-        Query::Text {
-            page_number,
-            options,
-        } => {
-            let (pdf, id) = load_viewer_page_text_source(
-                source,
-                len,
+    ViewerSourceSession::request(source, len)?.read_viewer_data(tail)
+}
+
+impl<S: ByteSource> ViewerSourceSession<S> {
+    /// Answers one viewer data query (`OP_READ_VIEWER_DATA`).
+    pub(crate) fn read_viewer_data(&mut self, tail: &[u8]) -> Result<Vec<u8>> {
+        let query: Query = crate::parse_json_sidecar_bytes(tail, "viewer query")?;
+        let len = self.len;
+        let response = match query {
+            Query::Annotations {
                 page_number,
-                options.include_annotation_text,
-            )?;
-            let content = read_page_text(&pdf, id, &options)?;
-            const HEAD: &[u8] = br#"{"kind":"text","content":"#;
-            return Ok(
-                if content == b"null" || HEAD.len() + content.len() + 1 > MAX_OUTPUT_JSON_BYTES {
-                    UNSUPPORTED.to_vec()
-                } else {
-                    [HEAD, &content, b"}"].concat()
-                },
-            );
-        }
-        Query::Page { page_number } => {
-            let (pdf, id) = read_page(source, len, page_number, PageRead::Geometry)?;
-            let rect = resolve_page_view(&pdf, id)?;
-            let doc = &pdf.document;
-            let page = doc.get_dictionary(id)?;
-            json!({
-                "kind":"page", "pageNumber":page_number,
-                "ref":{"num":id.0,"gen":id.1},
-                "view":[rect.x1,rect.y1,rect.x2,rect.y2],
-                "rotation":resolve_page_rotation(&pdf,id)?,
-                "userUnit":resolve_page_user_unit(&pdf,id)?,
-                "hasAnnotations":has_annotations(doc,page),
-                "hasStructure":doc.catalog()?.has(b"StructTreeRoot")
-            })
-        }
-        operation => {
-            let (reader, index) = viewer_index(&source, len, ObjectHeaders::Viewer)?;
-            let mut target = TargetedLoader::new(&reader, &index);
-            let (root, count) = target.viewer_root()?;
-            let catalog = target.document.catalog()?;
-            match operation {
-                Query::Document => json!({
-                    "kind":"document","pageCount":count,
-                    "hasLabels":catalog.has(b"PageLabels"),
-                    "hasDestinations":catalog.has(b"Names") || catalog.has(b"Dests")
-                }),
-                Query::PageIndex { r#ref: reference } => {
-                    let page = (reference.num, reference.gen);
-                    let index = target.viewer_page_index(root, count, page)?;
-                    json!({"kind":"pageIndex","pageIndex":index})
-                }
-                Query::Labels => {
-                    let labels = target.viewer_labels(count)?;
-                    json!({"kind":"labels","labels":labels})
-                }
-                Query::Destination { name } => {
-                    let destination = target.viewer_destination(&name)?;
-                    json!({"kind":"destination","destination":destination})
-                }
-                _ => unreachable!(),
+                intent,
+                include_link_text,
+                start_index,
+            } => annotations::read_annotations(
+                self.source.inner(),
+                len,
+                &mut self.indexes,
+                page_number,
+                &intent,
+                include_link_text,
+                start_index,
+            )?,
+            Query::StampSize {
+                page_number,
+                r#ref: reference,
+            } => stamp::read_stamp_size(
+                &self.source,
+                len,
+                &mut self.indexes,
+                page_number,
+                (reference.num, reference.gen),
+            )?,
+            Query::SourceDpi { page_number } => dpi::source_dpi(self, page_number)?,
+            Query::Structure { page_number } => {
+                structure::read_structure(&self.source, len, &mut self.indexes, page_number)?
             }
+            Query::Text {
+                page_number,
+                options,
+            } => {
+                let (pdf, id) = self.page(
+                    page_number,
+                    PageRead::Text {
+                        annotations: options.include_annotation_text,
+                    },
+                )?;
+                let content = read_page_text(&pdf, id, &options)?;
+                const HEAD: &[u8] = br#"{"kind":"text","content":"#;
+                return Ok(
+                    if content == b"null" || HEAD.len() + content.len() + 1 > MAX_OUTPUT_JSON_BYTES
+                    {
+                        UNSUPPORTED.to_vec()
+                    } else {
+                        [HEAD, &content, b"}"].concat()
+                    },
+                );
+            }
+            Query::Page { page_number } => {
+                let (pdf, id) = self.page(page_number, PageRead::Geometry)?;
+                let rect = resolve_page_view(&pdf, id)?;
+                let doc = &pdf.document;
+                let page = doc.get_dictionary(id)?;
+                json!({
+                    "kind":"page", "pageNumber":page_number,
+                    "ref":{"num":id.0,"gen":id.1},
+                    "view":[rect.x1,rect.y1,rect.x2,rect.y2],
+                    "rotation":resolve_page_rotation(&pdf,id)?,
+                    "userUnit":resolve_page_user_unit(&pdf,id)?,
+                    "hasAnnotations":has_annotations(doc,page),
+                    "hasStructure":doc.catalog()?.has(b"StructTreeRoot")
+                })
+            }
+            operation => {
+                let (reader, index, object_streams) =
+                    self.indexes
+                        .reader(&self.source, len, ObjectHeaders::Viewer)?;
+                let mut target =
+                    TargetedLoader::sharing_object_streams(&reader, index, object_streams);
+                let (root, count) = target.viewer_root()?;
+                let catalog = target.document.catalog()?;
+                match operation {
+                    Query::Document => json!({
+                        "kind":"document","pageCount":count,
+                        "hasLabels":catalog.has(b"PageLabels"),
+                        "hasDestinations":catalog.has(b"Names") || catalog.has(b"Dests")
+                    }),
+                    Query::PageIndex { r#ref: reference } => {
+                        let page = (reference.num, reference.gen);
+                        let index = target.viewer_page_index(root, count, page)?;
+                        json!({"kind":"pageIndex","pageIndex":index})
+                    }
+                    Query::Labels => {
+                        let labels = target.viewer_labels(count)?;
+                        json!({"kind":"labels","labels":labels})
+                    }
+                    Query::Destination { name } => {
+                        let destination = target.viewer_destination(&name)?;
+                        json!({"kind":"destination","destination":destination})
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        };
+        let mut out = crate::page_tree_ops::BoundedPdfWriter::new(MAX_OUTPUT_JSON_BYTES);
+        let result = serde_json::to_writer(&mut out, &response);
+        if out.limit_exceeded {
+            return Ok(UNSUPPORTED.to_vec());
         }
-    };
-    let mut out = crate::page_tree_ops::BoundedPdfWriter::new(MAX_OUTPUT_JSON_BYTES);
-    let result = serde_json::to_writer(&mut out, &response);
-    if out.limit_exceeded {
-        return Ok(UNSUPPORTED.to_vec());
+        result?;
+        Ok(out.bytes)
     }
-    result?;
-    Ok(out.bytes)
 }
 
 impl<S: ByteSource + ?Sized> TargetedLoader<'_, '_, S> {

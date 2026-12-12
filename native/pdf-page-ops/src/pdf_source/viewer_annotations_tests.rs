@@ -1,4 +1,28 @@
 use super::*;
+
+/// The inner read with its index built through `source`, so the budget
+/// counts the index too.
+fn read_annotations_inner<S: ByteSource + ?Sized>(
+    source: &BoundedByteSource<'_, S>,
+    len: u64,
+    page_number: u32,
+    intent: AnnotationIntent,
+    include_link_text: bool,
+    start_index: Option<usize>,
+    link_text_range_budget: u64,
+) -> Result<Value> {
+    let mut indexes = ViewerIndexes::new(source, len, ObjectStreamCache::default())?;
+    super::read_annotations_inner(
+        source,
+        len,
+        &mut indexes,
+        page_number,
+        intent,
+        include_link_text,
+        start_index,
+        link_text_range_budget,
+    )
+}
 use lopdf::{dictionary, Stream};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -63,9 +87,11 @@ fn read_annotations<S: crate::ByteSource>(
     intent: &str,
     include_link_text: bool,
 ) -> crate::Result<serde_json::Value> {
+    let mut session = ViewerSourceSession::request(source, len)?;
     super::read_annotations(
-        RangeCacheSource::new(source),
+        session.source.inner(),
         len,
+        &mut session.indexes,
         page_number,
         intent,
         include_link_text,

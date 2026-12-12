@@ -139,9 +139,11 @@ pub(crate) fn read_viewer_page_slice<S: crate::ByteSource>(
     page_number: u32,
     max_bytes: usize,
 ) -> crate::Result<Vec<u8>> {
+    let mut session = ViewerSourceSession::request(source, len)?;
     read_selected_page_slice(
-        source,
+        &session.source,
         len,
+        &mut session.indexes,
         page_number,
         max_bytes,
         0,
@@ -149,9 +151,10 @@ pub(crate) fn read_viewer_page_slice<S: crate::ByteSource>(
     )
 }
 
-pub(super) fn read_selected_page_slice<S: crate::ByteSource>(
-    source: S,
+pub(super) fn read_selected_page_slice<B: crate::ByteSource + ?Sized>(
+    source: &B,
     len: u64,
+    indexes: &mut ViewerIndexes,
     page_number: u32,
     max_bytes: usize,
     prefix_len: usize,
@@ -165,11 +168,9 @@ pub(super) fn read_selected_page_slice<S: crate::ByteSource>(
         return Err(slice_too_large(max_bytes));
     }
 
-    let source = RangeCacheSource::new(source);
-
     let (catalog_dict, page_dict, admitted, alias_map, forbidden_ids, parts) = {
-        let (reader, index) = viewer_index(&source, len, ObjectHeaders::Viewer)?;
-        let mut target = TargetedLoader::new(&reader, &index);
+        let (reader, index, object_streams) = indexes.reader(source, len, ObjectHeaders::Viewer)?;
+        let mut target = TargetedLoader::sharing_object_streams(&reader, index, object_streams);
         let (sparse_page_id, raw_ancestors) = target.load_viewer_page_branch(page_number)?;
 
         let resolver = PageTreeResolver::new(&target.document)?;
