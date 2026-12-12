@@ -1037,7 +1037,9 @@ jobs:
         if: steps.finalize_caps.outputs.zero_dep == 'true'
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          # Node 26's fetch multiplexes multipart uploads over HTTP/2. Yandex
+          # resets those streams with ENHANCE_YOUR_CALM. Node 24 uses HTTP/1.1.
+          node-version: '24.21.0'
       - name: Setup legacy finalize environment
         if: steps.finalize_caps.outputs.zero_dep != 'true'
         uses: ./.github/actions/setup-ci-env
