@@ -47,17 +47,36 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
 
     // Only keep a previous scope while the SAME tab is momentarily in opening/closing.
     // Switching to another tab never carries over the previous tab's scope.
-    let previousScopeTabKey: string | null = null;
-    const scope = computed<IAgentAssistantChatScope | null>((previous) => {
+    const scopeState = computed<{ tabKey: string; scope: IAgentAssistantChatScope | null }>((previous) => {
         const currentTabKey = activeTabKey.value;
         if (props.isChatScopePending) {
-            return previous && previousScopeTabKey === currentTabKey ? previous : null;
+            if (previous && previous.tabKey === currentTabKey) {
+                return previous;
+            }
+            return {
+                tabKey: currentTabKey,
+                scope: null,
+            };
         }
-        previousScopeTabKey = currentTabKey;
-        return props.chatScope ?? null;
+        return {
+            tabKey: currentTabKey,
+            scope: props.chatScope ?? null,
+        };
     });
+    const scope = computed(() => scopeState.value.scope);
 
     const documentTitle = computed(() => scope.value?.title ?? props.activeDocumentName ?? null);
+
+    watch(
+        activeTabKey,
+        (tabKey) => {
+            store.ensureEntry(tabKey);
+        },
+        {
+            immediate: true,
+            flush: 'sync',
+        },
+    );
 
     watch(
         [activeTabKey, scope],
@@ -69,9 +88,28 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
         },
     );
 
+    function createFallbackEntry(tabId: string): ITabAssistantStoreEntry {
+        return {
+            tabId,
+            documentInstanceId: null,
+            scopeKey: null,
+            selection: store.defaultSelection.value ? { ...store.defaultSelection.value } : null,
+            draft: '',
+            composerImages: [],
+            composerError: '',
+            chatsByInstanceId: {},
+            sessionKeyByInstanceId: {},
+            sending: false,
+            interrupting: false,
+            busyAction: null,
+            scrollBySessionKey: {},
+        };
+    }
+
     const activeEntry = computed<ITabAssistantStoreEntry>(
-        () => store.entriesByTabId[activeTabKey.value] ?? store.ensureEntry(activeTabKey.value),
+        () => store.entriesByTabId[activeTabKey.value] ?? createFallbackEntry(activeTabKey.value),
     );
+    const getMutableActiveEntry = () => store.ensureEntry(activeTabKey.value);
 
     function persistSelection(value: IAssistantSelection) {
         store.defaultSelection.value = { ...value };
@@ -93,7 +131,7 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
     const selection = computed<IAssistantSelection | null>({
         get: () => activeEntry.value.selection,
         set: (next) => {
-            activeEntry.value.selection = next ? { ...next } : null;
+            getMutableActiveEntry().selection = next ? { ...next } : null;
             if (next) {
                 persistSelection(next);
             }
@@ -134,43 +172,44 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
     const draft = computed<string>({
         get: () => activeEntry.value.draft,
         set: (value) => {
-            activeEntry.value.draft = value;
+            getMutableActiveEntry().draft = value;
         },
     });
     const composerImages = computed<TAssistantComposerImage[]>({
         get: () => activeEntry.value.composerImages,
         set: (value) => {
-            activeEntry.value.composerImages = value;
+            getMutableActiveEntry().composerImages = value;
         },
     });
     const composerError = computed<string>({
         get: () => activeEntry.value.composerError,
         set: (value) => {
-            activeEntry.value.composerError = value;
+            getMutableActiveEntry().composerError = value;
         },
     });
     const busyAction = computed<string | null>({
         get: () => activeEntry.value.busyAction,
         set: (value) => {
-            activeEntry.value.busyAction = value;
+            getMutableActiveEntry().busyAction = value;
         },
     });
     const sending = computed<boolean>({
         get: () => activeEntry.value.sending,
         set: (value) => {
-            activeEntry.value.sending = value;
+            getMutableActiveEntry().sending = value;
         },
     });
     const interrupting = computed<boolean>({
         get: () => activeEntry.value.interrupting,
         set: (value) => {
-            activeEntry.value.interrupting = value;
+            getMutableActiveEntry().interrupting = value;
         },
     });
 
     const scrollState = computed<IAssistantTimelineScrollState | null>(() => {
         const key = sessionKey.value;
-        return key ? (activeEntry.value.scrollBySessionKey[key] ?? null) : null;
+        const scrollBySessionKey = activeEntry.value.scrollBySessionKey;
+        return key ? (toRaw(scrollBySessionKey)[key] ?? null) : null;
     });
 
     function updateScrollState(next: IAssistantTimelineScrollState) {
@@ -178,7 +217,7 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
         if (!key) {
             return;
         }
-        activeEntry.value.scrollBySessionKey[key] = next;
+        toRaw(getMutableActiveEntry().scrollBySessionKey)[key] = next;
     }
 
     const imageComposer = useAssistantImageComposer({
@@ -243,7 +282,7 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
     function handleStandaloneEvent(event: IAssistantEvent) {
         store.applyEvent(event);
         if (event.type === 'instances') {
-            resolveEntrySelection(activeEntry.value, event.instances, store.defaultSelection.value);
+            resolveEntrySelection(getMutableActiveEntry(), event.instances, store.defaultSelection.value);
         }
     }
 
@@ -251,7 +290,7 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
         () => store.instances.value,
         (nextInstances) => {
             if (nextInstances.length > 0) {
-                resolveEntrySelection(activeEntry.value, nextInstances, store.defaultSelection.value);
+                resolveEntrySelection(getMutableActiveEntry(), nextInstances, store.defaultSelection.value);
             }
         },
     );
@@ -287,7 +326,7 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
     // A reset or a newer refresh retires the replies of earlier refreshes for that tab.
     const refreshSerialByTab = new Map<string, number>();
     async function refresh(probe = false) {
-        const entry = activeEntry.value;
+        const entry = getMutableActiveEntry();
         const tabKey = entry.tabId;
         const identity = requestIdentity.value;
         const serial = (refreshSerialByTab.get(tabKey) ?? 0) + 1;
@@ -313,7 +352,7 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
      * a composer send clears the composer, so a retry keeps what is being typed.
      */
     async function send(payload?: { text: string; attachments: readonly TAssistantComposerImage[]; presetId?: TAgentAssistantPresetId }) {
-        const entry = activeEntry.value;
+        const entry = getMutableActiveEntry();
         const fromComposer = payload === undefined;
         const text = payload ? payload.text : entry.draft.trim();
         const attachments = payload ? payload.attachments : entry.composerImages;
@@ -407,7 +446,7 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
     }
 
     async function interrupt() {
-        const entry = activeEntry.value;
+        const entry = getMutableActiveEntry();
         if (!scope.value || !entry.selection || entry.interrupting || chat.value?.turn?.phase === 'interrupting') {
             return;
         }
@@ -429,7 +468,7 @@ export const useAgentAssistantPanelController = (props: Readonly<IAgentAssistant
     }
 
     function reset() {
-        const entry = activeEntry.value;
+        const entry = getMutableActiveEntry();
         if (!scope.value || !entry.selection) {
             return;
         }

@@ -386,7 +386,7 @@ jobs:
 
           run_check oxlint pnpm exec oxlint app electron packages scripts server tests landing vitest.config.ts vitest.shared.config.ts oxlint-plugin-invariants.mjs .dependency-cruiser.cjs nuxt.config.ts --deny-warnings --report-unused-disable-directives
           run_check architecture pnpm run check:architecture
-          run_check stylelint pnpm exec stylelint 'app/**/*.{vue,scss,css}' --cache --cache-location .devkit/cache/stylelint --cache-strategy content
+          run_check stylelint pnpm exec stylelint 'app/**/*.{vue,scss,css}' 'landing/app/**/*.{vue,scss,css}' --cache --cache-location .devkit/cache/stylelint --cache-strategy content
           run_check prettier pnpm run format:check
           run_check policy run_policy_checks
           run_check workflows run_workflow_checks

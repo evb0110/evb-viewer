@@ -98,7 +98,7 @@ const {
 } = defineProps<IAppProgressOverlayProps>();
 
 const emit = defineEmits<{ cancel: [] }>();
-const overlayElement = ref<HTMLElement | null>(null);
+const overlayElement = useTemplateRef<HTMLElement>('overlayElement');
 const titleId = useId();
 const detailId = useId();
 const subDetailId = useId();
@@ -230,26 +230,29 @@ function handleKeydown(event: KeyboardEvent) {
 
 watch(
     () => open && (modal || inertPane),
-    (blockPane) => {
+    (blockPane, _previous, onCleanup) => {
         if (!blockPane) {
             restoreModalInert();
             return;
         }
+        let cancelled = false;
+        onCleanup(() => {
+            cancelled = true;
+        });
         void nextTick(() => {
-            if (open && (modal || inertPane)) {
+            if (!cancelled && open && (modal || inertPane)) {
                 applyModalInert();
             }
         });
     },
     {
-        flush: 'post',
         immediate: true,
     },
 );
 
 watch(
     [() => open, () => modal],
-    ([isOpen, isModal]) => {
+    ([isOpen, isModal], _previous, onCleanup) => {
         if (!isOpen || !isModal) {
             releaseModalFocus();
             return;
@@ -261,14 +264,17 @@ watch(
                 previouslyFocusedElement = activeElement;
             }
         }
+        let cancelled = false;
+        onCleanup(() => {
+            cancelled = true;
+        });
         void nextTick(() => {
-            if (open && modal) {
+            if (!cancelled && open && modal) {
                 focusModalEntry();
             }
         });
     },
     {
-        flush: 'post',
         immediate: true,
     },
 );

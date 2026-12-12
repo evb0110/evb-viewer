@@ -72,7 +72,8 @@ import {
 } from '@app/utils/readerCommandSurface';
 import { getReaderCommandMenuIcon } from '@app/utils/readerCommandIcons';
 import { useRuntimeEnvironment } from '@app/composables/useRuntimeEnvironment';
-import { keepMenuFocusWhenItemsChange, keepMovedFocus } from '@app/utils/menuFocus';
+import { useMenuFocusPreservation } from '@app/composables/useMenuFocusPreservation';
+import { keepMovedFocus } from '@app/utils/menuFocus';
 
 const { t } = useTypedI18n();
 
@@ -374,7 +375,7 @@ const overflowMenuItems = computed(() => [
     createMenuSection(t('menu.view'), buildViewItems()),
     createMenuSection(t('toolbar.moreTools'), buildShellItems()),
 ]);
-keepMenuFocusWhenItemsChange(
+useMenuFocusPreservation(
     () => isOpen.value,
     () => overflowMenuItems.value,
     '.overflow-menu.toolbar-menu-panel',
@@ -746,32 +747,30 @@ function shouldShowRelocatedCommand(command: TReaderCommandId) {
 }
 </script>
 
-<style lang="scss">
-.overflow-menu {
+<style lang="scss" scoped>
+:global(.overflow-menu) {
     min-width: min(var(--app-toolbar-overflow-menu-min-width), var(--app-floating-panel-viewport-width));
 }
 
 // A rule, not a separator entry, divides a shown section from the one before
 // it, so no entry's position depends on which sections are shown.
-.overflow-menu-section:not(:empty) ~ .overflow-menu-section:not(:empty) {
+:global(.overflow-menu-section:not(:empty) ~ .overflow-menu-section:not(:empty)) {
     margin-top: var(--app-space-sm);
     padding-top: var(--app-space-sm);
     border-top: var(--app-hairline-height) solid var(--app-toolbar-separator);
 }
 
-.overflow-menu-scan-cleanup-icon {
+:global(.overflow-menu-scan-cleanup-icon) {
     position: relative;
 }
 
-.overflow-menu-check {
+:global(.overflow-menu-check) {
     width: var(--app-icon-size-md);
     height: var(--app-icon-size-md);
     color: var(--ui-text);
     flex-shrink: 0;
 }
-</style>
 
-<style lang="scss" scoped>
 .toolbar-icon-button {
     width: var(--toolbar-control-height, var(--app-toolbar-control-size));
     height: var(--toolbar-control-height, var(--app-toolbar-control-size));

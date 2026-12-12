@@ -45,14 +45,7 @@ export const usePositionedMenu = <TMenuState extends IPositionedMenuState>(
     const windowTarget = typeof window === 'undefined' ? undefined : window;
 
     const menu = ref(createInitialState()) as Ref<TMenuState>;
-    const menuElementQueryVersion = ref(0);
-    const menuElement = computed(() => {
-        const _queryVersion = menuElementQueryVersion.value;
-        if (typeof window === 'undefined' || !menu.value.visible) {
-            return null;
-        }
-        return document.querySelector<HTMLElement>(selector);
-    });
+    const menuElement = shallowRef<HTMLElement | null>(null);
 
     const menuStyle = computed(() => ({
         left: `${menu.value.x}px`,
@@ -60,8 +53,21 @@ export const usePositionedMenu = <TMenuState extends IPositionedMenuState>(
     }));
 
     function refreshMenuElement() {
-        menuElementQueryVersion.value += 1;
+        if (typeof window === 'undefined' || !menu.value.visible) {
+            menuElement.value = null;
+            return;
+        }
+        menuElement.value = document.querySelector<HTMLElement>(selector);
     }
+
+    watch(
+        () => menu.value.visible,
+        (visible) => {
+            if (!visible) {
+                menuElement.value = null;
+            }
+        },
+    );
 
     function positionMenu(x: number, y: number, fallbackWidth: number, fallbackHeight: number) {
         const clamped = clampElementToViewport(x, y, menuElement.value, fallbackWidth, fallbackHeight);
@@ -91,6 +97,7 @@ export const usePositionedMenu = <TMenuState extends IPositionedMenuState>(
 
     function resetMenu() {
         menu.value = createInitialState();
+        menuElement.value = null;
     }
 
     function dismissMenu() {

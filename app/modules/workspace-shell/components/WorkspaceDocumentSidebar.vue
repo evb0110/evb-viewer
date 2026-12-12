@@ -96,7 +96,6 @@
 </template>
 
 <script setup lang="ts">
-import { until } from '@vueuse/core';
 import { isAbortError } from '@contracts/isAbortError';
 import { getFailureReceipt } from '@contracts/diagnostics/failureReceipt';
 import { isFailurePresentation } from '@app/composables/useFailureToast';
@@ -106,6 +105,7 @@ import { PdfSidebar } from '@app/modules/pdf-viewer/public/component-exports/pdf
 import type { IPdfThumbnailPageGeometry } from '@app/modules/pdf-viewer/public';
 import type { TDocumentPageLabelLookup } from '@app/modules/document-viewer/public';
 import DocumentSourceSidebar from '@app/modules/workspace-shell/components/DocumentSourceSidebar.vue';
+import { useScopedConditionWait } from '@app/modules/workspace-shell/composables/useScopedConditionWait';
 import { useDocumentContext } from '@app/modules/workspace-shell/documentContext';
 import { useDocumentViewContext } from '@app/modules/workspace-shell/documentViewContext';
 
@@ -204,18 +204,36 @@ function handlePageMove(move: TPageMoveOperation) {
     void pageOps.pageOpsMove(move);
 }
 
+const { isDisposed, waitForCondition } = useScopedConditionWait();
 const searchDocumentReady = computed(() =>
     Boolean(file.workingCopyPath.value && view.pdfDocument.value && view.totalPages.value > 0 && !view.isLoading.value && !documentOpening),
 );
 let latestSearchRequest = 0;
+let activeSearchWaitController: AbortController | null = null;
 // A search typed while the document opens runs once it is searchable.
 async function searchWhenDocumentReady() {
+    activeSearchWaitController?.abort();
+    const controller = new AbortController();
+    activeSearchWaitController = controller;
     const request = ++latestSearchRequest;
     const identity = [file.workingCopyPath.value, file.documentRevisionToken.value];
     const query = search.searchQuery.value;
     const options = { ...search.searchOptions.value };
-    await until(searchDocumentReady).toBe(true);
-    if (request !== latestSearchRequest || identity[0] !== file.workingCopyPath.value || identity[1] !== file.documentRevisionToken.value) {
+    try {
+        if (!(await waitForCondition(() => searchDocumentReady.value, { signal: controller.signal }))) {
+            return;
+        }
+    } finally {
+        if (activeSearchWaitController === controller) {
+            activeSearchWaitController = null;
+        }
+    }
+    if (
+        isDisposed() ||
+        request !== latestSearchRequest ||
+        identity[0] !== file.workingCopyPath.value ||
+        identity[1] !== file.documentRevisionToken.value
+    ) {
         return;
     }
     if (!search.searchQuery.value && query) {

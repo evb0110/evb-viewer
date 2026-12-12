@@ -128,7 +128,7 @@ const {
 const labelPage = (pageNumber: number) => documentPage?.(pageNumber) ?? pageNumber;
 const emit = defineEmits<IDocumentThumbnailListEmits>();
 const { t } = useTypedI18n();
-const scrollRoot = ref<HTMLElement | null>(null);
+const scrollRoot = shallowRef<HTMLElement | null>(null);
 function setScrollRoot(element: HTMLElement | null) {
     scrollRoot.value = element;
 }

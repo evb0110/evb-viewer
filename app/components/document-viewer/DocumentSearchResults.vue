@@ -192,8 +192,8 @@ const incompleteCoverageText = computed(() => {
 });
 const isIncompleteCoverage = computed(() => Boolean(incompleteCoverageText.value));
 const expandedPages = ref<Set<number>>(new Set());
-const knownGroupPages = ref<Set<number>>(new Set());
-const previousSearchQuery = ref('');
+let knownGroupPages = new Set<number>();
+let previousSearchQuery = '';
 
 const searchSummaryText = computed(() =>
     formatDocumentSearchResultsSummary({
@@ -416,9 +416,9 @@ watch(
     ([query, groups]) => {
         const nextGroupPages = new Set(groups.map((group) => group.pageIndex));
 
-        if (query !== previousSearchQuery.value) {
-            previousSearchQuery.value = query;
-            knownGroupPages.value = nextGroupPages;
+        if (query !== previousSearchQuery) {
+            previousSearchQuery = query;
+            knownGroupPages = nextGroupPages;
             const firstPage = groups[0]?.pageIndex;
             expandedPages.value = firstPage === undefined ? new Set() : new Set([firstPage]);
             return;
@@ -426,12 +426,12 @@ watch(
 
         const nextExpandedPages = new Set(Array.from(expandedPages.value).filter((pageIndex) => nextGroupPages.has(pageIndex)));
         nextGroupPages.forEach((pageIndex) => {
-            if (!knownGroupPages.value.has(pageIndex)) {
+            if (!knownGroupPages.has(pageIndex)) {
                 nextExpandedPages.add(pageIndex);
             }
         });
 
-        knownGroupPages.value = nextGroupPages;
+        knownGroupPages = nextGroupPages;
         expandedPages.value = nextExpandedPages;
     },
     { immediate: true },
@@ -439,10 +439,15 @@ watch(
 
 watch(
     () => currentResultNavigationId,
-    async (nextNavigationId) => {
+    async (nextNavigationId, _previous, onCleanup) => {
         if (nextNavigationId <= 0) {
             return;
         }
+
+        let cancelled = false;
+        onCleanup(() => {
+            cancelled = true;
+        });
 
         const nextIndex = currentResultIndex;
         const resultCount = results.length;
@@ -462,7 +467,7 @@ watch(
         expandedPages.value.add(currentResult.pageIndex);
 
         await nextTick();
-        if (nextNavigationId !== currentResultNavigationId) {
+        if (cancelled || nextNavigationId !== currentResultNavigationId) {
             return;
         }
 
@@ -471,7 +476,6 @@ watch(
             revealVirtualRowSpan(virtualIndex, virtualIndex);
         }
     },
-    { flush: 'post' },
 );
 </script>
 

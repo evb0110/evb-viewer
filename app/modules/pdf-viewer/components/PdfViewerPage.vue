@@ -122,7 +122,7 @@ const emit = defineEmits<{
     'finalize-placed-image': [];
     'cancel-placed-image': [];
 }>();
-const pageContainer = ref<HTMLElement | null>(null);
+const pageContainer = useTemplateRef<HTMLElement>('pageContainer');
 const showSkeleton = computed(() => shouldShowSkeleton(page));
 const renderFailed = computed(() => isPageRenderFailed(page));
 const rendered = computed(() => isPageRendered(page));

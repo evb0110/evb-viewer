@@ -108,6 +108,7 @@ import {
 } from '@app/modules/pdf-viewer/runtime/navigation/shouldShowPdfViewportPageSkeleton';
 
 import '@app/assets/css/pdf-layers.scss';
+import '@app/assets/css/pdf-viewer.scss';
 
 const props = defineProps<IPdfViewerProps>();
 const injectedChassisAuthority = injectDocumentViewerRuntime();
@@ -324,9 +325,6 @@ onBeforeUnmount(() => {
 
 defineExpose(pdfViewerPublicApi);
 </script>
-<style lang="scss">
-@use '@app/assets/css/pdf-viewer';
-</style>
 
 <style scoped>
 /* css-important-allow: clean capture suppresses inline annotation-tool cursors and editing carets only while reading the composed frame. */

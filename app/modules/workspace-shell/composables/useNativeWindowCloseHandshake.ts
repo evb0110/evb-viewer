@@ -1,6 +1,7 @@
 import type { ComputedRef, Ref } from 'vue';
-import { tryOnScopeDispose, until } from '@vueuse/core';
+import { tryOnScopeDispose } from '@vueuse/core';
 import type { IWindowCloseRequest, ISystemCapability, TWindowCloseDecision } from '@contracts/systemPlatformFeature';
+import { useScopedConditionWait } from '@app/modules/workspace-shell/composables/useScopedConditionWait';
 import {
     getDocumentWorkspace,
     type IWorkspaceDocumentController,
@@ -32,6 +33,7 @@ export const useNativeWindowCloseHandshake = (options: IUseNativeWindowCloseHand
     const toast = useToast();
     const documentContexts = options.documentContexts ?? useOptionalDocumentContextRegistry();
     const systemCapability = options.systemCapability ?? getSystemCapability();
+    const { trackCleanup, waitForCondition } = useScopedConditionWait();
     let closeRequestInFlight = false;
 
     // One entry per document: tabs that show the same document share it.
@@ -54,12 +56,12 @@ export const useNativeWindowCloseHandshake = (options: IUseNativeWindowCloseHand
 
     async function waitForDocumentsToSettle() {
         if (getDocuments().every((session) => !isDocumentBusy(session))) {
-            return;
+            return true;
         }
         const busyToast = toast.add(createBlockingCloseToastOptions(findBlockingDocumentActivity(), t));
-        const stopSync = syncBlockingCloseToast(toast, busyToast.id, findBlockingDocumentActivity, t);
+        const stopSync = trackCleanup(syncBlockingCloseToast(toast, busyToast.id, findBlockingDocumentActivity, t));
         try {
-            await until(() => getDocuments().every((session) => !isDocumentBusy(session))).toBe(true);
+            return await waitForCondition(() => getDocuments().every((session) => !isDocumentBusy(session)));
         } finally {
             stopSync();
             toast.remove(busyToast.id);
@@ -72,7 +74,9 @@ export const useNativeWindowCloseHandshake = (options: IUseNativeWindowCloseHand
     // views or opened on their own, the later one's place is the one kept.
     async function closeWith(decision: 'save' | 'discard'): Promise<TWindowCloseDecision> {
         // A Save's lease ends a few turns after its released adoption.
-        await waitForDocumentsToSettle();
+        if (!(await waitForDocumentsToSettle())) {
+            return 'cancel';
+        }
         for (const [tabId, session] of Object.entries(options.documentSessionsByTabId.value)) {
             await rememberReadingView(session, tabId);
         }
@@ -100,7 +104,9 @@ export const useNativeWindowCloseHandshake = (options: IUseNativeWindowCloseHand
         try {
             // A cleared source still owns its provisional transfer until commit
             // or restoration. Read the live registry as departing tabs leave it.
-            await waitForDocumentsToSettle();
+            if (!(await waitForDocumentsToSettle())) {
+                return 'cancel';
+            }
             if (options.flushSettings && !(await options.flushSettings())) {
                 return 'cancel';
             }

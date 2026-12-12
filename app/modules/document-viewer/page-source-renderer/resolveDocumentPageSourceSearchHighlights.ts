@@ -75,6 +75,57 @@ function normalizeWordRect(word: IOcrWord, pageWidth: number, pageHeight: number
     }
 }
 
+export interface IDocumentPageSourceSearchMatchEntry {
+    readonly result: IDocumentSearchMatch;
+    readonly resultIndex: number;
+}
+
+function appendDocumentPageSourceSearchHighlights(
+    highlights: IDocumentPageSourceSearchHighlight[],
+    result: IDocumentSearchMatch,
+    resultIndex: number,
+    pageIndex: number,
+    currentResultIndex: number,
+) {
+    const pageWidth = result.pageWidth;
+    const pageHeight = result.pageHeight;
+    const words = result.words;
+    if (result.pageIndex !== pageIndex || !words || words.length === 0 || !isFinitePositive(pageWidth) || !isFinitePositive(pageHeight)) {
+        return;
+    }
+
+    words.forEach((word, wordIndex) => {
+        const rect = normalizeWordRect(word, pageWidth, pageHeight, result.rotation ?? 0);
+        if (!rect) {
+            return;
+        }
+        highlights.push({
+            current: resultIndex === currentResultIndex,
+            key: `${String(result.matchIndex)}:${String(wordIndex)}`,
+            matchIndex: result.matchIndex,
+            resultIndex,
+            word,
+            rect,
+        });
+    });
+}
+
+/** Builds scale-independent page overlays from pre-indexed search matches for a single page. */
+export function resolveDocumentPageSourceSearchHighlightsForEntries(options: {
+    currentResultIndex: number;
+    pageNumber: number;
+    entries: readonly IDocumentPageSourceSearchMatchEntry[];
+}): IDocumentPageSourceSearchHighlight[] {
+    const highlights: IDocumentPageSourceSearchHighlight[] = [];
+    const pageIndex = options.pageNumber - 1;
+
+    for (const entry of options.entries) {
+        appendDocumentPageSourceSearchHighlights(highlights, entry.result, entry.resultIndex, pageIndex, options.currentResultIndex);
+    }
+
+    return highlights;
+}
+
 /** Builds scale-independent page overlays from search geometry owned by the workspace session. */
 export function resolveDocumentPageSourceSearchHighlights(options: {
     currentResultIndex: number;
@@ -82,35 +133,10 @@ export function resolveDocumentPageSourceSearchHighlights(options: {
     results: readonly IDocumentSearchMatch[];
 }): IDocumentPageSourceSearchHighlight[] {
     const highlights: IDocumentPageSourceSearchHighlight[] = [];
+    const pageIndex = options.pageNumber - 1;
 
     options.results.forEach((result, resultIndex) => {
-        const pageWidth = result.pageWidth;
-        const pageHeight = result.pageHeight;
-        const words = result.words;
-        if (
-            result.pageIndex !== options.pageNumber - 1 ||
-            !words ||
-            words.length === 0 ||
-            !isFinitePositive(pageWidth) ||
-            !isFinitePositive(pageHeight)
-        ) {
-            return;
-        }
-
-        words.forEach((word, wordIndex) => {
-            const rect = normalizeWordRect(word, pageWidth, pageHeight, result.rotation ?? 0);
-            if (!rect) {
-                return;
-            }
-            highlights.push({
-                current: resultIndex === options.currentResultIndex,
-                key: `${String(result.matchIndex)}:${String(wordIndex)}`,
-                matchIndex: result.matchIndex,
-                resultIndex,
-                word,
-                rect,
-            });
-        });
+        appendDocumentPageSourceSearchHighlights(highlights, result, resultIndex, pageIndex, options.currentResultIndex);
     });
 
     return highlights;

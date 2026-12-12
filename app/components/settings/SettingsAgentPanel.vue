@@ -396,11 +396,11 @@ const { t } = useTypedI18n();
 const { copy: copyClipboardText } = useClipboard();
 const setupGuideOpen = ref(false);
 const addModalOpen = ref(false);
-const confirmAction = ref<{ kind: 'reset' | 'delete'; instanceId: string; displayName: string } | null>(null);
-const instances = ref<IEditableAssistantInstanceConfig[]>([]);
+const confirmAction = shallowRef<{ kind: 'reset' | 'delete'; instanceId: string; displayName: string } | null>(null);
+const instances = shallowRef<IEditableAssistantInstanceConfig[]>([]);
 const environmentDrafts = ref(new Map<string, IEditableAssistantEnvironmentEntry[]>());
 const selectedInstanceId = ref<string | null>(null);
-const detailPaneRef = ref<HTMLElement | null>(null);
+const detailPaneRef = useTemplateRef<HTMLElement>('detailPaneRef');
 const liveState = ref<IAssistantState | null>(null);
 const instanceError = ref('');
 // An environment draft that cannot be saved is reported beside its own rows, for its provider only.

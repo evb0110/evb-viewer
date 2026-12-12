@@ -65,11 +65,12 @@
                     </div>
 
                     <URadioGroup
-                        v-model="unit"
+                        :model-value="unit"
                         :legend="t('crop.units')"
                         :items="unitOptions"
                         orientation="horizontal"
                         :ui="horizontalRadioGroupUi"
+                        @update:model-value="handleUnitUpdate"
                     />
 
                     <PdfPageScopeRadioGroup
@@ -180,7 +181,7 @@ const margins = reactive<ICropMargins>({
     left: 0,
     right: 0,
 });
-const marginsDirty = ref(false);
+let marginsDirty = false;
 
 const unit = ref<TCropUnit>('pt');
 
@@ -216,7 +217,12 @@ const marginFields = computed<ICropMarginField[]>(() => [
     },
 ]);
 
-const unitOptions = computed(() => [
+const unitOptions = computed<
+    Array<{
+        value: TCropUnit;
+        label: string;
+    }>
+>(() => [
     {
         value: 'pt',
         label: t('crop.unitPoints'),
@@ -230,6 +236,16 @@ const unitOptions = computed(() => [
         label: t('crop.unitInches'),
     },
 ]);
+
+function isCropUnit(value: unknown): value is TCropUnit {
+    return value === 'pt' || value === 'mm' || value === 'in';
+}
+
+function handleUnitUpdate(value: unknown) {
+    if (isCropUnit(value)) {
+        unit.value = value;
+    }
+}
 
 function resolveRangeSelection() {
     const range = parsePageRangeInput(rangeInput.value, totalPages);
@@ -294,7 +310,7 @@ function updateMargin(side: ICropMarginField['side'], displayValue: number | nul
     const numValue = displayValue ?? Number.NaN;
     if (Number.isFinite(numValue) && numValue >= 0) {
         margins[side] = unitToPoints(numValue, unit.value, geometry.userUnit);
-        marginsDirty.value = true;
+        marginsDirty = true;
     }
 }
 
@@ -356,7 +372,7 @@ function syncMarginsFromProps() {
     margins.bottom = initialMargins.bottom;
     margins.left = initialMargins.left;
     margins.right = initialMargins.right;
-    marginsDirty.value = false;
+    marginsDirty = false;
 }
 
 function handleApply() {
@@ -396,7 +412,7 @@ watch(
     ([isOpen, isLoading, top, bottom, left, right], previous) => {
         if (!previous || isOpen !== previous[0]) {
             if (!isOpen) {
-                marginsDirty.value = false;
+                marginsDirty = false;
                 return;
             }
             syncMarginsFromProps();
@@ -408,7 +424,7 @@ watch(
         }
         const loadingCompleted = previous[1];
         const marginsChanged = top !== previous[2] || bottom !== previous[3] || left !== previous[4] || right !== previous[5];
-        if (loadingCompleted || (marginsChanged && !marginsDirty.value)) {
+        if (loadingCompleted || (marginsChanged && !marginsDirty)) {
             syncMarginsFromProps();
         }
     },

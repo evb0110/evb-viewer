@@ -18,7 +18,6 @@ import {
     attachScanCleanupPageOverrideDefaults,
     createScanCleanupPageOverride,
     getScanCleanupPageOverride,
-    getScanCleanupPageOverrideDefaults,
 } from '@contracts/scan-cleanup/scanCleanupPageOverrides';
 import {
     estimateScanCleanupOutputPages,
@@ -447,7 +446,12 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
             }
             const classification = resolveManualLayoutClassification(
                 options.settings,
-                getScanCleanupPageOverride(options.settings.pageOverrides, requirePageNumber(pageNumber, options.totalPages.value)),
+                getScanCleanupPageOverride(
+                    options.settings.pageOverrides,
+                    requirePageNumber(pageNumber, options.totalPages.value),
+                    options.settings.pageOverrideDefaults,
+                    options.settings.marginsMm,
+                ),
             );
             if (classification !== undefined) {
                 layouts.set(pageNumber, classification);
@@ -563,8 +567,13 @@ export const useScanCleanupDetectionSession = (options: IUseScanCleanupDetection
     function pageOverrideSignature(pageNumber: number) {
         return detectionOverrideSignature(
             pageNumber === 0
-                ? getScanCleanupPageOverrideDefaults(options.settings.pageOverrides)
-                : getScanCleanupPageOverride(options.settings.pageOverrides, requirePageNumber(pageNumber)),
+                ? createScanCleanupPageOverride(options.settings.pageOverrideDefaults, options.settings.marginsMm)
+                : getScanCleanupPageOverride(
+                      options.settings.pageOverrides,
+                      requirePageNumber(pageNumber),
+                      options.settings.pageOverrideDefaults,
+                      options.settings.marginsMm,
+                  ),
         );
     }
 

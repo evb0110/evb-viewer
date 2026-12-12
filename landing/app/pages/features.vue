@@ -52,7 +52,7 @@
       <div class="docs-grid">
         <UCard
           v-for="entry in entryPointCards"
-          :key="entry.title"
+          :key="entry.id"
           class="doc-card"
         >
           <UIcon
@@ -64,9 +64,9 @@
           <ul class="docs-list entry-point-list">
             <li
               v-for="point in entry.points"
-              :key="point"
+              :key="point.id"
             >
-              {{ point }}
+              {{ point.text }}
             </li>
           </ul>
         </UCard>
@@ -82,7 +82,7 @@
       <div class="features-grid">
         <UCard
           v-for="feature in featureCards"
-          :key="feature.title"
+          :key="feature.id"
           class="feature-card"
         >
           <UIcon
@@ -104,7 +104,7 @@
       <div class="workflow-grid">
         <UCard
           v-for="(step, index) in workflowSteps"
-          :key="step.title"
+          :key="step.id"
           class="workflow-card"
         >
           <p class="workflow-index">
@@ -141,7 +141,7 @@
             <tbody>
               <tr
                 v-for="row in platformRows"
-                :key="row.os"
+                :key="row.id"
               >
                 <td>{{ row.os }}</td>
                 <td>{{ row.architectures }}</td>
@@ -164,56 +164,73 @@ const pageDescription = computed(() => t('features.seo.ogDescription'));
 
 const entryPointCards = computed(() => [
   {
+    id: 'web',
     icon: 'i-ph-globe',
     title: t('home.entryPoints.web.title'),
     description: t('home.entryPoints.web.description'),
-    points: [t('home.entryPoints.web.point1'), t('home.entryPoints.web.point2'), t('home.entryPoints.web.point3')],
+    points: [
+      { id: 'point1', text: t('home.entryPoints.web.point1') },
+      { id: 'point2', text: t('home.entryPoints.web.point2') },
+      { id: 'point3', text: t('home.entryPoints.web.point3') },
+    ],
   },
   {
+    id: 'chrome-extension',
     icon: 'i-ph-google-chrome-logo',
     title: t('home.entryPoints.chromeExtension.title'),
     description: t('home.entryPoints.chromeExtension.description'),
     points: [
-      t('home.entryPoints.chromeExtension.point1'),
-      t('home.entryPoints.chromeExtension.point2'),
-      t('home.entryPoints.chromeExtension.point3'),
+      { id: 'point1', text: t('home.entryPoints.chromeExtension.point1') },
+      { id: 'point2', text: t('home.entryPoints.chromeExtension.point2') },
+      { id: 'point3', text: t('home.entryPoints.chromeExtension.point3') },
     ],
   },
   {
+    id: 'desktop',
     icon: 'i-ph-download',
     title: t('home.entryPoints.desktop.title'),
     description: t('home.entryPoints.desktop.description'),
-    points: [t('home.entryPoints.desktop.point1'), t('home.entryPoints.desktop.point2'), t('home.entryPoints.desktop.point3')],
+    points: [
+      { id: 'point1', text: t('home.entryPoints.desktop.point1') },
+      { id: 'point2', text: t('home.entryPoints.desktop.point2') },
+      { id: 'point3', text: t('home.entryPoints.desktop.point3') },
+    ],
   },
 ]);
 
 const featureCards = computed(() => [
   {
+    id: 'pdf-djvu',
     icon: 'i-ph-files',
     title: t('features.cards.pdfDjvu.title'),
     description: t('features.cards.pdfDjvu.description'),
   },
   {
+    id: 'ocr',
     icon: 'i-ph-text-aa',
     title: t('features.cards.ocr.title'),
     description: t('features.cards.ocr.description'),
   },
   {
+    id: 'annotations',
     icon: 'i-ph-pen-nib',
     title: t('features.cards.annotations.title'),
     description: t('features.cards.annotations.description'),
   },
   {
+    id: 'pages',
     icon: 'i-ph-scissors',
     title: t('features.cards.pages.title'),
     description: t('features.cards.pages.description'),
   },
   {
+    id: 'workspace',
     icon: 'i-ph-sidebar',
     title: t('features.cards.workspace.title'),
     description: t('features.cards.workspace.description'),
   },
   {
+    id: 'exports',
     icon: 'i-ph-folder-open',
     title: t('features.cards.exports.title'),
     description: t('features.cards.exports.description'),
@@ -222,18 +239,22 @@ const featureCards = computed(() => [
 
 const workflowSteps = computed(() => [
   {
+    id: 'load',
     title: t('features.workflow.load.title'),
     body: t('features.workflow.load.body'),
   },
   {
+    id: 'review',
     title: t('features.workflow.review.title'),
     body: t('features.workflow.review.body'),
   },
   {
+    id: 'edit',
     title: t('features.workflow.edit.title'),
     body: t('features.workflow.edit.body'),
   },
   {
+    id: 'export',
     title: t('features.workflow.export.title'),
     body: t('features.workflow.export.body'),
   },
@@ -241,26 +262,31 @@ const workflowSteps = computed(() => [
 
 const platformRows = computed(() => [
   {
+    id: 'web',
     os: t('features.platforms.web'),
     architectures: t('features.platforms.webArch'),
     installerTypes: t('features.platforms.webInstallers'),
   },
   {
+    id: 'chrome-extension',
     os: t('features.platforms.chromeExtension'),
     architectures: t('features.platforms.chromeArch'),
     installerTypes: t('features.platforms.chromeInstallers'),
   },
   {
+    id: 'macos',
     os: t('features.platforms.macOs'),
     architectures: t('features.platforms.macArch'),
     installerTypes: t('features.platforms.macInstallers'),
   },
   {
+    id: 'windows',
     os: t('features.platforms.windows'),
     architectures: t('features.platforms.winArch'),
     installerTypes: t('features.platforms.winInstallers'),
   },
   {
+    id: 'linux',
     os: t('features.platforms.linux'),
     architectures: t('features.platforms.linuxArch'),
     installerTypes: t('features.platforms.linuxInstallers'),

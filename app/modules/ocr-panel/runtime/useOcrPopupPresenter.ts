@@ -153,19 +153,19 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
 
     const isCopyingLogs = ref(false);
     const copyLogsState = ref<'idle' | 'copied' | 'failed'>('idle');
-    const activeOcrSourcePath = ref<TDocumentRef | null>(null);
-    const activeOcrSourcePage = ref<number | null>(null);
+    let activeOcrSourcePath: TDocumentRef | null = null;
+    let activeOcrSourcePage: number | null = null;
     const pendingAppliedOcrRequestId = ref<string | null>(null);
     const openViewCount = ref(0);
     const isDialogPresented = computed(() => openViewCount.value > 0);
     const suppressResultsInDialog = ref(false);
-    const unseenOutcome = ref<IOcrUnseenOutcome | null>(null);
+    const unseenOutcome = shallowRef<IOcrUnseenOutcome | null>(null);
     let isUiRunActive = false;
     let activeOcrCommitReceipt: TDocumentCommitReceipt | undefined;
     let activeAgentApplyCapture: ((promise: Promise<boolean>) => void) | undefined;
     const languageSearchQueryModel = ref('');
     /** The dialog body height the full language list gave, held while a query stays; the popup measures it. */
-    const languageSearchFrame = ref<{ bodyHeight: number; windowHeight: number } | null>(null);
+    const languageSearchFrame = shallowRef<{ bodyHeight: number; windowHeight: number } | null>(null);
 
     const { start: startCopyLogsStateReset, stop: stopCopyLogsStateReset } = useTimeoutFn(
         () => {
@@ -242,12 +242,12 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
             };
         },
     });
-    const replaceOnlyEvbModel = computed({
+    const replaceOnlyEvbModel = computed<boolean, boolean | 'indeterminate'>({
         get: () => settings.value.supersessionPolicy === 'replace-evb',
         set: (onlyEvb) => {
             settings.value = {
                 ...settings.value,
-                supersessionPolicy: onlyEvb ? 'replace-evb' : 'replace-all',
+                supersessionPolicy: onlyEvb === true ? 'replace-evb' : 'replace-all',
             };
         },
     });
@@ -525,8 +525,8 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
         }
         activeOcrCommitReceipt = undefined;
         activeAgentApplyCapture = undefined;
-        activeOcrSourcePath.value = workingCopyPath.value;
-        activeOcrSourcePage.value = currentPage.value;
+        activeOcrSourcePath = workingCopyPath.value;
+        activeOcrSourcePage = currentPage.value;
         void runOcr(currentPage.value, totalPages.value, workingCopyPath.value);
         if (!progress.value.isRunning) {
             return false;
@@ -607,8 +607,8 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
             return refuseAgentRun(t('errors.ocr.start'));
         }
 
-        activeOcrSourcePath.value = workingCopyPath.value;
-        activeOcrSourcePage.value = currentPage.value;
+        activeOcrSourcePath = workingCopyPath.value;
+        activeOcrSourcePage = currentPage.value;
         isUiRunActive = false;
         unseenOutcome.value = null;
         suppressResultsInDialog.value = false;
@@ -676,8 +676,8 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
     }
 
     function clearActiveOcrSource() {
-        activeOcrSourcePath.value = null;
-        activeOcrSourcePage.value = null;
+        activeOcrSourcePath = null;
+        activeOcrSourcePage = null;
     }
 
     async function handleCancel() {
@@ -820,11 +820,17 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
         clearLastRunReport();
     });
 
+    let disposed = false;
+
     watch(
         () => results.value.searchablePdfResult,
-        async (searchablePdfResult) => {
-            const sourceWorkingCopyPath = activeOcrSourcePath.value;
-            const sourcePageToRestore = activeOcrSourcePage.value ?? currentPage.value;
+        async (searchablePdfResult, _previous, onCleanup) => {
+            let cancelled = false;
+            onCleanup(() => {
+                cancelled = true;
+            });
+            const sourceWorkingCopyPath = activeOcrSourcePath;
+            const sourcePageToRestore = activeOcrSourcePage ?? currentPage.value;
             if (searchablePdfResult && sourceWorkingCopyPath) {
                 pendingAppliedOcrRequestId.value = searchablePdfResult.requestId;
                 const commitReceipt = activeOcrCommitReceipt;
@@ -844,7 +850,7 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
                 const settledApply = (async () => {
                     try {
                         const applied = await applying;
-                        if (pendingAppliedOcrRequestId.value !== searchablePdfResult.requestId) {
+                        if (cancelled || disposed || pendingAppliedOcrRequestId.value !== searchablePdfResult.requestId) {
                             return applied;
                         }
                         if (applied) {
@@ -865,6 +871,9 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
                         clearResults();
                         return false;
                     } catch (applyError) {
+                        if (cancelled || disposed) {
+                            return false;
+                        }
                         BrowserLogger.error(
                             'ocr',
                             'Failed to apply the recognized PDF',
@@ -878,7 +887,7 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
                         }
                         return false;
                     } finally {
-                        if (pendingAppliedOcrRequestId.value === searchablePdfResult.requestId) {
+                        if (!disposed && pendingAppliedOcrRequestId.value === searchablePdfResult.requestId) {
                             pendingAppliedOcrRequestId.value = null;
                         }
                     }
@@ -890,6 +899,8 @@ export const useOcrPopupPresenter = ({ context, applyResult }: IOcrPopupPresente
     );
 
     onScopeDispose(() => {
+        disposed = true;
+        pendingAppliedOcrRequestId.value = null;
         stopCopyLogsStateReset();
     });
 

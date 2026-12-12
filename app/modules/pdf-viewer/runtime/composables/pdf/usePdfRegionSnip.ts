@@ -1,6 +1,6 @@
 import { isAbortError } from '@contracts/isAbortError';
 import type { ComputedRef, InjectionKey, Ref } from 'vue';
-import { useEventListener, useTimeoutFn } from '@vueuse/core';
+import { defaultWindow, tryOnScopeDispose, useEventListener, useTimeoutFn } from '@vueuse/core';
 import { clamp } from 'es-toolkit/math';
 import type { IClientPoint, IClientRect, ILocalRect, IOverlayRect } from '@app/modules/document-viewer/public';
 import {
@@ -81,9 +81,9 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
         options.viewState.viewMode,
     ];
     const state = computed(() => session.value?.state ?? 'idle');
-    const selectionRect = ref<ILocalRect | null>(null);
-    const flashRect = ref<ILocalRect | null>(null);
-    const badgePosition = ref<IBadgePosition | null>(null);
+    const selectionRect = shallowRef<ILocalRect | null>(null);
+    const flashRect = shallowRef<ILocalRect | null>(null);
+    const badgePosition = shallowRef<IBadgePosition | null>(null);
     const isActive = computed(() => state.value !== 'idle' && state.value !== 'success');
     const isCleanPaint = computed(() => state.value === 'capturing');
     const { t } = useTypedI18n();
@@ -507,7 +507,7 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
         },
         { passive: true },
     );
-    useEventListener(window, 'resize', () => {
+    useEventListener(defaultWindow, 'resize', () => {
         if (session.value?.plan) {
             void cancelCapture();
         }
@@ -524,7 +524,7 @@ export const usePdfRegionSnip = (options: IUsePdfRegionSnipOptions) => {
         unsubscribe();
         return cancelCapture(true);
     });
-    onBeforeUnmount(() => {
+    tryOnScopeDispose(() => {
         unsubscribe();
         void cancelCapture(true);
         stopSuccessTimer();

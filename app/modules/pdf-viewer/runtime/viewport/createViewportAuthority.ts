@@ -250,7 +250,7 @@ export function createViewportAuthority(deps: IViewportAuthorityDependencies) {
         }
     }
 
-    watch(
+    const stopNavigationWorkWatch = watch(
         ownsNavigation,
         (navigating) => {
             if (navigating && work.value) {
@@ -571,7 +571,10 @@ export function createViewportAuthority(deps: IViewportAuthorityDependencies) {
             commitAnchor(anchor, input.intentKind === 'relayout' ? undefined : input.page);
         }
         if (input.intentKind === 'document-restore' && work.value) {
-            work.value.placed = true;
+            work.value = {
+                ...work.value,
+                placed: true,
+            };
         }
         const commit = Object.freeze({
             ...position,
@@ -583,6 +586,7 @@ export function createViewportAuthority(deps: IViewportAuthorityDependencies) {
     }
 
     function dispose() {
+        stopNavigationWorkWatch();
         cancelActive();
         activeIntent.value = null;
         controller = null;
@@ -590,8 +594,8 @@ export function createViewportAuthority(deps: IViewportAuthorityDependencies) {
 
     return {
         phase: readonly(phase),
-        activeIntent: readonly(activeIntent),
-        committedAnchor: readonly(committedAnchor),
+        activeIntent: shallowReadonly(activeIntent),
+        committedAnchor: shallowReadonly(committedAnchor),
         pendingTargetPage,
         currentPage: readonly(currentPage),
         submit,

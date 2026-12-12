@@ -191,7 +191,7 @@ const contextMenu = ref<{
     y: 0,
     tabId: null,
 });
-const windowTransferTargets = ref<IWindowTabTargetWindow[]>([]);
+const windowTransferTargets = shallowRef<IWindowTabTargetWindow[]>([]);
 const canUseNativeWindowTransfers = computed(() => canUseNativeWindowTabTransfers());
 const contextMenuAnchorStyle = computed(() => ({
     left: `${contextMenu.value.x}px`,
@@ -618,13 +618,11 @@ function runContextCommand(command: TTabContextCommand) {
 }
 </script>
 
-<style lang="scss">
-.tab-context-menu {
+<style lang="scss" scoped>
+:global(.tab-context-menu) {
     min-width: min(var(--app-tab-context-menu-min-width), var(--app-floating-panel-viewport-width));
 }
-</style>
 
-<style lang="scss" scoped>
 .tab-bar {
     display: flex;
     align-items: stretch;

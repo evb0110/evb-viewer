@@ -101,10 +101,10 @@ export const useWorkspaceExport = (deps: IWorkspaceExportDeps) => {
     } = deps;
 
     const isExportInProgress = ref(false);
-    const runningExport = ref<IWorkspaceRunningExport | null>(null);
+    const runningExport = shallowRef<IWorkspaceRunningExport | null>(null);
     const exportScopeDialogOpen = ref(false);
     const exportScopeDialogMode = ref<TExportDialogMode>('images');
-    const exportScopeDialogSelectedPages = ref<number[]>([]);
+    const exportScopeDialogSelectedPages = shallowRef<number[]>([]);
     const exportScopeDialogPageSelection = shallowRef<TPageSelection | null>(null);
     let exportScopeDialogResolver: ((selection: TPageSelection | undefined | null) => void) | null = null;
     let exportProgressCleanup: (() => void) | null = null;

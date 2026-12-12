@@ -81,16 +81,16 @@ const assistantTabStoreKey: InjectionKey<IAssistantTabStore> = Symbol('assistant
 export function createAssistantTabStore(options: { initialSelection?: IAssistantSelection | null } = {}): IAssistantTabStore {
     const supported = ref(true);
     const enabled = ref(true);
-    const instances = ref<IAssistantInstanceStatus[]>([]);
-    const defaultSelection = ref<IAssistantSelection | null>(options.initialSelection ? { ...options.initialSelection } : null);
+    const instances = shallowRef<IAssistantInstanceStatus[]>([]);
+    const defaultSelection = shallowRef<IAssistantSelection | null>(options.initialSelection ? { ...options.initialSelection } : null);
     const entriesByTabId = reactive<Record<string, ITabAssistantStoreEntry>>({});
 
     function ensureEntry(tabId: string, seedSelection?: IAssistantSelection | null): ITabAssistantStoreEntry {
         let entry = entriesByTabId[tabId];
         if (!entry) {
             const initial = seedSelection ?? defaultSelection.value;
-            entry = createEmptyTabEntry(tabId, initial);
-            entriesByTabId[tabId] = entry;
+            entriesByTabId[tabId] = createEmptyTabEntry(tabId, initial);
+            entry = entriesByTabId[tabId]!;
         }
         return entry;
     }
@@ -211,7 +211,7 @@ export function createAssistantTabStore(options: { initialSelection?: IAssistant
                 if (!scopeKey) {
                     continue;
                 }
-                current = {
+                entry.chatsByInstanceId[resolvedInstanceId] = {
                     sessionKey: event.sessionKey,
                     scope: {
                         kind: 'document',
@@ -224,8 +224,8 @@ export function createAssistantTabStore(options: { initialSelection?: IAssistant
                     items: [],
                     turn: null,
                 };
-                entry.chatsByInstanceId[resolvedInstanceId] = current;
                 entry.sessionKeyByInstanceId[resolvedInstanceId] = event.sessionKey;
+                current = entry.chatsByInstanceId[resolvedInstanceId]!;
             }
             if (current.sessionKey !== event.sessionKey) {
                 continue;
