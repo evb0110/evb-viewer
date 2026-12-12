@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use evb_native_support::{NativeError, NativeErrorCode};
 use hayro::hayro_syntax::object::{Array, Dict, Name, Object, ObjectIdentifier, Stream};
@@ -9,10 +9,10 @@ use miniz_oxide::inflate::core::{decompress, DecompressorOxide};
 use miniz_oxide::inflate::TINFLStatus;
 
 use crate::{
-    MAX_CONTENT_STREAMS, MAX_CONTENT_STREAM_BYTES, MAX_FAX_PIXELS, MAX_FLATE_RGB_PIXELS,
-    MAX_IMAGE_DECODED_BYTES, MAX_IMAGE_PIXELS, MAX_RESOURCE_DEPTH, MAX_RESOURCE_OBJECTS,
-    MAX_STREAM_FILTERS, MAX_TILE_HEIGHT, MAX_TILE_PIXELS, MAX_TILE_WIDTH, MAX_TOTAL_DECODED_BYTES,
-    MAX_TOTAL_IMAGE_DECODED_BYTES,
+    MAX_CONTENT_STREAMS, MAX_CONTENT_STREAM_BYTES, MAX_FAX_PIXELS, MAX_FLATE_SCAN_SAMPLES,
+    MAX_IMAGE_DECODED_BYTES, MAX_IMAGE_PIXELS, MAX_LARGE_SCAN_SIBLING_PIXELS, MAX_RESOURCE_DEPTH,
+    MAX_RESOURCE_OBJECTS, MAX_STREAM_FILTERS, MAX_TILE_HEIGHT, MAX_TILE_PIXELS, MAX_TILE_WIDTH,
+    MAX_TOTAL_DECODED_BYTES, MAX_TOTAL_IMAGE_DECODED_BYTES,
 };
 
 const MIN_ABS_DETERMINANT: f64 = 1e-18;
@@ -70,7 +70,7 @@ struct ResourceBudget {
     total_decoded_bytes: usize,
     total_image_decoded_bytes: usize,
     max_image_pixels: u64,
-    large_flate_rgb: bool,
+    large_flate_scan: Option<ObjectIdentifier>,
 }
 
 impl ResourceBudget {
@@ -82,7 +82,7 @@ impl ResourceBudget {
             total_decoded_bytes: 0,
             total_image_decoded_bytes: 0,
             max_image_pixels: 0,
-            large_flate_rgb: false,
+            large_flate_scan: None,
         }
     }
 
@@ -159,43 +159,139 @@ pub(crate) fn validate_page_resources(page: &Page<'_>) -> Result<u64, NativeErro
     let mut budget = ResourceBudget::new();
     validate_page_contents(page.raw(), &mut budget)?;
     validate_resources(page.resources(), 0, &mut budget)?;
-    if (budget.max_image_pixels > MAX_IMAGE_PIXELS && !single_scan_page(page, b"DefaultGray"))
-        || (budget.large_flate_rgb && !single_scan_page(page, b"DefaultRGB"))
+    if (budget.max_image_pixels > MAX_IMAGE_PIXELS || budget.large_flate_scan.is_some())
+        && !bounded_scan_draws(page, budget.large_flate_scan)
     {
         return Err(too_large(
-            "High-resolution scan requires one direct image draw",
+            "High-resolution scan requires one direct image draw on a bounded page",
         ));
     }
     Ok(budget.max_image_pixels)
 }
 
-// Multiple draws can retain multiple source pixmaps. Forms, patterns,
-// transfer functions and Type 3 glyphs can invoke additional programs.
-fn single_scan_page(page: &Page<'_>, default_color_space: &[u8]) -> bool {
+// Only simple graphics state can accompany a large scan. In particular,
+// no state may run a transfer function, select a font, or paint a soft mask.
+fn simple_scan_state(state: &Dict<'_>) -> bool {
+    state.keys().all(|key| match key.as_ref() {
+        b"Type" | b"LW" | b"LC" | b"LJ" | b"ML" | b"D" | b"RI" | b"FL" | b"SM" | b"SA" | b"BM"
+        | b"CA" | b"ca" | b"OP" | b"op" | b"OPM" | b"AIS" | b"TK" => true,
+        b"SMask" => state.get::<Name<'_>>(&key).as_deref() == Some(b"None"),
+        b"TR" | b"TR2" => matches!(
+            state.get::<Name<'_>>(&key).as_deref(),
+            Some(b"Identity" | b"Default")
+        ),
+        _ => false,
+    })
+}
+
+// Count a small sibling together with its mask on each draw. Leave images
+// with separate codec-level bitmap dimensions (fax and JBIG2) out of this
+// exception so their dictionary alone cannot understate the pixel cost.
+fn sibling_pixels(dict: &Dict<'_>) -> Option<u64> {
+    let pixels = |d: &Dict<'_>| {
+        let (w, h) = image_dimensions(d);
+        if w == 0
+            || h == 0
+            || w.max(h) > u32::from(u16::MAX)
+            || d.get::<Name<'_>>(b"Subtype").as_deref() != Some(b"Image")
+            || parse_stream_filters(d)
+                .ok()?
+                .iter()
+                .any(|(f, _)| !matches!(f, StreamFilter::Dct | StreamFilter::Flate))
+        {
+            return None;
+        }
+        Some(u64::from(w) * u64::from(h))
+    };
+    let mut total = pixels(dict)?;
+    for key in [b"Mask".as_slice(), b"SMask"] {
+        if let Some(mask) = dict.get::<Stream<'_>>(key) {
+            let d = mask.dict();
+            if d.contains_key(b"Mask") || d.contains_key(b"SMask") {
+                return None;
+            }
+            total += pixels(d)?;
+        }
+    }
+    (total <= MAX_LARGE_SCAN_SIBLING_PIXELS).then_some(total)
+}
+
+// Large faxes remain standalone. A Flate scan may share a page with small
+// images. Charge by object identity, including aliases and repeated draws.
+fn bounded_scan_draws(page: &Page<'_>, flate: Option<ObjectIdentifier>) -> bool {
     let res = page.resources();
-    if res.x_objects.len() != 1
-        || !res.ext_g_states.is_empty()
-        || !res.patterns.is_empty()
-        || res.color_spaces.contains_key(default_color_space)
+    if !res.patterns.is_empty()
         || res.fonts.keys().any(|name| {
             !matches!(
                 res.fonts
                     .get::<Dict<'_>>(name)
-                    .and_then(|font| font.get::<Name<'_>>(b"Subtype"))
+                    .and_then(|f| f.get::<Name<'_>>(b"Subtype"))
                     .as_deref(),
                 Some(b"Type0" | b"Type1" | b"TrueType")
             )
         })
-        || page.raw().get::<Stream<'_>>(b"Contents").is_none()
     {
         return false;
     }
-    let mut ops = page.operations();
+    if flate.is_none()
+        && (res.x_objects.len() != 1
+            || !res.ext_g_states.is_empty()
+            || res.color_spaces.contains_key(b"DefaultGray")
+            || page.raw().get::<Stream<'_>>(b"Contents").is_none())
+    {
+        return false;
+    }
+    if !res.ext_g_states.keys().all(|name| {
+        res.ext_g_states
+            .get::<Dict<'_>>(name)
+            .is_some_and(|s| simple_scan_state(&s))
+    }) {
+        return false;
+    }
+    let mut siblings = HashMap::new();
+    for name in res.x_objects.keys() {
+        let Some(stream) = res.x_objects.get::<Stream<'_>>(name) else {
+            return false;
+        };
+        let dict = stream.dict();
+        let Some(id) = dict.obj_id() else {
+            return false;
+        };
+        if flate.is_some_and(|scan| scan != id) {
+            let Some(cost) = sibling_pixels(dict) else {
+                return false;
+            };
+            siblings.insert(id, cost);
+        }
+    }
     let mut painted = false;
+    let mut remaining = MAX_LARGE_SCAN_SIBLING_PIXELS;
+    let mut ops = page.operations();
     while let Some(op) = ops.next() {
         match &**op.operator {
-            b"Do" if !painted => painted = true,
-            b"Do" | b"BI" => return false,
+            b"BI" => return false,
+            b"Do" => {
+                let mut operands = op.operands();
+                let (Some(Object::Name(name)), None) = (operands.next(), operands.next()) else {
+                    return false;
+                };
+                let Some(stream) = res.x_objects.get::<Stream<'_>>(name.as_ref()) else {
+                    return false;
+                };
+                let Some(id) = stream.dict().obj_id() else {
+                    return false;
+                };
+                if let Some(&cost) = siblings.get(&id) {
+                    let Some(left) = remaining.checked_sub(cost) else {
+                        return false;
+                    };
+                    remaining = left;
+                } else if painted {
+                    return false;
+                } else {
+                    painted = true;
+                }
+            }
             _ => {}
         }
     }
@@ -252,7 +348,12 @@ fn validate_resources(
     budget: &mut ResourceBudget,
 ) -> Result<(), NativeError> {
     ResourceBudget::enter_depth(depth)?;
-    scan_xobjects(&resources.x_objects, depth, budget)?;
+    scan_xobjects(
+        &resources.x_objects,
+        depth,
+        Some(&resources.color_spaces),
+        budget,
+    )?;
     scan_patterns(&resources.patterns, depth, budget)?;
     scan_ext_g_states(&resources.ext_g_states, depth, budget)?;
     scan_fonts(&resources.fonts, depth, budget)?;
@@ -271,7 +372,7 @@ fn validate_resources_dict(
         return Ok(());
     }
     if let Some(xobjects) = resources.get::<Dict<'_>>(b"XObject") {
-        scan_xobjects(&xobjects, depth, budget)?;
+        scan_xobjects(&xobjects, depth, None, budget)?;
     }
     if let Some(patterns) = resources.get::<Dict<'_>>(b"Pattern") {
         scan_patterns(&patterns, depth, budget)?;
@@ -294,12 +395,13 @@ fn validate_resources_dict(
 fn scan_xobjects(
     xobjects: &Dict<'_>,
     depth: u32,
+    page_color_spaces: Option<&Dict<'_>>,
     budget: &mut ResourceBudget,
 ) -> Result<(), NativeError> {
     ResourceBudget::enter_depth(depth)?;
     for name in xobjects.keys() {
         if let Some(stream) = xobjects.get::<Stream<'_>>(name) {
-            scan_xobject_stream(&stream, depth + 1, budget)?;
+            scan_xobject_stream(&stream, depth + 1, page_color_spaces, budget)?;
         }
     }
     Ok(())
@@ -308,6 +410,7 @@ fn scan_xobjects(
 fn scan_xobject_stream(
     stream: &Stream<'_>,
     depth: u32,
+    page_colors: Option<&Dict<'_>>,
     budget: &mut ResourceBudget,
 ) -> Result<(), NativeError> {
     ResourceBudget::enter_depth(depth)?;
@@ -320,8 +423,13 @@ fn scan_xobject_stream(
     match subtype.as_deref() {
         Some(b"Image") => {
             budget.max_image_pixels = budget.max_image_pixels.max(check_image_dict(dict, depth)?);
-            let limit = if depth == 1 && budget.total_image_decoded_bytes == 0 {
-                rgb_scan_bytes(dict).unwrap_or(MAX_IMAGE_DECODED_BYTES)
+            let limit = if depth == 1 && budget.large_flate_scan.is_none() {
+                page_colors
+                    .and_then(|colors| flate_scan_bytes(dict, colors))
+                    .filter(|len| {
+                        *len <= MAX_TOTAL_IMAGE_DECODED_BYTES - budget.total_image_decoded_bytes
+                    })
+                    .unwrap_or(MAX_IMAGE_DECODED_BYTES)
             } else {
                 MAX_IMAGE_DECODED_BYTES
             };
@@ -329,17 +437,20 @@ fn scan_xobject_stream(
             if decoded_len > MAX_IMAGE_DECODED_BYTES {
                 if decoded_len != limit {
                     return Err(too_large(
-                        "RGB scan does not match its declared row dimensions",
+                        "Flate scan does not match its declared row dimensions",
                     ));
                 }
-                budget.large_flate_rgb = true;
+                budget.large_flate_scan = Some(
+                    dict.obj_id()
+                        .ok_or_else(|| too_large("Large scan has no object identity"))?,
+                );
             }
             budget.charge_image_decoded(decoded_len)?;
             if let Some(smask) = dict.get::<Stream<'_>>(b"SMask") {
-                scan_xobject_stream(&smask, depth + 1, budget)?;
+                scan_xobject_stream(&smask, depth + 1, None, budget)?;
             }
             if let Some(mask) = dict.get::<Stream<'_>>(b"Mask") {
-                scan_xobject_stream(&mask, depth + 1, budget)?;
+                scan_xobject_stream(&mask, depth + 1, None, budget)?;
             }
             if let Some(cs) = dict.get::<Object<'_>>(b"ColorSpace") {
                 scan_color_space_object(&cs, depth + 1, budget)?;
@@ -419,7 +530,7 @@ fn scan_ext_g_states(
             }
             if let Some(smask) = gs.get::<Dict<'_>>(b"SMask") {
                 if let Some(group_form) = smask.get::<Stream<'_>>(b"G") {
-                    scan_xobject_stream(&group_form, depth + 1, budget)?;
+                    scan_xobject_stream(&group_form, depth + 1, None, budget)?;
                 }
             }
         }
@@ -633,21 +744,22 @@ const DISALLOWED_SCAN_KEYS: &[&[u8]] = &[
     b"H",
 ];
 
-fn has_direct_decode(dict: &Dict<'_>, channels: usize) -> bool {
-    let Some(obj) = dict.get::<Object<'_>>(b"Decode") else {
-        return !dict.contains_key(b"Decode");
+fn has_unit_pairs(dict: &Dict<'_>, key: &[u8], channels: usize, allow_inverted: bool) -> bool {
+    let Some(obj) = dict.get::<Object<'_>>(key) else {
+        return !dict.contains_key(key);
     };
-    let Object::Array(decode) = obj else {
+    let Object::Array(array) = obj else {
         return false;
     };
-    let mut vals = decode.iter::<Object<'_>>();
+    let mut vals = array.iter::<Object<'_>>();
     let mut first = None;
     for _ in 0..channels {
         let (Some(Object::Number(a)), Some(Object::Number(b))) = (vals.next(), vals.next()) else {
             return false;
         };
         let pair = (a.as_f32(), b.as_f32());
-        if !matches!(pair, (0.0, 1.0) | (1.0, 0.0)) || *first.get_or_insert(pair) != pair {
+        let ok = pair == (0.0, 1.0) || (allow_inverted && pair == (1.0, 0.0));
+        if !ok || *first.get_or_insert(pair) != pair {
             return false;
         }
     }
@@ -661,7 +773,7 @@ fn is_grayscale_fax(dict: &Dict<'_>) -> bool {
         && !DISALLOWED_SCAN_KEYS
             .iter()
             .any(|key| dict.contains_key(key))
-        && has_direct_decode(dict, 1)
+        && has_unit_pairs(dict, b"Decode", 1, true)
 }
 
 fn single_item<'a>(array: &Array<'a>) -> Option<Object<'a>> {
@@ -669,20 +781,58 @@ fn single_item<'a>(array: &Array<'a>) -> Option<Object<'a>> {
     iter.next().filter(|_| iter.next().is_none())
 }
 
+fn scan_channels(dict: &Dict<'_>, colors: &Dict<'_>) -> Option<u32> {
+    let array = match dict.get::<Object<'_>>(b"ColorSpace")? {
+        Object::Name(name) => match name.as_ref() {
+            b"DeviceRGB" => return (!colors.contains_key(b"DefaultRGB")).then_some(3),
+            b"DeviceCMYK" => return (!colors.contains_key(b"DefaultCMYK")).then_some(4),
+            b"DeviceGray" | b"RGB" | b"CMYK" | b"G" | b"Pattern" => return None,
+            other => colors.get::<Array<'_>>(other)?,
+        },
+        Object::Array(array) => array,
+        _ => return None,
+    };
+    let mut iter = array.iter::<Object<'_>>();
+    let (Some(Object::Name(kind)), Some(Object::Stream(profile)), None) =
+        (iter.next(), iter.next(), iter.next())
+    else {
+        return None;
+    };
+    if kind.as_ref() != b"ICCBased" {
+        return None;
+    }
+    let profile = profile.dict();
+    let n = profile.get::<u32>(b"N")?;
+    let alt: &[u8] = match n {
+        3 => b"DeviceRGB",
+        4 => b"DeviceCMYK",
+        _ => return None,
+    };
+    if profile.contains_key(b"Alternate")
+        && profile.get::<Name<'_>>(b"Alternate").as_deref() != Some(alt)
+    {
+        return None;
+    }
+    has_unit_pairs(profile, b"Range", n as usize, false).then_some(n)
+}
+
 // Only a single Flate filter with unambiguous parameter pairing can exceed
 // the general stream limit. Count the predictor byte on every PNG row.
-fn rgb_scan_bytes(dict: &Dict<'_>) -> Option<usize> {
+fn flate_scan_bytes(dict: &Dict<'_>, colors: &Dict<'_>) -> Option<usize> {
     let (w, h) = image_dimensions(dict);
     let pixels = u64::from(w) * u64::from(h);
-    if pixels > MAX_FLATE_RGB_PIXELS
-        || pixels * 3 + u64::from(h) <= MAX_IMAGE_DECODED_BYTES as u64
-        || w.max(h) > u32::from(u16::MAX)
-        || dict.get::<Name<'_>>(b"ColorSpace").as_deref() != Some(b"DeviceRGB")
+    if w.max(h) > u32::from(u16::MAX) || pixels * 4 + u64::from(h) <= MAX_IMAGE_DECODED_BYTES as u64
+    {
+        return None;
+    }
+    let ch = scan_channels(dict, colors)?;
+    let channels = u64::from(ch);
+    if pixels * channels > MAX_FLATE_SCAN_SAMPLES
         || dict.get::<u32>(b"BitsPerComponent") != Some(8)
         || DISALLOWED_SCAN_KEYS
             .iter()
             .any(|key| dict.contains_key(key))
-        || !has_direct_decode(dict, 3)
+        || !has_unit_pairs(dict, b"Decode", ch as usize, true)
     {
         return None;
     }
@@ -716,21 +866,20 @@ fn rgb_scan_bytes(dict: &Dict<'_>) -> Option<usize> {
         }
     };
     let predictor = param(b"Predictor", 1)?;
-    let (def_c, def_cols) = if predictor == 1 { (3, w) } else { (1, 1) };
-    if param(b"Colors", def_c)? != 3
+    let (def_c, def_cols) = if predictor == 1 { (ch, w) } else { (1, 1) };
+    if param(b"Colors", def_c)? != ch
         || param(b"BitsPerComponent", 8)? != 8
         || param(b"Columns", def_cols)? != w
     {
         return None;
     }
     let row_bytes = match predictor {
-        1 | 2 => u64::from(w) * 3,
-        10..=15 => u64::from(w) * 3 + 1,
+        1 | 2 => u64::from(w) * channels,
+        10..=15 => u64::from(w) * channels + 1,
         _ => return None,
     };
     let expected = usize::try_from(u64::from(h) * row_bytes).ok()?;
-    (expected > MAX_IMAGE_DECODED_BYTES && expected <= MAX_TOTAL_IMAGE_DECODED_BYTES)
-        .then_some(expected)
+    (expected > MAX_IMAGE_DECODED_BYTES).then_some(expected)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

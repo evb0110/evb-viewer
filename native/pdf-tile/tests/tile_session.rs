@@ -1334,13 +1334,18 @@ fn large_flate_rgb_scans_require_exact_shape_and_single_direct_draw() {
     ] {
         bad(&png.replace(from, to), &png_data);
     }
-    // Single direct draw & page-level overlays (DefaultRGB, ExtGState, Pattern, Type3).
+    // Ordinary opacity is fine. A transfer function may require separate
+    // channel buffers, and a pattern or Type 3 glyph could paint the scan again.
+    open(&base, &plain, DRAW, "/ExtGState << /GS << /ca 0.5 >> >>").unwrap();
     for (body, res) in [
         ("/Scan Do /Scan Do", ""),
         ("", ""),
         ("BI /W 1 /H 1 /CS /G /BPC 8 ID x EI /Scan Do", ""),
         (DRAW, def_rgb),
-        (DRAW, "/ExtGState << /GS << /ca 0.5 >> >>"),
+        (
+            DRAW,
+            "/ExtGState << /GS << /TR [/Identity /Identity /Identity /Identity] >> >>",
+        ),
         (DRAW, "/Pattern << /P << >> >>"),
         (DRAW, "/Font << /F << /Subtype /Type3 >> >>"),
     ] {
@@ -1352,10 +1357,15 @@ fn large_flate_rgb_scans_require_exact_shape_and_single_direct_draw() {
     let form_d = "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Resources << /XObject << /Scan 1 0 R >> >>";
     let (tiny, form) = (img(g1, &[255]), stream_obj(form_d, DRAW.as_bytes()));
     let smask = img(&format!("{base} /SMask 1 0 R"), &plain);
+    open_page(
+        &[&large, &tiny],
+        DRAW,
+        "/XObject << /Scan 1 0 R /Extra 2 0 R >>",
+    )
+    .unwrap();
     for (objs, body, xobj) in [
         ([&large[..], &form], "/F Do", "/F 2 0 R"),
         ([&tiny[..], &smask], DRAW, "/Scan 2 0 R"),
-        ([&large[..], &tiny], DRAW, "/Scan 1 0 R /Extra 2 0 R"),
         ([&large[..], &mid_img], DRAW, "/Scan 1 0 R /Extra 2 0 R"),
     ] {
         let r = open_page(&objs, body, &format!("/XObject << {xobj} >>"));

@@ -54,9 +54,11 @@ pub const MAX_IMAGE_PIXELS: u64 = 64_000_000;
 /// One unmasked, single-use bilevel fax scan can stay in the renderer's
 /// one-channel path, including A3 pages scanned at 600 DPI.
 const MAX_FAX_PIXELS: u64 = 80_000_000;
-/// A single 8-bit RGB scan can reuse the space freed during Flate buffer
-/// growth for its full RGBA pixmap (at most 128 MB, below 128 MiB).
-const MAX_FLATE_RGB_PIXELS: u64 = 32_000_000;
+/// Allow the same number of 8-bit samples for RGB (32 MP) and CMYK (24 MP).
+/// The latter also needs an out-of-place three-channel conversion buffer.
+const MAX_FLATE_SCAN_SAMPLES: u64 = 96_000_000;
+/// Up to 16 MB of additional RGBA pixmaps, including mask and repeat draws.
+const MAX_LARGE_SCAN_SIBLING_PIXELS: u64 = 4_000_000;
 /// Maximum decoded byte length for a page content stream, Form XObject, or Pattern (16 MiB).
 pub const MAX_CONTENT_STREAM_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum cumulative decoded non-image stream bytes scanned for one page (64 MiB).
