@@ -1,15 +1,54 @@
 //! Selective Unicode normalization, glyph classification, and UAX #9 bidi
 //! reordering matching PDF.js `getTextContent` semantics.
 
+use std::ops::Range;
+
 use unicode_bidi::{bidi_class, BidiClass, BidiInfo, Level};
 use unicode_normalization::UnicodeNormalization;
 
-/// Selective NFKC normalization matching PDF.js `normalizeUnicode` (`src/shared/util.js`).
-pub(super) fn normalize_unicode_pdfjs(input: &str) -> String {
-    if !input.chars().any(needs_pdfjs_normalization) {
-        return input.to_string();
+/// Adobe glyph names describe logical sequences, even inside visual RTL
+/// runs. Explicit ToUnicode strings use the text run's ordinary bidi order.
+#[derive(Clone, Debug, Default)]
+pub(super) struct TextRun {
+    text: String,
+    rtl_glyphs: Vec<Range<usize>>,
+}
+
+impl TextRun {
+    pub(super) fn push_space(&mut self) {
+        self.text.push(' ');
     }
-    let mut out = String::with_capacity(input.len());
+
+    pub(super) fn push_glyph(
+        &mut self,
+        input: &str,
+        disable_normalization: bool,
+        from_encoding: bool,
+    ) {
+        let start = self.text.len();
+        if disable_normalization || !input.chars().any(needs_pdfjs_normalization) {
+            self.text.push_str(input);
+        } else {
+            append_normalized(&mut self.text, input);
+        }
+        // Every RTL base scalar takes at least two UTF-8 bytes.
+        if !from_encoding || self.text.len() - start < 4 {
+            return;
+        }
+        let mut chars = self.text[start..].chars();
+        if matches!(
+            chars.next().map(bidi_class),
+            Some(BidiClass::R | BidiClass::AL)
+        ) && !chars.as_str().is_empty()
+            && chars.all(|c| matches!(bidi_class(c), BidiClass::R | BidiClass::AL | BidiClass::NSM))
+        {
+            self.rtl_glyphs.push(start..self.text.len());
+        }
+    }
+}
+
+/// Selective NFKC normalization matching PDF.js `normalizeUnicode`.
+fn append_normalized(out: &mut String, input: &str) {
     for ch in input.chars() {
         if ch == '\u{FB05}' {
             out.push_str("\u{017F}t");
@@ -21,7 +60,6 @@ pub(super) fn normalize_unicode_pdfjs(input: &str) -> String {
             out.push(ch);
         }
     }
-    out
 }
 
 fn needs_pdfjs_normalization(ch: char) -> bool {
@@ -84,16 +122,23 @@ pub(super) fn classify_glyph_text(text: &str) -> GlyphCategory {
     };
     if chars.next().is_some() {
         return GlyphCategory {
-            is_whitespace: text.chars().all(char::is_whitespace),
+            is_whitespace: text.chars().all(is_pdfjs_whitespace),
             is_zero_width_diacritic: false,
             is_invisible_format_mark: false,
         };
     }
+    let is_whitespace = is_pdfjs_whitespace(first);
     GlyphCategory {
-        is_whitespace: first.is_whitespace(),
-        is_zero_width_diacritic: is_nonspacing_mark(first),
-        is_invisible_format_mark: is_invisible_format(first),
+        is_whitespace,
+        is_zero_width_diacritic: !is_whitespace && is_nonspacing_mark(first),
+        is_invisible_format_mark: !is_whitespace && is_invisible_format(first),
     }
+}
+
+/// Matches ECMAScript `/^\s/u` used by PDF.js `SpecialCharRegExp` (includes
+/// `U+FEFF` / `zerowidthjoiner`, excludes `U+0085`).
+fn is_pdfjs_whitespace(c: char) -> bool {
+    c == '\u{FEFF}' || (c != '\u{0085}' && c.is_whitespace())
 }
 
 fn is_nonspacing_mark(c: char) -> bool {
@@ -118,16 +163,23 @@ fn is_nonspacing_mark(c: char) -> bool {
         )
 }
 
+/// Matches BMP `\p{Cf}` (excluding `U+FEFF`, matched first as `\s`) in PDF.js `SpecialCharRegExp`.
 fn is_invisible_format(c: char) -> bool {
     matches!(
         c as u32,
         0x00AD
+            | 0x0600..=0x0605
             | 0x061C
+            | 0x06DD
+            | 0x070F
+            | 0x0890..=0x0891
+            | 0x08E2
             | 0x180E
             | 0x200B..=0x200F
             | 0x202A..=0x202E
-            | 0x2060..=0x206F
-            | 0xFEFF
+            | 0x2060..=0x2064
+            | 0x2066..=0x206F
+            | 0xFFF9..=0xFFFB
     )
 }
 
@@ -135,10 +187,11 @@ fn is_invisible_format(c: char) -> bool {
 /// For vertical chunks, preserves text order verbatim and emits `"ttb"`.
 /// For `is_actual_text == true`, preserves the logical string verbatim and computes `dir` only.
 pub(super) fn run_bidi_transform(
-    text: &str,
+    run: &TextRun,
     is_actual_text: bool,
     vertical: bool,
 ) -> (String, &'static str) {
+    let text = run.text.as_str();
     if vertical {
         return (text.to_string(), "ttb");
     }
@@ -166,6 +219,30 @@ pub(super) fn run_bidi_transform(
     let Some(paragraph) = bidi.paragraphs.first() else {
         return (text.to_string(), dir);
     };
-    let reordered = bidi.reorder_line(paragraph, 0..text.len());
-    (reordered.into_owned(), dir)
+    if run.rtl_glyphs.is_empty() {
+        return (
+            bidi.reorder_line(paragraph, 0..text.len()).into_owned(),
+            dir,
+        );
+    }
+    // unicode-bidi reverses individual scalars in an RTL run. Reverse
+    // the text between compound glyphs, keeping each glyph intact.
+    let (levels, runs) = bidi.visual_runs(paragraph, 0..text.len());
+    let mut output = String::with_capacity(text.len());
+    for range in runs {
+        if !levels[range.start].is_rtl() {
+            output.push_str(&text[range]);
+            continue;
+        }
+        let first = run.rtl_glyphs.partition_point(|g| g.start < range.start);
+        let last = run.rtl_glyphs.partition_point(|g| g.end <= range.end);
+        let mut end = range.end;
+        for glyph in run.rtl_glyphs[first..last.max(first)].iter().rev() {
+            output.extend(text[glyph.end..end].chars().rev());
+            output.push_str(&text[glyph.clone()]);
+            end = glyph.start;
+        }
+        output.extend(text[range.start..end].chars().rev());
+    }
+    (output, dir)
 }

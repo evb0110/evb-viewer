@@ -14,7 +14,7 @@ use super::pdf_helpers::{
     resolve_dict, resolve_name, resolve_number, resolve_object, resolve_stream, LoadedResources,
     Matrix2D,
 };
-use super::text_run::{classify_glyph_text, normalize_unicode_pdfjs, run_bidi_transform};
+use super::text_run::{classify_glyph_text, run_bidi_transform, TextRun};
 use super::{
     Decline, Limits, PdfMarkedContent, PdfTextContent, PdfTextContentEntry, PdfTextItem,
     PdfTextStyle, TextOptions,
@@ -98,7 +98,7 @@ impl TextState {
 #[derive(Clone, Debug)]
 struct PendingChunk {
     initialized: bool,
-    str_buf: String,
+    str_buf: TextRun,
     total_width: f64,
     total_height: f64,
     width: f64,
@@ -123,7 +123,7 @@ impl Default for PendingChunk {
     fn default() -> Self {
         Self {
             initialized: false,
-            str_buf: String::new(),
+            str_buf: TextRun::default(),
             total_width: 0.0,
             total_height: 0.0,
             width: 0.0,
@@ -1043,7 +1043,11 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
                     }
                     self.ensure_chunk(state, &font, chunk)?;
                     chunk.is_actual_text = true;
-                    chunk.str_buf.push_str(&at_frame.text);
+                    chunk.str_buf.push_glyph(
+                        &at_frame.text,
+                        self.options.disable_normalization,
+                        false,
+                    );
                     chunk.has_content = true;
                     at_frame.emitted = true;
                     if let Some(last_ch) = at_frame.text.chars().last() {
@@ -1105,18 +1109,19 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
 
         let glyphs = font.decode_codes(raw_bytes, &mut self.glyphs_left)?;
         let count = glyphs.len();
-        for (i, (code, glyph_width, glyph_unicode)) in glyphs.into_iter().enumerate() {
+        for (i, glyph) in glyphs.into_iter().enumerate() {
+            let glyph_unicode = glyph.text;
             let category = classify_glyph_text(&glyph_unicode);
             if category.is_invisible_format_mark {
                 continue;
             }
             let mut char_spacing =
                 base_char_spacing + if i + 1 == count { extra_spacing } else { 0.0 };
-            let mut scaled_dim = glyph_width * scale;
+            let mut scaled_dim = glyph.advance * scale;
             if !scaled_dim.is_finite() {
                 return Err(Decline::SingularOrNonFiniteTransform);
             }
-            if font.word_spacing_applies(code) {
+            if font.word_spacing_applies(glyph.code) {
                 char_spacing += state.word_spacing;
             }
             if category.is_whitespace {
@@ -1193,9 +1198,13 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
                 chunk.has_content = true;
             } else {
                 if pending_space {
-                    chunk.str_buf.push(' ');
+                    chunk.str_buf.push_space();
                 }
-                chunk.str_buf.push_str(&glyph_unicode);
+                chunk.str_buf.push_glyph(
+                    &glyph_unicode,
+                    self.options.disable_normalization,
+                    glyph.from_encoding,
+                );
                 chunk.has_content = true;
             }
             if char_spacing != 0.0 {
@@ -1504,7 +1513,7 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
                 if let Some(intersector) = self.intersector.as_deref_mut() {
                     intersector.add_extra_char(" ");
                 } else {
-                    chunk.str_buf.push(' ');
+                    chunk.str_buf.push_space();
                 }
                 chunk.has_content = true;
             }
@@ -1596,12 +1605,7 @@ impl<'a, 'b, S: ByteSource> TextExtractor<'a, 'b, S> {
             chunk.has_content = false;
             return Ok(());
         }
-        let raw_text = std::mem::take(&mut chunk.str_buf);
-        let text = if self.options.disable_normalization {
-            raw_text
-        } else {
-            normalize_unicode_pdfjs(&raw_text)
-        };
+        let text = std::mem::take(&mut chunk.str_buf);
         let (final_str, dir) = run_bidi_transform(&text, chunk.is_actual_text, chunk.vertical);
         let item = PdfTextItem {
             str: final_str,

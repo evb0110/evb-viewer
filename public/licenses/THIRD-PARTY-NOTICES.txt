@@ -89,6 +89,9 @@ texts are included in the `licenses/` directory alongside this file.
 - Both Rust renderers use the same 14 PDFium / Foxit fonts supplied by
   `hayro-font` 0.6.0. Copyright 2014 PDFium Authors, original code copyright
   2014 Foxit Software Inc. See `licenses/Foxit-PDFium-BSD-3-Clause.txt`.
+- The page tool uses multi-character mappings from the Adobe Glyph List 2.0
+  (https://github.com/adobe-type-tools/agl-aglfn), copyright 2002-2019 Adobe.
+  See `licenses/Adobe-Glyph-List.txt` for the BSD-3-Clause license.
 - Both engines embed the Adobe CMap resources described above via
   `hayro-cmap` 0.1.2. The page tool engine uses them for CJK text extraction.
 - `evb-pdf-page-ops.wasm` also statically links `subsetter` 0.2.6 (MIT OR
@@ -478,6 +481,43 @@ Original code copyright 2014 Foxit Software Inc. http://www.foxitsoftware.com
 // THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 // (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+==============================================================================
+LICENSE: Adobe Glyph List 2.0 (BSD-3-Clause, evb-pdf-page-ops.wasm)
+==============================================================================
+
+Copyright 2002-2019 Adobe (http://www.adobe.com/).
+
+Redistribution and use in source and binary forms, with or
+without modification, are permitted provided that the
+following conditions are met:
+
+Redistributions of source code must retain the above
+copyright notice, this list of conditions and the following
+disclaimer.
+
+Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following
+disclaimer in the documentation and/or other materials
+provided with the distribution.
+
+Neither the name of Adobe nor the names of its contributors
+may be used to endorse or promote products derived from this
+software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND
+CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES,
+INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
 LICENSE: Adobe CMap Resources (BSD-3-Clause; embedded in evb-pdf-tile.wasm and evb-pdf-page-ops.wasm via hayro-cmap 0.1.2)

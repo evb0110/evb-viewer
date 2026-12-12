@@ -1389,7 +1389,7 @@ fn simple_encodings_differences_and_partial_tounicode_fallback() {
     let json: Value = serde_json::from_slice(&raw).unwrap();
     assert_eq!(joined_text(&json), "fiffi\u{03B1}\u{0410}\u{20AC}fl ok");
 
-    // Raw (disableNormalization=true): keeps \u{FB01} intact
+    // Raw (disableNormalization=true): keeps the named ligatures intact
     let raw_unnorm = open_and_read(
         &bytes,
         page_id,
@@ -1401,7 +1401,7 @@ fn simple_encodings_differences_and_partial_tounicode_fallback() {
     let json_unnorm: Value = serde_json::from_slice(&raw_unnorm).unwrap();
     assert_eq!(
         joined_text(&json_unnorm),
-        "\u{FB01}ffi\u{03B1}\u{0410}\u{20AC}fl ok"
+        "\u{FB01}\u{FB03}\u{03B1}\u{0410}\u{20AC}fl ok"
     );
 }
 
@@ -5181,6 +5181,7 @@ enum SimpleEnc<'a> {
     Empty,
     Name(&'static str),
     Diffs(&'a [(i64, &'a [u8])]),
+    BaseDiffs(&'static str, &'a [(i64, &'a [u8])]),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -5256,12 +5257,15 @@ fn build_simple_font_page(spec: SimpleFontSpec<'_>, tj: &str) -> (Vec<u8>, Objec
         SimpleEnc::Absent => {}
         SimpleEnc::Empty => font.set("Encoding", dictionary! { "Type" => "Encoding" }),
         SimpleEnc::Name(name) => font.set("Encoding", name),
-        SimpleEnc::Diffs(diffs) => {
+        SimpleEnc::Diffs(diffs) | SimpleEnc::BaseDiffs(_, diffs) => {
             let arr: Vec<Object> = diffs
                 .iter()
                 .flat_map(|&(c, g)| [Object::Integer(c), Object::Name(g.to_vec())])
                 .collect();
-            let enc = dictionary! { "Type" => "Encoding", "Differences" => arr };
+            let mut enc = dictionary! { "Type" => "Encoding", "Differences" => arr };
+            if let SimpleEnc::BaseDiffs(base, _) = spec.enc {
+                enc.set("BaseEncoding", base);
+            }
             font.set("Encoding", enc);
         }
     }
@@ -5287,6 +5291,192 @@ fn assert_declines(bytes: &[u8], page_id: ObjectId, expected: Decline, label: &s
     let raw = read_page_text(&pdf, page_id, &opts).unwrap();
     assert_eq!(res, Err(expected), "{label}");
     assert_eq!(raw, b"null", "{label}");
+}
+
+#[test]
+fn named_glyphs_retain_exact_ligatures_and_adobe_mappings() {
+    for (name, expected) in [
+        ("controlNULL", "\0"),
+        ("arrowvertex", "\u{F8E6}"),
+        ("braceex", "\u{F8F4}"),
+        ("braceleftmid", "\u{F8F2}"),
+        ("bracerightmid", "\u{F8FD}"),
+        ("dotlessj", "\u{F6BE}"),
+        ("parenleftex", "\u{F8EC}"),
+        ("parenrightex", "\u{F8F7}"),
+        ("f_f", "ﬀ"),
+        ("f_i", "ﬁ"),
+        ("f_l", "ﬂ"),
+        ("f_f_i", "ﬃ"),
+        ("f_f_l", "ﬄ"),
+        ("f_h", "fh"),
+        ("f_t", "ft"),
+        ("T_h", "Th"),
+        ("Euro.oldstyle", "€"),
+        ("uni00410042", "AB"),
+        ("u1F600", "😀"),
+        ("uniD83DDE00", "😀"),
+        ("dalethatafpatah", "\u{05D3}\u{05B2}"),
+        ("dalethatafpatahhebrew", "\u{05D3}\u{05B2}"),
+        ("lamedholamdagesh", "\u{05DC}\u{05B9}\u{05BC}"),
+        ("hamzadammaarabic", "\u{0621}\u{064F}"),
+        ("rehyehaleflamarabic", "\u{0631}\u{FEF3}\u{FE8E}\u{0644}"),
+    ] {
+        assert_eq!(
+            fonts::resolve_glyph_name(name.as_bytes()).as_deref(),
+            Some(expected),
+            "{name}"
+        );
+    }
+    for name in [
+        "",
+        ".notdef",
+        "uniD800",
+        "uniDFFF",
+        "u0041Z",
+        "A__B",
+        "daletmissinghebrew",
+    ] {
+        assert_eq!(fonts::resolve_glyph_name(name.as_bytes()), None, "{name}");
+    }
+}
+
+#[test]
+fn compact_unicode_and_numeric_glyphs_respect_explicit_base_and_tounicode() {
+    use SimpleEnc::BaseDiffs;
+    let opts = TextOptions {
+        disable_normalization: true,
+        ..TextOptions::default()
+    };
+    let spec = SimpleFontSpec::new("Type1", "Custom");
+    let names = &[
+        (128, b"uni0080".as_slice()),
+        (129, b"u0081"),
+        (130, b"u0082"),
+    ];
+    assert_simple_text(
+        spec.enc(BaseDiffs("MacRomanEncoding", names)),
+        "<8081>",
+        &opts,
+        "ÄÅ",
+    );
+    let ansi = spec.enc(BaseDiffs("WinAnsiEncoding", names));
+    assert_simple_text(ansi, "<8082>", &opts, "€‚");
+    assert_simple_text(ansi.tu(&[(128, 0x03b1)]), "<8082>", &opts, "α‚");
+    let hex = spec.enc(BaseDiffs(
+        "WinAnsiEncoding",
+        &[(65, b"C41"), (74, b"C4A"), (75, b"c4b")],
+    ));
+    assert_simple_text(hex, "<414A4B>", &opts, "AJK");
+    let (bytes, page) = build_type3_single_page_pdf(Type3TestSpec {
+        first_char: Some(128),
+        last_char: Some(129),
+        to_unicode: None,
+        encoding: Some(Object::Dictionary(dictionary! {
+            "BaseEncoding" => "MacRomanEncoding",
+            "Differences" => vec![128.into(),Object::Name(b"uni0080".to_vec()),Object::Name(b"u0081".to_vec())],
+        })),
+        ..Type3TestSpec::with_to_unicode(b"BT /F1 12 Tf 72 720 Td <8081> Tj ET", b"")
+    });
+    assert_eq!(joined_text(&open_and_read_json(&bytes, page, &opts)), "ÄÅ");
+    for (code, name) in [
+        (1, b"G+1".as_slice()),
+        (1, b"C+1"),
+        (65, b"C41"),
+        (65, b"G42"),
+        (65, b"c4x"),
+    ] {
+        let names = [(code, name)];
+        let (bytes, page) = build_simple_font_page(
+            spec.enc(BaseDiffs("WinAnsiEncoding", &names)),
+            &format!("<{code:02X}>"),
+        );
+        assert_declines(
+            &bytes,
+            page,
+            Decline::UnmappedCharacterCode,
+            "unverified numeric glyph",
+        );
+    }
+}
+
+#[test]
+fn multi_scalar_rtl_glyphs_keep_marks_on_their_own_letters_and_one_advance() {
+    for (left, right, want) in [
+        (
+            "dalethatafpatahhebrew",
+            "qofholam",
+            "\u{05E7}\u{05B9}\u{05D3}\u{05B2}",
+        ),
+        (
+            "hamzadammaarabic",
+            "hamzasukunarabic",
+            "\u{0621}\u{0652}\u{0621}\u{064F}",
+        ),
+    ] {
+        let names = [(1, left.as_bytes()), (2, right.as_bytes())];
+        let spec = SimpleFontSpec::new("Type1", "Custom").enc(SimpleEnc::Diffs(&names));
+        let (bytes, page) = build_simple_font_page(spec, "<0102>");
+        let value = open_and_read_json(&bytes, page, &TextOptions::default());
+        assert_eq!(joined_text(&value), want);
+        assert_eq!(value["items"][0]["dir"], "rtl");
+        assert_eq!(value["items"][0]["width"], 12.0);
+    }
+}
+
+#[test]
+fn rtl_glyph_sequences_stay_logical_inside_mixed_runs_after_normalization() {
+    let names = [
+        (1, b"f_f_i".as_slice()),
+        (2, b"qofholam"),
+        (3, b"dalethatafpatah"),
+        (4, b"lammeemjeeminitialarabic"),
+    ];
+    let spec =
+        SimpleFontSpec::new("Type1", "Custom").enc(SimpleEnc::BaseDiffs("WinAnsiEncoding", &names));
+    assert_simple_text(
+        spec,
+        "<41420102034344>",
+        &TextOptions::default(),
+        "ABffi\u{05D3}\u{05B2}\u{05E7}\u{05B9}CD",
+    );
+    assert_simple_text(
+        spec,
+        "<04>",
+        &TextOptions::default(),
+        "\u{FEDF}\u{FEE4}\u{FEA0}",
+    );
+}
+
+#[test]
+fn rtl_tounicode_strings_follow_the_visual_order_of_the_text_run() {
+    let mut doc = Document::with_version("1.7");
+    let font = add_type0_identity_h(
+        &mut doc,
+        "Visual",
+        600,
+        vec![],
+        b"begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange
+          2 beginbfchar <0001> <05DD05D5> <0002> <05DC05E9> endbfchar endcmap",
+    );
+    let (bytes, page) =
+        build_single_page_with_font(font, b"BT /F1 12 Tf 72 720 Td <00010002> Tj ET", &mut doc);
+    let value = open_and_read_json(&bytes, page, &TextOptions::default());
+    assert_eq!(joined_text(&value), "\u{05E9}\u{05DC}\u{05D5}\u{05DD}");
+    assert_eq!(value["items"][0]["dir"], "rtl");
+    assert!((value["items"][0]["width"].as_f64().unwrap() - 14.4).abs() < 1e-8);
+}
+
+#[test]
+fn unicode_categories_follow_the_viewer_whitespace_and_format_rules() {
+    use text_run::classify_glyph_text;
+    assert!(classify_glyph_text("\u{FEFF}").is_whitespace);
+    assert!(!classify_glyph_text("\u{FEFF}").is_invisible_format_mark);
+    assert!(!classify_glyph_text("\u{85}").is_whitespace);
+    for text in ["\u{0600}", "\u{070F}", "\u{08E2}", "\u{FFF9}"] {
+        assert!(classify_glyph_text(text).is_invisible_format_mark);
+    }
+    assert!(!classify_glyph_text("\u{2065}").is_invisible_format_mark);
 }
 
 #[test]

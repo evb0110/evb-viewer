@@ -52,6 +52,9 @@ texts are included in the `licenses/` directory alongside this file.
 - Both Rust renderers use the same 14 PDFium / Foxit fonts supplied by
   `hayro-font` 0.6.0. Copyright 2014 PDFium Authors, original code copyright
   2014 Foxit Software Inc. See `licenses/Foxit-PDFium-BSD-3-Clause.txt`.
+- The page tool uses multi-character mappings from the Adobe Glyph List 2.0
+  (https://github.com/adobe-type-tools/agl-aglfn), copyright 2002-2019 Adobe.
+  See `licenses/Adobe-Glyph-List.txt` for the BSD-3-Clause license.
 - Both engines embed the Adobe CMap resources described above via
   `hayro-cmap` 0.1.2. The page tool engine uses them for CJK text extraction.
 - `evb-pdf-page-ops.wasm` also statically links `subsetter` 0.2.6 (MIT OR

@@ -142,15 +142,16 @@ fn build_base_table(encoding_name: &[u8]) -> [Option<char>; 256] {
 /// combining PDF.js symbol/math overrides with `lopdf`'s built-in 4,495-entry AGL table.
 pub(super) fn resolve_glyph_name(raw_name: &[u8]) -> Option<String> {
     let name = std::str::from_utf8(raw_name).ok()?;
-    if name.is_empty() || name == ".notdef" || name.starts_with('.') {
+    if name.is_empty() || name.starts_with('.') {
         return None;
     }
     // Strip variant suffix after the first '.' per AGLFN specification.
     let base = name.split('.').next().unwrap_or(name);
-    if base.is_empty() {
-        return None;
-    }
     if base.contains('_') {
+        // Exact ligature names take precedence over AGL concatenation.
+        if let Some(ch) = lookup_pdfjs_glyph_override(base) {
+            return Some(ch.to_string());
+        }
         let mut combined = String::new();
         for part in base.split('_') {
             combined.push_str(&resolve_single_glyph_component(part)?);
@@ -160,36 +161,71 @@ pub(super) fn resolve_glyph_name(raw_name: &[u8]) -> Option<String> {
     resolve_single_glyph_component(base)
 }
 
-/// Resolves a `/Differences` glyph name at `code`, additionally accepting
-/// PDF.js identity-difference names (`Gxx`, `gxxxx`, `Cnnn`, `cnnn`) ONLY when
-/// the encoded integer matches `code` and `base` has a valid mapping for `code`.
+/// Compact Unicode names matching the byte code refer to the explicit
+/// base encoding in PDF.js. Numeric glyph ids alone never prove Unicode.
 fn resolve_glyph_name_for_code(
-    raw_name: &[u8],
+    name: &[u8],
     code: u8,
     base: Option<BaseSimpleEncoding>,
+    type3: bool,
+    hex_c: bool,
 ) -> Option<String> {
-    if let Some(resolved) = resolve_glyph_name(raw_name) {
-        return Some(resolved);
+    let explicit = base.filter(|b| {
+        matches!(
+            b,
+            BaseSimpleEncoding::WinAnsi
+                | BaseSimpleEncoding::MacRoman
+                | BaseSimpleEncoding::MacExpert
+        )
+    });
+    if let Some(text) = resolve_glyph_name(name) {
+        let hex = name
+            .strip_prefix(b"uni")
+            .or_else(|| name.strip_prefix(b"u"));
+        if code != 0
+            && hex
+                .is_some_and(|h| (4..=6).contains(&h.len()) && h.iter().all(u8::is_ascii_hexdigit))
+            && text.chars().eq([char::from(code)])
+        {
+            if let Some(ch) = explicit.and_then(|b| b.decode_byte(code)) {
+                return Some(ch.to_string());
+            }
+        }
+        return Some(text);
     }
-    let base_ch = base.and_then(|b| b.decode_byte(code))?;
-    let name = std::str::from_utf8(raw_name).ok()?;
-    let parsed = parse_identity_difference_code(name)?;
-    (parsed == u32::from(code)).then(|| base_ch.to_string())
-}
-
-fn parse_identity_difference_code(name: &str) -> Option<u32> {
-    let bytes = name.as_bytes();
-    match bytes.first().copied()? {
-        b'G' if bytes.len() == 3 => u32::from_str_radix(&name[1..], 16).ok(),
-        b'g' if bytes.len() == 5 => u32::from_str_radix(&name[1..], 16).ok(),
-        b'C' | b'c' if (3..=4).contains(&bytes.len()) => name[1..].parse::<u32>().ok(),
-        _ => None,
+    if type3 || code == 0 {
+        return None;
     }
+    let (prefix, digits) = name.split_first()?;
+    let radix = match prefix {
+        b'G' if digits.len() == 2 => 16,
+        b'g' if digits.len() == 4 => 16,
+        b'C' | b'c' if (2..=3).contains(&digits.len()) => {
+            if hex_c {
+                16
+            } else {
+                10
+            }
+        }
+        _ => return None,
+    };
+    if !digits.iter().all(u8::is_ascii_hexdigit)
+        || u8::from_str_radix(std::str::from_utf8(digits).ok()?, radix).ok()? != code
+    {
+        return None;
+    }
+    explicit?.decode_byte(code).map(|ch| ch.to_string())
 }
 
 /// Exact PDF.js `GlyphsUnicode` entries missing from or differing in `lopdf`'s AGL table.
 fn lookup_pdfjs_glyph_override(name: &str) -> Option<char> {
     Some(match name {
+        "controlNULL" => '\0',
+        "f_f" => '\u{FB00}',
+        "f_i" => '\u{FB01}',
+        "f_l" => '\u{FB02}',
+        "f_f_i" => '\u{FB03}',
+        "f_f_l" => '\u{FB04}',
         "nbspace" | "nonbreakingspace" => '\u{00A0}',
         "sfthyphen" | "softhyphen" => '\u{00AD}',
         "phi1" => '\u{03D5}',
@@ -201,6 +237,13 @@ fn lookup_pdfjs_glyph_override(name: &str) -> Option<char> {
         | "angbracketrightBig"
         | "angbracketrightbigg"
         | "angbracketrightBigg" => '\u{232A}',
+        "arrowvertex" => '\u{F8E6}',
+        "braceex" => '\u{F8F4}',
+        "braceleftmid" => '\u{F8F2}',
+        "bracerightmid" => '\u{F8FD}',
+        "dotlessj" => '\u{F6BE}',
+        "parenleftex" => '\u{F8EC}',
+        "parenrightex" => '\u{F8F7}',
         "arrowhookleft" => '\u{21AA}',
         "arrowhookright" => '\u{21A9}',
         "bracehtipdownleft" | "bracehtipdownright" => '\u{FE37}',
@@ -225,7 +268,66 @@ fn lookup_pdfjs_glyph_override(name: &str) -> Option<char> {
     })
 }
 
+/// Adobe Glyph List 2.0 entries with multiple Unicode scalars. The
+/// single-character lookup below would silently discard all but the first.
+/// Copyright 2002-2019 Adobe, BSD-3-Clause. See Adobe-Glyph-List.txt.
+fn glyph_sequence(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "dalethatafpatah" | "dalethatafpatahhebrew" => "\u{05D3}\u{05B2}",
+        "dalethatafsegol" | "dalethatafsegolhebrew" => "\u{05D3}\u{05B1}",
+        "dalethiriq" | "dalethiriqhebrew" => "\u{05D3}\u{05B4}",
+        "daletholam" | "daletholamhebrew" => "\u{05D3}\u{05B9}",
+        "daletpatah" | "daletpatahhebrew" => "\u{05D3}\u{05B7}",
+        "daletqamats" | "daletqamatshebrew" => "\u{05D3}\u{05B8}",
+        "daletqubuts" | "daletqubutshebrew" => "\u{05D3}\u{05BB}",
+        "daletsegol" | "daletsegolhebrew" => "\u{05D3}\u{05B6}",
+        "daletsheva" | "daletshevahebrew" => "\u{05D3}\u{05B0}",
+        "dalettsere" | "dalettserehebrew" => "\u{05D3}\u{05B5}",
+        "finalkafqamats" | "finalkafqamatshebrew" => "\u{05DA}\u{05B8}",
+        "finalkafsheva" | "finalkafshevahebrew" => "\u{05DA}\u{05B0}",
+        "hamzadammaarabic" => "\u{0621}\u{064F}",
+        "hamzadammatanarabic" => "\u{0621}\u{064C}",
+        "hamzafathaarabic" => "\u{0621}\u{064E}",
+        "hamzafathatanarabic" => "\u{0621}\u{064B}",
+        "hamzalowkasraarabic" => "\u{0621}\u{0650}",
+        "hamzalowkasratanarabic" => "\u{0621}\u{064D}",
+        "hamzasukunarabic" => "\u{0621}\u{0652}",
+        "lamedholam" | "lamedholamhebrew" => "\u{05DC}\u{05B9}",
+        "lamedholamdagesh" | "lamedholamdageshhebrew" => "\u{05DC}\u{05B9}\u{05BC}",
+        "lammeemjeeminitialarabic" => "\u{FEDF}\u{FEE4}\u{FEA0}",
+        "lammeemkhahinitialarabic" => "\u{FEDF}\u{FEE4}\u{FEA8}",
+        "noonhehinitialarabic" => "\u{FEE7}\u{FEEC}",
+        "qofhatafpatah" | "qofhatafpatahhebrew" => "\u{05E7}\u{05B2}",
+        "qofhatafsegol" | "qofhatafsegolhebrew" => "\u{05E7}\u{05B1}",
+        "qofhiriq" | "qofhiriqhebrew" => "\u{05E7}\u{05B4}",
+        "qofholam" | "qofholamhebrew" => "\u{05E7}\u{05B9}",
+        "qofpatah" | "qofpatahhebrew" => "\u{05E7}\u{05B7}",
+        "qofqamats" | "qofqamatshebrew" => "\u{05E7}\u{05B8}",
+        "qofqubuts" | "qofqubutshebrew" => "\u{05E7}\u{05BB}",
+        "qofsegol" | "qofsegolhebrew" => "\u{05E7}\u{05B6}",
+        "qofsheva" | "qofshevahebrew" => "\u{05E7}\u{05B0}",
+        "qoftsere" | "qoftserehebrew" => "\u{05E7}\u{05B5}",
+        "rehyehaleflamarabic" => "\u{0631}\u{FEF3}\u{FE8E}\u{0644}",
+        "reshhatafpatah" | "reshhatafpatahhebrew" => "\u{05E8}\u{05B2}",
+        "reshhatafsegol" | "reshhatafsegolhebrew" => "\u{05E8}\u{05B1}",
+        "reshhiriq" | "reshhiriqhebrew" => "\u{05E8}\u{05B4}",
+        "reshholam" | "reshholamhebrew" => "\u{05E8}\u{05B9}",
+        "reshpatah" | "reshpatahhebrew" => "\u{05E8}\u{05B7}",
+        "reshqamats" | "reshqamatshebrew" => "\u{05E8}\u{05B8}",
+        "reshqubuts" | "reshqubutshebrew" => "\u{05E8}\u{05BB}",
+        "reshsegol" | "reshsegolhebrew" => "\u{05E8}\u{05B6}",
+        "reshsheva" | "reshshevahebrew" => "\u{05E8}\u{05B0}",
+        "reshtsere" | "reshtserehebrew" => "\u{05E8}\u{05B5}",
+        "shaddafathatanarabic" => "\u{0651}\u{064B}",
+        "tchehmeeminitialarabic" => "\u{FB7C}\u{FEE4}",
+        _ => return None,
+    })
+}
+
 fn resolve_single_glyph_component(name: &str) -> Option<String> {
+    if let Some(sequence) = glyph_sequence(name) {
+        return Some(sequence.to_string());
+    }
     if let Some(ch) = lookup_pdfjs_glyph_override(name) {
         return Some(ch.to_string());
     }
@@ -378,6 +480,13 @@ enum ResolvedFontMetrics {
     Type3(Type3FontMetrics),
 }
 
+pub(super) struct DecodedGlyph {
+    pub code: u32,
+    pub advance: f64,
+    pub text: String,
+    pub from_encoding: bool,
+}
+
 pub(super) struct ResolvedFont {
     pub(super) style_name: String,
     pub(super) base_name: String,
@@ -421,7 +530,7 @@ impl ResolvedFont {
         }
     }
 
-    /// Decodes a raw PDF show-string into `(char_code, advance, unicode_text)`,
+    /// Decodes a raw PDF show-string into measured glyphs,
     /// reusing `FontMetrics::{glyphs, width}` (or `Type0CMapFont::decode_glyphs`
     /// for vertical / embedded-CMap / predefined-CJK `Type0` fonts) and enforcing
     /// the page glyph budget.
@@ -429,17 +538,21 @@ impl ResolvedFont {
         &self,
         bytes: &[u8],
         glyphs_left: &mut usize,
-    ) -> Result<Vec<(u32, f64, String)>, Decline> {
+    ) -> Result<Vec<DecodedGlyph>, Decline> {
         let measured = self.measure_glyphs(bytes, glyphs_left)?;
         let mut out = Vec::with_capacity(measured.len());
         for (code, cid, advance) in measured {
+            let mut from_encoding = false;
             let text = match &self.unicode {
                 FontUnicode::ActualTextOnly => return Err(Decline::UnsupportedEncoding),
                 FontUnicode::Simple {
                     encoding,
                     to_unicode,
                 } => {
-                    let fallback = || u8::try_from(code).ok().and_then(|b| encoding.decode(b));
+                    let mut fallback = || {
+                        from_encoding = true;
+                        u8::try_from(code).ok().and_then(|b| encoding.decode(b))
+                    };
                     match to_unicode {
                         Some(cmap) => cmap.lookup_or_else(code, fallback),
                         None => fallback(),
@@ -455,7 +568,12 @@ impl ResolvedFont {
                     .lookup_unicode(cid)
                     .ok_or(Decline::UnmappedCharacterCode)?,
             };
-            out.push((code, advance, text));
+            out.push(DecodedGlyph {
+                code,
+                advance,
+                text,
+                from_encoding,
+            });
         }
         Ok(out)
     }
@@ -1216,7 +1334,7 @@ fn parse_simple_encoding(
                 }
             };
 
-            let mut differences = HashMap::new();
+            let mut names = HashMap::new();
             if let Some(items) = diff_items {
                 let mut current_code: Option<u16> = None;
                 for item in items {
@@ -1233,31 +1351,8 @@ fn parse_simple_encoding(
                         Object::Name(glyph_name) => {
                             let code = current_code.ok_or(Decline::UnsupportedEncoding)?;
                             current_code = Some(code.saturating_add(1));
-                            if code <= 255 && type3 {
-                                // Type 3 glyphs are arbitrary programs. Only explicit glyph
-                                // names can identify text, and .notdef masks the base glyph.
-                                if !has_to_unicode {
-                                    let mapped = if glyph_name == b".notdef" {
-                                        None
-                                    } else {
-                                        resolve_glyph_name(glyph_name)
-                                    };
-                                    differences.insert(code as u8, mapped);
-                                }
-                            } else if code <= 255 {
-                                // Match PDF.js `_simpleFontToUnicode`: `.notdef` in /Differences
-                                // leaves BaseEncoding intact rather than masking it.
-                                if glyph_name == b".notdef" {
-                                    continue;
-                                }
-                                differences.insert(
-                                    code as u8,
-                                    resolve_glyph_name_for_code(
-                                        glyph_name,
-                                        code as u8,
-                                        explicit_base_for_identity,
-                                    ),
-                                );
+                            if let Ok(code) = u8::try_from(code) {
+                                names.insert(code, glyph_name.as_slice());
                             }
                         }
                         _ => return Err(Decline::UnsupportedEncoding),
@@ -1272,6 +1367,30 @@ fn parse_simple_encoding(
             if type3 && base.is_none() && diff_items.is_none() {
                 return Err(Decline::UnsupportedEncoding);
             }
+            // A C-prefixed hexadecimal glyph selects hexadecimal numbers
+            // for all C/c names in this encoding, including digit-only names.
+            let hex_c = names.values().any(|name| {
+                matches!(name, [b'C' | b'c', tail @ ..] if (2..=3).contains(&tail.len())
+                    && tail.iter().all(u8::is_ascii_hexdigit)
+                    && tail.iter().any(u8::is_ascii_alphabetic))
+            });
+            let differences = names
+                .into_iter()
+                // In a Type 3 font .notdef masks the base mapping.
+                .filter(|(_, name)| type3 || *name != b".notdef")
+                .map(|(code, name)| {
+                    (
+                        code,
+                        resolve_glyph_name_for_code(
+                            name,
+                            code,
+                            explicit_base_for_identity,
+                            type3,
+                            hex_c,
+                        ),
+                    )
+                })
+                .collect();
             Ok(SimpleCodeTable::Custom { base, differences })
         }
         Some(_) => Err(Decline::UnsupportedEncoding),
