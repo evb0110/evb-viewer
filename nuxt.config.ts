@@ -762,6 +762,8 @@ export default defineNuxtConfig({
 
     nitro: {
         sourceMap: false,
+        // Nitro's ES2019 default cannot represent the BigInt literals used during prerendering.
+        esbuild: {options: {target: 'esnext'}},
         // Vercel's Nuxt builder only recognizes Build Output API artifacts from
         // `.vercel/output`; local desktop flows still consume `nuxt-output`.
         output: nitroOutput,

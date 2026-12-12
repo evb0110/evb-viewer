@@ -19,6 +19,7 @@ import {
     scanCleanupSourceKey,
     type TBrowserScanCleanupSourceBorrow,
 } from '@app/platform/browser-api/browserScanCleanupSources';
+import {resolveBrowserPreviewPageInput} from '@app/platform/browser-api/browserScanCleanupJob';
 import {awaitWithAbort} from '@app/utils/asyncHelpers';
 import {createBrowserScanCleanupDetectionOwner} from '@app/platform/browser-api/createBrowserScanCleanupDetectionOwner';
 import {browserScanCleanupRasterCache} from '@app/platform/browser-api/browserScanCleanupRasterCache';
@@ -59,7 +60,6 @@ const conversion = createBrowserScanCleanupConversionOwner(detection);
 const rendererPreview = createScanCleanupRendererPreview({
     prepareRequest: (request) => detection.resolvePreviewPagePlan(request),
     async openPage(request, signal) {
-        const {resolveBrowserPreviewPageInput} = await import('@app/platform/browser-api/browserScanCleanupJob');
         signal.throwIfAborted();
         const {sourcePdfPath: ref, documentRevision: revision} = request;
         if (previewSource?.key !== scanCleanupSourceKey(ref, revision) || previewSource.stale) {

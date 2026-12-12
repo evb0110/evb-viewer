@@ -127,7 +127,7 @@ import {createDefaultWorkspaceViewerCapabilities} from '@app/types/workspaceExpo
 import {createDocumentWorkspaceAutomationHandlers} from '@app/modules/workspace-shell/automation/createDocumentWorkspaceAutomationHandlers';
 import {useWorkspaceDocumentLifecycle} from '@app/modules/workspace-shell/composables/useWorkspaceDocumentLifecycle';
 import {createTabViewSessionState} from '@app/modules/workspace-shell/tabs/createTabViewSessionState';
-import {DjvuConversionOverlay} from '@app/modules/djvu-viewer/public';
+import {DjvuConversionOverlay} from '@app/modules/djvu-viewer/public/component-exports/djvuConversionOverlay';
 import {createDocumentOpenSurfaceSession, documentOpenSurfaceSessionKey} from '@app/modules/document-viewer/public';
 import type {TDocumentRef} from '@contracts/documentRef';
 import type {TOpenFileResult} from '@contracts/electronApiDocuments';
