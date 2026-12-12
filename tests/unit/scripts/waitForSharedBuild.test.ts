@@ -612,4 +612,83 @@ describe('waitForSharedBuild', () => {
         ).rejects.toThrow(/HTTP 403/u);
         expect(fatalHarness.sleeps).toEqual([]);
     });
+
+    it('uses a 5s poll interval and unblocks as soon as an in-progress producer finalizes its artifact', async () => {
+        expect(SHARED_BUILD_POLL_INTERVAL_MS).toBe(5_000);
+
+        const attempt1Artifact: IStubArtifact = {
+            created_at: '2026-12-11T09:01:55Z',
+            digest: `sha256:${SHA256_A}`,
+            expired: false,
+            id: 6001,
+            name: SHARED_BUILD_ARTIFACT_NAME,
+        };
+        const attempt2InProgress: IStubJob = {
+            completed_at: null,
+            conclusion: null,
+            created_at: '2026-12-11T09:10:00Z',
+            id: 5002,
+            name: SHARED_BUILD_JOB_NAME,
+            run_attempt: 2,
+            started_at: '2026-12-11T09:10:03Z',
+            status: 'in_progress',
+        };
+
+        const harness = createHarness((poll) => {
+            if (poll === 0) {
+                // Only attempt 1's stale artifact exists while attempt 2 is building.
+                return {
+                    artifacts: [attempt1Artifact],
+                    jobs: [attempt2InProgress],
+                };
+            }
+            if (poll === 1) {
+                // Artifact listed before digest is finalized.
+                return {
+                    artifacts: [
+                        attempt1Artifact,
+                        {
+                            created_at: '2026-12-11T09:11:10Z',
+                            digest: null,
+                            expired: false,
+                            id: 6002,
+                            name: SHARED_BUILD_ARTIFACT_NAME,
+                        },
+                    ],
+                    jobs: [attempt2InProgress],
+                };
+            }
+            // Finalized artifact uploaded while prepare_shared still uploads Sentry maps.
+            return {
+                artifacts: [
+                    attempt1Artifact,
+                    {
+                        created_at: '2026-12-11T09:11:10Z',
+                        digest: `sha256:${SHA256_B}`,
+                        expired: false,
+                        id: 6002,
+                        name: SHARED_BUILD_ARTIFACT_NAME,
+                    },
+                ],
+                jobs: [attempt2InProgress],
+            };
+        });
+
+        await expect(
+            waitForSharedBuild({
+                currentAttempt: '2',
+                nowFn: harness.nowFn,
+                repository: REPOSITORY,
+                runCommand: harness.runCommand,
+                runId: RUN_ID,
+                sleepFn: harness.sleepFn,
+                stderr: harness.stderr,
+            }),
+        ).resolves.toEqual({
+            artifactId: '6002',
+            attempt: '2',
+            sha256: SHA256_B,
+        });
+        expect(harness.sleeps).toEqual([5_000, 5_000]);
+    });
 });

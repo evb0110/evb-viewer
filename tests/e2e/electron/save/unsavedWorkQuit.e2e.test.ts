@@ -3,6 +3,7 @@ import {copyFileSync, mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {afterEach, describe, expect, it} from 'vitest';
+import {delay} from 'es-toolkit/promise';
 import {readPdfAnnotationSummary, readPdfTextAnnotationRecords} from '@tests/e2e/electron/helpers/fixtures';
 import {createCanonicalTextBoxWithPointer} from '@tests/e2e/electron/helpers/viewerAnnotations';
 import {activateMenuItemAsUser, clickFoundAsUser} from '@tests/e2e/electron/helpers/userInput';
@@ -15,9 +16,15 @@ import {
 import {createE2ERunScopedSessionName} from '@scripts/electron-run/electronRunRunId';
 import {getSessionInfo} from '@scripts/electron-run/electronRunSessionArtifacts';
 import {isProcessAlive} from '@scripts/electron-run/electronRunProcessTree';
-import {NATIVE_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_MS} from '@electron/window/windowCloseHandshake';
+import {
+    AUTOMATION_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_ENV,
+    NATIVE_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_MS,
+} from '@electron/window/windowCloseHandshake';
 
-async function startQuitSession(name: string, initialOpenPaths: string[]) {
+const AUTOMATION_CLOSE_HANDSHAKE_TIMEOUT_MS = 1_500;
+const AUTOMATION_CLOSE_HANDSHAKE_HOLD_MARGIN_MS = 750;
+
+async function startQuitSession(name: string, initialOpenPaths: string[], extraEnv?: Record<string, string>) {
     // Linux reaches the real window through X11 input, so its Xvfb window
     // must be mapped. macOS runs the Quit menu item in a hidden session,
     // so the owner's desktop stays untouched.
@@ -25,6 +32,7 @@ async function startQuitSession(name: string, initialOpenPaths: string[]) {
     return startSession(createE2ERunScopedSessionName(`${name}-${Date.now()}`), {
         clean: true,
         initialOpenPaths,
+        ...(extraEnv ? {extraEnv} : {}),
     });
 }
 
@@ -188,7 +196,9 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('C
         outputDirectory = mkdtempSync(join(tmpdir(), 'evb-quit-late-save-'));
         const documentPath = join(outputDirectory, 'quit-late-save.pdf');
         copyFileSync(resolve(process.cwd(), 'tests/fixtures/electron/test-scanned.pdf'), documentPath);
-        session = await startQuitSession('e2e-quit-late-save', [documentPath]);
+        session = await startQuitSession('e2e-quit-late-save', [documentPath], {
+            [AUTOMATION_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_ENV]: String(AUTOMATION_CLOSE_HANDSHAKE_TIMEOUT_MS),
+        });
         await waitForPdfLoaded(session.page, 60_000);
         await waitForViewerInteractive(session.page, 60_000);
         const electronPid = readElectronPid(session);
@@ -208,8 +218,11 @@ describe.runIf(process.platform === 'linux' || process.platform === 'darwin')('C
         );
         // A person reading the prompt takes longer than the main process's
         // deadline for the renderer to answer a close request (#968). The
-        // hold is that deadline plus a clear margin, so it follows the deadline.
-        await new Promise((resolveWait) => setTimeout(resolveWait, NATIVE_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_MS + 3_000));
+        // automation override shortens that deadline from its 10 s default
+        // (pinned in windowCloseHandshake.test.ts), and the hold exceeds it.
+        expect(AUTOMATION_CLOSE_HANDSHAKE_TIMEOUT_MS).toBeLessThan(NATIVE_WINDOW_CLOSE_HANDSHAKE_TIMEOUT_MS);
+        const holdDurationMs = AUTOMATION_CLOSE_HANDSHAKE_TIMEOUT_MS + AUTOMATION_CLOSE_HANDSHAKE_HOLD_MARGIN_MS;
+        await delay(holdDurationMs);
         let pageClosed = false;
         session.page.once('close', () => {
             pageClosed = true;

@@ -564,12 +564,13 @@ describe('W05-raster Cutover 5 (Desktop Print Raster Fallback) hidden-Electron p
             args = [`--user-data-dir=${userDataDir}`, appEntry.appPath];
         } else {
             const electronBin = buildElectronExecutablePath({rootDir: REPO_ROOT});
+            const linuxSandboxArgs = process.platform === 'linux' ? ['--no-sandbox', '--disable-setuid-sandbox'] : [];
             if (process.platform === 'linux' && !process.env.DISPLAY) {
                 command = 'xvfb-run';
-                args = ['-a', electronBin, '--no-sandbox', '--disable-setuid-sandbox', `--user-data-dir=${userDataDir}`, appEntry.appPath];
+                args = ['-a', electronBin, ...linuxSandboxArgs, `--user-data-dir=${userDataDir}`, appEntry.appPath];
             } else {
                 command = electronBin;
-                args = [`--user-data-dir=${userDataDir}`, appEntry.appPath];
+                args = [...linuxSandboxArgs, `--user-data-dir=${userDataDir}`, appEntry.appPath];
             }
         }
 

@@ -11,6 +11,12 @@ inputs:
   install-dependencies:
     description: Run scripts/ci-install-dependencies.mjs --frozen-lockfile and verify the Electron install.
     default: 'true'
+  skip-install-scripts:
+    description: Skip pnpm lifecycle scripts (nuxi prepare, copy:pdfjs, Electron postinstall, husky) when packaging from a restored shared build.
+    default: 'true'
+  electron-cache:
+    description: Restore ~/.cache/electron for electron-builder even when skip-install-scripts skips extracting node_modules/electron/dist.
+    default: 'true'
   bundled-tessdata:
     description: Runtime models and generated resource configuration are staged after install.
     default: 'false'
@@ -38,8 +44,44 @@ runs:
       with:
         node-version: ${{ inputs.node-version }}
         install-dependencies: ${{ inputs.install-dependencies }}
-        electron: 'true'
+        skip-install-scripts: ${{ inputs.skip-install-scripts }}
+        electron: ${{ inputs.skip-install-scripts != 'true' && 'true' || 'false' }}
         runtime-data-cache: ${{ inputs.bundled-tessdata != 'true' }}
+
+    - name: Configure release script environment
+      if: inputs.skip-install-scripts == 'true'
+      shell: bash
+      run: |
+        electron_cache="$HOME/.cache/electron"
+        if [ "$RUNNER_OS" = Windows ]; then
+          electron_cache=$(cygpath -am "$electron_cache")
+        fi
+        {
+          echo "TSX_TSCONFIG_PATH=tsconfig.scripts.json"
+          echo "ELECTRON_SKIP_BINARY_DOWNLOAD=1"
+          echo "EVB_ELECTRON_CACHE_DIR=$electron_cache"
+          echo "electron_config_cache=$electron_cache"
+        } >> "$GITHUB_ENV"
+
+    - name: Identify cached Electron version
+      if: inputs.install-dependencies == 'true' && inputs.skip-install-scripts == 'true' && inputs.electron-cache == 'true'
+      id: electron-version
+      shell: bash
+      run: |
+        node -e '
+          const fs = require("node:fs");
+          const lock = fs.readFileSync("pnpm-lock.yaml", "utf8");
+          const versions = new Set([...lock.matchAll(/^  electron@(\d+\.\d+\.\d+):/gm)].map((match) => match[1]));
+          const electron = versions.size === 1 ? [...versions][0] : "";
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `electron=${electron}\n`);
+        '
+
+    - name: Restore Electron binary archives for packaging
+      if: inputs.install-dependencies == 'true' && inputs.skip-install-scripts == 'true' && inputs.electron-cache == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/electron
+        key: electron-bin-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.electron-version.outputs.electron || hashFiles('pnpm-lock.yaml') }}
 
     - name: Install Rust targets
       if: inputs.rust-targets != ''
@@ -51,12 +93,46 @@ runs:
       shell: bash
       run: scripts/ci/apt-install.sh ${{ inputs.apt-packages }}
 
+    - name: Identify Linux fpm gem environment
+      if: runner.os == 'Linux' && inputs.needs-system-fpm == 'true'
+      id: fpm-env
+      shell: bash
+      run: |
+        ruby_version=$(ruby -e 'print RbConfig::CONFIG["ruby_version"]' 2>/dev/null || echo 'none')
+        printf 'ruby-version=%s\n' "$ruby_version" >> "$GITHUB_OUTPUT"
+
+    - name: Cache system fpm gem (Linux)
+      if: runner.os == 'Linux' && inputs.needs-system-fpm == 'true'
+      id: fpm-cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.local/share/gem
+        key: fpm-1.15.1-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.fpm-env.outputs.ruby-version }}
+
     - name: Install system fpm (Linux)
       if: runner.os == 'Linux' && inputs.needs-system-fpm == 'true'
       shell: bash
-      # Pin the gem so packaging tooling cannot drift under a release.
+      # Pin the pure-Ruby gem in a deterministic GEM_HOME so RubyGems never
+      # diverges between ~/.gem and ~/.local/share/gem across Ubuntu 22.04 images;
+      # skip apt-get ruby-dev/build-essential completely on cache hits.
       run: |
-        if ! dpkg -s ruby-dev build-essential >/dev/null 2>&1; then
-          scripts/ci/apt-install.sh ruby-dev build-essential
+        set -euo pipefail
+        export GEM_HOME="$HOME/.local/share/gem"
+        export GEM_PATH="$GEM_HOME"
+        mkdir -p "$GEM_HOME"
+        if [ '${{ steps.fpm-cache.outputs.cache-hit }}' != 'true' ] || [ ! -x "$GEM_HOME/bin/fpm" ]; then
+          if ! dpkg -s ruby-dev build-essential >/dev/null 2>&1; then
+            scripts/ci/apt-install.sh ruby-dev build-essential
+          fi
+          gem install --no-user-install --install-dir "$GEM_HOME" --bindir "$GEM_HOME/bin" --no-document fpm -v 1.15.1
         fi
-        sudo gem install --no-document fpm -v 1.15.1
+        if [ ! -x "$GEM_HOME/bin/fpm" ]; then
+          echo '::error::Expected executable fpm under ~/.local/share/gem/bin/fpm.'
+          exit 1
+        fi
+        {
+          echo "GEM_HOME=$GEM_HOME"
+          echo "GEM_PATH=$GEM_PATH"
+        } >> "$GITHUB_ENV"
+        printf '%s\n' "$GEM_HOME/bin" >> "$GITHUB_PATH"
+        PATH="$GEM_HOME/bin:$PATH" fpm --version

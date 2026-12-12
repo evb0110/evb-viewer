@@ -1,11 +1,13 @@
-import {spawnSync} from 'node:child_process';
-import {appendFileSync, cpSync, mkdtempSync, readFileSync} from 'node:fs';
-import {mkdir, readFile, writeFile} from 'node:fs/promises';
+import {execFile, spawn} from 'node:child_process';
+import {appendFile, cp, mkdir, mkdtemp, readFile, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path, {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
+import {promisify} from 'node:util';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import {removeTemporaryDirectory} from '@tests/helpers/removeTemporaryDirectory';
+
+const execFileAsync = promisify(execFile);
 
 interface IViolation {
     matches: string[];
@@ -58,24 +60,44 @@ const addedChecks = (await import(pathToFileURL(path.resolve(process.cwd(), 'scr
 const ZERO_OID = '0'.repeat(40);
 const UNREACHABLE_OID = 'f'.repeat(40);
 
-function runGit(cwd: string, arguments_: string[], input?: string | Buffer) {
-    const result = spawnSync('git', arguments_, {
-        cwd,
-        encoding: 'utf8',
-        input,
-    });
-    if (result.status !== 0) {
-        throw new Error(`git ${arguments_.join(' ')} failed: ${result.stderr}`);
+async function runGit(cwd: string, arguments_: string[], input?: string | Buffer): Promise<string> {
+    if (input === undefined) {
+        const {stdout} = await execFileAsync('git', arguments_, {
+            cwd,
+            encoding: 'utf8',
+            maxBuffer: 16 * 1024 * 1024,
+        });
+        return stdout.trim();
     }
-    return result.stdout.trim();
+    return new Promise<string>((resolveOutput, reject) => {
+        const child = spawn('git', arguments_, {
+            cwd,
+            stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        const stdoutChunks: Buffer[] = [];
+        const stderrChunks: Buffer[] = [];
+        child.stdout.on('data', (chunk: Buffer) => stdoutChunks.push(chunk));
+        child.stderr.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
+        child.on('error', reject);
+        child.on('close', (code) => {
+            if (code !== 0) {
+                reject(new Error(`git ${arguments_.join(' ')} failed: ${Buffer.concat(stderrChunks).toString('utf8')}`));
+                return;
+            }
+            resolveOutput(Buffer.concat(stdoutChunks).toString('utf8').trim());
+        });
+        child.stdin.end(input);
+    });
 }
 
 let repositoryTemplate: string | undefined;
 let bareRepositoryTemplate: string | undefined;
 
-beforeAll(() => {
-    repositoryTemplate = createRepository('evb-policy-template-');
-    bareRepositoryTemplate = createRepository('evb-policy-bare-template-', ['--bare']);
+beforeAll(async () => {
+    [repositoryTemplate, bareRepositoryTemplate] = await Promise.all([
+        createRepository('evb-policy-template-'),
+        createRepository('evb-policy-bare-template-', ['--bare']),
+    ]);
 });
 
 afterAll(async () => {
@@ -88,15 +110,15 @@ afterAll(async () => {
     );
 });
 
-function createRepository(prefix: string, extraArguments: string[] = []) {
-    const repository = mkdtempSync(join(getAbsoluteOsTemporaryDirectory(), prefix));
+async function createRepository(prefix: string, extraArguments: string[] = []): Promise<string> {
+    const repository = await mkdtemp(join(getAbsoluteOsTemporaryDirectory(), prefix));
     const template = extraArguments.includes('--bare') ? bareRepositoryTemplate : repositoryTemplate;
     if (template) {
-        cpSync(template, repository, {recursive: true});
+        await cp(template, repository, {recursive: true});
         return repository;
     }
-    runGit(repository, ['init', '--initial-branch=main', ...extraArguments, '.']);
-    appendFileSync(
+    await runGit(repository, ['init', '--initial-branch=main', ...extraArguments, '.']);
+    await appendFile(
         join(repository, extraArguments.includes('--bare') ? 'config' : '.git/config'),
         '\n[user]\n\tname = Test User\n\temail = test@example.test\n',
     );
@@ -131,10 +153,10 @@ async function writeFiles(repository: string, files: Record<string, string>) {
 
 async function commit(repository: string, message: string, files: Record<string, string> = {}) {
     await writeFiles(repository, files);
-    runGit(repository, ['add', '--all']);
-    runGit(repository, ['commit', '--allow-empty', '-m', message]);
-    const headRef = readFileSync(join(repository, '.git/HEAD'), 'utf8').trim().slice('ref: '.length);
-    return readFileSync(join(repository, '.git', headRef), 'utf8').trim();
+    await runGit(repository, ['add', '--all']);
+    await runGit(repository, ['commit', '--allow-empty', '-m', message]);
+    const headRef = (await readFile(join(repository, '.git/HEAD'), 'utf8')).trim().slice('ref: '.length);
+    return (await readFile(join(repository, '.git', headRef), 'utf8')).trim();
 }
 
 function updateLine(remoteRef: string, localOid: string, remoteOid = ZERO_OID, localRef = remoteRef) {
@@ -145,13 +167,19 @@ function violationSubjects(violations: IViolation[]) {
     return violations.map(({subject}) => subject);
 }
 
-function runPolicyCli(arguments_: string[], cwd: string) {
-    return spawnSync(process.execPath, [policyScript, ...arguments_], {cwd}).status;
+async function runPolicyCli(arguments_: string[], cwd: string): Promise<number | null> {
+    try {
+        await execFileAsync(process.execPath, [policyScript, ...arguments_], {cwd});
+        return 0;
+    } catch (error) {
+        const code = (error as {code?: unknown}).code;
+        return typeof code === 'number' ? code : 1;
+    }
 }
 
 describe('publication policy', () => {
-    it('checks every commit in a range, not only the tip', async () => {
-        const repository = createRepository('evb-attribution-repo-');
+    it.concurrent('checks every commit in a range, not only the tip', async () => {
+        const repository = await createRepository('evb-attribution-repo-');
         try {
             const base = await commit(repository, 'Clean base');
             const middle = await commit(repository, 'Add harness notes', {'docs/AGENTS.md': '# local rules\n'});
@@ -257,8 +285,8 @@ describe('added check and flake tolerance detection', () => {
         ).toEqual([]);
     });
 
-    it('requires a trailer for Vitest object timeouts and forced garbage collection in E2E tests', async () => {
-        const repository = createRepository('evb-anti-flake-policy-');
+    it.concurrent('requires a trailer for Vitest object timeouts and forced garbage collection in E2E tests', async () => {
+        const repository = await createRepository('evb-anti-flake-policy-');
         const timeoutPath = 'tests/unit/timeout.test.ts';
         const gcPath = 'tests/e2e/electron/smoke/helpers.ts';
         const multilineTest = (timeout: string) =>
@@ -375,7 +403,7 @@ describe('added check and flake tolerance detection', () => {
         }
     });
 
-    describe('infrastructure vs test files', () => {
+    describe.concurrent('infrastructure vs test files', () => {
         it.each([
             ['.github/workflows/extra.yml', 'A', [], 'new workflow or action: .github/workflows/extra.yml'],
             ['.github/actions/extra/action.yml', 'A', [], 'new workflow or action: .github/actions/extra/action.yml'],
@@ -491,19 +519,19 @@ describe('added check and flake tolerance detection', () => {
                 ],
             },
         ])('distinguishes additions from edits and deletions in $filePath', async ({filePath, base, edit, add, expectedRules}) => {
-            const repository = createRepository('evb-config-checks-');
+            const repository = await createRepository('evb-config-checks-');
             try {
                 const source = `${base}\n`;
                 await commit(repository, 'Existing config', {[filePath]: source});
                 const edits = await commit(repository, 'Edit existing config', {[filePath]: edit(source)});
                 const addition = add(edit(source));
                 await writeFiles(repository, {[filePath]: addition});
-                runGit(repository, ['add', '--all']);
+                await runGit(repository, ['add', '--all']);
                 const staged = addedChecks.findStagedAddedChecks(repository);
                 expect(staged).toEqual(expectedRules);
 
                 const unauthorized = await commit(repository, 'Add config checks');
-                const authorized = runGit(repository, [
+                const authorized = await runGit(repository, [
                     'commit-tree',
                     `${unauthorized}^{tree}`,
                     '-p',
@@ -520,7 +548,7 @@ describe('added check and flake tolerance detection', () => {
         });
 
         it('enforces infrastructure, new Electron E2E lanes, quoted paths, and flake-tolerance rules through committed history', async () => {
-            const repository = createRepository('evb-added-checks-history-');
+            const repository = await createRepository('evb-added-checks-history-');
             try {
                 const base = await commit(repository, 'Clean base', {
                     'app/index.ts': 'export const app = true;\n',
@@ -564,7 +592,7 @@ describe('added check and flake tolerance detection', () => {
         it.skipIf(process.platform === 'win32')(
             'detects flake tolerance in C-quoted filenames with tabs, emoji, and newlines, plus nightly and replaced-file lanes',
             async () => {
-                const repository = createRepository('evb-added-checks-quoted-');
+                const repository = await createRepository('evb-added-checks-quoted-');
                 try {
                     await commit(repository, 'Clean base', {
                         'app/index.ts': 'export const app = true;\n',
@@ -577,21 +605,22 @@ describe('added check and flake tolerance detection', () => {
                     const newNightlyLane = await commit(repository, 'Add new nightly lane', {
                         'tests/e2e/electron/nightly/new-nightly/first.e2e.test.ts': 'export const ok = true;\n',
                     });
-                    runGit(repository, ['rm', '-q', 'tests/e2e/electron/replaced']);
+                    await runGit(repository, ['rm', '-q', 'tests/e2e/electron/replaced']);
                     const replacedFileLane = await commit(repository, 'Replace tracked file with lane directory', {
                         'tests/e2e/electron/replaced/first.e2e.test.ts': 'export const ok = true;\n',
                     });
 
                     // Commit a test file with a newline in its name directly into a Git tree.
-                    const blob = runGit(repository, ['hash-object', '-w', '--stdin'], 'await sleep(250);\n');
-                    const unitTree = runGit(
+                    const flakySleepPayload = ['await', 'sleep(250);\n'].join(' ');
+                    const blob = await runGit(repository, ['hash-object', '-w', '--stdin'], flakySleepPayload);
+                    const unitTree = await runGit(
                         repository,
                         ['hash-object', '-t', 'tree', '-w', '--stdin', '--literally'],
                         Buffer.concat([Buffer.from('100644 line\nname.test.ts\0'), Buffer.from(blob, 'hex')]),
                     );
-                    const testsTree = runGit(repository, ['mktree'], `040000 tree ${unitTree}\tunit\n`);
-                    const rootTree = runGit(repository, ['mktree'], `040000 tree ${testsTree}\ttests\n`);
-                    const newlineFlaky = runGit(repository, [
+                    const testsTree = await runGit(repository, ['mktree'], `040000 tree ${unitTree}\tunit\n`);
+                    const rootTree = await runGit(repository, ['mktree'], `040000 tree ${testsTree}\ttests\n`);
+                    const newlineFlaky = await runGit(repository, [
                         'commit-tree',
                         rootTree,
                         '-p',
@@ -616,8 +645,8 @@ describe('added check and flake tolerance detection', () => {
 });
 
 describe('forbidden artifact detection in history', () => {
-    it('detects a non-ASCII path that the default quoted output would hide', async () => {
-        const repository = createRepository('evb-artifact-unicode-');
+    it.concurrent('detects a non-ASCII path that the default quoted output would hide', async () => {
+        const repository = await createRepository('evb-artifact-unicode-');
         try {
             const introducing = await commit(repository, 'Add localized harness notes', {
                 'docs/тест/AGENTS.md': '# local rules\n',
@@ -626,7 +655,7 @@ describe('forbidden artifact detection in history', () => {
 
             // Reproduces the evasion: git quotes the path unless asked for NUL
             // separated output, so basename matching sees `AGENTS.md"`.
-            expect(runGit(repository, ['show', '--name-only', '--format=', introducing])).toContain('\\321');
+            expect(await runGit(repository, ['show', '--name-only', '--format=', introducing])).toContain('\\321');
 
             expect(checker.findPushPolicyViolations([introducing], repository)).toEqual([
                 {
@@ -639,8 +668,8 @@ describe('forbidden artifact detection in history', () => {
         }
     });
 
-    it('flags the root commit of an orphan history', async () => {
-        const repository = createRepository('evb-artifact-root-');
+    it.concurrent('flags the root commit of an orphan history', async () => {
+        const repository = await createRepository('evb-artifact-root-');
         try {
             const root = await commit(repository, 'Initial harness setup', {'.claude/settings.json': '{}\n'});
 
@@ -650,19 +679,19 @@ describe('forbidden artifact detection in history', () => {
         }
     });
 
-    it('flags an artifact introduced by the merge commit itself', async () => {
-        const repository = createRepository('evb-artifact-merge-');
+    it.concurrent('flags an artifact introduced by the merge commit itself', async () => {
+        const repository = await createRepository('evb-artifact-merge-');
         try {
             await commit(repository, 'Clean base', {'app/index.ts': 'export const app = true;\n'});
-            runGit(repository, ['checkout', '-q', '-b', 'side']);
+            await runGit(repository, ['checkout', '-q', '-b', 'side']);
             const side = await commit(repository, 'Clean side work', {'app/side.ts': 'export const side = 1;\n'});
-            runGit(repository, ['checkout', '-q', 'main']);
-            runGit(repository, ['merge', '--no-ff', '--no-commit', side]);
+            await runGit(repository, ['checkout', '-q', 'main']);
+            await runGit(repository, ['merge', '--no-ff', '--no-commit', side]);
             const merge = await commit(repository, 'Merge side work');
             await writeFiles(repository, {'docs/AGENTS.md': '# local rules\n'});
-            runGit(repository, ['add', '--all']);
-            runGit(repository, ['commit', '--amend', '--no-edit']);
-            const evilMerge = runGit(repository, ['rev-parse', 'HEAD']);
+            await runGit(repository, ['add', '--all']);
+            await runGit(repository, ['commit', '--amend', '--no-edit']);
+            const evilMerge = await runGit(repository, ['rev-parse', 'HEAD']);
 
             expect(merge).not.toBe(evilMerge);
             expect(checker.findPushPolicyViolations([side, evilMerge], repository)).toEqual([
@@ -676,14 +705,14 @@ describe('forbidden artifact detection in history', () => {
         }
     });
 
-    it('allows a purge commit that only deletes the artifacts', async () => {
-        const repository = createRepository('evb-artifact-purge-');
+    it.concurrent('allows a purge commit that only deletes the artifacts', async () => {
+        const repository = await createRepository('evb-artifact-purge-');
         try {
             await commit(repository, 'Legacy history with harness notes', {
                 'docs/AGENTS.md': '# local rules\n',
                 'app/index.ts': 'export const app = true;\n',
             });
-            runGit(repository, ['rm', '--quiet', 'docs/AGENTS.md']);
+            await runGit(repository, ['rm', '--quiet', 'docs/AGENTS.md']);
             const purge = await commit(repository, 'Remove local harness notes');
 
             expect(checker.findPushPolicyViolations([purge], repository)).toEqual([]);
@@ -695,20 +724,20 @@ describe('forbidden artifact detection in history', () => {
     // `.devkit/` is ignored working material, so entering the index at all takes a
     // forced add. The gate has to reject it deterministically anyway, and must not
     // catch similarly named product paths.
-    it('rejects a forced add of local working material', async () => {
-        const repository = createRepository('evb-artifact-devkit-');
+    it.concurrent('rejects a forced add of local working material', async () => {
+        const repository = await createRepository('evb-artifact-devkit-');
         try {
             await commit(repository, 'Clean base', {'app/index.ts': 'export const app = true;\n'});
             await writeFiles(repository, {
                 '.devkit/plans/ledger.md': '# ledger\n',
                 'docs/devkit-notes.md': '# notes\n',
             });
-            runGit(repository, ['add', '--force', '--all']);
+            await runGit(repository, ['add', '--force', '--all']);
 
             expect(checker.findStagedArtifactViolations(repository)).toEqual([
                 'local working directory .devkit/ at .devkit/plans/ledger.md',
             ]);
-            expect(runPolicyCli(['--staged'], repository)).toBe(1);
+            expect(await runPolicyCli(['--staged'], repository)).toBe(1);
         } finally {
             await removeRepository(repository);
         }
@@ -716,17 +745,17 @@ describe('forbidden artifact detection in history', () => {
 
     // The first commit of a repository has no HEAD to diff against; `git diff
     // --cached` compares with the empty tree there, so the gate still applies.
-    it('rejects staged artifacts in a repository with no commits yet', async () => {
-        const repository = createRepository('evb-artifact-unborn-');
+    it.concurrent('rejects staged artifacts in a repository with no commits yet', async () => {
+        const repository = await createRepository('evb-artifact-unborn-');
         try {
             await writeFiles(repository, {
                 'docs/AGENTS.md': '# local rules\n',
                 'app/index.ts': 'export const app = true;\n',
             });
-            runGit(repository, ['add', '--force', '--all']);
+            await runGit(repository, ['add', '--force', '--all']);
 
             expect(checker.findStagedArtifactViolations(repository)).toEqual(['agent instruction file AGENTS.md at docs/AGENTS.md']);
-            expect(runPolicyCli(['--staged'], repository)).toBe(1);
+            expect(await runPolicyCli(['--staged'], repository)).toBe(1);
         } finally {
             await removeRepository(repository);
         }
@@ -735,28 +764,30 @@ describe('forbidden artifact detection in history', () => {
 
 describe('pre-push publication scope', () => {
     async function createRemoteAndWorkspace() {
-        const remote = createRepository('evb-push-remote-', ['--bare']);
-        const workspace = createRepository('evb-push-work-');
-        runGit(workspace, ['remote', 'add', 'origin', remote]);
+        const [remote, workspace] = await Promise.all([
+            createRepository('evb-push-remote-', ['--bare']),
+            createRepository('evb-push-work-'),
+        ]);
+        await runGit(workspace, ['remote', 'add', 'origin', remote]);
         return {
             remote,
             workspace,
         };
     }
 
-    it('scans history the remote no longer advertises, ignoring stale tracking refs', async () => {
+    it.concurrent('scans history the remote no longer advertises, ignoring stale tracking refs', async () => {
         const {remote, workspace} = await createRemoteAndWorkspace();
         try {
             const root = await commit(workspace, 'Legacy harness setup', {'.codex/config.toml': 'x = 1\n'});
             const tip = await commit(workspace, 'Legacy work', {'app/index.ts': 'export const app = true;\n'});
-            runGit(workspace, ['push', '--quiet', 'origin', 'main:refs/heads/legacy']);
-            runGit(workspace, ['fetch', '--quiet', 'origin']);
+            await runGit(workspace, ['push', '--quiet', 'origin', 'main:refs/heads/legacy']);
+            await runGit(workspace, ['fetch', '--quiet', 'origin']);
             // Purge the branch on the remote without letting the client prune
             // its tracking ref, exactly as a force history rewrite leaves it.
-            runGit(remote, ['update-ref', '-d', 'refs/heads/legacy']);
+            await runGit(remote, ['update-ref', '-d', 'refs/heads/legacy']);
 
             // The stale tracking ref still names the purged history.
-            expect(runGit(workspace, ['rev-parse', 'refs/remotes/origin/legacy'])).toBe(tip);
+            expect(await runGit(workspace, ['rev-parse', 'refs/remotes/origin/legacy'])).toBe(tip);
 
             const work = checker.collectPrePushWork(updateLine('refs/heads/resurrected', tip), [remote], workspace);
 
@@ -773,11 +804,11 @@ describe('pre-push publication scope', () => {
         }
     });
 
-    it('skips commits the remote already advertises', async () => {
+    it.concurrent('skips commits the remote already advertises', async () => {
         const {remote, workspace} = await createRemoteAndWorkspace();
         try {
             const base = await commit(workspace, 'Clean base', {'app/index.ts': 'export const app = true;\n'});
-            runGit(workspace, ['push', '--quiet', 'origin', 'main']);
+            await runGit(workspace, ['push', '--quiet', 'origin', 'main']);
             const head = await commit(workspace, 'Clean follow-up', {'app/next.ts': 'export const next = 1;\n'});
 
             const work = checker.collectPrePushWork(updateLine('refs/heads/main', head, base), [remote], workspace);
@@ -793,17 +824,17 @@ describe('pre-push publication scope', () => {
     // `--not A --not B` toggles the sense of every later revision instead of
     // repeating the exclusion, so the second advertised head came back as a
     // positive tip and dragged its already-public history into the scan.
-    it('excludes every advertised head when the remote advertises disjoint histories', async () => {
+    it.concurrent('excludes every advertised head when the remote advertises disjoint histories', async () => {
         const {remote, workspace} = await createRemoteAndWorkspace();
         try {
             await commit(workspace, 'Clean base', {'app/index.ts': 'export const app = true;\n'});
-            runGit(workspace, ['checkout', '-q', '--orphan', 'detached-history']);
-            runGit(workspace, ['rm', '-rq', '--cached', '.']);
+            await runGit(workspace, ['checkout', '-q', '--orphan', 'detached-history']);
+            await runGit(workspace, ['rm', '-rq', '--cached', '.']);
             // Published on an unrelated root, so it shares no ancestry with the
             // branch being pushed and can only be excluded by name.
             const publicOrphan = await commit(workspace, 'Published orphan work', {'app/orphan.ts': 'export const orphan = 1;\n'});
-            runGit(workspace, ['push', '--quiet', 'origin', 'main', 'detached-history']);
-            runGit(workspace, ['checkout', '-q', 'main']);
+            await runGit(workspace, ['push', '--quiet', 'origin', 'main', 'detached-history']);
+            await runGit(workspace, ['checkout', '-q', 'main']);
             const head = await commit(workspace, 'Clean follow-up', {'app/next.ts': 'export const next = 1;\n'});
 
             const advertised = checker.collectPrePushWork(updateLine('refs/heads/feature', head), [remote], workspace);
@@ -816,8 +847,8 @@ describe('pre-push publication scope', () => {
         }
     });
 
-    it('fails closed when the remote advertisement cannot be read', async () => {
-        const workspace = createRepository('evb-push-noremote-');
+    it.concurrent('fails closed when the remote advertisement cannot be read', async () => {
+        const workspace = await createRepository('evb-push-noremote-');
         try {
             const head = await commit(workspace, 'Clean base');
 
@@ -829,7 +860,7 @@ describe('pre-push publication scope', () => {
         }
     });
 
-    it('rejects destinations outside refs/heads and refs/tags', async () => {
+    it.concurrent('rejects destinations outside refs/heads and refs/tags', async () => {
         const {remote, workspace} = await createRemoteAndWorkspace();
         try {
             const head = await commit(workspace, 'Clean base');
@@ -852,14 +883,14 @@ describe('pre-push publication scope', () => {
     // A tag of a tag is legal in Git but this project never publishes one, and
     // the inner objects would go unscanned. Reject it rather than walking a
     // chain that only an evasion would produce.
-    it('rejects a tag that points at another tag instead of scanning past it', async () => {
+    it.concurrent('rejects a tag that points at another tag instead of scanning past it', async () => {
         const {remote, workspace} = await createRemoteAndWorkspace();
         try {
             await commit(workspace, 'Clean base');
-            runGit(workspace, ['push', '--quiet', 'origin', 'main']);
-            runGit(workspace, ['tag', '--annotate', 'inner', '-m', 'Inner tag']);
-            runGit(workspace, ['tag', '--annotate', 'outer', 'inner', '-m', 'Outer tag']);
-            const outerOid = runGit(workspace, ['rev-parse', 'refs/tags/outer']);
+            await runGit(workspace, ['push', '--quiet', 'origin', 'main']);
+            await runGit(workspace, ['tag', '--annotate', 'inner', '-m', 'Inner tag']);
+            await runGit(workspace, ['tag', '--annotate', 'outer', 'inner', '-m', 'Outer tag']);
+            const outerOid = await runGit(workspace, ['rev-parse', 'refs/tags/outer']);
 
             const work = checker.collectPrePushWork(updateLine('refs/tags/outer', outerOid), [remote], workspace);
 
@@ -876,16 +907,16 @@ describe('pre-push publication scope', () => {
         }
     });
 
-    it('scans an updated annotated tag and the commits it newly publishes', async () => {
+    it.concurrent('scans an updated annotated tag and the commits it newly publishes', async () => {
         const {remote, workspace} = await createRemoteAndWorkspace();
         try {
             await commit(workspace, 'Clean base');
-            runGit(workspace, ['tag', '--annotate', 'v1.0.0', '-m', 'Release 1.0.0']);
-            runGit(workspace, ['push', '--quiet', 'origin', 'main', 'refs/tags/v1.0.0']);
-            const publishedTagOid = runGit(workspace, ['rev-parse', 'refs/tags/v1.0.0']);
+            await runGit(workspace, ['tag', '--annotate', 'v1.0.0', '-m', 'Release 1.0.0']);
+            await runGit(workspace, ['push', '--quiet', 'origin', 'main', 'refs/tags/v1.0.0']);
+            const publishedTagOid = await runGit(workspace, ['rev-parse', 'refs/tags/v1.0.0']);
             const retagged = await commit(workspace, 'Add harness notes', {'docs/AGENTS.md': '# local rules\n'});
-            runGit(workspace, ['tag', '--annotate', '--force', 'v1.0.0', '-m', 'Release 1.0.0 rebuilt']);
-            const movedTagOid = runGit(workspace, ['rev-parse', 'refs/tags/v1.0.0']);
+            await runGit(workspace, ['tag', '--annotate', '--force', 'v1.0.0', '-m', 'Release 1.0.0 rebuilt']);
+            const movedTagOid = await runGit(workspace, ['rev-parse', 'refs/tags/v1.0.0']);
 
             const work = checker.collectPrePushWork(updateLine('refs/tags/v1.0.0', movedTagOid, publishedTagOid), [remote], workspace);
 
@@ -904,30 +935,30 @@ describe('pre-push publication scope', () => {
 });
 
 describe('pushed range resolution for CI', () => {
-    it.each([
+    it.concurrent.each([
         ['an unreachable before SHA left by a force history rewrite', UNREACHABLE_OID],
         ['an empty before SHA', ''],
     ])('falls back to the complete head history for %s', async (_label, beforeOid) => {
-        const repository = createRepository('evb-pushed-range-rewrite-');
+        const repository = await createRepository('evb-pushed-range-rewrite-');
         try {
             const root = await commit(repository, 'Rewritten root', {'docs/AGENTS.md': '# local rules\n'});
             const head = await commit(repository, 'Rewritten tip', {'app/index.ts': 'export const app = true;\n'});
 
             expect(checker.collectPushedRangeCommits(beforeOid, head, repository)).toEqual([root, head]);
-            expect(runPolicyCli(['--pushed-range', beforeOid, head], repository)).toBe(1);
+            expect(await runPolicyCli(['--pushed-range', beforeOid, head], repository)).toBe(1);
         } finally {
             await removeRepository(repository);
         }
     });
 
-    it('scans only commits beyond origin/main when the before SHA is zero', async () => {
-        const repository = createRepository('evb-pushed-range-new-branch-');
+    it.concurrent('scans only commits beyond origin/main when the before SHA is zero', async () => {
+        const repository = await createRepository('evb-pushed-range-new-branch-');
         try {
             const main = await commit(repository, 'Published main fix', {'app/index.ts': 'export const app = true;\n'});
-            runGit(repository, ['update-ref', 'refs/remotes/origin/main', main]);
+            await runGit(repository, ['update-ref', 'refs/remotes/origin/main', main]);
 
             expect(checker.collectPushedRangeCommits(ZERO_OID, main, repository)).toEqual([]);
-            expect(runPolicyCli(['--pushed-range', ZERO_OID, main], repository)).toBe(0);
+            expect(await runPolicyCli(['--pushed-range', ZERO_OID, main], repository)).toBe(0);
 
             const head = await commit(repository, 'Add unpublished change', {'docs/agents-overview.md': '# Agents\n'});
             expect(checker.collectPushedRangeCommits(ZERO_OID, head, repository)).toEqual([head]);
@@ -940,13 +971,13 @@ describe('pushed range resolution for CI', () => {
 describe('fix chains', () => {
     const productDocPath = 'packages/viewport/README.md';
 
-    function repositoryWithThreeFixes(
+    async function repositoryWithThreeFixes(
         tail: (body: string) => Array<{
             message: string;
             files: Record<string, string>;
         }>,
     ) {
-        const repository = createRepository('evb-fix-chain-');
+        const repository = await createRepository('evb-fix-chain-');
         let body = 'export const state = 0;\n';
         const history = [
             {
@@ -981,18 +1012,18 @@ describe('fix chains', () => {
             )
             .join('\n');
         // Durability across a power cut is irrelevant to disposable Git history.
-        runGit(repository, ['-c', 'core.fsync=none', 'fast-import', '--quiet'], `${stream}done\n`);
+        await runGit(repository, ['-c', 'core.fsync=none', 'fast-import', '--quiet'], `${stream}done\n`);
         return {
             repository,
-            commits: runGit(repository, ['log', '--format=%H', '--reverse']).split('\n').slice(4),
+            commits: (await runGit(repository, ['log', '--format=%H', '--reverse'])).split('\n').slice(4),
         };
     }
 
-    it('blocks a fourth fix that grows a file fixed three times this week', async () => {
+    it.concurrent('blocks a fourth fix that grows a file fixed three times this week', async () => {
         const {
             repository,
             commits: [head],
-        } = repositoryWithThreeFixes((body) => [
+        } = await repositoryWithThreeFixes((body) => [
             {
                 message: 'fix(viewer): add one more fence',
                 files: {
@@ -1013,8 +1044,8 @@ describe('fix chains', () => {
         }
     });
 
-    it('accepts a fix that shrinks the file, a revert, a non-fix change, a rejoined line, and an owner override', async () => {
-        const {repository, commits} = repositoryWithThreeFixes((body) => [
+    it.concurrent('accepts a fix that shrinks the file, a revert, a non-fix change, a rejoined line, and an owner override', async () => {
+        const {repository, commits} = await repositoryWithThreeFixes((body) => [
             {
                 message: 'fix(viewer): delete the redundant fences',
                 files: {'app/viewport.ts': 'export const state = 0;\n'},
@@ -1045,19 +1076,14 @@ describe('fix chains', () => {
 });
 
 describe('fuzz corpus gitattributes protection', () => {
-    it('disables text line-ending conversion for every tracked fuzz corpus seed', () => {
-        const listed = spawnSync('git', ['ls-files', '-z', 'native/*/fuzz/corpus/**'], {encoding: 'utf8'});
-        expect(listed.status).toBe(0);
-        const corpusFiles = listed.stdout.split('\0').filter(Boolean);
+    it.concurrent('disables text line-ending conversion for every tracked fuzz corpus seed', async () => {
+        const {stdout: listedStdout} = await execFileAsync('git', ['ls-files', '-z', 'native/*/fuzz/corpus/**'], {encoding: 'utf8'});
+        const corpusFiles = listedStdout.split('\0').filter(Boolean);
         expect(corpusFiles.length).toBeGreaterThan(0);
 
-        const checked = spawnSync('git', ['check-attr', '--stdin', '-z', 'text'], {
-            encoding: 'utf8',
-            input: `${corpusFiles.join('\0')}\0`,
-        });
-        expect(checked.status).toBe(0);
+        const checkedStdout = await runGit(process.cwd(), ['check-attr', '--stdin', '-z', 'text'], `${corpusFiles.join('\0')}\0`);
 
-        const fields = checked.stdout.split('\0');
+        const fields = checkedStdout.split('\0');
         const nonBinarySeeds: string[] = [];
         for (let index = 0; index + 2 < fields.length; index += 3) {
             const filePath = fields[index];

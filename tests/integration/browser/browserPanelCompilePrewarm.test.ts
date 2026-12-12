@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {PDFDocument} from 'pdf-lib';
 import {chromium, type Page} from 'playwright';
-import {describe, expect, it} from 'vitest';
+import {describe, it, type ExpectStatic} from 'vitest';
 import {getOcrModelDownloadUrl, OCR_LANGUAGE_MODEL_SHA256} from '@contracts/ocrLanguages';
 import {PRECOMPILED_WASM_MODULE_MESSAGE_TYPE} from '@contracts/precompiledWasmModule';
 import {lifecycle, openPdfFromChooser, settleActiveOpen} from './documentLifecycleTestHelpers';
@@ -184,7 +184,7 @@ async function traceTargets(profile: string) {
     return {requests: () => [...requests.values()], compileCalls, liveCompilers, errors, close: () => socket.close()};
 }
 
-async function fixtureServer(isolated: boolean) {
+async function fixtureServer(isolated: boolean, expect: ExpectStatic) {
     const requests: string[] = [];
     const model = await readFile(resolve('resources/tesseract/tessdata/heb.traineddata'));
     expect(sha256(model)).toBe(OCR_LANGUAGE_MODEL_SHA256.heb);
@@ -300,8 +300,8 @@ const modes = [
     {name: 'Chrome 128 MV3', isolated: true, mv3: true},
 ];
 
-async function runTrial({isolated, mv3}: (typeof modes)[number], run: 'unused' | 'cold' | 'warm') {
-    const fixture = await fixtureServer(isolated);
+async function runTrial({isolated, mv3}: (typeof modes)[number], run: 'unused' | 'cold' | 'warm', expect: ExpectStatic) {
+    const fixture = await fixtureServer(isolated, expect);
     const profile = await mkdtemp(join(tmpdir(), 'pw12b-chromium-'));
     try {
         const context = await chromium.launchPersistentContext(profile, {
@@ -454,12 +454,36 @@ async function runTrial({isolated, mv3}: (typeof modes)[number], run: 'unused' |
     }
 }
 
+const MAX_CONCURRENT_TRIALS = 2;
+let activeTrials = 0;
+const trialWaiters: Array<() => void> = [];
+
+async function runBoundedTrial(mode: (typeof modes)[number], run: 'unused' | 'cold' | 'warm', expect: ExpectStatic) {
+    while (activeTrials >= MAX_CONCURRENT_TRIALS) {
+        await new Promise<void>((resolveWaiter) => {
+            trialWaiters.push(resolveWaiter);
+        });
+    }
+    activeTrials += 1;
+    try {
+        await runTrial(mode, run, expect);
+    } finally {
+        activeTrials -= 1;
+        trialWaiters.shift()?.();
+    }
+}
+
 describe('browser tool panel compile prewarm', () => {
     for (const mode of modes) {
-        it.skipIf(mode.mv3 && !chrome128)(`opens and closes all panels with empty OCR CacheStorage in ${mode.name}`, () =>
-            runTrial(mode, 'unused'),
+        it.skipIf(mode.mv3 && !chrome128).concurrent(
+            `opens and closes all panels with empty OCR CacheStorage in ${mode.name}`,
+            ({expect}) => runBoundedTrial(mode, 'unused', expect),
         );
     }
-    it('downloads the pinned OCR model and compiles in the engine only when asked in a cold profile', () => runTrial(modes[0]!, 'cold'));
-    it('uses the worker-produced module with its exact digest on a real OCR run', () => runTrial(modes[0]!, 'warm'));
+    it.concurrent('downloads the pinned OCR model and compiles in the engine only when asked in a cold profile', ({expect}) =>
+        runBoundedTrial(modes[0]!, 'cold', expect),
+    );
+    it.concurrent('uses the worker-produced module with its exact digest on a real OCR run', ({expect}) =>
+        runBoundedTrial(modes[0]!, 'warm', expect),
+    );
 });

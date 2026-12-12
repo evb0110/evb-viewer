@@ -1,7 +1,7 @@
 import {getCliErrorMessage} from './lib/cli-error.mjs';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {rmSync} from 'node:fs';
+import {existsSync, readFileSync, rmSync} from 'node:fs';
 import {chmod, mkdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -271,6 +271,157 @@ async function writeNativeBuildManifest(plans, target) {
     await rename(temporaryPath, manifestPath);
 }
 
+function readPinnedToolchainChannel(root) {
+    const channels = [];
+    for (const candidate of [path.join(root, 'rust-toolchain.toml'), path.join(root, 'native', 'rust-toolchain.toml')]) {
+        if (!existsSync(candidate)) {
+            continue;
+        }
+        const match = /^\s*channel\s*=\s*"([^"]+)"/mu.exec(readFileSync(candidate, 'utf8'));
+        if (!match?.[1]) {
+            return null;
+        }
+        channels.push(match[1]);
+    }
+    if (channels.length === 0 || new Set(channels).size !== 1) {
+        return null;
+    }
+    return channels[0];
+}
+
+function collectStaticCargoSourceInputs(root, manifestRelativePath) {
+    const workspaceRoot = path.join(root, 'native');
+    const workspaceManifestPath = path.join(workspaceRoot, 'Cargo.toml');
+    const workspaceLockPath = path.join(workspaceRoot, 'Cargo.lock');
+    if (!existsSync(workspaceManifestPath) || !existsSync(workspaceLockPath)) {
+        return null;
+    }
+    const workspaceToml = readFileSync(workspaceManifestPath, 'utf8');
+    const workspacePathDeps = new Map();
+    for (const match of workspaceToml.matchAll(/^\s*([A-Za-z0-9_-]+)\s*=\s*\{[^}\n]*\bpath\s*=\s*"([^"]+)"/gmu)) {
+        if (match[1] && match[2]) {
+            workspacePathDeps.set(match[1], path.resolve(workspaceRoot, match[2]));
+        }
+    }
+
+    const sourceInputs = [workspaceManifestPath, workspaceLockPath];
+    const workspaceToolchain = path.join(workspaceRoot, 'rust-toolchain.toml');
+    if (existsSync(workspaceToolchain)) {
+        sourceInputs.push(workspaceToolchain);
+    }
+    const pendingRoots = [path.resolve(root, path.dirname(manifestRelativePath))];
+    const visitedRoots = new Set();
+    while (pendingRoots.length > 0) {
+        const packageRoot = pendingRoots.pop();
+        if (!packageRoot || visitedRoots.has(packageRoot)) {
+            continue;
+        }
+        visitedRoots.add(packageRoot);
+        const manifestPath = path.join(packageRoot, 'Cargo.toml');
+        const srcDir = path.join(packageRoot, 'src');
+        if (!existsSync(manifestPath) || !existsSync(srcDir)) {
+            return null;
+        }
+        sourceInputs.push(manifestPath, srcDir);
+        const buildScript = path.join(packageRoot, 'build.rs');
+        if (existsSync(buildScript)) {
+            sourceInputs.push(buildScript);
+        }
+        const manifestText = readFileSync(manifestPath, 'utf8');
+        for (const match of manifestText.matchAll(/\bpath\s*=\s*"([^"]+)"/gu)) {
+            if (match[1]) {
+                pendingRoots.push(path.resolve(packageRoot, match[1]));
+            }
+        }
+        for (const match of manifestText.matchAll(/^\s*([A-Za-z0-9_-]+)\s*=\s*\{[^}\n]*\bworkspace\s*=\s*true/gmu)) {
+            const depRoot = match[1] ? workspacePathDeps.get(match[1]) : undefined;
+            if (depRoot) {
+                pendingRoots.push(depRoot);
+            }
+        }
+    }
+    for (const configPath of [path.join(workspaceRoot, '.cargo', 'config'), path.join(workspaceRoot, '.cargo', 'config.toml')]) {
+        if (existsSync(configPath)) {
+            sourceInputs.push(configPath);
+        }
+    }
+    return [...new Set(sourceInputs)];
+}
+
+/**
+ * Verifies staged cached native tool receipts against `rust-toolchain.toml`
+ * and exact source/flag fingerprints without invoking `cargo` or `rustc`,
+ * avoiding a cold `rustup` toolchain download on CI cache hits.
+ * Falls back to `null` on any miss or mismatch.
+ */
+async function tryReuseFingerprintedNativeToolsWithoutCargo({cargoEnvironment, plans, projectRoot: root, target}) {
+    const pinnedChannel = readPinnedToolchainChannel(root);
+    if (!pinnedChannel) {
+        return null;
+    }
+    const expectedTarget = target.rustTarget ?? `${process.platform}-${process.arch}`;
+    const environment = getCargoFingerprintEnvironment(cargoEnvironment.env);
+    const verifiedPlans = [];
+    for (const plan of plans) {
+        const receiptPath = path.join(path.dirname(plan.destinationPath), '..', 'build-receipt.json');
+        let rawReceipt;
+        try {
+            rawReceipt = JSON.parse(await readFile(receiptPath, 'utf8'));
+        } catch {
+            return null;
+        }
+        const toolchain = rawReceipt?.toolchain;
+        if (
+            !toolchain ||
+            typeof toolchain.cargo !== 'string' ||
+            typeof toolchain.rustc !== 'string' ||
+            toolchain.target !== expectedTarget ||
+            !toolchain.cargo.startsWith(`cargo ${pinnedChannel} `) ||
+            !toolchain.rustc.startsWith(`rustc ${pinnedChannel} `)
+        ) {
+            return null;
+        }
+        const sourcePaths = collectStaticCargoSourceInputs(root, plan.manifestPath);
+        if (!sourcePaths) {
+            return null;
+        }
+        sourcePaths.push(...getNativeExternalBuildInputs(plan.tool.crateName).map((input) => path.join(root, input)));
+        sourcePaths.push(
+            ...['cargo-rustc-wrapper.mjs', 'cargo-rustc-wrapper.rs', 'cargo-rustc-launcher.mjs'].map((file) =>
+                path.join(root, 'scripts', 'lib', file),
+            ),
+        );
+        sourcePaths.push(
+            ...getCargoConfigurationInputs({
+                env: cargoEnvironment.env,
+                projectRoot: root,
+            }),
+        );
+        const input = await computeCargoInputFingerprint({
+            cargoArgs: plan.cargoArgs,
+            environment,
+            projectRoot: root,
+            sourcePaths: [...new Set(sourcePaths)],
+            toolchain,
+        });
+        const receipt = await readValidCargoBuildReceipt({
+            binaryPath: plan.destinationPath,
+            fingerprint: input.fingerprint,
+            receiptPath,
+        });
+        if (!receipt || receipt.inputFileCount !== input.fileCount) {
+            return null;
+        }
+        verifiedPlans.push({
+            ...plan,
+            input,
+            receipt,
+            receiptPath,
+        });
+    }
+    return verifiedPlans;
+}
+
 export async function runNativeToolBuilder(argv = process.argv.slice(2)) {
     const request = parseNativeToolBuildRequest(argv);
     if (request.help) {
@@ -309,6 +460,22 @@ export async function runNativeToolBuilder(argv = process.argv.slice(2)) {
     }
 
     const cargoEnvironment = getCargoBuildEnvironment({projectRoot});
+    const fastReusedPlans = await tryReuseFingerprintedNativeToolsWithoutCargo({
+        cargoEnvironment,
+        plans,
+        projectRoot,
+        target,
+    });
+    if (fastReusedPlans) {
+        for (const plan of fastReusedPlans) {
+            console.log(`Reusing fingerprinted ${plan.binaryName} (${plan.input.fingerprint.slice(0, 12)}).`);
+        }
+        if (request.all) {
+            await writeNativeBuildManifest(fastReusedPlans, target);
+        }
+        return;
+    }
+
     const metadataArgs = ['metadata', '--manifest-path', 'native/Cargo.toml', '--format-version', '1', '--no-deps'];
     const metadataResult = spawnSync('cargo', metadataArgs, {
         cwd: projectRoot,

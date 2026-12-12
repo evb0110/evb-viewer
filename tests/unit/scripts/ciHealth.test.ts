@@ -96,6 +96,18 @@ interface ICiHealthModule {
         flipFindings: unknown[];
         nonLandingWorkflows?: {workflow: string; runs: number; sampledRuns?: number; runnerMinutes: number; unavailable: boolean}[];
     }) => string;
+    collectLanding: (
+        runGh: (args: string[]) => string | Promise<string>,
+        scope: {from: number; to: number; branch: string; workflow: string},
+    ) => Promise<{metrics: ILandingMetrics; flipFindings: unknown[]; nonLandingWorkflows: unknown[]}>;
+    createNativeGithubApiRunner: (config: {
+        token: string;
+        repo: string;
+        apiBaseUrl?: string;
+        fetchImpl?: typeof globalThis.fetch;
+        retryDelayMs?: number;
+        fallbackGh?: ((args: string[]) => string | Promise<string>) | null;
+    }) => (args: string[]) => Promise<string>;
 }
 
 const ciHealth = (await import(pathToFileURL(ciHealthPath).href)) as ICiHealthModule;
@@ -515,5 +527,134 @@ describe('ci-health landing runnerMinutesPerLandedPr', () => {
             runnerMinutes: 10,
             unavailable: false,
         });
+    });
+
+    it('serves paginated landing REST calls via native fetch with 502 attempt fallback, retries, and gh fallback for non-API commands', async () => {
+        const requests: string[] = [];
+        let pullListCalls = 0;
+        const fallbackCalls: string[][] = [];
+
+        const fetchImpl: typeof globalThis.fetch = async (input) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+            requests.push(url);
+            if (url.includes('/pulls?') && pullListCalls === 0) {
+                pullListCalls += 1;
+                return new Response('transient gateway timeout', {status: 504});
+            }
+            if (url.includes('/pulls?')) {
+                return new Response(
+                    JSON.stringify([
+                        {
+                            number: 42,
+                            created_at: '2026-12-02T09:50:00Z',
+                            closed_at: '2026-12-02T11:00:00Z',
+                            updated_at: '2026-12-02T11:00:00Z',
+                            merged_at: '2026-12-02T11:00:00Z',
+                            merge_commit_sha: 'merge42',
+                            base: {ref: 'main'},
+                            head: {sha: 'head42', ref: 'feat/42', repo: {id: 1}},
+                        },
+                    ]),
+                    {status: 200, headers: {'content-type': 'application/json'}},
+                );
+            }
+            if (url.includes('/workflows/ci.yml/runs?event=pull_request') && !url.includes('page=2')) {
+                return new Response(
+                    JSON.stringify({
+                        workflow_runs: [
+                            {
+                                id: 501,
+                                run_number: 501,
+                                run_attempt: 1,
+                                run_started_at: '2026-12-02T10:00:00Z',
+                                head_sha: 'head42',
+                                head_branch: 'feat/42',
+                                event: 'pull_request',
+                                status: 'completed',
+                                conclusion: 'success',
+                                created_at: '2026-12-02T10:00:00Z',
+                                html_url: 'https://example.test/runs/501',
+                                head_repository: {id: 1},
+                                pull_requests: [{number: 42}],
+                            },
+                        ],
+                    }),
+                    {
+                        status: 200,
+                        headers: {
+                            'content-type': 'application/json',
+                            link: '<https://api.github.com/repos/evb0110/evb-viewer/actions/workflows/ci.yml/runs?event=pull_request&per_page=100&page=2>; rel="next"',
+                        },
+                    },
+                );
+            }
+            if (url.includes('/workflows/ci.yml/runs?event=pull_request') && url.includes('page=2')) {
+                return new Response(JSON.stringify({workflow_runs: []}), {
+                    status: 200,
+                    headers: {'content-type': 'application/json'},
+                });
+            }
+            if (url.includes('/runs/501/attempts/1/jobs')) {
+                return new Response('bad gateway', {status: 502});
+            }
+            if (url.includes('/runs/501/jobs?filter=all')) {
+                return new Response(
+                    JSON.stringify({
+                        jobs: [
+                            {
+                                id: 5011,
+                                run_attempt: 1,
+                                name: 'Lint',
+                                conclusion: 'success',
+                                created_at: '2026-12-02T10:00:00Z',
+                                started_at: '2026-12-02T10:01:00Z',
+                                completed_at: '2026-12-02T10:11:00Z',
+                                steps: [{name: 'Lint', conclusion: 'success'}],
+                            },
+                            {
+                                id: 5012,
+                                run_attempt: 2,
+                                name: 'Lint',
+                                conclusion: 'success',
+                                created_at: '2026-12-02T10:20:00Z',
+                                started_at: '2026-12-02T10:21:00Z',
+                                completed_at: '2026-12-02T10:31:00Z',
+                                steps: [{name: 'Lint', conclusion: 'success'}],
+                            },
+                        ],
+                    }),
+                    {status: 200, headers: {'content-type': 'application/json'}},
+                );
+            }
+            return new Response(JSON.stringify({workflow_runs: []}), {
+                status: 200,
+                headers: {'content-type': 'application/json'},
+            });
+        };
+
+        const runGh = ciHealth.createNativeGithubApiRunner({
+            token: 'test-token',
+            repo: 'evb0110/evb-viewer',
+            fetchImpl,
+            retryDelayMs: 0,
+            fallbackGh: async (args) => {
+                fallbackCalls.push(args);
+                return '[]';
+            },
+        });
+
+        const report = await ciHealth.collectLanding(runGh, SCOPE);
+        expect(report.metrics.samples.mergedPrs).toBe(1);
+        expect(report.metrics.samples.prRunnerMinutes).toBe(10);
+        // Attempt 502 must fall back immediately without retrying 4 times.
+        expect(requests.filter((url) => url.includes('/runs/501/attempts/1/jobs'))).toHaveLength(1);
+        expect(requests.some((url) => url.includes('/runs/501/jobs?filter=all'))).toBe(true);
+        // Transient 504 on pulls must retry and succeed.
+        expect(requests.filter((url) => url.includes('/pulls?'))).toHaveLength(2);
+        // Pagination Link header followed.
+        expect(requests.some((url) => url.includes('page=2'))).toBe(true);
+        // Non-API commands delegate to fallbackGh.
+        expect(await runGh(['issue', 'list', '--label', 'ci-regression'])).toBe('[]');
+        expect(fallbackCalls).toEqual([['issue', 'list', '--label', 'ci-regression']]);
     });
 });

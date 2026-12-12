@@ -118,80 +118,100 @@ mod tests {
     use evb_scan_cleanup::engine::render::{
         clean_page_with_canonical_analysis, CanonicalAnalysisPlane,
     };
+    use scan_primitives::parallel::{prelude::*, ThreadPoolBuilder};
+    use std::thread;
 
     #[test]
     #[ignore = "the complete 51-page corpus across three render DPIs is release-only"]
     fn tracked_corpus_routes_reconciliation_and_leaf_resolution_are_dpi_identical() {
-        for entry in corpus::build_corpus().unwrap() {
-            let mut identities = Vec::new();
-            for dpi in [298.0, 299.0, 300.0] {
-                let mut options = entry.options.clone();
-                options.dpi = dpi;
-                options.skip_blank_pages = true;
-                let scale = dpi / entry.dpi.max(1.0);
-                let working = entry.image.resample_to_dimensions(
-                    ((entry.image.width() as f64 * scale).round() as usize).max(1),
-                    ((entry.image.height() as f64 * scale).round() as usize).max(1),
-                );
-                let result = clean_page_with_canonical_analysis(
-                    &working,
-                    CanonicalAnalysisPlane {
-                        gray: &entry.image,
-                        color: None,
-                        dpi: entry.dpi,
-                    },
-                    &options,
-                    0,
-                )
-                .unwrap_or_else(|error| panic!("{} at {dpi} DPI: {error}", entry.id));
-                identities.push((
-                    result.blank_outputs_skipped,
-                    result
-                        .outputs
-                        .iter()
-                        .map(|output| {
-                            let source_region = output.metadata.source_region;
-                            let canonical_x = |value: f64| {
-                                (value * entry.image.width() as f64 / working.width() as f64)
-                                    .round() as usize
-                            };
-                            let canonical_y = |value: f64| {
-                                (value * entry.image.height() as f64 / working.height() as f64)
-                                    .round() as usize
-                            };
-                            let working_extent = |pixels: usize| {
-                                let points = pixels as f64 / output.metadata.render_dpi * 72.0;
-                                // Recover the integer working-plane extent before projecting to
-                                // canonical coordinates so sub-pixel integer-raster rounding on
-                                // the shorter axis does not compound with the 298/299/300 DPI
-                                // resampling quantization.
-                                (points / 72.0 * options.dpi).round()
-                            };
-                            (
-                                output.metadata.half,
-                                output.metadata.binarization_mode,
-                                output
-                                    .metadata
-                                    .binarization_diagnostics
-                                    .and_then(|diagnostics| diagnostics.spread_plan)
-                                    .map(|plan| plan.decision),
+        const DPIS: [f64; 3] = [298.0, 299.0, 300.0];
+        let corpus = corpus::build_corpus().unwrap();
+        let threads = thread::available_parallelism().map_or(1, |count| count.get());
+        let pool = ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .expect("failed to build fixed-size thread pool");
+        let tasks: Vec<(usize, usize)> = (0..corpus.len())
+            .flat_map(|entry_index| (0..DPIS.len()).map(move |dpi_index| (entry_index, dpi_index)))
+            .collect();
+
+        let all_identities = pool.install(|| {
+            tasks
+                .into_par_iter()
+                .map(|(entry_index, dpi_index)| {
+                    let entry = &corpus[entry_index];
+                    let dpi = DPIS[dpi_index];
+                    let mut options = entry.options.clone();
+                    options.dpi = dpi;
+                    options.skip_blank_pages = true;
+                    let scale = dpi / entry.dpi.max(1.0);
+                    let working = entry.image.resample_to_dimensions(
+                        ((entry.image.width() as f64 * scale).round() as usize).max(1),
+                        ((entry.image.height() as f64 * scale).round() as usize).max(1),
+                    );
+                    let result = clean_page_with_canonical_analysis(
+                        &working,
+                        CanonicalAnalysisPlane {
+                            gray: &entry.image,
+                            color: None,
+                            dpi: entry.dpi,
+                        },
+                        &options,
+                        0,
+                    )
+                    .unwrap_or_else(|error| panic!("{} at {dpi} DPI: {error}", entry.id));
+                    (
+                        result.blank_outputs_skipped,
+                        result
+                            .outputs
+                            .iter()
+                            .map(|output| {
+                                let source_region = output.metadata.source_region;
+                                let canonical_x = |value: f64| {
+                                    (value * entry.image.width() as f64 / working.width() as f64)
+                                        .round() as usize
+                                };
+                                let canonical_y = |value: f64| {
+                                    (value * entry.image.height() as f64 / working.height() as f64)
+                                        .round() as usize
+                                };
+                                let working_extent = |pixels: usize| {
+                                    let points = pixels as f64 / output.metadata.render_dpi * 72.0;
+                                    // Recover the integer working-plane extent before projecting to
+                                    // canonical coordinates so sub-pixel integer-raster rounding on
+                                    // the shorter axis does not compound with the 298/299/300 DPI
+                                    // resampling quantization.
+                                    (points / 72.0 * options.dpi).round()
+                                };
                                 (
-                                    canonical_x(source_region.x),
-                                    canonical_y(source_region.y),
-                                    canonical_x(source_region.width),
-                                    canonical_y(source_region.height),
-                                ),
-                                // Compare the output's physical extent: an enlarged
-                                // B&W leaf reports more pixels at a finer resolution.
-                                (
-                                    canonical_x(working_extent(output.metadata.output_width)),
-                                    canonical_y(working_extent(output.metadata.output_height)),
-                                ),
-                            )
-                        })
-                        .collect::<Vec<_>>(),
-                ));
-            }
+                                    output.metadata.half,
+                                    output.metadata.binarization_mode,
+                                    output
+                                        .metadata
+                                        .binarization_diagnostics
+                                        .and_then(|diagnostics| diagnostics.spread_plan)
+                                        .map(|plan| plan.decision),
+                                    (
+                                        canonical_x(source_region.x),
+                                        canonical_y(source_region.y),
+                                        canonical_x(source_region.width),
+                                        canonical_y(source_region.height),
+                                    ),
+                                    // Compare the output's physical extent: an enlarged
+                                    // B&W leaf reports more pixels at a finer resolution.
+                                    (
+                                        canonical_x(working_extent(output.metadata.output_width)),
+                                        canonical_y(working_extent(output.metadata.output_height)),
+                                    ),
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        });
+
+        for (entry, identities) in corpus.iter().zip(all_identities.chunks_exact(DPIS.len())) {
             assert!(
                 identities.windows(2).all(|pair| pair[0] == pair[1]),
                 "{} changed route/reconciliation/leaf resolution: {identities:?}",

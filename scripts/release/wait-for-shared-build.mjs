@@ -14,7 +14,7 @@ import {defaultCommandRunner} from './wait-for-exact-sha-ci.mjs';
 
 export const SHARED_BUILD_JOB_NAME = 'Build shared WASM, renderer, and Electron JS';
 export const SHARED_BUILD_ARTIFACT_NAME = 'release-shared-build.tar';
-export const SHARED_BUILD_POLL_INTERVAL_MS = 10_000;
+export const SHARED_BUILD_POLL_INTERVAL_MS = 5_000;
 export const SHARED_BUILD_TIMEOUT_MS = 20 * 60_000;
 
 const REPOSITORY_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u;
@@ -380,6 +380,42 @@ export async function waitForSharedBuild({
             currentAttempt: normalizedCurrentAttempt,
             runId: normalizedRunId,
         });
+
+        if (latest && latest.status === 'in_progress') {
+            const startedAtMs = parseTimestampMs(latest.started_at);
+            if (Number.isFinite(startedAtMs) && Number.isSafeInteger(latest.run_attempt) && (latest.run_attempt ?? 0) > 0) {
+                /** @type {IWorkflowArtifact[] | null} */
+                let artifacts = null;
+                try {
+                    artifacts = listSharedBuildArtifacts(normalizedRepo, normalizedRunId, runCommand);
+                    transientFailures = 0;
+                } catch (error) {
+                    if (!isTransientGitHubCliError(error)) {
+                        throw error;
+                    }
+                    transientFailures += 1;
+                    stderr.write(
+                        `Transient GitHub API error while checking in-progress shared build artifacts (attempt ${transientFailures}); ` +
+                            `retrying: ${briefErrorMessage(error)}\n`,
+                    );
+                }
+
+                if (artifacts !== null) {
+                    try {
+                        const {artifactId, sha256} = selectSharedBuildArtifact(artifacts, startedAtMs);
+                        return {
+                            artifactId,
+                            attempt: String(latest.run_attempt),
+                            sha256,
+                        };
+                    } catch {
+                        // Artifact is not finalized yet (or still uploading);
+                        // keep polling until either a finalized artifact
+                        // appears or the producer job reaches `completed`.
+                    }
+                }
+            }
+        }
 
         if (latest && latest.status === 'completed') {
             if (latest.conclusion !== 'success') {

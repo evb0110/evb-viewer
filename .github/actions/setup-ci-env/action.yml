@@ -29,12 +29,15 @@ inputs:
     default: 'false'
   runtime-data-cache:
     description: Cache the full runtime data archive for consumers that fetch it.
-    default: 'true'
+    default: 'false'
   prepare-nuxt:
-    description: Run nuxi prepare when install scripts are skipped.
+    description: Run root nuxi prepare when install scripts are skipped.
+    default: 'false'
+  prepare-landing-nuxt:
+    description: Run landing nuxt prepare when install scripts are skipped.
     default: 'false'
   stage-tessdata:
-    description: Stage OCR tessdata from the runtime archive cache when install scripts are skipped.
+    description: Stage OCR tessdata from cache or the runtime archive when install scripts are skipped.
     default: 'false'
   wasm:
     description: Restore or build the browser WASM files in public/wasm.
@@ -46,41 +49,153 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Restore the pinned pnpm installation
-      if: inputs.install-dependencies == 'true' && runner.os != 'Windows'
+    # Unified Node + pnpm toolchain cache across Linux, macOS, and Windows.
+    # On Windows we stage only regular files (Node dir + standalone pnpm.exe)
+    # so NTFS junctions from pnpm's node_modules/.bin never enter the archive.
+    - name: Restore the pinned Node and pnpm toolchain
+      if: inputs.setup-node == 'true' || inputs.install-dependencies == 'true'
       id: pnpm-toolchain
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ~/setup-pnpm
-        key: pnpm-toolchain-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package.json') }}
+        path: ~/evb-toolchain
+        key: toolchain-v1-${{ runner.os }}-${{ runner.arch }}-node-${{ inputs.node-version || 'default' }}-pnpm-${{ inputs.install-dependencies == 'true' && hashFiles('package.json') || 'none' }}
 
     - name: Set up pnpm on a cache miss
-      if: inputs.install-dependencies == 'true' && (runner.os == 'Windows' || steps.pnpm-toolchain.outputs.cache-hit != 'true')
+      if: inputs.install-dependencies == 'true' && steps.pnpm-toolchain.outputs.cache-hit != 'true'
       uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
 
-    - name: Activate the cached pnpm installation
-      if: runner.os != 'Windows' && steps.pnpm-toolchain.outputs.cache-hit == 'true'
+    - name: Setup Node.js
+      if: (inputs.setup-node == 'true' || inputs.install-dependencies == 'true') && steps.pnpm-toolchain.outputs.cache-hit != 'true'
+      uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      with:
+        node-version: ${{ inputs.node-version }}
+
+    - name: Stage the pinned Node and pnpm toolchain on main
+      if: (inputs.setup-node == 'true' || inputs.install-dependencies == 'true') && github.ref == 'refs/heads/main' && steps.pnpm-toolchain.outputs.cache-hit != 'true'
+      id: stage-toolchain
       shell: bash
+      env:
+        INSTALL_DEPENDENCIES: ${{ inputs.install-dependencies }}
       run: |
-        pnpm_home="$HOME/setup-pnpm/node_modules/.bin"
-        printf '%s\n' "$pnpm_home" "$pnpm_home/bin" >> "$GITHUB_PATH"
-        printf 'PNPM_HOME=%s\n' "$pnpm_home" >> "$GITHUB_ENV"
+        set -euo pipefail
+        stage_dir="$HOME/evb-toolchain"
+        rm -rf "$stage_dir"
+        mkdir -p "$stage_dir"
+        node_bin="$(command -v node)"
+        if [ "$RUNNER_OS" = Windows ]; then
+          node_root="$(dirname "$node_bin")"
+          case "$node_root" in
+            "${RUNNER_TOOL_CACHE:-/nonexistent}"/*|*/hostedtoolcache/*) ;;
+            *)
+              echo "staged=false" >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+          esac
+          cp -r "$node_root" "$stage_dir/node"
+          if [ "$INSTALL_DEPENDENCIES" = 'true' ]; then
+            pnpm_exe=""
+            for candidate in \
+              "$HOME/setup-pnpm/node_modules/@pnpm/exe/pnpm.exe" \
+              "${PNPM_HOME:-}/pnpm.exe" \
+              "$(dirname "$(command -v pnpm)")/pnpm.exe"; do
+              if [ -f "$candidate" ]; then
+                pnpm_exe="$candidate"
+                break
+              fi
+            done
+            mkdir -p "$stage_dir/pnpm"
+            if [ -n "$pnpm_exe" ]; then
+              cp "$pnpm_exe" "$stage_dir/pnpm/pnpm.exe"
+            else
+              pnpm_cjs=""
+              for candidate in \
+                "$HOME/setup-pnpm/node_modules/pnpm/bin/pnpm.cjs" \
+                "$HOME/setup-pnpm/node_modules/.bin/pnpm.cjs" \
+                "${PNPM_HOME:-}/../pnpm/bin/pnpm.cjs"; do
+                if [ -f "$candidate" ]; then
+                  pnpm_cjs="$candidate"
+                  break
+                fi
+              done
+              if [ -z "$pnpm_cjs" ]; then
+                echo "staged=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              cp "$pnpm_cjs" "$stage_dir/pnpm/pnpm.cjs"
+              printf '@"%s\\node\\node.exe" "%s\\pnpm\\pnpm.cjs" %%*\r\n' '%~dp0..' '%~dp0..' > "$stage_dir/pnpm/pnpm.cmd"
+              # Write literal bash wrapper script
+              # shellcheck disable=SC2016
+              printf '#!/usr/bin/env bash\nexec "$(dirname "$0")/../node/node.exe" "$(dirname "$0")/pnpm.cjs" "$@"\n' > "$stage_dir/pnpm/pnpm"
+              chmod +x "$stage_dir/pnpm/pnpm"
+            fi
+          fi
+        else
+          node_root="$(dirname "$(dirname "$node_bin")")"
+          case "$node_root" in
+            "${RUNNER_TOOL_CACHE:-/nonexistent}"/*|*/hostedtoolcache/*) ;;
+            *)
+              echo "staged=false" >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+          esac
+          cp -a "$node_root" "$stage_dir/node"
+          if [ "$INSTALL_DEPENDENCIES" = 'true' ]; then
+            if [ ! -d "$HOME/setup-pnpm" ]; then
+              echo "staged=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            cp -a "$HOME/setup-pnpm" "$stage_dir/pnpm"
+          fi
+        fi
+        echo "staged=true" >> "$GITHUB_OUTPUT"
+
+    - name: Activate the cached Node and pnpm toolchain
+      if: (inputs.setup-node == 'true' || inputs.install-dependencies == 'true') && steps.pnpm-toolchain.outputs.cache-hit == 'true'
+      shell: bash
+      env:
+        INSTALL_DEPENDENCIES: ${{ inputs.install-dependencies }}
+        EXPECTED_NODE_VERSION: ${{ inputs.node-version }}
+      run: |
+        set -euo pipefail
+        stage_dir="$HOME/evb-toolchain"
+        if [ "$RUNNER_OS" = Windows ]; then
+          node_path="$(cygpath -aw "$stage_dir/node")"
+          printf '%s\n' "$node_path" >> "$GITHUB_PATH"
+          export PATH="$stage_dir/node:$PATH"
+          if [ "$INSTALL_DEPENDENCIES" = 'true' ]; then
+            pnpm_home="$(cygpath -aw "$stage_dir/pnpm")"
+            printf '%s\n' "$pnpm_home" >> "$GITHUB_PATH"
+            printf 'PNPM_HOME=%s\n' "$pnpm_home" >> "$GITHUB_ENV"
+            export PATH="$stage_dir/pnpm:$PATH"
+          fi
+        else
+          printf '%s\n' "$stage_dir/node/bin" >> "$GITHUB_PATH"
+          export PATH="$stage_dir/node/bin:$PATH"
+          if [ "$INSTALL_DEPENDENCIES" = 'true' ]; then
+            pnpm_home="$stage_dir/pnpm/node_modules/.bin"
+            printf '%s\n' "$pnpm_home" "$pnpm_home/bin" >> "$GITHUB_PATH"
+            printf 'PNPM_HOME=%s\n' "$pnpm_home" >> "$GITHUB_ENV"
+            export PATH="$pnpm_home:$pnpm_home/bin:$PATH"
+          fi
+        fi
+        actual_node="$(node -v)"
+        if [ -n "$EXPECTED_NODE_VERSION" ] && [ "$actual_node" != "v$EXPECTED_NODE_VERSION" ]; then
+          echo "Cached Node version mismatch: expected v$EXPECTED_NODE_VERSION, got $actual_node" >&2
+          exit 1
+        fi
+        if [ "$INSTALL_DEPENDENCIES" = 'true' ]; then
+          pnpm --version >/dev/null
+        fi
 
     # Save the toolchain before restoring the pnpm store, which lives under
     # ~/setup-pnpm/node_modules/.bin/store/v10 and would otherwise bloat the
     # toolchain archive by ~400 MB on every job.
     - name: Save the pinned pnpm installation on main
-      if: inputs.install-dependencies == 'true' && runner.os != 'Windows' && github.ref == 'refs/heads/main' && steps.pnpm-toolchain.outputs.cache-hit != 'true'
+      if: (inputs.setup-node == 'true' || inputs.install-dependencies == 'true') && github.ref == 'refs/heads/main' && steps.pnpm-toolchain.outputs.cache-hit != 'true' && steps.stage-toolchain.outputs.staged == 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ~/setup-pnpm
+        path: ~/evb-toolchain
         key: ${{ steps.pnpm-toolchain.outputs.cache-primary-key }}
-
-    - name: Setup Node.js
-      if: inputs.setup-node == 'true' || inputs.install-dependencies == 'true'
-      uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-      with:
-        node-version: ${{ inputs.node-version }}
 
     - name: Identify cached runtime versions
       if: inputs.install-dependencies == 'true' || inputs.chromium == 'true'
@@ -125,9 +240,20 @@ runs:
       shell: pwsh
       run: pnpm config set script-shell "C:\Program Files\Git\bin\bash.exe"
 
-    - name: Cache runtime binary archives
-      if: inputs.install-dependencies == 'true' && inputs.runtime-data-cache == 'true'
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    # Cache already-extracted OCR tessdata directly so OCR jobs skip restoring
+    # the 202 MB tarball and re-running tsx + tar -tzf + tar -xzf on every VM.
+    - name: Restore extracted OCR language data
+      if: inputs.install-dependencies == 'true' && inputs.skip-install-scripts == 'true' && inputs.stage-tessdata == 'true'
+      id: tessdata-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: resources/tesseract/tessdata
+        key: tessdata-extracted-v1-${{ hashFiles('scripts/runtimeBinaryManifest.ts') }}
+
+    - name: Restore runtime binary archives
+      if: inputs.install-dependencies == 'true' && (inputs.runtime-data-cache == 'true' || (inputs.skip-install-scripts == 'true' && inputs.stage-tessdata == 'true' && steps.tessdata-cache.outputs.cache-hit != 'true'))
+      id: runtime-binaries-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .cache/runtime-binaries
         key: runtime-binaries-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/runtimeBinaryManifest.ts') }}
@@ -170,14 +296,23 @@ runs:
         key: ${{ steps.electron-bin-cache.outputs.cache-primary-key }}
 
     - name: Prepare Nuxt types and workspace config
-      if: inputs.install-dependencies == 'true' && inputs.skip-install-scripts == 'true' && inputs.prepare-nuxt == 'true'
+      if: inputs.install-dependencies == 'true' && inputs.skip-install-scripts == 'true' && (inputs.prepare-nuxt == 'true' || inputs.prepare-landing-nuxt == 'true')
       shell: bash
       run: |
-        pnpm exec nuxi prepare
-        pnpm --dir landing exec nuxt prepare
+        if [ '${{ inputs.prepare-nuxt }}' = 'true' ]; then
+          pnpm exec nuxi prepare
+        fi
+        if [ '${{ inputs.prepare-landing-nuxt }}' = 'true' ]; then
+          pnpm --dir landing exec nuxt prepare
+        fi
+
+    - name: Configure tsx tsconfig when Nuxt prepare is skipped
+      if: inputs.install-dependencies == 'true' && inputs.skip-install-scripts == 'true' && inputs.prepare-nuxt != 'true'
+      shell: bash
+      run: echo "TSX_TSCONFIG_PATH=tsconfig.scripts.json" >> "$GITHUB_ENV"
 
     - name: Stage OCR language data
-      if: inputs.install-dependencies == 'true' && inputs.skip-install-scripts == 'true' && inputs.stage-tessdata == 'true'
+      if: inputs.install-dependencies == 'true' && inputs.skip-install-scripts == 'true' && inputs.stage-tessdata == 'true' && steps.tessdata-cache.outputs.cache-hit != 'true'
       shell: bash
       env:
         # When skip-install-scripts skips nuxi prepare (prepare-nuxt != 'true'),
@@ -185,6 +320,20 @@ runs:
         # resolves @contracts/* and @scripts/* aliases.
         TSX_TSCONFIG_PATH: tsconfig.scripts.json
       run: pnpm run fetch:runtime-binaries --tessdata-only --if-published
+
+    - name: Save extracted OCR language data on main
+      if: inputs.install-dependencies == 'true' && inputs.skip-install-scripts == 'true' && inputs.stage-tessdata == 'true' && github.ref == 'refs/heads/main' && steps.tessdata-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: resources/tesseract/tessdata
+        key: ${{ steps.tessdata-cache.outputs.cache-primary-key }}
+
+    - name: Save runtime binary archives on main
+      if: inputs.install-dependencies == 'true' && (inputs.runtime-data-cache == 'true' || (inputs.skip-install-scripts == 'true' && inputs.stage-tessdata == 'true' && steps.tessdata-cache.outputs.cache-hit != 'true')) && github.ref == 'refs/heads/main' && steps.runtime-binaries-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .cache/runtime-binaries
+        key: ${{ steps.runtime-binaries-cache.outputs.cache-primary-key }}
 
     - name: Prune unreferenced packages from the pnpm store on main
       if: inputs.install-dependencies == 'true' && github.ref == 'refs/heads/main' && steps.pnpm-store-cache.outputs.cache-hit != 'true' && steps.pnpm-store-cache.outputs.cache-matched-key != ''
@@ -213,10 +362,10 @@ runs:
         printf 'image_version=%s\nubuntu_release=%s\ngroup_digest=%s\n' \
           "${image_version:-ubuntu-26.04}" "$ubuntu_release" "$group_digest" >> "$GITHUB_OUTPUT"
 
-    - name: Cache Ubuntu package archives
+    - name: Restore Ubuntu package archives
       if: inputs.ubuntu-package-group != ''
       id: apt-debs
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .cache/apt-debs
         key: apt-debs-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.apt_cache_key.outputs.ubuntu_release }}-${{ steps.apt_cache_key.outputs.image_version }}-${{ inputs.ubuntu-package-group }}-${{ steps.apt_cache_key.outputs.group_digest }}-${{ hashFiles('scripts/ci/apt-install.sh') }}
@@ -227,6 +376,13 @@ runs:
       env:
         APT_GROUP: ${{ inputs.ubuntu-package-group }}
       run: timeout 900 scripts/ci/apt-install.sh --cache-dir .cache/apt-debs --package-group "$APT_GROUP"
+
+    - name: Save Ubuntu package archives on main
+      if: inputs.ubuntu-package-group != '' && github.ref == 'refs/heads/main' && steps.apt-debs.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .cache/apt-debs
+        key: ${{ steps.apt-debs.outputs.cache-primary-key }}
 
     - name: Restore Playwright Chromium
       if: inputs.chromium == 'true'
@@ -248,9 +404,10 @@ runs:
         path: ${{ runner.os == 'macOS' && '~/Library/Caches/ms-playwright' || '~/.cache/ms-playwright' }}
         key: ${{ steps.chromium-cache.outputs.cache-primary-key }}
 
-    - name: Cache pinned prebuilt WASM downloads
+    - name: Restore pinned prebuilt WASM downloads
       if: inputs.wasm == 'true'
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      id: prebuilt-wasm-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .cache/prebuilt-wasm
         key: prebuilt-wasm-v1-${{ hashFiles('scripts/wasm-artifacts.mjs') }}
@@ -359,6 +516,13 @@ runs:
             fi
           done
         fi
+
+    - name: Save pinned prebuilt WASM downloads on main
+      if: inputs.wasm == 'true' && github.ref == 'refs/heads/main' && steps.prebuilt-wasm-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .cache/prebuilt-wasm
+        key: ${{ steps.prebuilt-wasm-cache.outputs.cache-primary-key }}
 
     - name: Save browser WASM builds on main
       if: inputs.wasm == 'true' && github.ref == 'refs/heads/main' && steps.wasm-cache.outputs.cache-hit != 'true'

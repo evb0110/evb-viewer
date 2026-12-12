@@ -1,8 +1,65 @@
 [test-groups]
+# True multi-GiB (5.27-10.55 GiB) sparse PDFs that perform staged incremental
+# saves: serialize to 1 at a time so even a non-reflink/non-SEEK_DATA fallback
+# stays within a 14 GB CI runner disk.
 multi-gib-pdf-fixtures = { max-threads = 1 }
+# Structural-ceiling (513-769 MiB) sparse PDFs that perform staged incremental
+# saves: Linux uses SEEK_DATA/SEEK_HOLE (< 20 MiB/test), and even a streamed
+# fallback stays <= 3.08 GiB across 2 concurrent tests.
+structural-ceiling-pdf-fixtures = { max-threads = 2 }
+
+# Nextest applies the first matching override for a setting:
+# 1. Read-only / <= 65 MiB output tests run unconstrained in `@global`.
+# 2. 513-769 MiB staged-save tests run at max-threads = 2 with priority = 1 so
+#    long saves start early instead of forming a tail.
+# 3. True multi-GiB (5-10+ GiB) and any future `multi_gib_incremental::` tests
+#    fail closed to `multi-gib-pdf-fixtures` (max-threads = 1).
+[[profile.default.overrides]]
+filter = '''
+package(evb-pdf-page-ops) & binary(compat_suite) & (
+  test(=multi_gib_incremental::scanned_file_sidecars_match_the_eager_reader) |
+  test(=multi_gib_incremental::note_with_a_small_appearance_parses_as_a_note_above_the_structural_ceiling) |
+  test(=multi_gib_incremental::note_whose_appearance_draws_on_a_form_resource_parses_as_a_note_above_the_structural_ceiling) |
+  test(=multi_gib_incremental::note_with_a_reply_and_a_popup_parses_as_a_note_above_the_structural_ceiling) |
+  test(=multi_gib_incremental::note_whose_normal_appearance_names_a_state_dictionary_parses_as_a_note_above_the_structural_ceiling) |
+  test(=multi_gib_incremental::note_sharing_a_form_with_a_note_on_an_oversized_form_parses_as_a_note_above_the_structural_ceiling) |
+  test(=multi_gib_incremental::large_dictionary_in_one_appearance_leaves_its_neighbour_editable_above_the_structural_ceiling) |
+  test(=multi_gib_incremental::reads_two_note_appearances_from_an_indexed_source) |
+  test(=multi_gib_incremental::reads_two_hundred_note_appearances_above_the_structural_ceiling) |
+  test(=multi_gib_incremental::auto_print_draws_each_free_text_with_its_embedded_font_read_by_range) |
+  test(=multi_gib_incremental::lazy_catalog_admission_allows_tags_and_layers) |
+  test(=multi_gib_incremental::page_structure_edits_copy_a_sparse_pdf_beyond_four_gib_by_range)
+)
+'''
+test-group = '@global'
+
+[[profile.default.overrides]]
+filter = '''
+package(evb-pdf-page-ops) & binary(compat_suite) & (
+  test(=multi_gib_incremental::qpdf_structural_loader_resolves_repeated_native_mutations) |
+  test(=multi_gib_incremental::text_box_saves_through_the_structural_loader_embed_glyph_subsets) |
+  test(=multi_gib_incremental::legacy_note_marker_recognition_matches_eager_and_structural_loads) |
+  test(=multi_gib_incremental::note_saves_on_a_pdf_too_large_to_load_whole_match_the_eager_reader) |
+  test(=multi_gib_incremental::catalog_saves_on_a_pdf_too_large_to_load_whole_match_the_eager_writer) |
+  test(=multi_gib_incremental::long_outline_continuations_on_a_pdf_too_large_to_load_whole_read_only_their_path) |
+  test(=multi_gib_incremental::preserves_hash_named_resources_through_two_large_annotation_appends) |
+  test(=multi_gib_incremental::free_text_with_indirect_default_appearance_stays_editable_after_structural_append) |
+  test(=multi_gib_incremental::auto_print_appends_a_missing_appearance_to_a_book_above_the_layout_ceiling) |
+  test(=multi_gib_incremental::additive_annotation_saves_match_whole_and_scoped_readback_on_large_pdfs) |
+  test(=multi_gib_incremental::placed_images_create_and_move_on_deep_large_trees_match_whole_readback) |
+  test(=multi_gib_incremental::deleting_notes_above_the_ceiling_avoids_unrelated_structure) |
+  test(=multi_gib_incremental::page_tree_deletes_match_whole_writes_and_scope_recursive_threads) |
+  test(=multi_gib_incremental::orphan_only_ownership_is_ignored_at_every_size) |
+  test(=multi_gib_incremental::delete_on_a_dense_large_file_needs_no_qpdf) |
+  test(=multi_gib_incremental::existing_annotation_edits_match_whole_writes_and_scoped_readback) |
+  test(=multi_gib_incremental::existing_targets_save_as_the_small_file_does_for_ambiguous_names_and_missing_library)
+)
+'''
+test-group = 'structural-ceiling-pdf-fixtures'
+priority = 1
 
 [[profile.default.overrides]]
 # Nextest runs each test in its own process, so the fixture mutex cannot
-# prevent large PDF copies from being materialized concurrently.
+# prevent multi-GiB PDF copies from being materialized concurrently.
 filter = 'package(evb-pdf-page-ops) & binary(compat_suite) & test(/^multi_gib_incremental::/)'
 test-group = 'multi-gib-pdf-fixtures'

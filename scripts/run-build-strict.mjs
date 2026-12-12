@@ -192,22 +192,82 @@ export function shouldWriteErrorOutputToBuildLog(error) {
     return isBuildError(error) && error.output.length > 0 && !error.preserveExistingBuildLog;
 }
 
+/** @param {NodeJS.ProcessEnv} strictEnv @returns {Promise<string>} */
+async function runParallelDesktopStrictBuild(strictEnv) {
+    let combinedOutput = '';
+    const runChecked = async (/** @type {string} */ command, /** @type {string[]} */ args) => {
+        try {
+            combinedOutput += await run(command, args, {env: strictEnv});
+        } catch (error) {
+            if (isBuildError(error) && !error.preserveExistingBuildLog && combinedOutput.length > 0) {
+                error.output = `${combinedOutput}${error.output}`;
+            }
+            throw error;
+        }
+    };
+
+    // Phase 1: stage WASM and committed build artifacts before compiling bundles.
+    await runChecked(process.execPath, ['scripts/ensure-wasm-artifacts.mjs']);
+    const generateInvocation = getPnpmInvocation(['run', 'generate:build-artifacts']);
+    await runChecked(generateInvocation.command, generateInvocation.args);
+
+    // Phase 2: build disjoint output roots in parallel:
+    // nuxi build -> nuxt-output/, build:electron -> dist-electron/, build:native -> .tmp/windows-job-launcher/.
+    const nuxiInvocation = getPnpmInvocation(['exec', 'nuxi', 'build']);
+    const electronInvocation = getPnpmInvocation(['run', 'build:electron']);
+    const nativeInvocation = getPnpmInvocation(['run', 'build:native']);
+    const parallelResults = await Promise.allSettled([
+        run(nuxiInvocation.command, nuxiInvocation.args, {env: strictEnv}),
+        run(electronInvocation.command, electronInvocation.args, {env: strictEnv}),
+        run(nativeInvocation.command, nativeInvocation.args, {env: strictEnv}),
+    ]);
+    /** @type {unknown[]} */
+    const failures = [];
+    for (const result of parallelResults) {
+        if (result.status === 'fulfilled') {
+            combinedOutput += result.value;
+        } else {
+            if (isBuildError(result.reason) && result.reason.output.length > 0) {
+                combinedOutput += result.reason.output;
+            }
+            failures.push(result.reason);
+        }
+    }
+    if (failures.length > 0) {
+        const primary = failures[0];
+        if (isBuildError(primary) && !primary.preserveExistingBuildLog) {
+            primary.output = combinedOutput;
+        }
+        throw primary;
+    }
+
+    // Phase 3: sourcemap upload, artifact pruning, and web deploy verification.
+    await runChecked(process.execPath, ['scripts/upload-sentry-sourcemaps.mjs']);
+    await runChecked(process.execPath, ['scripts/prune-build-artifacts.mjs']);
+    await runChecked(process.execPath, ['scripts/check-web-deploy-assets.mjs']);
+    return combinedOutput;
+}
+
 /** @param {string[]} [argv] @returns {Promise<void>} */
 async function main(argv = process.argv.slice(2)) {
     mkdirSync(path.dirname(buildLogPath), {recursive: true});
     const scripts = parseStrictBuildScripts(argv);
     const strictEnv = getStrictBuildEnv();
     let combinedOutput = '';
-    try {
-        for (const scriptName of scripts) {
-            const buildInvocation = getPnpmInvocation(['run', scriptName]);
-            combinedOutput += await run(buildInvocation.command, buildInvocation.args, {env: strictEnv});
+    if (scripts.length === 1 && scripts[0] === STRICT_BUILD_SCRIPT_NAME) {
+        combinedOutput = await runParallelDesktopStrictBuild(strictEnv);
+    } else {
+        try {
+            for (const scriptName of scripts) {
+                const buildInvocation = getPnpmInvocation(['run', scriptName]);
+                combinedOutput += await run(buildInvocation.command, buildInvocation.args, {env: strictEnv});
+            }
+        } catch (error) {
+            if (isBuildError(error) && !error.preserveExistingBuildLog && combinedOutput.length > 0) {
+                error.output = `${combinedOutput}${error.output}`;
+            }
+            throw error;
         }
-    } catch (error) {
-        if (isBuildError(error) && !error.preserveExistingBuildLog && combinedOutput.length > 0) {
-            error.output = `${combinedOutput}${error.output}`;
-        }
-        throw error;
     }
     writeFileSync(buildLogPath, combinedOutput);
     await run('node', ['scripts/check-build-warnings.mjs', '.tmp/build.log'], {preserveExistingBuildLog: true});

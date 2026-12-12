@@ -2,7 +2,7 @@ name: CI
 
 concurrency:
   group: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'land' && format('ci-noop-label-{0}', github.run_id) || format('ci-{0}-{1}-{2}', github.workflow, github.event_name, (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.ref || github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event.action == 'labeled' && github.event.label.name != 'land') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 on:
   pull_request:
@@ -29,9 +29,11 @@ on:
 
 # The one required CI verdict: gates_ok. A release is cut from a commit whose
 # push run has a green gates_ok, and nothing else gates a release. Jobs run
-# in parallel and are sized so the verdict lands in about fifteen minutes;
-# build_wasm produces browser-wasm once upstream, strict_build produces the
-# one Linux desktop/native bundle consumed by Electron E2E lanes, native PDF
+# in parallel and are sized so the verdict lands quickly; on PRs whose WASM
+# sources hit main's immutable wasm-v6 cache (without Windows consumers),
+# build_wasm is bypassed and Linux consumers restore directly from cache.
+# strict_build produces the desktop/native bundle and prebuilt Nitro server
+# consumed by Electron E2E shards, Browser Integration UI shards, native PDF
 # integration, and scan-cleanup oracles. A push that merges a pull request
 # whose tree already passed runs policy, build_wasm, and only the Rust shards
 # or catastrophe oracle not already proved on that tree (see
@@ -49,7 +51,7 @@ env:
   # Pin exact Node 26 patch level so CI does not drift independently of local verification.
   NODE_VERSION: '26.13.0'
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-  EVB_E2E_PRESERVE_ARTIFACTS: '1'
+  EVB_E2E_PRESERVE_ARTIFACTS: '0'
 
 jobs:
   publication_policy:
@@ -101,15 +103,19 @@ jobs:
       selected: ${{ steps.classify.outputs.selected }}
       docs_only: ${{ steps.classify.outputs.docs_only }}
       verified_tree: ${{ steps.classify.outputs.verified_tree }}
+      wasm_cache_hit: ${{ steps.classify.outputs.wasm_cache_hit }}
+      wasm_cache_key: ${{ steps.wasm_cache_lookup.outputs.cache-primary-key }}
+      wasm_simd_cache_key: ${{ steps.wasm_simd_lookup.outputs.cache-primary-key }}
       lanes: ${{ steps.classify.outputs.lanes }}
+      selected_lanes: ${{ steps.classify.outputs.selected_lanes }}
       browser_specs: ${{ steps.classify.outputs.browser_specs }}
-      browser_shards: ${{ steps.classify.outputs.browser_shards }}
+      browser_esbuild_shards: ${{ steps.classify.outputs.browser_esbuild_shards }}
+      browser_nuxt_shards: ${{ steps.classify.outputs.browser_nuxt_shards }}
       packaged_smoke: ${{ steps.classify.outputs.packaged_smoke }}
       rust_crates: ${{ steps.classify.outputs.rust_crates }}
       rust_shards: ${{ steps.classify.outputs.rust_shards }}
       rust_proved_shards: ${{ steps.classify.outputs.rust_proved_shards }}
       rust_catastrophe: ${{ steps.classify.outputs.rust_catastrophe }}
-      unit_app_shards: ${{ steps.classify.outputs.unit_app_shards }}
       reused_baseline_run_id: ${{ steps.classify.outputs.reused_baseline_run_id }}
       reused_baseline_attempt: ${{ steps.classify.outputs.reused_baseline_attempt }}
       reused_baseline_wasm_attempt: ${{ steps.classify.outputs.reused_baseline_wasm_attempt }}
@@ -123,10 +129,38 @@ jobs:
           fetch-depth: 0
           filter: blob:none
 
-      - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - name: Identify browser WASM cache keys
+        id: wasm_keys
+        if: ${{ github.event_name == 'pull_request' }}
+        run: |
+          node --input-type=module -e "
+            import {createHash} from 'node:crypto';
+            import {computeWasmBuildIdentity} from './scripts/ensure-wasm-artifacts.mjs';
+            import {WASM_ARTIFACTS} from './scripts/wasm-artifacts.mjs';
+            const identities = WASM_ARTIFACTS.map(artifact => computeWasmBuildIdentity(process.cwd(), artifact)).join('-');
+            console.log('build-ids=' + createHash('sha256').update(identities).digest('hex'));
+          " >> "$GITHUB_OUTPUT"
+
+      - name: Check browser WASM cache
+        id: wasm_cache_lookup
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          node-version: ${{ env.NODE_VERSION }}
+          lookup-only: true
+          path: |
+            public/wasm
+            resources/wasm
+            .tmp/wasm-build-ids.json
+          key: wasm-v6-${{ runner.os }}-${{ steps.wasm_keys.outputs.build-ids }}-${{ hashFiles('scripts/build-wasm-tool.mjs', 'scripts/wasm-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/lower-wasm-bulk-memory.mjs', 'scripts/build-libjpeg-wasm32.sh', 'scripts/build-openjpeg-wasm32.sh') }}
+
+      - name: Check SIMD oracle cache
+        id: wasm_simd_lookup
+        if: ${{ github.event_name == 'pull_request' && steps.wasm_cache_lookup.outputs.cache-hit == 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          lookup-only: true
+          path: .tmp/wasm-tests
+          key: wasm-simd-oracle-v1-${{ runner.os }}-${{ steps.wasm_keys.outputs.build-ids }}-${{ hashFiles('scripts/build-scan-primitives-simd-oracle.mjs', 'scripts/build-wasm-tool.mjs', 'scripts/wasm-artifacts.mjs', 'scripts/lib/build-environment.mjs') }}
 
       - name: Classify changed areas
         id: classify
@@ -140,6 +174,7 @@ jobs:
           REPO_ID: ${{ github.event.repository.id }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PUSH_HEAD_SHA: ${{ github.sha }}
+          WASM_CACHE_HIT: ${{ github.event_name == 'pull_request' && steps.wasm_cache_lookup.outputs.cache-hit == 'true' && steps.wasm_simd_lookup.outputs.cache-hit == 'true' && 'true' || 'false' }}
           GH_TOKEN: ${{ github.token }}
         run: |
           reuse_args=()
@@ -159,7 +194,7 @@ jobs:
                 reuse_args+=(
                   "--reused-baseline-run-id=$(jq -r '.runId' <<< "$reuse_json")"
                   "--reused-baseline-attempt=$(jq -r '.attempt' <<< "$reuse_json")"
-                  "--reused-baseline-wasm-attempt=$(jq -r '.wasmProducerAttempt' <<< "$reuse_json")"
+                  "--reused-baseline-wasm-attempt=$(jq -r '.wasmProducerAttempt // ""' <<< "$reuse_json")"
                   "--reused-baseline-commit=$(jq -r '.testedCommitSha' <<< "$reuse_json")"
                 )
               fi
@@ -188,7 +223,7 @@ jobs:
             base_sha='unavailable-push-base'
             head_sha="$PUSH_HEAD_SHA"
           fi
-          node scripts/ci/classify-changed-areas.mjs --event="$EVENT_NAME" --fast-gate-only="$PR_FAST_GATE_ONLY" --base="$base_sha" --head="$head_sha" "${reuse_args[@]}"
+          node scripts/ci/classify-changed-areas.mjs --event="$EVENT_NAME" --fast-gate-only="$PR_FAST_GATE_ONLY" --wasm-cache-hit="$WASM_CACHE_HIT" --base="$base_sha" --head="$head_sha" "${reuse_args[@]}"
 
   build_wasm:
     name: Build Browser WASM
@@ -249,25 +284,53 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           skip-install-scripts: 'true'
           prepare-nuxt: 'true'
+          prepare-landing-nuxt: 'true'
           stage-tessdata: 'true'
 
-      - name: Cache Prettier
+      - name: Restore lint caches
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: lint_caches
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .devkit/cache/prettier
-          key: prettier-cache-v1-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', '.prettierrc.json', '.prettierignore') }}
-          restore-keys: prettier-cache-v1-${{ runner.os }}-
+          path: |
+            .devkit/cache/prettier
+            .devkit/cache/stylelint
+            .devkit/cache/depcruise
+          key: lint-caches-v2-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', '.prettierrc.json', '.prettierignore', 'stylelint.config.mjs', 'app/assets/css/main.css', '.dependency-cruiser.cjs') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            lint-caches-v2-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', '.prettierrc.json', '.prettierignore', 'stylelint.config.mjs', 'app/assets/css/main.css', '.dependency-cruiser.cjs') }}-
+            lint-caches-v2-${{ runner.os }}-
 
-      - name: Cache Stylelint
+      - name: Restore actionlint binary
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: actionlint_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .devkit/cache/stylelint
-          key: stylelint-cache-v1-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'stylelint.config.mjs', 'app/assets/css/main.css') }}
+          path: ${{ runner.temp }}/actionlint-1.7.12
+          key: actionlint-v1-${{ runner.os }}-${{ runner.arch }}-1.7.12
 
-      # Every step below reports on its own: a failing check must not hide the
-      # ones after it, while a broken setup still skips them all.
+      - name: Install actionlint on a cache miss
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.actionlint_cache.outputs.cache-hit != 'true' }}
+        run: |
+          set -euo pipefail
+          ACTIONLINT_VERSION="1.7.12"
+          ACTIONLINT_ARCHIVE="$RUNNER_TEMP/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          ACTIONLINT_DIR="$RUNNER_TEMP/actionlint-${ACTIONLINT_VERSION}"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
+            -o "$ACTIONLINT_ARCHIVE"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $ACTIONLINT_ARCHIVE" | sha256sum --check --strict
+          mkdir -p "$ACTIONLINT_DIR"
+          tar -xzf "$ACTIONLINT_ARCHIVE" -C "$ACTIONLINT_DIR" actionlint
+          rm -f "$ACTIONLINT_ARCHIVE"
+
+      - name: Save actionlint binary on main
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && github.ref == 'refs/heads/main' && steps.actionlint_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/actionlint-1.7.12
+          key: ${{ steps.actionlint_cache.outputs.cache-primary-key }}
+
+      # Generate artifacts first so drift and downstream lint checks inspect the exact generated tree.
       - name: Generate committed build artifacts and reject drift
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
@@ -285,44 +348,77 @@ jobs:
             public/pdfjs/images \
             scripts/release/generated-release-targets.cjs)"
 
-      - name: Lint the whole tree
+      # Run all six independent lint, formatting, policy, and workflow checks in
+      # parallel on the 4-core runner while always reporting every check's result.
+      # The dependency audit is deliberately absent (runs daily in dependency-audit.yml).
+      - name: Run lint, formatting, policy, and workflow checks in parallel
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: pnpm run lint
-
-      - name: Check formatting
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: pnpm run format:check
-
-      # The dependency audit is deliberately absent. It fails on advisory
-      # publication time, not on anything in the commit, so it runs daily in
-      # dependency-audit.yml and files an issue instead.
-      - name: Electron-builder ASAR unpack configuration
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: pnpm run check:electron-builder:asar-unpack
-
-      - name: Web deploy source policy
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: pnpm run check:static:assets
-
-      - name: Locale parity
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: pnpm run check:locales
-
-      - name: Lint GitHub workflows and shell scripts
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        shell: bash
         run: |
           set -euo pipefail
-          ACTIONLINT_VERSION="1.7.12"
-          ACTIONLINT_ARCHIVE="$RUNNER_TEMP/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          ACTIONLINT_DIR="$RUNNER_TEMP/actionlint-${ACTIONLINT_VERSION}"
-          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
-            -o "$ACTIONLINT_ARCHIVE"
-          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $ACTIONLINT_ARCHIVE" | sha256sum --check --strict
-          mkdir -p "$ACTIONLINT_DIR"
-          tar -xzf "$ACTIONLINT_ARCHIVE" -C "$ACTIONLINT_DIR" actionlint
-          "$ACTIONLINT_DIR/actionlint" -config-file .github/actionlint.yaml
-          shopt -s globstar nullglob
-          shellcheck -S warning scripts/**/*.sh
+          log_dir="$RUNNER_TEMP/lint-logs"
+          rm -rf "$log_dir"
+          mkdir -p "$log_dir"
+
+          run_check() {
+            local name="$1"
+            shift
+            (
+              rc=0
+              (
+                set -euo pipefail
+                "$@"
+              ) >"$log_dir/$name.log" 2>&1 || rc=$?
+              echo "$rc" >"$log_dir/$name.rc"
+            ) &
+          }
+
+          # shellcheck disable=SC2329
+          run_policy_checks() {
+            pnpm run check:electron-builder:asar-unpack \
+              && pnpm run check:static:assets \
+              && pnpm run check:locales
+          }
+
+          # shellcheck disable=SC2329
+          run_workflow_checks() {
+            "$RUNNER_TEMP/actionlint-1.7.12/actionlint" -config-file .github/actionlint.yaml \
+              && {
+                shopt -s globstar nullglob
+                shellcheck -S warning scripts/**/*.sh
+              }
+          }
+
+          run_check oxlint pnpm exec oxlint app electron packages scripts server tests landing vitest.config.ts vitest.shared.config.ts oxlint-plugin-invariants.mjs .dependency-cruiser.cjs nuxt.config.ts --deny-warnings --report-unused-disable-directives
+          run_check architecture pnpm run check:architecture
+          run_check stylelint pnpm exec stylelint 'app/**/*.{vue,scss,css}' --cache --cache-location .devkit/cache/stylelint --cache-strategy content
+          run_check prettier pnpm run format:check
+          run_check policy run_policy_checks
+          run_check workflows run_workflow_checks
+
+          wait
+          failed=0
+          for check in oxlint architecture stylelint prettier policy workflows; do
+            rc="$(cat "$log_dir/$check.rc" 2>/dev/null || echo 1)"
+            echo "::group::$check (exit $rc)"
+            cat "$log_dir/$check.log" || true
+            echo "::endgroup::"
+            if [ "$rc" != "0" ]; then
+              echo "::error::Lint check '$check' failed with exit code $rc"
+              failed=1
+            fi
+          done
+          exit "$failed"
+
+      - name: Save rolling lint caches
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.lint_caches.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .devkit/cache/prettier
+            .devkit/cache/stylelint
+            .devkit/cache/depcruise
+          key: ${{ steps.lint_caches.outputs.cache-primary-key }}
 
   typecheck:
     name: Typecheck
@@ -338,32 +434,42 @@ jobs:
           persist-credentials: false
 
       - name: Setup CI environment
+        id: setup
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
           skip-install-scripts: 'true'
           prepare-nuxt: 'true'
+          prepare-landing-nuxt: 'true'
           runtime-data-cache: 'false'
 
       - name: Restore typecheck cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: typecheck_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .devkit/cache/typecheck
-          key: typecheck-${{ runner.os }}-${{ runner.arch }}-node-${{ env.NODE_VERSION }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'electron/tsconfig.json', 'landing/tsconfig.json', 'packages/*/tsconfig.json', 'scripts/tsconfig.json', 'server/tsconfig.json', 'tests/tsconfig.json') }}
+          key: typecheck-v2-${{ runner.os }}-${{ runner.arch }}-node-${{ env.NODE_VERSION }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'electron/tsconfig.json', 'landing/tsconfig.json', 'packages/*/tsconfig.json', 'scripts/tsconfig.json', 'server/tsconfig.json', 'tests/tsconfig.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            typecheck-v2-${{ runner.os }}-${{ runner.arch }}-node-${{ env.NODE_VERSION }}-${{ hashFiles('pnpm-lock.yaml', 'tsconfig*.json', 'electron/tsconfig.json', 'landing/tsconfig.json', 'packages/*/tsconfig.json', 'scripts/tsconfig.json', 'server/tsconfig.json', 'tests/tsconfig.json') }}-
 
       - name: Typecheck
+        env:
+          EVB_NUXT_PREPARED: '1'
         run: pnpm run typecheck
 
+      - name: Save rolling typecheck cache
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.typecheck_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .devkit/cache/typecheck
+          key: ${{ steps.typecheck_cache.outputs.cache-primary-key }}
+
   unit_app:
-    name: Unit App & Core (${{ matrix.shard }}/2)
+    name: Unit App & Core
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     needs: [changed_areas, build_wasm]
-    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (needs.build_wasm.result == 'success' || (needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.reused_baseline_run_id != '')) && contains(fromJSON(needs.changed_areas.outputs.selected), 'unit_app') }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.changed_areas.outputs.unit_app_shards) }}
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (needs.build_wasm.result == 'success' || (needs.build_wasm.result == 'skipped' && (needs.changed_areas.outputs.reused_baseline_run_id != '' || needs.changed_areas.outputs.wasm_cache_hit == 'true'))) && contains(fromJSON(needs.changed_areas.outputs.selected), 'unit_app') }}
 
     steps:
       - name: Checkout
@@ -378,14 +484,32 @@ jobs:
           ubuntu-package-group: pdf
           skip-install-scripts: 'true'
           prepare-nuxt: 'true'
+          prepare-landing-nuxt: 'true'
           runtime-data-cache: 'false'
 
+      - name: Restore cached browser WASM
+        if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          fail-on-cache-miss: true
+          path: |
+            public/wasm
+            resources/wasm
+            .tmp/wasm-build-ids.json
+          key: ${{ needs.changed_areas.outputs.wasm_cache_key }}
+
+      - name: Verify cached browser WASM
+        if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
+        run: node scripts/ensure-wasm-artifacts.mjs --restore-only
+
       - name: Download browser WASM builds
+        if: ${{ needs.build_wasm.result == 'success' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: browser-wasm
 
       - name: Verify and restore browser WASM
+        if: ${{ needs.build_wasm.result == 'success' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -397,25 +521,14 @@ jobs:
           echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
 
       - name: Unit app, core, and policy tests
-        shell: bash
-        env:
-          EVB_UNIT_APP_SHARD: ${{ matrix.shard }}
-          UNIT_APP_PROJECTS: ${{ toJSON(matrix.projects) }}
-        run: |
-          mapfile -t projects < <(jq -er '.[]' <<< "${UNIT_APP_PROJECTS:-[]}")
-          ((${#projects[@]} > 0)) || exit 1
-          project_args=()
-          for project in "${projects[@]}"; do
-            project_args+=(--project "$project")
-          done
-          pnpm exec vitest run "${project_args[@]}"
+        run: pnpm exec vitest run --project unit-core --project unit-app --project unit-policy
 
   unit:
     name: Unit Electron & Scripts
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     needs: [changed_areas, build_wasm]
-    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (needs.build_wasm.result == 'success' || (needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.reused_baseline_run_id != '')) && contains(fromJSON(needs.changed_areas.outputs.selected), 'unit') }}
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (needs.build_wasm.result == 'success' || (needs.build_wasm.result == 'skipped' && (needs.changed_areas.outputs.reused_baseline_run_id != '' || needs.changed_areas.outputs.wasm_cache_hit == 'true'))) && contains(fromJSON(needs.changed_areas.outputs.selected), 'unit') }}
 
     steps:
       - name: Checkout
@@ -432,12 +545,39 @@ jobs:
           prepare-nuxt: 'true'
           stage-tessdata: 'true'
 
+      - name: Restore cached browser WASM
+        if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          fail-on-cache-miss: true
+          path: |
+            public/wasm
+            resources/wasm
+            .tmp/wasm-build-ids.json
+          key: ${{ needs.changed_areas.outputs.wasm_cache_key }}
+
+      - name: Restore cached SIMD oracle
+        if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          fail-on-cache-miss: true
+          path: .tmp/wasm-tests
+          key: ${{ needs.changed_areas.outputs.wasm_simd_cache_key }}
+
+      - name: Verify cached browser WASM
+        if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
+        run: |
+          node scripts/ensure-wasm-artifacts.mjs --restore-only
+          node scripts/build-scan-primitives-simd-oracle.mjs --check
+
       - name: Download browser WASM builds
+        if: ${{ needs.build_wasm.result == 'success' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: browser-wasm
 
       - name: Verify and restore browser WASM
+        if: ${{ needs.build_wasm.result == 'success' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -448,8 +588,9 @@ jobs:
           rm browser-wasm.tar
           echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
 
-      - name: Cache Pillow wheel
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore Pillow wheel cache
+        id: pip_pillow_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/pip
           key: pip-pillow-v1-${{ runner.os }}-11.3.0
@@ -458,23 +599,25 @@ jobs:
         id: setup
         run: python3 -m pip install --disable-pip-version-check Pillow==11.3.0
 
-      # The required gates_ok job already requires unit to pass. Run the Node
-      # WASM contracts against the upstream artifacts before building Electron.
-      - name: Staged WASM integration
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: pnpm exec vitest run --project integration-wasm
+      - name: Save Pillow wheel cache on main
+        if: ${{ github.ref == 'refs/heads/main' && steps.pip_pillow_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/pip
+          key: ${{ steps.pip_pillow_cache.outputs.cache-primary-key }}
 
       - name: Build Electron bundle
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: pnpm run build:electron
 
+      # Run integration-wasm, unit-electron, and unit-scripts in one Vitest
+      # invocation so all three projects share one worker pool and globalSetup.
       # This job owns the scan-cleanup WASM parity and bounded-window tests.
-      # A reused baseline must prove them before the export oracles can run alone.
       - name: Unit electron and script tests
         env:
           EVB_REQUIRE_SCAN_CLEANUP_WASM_TESTS: '1'
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: pnpm exec vitest run --project unit-electron --project unit-scripts
+        run: pnpm exec vitest run --project integration-wasm --project unit-electron --project unit-scripts
 
   rust:
     name: Rust (${{ matrix.shard }})
@@ -608,7 +751,8 @@ jobs:
         run: '"$CARGO_DENY_BIN" --log-level warn --manifest-path native/Cargo.toml --all-features check bans licenses sources'
 
       - name: Restore cargo-nextest archive
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: nextest_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/cargo-nextest-0.9.152-x86_64-unknown-linux-gnu.tar.gz
           key: cargo-nextest-0.9.152-x86_64-unknown-linux-gnu
@@ -627,12 +771,20 @@ jobs:
           tar -xzf "$CARGO_NEXTEST_ARCHIVE" -C "$RUNNER_TEMP/cargo-nextest-bin" cargo-nextest
           echo "$RUNNER_TEMP/cargo-nextest-bin" >> "$GITHUB_PATH"
 
+      - name: Save cargo-nextest archive on main
+        if: ${{ github.ref == 'refs/heads/main' && steps.nextest_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cargo-nextest-0.9.152-x86_64-unknown-linux-gnu.tar.gz
+          key: ${{ steps.nextest_cache.outputs.cache-primary-key }}
+
       - name: Rust tests
         shell: bash
         env:
           SHARD_CRATES: ${{ toJSON(matrix.crates) }}
           SHARD_EXCLUDE: ${{ toJSON(matrix.exclude) }}
           SHARD_TARGETS: ${{ matrix.targets }}
+          SHARD_CACHE_KEY: ${{ matrix.cache_key }}
         run: |
           mapfile -t crates < <(jq -er '.[]' <<< "${SHARD_CRATES:-[]}")
           mapfile -t excludes < <(jq -er '.[]' <<< "${SHARD_EXCLUDE:-[]}")
@@ -649,12 +801,19 @@ jobs:
           fi
           target_args=()
           case "$SHARD_TARGETS" in
+            lib) target_args=(--lib) ;;
             lib-bins) target_args=(--lib --bins --examples) ;;
             suite) target_args=(--test suite) ;;
+            suite-bins) target_args=(--bins --examples --test suite) ;;
             all) ;;
             *) echo "Unknown Rust shard target set: $SHARD_TARGETS" >&2; exit 2 ;;
           esac
-          cargo nextest run --manifest-path native/Cargo.toml --locked "${pkg_args[@]}" "${target_args[@]}"
+          nextest_args=()
+          if [ "$SHARD_CACHE_KEY" = "scan-cleanup" ]; then
+            export RAYON_NUM_THREADS=1
+            nextest_args+=(--cargo-profile test-fast)
+          fi
+          cargo nextest run --manifest-path native/Cargo.toml --locked "${nextest_args[@]}" "${pkg_args[@]}" "${target_args[@]}"
 
   scan_cleanup_catastrophe:
     name: Scan Cleanup Catastrophe Oracle
@@ -680,12 +839,13 @@ jobs:
         run: scripts/ci/scan-cleanup-oracles.sh native "$RUNNER_TEMP/scan-cleanup-oracles"
 
   # The one desktop production build of a run: the strict build, held to the
-  # warning allowlist, of the renderer the packaged app loads, the Electron
-  # bundle and the Linux native tools. Electron E2E lanes, native PDF
+  # warning allowlist, of the renderer the packaged app loads, the Nitro server
+  # for Browser Integration UI shards, the Electron bundle, and the Linux native
+  # tools. Electron E2E shards, Browser Integration UI shards, native PDF
   # integration, and scan-cleanup oracles all download and unpack it.
   strict_build:
     name: Strict Build
-    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (needs.build_wasm.result == 'success' || (needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.reused_baseline_run_id != '')) && contains(fromJSON(needs.changed_areas.outputs.selected), 'strict_build') }}
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (needs.build_wasm.result == 'success' || (needs.build_wasm.result == 'skipped' && (needs.changed_areas.outputs.reused_baseline_run_id != '' || needs.changed_areas.outputs.wasm_cache_hit == 'true'))) && contains(fromJSON(needs.changed_areas.outputs.selected), 'strict_build') }}
     needs: [changed_areas, build_wasm]
     runs-on: ubuntu-26.04
     timeout-minutes: 25
@@ -702,23 +862,41 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           skip-install-scripts: 'true'
           prepare-nuxt: 'true'
-          stage-tessdata: 'true'
+          stage-tessdata: 'false'
+          runtime-data-cache: 'false'
+
+      - name: Restore cached browser WASM
+        if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          fail-on-cache-miss: true
+          path: |
+            public/wasm
+            resources/wasm
+            .tmp/wasm-build-ids.json
+          key: ${{ needs.changed_areas.outputs.wasm_cache_key }}
+
+      - name: Verify cached browser WASM
+        if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
+        run: node scripts/ensure-wasm-artifacts.mjs --restore-only
 
       - name: Download browser WASM builds
+        if: ${{ !(needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true') }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: browser-wasm
-          run-id: ${{ needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
+          run-id: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
           github-token: ${{ github.token }}
 
       - name: Verify and restore browser WASM
+        if: ${{ !(needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true') }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          EVB_WASM_PRODUCER_RUN_ID: ${{ needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
+          EVB_WASM_PRODUCER_RUN_ID: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
           EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt || needs.build_wasm.outputs.attempt }}
-          EVB_WASM_PRODUCER_COMMIT: ${{ needs.changed_areas.outputs.reused_baseline_commit || '' }}
-          EVB_WASM_ARCHIVE_SHA256: ${{ needs.changed_areas.outputs.reused_baseline_run_id == '' && needs.build_wasm.outputs.sha256 || '' }}
+          EVB_WASM_PRODUCER_COMMIT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_commit || '' }}
+          EVB_WASM_ARCHIVE_SHA256: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt == '' && needs.build_wasm.outputs.sha256 || '' }}
         run: |
           node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
           rm browser-wasm.tar
@@ -727,22 +905,25 @@ jobs:
       # A staged tool is reused only when its build receipt matches the exact
       # source inputs, so a stale restore costs a rebuild, never a wrong binary.
       - name: Restore staged Electron native binaries
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: electron_native_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .tmp/windows-job-launcher
           # The runner image is part of the key: native tools built on one Ubuntu
           # image must not be restored on another. Update it with runs-on.
           key: electron-native-v2-ubuntu-26.04-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/windows-job-launcher/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/.cargo/**', '.cargo/**', 'scripts/build-native-tool.mjs', 'scripts/native-build-id.mjs', 'scripts/cargo-artifacts.mjs', 'scripts/lib/build-environment.mjs', 'scripts/lib/cargo-rustc-*', 'scripts/nativeResourceManifest.ts', 'scripts/native-rust-targets.mjs', 'rust-toolchain.toml', 'native/rust-toolchain.toml') }}
 
-      - name: Cache strict build Nuxt and Vite artifacts
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .devkit/cache/strict-build
-          key: strict-build-v1-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'nuxt.config.ts') }}
-          restore-keys: strict-build-v1-${{ runner.os }}-
-
       - name: Strict build
+        env:
+          EVB_BUILD_ARTIFACTS_PREPARED: '1'
         run: pnpm run build:strict
+
+      - name: Save staged Electron native binaries on main
+        if: ${{ github.ref == 'refs/heads/main' && steps.electron_native_cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tmp/windows-job-launcher
+          key: ${{ steps.electron_native_cache.outputs.cache-primary-key }}
 
       - name: Electron bundle static integrity
         run: pnpm run test:electron-bundle-static-integrity:no-build
@@ -760,6 +941,20 @@ jobs:
           name: electron-e2e-build
           retention-days: 1
           path: electron-e2e-build.tar
+
+      - name: Pack prebuilt Nitro server for Browser Integration
+        if: ${{ fromJSON(needs.changed_areas.outputs.browser_nuxt_shards)[0] != null }}
+        run: >-
+          tar -cf browser-prebuilt-nuxt.tar nuxt-output/public nuxt-output/server
+          app/platform/browser/browserWasmAssets.generated.json .nuxt/tsconfig.json
+
+      - name: Upload prebuilt Nitro server for Browser Integration
+        if: ${{ fromJSON(needs.changed_areas.outputs.browser_nuxt_shards)[0] != null }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: browser-prebuilt-nuxt
+          retention-days: 1
+          path: browser-prebuilt-nuxt.tar
 
   native_pdf_integration:
     name: Native PDF Save Integration
@@ -781,6 +976,7 @@ jobs:
           ubuntu-package-group: pdf-poppler
           electron: 'true'
           skip-install-scripts: 'true'
+          stage-tessdata: 'true'
 
       - name: Download build
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -789,9 +985,6 @@ jobs:
 
       - name: Unpack build
         run: tar -xf electron-e2e-build.tar && rm electron-e2e-build.tar
-
-      - name: Stage OCR language data
-        run: pnpm run fetch:runtime-binaries --tessdata-only --if-published
 
       - name: Smoke test unpacked Linux app
         if: ${{ needs.changed_areas.outputs.packaged_smoke == 'true' }}
@@ -807,7 +1000,7 @@ jobs:
 
   windows_atomic_pdf_replacement:
     name: Windows Atomic PDF Replacement
-    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (needs.build_wasm.result == 'success' || (needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.reused_baseline_run_id != '')) && contains(fromJSON(needs.changed_areas.outputs.selected), 'windows_atomic_pdf_replacement') }}
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (needs.build_wasm.result == 'success' || (needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.reused_baseline_wasm_attempt != '')) && contains(fromJSON(needs.changed_areas.outputs.selected), 'windows_atomic_pdf_replacement') }}
     needs: [changed_areas, build_wasm]
     runs-on: windows-latest
     timeout-minutes: 15
@@ -823,22 +1016,25 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           electron: 'true'
+          skip-install-scripts: 'true'
+          prepare-nuxt: 'true'
+          runtime-data-cache: 'false'
 
       - name: Download browser WASM builds
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: browser-wasm
-          run-id: ${{ needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
+          run-id: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
           github-token: ${{ github.token }}
 
       - name: Verify and restore browser WASM
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          EVB_WASM_PRODUCER_RUN_ID: ${{ needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
+          EVB_WASM_PRODUCER_RUN_ID: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
           EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt || needs.build_wasm.outputs.attempt }}
-          EVB_WASM_PRODUCER_COMMIT: ${{ needs.changed_areas.outputs.reused_baseline_commit || '' }}
-          EVB_WASM_ARCHIVE_SHA256: ${{ needs.changed_areas.outputs.reused_baseline_run_id == '' && needs.build_wasm.outputs.sha256 || '' }}
+          EVB_WASM_PRODUCER_COMMIT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_commit || '' }}
+          EVB_WASM_ARCHIVE_SHA256: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt == '' && needs.build_wasm.outputs.sha256 || '' }}
         run: |
           node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
           rm browser-wasm.tar
@@ -873,19 +1069,18 @@ jobs:
       - name: Run real Windows filesystem acceptance
         run: pnpm exec vitest run --project native-integration tests/integration/native/windowsAtomicPdfReplacement.test.ts
 
-  browser_integration:
-    name: Browser Integration (${{ matrix.shard }}/4)
-    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (needs.build_wasm.result == 'success' || (needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.reused_baseline_run_id != '')) && contains(fromJSON(needs.changed_areas.outputs.selected), 'browser_integration') }}
+  # Lean esbuild-only browser acceptance specs (no Nuxt server, no tessdata,
+  # no djvulibre-bin). Runs immediately in Wave 1 without waiting on strict_build.
+  browser_integration_esbuild:
+    name: Browser Integration (esbuild ${{ matrix.shard }}/${{ matrix.shardCount }})
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (needs.build_wasm.result == 'success' || (needs.build_wasm.result == 'skipped' && (needs.changed_areas.outputs.reused_baseline_run_id != '' || needs.changed_areas.outputs.wasm_cache_hit == 'true'))) && fromJSON(needs.changed_areas.outputs.browser_esbuild_shards)[0] != null }}
     needs: [changed_areas, build_wasm]
     runs-on: ubuntu-26.04
-    # Reuse build_wasm's artifact instead of waiting on unit or compiling WASM
-    # in every shard. Run files one at a time per Chromium server and balance
-    # the four shards by measured spec duration.
-    timeout-minutes: 35
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.changed_areas.outputs.browser_shards) }}
+        include: ${{ fromJSON(needs.changed_areas.outputs.browser_esbuild_shards) }}
 
     steps:
       - name: Checkout
@@ -897,27 +1092,137 @@ jobs:
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
-          ubuntu-package-group: chromium-djvu-print
+          ubuntu-package-group: chromium-pdf
           chromium: 'true'
           skip-install-scripts: 'true'
           prepare-nuxt: 'true'
-          stage-tessdata: 'true'
+          stage-tessdata: 'false'
+          runtime-data-cache: 'false'
+
+      - name: Restore cached browser WASM
+        if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          fail-on-cache-miss: true
+          path: |
+            public/wasm
+            resources/wasm
+            .tmp/wasm-build-ids.json
+          key: ${{ needs.changed_areas.outputs.wasm_cache_key }}
+
+      - name: Verify cached browser WASM
+        if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
+        run: node scripts/ensure-wasm-artifacts.mjs --restore-only
 
       - name: Download browser WASM builds
+        if: ${{ !(needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true') }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           name: browser-wasm
-          run-id: ${{ needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
+          run-id: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
           github-token: ${{ github.token }}
 
       - name: Verify and restore browser WASM
+        if: ${{ !(needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true') }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          EVB_WASM_PRODUCER_RUN_ID: ${{ needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
+          EVB_WASM_PRODUCER_RUN_ID: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
           EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt || needs.build_wasm.outputs.attempt }}
-          EVB_WASM_PRODUCER_COMMIT: ${{ needs.changed_areas.outputs.reused_baseline_commit || '' }}
-          EVB_WASM_ARCHIVE_SHA256: ${{ needs.changed_areas.outputs.reused_baseline_run_id == '' && needs.build_wasm.outputs.sha256 || '' }}
+          EVB_WASM_PRODUCER_COMMIT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_commit || '' }}
+          EVB_WASM_ARCHIVE_SHA256: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt == '' && needs.build_wasm.outputs.sha256 || '' }}
+        run: |
+          node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
+          rm browser-wasm.tar
+          echo "EVB_CONSUME_WASM_TRANSFER=1" >> "$GITHUB_ENV"
+
+      - name: Browser integration esbuild tests
+        timeout-minutes: 12
+        env:
+          EVB_REQUIRE_PASS_PER_FILE: '1'
+          EVB_BROWSER_INTEGRATION_SKIP_APP_SERVER: '1'
+          EVB_BROWSER_INTEGRATION_SPECS: ${{ needs.changed_areas.outputs.browser_specs }}
+          EVB_BROWSER_INTEGRATION_SHARD: ${{ matrix.shard }}
+        run: |
+          if [ "${EVB_CONSUME_WASM_TRANSFER:-0}" = "1" ]; then
+            node scripts/ensure-wasm-artifacts.mjs --browser-only
+          fi
+          exec node scripts/run-browser-integration.mjs --mode=esbuild --shard-count="${{ matrix.shardCount }}" --maxWorkers="${{ matrix.maxWorkers }}" \
+            --testNamePattern '^(?!.*browser store port on the origin private file system.*(?:firefox|webkit)).*$'
+
+  # Prebuilt production Nitro UI shards (consuming strict_build's nuxt-output/server
+  # and nuxt-output/public at maxWorkers=2 with per-worker Chromium; falls back
+  # cleanly to nuxt dev when strict_build is skipped on browser-test-only PRs).
+  browser_integration:
+    name: Browser Integration (UI ${{ matrix.shard }}/${{ matrix.shardCount }})
+    if: ${{ !cancelled() && needs.changed_areas.result == 'success' && (needs.build_wasm.result == 'success' || (needs.build_wasm.result == 'skipped' && (needs.changed_areas.outputs.reused_baseline_run_id != '' || needs.changed_areas.outputs.wasm_cache_hit == 'true'))) && (needs.strict_build.result == 'success' || (needs.strict_build.result == 'skipped' && !contains(fromJSON(needs.changed_areas.outputs.selected), 'strict_build'))) && fromJSON(needs.changed_areas.outputs.browser_nuxt_shards)[0] != null }}
+    needs: [changed_areas, build_wasm, strict_build]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changed_areas.outputs.browser_nuxt_shards) }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup CI environment
+        uses: ./.github/actions/setup-ci-env
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          ubuntu-package-group: ${{ matrix.needsDjvu && 'chromium-djvu-print' || 'chromium-pdf' }}
+          chromium: 'true'
+          skip-install-scripts: 'true'
+          prepare-nuxt: ${{ needs.strict_build.result != 'success' }}
+          stage-tessdata: ${{ matrix.needsTessdata }}
+          runtime-data-cache: 'false'
+
+      - name: Download prebuilt Nitro server
+        if: ${{ needs.strict_build.result == 'success' }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: browser-prebuilt-nuxt
+
+      - name: Unpack prebuilt Nitro server
+        if: ${{ needs.strict_build.result == 'success' }}
+        run: tar -xf browser-prebuilt-nuxt.tar && rm browser-prebuilt-nuxt.tar
+
+      - name: Restore cached browser WASM
+        if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          fail-on-cache-miss: true
+          path: |
+            public/wasm
+            resources/wasm
+            .tmp/wasm-build-ids.json
+          key: ${{ needs.changed_areas.outputs.wasm_cache_key }}
+
+      - name: Verify cached browser WASM
+        if: ${{ needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true' }}
+        run: node scripts/ensure-wasm-artifacts.mjs --restore-only
+
+      - name: Download browser WASM builds
+        if: ${{ !(needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true') }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: browser-wasm
+          run-id: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Verify and restore browser WASM
+        if: ${{ !(needs.build_wasm.result == 'skipped' && needs.changed_areas.outputs.wasm_cache_hit == 'true') }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVB_WASM_PRODUCER_RUN_ID: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_run_id || github.run_id }}
+          EVB_WASM_PRODUCER_ATTEMPT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt || needs.build_wasm.outputs.attempt }}
+          EVB_WASM_PRODUCER_COMMIT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_commit || '' }}
+          EVB_WASM_ARCHIVE_SHA256: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt == '' && needs.build_wasm.outputs.sha256 || '' }}
         run: |
           node scripts/run-wasm-transfer.mjs restore browser browser-wasm.tar
           rm browser-wasm.tar
@@ -927,13 +1232,16 @@ jobs:
         timeout-minutes: 12
         env:
           EVB_REQUIRE_PASS_PER_FILE: '1'
+          EVB_BROWSER_INTEGRATION_USE_PREBUILT: ${{ needs.strict_build.result == 'success' && '1' || '0' }}
           EVB_BROWSER_INTEGRATION_SPECS: ${{ needs.changed_areas.outputs.browser_specs }}
           EVB_BROWSER_INTEGRATION_SHARD: ${{ matrix.shard }}
         # Vitest reports the other store-port engines as not selected. Their
         # acceptance cases run with their installed engines in CI Nightly.
         run: |
-          node scripts/ensure-wasm-artifacts.mjs --browser-only
-          exec node scripts/run-browser-integration.mjs --maxWorkers=1 \
+          if [ "${EVB_CONSUME_WASM_TRANSFER:-0}" = "1" ]; then
+            node scripts/ensure-wasm-artifacts.mjs --browser-only
+          fi
+          exec node scripts/run-browser-integration.mjs --mode=nuxt --shard-count="${{ matrix.shardCount }}" --maxWorkers="${{ matrix.maxWorkers }}" \
             --testNamePattern '^(?!.*browser store port on the origin private file system.*(?:firefox|webkit)).*$'
 
   scan_cleanup_oracles:
@@ -997,22 +1305,51 @@ jobs:
           chromium: 'true'
           skip-install-scripts: 'true'
           prepare-nuxt: 'true'
+          prepare-landing-nuxt: 'true'
           runtime-data-cache: 'false'
 
-      - name: Landing typecheck
-        run: pnpm --dir landing run typecheck
-
-      - name: Landing build
-        run: pnpm --dir landing run build
+      # landing/nuxt.config.ts isolates buildDir via EVB_NUXT_BUILD_DIR, so
+      # landing build runs concurrently with typecheck without racing on landing/.nuxt.
+      - name: Landing typecheck and build in parallel
+        shell: bash
+        run: |
+          set -euo pipefail
+          log_dir="$RUNNER_TEMP/landing-logs"
+          rm -rf "$log_dir"
+          mkdir -p "$log_dir"
+          (
+            set +e
+            pnpm --dir landing run typecheck >"$log_dir/typecheck.log" 2>&1
+            echo "$?" >"$log_dir/typecheck.rc"
+          ) &
+          (
+            set +e
+            EVB_NUXT_BUILD_DIR=.nuxt-build pnpm --dir landing run build >"$log_dir/build.log" 2>&1
+            echo "$?" >"$log_dir/build.rc"
+          ) &
+          wait
+          failed=0
+          for task in typecheck build; do
+            rc="$(cat "$log_dir/$task.rc" 2>/dev/null || echo 1)"
+            echo "::group::landing $task (exit $rc)"
+            cat "$log_dir/$task.log" || true
+            echo "::endgroup::"
+            if [ "$rc" != "0" ]; then
+              echo "::error::Landing $task failed with exit code $rc"
+              failed=1
+            fi
+          done
+          exit "$failed"
 
       - name: Landing browser entry test
         env:
           EVB_REQUIRE_PASS_PER_FILE: '1'
           EVB_BROWSER_INTEGRATION_SKIP_APP_SERVER: '1'
+          EVB_LANDING_REUSE_BUILD: '1'
         run: pnpm exec vitest run --project browser-integration --reporter=default --reporter=./vitest.shared.config.ts tests/integration/browser/landingBrowserEntry.test.ts
 
   electron_e2e:
-    name: Electron E2E (${{ matrix.lane }}${{ matrix.shard && format(' {0}/2', matrix.shard) || '' }})
+    name: Electron E2E (${{ matrix.label }})
     if: ${{ !cancelled() && needs.changed_areas.result == 'success' && needs.strict_build.result == 'success' && contains(fromJSON(needs.changed_areas.outputs.selected), 'electron_e2e') }}
     needs:
       - changed_areas
@@ -1020,9 +1357,9 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     env:
-      EVB_E2E_MAX_WORKERS: '2'
-      LANE: ${{ matrix.lane }}
-      LANE_SHARD: ${{ matrix.shard }}
+      EVB_E2E_MAX_WORKERS: '3'
+      PRIMARY_LANE: ${{ matrix.primaryLane }}
+      SHARD_SPEC: ${{ matrix.shardSpec }}
     strategy:
       fail-fast: false
       matrix:
@@ -1034,30 +1371,16 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Select system dependency cache group
-        id: apt-group
-        env:
-          E2E_LANE: ${{ matrix.lane }}
-        run: |
-          # Interop checks use ImageMagick, drawing and save capture video,
-          # and the save lane's quit tests send real keystrokes with xdotool.
-          case "$E2E_LANE" in
-            e2e-annotations) group=pdf-imagemagick ;;
-            e2e-drawing) group=chromium-pdf-ffmpeg ;;
-            e2e-save) group=pdf-ffmpeg-xdotool ;;
-            *) group=pdf ;;
-          esac
-          echo "group=$group" >> "$GITHUB_OUTPUT"
-
       - name: Setup CI environment
         uses: ./.github/actions/setup-ci-env
         with:
           node-version: ${{ env.NODE_VERSION }}
-          ubuntu-package-group: ${{ steps.apt-group.outputs.group }}
-          chromium: ${{ matrix.lane == 'e2e-drawing' }}
+          ubuntu-package-group: ${{ matrix.aptGroup }}
+          chromium: 'false'
           electron: 'true'
           skip-install-scripts: 'true'
-          runtime-data-cache: ${{ matrix.lane == 'e2e-smoke' || matrix.lane == 'e2e-annotations' }}
+          stage-tessdata: ${{ matrix.needsTessdata }}
+          runtime-data-cache: 'false'
 
       - name: Download build
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -1067,27 +1390,19 @@ jobs:
       - name: Unpack build
         run: tar -xf electron-e2e-build.tar && rm electron-e2e-build.tar
 
-      - name: Stage OCR language data
-        if: ${{ matrix.lane == 'e2e-smoke' || matrix.lane == 'e2e-annotations' }}
-        run: pnpm run fetch:runtime-binaries --tessdata-only --if-published
-
-      - name: Electron E2E ${{ matrix.lane }}
+      - name: Electron E2E ${{ matrix.label }}
         env:
           EVB_REQUIRE_PASS_PER_FILE: '1'
-        run: |
-          shard=()
-          if [ "$LANE_SHARD" != '0' ]; then
-            shard=(--lane-shard "$LANE_SHARD")
-          fi
-          # The opt-in benchmark takes its fixture and output path from benchmark-save-pipeline.mjs.
-          exec bash scripts/test-electron-e2e-headless.sh --no-build "$LANE" "${shard[@]}" --reporter verbose \
-            --exclude tests/e2e/electron/save/savePipelineBenchmark.e2e.test.ts
+        run: >-
+          exec bash scripts/test-electron-e2e-headless.sh --no-build "$PRIMARY_LANE"
+          --lane-shard "$SHARD_SPEC" --reporter verbose
+          --exclude tests/e2e/electron/save/savePipelineBenchmark.e2e.test.ts
 
       - name: Upload Electron E2E artifacts
-        if: ${{ always() }}
+        if: ${{ failure() }}
         uses: ./.github/actions/upload-electron-e2e-artifacts
         with:
-          artifact-name: electron-${{ matrix.lane }}${{ matrix.shard && format('-shard-{0}', matrix.shard) || '' }}-${{ github.run_attempt }}
+          artifact-name: electron-e2e-${{ matrix.id }}-${{ github.run_attempt }}
 
   gates_ok:
     name: ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'land' && 'gates_noop_label' || (github.event_name == 'pull_request' && (github.event.pull_request.draft || !contains(github.event.pull_request.labels.*.name, 'land')) && 'draft_gates' || 'gates_ok') }}
@@ -1112,6 +1427,7 @@ jobs:
       - strict_build
       - native_pdf_integration
       - windows_atomic_pdf_replacement
+      - browser_integration_esbuild
       - browser_integration
       - scan_cleanup_oracles
       - landing
@@ -1132,11 +1448,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: ${{ env.NODE_VERSION }}
 
       - name: Re-verify reused baseline
         if: ${{ needs.changed_areas.outputs.reused_baseline_run_id != '' }}
@@ -1191,19 +1502,28 @@ jobs:
           BROWSER_SPECS_JSON: ${{ needs.changed_areas.outputs.browser_specs }}
           RUST_SHARDS_JSON: ${{ needs.rust.result == 'success' && needs.changed_areas.outputs.rust_shards || '[]' }}
           REUSED_BASELINE: ${{ needs.changed_areas.outputs.reused_baseline_run_id != '' && 'true' || 'false' }}
+          REUSED_WASM_ATTEMPT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt }}
           NEEDS_JSON: ${{ toJSON(needs) }}
-          WASM_RUN_ID: ${{ needs.changed_areas.outputs.reused_baseline_run_id || (needs.build_wasm.result == 'success' && github.run_id || '') }}
+          WASM_RUN_ID: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt != '' && needs.changed_areas.outputs.reused_baseline_run_id || (needs.build_wasm.result == 'success' && github.run_id || '') }}
           WASM_ATTEMPT: ${{ needs.changed_areas.outputs.reused_baseline_wasm_attempt || (needs.build_wasm.result == 'success' && needs.build_wasm.outputs.attempt || '') }}
         run: |
           passed_json="$(node -e '
             const needs = JSON.parse(process.env.NEEDS_JSON || "{}");
-            const passed = new Set(Object.entries(needs).filter(([k, v]) => k !== "changed_areas" && v?.result === "success").map(([k]) => k));
+            const passed = new Set(
+              Object.entries(needs)
+                .filter(([k, v]) => k !== "changed_areas" && k !== "browser_integration_esbuild" && v?.result === "success")
+                .map(([k]) => k),
+            );
+            if (needs.browser_integration_esbuild?.result === "success" || needs.browser_integration?.result === "success") {
+              passed.add("browser_integration");
+            }
             if (process.env.REUSED_BASELINE === "true") {
-              for (const job of ["lint", "typecheck", "unit_app", "unit", "build_wasm"]) passed.add(job);
+              for (const job of ["lint", "typecheck", "unit_app", "unit"]) passed.add(job);
+              if (process.env.REUSED_WASM_ATTEMPT) passed.add("build_wasm");
             }
             console.log(JSON.stringify([...passed].sort()));
           ')"
-          lanes_json="$(node -e 'console.log(JSON.stringify([...new Set(JSON.parse(process.env.LANES_JSON || "[]").map((e) => (typeof e === "string" ? e : e?.lane)).filter(Boolean))].sort()));')"
+          lanes_json="$(node -e 'console.log(JSON.stringify([...new Set(JSON.parse(process.env.LANES_JSON || "[]").flatMap((e) => (typeof e === "string" ? [e] : Array.isArray(e?.lanes) ? e.lanes : e?.lane ? [e.lane] : [])).filter(Boolean))].sort()));')"
           node scripts/ci/exact-head-receipt.mjs --write "$RUNNER_TEMP/ci-exact-head-receipt.json" \
             --repo "$GITHUB_REPOSITORY" \
             --workflow ci.yml \

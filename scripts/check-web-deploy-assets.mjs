@@ -72,6 +72,10 @@ export function isVercelBuildOutputEnv(env = process.env) {
     return env.VERCEL === '1' || env.NOW_BUILDER === '1';
 }
 
+export function isDesktopOnlyBuildEnv(env = process.env) {
+    return env.EVB_DESKTOP_ONLY_BUILD === '1';
+}
+
 export function getExpectedWebDeployOutputRoots(env = process.env) {
     return isVercelBuildOutputEnv(env) ? ['.vercel/output/static'] : ['nuxt-output/public'];
 }
@@ -88,8 +92,10 @@ export function parseWebDeployAssetOptions(rawArgs = [], env = process.env) {
         throw new Error('Expected at most one --vercel-output option.');
     }
     const vercelOutput = vercelOutputArgs.length === 1 || isVercelBuildOutputEnv(env);
+    const desktopOnly = !vercelOutput && isDesktopOnlyBuildEnv(env);
 
     return {
+        desktopOnly,
         outputRoots: vercelOutput ? ['.vercel/output/static'] : ['nuxt-output/public'],
         vercelOutput,
     };
@@ -531,7 +537,7 @@ if (isDirectCliRun) {
                 throw new Error('Vercel output has no immutable browser WASM security/cache route');
             }
             await validateVercelFunctionBoot();
-        } else {
+        } else if (!options.desktopOnly) {
             await validateNodeServerBoot();
         }
         const outputRoots = result.outputResults.map((entry) => entry.root).join(', ');

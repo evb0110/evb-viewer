@@ -11,6 +11,7 @@ import {usePageAnnotationTools} from '@app/modules/workspace-shell/composables/u
 import type {IWorkspacePdfViewerAnnotationSessionPort} from '@app/modules/workspace-shell/types/workspaceOrchestration.types';
 import {hasAnnotationChanges as detectAnnotationChanges} from '@app/modules/workspace-shell/annotations/hasAnnotationChanges';
 import type {TDocumentViews} from '@app/modules/workspace-shell/document-sessions/createDocumentViews';
+import {isAutomationSession} from '@app/utils/isAutomationSession';
 const INVISIBLE_NOTE_PLACEHOLDER_RE = /[\u200B\uFEFF]/gu;
 
 interface IWorkspaceAnnotationSessionOptions {
@@ -132,6 +133,12 @@ export const useWorkspaceAnnotationSession = (options: IWorkspaceAnnotationSessi
         documentAnnotations,
         reportNoteFailure: options.reportNoteFailure,
         updateAnnotationCommentInViewer: (annotationId, text) => {
+            if (isAutomationSession()) {
+                const faultMessage = Reflect.get(window, '__evbAutomationNoteUpdateFailureMessage');
+                if (typeof faultMessage === 'string' && faultMessage.length > 0) {
+                    throw new Error(faultMessage);
+                }
+            }
             const comment = resolveNoteComment(annotationId);
             return comment ? (pdfViewerRef.value?.updateAnnotationComment(comment, text) ?? false) : false;
         },

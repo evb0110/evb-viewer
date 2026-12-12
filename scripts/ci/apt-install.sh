@@ -12,17 +12,20 @@
 #   EVB_APT_SNAPSHOT_URL=https://snapshot.ubuntu.com/ubuntu/<timestamp>
 set -euo pipefail
 
+export NEEDRESTART_SUSPEND=1
+export NEEDRESTART_MODE=l
+
 # Canonical Ubuntu 26.04 package groups shared by setup-ci-env and ci-nightly.
 # Format: "<group>:<space-separated apt-install.sh package or flag arguments>"
 UBUNTU_PACKAGE_GROUPS=(
     'pdf:poppler-utils qpdf'
+    'pdf-ffmpeg:poppler-utils qpdf ffmpeg'
     'pdf-imagemagick:poppler-utils qpdf imagemagick'
     'pdf-poppler:poppler-utils'
-    'pdf-ffmpeg-xdotool:poppler-utils qpdf ffmpeg xdotool'
+    'pdf-xdotool:poppler-utils qpdf xdotool'
     'chromium:--playwright-chromium'
-    'chromium-poppler:--playwright-chromium poppler-utils'
+    'chromium-pdf:--playwright-chromium poppler-utils qpdf'
     'chromium-djvu-print:--playwright-chromium djvulibre-bin poppler-utils qpdf'
-    'chromium-pdf-ffmpeg:--playwright-chromium poppler-utils qpdf ffmpeg'
     'scan-cleanup-oracles:img2pdf poppler-utils python3-numpy python3-opencv python3-pil qpdf'
 )
 
@@ -320,8 +323,21 @@ set -- ${resolved_packages[@]+"${resolved_packages[@]}"}
 [ "$#" -gt 0 ] || usage
 
 ubuntu_source_parts=$(mktemp -d)
+apt_hooks_conf=$(mktemp)
+printf '#clear DPkg::Pre-Install-Pkgs;\n#clear DPkg::Post-Invoke;\n' > "$apt_hooks_conf"
+chmod 644 "$apt_hooks_conf"
 archive_dir=
-trap 'rm -rf "$ubuntu_source_parts"; if [ -n "$archive_dir" ]; then as_root rm -rf -- "$archive_dir"; fi' EXIT
+trap 'rm -rf "$ubuntu_source_parts" "$apt_hooks_conf"; if [ -n "$archive_dir" ]; then as_root rm -rf -- "$archive_dir"; fi' EXIT
+
+# Omit --no-upgrade when callers pass explicit package=version pins so apt
+# can still satisfy requested versions of preinstalled runner packages.
+no_upgrade_flags=(--no-upgrade)
+for requested_pkg in "$@"; do
+    if [[ "$requested_pkg" == *=* ]]; then
+        no_upgrade_flags=()
+        break
+    fi
+done
 
 shopt -s nullglob
 verify_cached_archives() (
@@ -374,9 +390,11 @@ if [ -n "$cache_dir" ]; then
             # with empty lists. Disable every mirror source for this transaction.
             offline_sources="$ubuntu_source_parts/empty.list"
             : > "$offline_sources"
-            if as_root env DEBIAN_FRONTEND=noninteractive timeout 300 apt-get \
+            if as_root env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l timeout 300 apt-get \
+                -c "$apt_hooks_conf" \
                 -o "Dir::Etc::sourcelist=$offline_sources" -o "Dir::Etc::sourceparts=$ubuntu_source_parts" \
-                install -y --no-remove --no-install-recommends "$@" "${archives[@]}"; then
+                -o Dpkg::Options::=--force-unsafe-io \
+                install -y --no-remove "${no_upgrade_flags[@]}" --no-install-recommends "$@" "${archives[@]}"; then
                 exit 0
             fi
             rm -f -- "$offline_sources"
@@ -431,12 +449,14 @@ install_packages() {
     local -a downloaded
     clean_retry_archives || return
     if [ -z "$cache_dir" ] && [ -z "$closure_manifest" ]; then
-        as_root env DEBIAN_FRONTEND=noninteractive timeout 300 apt-get "${apt_opts[@]}" install -y --no-install-recommends "$@"
+        as_root env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l timeout 300 apt-get "${apt_opts[@]}" \
+            -c "$apt_hooks_conf" -o Dpkg::Options::=--force-unsafe-io \
+            install -y "${no_upgrade_flags[@]}" --no-install-recommends "$@"
         return
     fi
 
-    as_root env DEBIAN_FRONTEND=noninteractive timeout 300 apt-get "${apt_opts[@]}" \
-        install -y --download-only --no-install-recommends "$@" || return
+    as_root env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l timeout 300 apt-get "${apt_opts[@]}" \
+        install -y --download-only "${no_upgrade_flags[@]}" --no-install-recommends "$@" || return
     if [ -n "$closure_manifest" ]; then
         if ! verify_closure_manifest "$archive_dir" "$closure_manifest"; then
             echo 'Downloaded apt archives failed pinned closure verification; failing closed' >&2
@@ -451,8 +471,9 @@ install_packages() {
             (cd -- "$cache_dir" && export LC_ALL=C && sha256sum -- *.deb > checksums.sha256) || return
         fi
     fi
-    as_root env DEBIAN_FRONTEND=noninteractive timeout 300 apt-get "${apt_opts[@]}" \
-        install -y --no-download --no-install-recommends "$@" || return
+    as_root env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 NEEDRESTART_MODE=l timeout 300 apt-get "${apt_opts[@]}" \
+        -c "$apt_hooks_conf" -o Dpkg::Options::=--force-unsafe-io \
+        install -y --no-download "${no_upgrade_flags[@]}" --no-install-recommends "$@" || return
     if [ -n "$cache_dir" ]; then
         printf '%s\n' "$manifest" > "$cache_dir/packages.txt"
         if [ -n "$snapshot_url" ]; then

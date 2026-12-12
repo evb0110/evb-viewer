@@ -5,6 +5,7 @@ import {getDocument} from 'pdfjs-dist/legacy/build/pdf.mjs';
 import {decodeScanCleanupProvenanceStampHex, verifyScanCleanupProvenanceStampHex} from '@evb/scan-cleanup/core/provenanceStamp';
 import type {Locator, Page} from 'playwright';
 import {expect} from 'vitest';
+import type {IBrowserLifecycleTestApi} from './documentLifecycleTestHelpers';
 import {openPdfFromChooser} from './documentLifecycleTestHelpers';
 
 /** Shared by the browser Scan Cleanup workspace suites. */
@@ -218,10 +219,10 @@ export async function assertBrowserScope(page: Page) {
     expect(await page.getByText(browserOnlyReason, {exact: true}).count()).toBe(0);
     expect(await page.getByText('Aligning page placement', {exact: true}).count()).toBe(0);
     expect(
-        await page.evaluate(`(async () => {
-        const {getPlatformAPI} = await import('/_nuxt/utils/platform.ts');
-        return getPlatformAPI().scanCleanup.getSupport();
-    })()`),
+        await page.evaluate(() => {
+            const api = Reflect.get(window, '__evbTestApi') as IBrowserLifecycleTestApi;
+            return api.getAutomationPlatformCapabilities!().scanCleanup?.getSupport() ?? null;
+        }),
     ).toEqual({
         preview: true,
         detection: true,

@@ -183,7 +183,40 @@ const pdfRasterBrowserPlugins = [
     ...sharedBuildPlugins,
 ];
 
+const ephemeralSessionEntryPlugins = [
+    {
+        name: 'ephemeral-entry-project-root',
+        setup(build) {
+            build.onResolve({filter: /^@scripts\/electron-run\/projectRoot$|[/\\]projectRoot(?:\.ts)?$/}, () => ({
+                path: '@scripts/electron-run/projectRoot',
+                namespace: 'evb-ephemeral-project-root',
+            }));
+            build.onLoad({filter: /.*/, namespace: 'evb-ephemeral-project-root'}, () => ({
+                contents: [
+                    "import {join} from 'node:path';",
+                    "import {fileURLToPath} from 'node:url';",
+                    "export const projectRoot = join(fileURLToPath(new URL('.', import.meta.url)), '..');",
+                    '',
+                ].join('\n'),
+                loader: 'js',
+            }));
+        },
+    },
+];
+
 await Promise.all([
+    esbuild.build({
+        entryPoints: ['scripts/electron-run/ephemeralSessionEntry.ts'],
+        bundle: true,
+        packages: 'external',
+        platform: 'node',
+        format: 'esm',
+        target: 'node22',
+        outfile: 'dist-electron/ephemeral-session-entry.mjs',
+        tsconfig: 'tsconfig.base.json',
+        legalComments: 'none',
+        plugins: ephemeralSessionEntryPlugins,
+    }),
     esbuild.build({
         entryPoints: ['app/platform/pdf-raster/entry.ts'],
         bundle: true,

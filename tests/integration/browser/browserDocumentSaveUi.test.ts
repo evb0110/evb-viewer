@@ -108,20 +108,20 @@ describe('browser document lifecycle UI', () => {
                     }),
                 )
                 .toContain('Before the save frontier');
-            await page.evaluate(`(async () => {
-                const {getDocumentWorkingCopyCapability} = await import('/_nuxt/utils/platformDocuments.ts');
-                const capability = getDocumentWorkingCopyCapability();
-                const method = ${JSON.stringify(mode)} === 'save-as' ? 'createWorkingCopyFromPath' : 'parsePdfAnnotations';
-                const original = capability[method].bind(capability);
-                const held = new Promise(resolve => Reflect.set(window, '__releaseSaveFrontier', resolve));
-                capability[method] = async (...args) => {
+            await page.evaluate((saveMode) => {
+                const api = Reflect.get(window, '__evbTestApi') as IBrowserLifecycleTestApi;
+                const capability = api.getAutomationPlatformCapabilities!().documentWorkingCopy;
+                const method = saveMode === 'save-as' ? 'createWorkingCopyFromPath' : 'parsePdfAnnotations';
+                const original = capability[method]!.bind(capability);
+                const held = new Promise<void>((resolveHeld) => Reflect.set(window, '__releaseSaveFrontier', resolveHeld));
+                capability[method] = async (...args: unknown[]) => {
                     capability[method] = original;
-                    const result = ${JSON.stringify(mode)} === 'save' ? await original(...args) : undefined;
+                    const result = saveMode === 'save' ? await original(...args) : undefined;
                     Reflect.set(window, '__saveFrontierHeld', true);
                     await held;
-                    return ${JSON.stringify(mode)} === 'save' ? result : original(...args);
+                    return saveMode === 'save' ? result : original(...args);
                 };
-            })()`);
+            }, mode);
             const first = save(mode === 'save-as');
             await page.waitForFunction(() => Reflect.get(window, '__saveFrontierHeld') === true);
             await addNote(page, 'Accepted after the save frontier', {

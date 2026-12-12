@@ -436,7 +436,7 @@ describe('scan-cleanup word-loss bitmap transforms', () => {
 });
 
 describe('scan-cleanup word-loss audit coverage', () => {
-    it('fails an enforced audit when a requested page is skipped', async () => {
+    it.concurrent('fails an enforced audit when a requested page is skipped', async () => {
         const temporaryDirectory = await mkdtemp(join(tmpdir(), 'scan-cleanup-coverage-audit-'));
         try {
             const source = join(temporaryDirectory, 'source.pdf');
@@ -479,7 +479,7 @@ describe('scan-cleanup word-loss audit coverage', () => {
 });
 
 describe('scan-cleanup nonlinear split audit', () => {
-    it('composes the right leaf local coordinates with the full source page', async () => {
+    it.concurrent('composes the right leaf local coordinates with the full source page', async () => {
         const temporaryDirectory = await mkdtemp(join(tmpdir(), 'scan-cleanup-split-dewarp-'));
         try {
             const source = join(temporaryDirectory, 'source.pdf');
@@ -731,7 +731,7 @@ describe('scan-cleanup invented-ink audit', () => {
         };
     }
 
-    it('detects loss through a declared nonlinear grid', async () => {
+    it.concurrent('detects loss through a declared nonlinear grid', async () => {
         const result = await runSyntheticCase('equal', {nonlinear: 'loss'});
 
         expect(result.exitCode).toBe(1);
@@ -746,7 +746,7 @@ describe('scan-cleanup invented-ink audit', () => {
         expect(result.page.lostCount).toBeGreaterThan(0);
     });
 
-    it('fails closed when a dewarped page omits its mapping', async () => {
+    it.concurrent('fails closed when a dewarped page omits its mapping', async () => {
         const result = await runSyntheticCase('equal', {nonlinear: 'missing'});
 
         expect(result.exitCode).toBe(1);
@@ -760,7 +760,7 @@ describe('scan-cleanup invented-ink audit', () => {
         });
     });
 
-    it('flags a solid cleaned-page bar with no source-raw support', async () => {
+    it.concurrent('flags a solid cleaned-page bar with no source-raw support', async () => {
         const result = await runSyntheticCase('invented');
 
         expect(result.exitCode).toBe(1);
@@ -785,7 +785,7 @@ describe('scan-cleanup invented-ink audit', () => {
         );
     });
 
-    it('flags a sparse connected invention without requiring a dense bounding box', async () => {
+    it.concurrent('flags a sparse connected invention without requiring a dense bounding box', async () => {
         const result = await runSyntheticCase('sparse-invented');
 
         expect(result.exitCode).toBe(1);
@@ -808,7 +808,7 @@ describe('scan-cleanup invented-ink audit', () => {
         );
     });
 
-    it('makes fail-on any fail closed when comparison alignment is unreliable', async () => {
+    it.concurrent('makes fail-on any fail closed when comparison alignment is unreliable', async () => {
         const result = await runSyntheticCase('unrelated');
 
         expect(result.exitCode).toBe(1);
@@ -822,7 +822,7 @@ describe('scan-cleanup invented-ink audit', () => {
         });
     });
 
-    it('keeps a cleaned page that only thickens existing strokes clean', async () => {
+    it.concurrent('keeps a cleaned page that only thickens existing strokes clean', async () => {
         const result = await runSyntheticCase('thick');
 
         expect(result.exitCode).toBe(0);
@@ -834,7 +834,7 @@ describe('scan-cleanup invented-ink audit', () => {
         });
     });
 
-    it('uses output-grid areas so only the larger unsupported 2x island flags', async () => {
+    it.concurrent('uses output-grid areas so only the larger unsupported 2x island flags', async () => {
         const result = await runSyntheticCase('scaled-islands', {
             mapped: true,
             scale: 2,

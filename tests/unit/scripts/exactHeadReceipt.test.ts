@@ -161,11 +161,17 @@ function makeBaselineDeps({
         head_repository: {id: Number(REPO_ID)},
         ...runOverrides,
     };
+    const hasWasmProducer = receipt.wasmProducerRunId !== '';
     const defaultArtifacts = [
         {id: 1001, name: getReceiptArtifactName(runAttempt), expired: false, workflow_run: {id: runId}},
-        {id: 1002, name: BROWSER_WASM_ARTIFACT_NAME, expired: false, workflow_run: {id: runId}},
+        ...(hasWasmProducer ? [{id: 1002, name: BROWSER_WASM_ARTIFACT_NAME, expired: false, workflow_run: {id: runId}}] : []),
     ];
-    const defaultJobs = ['Changed Area Detection (base:main)', ...REQUIRED_BASELINE_JOB_NAMES, String(receipt.gateMode)].map((name) => ({
+    const defaultJobs = [
+        'Changed Area Detection (base:main)',
+        ...REQUIRED_BASELINE_JOB_NAMES,
+        ...(hasWasmProducer && receipt.wasmProducerAttempt === String(runAttempt) ? ['Build Browser WASM'] : []),
+        String(receipt.gateMode),
+    ].map((name) => ({
         name,
         conclusion: 'success',
     }));
@@ -384,6 +390,52 @@ describe('exact-head CI receipt module', () => {
         ).toEqual({
             reusable: false,
             reason: 'missing_receipt_artifact',
+        });
+
+        // Cache-backed draft_gates baseline (build_wasm skipped on wasm-v6 cache hit).
+        const cacheBackedDeps = makeBaselineDeps({
+            receiptOverrides: {
+                selectedJobs: ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit'],
+                passedJobs: ['publication_policy', 'lint', 'typecheck', 'unit_app', 'unit'],
+                wasmProducerRunId: '',
+                wasmProducerAttempt: '',
+            },
+        });
+        expect(findReusableBaseline(baseOptions, cacheBackedDeps)).toEqual({
+            reusable: true,
+            runId: '42001',
+            attempt: '1',
+            testedCommitSha: TESTED_COMMIT_SHA,
+            testedTreeSha: TESTED_TREE_SHA,
+            wasmProducerRunId: '',
+            wasmProducerAttempt: '',
+        });
+        expect(
+            verifyReusedBaseline(
+                {
+                    ...baseOptions,
+                    runId: '42001',
+                    runAttempt: '1',
+                    testedCommitSha: TESTED_COMMIT_SHA,
+                    wasmProducerAttempt: '',
+                },
+                cacheBackedDeps,
+            ).valid,
+        ).toBe(true);
+        expect(
+            verifyReusedBaseline(
+                {
+                    ...baseOptions,
+                    runId: '42001',
+                    runAttempt: '1',
+                    testedCommitSha: TESTED_COMMIT_SHA,
+                    wasmProducerAttempt: '1',
+                },
+                cacheBackedDeps,
+            ),
+        ).toEqual({
+            valid: false,
+            reason: 'receipt_wasm_attempt_mismatch',
         });
     });
 
