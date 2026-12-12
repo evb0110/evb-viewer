@@ -124,6 +124,7 @@
             :style="pageContextMenuStyle"
             :is-operation-in-progress="pageOps.isPageOperationInProgress.value"
             :is-djvu-mode="file.isDjvuMode.value"
+            :page-labels="metadata.pageLabelState.pageLabels.value"
             @delete-pages="pageOps.handlePageContextMenuDelete"
             @extract-pages="pageOps.handlePageContextMenuExtract"
             @export-pages="pageOps.handlePageContextMenuExport"
@@ -149,7 +150,7 @@ import { useDocumentContext } from '@app/modules/workspace-shell/documentContext
 import { useDocumentViewContext } from '@app/modules/workspace-shell/documentViewContext';
 
 const { visible } = defineProps<{ visible: boolean }>();
-const { annotations, file } = useDocumentContext();
+const { annotations, file, metadata } = useDocumentContext();
 const {
     tabId,
     pageOps,

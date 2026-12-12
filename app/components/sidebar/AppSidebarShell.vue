@@ -117,13 +117,13 @@ function handleTabUpdate(value: string | number) {
 
 useResizeObserver(shellRef, updateTabFitMode);
 useResizeObserver(tabFitProbeRef, updateTabFitMode);
+onMounted(updateTabFitMode);
 watch(
     () => tabs,
-    async () => {
-        await nextTick();
+    () => {
         updateTabFitMode();
     },
-    { immediate: true },
+    { flush: 'post' },
 );
 </script>
 

@@ -83,14 +83,13 @@ export const useTextBoxInlineEdit = (options: ITextBoxInlineEditOptions): ITextB
         }
     }
 
+    useEventListener(() => (options.editing.value && typeof document !== 'undefined' ? document : null), 'focusout', handleContextFocusOut);
+
     watch(
         options.editing,
-        (editing, _previous, onCleanup) => {
+        (editing) => {
             if (!editing) {
                 return;
-            }
-            if (typeof document !== 'undefined') {
-                onCleanup(useEventListener(document, 'focusout', handleContextFocusOut));
             }
             completion = null;
             draftText.value = options.recoveredDraftText?.value ?? options.entity.value.text;

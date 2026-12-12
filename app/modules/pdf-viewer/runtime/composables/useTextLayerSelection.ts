@@ -6,7 +6,6 @@ import {
     type ISelectionClientRect,
     type TSelectionTextAxis,
 } from '@app/modules/pdf-viewer/engine/pdf-selection-overlay/buildSelectionBandRects';
-import { useEventListener } from '@vueuse/core';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const SELECTION_RENDERING_CLASS = 'selection-rendering';
@@ -528,11 +527,11 @@ function updateSelectionSentinel(textLayerDiv: HTMLElement, entry: ITextLayerEnt
 }
 
 function enableGlobalSelectionListener() {
-    if (stopGlobalSelectionListeners) {
+    if (stopGlobalSelectionListeners || typeof document === 'undefined') {
         return;
     }
 
-    const stopPointerDown = useEventListener(document, 'pointerdown', (event: PointerEvent) => {
+    const handlePointerDown = (event: PointerEvent) => {
         // Mobile browsers manage native selection handles on touch; moving the
         // page-sized end-of-content sentinel mid-touch disrupts those handles.
         if (event.pointerType === 'touch') {
@@ -540,26 +539,26 @@ function enableGlobalSelectionListener() {
             return;
         }
         isPointerDown = true;
-    });
+    };
 
     // A cancelled gesture ends the press as a release does.
-    const stopPointerUp = useEventListener(document, ['pointerup', 'pointercancel'], () => {
+    const handlePointerUp = () => {
         isPointerDown = false;
         clearTrackedSelectionLayers();
-    });
+    };
 
-    const stopWindowBlur = useEventListener(window, 'blur', () => {
+    const handleWindowBlur = () => {
         isPointerDown = false;
         clearTrackedSelectionLayers();
-    });
+    };
 
-    const stopKeyup = useEventListener(document, 'keyup', () => {
+    const handleKeyup = () => {
         if (!isPointerDown) {
             clearTrackedSelectionLayers();
         }
-    });
+    };
 
-    const stopSelectionChange = useEventListener(document, 'selectionchange', () => {
+    const handleSelectionChange = () => {
         const selection = document.getSelection();
         if (!selection || selection.rangeCount === 0) {
             clearTrackedSelectionLayers();
@@ -612,14 +611,27 @@ function enableGlobalSelectionListener() {
 
         prevRange = range.cloneRange();
         syncSelectionOverlayForCurrentSelection(selection);
-    });
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('pointerup', handlePointerUp);
+    document.addEventListener('pointercancel', handlePointerUp);
+    document.addEventListener('keyup', handleKeyup);
+    document.addEventListener('selectionchange', handleSelectionChange);
+    const hasWindow = typeof window !== 'undefined';
+    if (hasWindow) {
+        window.addEventListener('blur', handleWindowBlur);
+    }
 
     stopGlobalSelectionListeners = () => {
-        stopPointerDown();
-        stopPointerUp();
-        stopWindowBlur();
-        stopKeyup();
-        stopSelectionChange();
+        document.removeEventListener('pointerdown', handlePointerDown);
+        document.removeEventListener('pointerup', handlePointerUp);
+        document.removeEventListener('pointercancel', handlePointerUp);
+        document.removeEventListener('keyup', handleKeyup);
+        document.removeEventListener('selectionchange', handleSelectionChange);
+        if (hasWindow && typeof window !== 'undefined') {
+            window.removeEventListener('blur', handleWindowBlur);
+        }
     };
 }
 
@@ -690,7 +702,7 @@ export function setupTextLayer(textLayerDiv: HTMLElement) {
         textLayerDiv.classList.add(SELECTION_RENDERING_CLASS);
     }
 
-    const stopPointerDown = useEventListener(textLayerDiv, 'pointerdown', (event: PointerEvent) => {
+    const handleTextLayerPointerDown = (event: PointerEvent) => {
         if (event.pointerType === 'touch') {
             return;
         }
@@ -698,7 +710,11 @@ export function setupTextLayer(textLayerDiv: HTMLElement) {
         // before this press places its caret over the whole page.
         endOfContent.style.userSelect = 'none';
         textLayerDiv.classList.add('selecting');
-    });
+    };
+    textLayerDiv.addEventListener('pointerdown', handleTextLayerPointerDown);
+    const stopPointerDown = () => {
+        textLayerDiv.removeEventListener('pointerdown', handleTextLayerPointerDown);
+    };
     textLayers.set(textLayerDiv, {
         textLayer: textLayerDiv,
         endOfContent,

@@ -181,7 +181,7 @@ export const usePdfSearch = (hookOptions: IUsePdfSearchOptions = {}) => {
     const currentResultNavigationId = ref(0);
     const isSearching = ref(false);
     const searchError = ref<string | null>(null);
-    const searchProgress = shallowRef<IDocumentSearchProgress>();
+    const searchProgress = shallowRef<IDocumentSearchProgress | undefined>(undefined);
     const isTruncated = ref(false);
     let searchRunId = 0;
     let searchCommand: IScheduledPdfSearch | null = null;

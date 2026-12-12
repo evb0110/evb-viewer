@@ -50,8 +50,18 @@ const { t } = useTypedI18n();
 const page = useTemplateRef<InstanceType<typeof AppToolPageShell>>('page');
 const content = useTemplateRef<HTMLElement>('content');
 const body = computed(() => page.value?.body);
-const openDisclosures = shallowRef<TSettingsDisclosure[]>([...(presentation?.openDisclosures ?? [])]);
-let scrollToRestore: number | null = presentation?.scrollTop ?? 0;
+const openDisclosures = shallowRef<TSettingsDisclosure[]>([]);
+let scrollToRestore: number | null = 0;
+watch(
+    () => presentation,
+    (initial) => {
+        if (initial) {
+            openDisclosures.value = [...initial.openDisclosures];
+            scrollToRestore = initial.scrollTop;
+        }
+    },
+    { immediate: true, once: true, flush: 'sync' },
+);
 let lastScrollTop = 0;
 
 function savePresentation() {

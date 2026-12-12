@@ -168,6 +168,7 @@ let activeDragPointerId: number | null = null;
 // the reader is placing the window.
 const userPlacementSequence = ref(0);
 let initialFocusRepairFrame: number | null = null;
+let unmounted = false;
 const dragWindowTarget = shallowRef<Window | undefined>();
 const clipPath = ref<string | undefined>();
 const isPageOffscreen = ref(false);
@@ -231,6 +232,9 @@ const isPaneSizedPresentation = computed(() => width.value < NOTE_WINDOW.MIN_WID
 
 async function focusTextInput() {
     await nextTick();
+    if (unmounted) {
+        return;
+    }
     const input = noteInputRef.value;
     if (!input) {
         return;
@@ -521,11 +525,15 @@ onMounted(async () => {
     }
     scheduleInitialFocusRepair();
     await focusTextInput();
+    if (unmounted) {
+        return;
+    }
     emit('position-applied');
 });
 watch(getCurrentPosition, () => emit('position-applied'), { flush: 'post' });
 
 onBeforeUnmount(() => {
+    unmounted = true;
     clearInitialFocusRepair();
     stopDrag();
 });

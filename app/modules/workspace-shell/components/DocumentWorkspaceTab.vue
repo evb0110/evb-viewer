@@ -85,6 +85,12 @@
     </div>
 </template>
 
+<script lang="ts">
+import { defineAsyncComponent } from 'vue';
+
+const DocumentWorkspace = defineAsyncComponent(() => import('@app/modules/workspace-shell/components/DocumentWorkspace.vue'));
+</script>
+
 <script setup lang="ts">
 import { captureFailureForPresentation } from '@app/utils/failureReporter';
 import { useFailureToast } from '@app/composables/useFailureToast';
@@ -117,8 +123,6 @@ import {
     readPdfPageShape,
     type IPdfPageShapeRead,
 } from '@app/modules/workspace-shell/composables/document-session/resolvePdfOpeningGeometry';
-
-const DocumentWorkspace = defineAsyncComponent(() => import('@app/modules/workspace-shell/components/DocumentWorkspace.vue'));
 
 const { documentSession, isRenderActive, tabId } = defineProps<{
     tabId: string;

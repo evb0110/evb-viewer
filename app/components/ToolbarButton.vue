@@ -11,7 +11,7 @@
                 'is-loading': loading,
             }"
             :disabled="disabled"
-            :icon="hasDefaultSlot ? undefined : icon"
+            :icon="slots.default != null ? undefined : icon"
             :loading="loading"
             loading-icon="ph:circle-notch"
             variant="ghost"
@@ -23,7 +23,7 @@
             @click="handleClick"
         >
             <span
-                v-if="hasDefaultSlot && !loading"
+                v-if="slots.default != null && !loading"
                 :class="resolvedIconClass"
             >
                 <slot />
@@ -71,7 +71,6 @@ const emit = defineEmits<{ click: [] }>();
 
 const slots = useSlots();
 const shortcutLabel = computed(() => shortcut.trim());
-const hasDefaultSlot = computed(() => slots.default != null);
 const resolvedIconClass = computed(() => iconClass ?? 'size-[var(--app-toolbar-icon-size)]');
 
 function handleClick() {

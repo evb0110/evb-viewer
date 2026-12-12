@@ -24,18 +24,22 @@
     </div>
 </template>
 
-<script setup lang="ts">
-import type { IScanCleanupPdfPageBorrow } from '@app/utils/desktopScanCleanupPdfPageBorrow';
+<script lang="ts">
+import { defineAsyncComponent } from 'vue';
 import ScanCleanupWorkspaceLoading from '@app/modules/workspace-shell/components/ScanCleanupWorkspaceLoading.vue';
-import { useDocumentContext } from '@app/modules/workspace-shell/documentContext';
-import { workspaceCommandSinkKey } from '@app/types/workspaceCommand';
-import { useDocumentViewContext } from '@app/modules/workspace-shell/documentViewContext';
 
 const ScanCleanupWorkspace = defineAsyncComponent({
     loader: () => import('@app/modules/scan-cleanup/public/workspace').then((module) => module.ScanCleanupWorkspace),
     loadingComponent: ScanCleanupWorkspaceLoading,
     delay: 0,
 });
+</script>
+
+<script setup lang="ts">
+import type { IScanCleanupPdfPageBorrow } from '@app/utils/desktopScanCleanupPdfPageBorrow';
+import { useDocumentContext } from '@app/modules/workspace-shell/documentContext';
+import { workspaceCommandSinkKey } from '@app/types/workspaceCommand';
+import { useDocumentViewContext } from '@app/modules/workspace-shell/documentViewContext';
 
 defineProps<{ canTeleportToolbar: boolean }>();
 

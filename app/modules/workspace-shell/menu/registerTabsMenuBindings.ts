@@ -1,4 +1,3 @@
-import { useEventListener } from '@vueuse/core';
 import type { TDocumentRef } from '@contracts/documentRef';
 import type { Ref } from 'vue';
 import type { TPaneDirection } from '@contracts/editorPanes';
@@ -215,8 +214,18 @@ export function registerTabsMenuBindings(menuApi: ITabsMenuBindingApi, deps: ITa
         selectAll();
     };
 
+    const cleanupSelectAllKeyDown =
+        typeof window === 'undefined'
+            ? null
+            : (() => {
+                  window.addEventListener('keydown', handleSelectAllKeyDown, { capture: true });
+                  return () => {
+                      window.removeEventListener('keydown', handleSelectAllKeyDown, { capture: true });
+                  };
+              })();
+
     const cleanups = [
-        useEventListener(typeof window === 'undefined' ? undefined : window, 'keydown', handleSelectAllKeyDown, { capture: true }),
+        cleanupSelectAllKeyDown,
         subscribeBrowserMenuEvent('onMenuSelectAll')(() => {
             if (deps.isActive.value) {
                 selectAll();

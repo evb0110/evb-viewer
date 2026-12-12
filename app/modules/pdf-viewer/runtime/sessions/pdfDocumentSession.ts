@@ -1732,22 +1732,25 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
         // The opening surface takes the loaded geometry of the page the open
         // presents, once the page count published has clamped that page; a
         // sparse source measures that page later, in the viewport's ready transition.
-        if (viewOptions.originalDocumentId) {
-            watch(
-                () => [
-                    viewOptions.chassisAuthority?.openSurface.viewportSession.value.requestedPage,
-                    numPages.value,
-                    pageMetricsVersion.value,
-                    geometrySource.value,
-                    surface?.snapshot.value.generation,
-                    surface?.snapshot.value.phase,
-                    surface?.snapshot.value.identity?.documentId,
-                ],
-                commitLoadedOpeningGeometry,
-                { flush: 'post' },
-            );
-        }
+        const stopOpeningGeometryWatch = viewOptions.originalDocumentId
+            ? watch(
+                  () => [
+                      viewOptions.chassisAuthority?.openSurface.viewportSession.value.requestedPage,
+                      numPages.value,
+                      pageMetricsVersion.value,
+                      geometrySource.value,
+                      surface?.snapshot.value.generation,
+                      surface?.snapshot.value.phase,
+                      surface?.snapshot.value.identity?.documentId,
+                  ],
+                  commitLoadedOpeningGeometry,
+                  { flush: 'post' },
+              )
+            : () => {};
         function commitLoadedOpeningGeometry() {
+            if (viewDisposed) {
+                return;
+            }
             const authority = viewOptions.chassisAuthority;
             const identity = surface?.snapshot.value.identity;
             if (!authority || !identity || !viewOptions.originalDocumentId?.value) {
@@ -1957,6 +1960,7 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                 return;
             }
             viewDisposed = true;
+            stopOpeningGeometryWatch();
             viewToken += 1;
             const remaining = new Set(views.value);
             remaining.delete(view);
@@ -2239,9 +2243,12 @@ export const createPdfDocumentSession = (options: ICreatePdfDocumentSessionOptio
                 },
                 { immediate: true },
             );
-            if (!done) {
-                observeJob(currentJob);
+            if (done) {
+                stopWatch();
+                stopWatch = null;
+                return;
             }
+            observeJob(currentJob);
         });
     }
 

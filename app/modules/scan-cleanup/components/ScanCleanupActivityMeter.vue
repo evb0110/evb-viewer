@@ -439,6 +439,18 @@ const steps = computed(() =>
     color: var(--ui-primary);
 }
 
+@media (prefers-reduced-motion: no-preference) {
+    .is-spinning {
+        animation: scan-cleanup-activity-spin 1s linear infinite;
+    }
+}
+
+@keyframes scan-cleanup-activity-spin {
+    to {
+        transform: rotate(1turn);
+    }
+}
+
 .scan-cleanup-activity-step-label {
     color: var(--ui-text);
 }

@@ -72,7 +72,8 @@ const triggerRef = useTemplateRef<HTMLElement>('triggerRef');
 // 4,000 note markers of a dense page spend over a second in Vue's queue.
 let measuredElement: HTMLElement | undefined;
 const reference = shallowRef(createReference());
-const isUseful = ref(usefulness === 'always' || usefulness === 'auto' || usefulness === 'no-text');
+const measuredUseful = ref<boolean | null>(null);
+const isUseful = computed(() => measuredUseful.value ?? usefulness !== 'overflow');
 const tooltipProps = computed(() => {
     const props: Record<string, unknown> = { disabled: disabled || !isUseful.value };
     if (text !== undefined) {
@@ -161,10 +162,11 @@ function hasOverflowingContent(root: HTMLElement) {
 function refreshUsefulness() {
     const root = triggerRef.value;
     if (!root) {
+        measuredUseful.value = null;
         return;
     }
 
-    isUseful.value =
+    measuredUseful.value =
         usefulness === 'always' ||
         (usefulness === 'no-text' && !hasUsefulText(root)) ||
         (usefulness === 'overflow' && hasOverflowingContent(root)) ||
@@ -187,16 +189,14 @@ onUpdated(() => {
 .app-tooltip-trigger {
     display: contents;
 }
-</style>
 
-<style>
-.app-tooltip-content {
+:global(.app-tooltip-content) {
     max-inline-size: var(--app-tooltip-max-inline-size);
     block-size: auto;
     align-items: start;
 }
 
-.app-tooltip-text {
+:global(.app-tooltip-text) {
     white-space: normal;
     overflow: visible;
     overflow-wrap: anywhere;
