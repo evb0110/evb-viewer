@@ -68,6 +68,7 @@ struct ResourceBudget {
     visited_nodes: usize,
     total_decoded_bytes: usize,
     total_image_decoded_bytes: usize,
+    max_image_pixels: u64,
 }
 
 impl ResourceBudget {
@@ -78,6 +79,7 @@ impl ResourceBudget {
             visited_nodes: 0,
             total_decoded_bytes: 0,
             total_image_decoded_bytes: 0,
+            max_image_pixels: 0,
         }
     }
 
@@ -149,11 +151,12 @@ impl ResourceBudget {
     }
 }
 
-pub(crate) fn validate_page_resources(page: &Page<'_>) -> Result<(), NativeError> {
+/// Returns the largest image area to guide rasterizer scratch reuse.
+pub(crate) fn validate_page_resources(page: &Page<'_>) -> Result<u64, NativeError> {
     let mut budget = ResourceBudget::new();
     validate_page_contents(page.raw(), &mut budget)?;
     validate_resources(page.resources(), 0, &mut budget)?;
-    Ok(())
+    Ok(budget.max_image_pixels)
 }
 
 fn validate_page_contents(
@@ -273,7 +276,7 @@ fn scan_xobject_stream(
     let subtype = dict.get::<Name<'_>>(b"Subtype");
     match subtype.as_deref() {
         Some(b"Image") => {
-            check_image_dict(dict)?;
+            budget.max_image_pixels = budget.max_image_pixels.max(check_image_dict(dict)?);
             let decoded_len = validate_stream_decompression(stream, MAX_IMAGE_DECODED_BYTES, true)?;
             budget.charge_image_decoded(decoded_len)?;
             if let Some(smask) = dict.get::<Stream<'_>>(b"SMask") {
@@ -530,7 +533,7 @@ fn scan_non_image_stream(
     budget.charge_decoded(decoded_len)
 }
 
-fn check_image_dict(dict: &Dict<'_>) -> Result<(), NativeError> {
+fn check_image_dict(dict: &Dict<'_>) -> Result<u64, NativeError> {
     let width = dict
         .get::<u32>(b"Width")
         .or_else(|| dict.get::<u32>(b"W"))
@@ -545,7 +548,7 @@ fn check_image_dict(dict: &Dict<'_>) -> Result<(), NativeError> {
             "Embedded image resource {width}x{height} ({pixels} px) exceeds the {MAX_IMAGE_PIXELS} px ceiling"
         )));
     }
-    Ok(())
+    Ok(pixels)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

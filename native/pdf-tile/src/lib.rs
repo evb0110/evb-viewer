@@ -115,6 +115,7 @@ pub struct SinglePageSlice {
     pdf: CachedPdf,
     cached_linear_transforms: Vec<[f64; 4]>,
     ctx: Option<RenderContext>,
+    reuse_context: bool,
     resources: Resources,
 }
 
@@ -170,12 +171,14 @@ impl SinglePageSlice {
             )));
         }
 
-        validate::validate_page_resources(&pdf.pages()[0])?;
+        let max_image_pixels = validate::validate_page_resources(&pdf.pages()[0])?;
 
         Ok(Self {
             pdf: CachedPdf::new(pdf, |_| RenderCache::new()),
             cached_linear_transforms: Vec::with_capacity(MAX_CACHED_LINEAR_TRANSFORMS),
             ctx: None,
+            // Avoid pinning source pixmaps larger than four output tiles.
+            reuse_context: max_image_pixels <= 4 * u64::from(MAX_TILE_PIXELS),
             resources: Resources::new(),
         })
     }
@@ -232,6 +235,12 @@ impl SinglePageSlice {
             &mut self.resources,
             rasterizer_settings(background),
         );
+
+        // A retained rasterizer can pin a large decoded image across tiles.
+        // Keep the parsed page and font caches in either case.
+        if !self.reuse_context {
+            self.ctx = None;
+        }
 
         let alpha_type = match background {
             TileBackground::Transparent => ImageAlphaType::Alpha,

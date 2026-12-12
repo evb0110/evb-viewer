@@ -164,8 +164,8 @@ function renderFromTool(tool: INativeWasmTool, {width, height, opaque, matrix}: 
 /**
  * Opens a reusable `evb-pdf-tile` WASM instance for one prepared page slice.
  * The caller can drop the JS `slice` bytes as soon as this returns; repeated
- * `render()` calls reuse the parsed page and rasterizer buffers inside WASM
- * until `close()` is called or a render error/trap discards the instance.
+ * `render()` calls reuse the parsed page until `close()` or a render failure.
+ * The renderer releases scratch buffers between tiles on large scans.
  */
 export function openPdfPageTileSession(module: WebAssembly.Module, slice: Uint8Array): IPdfPageTileSession {
     const instance = instantiateNativeWasmTool(module, {prefix: 'evb_pdf_tile', runExport: 'run'});

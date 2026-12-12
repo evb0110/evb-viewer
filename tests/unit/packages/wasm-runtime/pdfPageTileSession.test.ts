@@ -1,5 +1,6 @@
 import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
+import {PDFDocument, PDFName} from 'pdf-lib';
 import {describe, expect, it, vi} from 'vitest';
 import {WASM_REQUEST_ALLOCATION_ABI_VERSION} from '@contracts/getCheckedWasmMemoryView';
 import type {TPdfPageTileRequest} from '@contracts/pdfPageImage';
@@ -49,6 +50,39 @@ function makeTileRequest(overrides: Partial<TPdfPageTileRequest> = {}): TPdfPage
 }
 
 describe('pdfPageTile reusable session', () => {
+    it('reuses large image memory across translated native-resolution tiles', async () => {
+        const pdf = await PDFDocument.create();
+        const width = 5000;
+        const height = 4000;
+        // Each one bit in Group 4 repeats the all-white reference line.
+        // Inverting the samples makes a missed image obvious on white.
+        const image = pdf.context.stream(new Uint8Array(height / 8).fill(255), {
+            Type: 'XObject',
+            Subtype: 'Image',
+            Width: width,
+            Height: height,
+            ColorSpace: 'DeviceGray',
+            BitsPerComponent: 1,
+            Filter: 'CCITTFaxDecode',
+            DecodeParms: {K: -1, Columns: width, Rows: height, EndOfBlock: false, BlackIs1: true},
+        });
+        const sheet = pdf.addPage([width, height]);
+        sheet.node.set(PDFName.of('Resources'), pdf.context.obj({XObject: {Im: pdf.context.register(image)}}));
+        sheet.node.set(PDFName.of('Contents'), pdf.context.register(pdf.context.stream(`q ${width} 0 0 ${height} 0 0 cm /Im Do Q`)));
+        const session = openPdfPageTileSession(TILE_MODULE, await pdf.save());
+        try {
+            const sizes = [0, 1500, 3000].map((x) => {
+                const pixels = session.render(makeTileRequest({width: 2000, height: 2000, matrix: [1, 0, 0, -1, -x, height]}));
+                expect(Array.from(pixels.subarray(0, 4))).toEqual([0, 0, 0, 255]);
+                return session.memory!.buffer.byteLength;
+            });
+            // Allow allocator overhead but no second 80 MB source pixmap.
+            expect(Math.max(...sizes) - sizes[0]!).toBeLessThan(16 * 1024 * 1024);
+        } finally {
+            session.close();
+        }
+    });
+
     it('encodes all slice options independent of matrix, size, and backdrop', () => {
         const base = makeTileRequest({
             box: 'view',
