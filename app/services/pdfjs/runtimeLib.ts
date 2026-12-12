@@ -233,4 +233,3 @@ export async function preparePdfjsBrowserRuntime(runtime: IPdfjsBrowserRuntime =
 export const AnnotationLayer = getRuntimeExport('AnnotationLayer');
 export const AnnotationMode = getMergedRuntimeExport('AnnotationMode', DEFAULT_ANNOTATION_MODE);
 export const ImageKind = getMergedRuntimeExport('ImageKind', DEFAULT_IMAGE_KIND);
-export const TextLayer = getRuntimeExport('TextLayer');

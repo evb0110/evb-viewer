@@ -1,8 +1,8 @@
-import pdfjsRuntime, {AnnotationLayer, TextLayer} from '@app/services/pdfjs/runtimeLib';
+import pdfjsRuntime, {AnnotationLayer} from '@app/services/pdfjs/runtimeLib';
 import type {AnnotationLayer as TAnnotationLayer} from 'pdfjs-dist/types/src/display/annotation_layer';
 import type {IPdfjsLinkService} from '@app/types/pdfjsLinkService';
 import {getPdfjsAssetDir} from '@app/services/pdfjs/viewerAssets';
-import type {IPdfAnnotation, IPdfPage, IPdfTextContent, IPdfViewport} from '@app/types/pdfDocument';
+import type {IPdfAnnotation, IPdfPage, IPdfViewport} from '@app/types/pdfDocument';
 
 export interface ICreatePdfjsAnnotationLayerOptions {
     div: HTMLDivElement;
@@ -19,20 +19,6 @@ export interface IRenderPdfjsAnnotationLayerOptions {
     viewport: IPdfViewport;
     linkService: IPdfjsLinkService;
     renderForms: boolean;
-}
-
-export interface ICreatePdfjsTextLayerOptions {
-    textContentSource: IPdfTextContent | ReadableStream;
-    container: HTMLElement;
-    viewport: IPdfViewport;
-}
-
-export interface IPdfTextLayer {
-    render(): Promise<unknown>;
-    update(options: {viewport: IPdfViewport}): void;
-    cancel(): void;
-    readonly textDivs: HTMLElement[];
-    readonly textContentItemsStr: string[];
 }
 
 export interface IPdfStructTreeLayer {
@@ -75,10 +61,6 @@ export function renderPdfjsAnnotationLayer(layer: TAnnotationLayer, options: IRe
         renderForms: options.renderForms,
         imageResourcesPath: getPdfjsAssetDir('images'),
     });
-}
-
-export function createPdfjsTextLayer(options: ICreatePdfjsTextLayerOptions): IPdfTextLayer {
-    return new TextLayer(options as ConstructorParameters<typeof TextLayer>[0]);
 }
 
 export async function createPdfjsStructTreeLayer(options: {page: IPdfPage; rawDims: object}): Promise<IPdfStructTreeLayer> {

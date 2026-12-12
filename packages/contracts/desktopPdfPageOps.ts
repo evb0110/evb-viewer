@@ -19,6 +19,7 @@ import type {IPdfNativeMutationContinuation, IPdfNativePlacedImageNativeToolPayl
 import type {TPdfAppendAdmission} from '@contracts/pdfAppendAdmission';
 import type {PDF_OCR_TEXT_VISIBILITY_REPORT_SCHEMA} from '@contracts/pdfOcrTextVisibility';
 import type {TPdfPageDisplayList} from '@contracts/pdfPageDisplayList';
+import type {TPdfPageImageRequest, TPdfPageImageResult} from '@contracts/pdfPageImage';
 import type {
     IPdfConformanceFactsWire,
     IPdfPrintLayoutReportWire,
@@ -128,10 +129,13 @@ interface IPageSelection {
 
 /** Maximum JSON payload size accepted from `readPageDisplayList` (1 MiB, excluding the 8-byte response header). */
 export const PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES = 1024 * 1024;
+/** Maximum trailing JSON report size accepted from `decodePageImage` (64 KiB, excluding the 16-byte written header). */
+export const PDF_PAGE_IMAGE_MAX_REPORT_BYTES = 64 * 1024;
 
 export interface IDesktopPageOpsRequestMap {
     pageGeometry: IInput & {pageNumber: number};
     readPageDisplayList: IInput & {pageNumber: number};
+    decodePageImage: IInput & {request: TPdfPageImageRequest};
     readCatalog: IInput;
     /** A bounded bookmark mutation chunk whose targets the catalog reader resolves. */
     readCatalogWithMutations: IInput & {mutations: TDesktopPageOpsMutations};
@@ -228,6 +232,7 @@ export interface IScanCleanupWrittenReport {
 export interface IDesktopPageOpsReplyMap {
     pageGeometry: IPageGeometry;
     readPageDisplayList: {commands: TPdfPageDisplayList | null};
+    decodePageImage: TPdfPageImageResult;
     /** The catalog record; callers keep only the parts they read. */
     readCatalog: Readonly<Record<string, unknown>>;
     /** The resolved metadata snapshot; callers decode it with their own untitled label. */

@@ -1,6 +1,7 @@
 import {type TObserveWasmIdentity} from '@app/platform/browser/wasmEngineIdentity';
 import {getErrorMessage} from '@app/utils/error';
 import {encodeOcrTextVisibilityTail} from '@contracts/pdfOcrTextVisibility';
+import {PDF_PAGE_IMAGE_REPORT_SCHEMA, PDF_PAGE_IMAGE_REQUEST_SCHEMA, PDF_PAGE_IMAGE_RESULT_SCHEMA} from '@contracts/pdfPageImage';
 import {
     BYTES_HEADER,
     INSTRUCTED_REQUEST_HEADER,
@@ -96,6 +97,7 @@ type TByteRequestType = Exclude<
     | 'renderScanCleanupRaster'
     | 'extractMrcLayer'
     | 'extractMrcDecoded'
+    | 'decodePageImage'
 >;
 
 type TBrowserPageOpsWasmRequest = {
@@ -426,15 +428,19 @@ async function runBoundedSinkFileRequest(
     }
     const {maxBytes} = request;
     const reader = new FileReaderSync();
-    let written = new Uint8Array(Math.min(LAYER_SINK_INITIAL_BYTES, maxBytes));
+    let written: Uint8Array<ArrayBuffer> = new Uint8Array(0);
     let writtenLength = 0;
     const write = (bytes: Uint8Array, at: number) => {
+        if (!Number.isSafeInteger(at) || at < 0) {
+            throw new Error(`The ${request.label} wrote to an invalid offset`);
+        }
         const end = at + bytes.byteLength;
         if (end > maxBytes) {
             throw new Error(`The ${request.label} exceeds its budget`);
         }
         if (end > written.byteLength) {
-            const grown = new Uint8Array(Math.min(maxBytes, Math.max(end, written.byteLength * 2)));
+            const target = written.byteLength === 0 ? LAYER_SINK_INITIAL_BYTES : written.byteLength * 2;
+            const grown = new Uint8Array(Math.min(maxBytes, Math.max(end, target)));
             grown.set(written.subarray(0, writtenLength));
             written = grown;
         }
@@ -575,6 +581,52 @@ async function runExtractMrcDecodedFile(tool: IPdfPageOpsWasmExports, payload: I
             label: 'decoded MRC layer',
         }),
     );
+}
+
+/**
+ * Decodes one page `/Image` XObject with `decodePageImageFile` (op 53), streaming straight-alpha RGBA8 pixels
+ * into a sink bounded to the request's exact `width * height * 4` byte budget.
+ */
+async function runDecodePageImageFile(
+    tool: IPdfPageOpsWasmExports,
+    payload: IBrowserPageOpsWasmRequestMap['decodePageImage'],
+): Promise<IBrowserPageOpsWasmResultMap['decodePageImage'] | IBrowserPageOpsWasmFailure> {
+    const parsedRequest = v.safeParse(PDF_PAGE_IMAGE_REQUEST_SCHEMA, payload.request, {abortEarly: true});
+    if (!parsedRequest.success) {
+        return createWasmFailure('invalid-request', 'Invalid decodePageImage request');
+    }
+    const {pageNumber, resource, width, height} = parsedRequest.output;
+    const maxPixels = width * height;
+    const expectedBytes = maxPixels * 4;
+    const result = await runBoundedSinkFileRequest(tool, {
+        operation: OPERATION_CODES.decodePageImageFile,
+        source: payload.source,
+        tail: new TextEncoder().encode(JSON.stringify({pageNumber, resource, maxPixels})),
+        maxBytes: expectedBytes,
+        label: 'decoded page image',
+    });
+    if (isBrowserPageOpsWasmFailure(result)) {
+        return result;
+    }
+    const malformed = () => createWasmFailure('invalid-request', 'Page operation WASM returned malformed output');
+    const parsedReport = v.safeParse(PDF_PAGE_IMAGE_REPORT_SCHEMA, result.report, {abortEarly: true});
+    if (!parsedReport.success) {
+        return malformed();
+    }
+    const report = parsedReport.output;
+    if (report.status === 'unsupported') {
+        return result.data.byteLength === 0 ? {pixels: null} : malformed();
+    }
+    if (
+        report.width !== width ||
+        report.height !== height ||
+        report.byteLength !== expectedBytes ||
+        result.data.byteLength !== expectedBytes
+    ) {
+        return malformed();
+    }
+    const parsedResult = v.safeParse(PDF_PAGE_IMAGE_RESULT_SCHEMA, {pixels: result.data}, {abortEarly: true});
+    return parsedResult.success ? parsedResult.output : malformed();
 }
 
 const rejectReadSink = () => {
@@ -840,6 +892,11 @@ export async function tryRunBrowserPageOpsWithWasm<K extends TBrowserPageOpsWasm
     }
     if (type === 'extractMrcDecoded') {
         return runExtractMrcDecodedFile(tool, payload as IBrowserPageOpsWasmRequestMap['extractMrcDecoded']) as Promise<
+            IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
+        >;
+    }
+    if (type === 'decodePageImage') {
+        return runDecodePageImageFile(tool, payload as IBrowserPageOpsWasmRequestMap['decodePageImage']) as Promise<
             IBrowserPageOpsWasmResultMap[K] | IBrowserPageOpsWasmFailure
         >;
     }

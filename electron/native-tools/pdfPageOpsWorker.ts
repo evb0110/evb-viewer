@@ -12,6 +12,7 @@ import {
 import {AppendExtentUnsupportedError} from '@node-runtime/pdfAppendExtents';
 import {
     createPdfPageOpsWasmRunner,
+    executeDesktopPageOpsDecodePageImageStaged,
     executeDesktopPageOpsRequest,
     PdfPageOpsNativeError,
     type IDesktopPageOpsAppendOutcome,
@@ -86,6 +87,7 @@ interface IPageOpsWorkerHostOptions extends IDesktopPageOpsHostOptions {
     passwordByteLength?: number;
     passwordEmpty?: boolean;
     textBoxAppearanceOutputPath?: string;
+    pageImageOutputPath?: string;
 }
 
 function encodeDisplayListJsonChunks(commands: IDesktopPageOpsReplyMap['readPageDisplayList']['commands']): string[] {
@@ -360,6 +362,24 @@ if (startupData.kind === 'page-ops-raster-capability') {
                     effectiveRequest = {...effectiveRequest, passwordBytes};
                 }
             }
+            if (
+                effectiveRequest.kind === 'decodePageImage' &&
+                typeof host.pageImageOutputPath === 'string' &&
+                host.pageImageOutputPath.length > 0
+            ) {
+                const staged = executeDesktopPageOpsDecodePageImageStaged(runner, effectiveRequest, host, host.pageImageOutputPath);
+                port.postMessage({
+                    id,
+                    kind: effectiveRequest.kind,
+                    ok: true,
+                    data: {
+                        pixelsPath: staged.written ? host.pageImageOutputPath : null,
+                        byteLength: staged.byteLength,
+                    },
+                    ...readMemory(),
+                });
+                return;
+            }
             const appendOutcome: IDesktopPageOpsAppendOutcome = {sealed: null};
             const rawData = executeDesktopPageOpsRequest(runner, effectiveRequest, {...host, deferAppendReplay: true}, appendOutcome);
             // The sealed tail is posted only after the request settled and closed every handle it opened.
@@ -392,6 +412,17 @@ if (startupData.kind === 'page-ops-raster-capability') {
                         {id, kind: effectiveRequest.kind, ok: true, data: rawData, ...appendExtent, ...readMemory()},
                         transfer,
                     );
+                }
+            } else if (effectiveRequest.kind === 'decodePageImage') {
+                const imageResult = rawData as IDesktopPageOpsReplyMap['decodePageImage'];
+                if (imageResult.pixels !== null && imageResult.pixels.buffer instanceof ArrayBuffer) {
+                    const transfer: Transferable[] = [imageResult.pixels.buffer];
+                    port.postMessage(
+                        {id, kind: effectiveRequest.kind, ok: true, data: imageResult, ...appendExtent, ...readMemory()},
+                        transfer,
+                    );
+                } else {
+                    port.postMessage({id, kind: effectiveRequest.kind, ok: true, data: imageResult, ...appendExtent, ...readMemory()});
                 }
             } else if (effectiveRequest.kind === 'readPageDisplayList') {
                 const displayList = rawData as IDesktopPageOpsReplyMap['readPageDisplayList'];

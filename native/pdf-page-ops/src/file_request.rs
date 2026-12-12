@@ -32,6 +32,7 @@ pub enum FileOperation {
     ExtractMrcLayerFile,
     RenderScanCleanupRasterFile,
     ReadPageDisplayList,
+    DecodePageImageFile,
     ExtractMrcDecodedFile,
     GetPageGeometry,
     ParseAnnotations,
@@ -75,6 +76,7 @@ impl TryFrom<u32> for FileOperation {
             OP_REPAIR_PAGE_TREE_FILE => Self::RepairPageTreeFile,
             OP_EXTRACT_MRC_LAYER_FILE => Self::ExtractMrcLayerFile,
             OP_READ_PAGE_DISPLAY_LIST => Self::ReadPageDisplayList,
+            OP_DECODE_PAGE_IMAGE_FILE => Self::DecodePageImageFile,
             OP_RENDER_SCAN_CLEANUP_RASTER_FILE => Self::RenderScanCleanupRasterFile,
             OP_EXTRACT_MRC_DECODED_FILE => Self::ExtractMrcDecodedFile,
             OP_GET_PAGE_GEOMETRY => Self::GetPageGeometry,
@@ -274,6 +276,9 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
             RenderScanCleanupRasterFile => {
                 return self.render_scan_cleanup_raster_file(after_page, pages, tail, source_count)
             }
+            DecodePageImageFile => {
+                return self.decode_page_image_file(after_page, pages, tail, source_count)
+            }
             ExtractMrcDecodedFile => {
                 return self.extract_mrc_decoded_file(after_page, pages, tail, source_count)
             }
@@ -370,9 +375,8 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         let len = self.source_len(0)?;
         match operation {
             ReadPageDisplayList => {
-                let data = self.with_scan_cleanup_session(after_page, len, |session| {
-                    crate::scan_cleanup_pdf::viewer_program(session, pages[0])
-                })?;
+                let (pdf, id) = crate::load_viewer_page_source(self.source(0), len, pages[0])?;
+                let data = crate::scan_cleanup_pdf::viewer::viewer_program(&pdf, id)?;
                 encode_bytes(RESPONSE_JSON, data)
             }
             GetPageGeometry => encode_bytes(
@@ -946,6 +950,33 @@ impl<H: FileRequestIo> FileRequestRunner<H> {
         };
         let mut response = written_response(written_pages, self.sink_len.get());
         response.extend(serde_json::to_vec(&outcome)?);
+        Ok(response)
+    }
+
+    fn decode_page_image_file(
+        &self,
+        after_page: u32,
+        pages: &[u32],
+        tail: &[u8],
+        source_count: u32,
+    ) -> Result<Vec<u8>> {
+        use crate::scan_cleanup_pdf::viewer::images::{decode_page_image, DecodePageImageReport};
+
+        if after_page != 0 || source_count != 1 || !pages.is_empty() || tail.is_empty() {
+            return Err(domain_error(
+                NativeErrorCode::InvalidRequest,
+                "decode-page-image takes one source and a JSON request",
+            ));
+        }
+        let len = self.source_len(0)?;
+        self.sink_len.set(0);
+        let report = decode_page_image(self.source(0), len, tail, &mut self.sink())?;
+        let written_pages = match &report {
+            DecodePageImageReport::Decoded { .. } => 1,
+            DecodePageImageReport::Unsupported { .. } => 0,
+        };
+        let mut response = written_response(written_pages, self.sink_len.get());
+        response.extend(serde_json::to_vec(&report)?);
         Ok(response)
     }
 

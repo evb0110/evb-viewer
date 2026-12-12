@@ -45,7 +45,9 @@ import type {
     IPdfOpeningGeometry as TPlatformPdfOpeningGeometry,
     IPdfPageDisplayListOptions as TPlatformPdfPageDisplayListOptions,
     IPdfPageDisplayListResult as TPlatformPdfPageDisplayListResult,
+    IPdfPageImageOptions as TPlatformPdfPageImageOptions,
 } from '@contracts/documentsPlatformFeatureNativePageSchemas';
+import type {TPdfPageImageResult} from '@contracts/pdfPageImage';
 import type {IPdfDataPrintOptions, IPdfNativePrintDialogOpenedEvent, IPdfPathPrintOptions} from '@contracts/pdfPathPrintOptions';
 import type {IPdfPathValidationOptions as TPlatformPdfPathValidationOptions} from '@contracts/pdfValidationPathArgs';
 import type {IPdfNativeStagedCommitOptions, IPdfSaveAsOptions, IPdfSerializedSaveOptions} from '@contracts/documentsPersistenceSchemas';
@@ -84,7 +86,10 @@ export type {
     IPdfPageDisplayListOptions,
     IPdfPageDisplayListOptionsWire,
     IPdfPageDisplayListResult,
+    IPdfPageImageOptions,
+    IPdfPageImageOptionsWire,
 } from '@contracts/documentsPlatformFeatureNativePageSchemas';
+export type {TPdfPageImageRequest, TPdfPageImageResult} from '@contracts/pdfPageImage';
 export type {IPdfDataPrintOptions, IPdfNativePrintDialogOpenedEvent, IPdfPathPrintOptions} from '@contracts/pdfPathPrintOptions';
 export type {IPdfPathValidationOptions} from '@contracts/pdfValidationPathArgs';
 export type {IPdfNativeStagedCommitOptions, IPdfSaveAsOptions, IPdfSerializedSaveOptions} from '@contracts/documentsPersistenceSchemas';
@@ -301,6 +306,8 @@ export type IPdfPageDisplayListCapability = (
     path: TDocumentRef,
     options: TPlatformPdfPageDisplayListOptions,
 ) => Promise<TPlatformPdfPageDisplayListResult>;
+
+export type IPdfPageImageCapability = (path: TDocumentRef, options: TPlatformPdfPageImageOptions) => Promise<TPdfPageImageResult>;
 
 export interface IPdfNoteTextUpdate {
     objectNumber: number;
@@ -631,6 +638,7 @@ export interface IDocumentsFileCapability {
     getPdfOpeningGeometry?: (path: TDocumentRef) => Promise<TPlatformPdfOpeningGeometry | null>;
     getPdfNativePageSizes?: IPdfNativePageSizesCapability;
     getPdfPageDisplayList: IPdfPageDisplayListCapability;
+    getPdfPageImage: IPdfPageImageCapability;
     getDocumentRevision: (path: TDocumentRef) => Promise<IDocumentRevisionInfo>;
     analyzePdfConformance: (path: TDocumentRef, options?: IPdfConformanceAnalysisOptions) => Promise<IPdfConformanceProfile>;
     printPdfData: (
@@ -866,6 +874,7 @@ export interface IDocumentsReadCapability extends Pick<
     | 'getPdfOpeningGeometry'
     | 'getPdfNativePageSizes'
     | 'getPdfPageDisplayList'
+    | 'getPdfPageImage'
     | 'getDocumentRevision'
     | 'onDocumentRevisionChanged'
 > {}

@@ -1,0 +1,94 @@
+import type {TPdfPageImageCommand} from '@contracts/pdfPageDisplayList';
+
+type TImage = ImageBitmap | OffscreenCanvas;
+
+function scratch(width: number, height: number) {
+    const canvas = new OffscreenCanvas(width, height);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+        throw new Error('Could not allocate a PDF image canvas');
+    }
+    return ctx;
+}
+
+function release(image: TImage) {
+    if (image instanceof OffscreenCanvas) {
+        image.width = 0;
+        image.height = 0;
+    }
+}
+
+// Halve each axis independently until the final bilinear sample covers at
+// most two source pixels. A single large reduction loses fine scan strokes.
+function downsample(original: TImage, matrix: DOMMatrix) {
+    const inverse = matrix.inverse();
+    let x = Math.hypot(inverse.a, inverse.b);
+    let y = Math.hypot(inverse.c, inverse.d);
+    let image = original;
+    while ((x > 2 && image.width > 1) || (y > 2 && image.height > 1)) {
+        const w = x > 2 ? Math.ceil(image.width / 2) : image.width;
+        const h = y > 2 ? Math.ceil(image.height / 2) : image.height;
+        const reduced = scratch(w, h);
+        reduced.drawImage(image, 0, 0, w, h);
+        x *= w / image.width;
+        y *= h / image.height;
+        if (image !== original) {
+            release(image);
+        }
+        image = reduced.canvas;
+    }
+    return image;
+}
+
+function shouldSmooth({a, b, c, d}: DOMMatrix) {
+    // The maximum singular value includes shear and non-uniform scaling.
+    const x = a * a + b * b;
+    const y = c * c + d * d;
+    const scale = Math.sqrt((x + y + Math.hypot(x - y, 2 * (a * c + b * d))) / 2);
+    return scale <= Math.fround((globalThis.devicePixelRatio || 1) * (96 / 72));
+}
+
+// Round shared edges in device pixels for axis-aligned tiles, including
+// quarter turns and reflections. Keep arbitrary rotations in image space.
+function draw(ctx: CanvasRenderingContext2D, image: TImage, width: number, height: number, matrix: DOMMatrix) {
+    const {a, b, c, d, e, f} = matrix;
+    if ((b === 0 && c === 0) || (a === 0 && d === 0)) {
+        const left = Math.round(e - height * c);
+        const top = Math.round(f - height * d);
+        const x = Math.abs(Math.round(e + width * a) - left) || 1;
+        const y = Math.abs(Math.round(f + width * b) - top) || 1;
+        ctx.setTransform(Math.sign(a), Math.sign(b), Math.sign(c), Math.sign(d), left, top);
+        ctx.drawImage(image, 0, 0, a === 0 ? y : x, a === 0 ? x : y);
+    } else {
+        ctx.drawImage(image, 0, -height, width, height);
+    }
+}
+
+export function paintPdfPageImage(ctx: CanvasRenderingContext2D, item: TPdfPageImageCommand, bitmap: ImageBitmap) {
+    const {width, height} = item;
+    let source: TImage = bitmap;
+    let reduced: TImage | undefined;
+    ctx.save();
+    try {
+        if (item.mask) {
+            const stencil = scratch(width, height);
+            source = stencil.canvas;
+            stencil.drawImage(bitmap, 0, 0);
+            stencil.globalCompositeOperation = 'source-in';
+            stencil.fillStyle = ctx.fillStyle;
+            stencil.fillRect(0, 0, width, height);
+        }
+        ctx.transform(...item.matrix);
+        ctx.scale(1 / width, -1 / height);
+        const matrix = ctx.getTransform();
+        reduced = downsample(source, matrix);
+        ctx.imageSmoothingEnabled = item.interpolate === true || shouldSmooth(matrix);
+        draw(ctx, reduced, width, height, matrix);
+    } finally {
+        ctx.restore();
+        if (reduced && reduced !== source) {
+            release(reduced);
+        }
+        release(source);
+    }
+}

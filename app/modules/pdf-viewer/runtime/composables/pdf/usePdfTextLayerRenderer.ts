@@ -36,12 +36,8 @@ import {BrowserLogger} from '@app/utils/browserLogger';
 import {measureDevPerf} from '@app/modules/pdf-viewer/engine/devPerf';
 import {logPdfNav} from '@app/modules/pdf-viewer/runtime/logPdfNav';
 import {guardAsync} from '@app/utils/asyncGuard';
-import {
-    createPdfjsStructTreeLayer,
-    createPdfjsTextLayer,
-    type IPdfStructTreeLayer,
-    type IPdfTextLayer,
-} from '@app/services/pdfjs/pdfViewerFacade';
+import {createPdfjsStructTreeLayer, type IPdfStructTreeLayer} from '@app/services/pdfjs/pdfViewerFacade';
+import {createPdfTextLayer, type IPdfTextLayer} from '@app/modules/pdf-viewer/runtime/rendering/createPdfTextLayer';
 import {isEligibleForStructTreeLinkOwnership} from '@app/modules/pdf-viewer/runtime/rendering/usePdfAnnotationLayerRenderer';
 import {PDF_PAGE_SCALE_CSS_VARS} from '@app/modules/pdf-viewer/engine/pdf-page-scale/pdfPageScale';
 import {coalesceMirroredRtlTextContent, createMirroredRtlTextContentTransformStream} from '@pdf-core/pdfjsTextItems';
@@ -1074,7 +1070,7 @@ export const usePdfTextLayerRenderer = (deps: {
                 ? rawTextContentSource.pipeThrough(createMirroredRtlTextContentTransformStream())
                 : coalesceMirroredRtlTextContent(rawTextContentSource);
 
-        const textLayer = createPdfjsTextLayer({
+        const textLayer = createPdfTextLayer({
             textContentSource,
             container: textLayerDiv,
             viewport,

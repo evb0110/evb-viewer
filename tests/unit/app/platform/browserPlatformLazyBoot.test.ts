@@ -298,4 +298,42 @@ describe('browserPlatformApi lazy capability loading', () => {
             pageNumber: 2,
         });
     });
+
+    it('forwards getPdfPageImage lazily and rejects pre-aborted signals without loading file capability', async () => {
+        const samplePixels = new Uint8Array([255, 0, 0, 255]);
+        const getPdfPageImage = vi.fn().mockResolvedValue({pixels: samplePixels});
+        const createFileCapability = vi.fn(() => ({getPdfPageImage}));
+        vi.doMock('@app/platform/browser-api/createBrowserDocumentsFileCapability', () => ({
+            createBrowserCombinedPdfFromPaths: vi.fn(),
+            createBrowserDocumentsFileCapability: createFileCapability,
+        }));
+
+        const {browserPlatformApi} = await import('@app/platform/browserPlatformApi');
+        const docRef = requireDocumentRef('browser://documents/a/image.pdf');
+        const token = requireDocumentRevisionToken('drt1:lazy-image');
+        const request = {pageNumber: 1, resource: 'Im0', width: 1, height: 1};
+
+        const preAborted = new AbortController();
+        preAborted.abort();
+        await expect(
+            browserPlatformApi.documentFiles.getPdfPageImage(docRef, {
+                expectedDocumentRevisionToken: token,
+                request,
+                signal: preAborted.signal,
+            }),
+        ).rejects.toMatchObject({name: 'AbortError'});
+        expect(createFileCapability).not.toHaveBeenCalled();
+
+        await expect(
+            browserPlatformApi.documentFiles.getPdfPageImage(docRef, {
+                expectedDocumentRevisionToken: token,
+                request,
+            }),
+        ).resolves.toEqual({pixels: samplePixels});
+        expect(createFileCapability).toHaveBeenCalledOnce();
+        expect(getPdfPageImage).toHaveBeenCalledWith(docRef, {
+            expectedDocumentRevisionToken: token,
+            request,
+        });
+    });
 });

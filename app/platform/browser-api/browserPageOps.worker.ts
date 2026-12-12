@@ -260,6 +260,7 @@ async function handleRequest(request: TBrowserPageOpsWorkerRequest, observeIdent
         case 'readPageSizes':
         case 'readPageCropStatuses':
         case 'readPageDisplayList':
+        case 'decodePageImage':
         case 'appendAdmission':
         case 'ocrTextVisibility':
         case 'classifyPageImages':
@@ -338,27 +339,29 @@ self.addEventListener('message', async (event: MessageEvent<unknown>) => {
         const identity = createWasmIdentityObserver(request.requireEngineIdentity === true);
         const data = await handleRequest(request, identity.observe);
         engineSha256 = identity.finish(data);
-        if (
-            typeof data === 'object' &&
-            data !== null &&
-            !isBrowserPageOpsWasmFailure(data) &&
-            'data' in data &&
-            data.data instanceof Uint8Array
-        ) {
-            const transferableData = toTransferableUint8Array(data.data);
-            postResponse(
-                {
-                    id: request.id,
-                    type: request.type,
-                    ok: true,
-                    data: {
-                        ...data,
-                        data: transferableData,
+        if (typeof data === 'object' && data !== null && !isBrowserPageOpsWasmFailure(data)) {
+            const bufferKey =
+                'data' in data && data.data instanceof Uint8Array
+                    ? 'data'
+                    : 'pixels' in data && data.pixels instanceof Uint8Array
+                      ? 'pixels'
+                      : null;
+            if (bufferKey !== null) {
+                const transferable = toTransferableUint8Array(Reflect.get(data, bufferKey) as Uint8Array);
+                postResponse(
+                    {
+                        id: request.id,
+                        type: request.type,
+                        ok: true,
+                        data: {
+                            ...data,
+                            [bufferKey]: transferable,
+                        },
                     },
-                },
-                [transferableData.buffer],
-            );
-            return;
+                    [transferable.buffer],
+                );
+                return;
+            }
         }
         postResponse({
             id: request.id,

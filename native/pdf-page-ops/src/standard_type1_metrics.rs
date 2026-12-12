@@ -16,7 +16,7 @@ pub(crate) const COURIER_FONTS: [&[u8]; 4] = [
     b"Courier-BoldOblique",
 ];
 
-pub(super) struct SimpleFontWidths {
+pub(crate) struct SimpleFontWidths {
     first_char: u8,
     /// `None` marks a code whose standard-font glyph has no known advance;
     /// showing it fails instead of guessing.

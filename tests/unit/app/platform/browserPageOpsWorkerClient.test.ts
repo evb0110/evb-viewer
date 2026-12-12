@@ -1037,4 +1037,134 @@ describe('browserPageOpsWorkerClient', () => {
         );
         expect(wholeRead).not.toHaveBeenCalled();
     });
+
+    it('posts decodePageImage source by reference and validates pixels, null, typed failures and malformed payloads', async () => {
+        wasmJobTelemetryRing.clear();
+        FakeWorker.autoRespond = false;
+        const source = new Blob([Uint8Array.of(0x25, 0x50, 0x44, 0x46)]);
+        const imageRequest = {pageNumber: 3, resource: 'Im0', width: 2, height: 2};
+        const pixels = Uint8Array.from({length: 16}, (_, i) => i);
+
+        for (const reply of [{pixels}, {pixels: null}, {status: 'failed', error: {code: 'too-large', message: 'image exceeds budget'}}]) {
+            const pending = runBrowserPageOpsWorkerRequest('decodePageImage', {source, request: imageRequest});
+            await vi.advanceTimersByTimeAsync(0);
+            const worker = FakeWorker.lastInstance!;
+            const posted = worker.postMessageCalls.at(-1)!;
+            expect(posted.transfer).toEqual([]);
+            expect(posted.message).toMatchObject({
+                type: 'decodePageImage',
+                payload: {request: imageRequest},
+            });
+            expect((posted.message as {payload: {source: unknown}}).payload.source).toBeInstanceOf(Blob);
+            worker.dispatchMessage({
+                id: workerRequestId(worker),
+                type: 'decodePageImage',
+                ok: true,
+                data: reply,
+            });
+            await expect(pending).resolves.toEqual(reply);
+        }
+
+        expect(FakeWorker.instances).toHaveLength(1);
+        expect(wasmJobTelemetryRing.snapshot().map((entry) => entry.outcome)).toEqual(['ok', 'ok', 'native-error']);
+
+        for (const malformed of [
+            null,
+            [],
+            {},
+            {pixels: new Uint8Array(0)},
+            {pixels: new Uint8Array(3)},
+            {pixels: 'not-bytes'},
+            {pixels: null, extra: 1},
+        ]) {
+            const pending = runBrowserPageOpsWorkerRequest('decodePageImage', {source, request: imageRequest});
+            await vi.advanceTimersByTimeAsync(0);
+            const worker = FakeWorker.lastInstance!;
+            worker.dispatchMessage({
+                id: workerRequestId(worker),
+                type: 'decodePageImage',
+                ok: true,
+                data: malformed,
+            });
+            await expect(pending).rejects.toThrow('Browser worker returned an invalid result');
+        }
+    });
+
+    it('honors decodePageImage cancellation and worker admission without spawning beyond the pool', async () => {
+        FakeWorker.autoRespond = false;
+        const source = new Blob([Uint8Array.of(1, 2, 3)]);
+        const imageRequest = (pageNumber: number) => ({pageNumber, resource: 'Im0', width: 1, height: 1});
+
+        const preAborted = new AbortController();
+        const preAbortReason = new Error('page changed before decode dispatch');
+        preAborted.abort(preAbortReason);
+        await expect(
+            runBrowserPageOpsWorkerRequest('decodePageImage', {source, request: imageRequest(1)}, {signal: preAborted.signal}),
+        ).rejects.toBe(preAbortReason);
+        expect(FakeWorker.instances).toHaveLength(0);
+
+        const canceledController = new AbortController();
+        const canceled = runBrowserPageOpsWorkerRequest(
+            'decodePageImage',
+            {source, request: imageRequest(1)},
+            {signal: canceledController.signal, admissionPriority: 'interactive'},
+        );
+        const sibling = runBrowserPageOpsWorkerRequest('decodePageImage', {source, request: imageRequest(2)}, {admissionPriority: 'batch'});
+        const queued = runBrowserPageOpsWorkerRequest('decodePageImage', {source, request: imageRequest(3)}, {admissionPriority: 'batch'});
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(FakeWorker.instances).toHaveLength(2);
+        const canceledWorker = FakeWorker.instances[0]!;
+        const siblingWorker = FakeWorker.instances[1]!;
+
+        const cancelReason = new Error('navigation canceled image decode');
+        canceledController.abort(cancelReason);
+        await expect(canceled).rejects.toBe(cancelReason);
+        expect(canceledWorker.terminated).toBe(true);
+        expect(siblingWorker.terminated).toBe(false);
+
+        canceledWorker.dispatchMessage({
+            id: workerRequestId(canceledWorker),
+            type: 'decodePageImage',
+            ok: true,
+            data: {pixels: new Uint8Array([1, 2, 3, 4])},
+        });
+
+        await vi.advanceTimersByTimeAsync(0);
+        expect(FakeWorker.instances).toHaveLength(3);
+        const queuedWorker = FakeWorker.instances[2]!;
+
+        const queuedPixels = new Uint8Array([9, 8, 7, 6]);
+        siblingWorker.dispatchMessage({
+            id: workerRequestId(siblingWorker),
+            type: 'decodePageImage',
+            ok: true,
+            data: {pixels: null},
+        });
+        queuedWorker.dispatchMessage({
+            id: workerRequestId(queuedWorker),
+            type: 'decodePageImage',
+            ok: true,
+            data: {pixels: queuedPixels},
+        });
+
+        await expect(sibling).resolves.toEqual({pixels: null});
+        await expect(queued).resolves.toEqual({pixels: queuedPixels});
+        expect(siblingWorker.terminated).toBe(false);
+        expect(queuedWorker.terminated).toBe(false);
+    });
+
+    it('refuses main-thread fallback for decodePageImage when workers are unavailable so the source is never copied whole', async () => {
+        vi.stubGlobal('Worker', undefined);
+        const wholeRead = vi.fn(() => Promise.reject(new Error('must never read document whole')));
+        const source = Object.assign(new Blob([Uint8Array.of(1, 2, 3, 4)]), {arrayBuffer: wholeRead});
+
+        await expect(
+            runBrowserPageOpsWorkerRequest('decodePageImage', {
+                source,
+                request: {pageNumber: 1, resource: 'Im0', width: 2, height: 2},
+            }),
+        ).rejects.toBeInstanceOf(BrowserPageOpsWorkerUnavailableError);
+        expect(wholeRead).not.toHaveBeenCalled();
+    });
 });

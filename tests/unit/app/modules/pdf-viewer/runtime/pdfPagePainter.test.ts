@@ -1,4 +1,4 @@
-import {beforeEach, describe, expect, it, vi} from 'vitest';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {requireDocumentRevisionToken} from '@contracts/documentRevision';
 import type {TPdfPageDisplayList} from '@contracts/pdfPageDisplayList';
@@ -9,8 +9,9 @@ import {createPdfPagePainter} from '@app/modules/pdf-viewer/runtime/rendering/cr
 import {cast} from '@tests/helpers/cast';
 
 const read = vi.hoisted(() => vi.fn());
+const readImage = vi.hoisted(() => vi.fn());
 vi.mock('@app/utils/platformDocuments', () => ({
-    getDocumentFilesCapability: () => ({getPdfPageDisplayList: read}),
+    getDocumentFilesCapability: () => ({getPdfPageDisplayList: read, getPdfPageImage: readImage}),
 }));
 
 const commands: TPdfPageDisplayList = [
@@ -19,6 +20,7 @@ const commands: TPdfPageDisplayList = [
 ];
 const revision = requireDocumentRevisionToken('revision-1');
 const path = requireDocumentRef('/managed/example.pdf');
+const withImage: TPdfPageDisplayList = [...commands, {op: 'image', resource: 'Fm/Im0', width: 1, height: 1, matrix: [10, 0, 0, 10, 0, 0]}];
 
 function setup() {
     const document = cast<IPdfDocument>({});
@@ -55,6 +57,50 @@ function setup() {
 describe('PDF page painting on a scheduler lease', () => {
     beforeEach(() => {
         read.mockReset().mockResolvedValue({commands});
+        readImage.mockReset();
+    });
+
+    afterEach(() => {
+        vi.unstubAllGlobals();
+    });
+
+    it.each([null, new Uint8Array(3)])(
+        'falls back before painting any paths if the image is unavailable or incomplete (%s)',
+        async (pixels) => {
+            const {paint, page, render, context, options} = setup();
+            read.mockResolvedValueOnce({commands: withImage});
+            readImage.mockResolvedValueOnce({pixels});
+            await paint(page, options).promise;
+            expect(readImage).toHaveBeenCalledWith(path, {
+                expectedDocumentRevisionToken: revision,
+                request: {pageNumber: 1, resource: 'Fm/Im0', width: 1, height: 1},
+                signal: expect.any(AbortSignal),
+            });
+            expect(render).toHaveBeenCalledTimes(1);
+            expect(context.fillRect).not.toHaveBeenCalled();
+        },
+    );
+
+    it('releases a bitmap that finishes converting after cancellation without painting or falling back', async () => {
+        const {paint, page, render, context, options} = setup();
+        read.mockResolvedValueOnce({commands: withImage});
+        readImage.mockResolvedValueOnce({pixels: new Uint8Array([0, 255, 0, 255])});
+        const started = Promise.withResolvers<void>();
+        const bitmap = Promise.withResolvers<{close: () => void}>();
+        const close = vi.fn();
+        vi.stubGlobal('ImageData', class {});
+        vi.stubGlobal('createImageBitmap', () => {
+            started.resolve();
+            return bitmap.promise;
+        });
+        const task = paint(page, options);
+        await started.promise;
+        task.cancel();
+        bitmap.resolve({close});
+        await expect(task.promise).rejects.toMatchObject({name: 'AbortError'});
+        expect(close).toHaveBeenCalledTimes(1);
+        expect(context.fillRect).not.toHaveBeenCalled();
+        expect(render).not.toHaveBeenCalled();
     });
 
     it('replays one display list at the requested device grid, zoom and thumbnail scale for linked views', async () => {

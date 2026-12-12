@@ -59,10 +59,12 @@ import {browserSettingsCapability} from '@app/platform/browser-api/browserSettin
 import {createBrowserStoreStagedArtifact} from '@app/platform/browser/browserStagedArtifact';
 import {nativePdfSemanticScope} from '@contracts/nativePdfSemanticScope';
 import {parseDocumentRef, requireDocumentRef, type TDocumentRef} from '@contracts/documentRef';
+import type {TDocumentRevisionToken} from '@contracts/documentRevision';
 import {createAbortError} from '@contracts/isAbortError';
 import {
     PDF_NATIVE_PAGE_SIZES_EXACT_OPTIONS_SCHEMA,
     PDF_PAGE_DISPLAY_LIST_OPTIONS_SCHEMA,
+    PDF_PAGE_IMAGE_OPTIONS_SCHEMA,
 } from '@contracts/documentsPlatformFeatureNativePageSchemas';
 import {createEpochMs} from '@contracts/timestamps';
 import {isOneOf} from '@contracts/runtimeGuards';
@@ -223,6 +225,53 @@ export function createBrowserDocumentsFileCapability(
             await cleanupTransientOpenRefs(refs);
             throw error;
         }
+    }
+
+    async function runRevisionFencedPageRead<
+        TSchema extends v.GenericSchema<unknown, {expectedDocumentRevisionToken: TDocumentRevisionToken}>,
+        TWorkerResult,
+    >(
+        path: TDocumentRef,
+        options: (v.InferOutput<TSchema> & {signal?: AbortSignal}) | undefined,
+        schema: TSchema,
+        run: (
+            source: Blob,
+            parsedOptions: v.InferOutput<TSchema>,
+            signal: AbortSignal | undefined,
+        ) => Promise<TWorkerResult | IBrowserPageOpsWasmFailure>,
+    ): Promise<TWorkerResult> {
+        const signal = options?.signal;
+        if (signal?.aborted) {
+            throw abortErrorFromSignal(signal);
+        }
+        const parsedOptions = v.parse(schema, options, {abortEarly: true});
+        const {
+            blob: source,
+            token,
+            byteRevision,
+            instance,
+        } = await browserDocumentStore.readableRevision(path, {
+            token: parsedOptions.expectedDocumentRevisionToken,
+        });
+        if (signal?.aborted) {
+            throw abortErrorFromSignal(signal);
+        }
+        const result = await run(source, parsedOptions, signal);
+        if (signal?.aborted) {
+            throw abortErrorFromSignal(signal);
+        }
+        if (isBrowserPageOpsWasmFailure(result)) {
+            throw new Error(result.error.message);
+        }
+        await browserDocumentStore.assertDocumentRevisionCurrent(path, token, {
+            strict: true,
+            expectedInstance: instance,
+            ...(byteRevision === undefined ? {} : {expectedByteRevision: byteRevision}),
+        });
+        if (signal?.aborted) {
+            throw abortErrorFromSignal(signal);
+        }
+        return result;
     }
 
     return {
@@ -524,45 +573,34 @@ export function createBrowserDocumentsFileCapability(
             };
         },
         async getPdfPageDisplayList(path, options) {
-            const signal = options?.signal;
-            if (signal?.aborted) {
-                throw abortErrorFromSignal(signal);
-            }
-            const parsedOptions = v.parse(PDF_PAGE_DISPLAY_LIST_OPTIONS_SCHEMA, options, {abortEarly: true});
-            const {
-                blob: source,
-                token,
-                byteRevision,
-                instance,
-            } = await browserDocumentStore.readableRevision(path, {
-                token: parsedOptions.expectedDocumentRevisionToken,
-            });
-            if (signal?.aborted) {
-                throw abortErrorFromSignal(signal);
-            }
-            const result = await runBrowserPageOpsWorkerRequest(
-                'readPageDisplayList',
-                {source, pageNumber: parsedOptions.pageNumber},
-                {
-                    requireWorker: true,
-                    ...(signal ? {signal} : {}),
-                },
+            const result = await runRevisionFencedPageRead(
+                path,
+                options,
+                PDF_PAGE_DISPLAY_LIST_OPTIONS_SCHEMA,
+                (source, parsedOptions, signal) =>
+                    runBrowserPageOpsWorkerRequest(
+                        'readPageDisplayList',
+                        {source, pageNumber: parsedOptions.pageNumber},
+                        {
+                            requireWorker: true,
+                            ...(signal ? {signal} : {}),
+                        },
+                    ),
             );
-            if (signal?.aborted) {
-                throw abortErrorFromSignal(signal);
-            }
-            if (isBrowserPageOpsWasmFailure(result)) {
-                throw new Error(result.error.message);
-            }
-            await browserDocumentStore.assertDocumentRevisionCurrent(path, token, {
-                strict: true,
-                expectedInstance: instance,
-                ...(byteRevision === undefined ? {} : {expectedByteRevision: byteRevision}),
-            });
-            if (signal?.aborted) {
-                throw abortErrorFromSignal(signal);
-            }
             return {commands: result.commands};
+        },
+        async getPdfPageImage(path, options) {
+            const result = await runRevisionFencedPageRead(path, options, PDF_PAGE_IMAGE_OPTIONS_SCHEMA, (source, parsedOptions, signal) =>
+                runBrowserPageOpsWorkerRequest(
+                    'decodePageImage',
+                    {source, request: parsedOptions.request},
+                    {
+                        requireWorker: true,
+                        ...(signal ? {signal} : {}),
+                    },
+                ),
+            );
+            return {pixels: result.pixels};
         },
         getDocumentRevision(path) {
             return browserDocumentStore.getDocumentRevision(path);

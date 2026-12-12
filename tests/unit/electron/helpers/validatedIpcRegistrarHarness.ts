@@ -160,6 +160,18 @@ const schemaArgsExamples: Readonly<Record<string, unknown[]>> = {
             pageNumber: 1,
         },
     ],
+    'pdf:pageImage': [
+        '/tmp/fixture.pdf',
+        {
+            expectedDocumentRevisionToken: 'drt1:fixture',
+            request: {
+                pageNumber: 1,
+                resource: 'Im0',
+                width: 4,
+                height: 4,
+            },
+        },
+    ],
     'file:readText': ['/tmp/fixture.pdf'],
     'document:revision:get': ['/tmp/fixture.pdf'],
     'dialog:savePdfDialog': ['fixture.pdf'],

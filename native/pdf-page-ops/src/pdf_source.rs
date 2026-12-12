@@ -9,6 +9,10 @@ use super::*;
 use lopdf::xref::{Xref, XrefType};
 use std::{io, rc::Rc};
 
+mod viewer;
+
+pub(crate) use viewer::{load_viewer_page_source, viewer_page_needs_appearance};
+
 /// The largest object, cross-reference section or object stream read whole.
 const MAX_OBJECT_BYTES: usize = MAX_DECOMPRESSED_PDF_STREAM_BYTES;
 /// The most values one object's arrays and dictionaries hold, which bounds

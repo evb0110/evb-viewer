@@ -250,6 +250,13 @@ abi! {
         // FILE_REQUEST_HEADER over source 0, one page number, no tail.
         // The reply is a display list in PDF user coordinates or JSON null.
         OP_READ_PAGE_DISPLAY_LIST = 52 => "readPageDisplayList";
+        // FILE_REQUEST_HEADER over source 0 with JSON `{pageNumber, resource, maxPixels?}`
+        // in `tail`, `after_page` zero and no page list:
+        // resolves `resource` strictly within `pageNumber`'s `/Resources /XObject`
+        // scope, decodes once using range-read image decoders, and streams bounded
+        // top-down straight-alpha RGBA8888 rows to the host sink. Answers
+        // WRITTEN_HEADER followed by discriminated JSON (`decoded | unsupported`).
+        OP_DECODE_PAGE_IMAGE_FILE = 53 => "decodePageImageFile";
     }
     layouts {
         REQUEST_HEADER: RequestHeader {

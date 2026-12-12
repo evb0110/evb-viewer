@@ -110,6 +110,7 @@ export const PLATFORM_FEATURE_TRANSPORTS = defineTransports({
         getPdfOpeningGeometry: long('pdf:openingGeometry'),
         getPdfNativePageSizes: long('pdf:nativePageSizes'),
         getPdfPageDisplayList: long('pdf:pageDisplayList'),
+        getPdfPageImage: long('pdf:pageImage'),
         getDocumentRevision: 'document:revision:get',
         savePdfAs: 'dialog:savePdfAs',
         savePdfDialog: 'dialog:savePdfDialog',

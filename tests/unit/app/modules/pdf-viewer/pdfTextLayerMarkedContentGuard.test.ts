@@ -1,18 +1,10 @@
 // @vitest-environment happy-dom
 
 import {afterEach, describe, expect, it, vi} from 'vitest';
-import {createPdfjsTextLayer} from '@app/services/pdfjs/pdfViewerFacade';
+import {createPdfTextLayer} from '@app/modules/pdf-viewer/runtime/rendering/createPdfTextLayer';
 
-/**
- * A scanned or otherwise malformed PDF can stream more `endMarkedContent`
- * operators than it opened. Stock pdf.js walks `parentNode` for each one, so an
- * unbalanced run climbs out of the text layer, past the document, and lands on
- * `null`; the next `beginMarkedContent` then throws inside the reader pump,
- * where the throw surfaced only as an unhandled rejection and left the page's
- * text layer promise pending forever. The EVB fork stops the climb at the
- * layer's own root and routes any remaining pump error into the render
- * promise. This pins the behavior in both generated builds.
- */
+// Surplus EMC operators must never allow spans to escape this page's text
+// layer or leave its render promise pending.
 const FONT_NAME = 'g_d0_f1';
 
 const TEXT_CONTENT_STYLES = {
@@ -75,7 +67,7 @@ function stubCanvasMeasurement() {
     );
 }
 
-describe('pdfjs text layer marked content guard', () => {
+describe('PDF text layer marked content guard', () => {
     afterEach(() => {
         vi.restoreAllMocks();
         document.body.innerHTML = '';
@@ -86,7 +78,7 @@ describe('pdfjs text layer marked content guard', () => {
         const container = document.createElement('div');
         document.body.append(container);
 
-        const textLayer = createPdfjsTextLayer({
+        const textLayer = createPdfTextLayer({
             container,
             textContentSource: {
                 items: [
@@ -112,7 +104,7 @@ describe('pdfjs text layer marked content guard', () => {
         const container = document.createElement('div');
         document.body.append(container);
 
-        const textLayer = createPdfjsTextLayer({
+        const textLayer = createPdfTextLayer({
             container,
             textContentSource: {
                 items: [{str: 'unreadable'}],

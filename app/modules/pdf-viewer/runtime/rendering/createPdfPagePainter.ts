@@ -93,6 +93,36 @@ export function createPdfPagePainter(readSource: () => IPdfPaintSource): TPdfPag
             }
         }
 
+        // Decode all resources before touching the visible canvas. The page
+        // remains eligible for a single fallback if any codec declines.
+        async function prepareImages(commands: TPdfPageDisplayList, images: Map<string, ImageBitmap>) {
+            for (const item of commands) {
+                if (item.op !== 'image' || images.has(item.resource)) {
+                    continue;
+                }
+                const {resource, width, height} = item;
+                const {pixels} = await awaitWithAbort(
+                    getDocumentFilesCapability().getPdfPageImage(path, {
+                        expectedDocumentRevisionToken: revision,
+                        request: {pageNumber, resource, width, height},
+                        signal,
+                    }),
+                    signal,
+                );
+                signal.throwIfAborted();
+                if (!pixels || pixels.byteLength !== width * height * 4 || !(pixels.buffer instanceof ArrayBuffer) || !isCurrent()) {
+                    return false;
+                }
+                const rgba = new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+                // This conversion cannot be cancelled. Take ownership before
+                // checking cancellation so the bitmap is also closed on abort.
+                const bitmap = await createImageBitmap(new ImageData(rgba, width, height));
+                images.set(resource, bitmap);
+                signal.throwIfAborted();
+            }
+            return true;
+        }
+
         async function run(canvas: CanvasRenderingContext2D) {
             const commands = await readCommands();
             signal.throwIfAborted();
@@ -107,13 +137,28 @@ export function createPdfPagePainter(readSource: () => IPdfPaintSource): TPdfPag
                         await awaitWithAbort(new Promise<void>((resume) => onContinue!(resume)), signal);
                         signal.throwIfAborted();
                     }
-                    if (isCurrent()) {
-                        paintPdfDisplayList(canvas, commands, options.viewport.transform, options.transform);
-                        return;
+                    const images = new Map<string, ImageBitmap>();
+                    try {
+                        if (isCurrent() && (await prepareImages(commands, images)) && isCurrent()) {
+                            signal.throwIfAborted();
+                            paintPdfDisplayList(canvas, commands, options.viewport.transform, options.transform, images);
+                            return;
+                        }
+                    } catch (error) {
+                        if (signal.aborted || isAbortError(error)) {
+                            throw error;
+                        }
+                        // Unsupported browser canvas resources and temporary
+                        // image worker failures may succeed on a later paint.
+                    } finally {
+                        for (const image of images.values()) {
+                            image.close();
+                        }
                     }
                 }
             }
 
+            signal.throwIfAborted();
             // An in-place save can move the working copy ahead of this view.
             // Its leased page still represents exactly the bytes on screen.
             fallback = page.render(options);

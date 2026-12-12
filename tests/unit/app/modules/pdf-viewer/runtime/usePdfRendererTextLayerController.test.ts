@@ -22,53 +22,8 @@ const pdfjsStructure = vi.hoisted(() => ({
     renderStructElement: false,
 }));
 
-// PDF.js layers need a real worker and font metrics; these stand-ins mount
-// each text item as a span and hold the optional structure tree until the
-// test releases it.
+// Hold structure tree delivery until released while rendering the actual text layer.
 vi.mock('@app/services/pdfjs/pdfViewerFacade', () => ({
-    createPdfjsTextLayer: (options: {
-        textContentSource: {items: Array<{str: string; dir?: string; transform?: readonly number[]}>} | ReadableStream;
-        container: HTMLElement;
-    }) => {
-        const textDivs: HTMLElement[] = [];
-        const textContentItemsStr: string[] = [];
-        return {
-            textDivs,
-            textContentItemsStr,
-            async render() {
-                const appendItems = (items: Array<{str: string; dir?: string; transform?: readonly number[]}>) => {
-                    for (const item of items) {
-                        textContentItemsStr.push(item.str);
-                        const span = document.createElement('span');
-                        span.textContent = item.str;
-                        if (item.dir) {
-                            span.dir = item.dir;
-                        }
-                        if (item.transform) {
-                            const [a = 1, b = 0, c = 0, d = 1] = item.transform;
-                            span.style.setProperty('--scale-x', a * d - b * c < 0 ? '-1' : '1');
-                        }
-                        textDivs.push(span);
-                        options.container.append(span);
-                    }
-                };
-                if (options.textContentSource instanceof ReadableStream) {
-                    const reader = options.textContentSource.getReader();
-                    for (;;) {
-                        const {value, done} = await reader.read();
-                        if (done) {
-                            break;
-                        }
-                        appendItems(value.items);
-                    }
-                } else {
-                    appendItems(options.textContentSource.items);
-                }
-            },
-            update() {},
-            cancel() {},
-        };
-    },
     createPdfjsStructTreeLayer: async (options: {page: {pageNumber: number}}) => {
         let resolve!: () => void;
         const promise = new Promise<void>((done) => {
@@ -98,7 +53,7 @@ const STAGE_FAILURE_RECEIPT = cast<FailureReceipt>({errorId: 'text-layer-receipt
 
 function createPage(text: string, withStructure = false, pageNumber = 1) {
     const getTextContent = vi.fn(async () => ({
-        items: [{str: text}],
+        items: [{str: text, dir: 'ltr', transform: [12, 0, 0, 12, 0, 20], width: text.length * 6, height: 12, hasEOL: false}],
         styles: {},
     }));
     return cast<IPdfPage>({
@@ -387,7 +342,8 @@ describe('usePdfRendererTextLayerController', () => {
             expect(spans).toHaveLength(1);
             expect(spans[0]!.textContent).toBe('ܕܣ̈ܐ');
             expect(spans[0]!.dir).toBe('rtl');
-            expect(spans[0]!.style.getPropertyValue('--scale-x')).toBe('1');
+            // The viewer stylesheet defaults --scale-x to 1 when no stretch is required.
+            expect(spans[0]!.style.getPropertyValue('--scale-x') || '1').toBe('1');
         } finally {
             harness.dispose();
         }

@@ -491,6 +491,8 @@ describe('browser page-ops WASM fast path', () => {
         addPage(red, 'unknown');
         addPage(red, '@ 0 0 30 100 re f');
         addPage('q 2 0 0 2 10 5 cm', red + ' Q');
+        addPage(red).node.set(PDFName.of('Annots'), context.obj([]));
+        addPage(red).node.set(PDFName.of('Annots'), context.register(context.obj([])));
         const source = rangeBlob(await document.save());
         const wasm = await loadRangeWasmRunner();
         const read = (pageNumber: number) => wasm.run('readPageDisplayList', {source, pageNumber});
@@ -506,8 +508,87 @@ describe('browser page-ops WASM fast path', () => {
             await expect(read(pageNumber)).resolves.toEqual({commands: null});
         }
         await expect(read(7)).resolves.toEqual(painted([34, 45, 200, 60]));
+        await expect(read(8)).resolves.toEqual(painted([12, 20, 100, 30]));
+        await expect(read(9)).resolves.toEqual(painted([12, 20, 100, 30]));
         expect(source.log.wholeReads).toBe(0);
         expect(source.log.slices.length).toBeGreaterThan(0);
+    });
+
+    it('reuses glyph outlines and advances over invisible text and TJ adjustments', async () => {
+        const document = await PDFDocument.create();
+        const {context} = document;
+        const font = context.register(context.obj({Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica'}));
+        const page = document.addPage([200, 100]);
+        page.node.set(PDFName.of('Resources'), context.obj({Font: {F1: font}}));
+        page.node.set(
+            PDFName.of('Contents'),
+            context.register(context.flateStream('BT /F1 10 Tf 1 0 0 1 12 30 Tm [(AA) 120 (A)] TJ 3 Tr (A) Tj 0 Tr (A) Tj ET')),
+        );
+        const source = rangeBlob(await document.save());
+        const wasm = await loadRangeWasmRunner();
+        const result = await wasm.run('readPageDisplayList', {source, pageNumber: 1});
+        if (!result || !('commands' in result) || !result.commands) {
+            throw new Error('Expected a complete glyph display list');
+        }
+        expect(result.commands.filter((entry) => entry.op === 'defineGlyph')).toHaveLength(1);
+        const draws = result.commands.filter((entry) => entry.op === 'drawGlyph');
+        expect(draws.map((entry) => entry.index)).toEqual([0, 0, 0, 0]);
+        expect(draws.map((entry) => entry.matrix.slice(4))).toEqual([12, 18.67, 24.14, 37.48].map((x) => [expect.closeTo(x, 4), 30]));
+        expect(source.log.wholeReads).toBe(0);
+    });
+
+    it('binds an image to the correct Form resource dictionary and refuses unbalanced or recursive Forms', async () => {
+        const document = await PDFDocument.create();
+        const {context} = document;
+        const image = (values: number[]) =>
+            context.register(
+                context.flateStream(new Uint8Array(values), {
+                    Type: 'XObject',
+                    Subtype: 'Image',
+                    Width: 1,
+                    Height: 1,
+                    ColorSpace: 'DeviceRGB',
+                    BitsPerComponent: 8,
+                }),
+            );
+        const outer = image([255, 0, 0]);
+        const inner = image([0, 255, 0]);
+        for (const program of ['/Im0 Do', 'Q', '/Fm Do']) {
+            const page = document.addPage([200, 100]);
+            const form = context.nextRef();
+            context.assign(
+                form,
+                context.flateStream(program, {
+                    Type: 'XObject',
+                    Subtype: 'Form',
+                    BBox: [0, 0, 1, 1],
+                    Matrix: [3, 0, 0, 4, 10, 5],
+                    Resources: {XObject: {Im0: inner, ...(program === '/Fm Do' ? {Fm: form} : {})}},
+                }),
+            );
+            page.node.set(PDFName.of('Resources'), context.obj({XObject: {Im0: outer, Fm: form}}));
+            page.node.set(PDFName.of('Contents'), context.register(context.flateStream('/Im0 Do /Fm Do /Im0 Do')));
+        }
+        const source = rangeBlob(await document.save());
+        const wasm = await loadRangeWasmRunner();
+        const read = (pageNumber: number) => wasm.run('readPageDisplayList', {source, pageNumber});
+        const result = await read(1);
+        if (!result || !('commands' in result) || !result.commands) {
+            throw new Error('Expected a complete Form display list');
+        }
+        expect(result.commands.map((entry) => entry.op)).toEqual(['image', 'save', 'paint', 'image', 'restore', 'image']);
+        expect(result.commands.filter((entry) => entry.op === 'image')).toMatchObject([
+            {resource: 'Im0', matrix: [1, 0, 0, 1, 0, 0]},
+            {resource: 'Fm/Im0', matrix: [3, 0, 0, 4, 10, 5]},
+            {resource: 'Im0', matrix: [1, 0, 0, 1, 0, 0]},
+        ]);
+        const decode = (resource: string) => wasm.run('decodePageImage', {source, request: {resource, pageNumber: 1, width: 1, height: 1}});
+        await expect(decode('Im0')).resolves.toEqual({pixels: new Uint8Array([255, 0, 0, 255])});
+        await expect(decode('Fm/Im0')).resolves.toEqual({pixels: new Uint8Array([0, 255, 0, 255])});
+        await expect(decode('Fm/Fm/Im0')).resolves.toEqual({pixels: null});
+        await expect(read(2)).resolves.toEqual({commands: null});
+        await expect(read(3)).resolves.toEqual({commands: null});
+        expect(source.log.wholeReads).toBe(0);
     });
 
     it.each(['rotate', 'crop', 'removeCrop'] as const)('preserves the signed historical revision for browser %s', async (operation) => {

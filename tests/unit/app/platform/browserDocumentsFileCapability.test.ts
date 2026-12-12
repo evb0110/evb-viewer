@@ -2184,8 +2184,10 @@ it('reads PDF page display lists through the page-ops worker with revision fenci
 
     // Active signals are forwarded to the worker request and abort in-flight reads.
     const inFlightController = new AbortController();
+    const workerStarted = Promise.withResolvers<void>();
     browserAnnotationParseMock.run.mockImplementationOnce((_type: string, _payload: unknown, options: {signal?: AbortSignal}) => {
         expect(options).toEqual({requireWorker: true, signal: inFlightController.signal});
+        workerStarted.resolve();
         return new Promise((_resolve, reject) => {
             inFlightController.signal.addEventListener(
                 'abort',
@@ -2199,6 +2201,148 @@ it('reads PDF page display lists through the page-ops worker with revision fenci
         pageNumber: 1,
         signal: inFlightController.signal,
     });
+    await workerStarted.promise;
+    inFlightController.abort();
+    await expect(pending).rejects.toMatchObject({name: 'AbortError'});
+});
+
+it('decodes PDF page images through the page-ops worker with revision fencing and AbortSignal cancellation', async () => {
+    const {capability, browserDocumentStore} = await loadBrowserDocumentsFileCapability();
+    const workingRef = await browserDocumentStore.createStoredDocument('page-image.pdf', await createPdfBytes([612, 792]), {
+        ...PDF_SOURCE_OPTIONS,
+        kind: 'working',
+    });
+    const revision = await browserDocumentStore.getDocumentRevision(workingRef);
+    const sampleRequest = {
+        pageNumber: 2,
+        resource: 'Im0',
+        width: 2,
+        height: 2,
+    };
+    const samplePixels = new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]);
+
+    browserAnnotationParseMock.run.mockResolvedValueOnce({pixels: samplePixels}).mockResolvedValueOnce({pixels: null});
+
+    await expect(
+        capability.getPdfPageImage(workingRef, {
+            expectedDocumentRevisionToken: revision.token,
+            request: sampleRequest,
+        }),
+    ).resolves.toEqual({pixels: samplePixels});
+    expect(browserAnnotationParseMock.run).toHaveBeenCalledWith(
+        'decodePageImage',
+        {source: expect.any(Blob), request: sampleRequest},
+        {requireWorker: true},
+    );
+
+    await expect(
+        capability.getPdfPageImage(workingRef, {
+            expectedDocumentRevisionToken: revision.token,
+            request: {...sampleRequest, resource: 'Im1'},
+        }),
+    ).resolves.toEqual({pixels: null});
+
+    // Invalid options are rejected before calling the worker.
+    browserAnnotationParseMock.run.mockClear();
+    await expect(
+        capability.getPdfPageImage(workingRef, {
+            expectedDocumentRevisionToken: revision.token,
+            request: {...sampleRequest, pageNumber: 0},
+        }),
+    ).rejects.toThrow();
+    await expect(
+        capability.getPdfPageImage(workingRef, {
+            expectedDocumentRevisionToken: revision.token,
+            request: {...sampleRequest, resource: ''},
+        }),
+    ).rejects.toThrow();
+    await expect(
+        capability.getPdfPageImage(workingRef, {
+            expectedDocumentRevisionToken: revision.token,
+            request: {...sampleRequest, width: 8192, height: 4096},
+        }),
+    ).rejects.toThrow();
+    await expect(
+        capability.getPdfPageImage(workingRef, {
+            expectedDocumentRevisionToken: '' as ReturnType<typeof requireDocumentRevisionToken>,
+            request: sampleRequest,
+        }),
+    ).rejects.toThrow();
+    expect(browserAnnotationParseMock.run).not.toHaveBeenCalled();
+
+    // Stale revision token before read is rejected.
+    await expect(
+        capability.getPdfPageImage(workingRef, {
+            expectedDocumentRevisionToken: requireDocumentRevisionToken('rev-stale-page-image'),
+            request: sampleRequest,
+        }),
+    ).rejects.toThrow();
+    expect(browserAnnotationParseMock.run).not.toHaveBeenCalled();
+
+    // An edit + undo that restores the same revision token while decodePageImage is in flight
+    // advances byteRevision and must be rejected as stale.
+    browserAnnotationParseMock.run.mockImplementationOnce(async () => {
+        await browserDocumentStore.write(workingRef, await createPdfBytes([300, 400]), {expectedDocumentRevisionToken: revision.token});
+        const editedRev = await browserDocumentStore.getDocumentRevision(workingRef);
+        await browserDocumentStore.restoreRevision(workingRef, revision.token, editedRev.token);
+        return {pixels: samplePixels};
+    });
+    await expect(
+        capability.getPdfPageImage(workingRef, {
+            expectedDocumentRevisionToken: revision.token,
+            request: sampleRequest,
+        }),
+    ).rejects.toThrow();
+
+    // Structured WASM failures propagate cleanly so callers can fall back.
+    const currentRev = await browserDocumentStore.getDocumentRevision(workingRef);
+    browserAnnotationParseMock.run.mockResolvedValueOnce({
+        status: 'failed',
+        error: {
+            code: 'needs-password',
+            message: 'PDF is encrypted',
+        },
+    });
+    await expect(
+        capability.getPdfPageImage(workingRef, {
+            expectedDocumentRevisionToken: currentRev.token,
+            request: sampleRequest,
+        }),
+    ).rejects.toThrow('PDF is encrypted');
+
+    // Already-aborted signals reject with AbortError before touching the worker.
+    browserAnnotationParseMock.run.mockClear();
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(
+        capability.getPdfPageImage(workingRef, {
+            expectedDocumentRevisionToken: currentRev.token,
+            request: sampleRequest,
+            signal: preAborted.signal,
+        }),
+    ).rejects.toMatchObject({name: 'AbortError'});
+    expect(browserAnnotationParseMock.run).not.toHaveBeenCalled();
+
+    // Active signals are forwarded to the worker request and abort in-flight reads.
+    const inFlightController = new AbortController();
+    const workerStarted = Promise.withResolvers<void>();
+    browserAnnotationParseMock.run.mockImplementationOnce((_type: string, _payload: unknown, options: {signal?: AbortSignal}) => {
+        expect(options).toEqual({requireWorker: true, signal: inFlightController.signal});
+        workerStarted.resolve();
+        return new Promise((_resolve, reject) => {
+            inFlightController.signal.addEventListener(
+                'abort',
+                () => reject(inFlightController.signal.reason instanceof Error ? inFlightController.signal.reason : new Error('aborted')),
+                {once: true},
+            );
+        });
+    });
+    const pending = capability.getPdfPageImage(workingRef, {
+        expectedDocumentRevisionToken: currentRev.token,
+        request: sampleRequest,
+        signal: inFlightController.signal,
+    });
+    await workerStarted.promise;
     inFlightController.abort();
     await expect(pending).rejects.toMatchObject({name: 'AbortError'});
 });

@@ -1,11 +1,12 @@
 import type {TPdfPageDisplayList} from '@contracts/pdfPageDisplayList';
 
+import {paintPdfPageImage} from '@app/modules/pdf-viewer/runtime/rendering/paintPdfPageImage';
+
 type TPath = Extract<TPdfPageDisplayList[number], {op: 'paint'}>['path'];
 
-function trace(ctx: CanvasRenderingContext2D, path: TPath) {
+function trace(ctx: CanvasPath, path: TPath) {
     const c = path.coords;
     let offset = 0;
-    ctx.beginPath();
     for (const verb of path.ops) {
         switch (verb) {
             case 0:
@@ -22,6 +23,9 @@ function trace(ctx: CanvasRenderingContext2D, path: TPath) {
                 break;
             case 4:
                 ctx.closePath();
+                break;
+            case 5:
+                ctx.quadraticCurveTo(c[offset++]!, c[offset++]!, c[offset++]!, c[offset++]!);
                 break;
         }
     }
@@ -67,8 +71,10 @@ export function paintPdfDisplayList(
     commands: TPdfPageDisplayList,
     viewport: readonly number[],
     device?: readonly number[],
+    images?: ReadonlyMap<string, ImageBitmap>,
 ) {
     const saved: number[] = [];
+    const glyphs: Path2D[] = [];
     let width = 1;
     ctx.save();
     try {
@@ -81,6 +87,29 @@ export function paintPdfDisplayList(
         transform(ctx, viewport);
         for (const item of commands) {
             switch (item.op) {
+                case 'image': {
+                    const image = images?.get(item.resource);
+                    if (!image) {
+                        throw new Error('Missing decoded page image');
+                    }
+                    paintPdfPageImage(ctx, item, image);
+                    break;
+                }
+                case 'defineGlyph': {
+                    const glyph = new Path2D();
+                    trace(glyph, item.path);
+                    glyphs.push(glyph);
+                    break;
+                }
+                case 'drawGlyph':
+                    ctx.save();
+                    try {
+                        transform(ctx, item.matrix);
+                        ctx.fill(glyphs[item.index]!);
+                    } finally {
+                        ctx.restore();
+                    }
+                    break;
                 case 'save':
                     ctx.save();
                     saved.push(width);
@@ -112,6 +141,7 @@ export function paintPdfDisplayList(
                     ctx.lineDashOffset = item.phase;
                     break;
                 case 'paint':
+                    ctx.beginPath();
                     trace(ctx, item.path);
                     if (item.fill) {
                         ctx.fill(item.fill);
@@ -121,6 +151,7 @@ export function paintPdfDisplayList(
                     }
                     if (item.clip) {
                         if (item.stroke) {
+                            ctx.beginPath();
                             trace(ctx, item.path);
                         }
                         ctx.clip(item.clip);

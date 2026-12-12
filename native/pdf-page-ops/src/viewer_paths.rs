@@ -2,6 +2,10 @@
 //! partial display list. The page reader checks resources and annotations
 //! before compilation. The canvas applies its own viewport at replay time.
 
+mod fonts;
+mod page;
+pub(crate) use page::compile_page;
+
 use lopdf::{content::Operation, Object};
 use serde::Serialize;
 use std::rc::Rc;
@@ -32,6 +36,8 @@ pub const PATH_OP_CURVE_TO: u8 = 2;
 pub const PATH_OP_RECT: u8 = 3;
 /// Path verb: `ctx.closePath()` (consumes 0 coordinates).
 pub const PATH_OP_CLOSE: u8 = 4;
+/// Unscaled TrueType quadratic curves, control point then endpoint.
+pub const PATH_OP_QUAD_TO: u8 = 5;
 
 /// Winding rule for path fills and clips, matching Canvas2D `CanvasFillRule`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -61,7 +67,7 @@ pub enum LineJoin {
 
 /// Compact path geometry in root PDF user coordinates.
 ///
-/// Each entry in `ops` is one of [`PATH_OP_MOVE_TO`]..=[`PATH_OP_CLOSE`] and
+/// Each entry in `ops` is one of [`PATH_OP_MOVE_TO`]..=[`PATH_OP_QUAD_TO`] and
 /// consumes a fixed number of `f64` values from `coords` in order.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct PathData {
@@ -73,24 +79,57 @@ pub struct PathData {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum DrawCommand {
+    Image {
+        resource: String,
+        width: u32,
+        height: u32,
+        matrix: [f64; 6],
+        #[serde(skip_serializing_if = "is_false")]
+        interpolate: bool,
+        #[serde(skip_serializing_if = "is_false")]
+        mask: bool,
+    },
+    /// The definition's zero-based index is shared by all uses on this page.
+    DefineGlyph {
+        path: PathData,
+    },
+    DrawGlyph {
+        index: usize,
+        matrix: [f64; 6],
+    },
     /// Push Canvas2D state (`ctx.save()`), emitted lazily only to scope clips.
     Save,
     /// Pop Canvas2D state (`ctx.restore()`), paired 1:1 with `Save`.
     Restore,
     /// Set non-stroking (fill) sRGB color `[r, g, b]` in `0..=255`.
-    SetFillColor { rgb: [u8; 3] },
+    SetFillColor {
+        rgb: [u8; 3],
+    },
     /// Set stroking sRGB color `[r, g, b]` in `0..=255`.
-    SetStrokeColor { rgb: [u8; 3] },
+    SetStrokeColor {
+        rgb: [u8; 3],
+    },
     /// Set stroke width in stroke-local PDF user units (`0.0` = 1-device-pixel hairline).
-    SetLineWidth { width: f64 },
+    SetLineWidth {
+        width: f64,
+    },
     /// Set stroke line cap style.
-    SetLineCap { cap: LineCap },
+    SetLineCap {
+        cap: LineCap,
+    },
     /// Set stroke line join style.
-    SetLineJoin { join: LineJoin },
+    SetLineJoin {
+        join: LineJoin,
+    },
     /// Set stroke miter limit (strictly `> 0.0`).
-    SetMiterLimit { limit: f64 },
+    SetMiterLimit {
+        limit: f64,
+    },
     /// Set stroke dash pattern and phase.
-    SetLineDash { array: Vec<f64>, phase: f64 },
+    SetLineDash {
+        array: Vec<f64>,
+        phase: f64,
+    },
     /// Construct `path` in root PDF user coordinates and execute in strict PDF order:
     /// 1. `fill` (if `Some`), 2. `stroke` (if `true`, using `stroke_matrix` if `Some`),
     /// 3. `clip` (if `Some`).
@@ -208,6 +247,7 @@ impl Matrix2D {
 
 #[derive(Clone, Debug)]
 struct GraphicsState {
+    text: page::TextState,
     ctm: Matrix2D,
     fill_color_space: DeviceColorSpace,
     stroke_color_space: DeviceColorSpace,
@@ -224,6 +264,7 @@ struct GraphicsState {
 impl GraphicsState {
     fn new(empty_dash: &Rc<[f64]>) -> Self {
         Self {
+            text: page::TextState::default(),
             ctm: Matrix2D::IDENTITY,
             fill_color_space: DeviceColorSpace::Gray,
             stroke_color_space: DeviceColorSpace::Gray,
@@ -920,6 +961,7 @@ impl Compiler {
     }
 }
 
+#[cfg(test)]
 /// Compiles a vector-path-only PDF content stream into a compact Canvas2D
 /// display list in root PDF user coordinates.
 pub fn compile_paths(operations: &[Operation]) -> Result<Vec<DrawCommand>, &'static str> {

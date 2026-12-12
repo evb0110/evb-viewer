@@ -16,6 +16,7 @@ import {
 } from '@contracts/desktopPdfPageOps';
 import {PDF_NATIVE_TEXT_BOX_APPEARANCE_LIMITS} from '@contracts/nativePdfTextBoxAppearance';
 import {PDF_PAGE_DISPLAY_LIST_SCHEMA} from '@contracts/pdfPageDisplayList';
+import {PDF_PAGE_IMAGE_MAX_PIXELS, PDF_PAGE_IMAGE_REQUEST_SCHEMA, type TPdfPageImageRequest} from '@contracts/pdfPageImage';
 import {readWasmLinearMemorySample} from '@contracts/wasmLinearMemory';
 import {NATIVE_ERROR_CODES} from '@contracts/nativeErrors';
 import {
@@ -59,6 +60,8 @@ const PAGE_OPS_OP48_BYTES_PER_PIXEL = 9;
 const PAGE_OPS_OP48_DEFAULT_MAX_PIXELS = 160_000_000;
 const PAGE_OPS_OP48_DEFAULT_MAX_MEMORY_BYTES = 512 * MIB;
 const PAGE_OPS_OP48_HARD_MAX_MEMORY_BYTES = 1024 * MIB;
+// Base WASM decode buffer (~4 B/px) plus main-process RGBA8 readback (4 B/px).
+const PAGE_OPS_DECODE_PAGE_IMAGE_BYTES_PER_PIXEL = 8;
 // Matches DEFAULT_NATIVE_COMMAND_TIMEOUT_MS in runNativeCommand.ts (15 minutes).
 const DEFAULT_PAGE_OPS_TIMEOUT_MS = 15 * 60 * 1_000;
 const MAX_PASSWORD_CARRIER_BYTES = 64 * 1024;
@@ -105,6 +108,7 @@ interface IAbortedWriteRollback {
     requestJsonPath?: string;
     requestJsonByteLength?: number;
     textBoxAppearanceOutputPath?: string;
+    pageImageOutputPath?: string;
 }
 
 interface IPageOpsWorkerHostWireOptions extends IDesktopPageOpsHostOptions {
@@ -112,6 +116,7 @@ interface IPageOpsWorkerHostWireOptions extends IDesktopPageOpsHostOptions {
     passwordByteLength?: number;
     passwordEmpty?: boolean;
     textBoxAppearanceOutputPath?: string;
+    pageImageOutputPath?: string;
 }
 
 type TWorkerReply = TDesktopPageOpsReply & {telemetry?: unknown; appendExtent?: unknown; appendReplayReady?: boolean};
@@ -334,6 +339,74 @@ async function readStagedTextBoxAppearanceResult(
     }
 }
 
+async function readStagedPageImageResult(
+    rawData: unknown,
+    expectedPath: string,
+    request: TPdfPageImageRequest,
+): Promise<IDesktopPageOpsReplyMap['decodePageImage']> {
+    if (typeof rawData !== 'object' || rawData === null || Array.isArray(rawData)) {
+        throw new PdfPageOpsNativeError('native-failure', 'evb-pdf-page-ops worker returned an invalid decodePageImage reply');
+    }
+    const candidate = rawData as {
+        pixelsPath?: unknown;
+        byteLength?: unknown;
+    };
+    const expectedByteLength = request.width * request.height * 4;
+    if (!Number.isSafeInteger(expectedByteLength) || expectedByteLength < 4 || expectedByteLength > PDF_PAGE_IMAGE_MAX_PIXELS * 4) {
+        throw new PdfPageOpsNativeError('invalid-request', 'evb-pdf-page-ops decodePageImage request dimensions are out of bounds');
+    }
+    if (candidate.pixelsPath === null) {
+        if (candidate.byteLength !== 0) {
+            throw new PdfPageOpsNativeError(
+                'native-failure',
+                'evb-pdf-page-ops worker returned non-zero byteLength for unsupported page image',
+            );
+        }
+        try {
+            await lstat(expectedPath);
+            throw new PdfPageOpsNativeError('native-failure', 'evb-pdf-page-ops worker left staged bytes for unsupported page image');
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') {
+                throw error;
+            }
+        }
+        return {pixels: null};
+    }
+    if (
+        candidate.pixelsPath !== expectedPath ||
+        typeof candidate.byteLength !== 'number' ||
+        !Number.isSafeInteger(candidate.byteLength) ||
+        candidate.byteLength !== expectedByteLength
+    ) {
+        throw new PdfPageOpsNativeError('native-failure', 'evb-pdf-page-ops worker returned an out-of-bounds decodePageImage receipt');
+    }
+    const fsConstants = readFsConstants();
+    const handle = await open(expectedPath, fsConstants.O_RDONLY | getNoFollowFlag(fsConstants));
+    try {
+        const st = await handle.stat();
+        if (!st.isFile() || st.size !== expectedByteLength || st.size > PDF_PAGE_IMAGE_MAX_PIXELS * 4) {
+            throw new PdfPageOpsNativeError('io', 'Staged decodePageImage RGBA buffer size did not match worker receipt');
+        }
+        const pixels = new Uint8Array(expectedByteLength);
+        let offset = 0;
+        while (offset < pixels.byteLength) {
+            const {bytesRead} = await handle.read(pixels, offset, pixels.byteLength - offset, offset);
+            if (bytesRead <= 0) {
+                throw new PdfPageOpsNativeError('io', 'Short read while reading staged decodePageImage RGBA buffer');
+            }
+            offset += bytesRead;
+        }
+        const probe = new Uint8Array(1);
+        const {bytesRead: extraRead} = await handle.read(probe, 0, 1, offset);
+        if (extraRead > 0) {
+            throw new PdfPageOpsNativeError('io', 'Staged decodePageImage RGBA buffer grew past worker receipt');
+        }
+        return {pixels};
+    } finally {
+        await handle.close();
+    }
+}
+
 function decodeDisplayListJsonChunks(rawData: unknown): IDesktopPageOpsReplyMap['readPageDisplayList'] {
     if (typeof rawData !== 'object' || rawData === null || Array.isArray(rawData)) {
         throw new PdfPageOpsNativeError('native-failure', 'evb-pdf-page-ops worker returned an invalid readPageDisplayList reply');
@@ -453,13 +526,27 @@ export function resolvePageOpsWasmResources(request: TDesktopPageOpsRequest): Re
             return request.instructions.layer === 'foreground' ? PAGE_OPS_WASM_RESOURCES : resolveDecodedMrcResources(request.instructions);
         case 'extractMrcDecodedTuple':
             return resolveDecodedMrcResources(request.instructions);
+        case 'decodePageImage': {
+            const width = readPositiveFiniteNumber(request.request?.width);
+            const height = readPositiveFiniteNumber(request.request?.height);
+            const boundedPixels =
+                width !== undefined && height !== undefined
+                    ? Math.min(width * height, PDF_PAGE_IMAGE_MAX_PIXELS)
+                    : PDF_PAGE_IMAGE_MAX_PIXELS;
+            return withResidentBytes(PAGE_OPS_RASTER_BASE_RESIDENT_BYTES + boundedPixels * PAGE_OPS_DECODE_PAGE_IMAGE_BYTES_PER_PIXEL);
+        }
         default:
             return PAGE_OPS_WASM_RESOURCES;
     }
 }
 
 function isPixelSizedRequest(request: TDesktopPageOpsRequest) {
-    return request.kind === 'renderScanCleanupRaster' || request.kind === 'extractMrcDecoded' || request.kind === 'extractMrcDecodedTuple';
+    return (
+        request.kind === 'renderScanCleanupRaster' ||
+        request.kind === 'extractMrcDecoded' ||
+        request.kind === 'extractMrcDecodedTuple' ||
+        request.kind === 'decodePageImage'
+    );
 }
 
 function decodeWorkerError(reply: Extract<TWorkerReply, {ok: false}>) {
@@ -529,6 +616,7 @@ function toHostOptions(
         ...(task.appendExtents === undefined ? {} : {appendExtents: toAppendExtentsHost(task.appendExtents)}),
         ...(task.passwordEmpty ? {passwordEmpty: true} : {}),
         ...(rollback.textBoxAppearanceOutputPath === undefined ? {} : {textBoxAppearanceOutputPath: rollback.textBoxAppearanceOutputPath}),
+        ...(rollback.pageImageOutputPath === undefined ? {} : {pageImageOutputPath: rollback.pageImageOutputPath}),
     };
 }
 
@@ -595,6 +683,7 @@ function hasPrivateTaskScratch(rollback: IAbortedWriteRollback): boolean {
         rollback.passwordFilePath !== undefined ||
         rollback.requestJsonPath !== undefined ||
         rollback.textBoxAppearanceOutputPath !== undefined ||
+        rollback.pageImageOutputPath !== undefined ||
         rollback.privateTaskDir !== undefined
     );
 }
@@ -624,6 +713,15 @@ async function cleanupPrivateTaskScratch(rollback: IAbortedWriteRollback) {
         delete rollback.textBoxAppearanceOutputPath;
         try {
             await unlink(appearancePath);
+        } catch {
+            // File may not have been created or already removed.
+        }
+    }
+    if (rollback.pageImageOutputPath) {
+        const pageImagePath = rollback.pageImageOutputPath;
+        delete rollback.pageImageOutputPath;
+        try {
+            await unlink(pageImagePath);
         } catch {
             // File may not have been created or already removed.
         }
@@ -697,6 +795,10 @@ function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDeskt
         const privateTaskDir = createPrivatePageOpsTaskDir();
         rollback.privateTaskDir = privateTaskDir;
         rollback.textBoxAppearanceOutputPath = join(privateTaskDir, `appearance-${randomUUID()}.pdf`);
+    } else if (task.request.kind === 'decodePageImage') {
+        const privateTaskDir = createPrivatePageOpsTaskDir();
+        rollback.privateTaskDir = privateTaskDir;
+        rollback.pageImageOutputPath = join(privateTaskDir, `page-image-${randomUUID()}.rgba`);
     }
     let host = toHostOptions(task, rollback);
     return {
@@ -780,11 +882,16 @@ function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDeskt
                     lane.sessions.delete(task.closeSessionKey);
                 }
                 const expectedAppearancePath = rollback.textBoxAppearanceOutputPath;
+                const expectedPageImagePath = rollback.pageImageOutputPath;
                 const rawReplyData = withoutDeferredPartial(reply.data, rollback);
                 const {appendExtent} = reply;
                 dispatch.commit(shouldRetire, async () => {
                     try {
-                        if (task.request.kind !== 'textBoxAppearance' && hasPrivateTaskScratch(rollback)) {
+                        if (
+                            task.request.kind !== 'textBoxAppearance' &&
+                            task.request.kind !== 'decodePageImage' &&
+                            hasPrivateTaskScratch(rollback)
+                        ) {
                             await cleanupPrivateTaskScratch(rollback);
                         }
                         await commitDeferredStagedOutput(rollback, dispatch.assertCurrent);
@@ -802,6 +909,10 @@ function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDeskt
                         if (task.request.kind === 'textBoxAppearance' && expectedAppearancePath !== undefined) {
                             dispatch.assertCurrent();
                             return await readStagedTextBoxAppearanceResult(rawReplyData, expectedAppearancePath);
+                        }
+                        if (task.request.kind === 'decodePageImage' && expectedPageImagePath !== undefined) {
+                            dispatch.assertCurrent();
+                            return await readStagedPageImageResult(rawReplyData, expectedPageImagePath, task.request.request);
                         }
                         if (task.request.kind === 'readPageDisplayList') {
                             dispatch.assertCurrent();
@@ -824,8 +935,13 @@ function openPageOpsExchange(lane: IDesktopWasmLane, task: IPageOpsTask): IDeskt
                 }
             } else {
                 job.markFailure(job.didTrap ? 'trap' : 'native-error');
-                void dispatch.fail(decodeWorkerError(reply), shouldRetire, false).then((terminated) => {
-                    if (terminated) {
+                const rollbackPrivateScratchOnly =
+                    hasPrivateTaskScratch(rollback) &&
+                    rollback.inPlaceTarget === undefined &&
+                    rollback.stagedOutputPath === undefined &&
+                    rollback.stagedOutputPaths === undefined;
+                void dispatch.fail(decodeWorkerError(reply), shouldRetire, rollbackPrivateScratchOnly).then((terminated) => {
+                    if (terminated && !rollbackPrivateScratchOnly && hasPrivateTaskScratch(rollback)) {
                         return cleanupPrivateTaskScratch(rollback);
                     }
                     return undefined;
@@ -892,6 +1008,13 @@ function runPageOpsJob(
     } catch (error) {
         passwordSnapshot?.fill(0);
         return Promise.reject(error);
+    }
+    if (requestSnapshot.kind === 'decodePageImage') {
+        const parsed = v.safeParse(PDF_PAGE_IMAGE_REQUEST_SCHEMA, requestSnapshot.request, {abortEarly: true});
+        if (!parsed.success) {
+            return Promise.reject(new PdfPageOpsNativeError('invalid-request', 'Invalid decode-page-image request'));
+        }
+        requestSnapshot = {kind: 'decodePageImage', inputPath: requestSnapshot.inputPath, request: parsed.output};
     }
     let appendExtents: IDesktopPageOpsAppendExtentsOption | undefined;
     if (options.appendExtents !== undefined) {

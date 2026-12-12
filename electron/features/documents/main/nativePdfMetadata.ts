@@ -1,17 +1,19 @@
 import {stat} from 'fs/promises';
 import {MAX_U32} from '@contracts/browserPageOpsWasm.generated';
-import {PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES} from '@contracts/desktopPdfPageOps';
+import {PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES, PDF_PAGE_IMAGE_MAX_REPORT_BYTES} from '@contracts/desktopPdfPageOps';
 import type {
     IPdfNativePageGeometry,
     IPdfNativePageSizesExactOptions,
     IPdfOpeningGeometry,
     IPdfPageDisplayListOptionsWire,
     IPdfPageDisplayListResult,
+    IPdfPageImageOptionsWire,
 } from '@contracts/electronApiDocuments';
 import {requireDocumentRef} from '@contracts/documentRef';
 import {createStaleRevisionError} from '@contracts/documentMutationErrors';
-import {parseDocumentRevisionToken} from '@contracts/documentRevision';
+import {parseDocumentRevisionToken, type TDocumentRevisionToken} from '@contracts/documentRevision';
 import {getUnprovenNativeTerminationDetail, hasNativeErrorCode, type TNativeErrorCode} from '@contracts/nativeErrors';
+import {PDF_PAGE_IMAGE_REQUEST_SCHEMA, type TPdfPageImageResult} from '@contracts/pdfPageImage';
 import {PDF_PAGE_LABEL_STYLE_VALUES, type IPdfPageLabelRange} from '@contracts/pdfPageLabels';
 import {requirePageNumber} from '@contracts/pageNumbers';
 import type {IDocumentsSenderIdContext} from '@electron/features/documents/documentsContexts';
@@ -54,6 +56,7 @@ export {readExactPageGeometry, registerNativePdfSenderCleanup};
 
 const logger = createLogger('native-pdf-metadata');
 const PAGE_DISPLAY_LIST_TIMEOUT_MS = 60 * 1_000;
+const PAGE_IMAGE_TIMEOUT_MS = 60 * 1_000;
 
 const NON_FATAL_OPENING_GEOMETRY_ERROR_CODES: ReadonlySet<TNativeErrorCode> = new Set([
     'encrypted',
@@ -199,16 +202,17 @@ export async function handlePdfNativePageSizes(
     };
 }
 
-export async function handlePdfPageDisplayList(
+async function runRevisionFencedNativePageOpsRead<T>(
     context: IDocumentsSenderIdContext,
     filePath: unknown,
-    options: IPdfPageDisplayListOptionsWire,
-): Promise<IPdfPageDisplayListResult> {
-    const expectedRevisionToken = parseDocumentRevisionToken(options?.expectedDocumentRevisionToken);
-    if (expectedRevisionToken === null) {
-        throw new Error('Document revision token is required for PDF page display list');
-    }
-    const pageNumber = requirePageNumber(options.pageNumber, MAX_U32);
+    expectedRevisionToken: TDocumentRevisionToken,
+    config: {
+        missingBinaryMessage: string;
+        group: string;
+        navigation: string;
+    },
+    readFromPhysicalPath: (binaryPath: string, physicalPath: string, signal: AbortSignal, cancelGroup: string) => Promise<T>,
+): Promise<T> {
     const resolvedPath = await resolvePdfPath(context, filePath);
     const originalBackedRead = resolveDocumentReadTransport(resolvedPath, context.senderId);
     const revision = await getWorkingCopyRevision(resolvedPath, context.senderId);
@@ -222,34 +226,94 @@ export async function handlePdfPageDisplayList(
     await assertWorkingCopyRevisionCurrent(resolvedPath, expectedRevisionToken, context.senderId);
     const binaryPath = resolveNativePageOpsPath();
     if (!binaryPath) {
-        throw new Error('Native page operations are required to read PDF page display list');
+        throw new Error(config.missingBinaryMessage);
     }
     return runNativePdfRead(
         context,
         resolvedPath,
         {
-            group: 'pdf-page-display-list',
-            navigation: 'Renderer navigation canceled native PDF page display-list read',
+            group: config.group,
+            navigation: config.navigation,
         },
         async (signal, cancelGroup) => {
             throwIfAborted(signal);
-            const read = (physicalPath: string) =>
-                runDesktopPageOpsWasm(
-                    binaryPath,
-                    {kind: 'readPageDisplayList', inputPath: physicalPath, pageNumber},
-                    {
-                        timeoutMs: PAGE_DISPLAY_LIST_TIMEOUT_MS,
-                        maxResponseBytes: PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES,
-                        commandLabel: 'evb-pdf-page-ops(read-page-display-list)',
-                        signal,
-                        cancelGroup,
-                    },
-                );
+            const read = (physicalPath: string) => readFromPhysicalPath(binaryPath, physicalPath, signal, cancelGroup);
             const result = await (originalBackedRead ? originalBackedRead.read(read) : read(resolvedPath));
             throwIfAborted(signal);
             await assertWorkingCopyRevisionCurrent(resolvedPath, expectedRevisionToken, context.senderId);
             return result;
         },
+    );
+}
+
+export async function handlePdfPageDisplayList(
+    context: IDocumentsSenderIdContext,
+    filePath: unknown,
+    options: IPdfPageDisplayListOptionsWire,
+): Promise<IPdfPageDisplayListResult> {
+    const expectedRevisionToken = parseDocumentRevisionToken(options?.expectedDocumentRevisionToken);
+    if (expectedRevisionToken === null) {
+        throw new Error('Document revision token is required for PDF page display list');
+    }
+    const pageNumber = requirePageNumber(options.pageNumber, MAX_U32);
+    return runRevisionFencedNativePageOpsRead(
+        context,
+        filePath,
+        expectedRevisionToken,
+        {
+            missingBinaryMessage: 'Native page operations are required to read PDF page display list',
+            group: 'pdf-page-display-list',
+            navigation: 'Renderer navigation canceled native PDF page display-list read',
+        },
+        (binaryPath, physicalPath, signal, cancelGroup) =>
+            runDesktopPageOpsWasm(
+                binaryPath,
+                {kind: 'readPageDisplayList', inputPath: physicalPath, pageNumber},
+                {
+                    timeoutMs: PAGE_DISPLAY_LIST_TIMEOUT_MS,
+                    maxResponseBytes: PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES,
+                    commandLabel: 'evb-pdf-page-ops(read-page-display-list)',
+                    signal,
+                    cancelGroup,
+                },
+            ),
+    );
+}
+
+export async function handlePdfPageImage(
+    context: IDocumentsSenderIdContext,
+    filePath: unknown,
+    options: IPdfPageImageOptionsWire,
+): Promise<TPdfPageImageResult> {
+    const expectedRevisionToken = parseDocumentRevisionToken(options?.expectedDocumentRevisionToken);
+    if (expectedRevisionToken === null) {
+        throw new Error('Document revision token is required for PDF page image');
+    }
+    const parsedRequest = v.safeParse(PDF_PAGE_IMAGE_REQUEST_SCHEMA, options?.request, {abortEarly: true});
+    if (!parsedRequest.success) {
+        throw new RangeError('Invalid PDF page image request');
+    }
+    return runRevisionFencedNativePageOpsRead(
+        context,
+        filePath,
+        expectedRevisionToken,
+        {
+            missingBinaryMessage: 'Native page operations are required to decode PDF page image',
+            group: 'pdf-page-image',
+            navigation: 'Renderer navigation canceled native PDF page image decode',
+        },
+        (binaryPath, physicalPath, signal, cancelGroup) =>
+            runDesktopPageOpsWasm(
+                binaryPath,
+                {kind: 'decodePageImage', inputPath: physicalPath, request: parsedRequest.output},
+                {
+                    timeoutMs: PAGE_IMAGE_TIMEOUT_MS,
+                    maxResponseBytes: PDF_PAGE_IMAGE_MAX_REPORT_BYTES,
+                    commandLabel: 'evb-pdf-page-ops(decode-page-image)',
+                    signal,
+                    cancelGroup,
+                },
+            ),
     );
 }
 

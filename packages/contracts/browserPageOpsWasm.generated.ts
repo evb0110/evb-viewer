@@ -70,6 +70,7 @@ export const OPERATION_CODES = {
     inspectPdfOptimize: 50,
     sha256SourceFile: 51,
     readPageDisplayList: 52,
+    decodePageImageFile: 53,
 } as const;
 
 export const REQUEST_HEADER = {
