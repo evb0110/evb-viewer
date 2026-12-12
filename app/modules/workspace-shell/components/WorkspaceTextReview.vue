@@ -79,7 +79,7 @@
                     :disabled="applying"
                     spellcheck="false"
                     @focus="selected = paragraph.id"
-                    @input="draft.edit(paragraph, ($event.target as HTMLTextAreaElement).value)"
+                    @input="editParagraph(paragraph, $event)"
                 />
             </div>
             <div class="flex flex-col gap-2 border-t border-default p-2">
@@ -136,6 +136,7 @@ import {
     joinTextLines,
     ocrCorrection,
     paragraphDirection,
+    type IReviewParagraph,
     type TReviewDirection,
 } from '@app/utils/textReview';
 import type { IDocumentTextCatalogPage } from '@contracts/documentTextCatalog';
@@ -168,6 +169,12 @@ const applying = ref(false);
 const locked = computed(() => isMutationLocked.value || applying.value || editState.value.isAnySaving || editState.value.isHistoryBusy);
 const draft = computed(() => (page.value ? textReview.draft(page.value) : null));
 const active = computed(() => draft.value?.paragraphs[selected.value]);
+function editParagraph(paragraph: IReviewParagraph, event: Event) {
+    if (event.currentTarget instanceof HTMLTextAreaElement) {
+        draft.value?.edit(paragraph, event.currentTarget.value);
+    }
+}
+
 const edited = computed(() => draft.value?.paragraphs.some((p) => p.source !== p.text));
 const correction = computed(() =>
     page.value && draft.value && edited.value ? ocrCorrection(page.value, draft.value.paragraphs) : undefined,
