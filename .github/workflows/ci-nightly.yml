@@ -61,7 +61,7 @@ jobs:
             const lock = fs.readFileSync("pnpm-lock.yaml", "utf8");
             const versions = new Set([...lock.matchAll(/^  playwright-core@(\d+\.\d+\.\d+):/gm)].map((m) => m[1]));
             const ver = versions.size === 1 ? [...versions][0] : "";
-            fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${ver}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, "version=" + ver + "\n");
           '
 
       - name: Restore Playwright Firefox and WebKit cache
@@ -1009,9 +1009,8 @@ jobs:
             manifest=$(scripts/ci/apt-install.sh --print-group-manifest "$group")
             group_digest=$(printf '%s\n' "$manifest" | sha256sum | cut -c 1-16)
             cache_key="apt-debs-v2-${RUNNER_OS}-${RUNNER_ARCH}-${ubuntu_release}-${image_version:-ubuntu-26.04}-${group}-${group_digest}-${APT_SCRIPT_HASH}"
-            found="$(gh api "repos/${GH_REPO}/actions/caches?ref=refs/heads/main&key=${cache_key}" \
-              --jq --arg k "$cache_key" '[.actions_caches[] | select(.key == $k)] | length' 2>/dev/null || echo 0)"
-            if [ "${found:-0}" -eq 0 ]; then
+            if ! gh api "repos/${GH_REPO}/actions/caches?ref=refs/heads/main&key=${cache_key}" \
+              --jq '.actions_caches[].key' 2>/dev/null | grep -Fxq "$cache_key"; then
               missing+=("$group")
             fi
           done < <(scripts/ci/apt-install.sh --list-groups)

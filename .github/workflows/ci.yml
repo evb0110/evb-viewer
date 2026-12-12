@@ -370,12 +370,24 @@ jobs:
             ) &
           }
 
+          run_policy_checks() {
+            pnpm run check:electron-builder:asar-unpack
+            pnpm run check:static:assets
+            pnpm run check:locales
+          }
+
+          run_workflow_checks() {
+            "$RUNNER_TEMP/actionlint-1.7.12/actionlint" -config-file .github/actionlint.yaml
+            shopt -s globstar nullglob
+            shellcheck -S warning scripts/**/*.sh
+          }
+
           run_check oxlint pnpm exec oxlint app electron packages scripts server tests landing vitest.config.ts vitest.shared.config.ts oxlint-plugin-invariants.mjs .dependency-cruiser.cjs nuxt.config.ts --deny-warnings --report-unused-disable-directives
           run_check architecture pnpm run check:architecture
           run_check stylelint pnpm exec stylelint 'app/**/*.{vue,scss,css}' --cache --cache-location .devkit/cache/stylelint --cache-strategy content
           run_check prettier pnpm run format:check
-          run_check policy bash -c 'set -euo pipefail; pnpm run check:electron-builder:asar-unpack; pnpm run check:static:assets; pnpm run check:locales'
-          run_check workflows bash -c 'set -euo pipefail; "$RUNNER_TEMP/actionlint-1.7.12/actionlint" -config-file .github/actionlint.yaml; shopt -s globstar nullglob; shellcheck -S warning scripts/**/*.sh'
+          run_check policy run_policy_checks
+          run_check workflows run_workflow_checks
 
           wait
           failed=0
@@ -421,6 +433,7 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           skip-install-scripts: 'true'
           prepare-nuxt: 'true'
+          prepare-landing-nuxt: 'true'
           runtime-data-cache: 'false'
 
       - name: Restore typecheck cache
@@ -464,6 +477,7 @@ jobs:
           ubuntu-package-group: pdf
           skip-install-scripts: 'true'
           prepare-nuxt: 'true'
+          prepare-landing-nuxt: 'true'
           runtime-data-cache: 'false'
 
       - name: Restore cached browser WASM

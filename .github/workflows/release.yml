@@ -285,6 +285,7 @@ jobs:
           set -euo pipefail
           pids=()
           if [ -d .tmp/sentry-renderer-maps ]; then
+            # shellcheck disable=SC2088 -- Sentry URL prefix literally starts with ~/
             node scripts/upload-sentry-sourcemaps.mjs --upload-only --url-prefix '~/_nuxt' .tmp/sentry-renderer-maps &
             pids+=($!)
           fi
