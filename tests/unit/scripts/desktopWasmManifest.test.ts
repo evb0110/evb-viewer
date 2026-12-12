@@ -69,7 +69,7 @@ it('stats and extracts all Desktop WASM entries by their Windows ASAR names', ()
     expect(extractFile.mock.calls).toEqual(expectedCalls);
 });
 
-it('looks up all desktop roles by exact staged path and validates each copy', async () => {
+it('looks up all desktop roles by exact staged path and ignores stale nuxt-output copies', async () => {
     const root = await mkdtemp(join(tmpdir(), 'desktop-wasm-manifest-'));
     const stage = async (path: string, content: string) => {
         const filePath = join(root, path);
@@ -79,6 +79,7 @@ it('looks up all desktop roles by exact staged path and validates each copy', as
     const cohortSha256ByPath = Object.fromEntries(
         Object.values(rolePaths).map((path) => [path, createHash('sha256').update(path).digest('hex')]),
     );
+    const expectedManifest = Object.fromEntries(Object.entries(rolePaths).map(([role, path]) => [role, cohortSha256ByPath[path]]));
     try {
         vi.stubEnv('EVB_CONSUME_WASM_TRANSFER', undefined);
         expect(readDesktopWasmManifest(root, { allowMissing: true })).toEqual({});
@@ -88,7 +89,7 @@ it('looks up all desktop roles by exact staged path and validates each copy', as
         for (const path of Object.values(rolePaths)) {
             await stage(path, path);
             if (path.startsWith('public/')) {
-                await stage(`nuxt-output/${path}`, path);
+                await stage(`nuxt-output/${path}`, path.replace('evb-', 'stale-'));
             }
         }
         await stage(
@@ -101,16 +102,14 @@ it('looks up all desktop roles by exact staged path and validates each copy', as
                 })),
             }),
         );
-        expect(readDesktopWasmManifest(root)).toEqual(
-            Object.fromEntries(Object.entries(rolePaths).map(([role, path]) => [role, cohortSha256ByPath[path]])),
-        );
+        expect(readDesktopWasmManifest(root)).toEqual(expectedManifest);
+        expect(readDesktopWasmManifest(root, { allowMissing: true })).toEqual(expectedManifest);
         for (const path of Object.values(rolePaths)) {
-            const packaged = path.startsWith('public/') ? `nuxt-output/${path}` : path;
-            await stage(packaged, path.replace('evb-', 'bad-'));
+            await stage(path, path.replace('evb-', 'bad-'));
             expect(() => readDesktopWasmManifest(root, { allowMissing: true })).toThrow(
-                `Desktop WASM SHA-256 mismatch at ${packaged}: expected ${cohortSha256ByPath[path]}, got`,
+                `Desktop WASM SHA-256 mismatch at ${path}: expected ${cohortSha256ByPath[path]}, got`,
             );
-            await stage(packaged, path);
+            await stage(path, path);
         }
     } finally {
         vi.unstubAllEnvs();
