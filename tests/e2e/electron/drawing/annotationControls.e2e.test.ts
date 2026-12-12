@@ -249,6 +249,7 @@ describe('Electron E2E - annotation controls', () => {
                     if (blank) {
                         expect(originalInk.length, `${label} independent normal appearance is blank`).toBe(0);
                         expect(liveInk.length, `${label} nonempty Contents must not invent glyphs`).toBe(0);
+                        expect(actual, `${label} background matches the reference`).toEqual(expected);
                         return;
                     }
                     expect(originalInk.length, 'Independent original appearance has glyph ink').toBeGreaterThan(0);
@@ -467,14 +468,24 @@ describe('Electron E2E - annotation controls', () => {
         await waitForViewerInteractive(restarted.page);
         await originalPaint('saved-edit-reopened', readFileSync(saved));
         // Local controls keep the same semantic text while changing only the selected normal appearance.
-        for (const mode of ['selected-state', 'blank-state', 'missing-appearance', 'malformed-decode']) {
+        for (const mode of ['selected-state', 'blank-state', 'malformed-decode', 'missing-appearance', 'missing-appearance-black']) {
             const pdf = await PDFDocument.load(original);
-            const annotation = pdf.context.lookup(pdf.getPage(0).node.Annots()!.get(0), PDFDict);
+            const sheet = pdf.getPage(0);
+            const annotation = pdf.context.lookup(sheet.node.Annots()!.get(0), PDFDict);
             const ap = annotation.lookup(PDFName.of('AP'), PDFDict);
             const normal = ap.get(PDFName.of('N'))!;
-            if (mode === 'missing-appearance') {
+            const missing = mode.startsWith('missing-appearance');
+            if (missing) {
                 annotation.delete(PDFName.of('AP'));
                 annotation.set(PDFName.of('DA'), PDFString.of('/Helv 12 Tf 0 0 0 rg'));
+                if (mode === 'missing-appearance') {
+                    // Keep the named font available and make black text visible against the page.
+                    sheet.node.set(
+                        PDFName.of('Resources'),
+                        ap.lookup(PDFName.of('N'), PDFRawStream).dict.lookup(PDFName.of('Resources'), PDFDict),
+                    );
+                    annotation.delete(PDFName.of('C'));
+                }
             } else {
                 const blankStream = pdf.context.stream(mode === 'malformed-decode' ? 'invalid flate bytes' : '', {
                     Type: 'XObject',
@@ -508,7 +519,21 @@ describe('Electron E2E - annotation controls', () => {
             writeFileSync(path, bytes);
             await openPdfInApp(page, path);
             await waitForViewerInteractive(page);
-            await originalPaint(mode, bytes, mode === 'blank-state' || mode === 'malformed-decode');
+            if (missing) {
+                // Node PDF.js cannot synthesize FreeText without OffscreenCanvas. Give the
+                // independent renderer ordinary PDF marks at the expected 12 pt layout.
+                sheet.node.delete(PDFName.of('Annots'));
+                const black = mode === 'missing-appearance-black';
+                if (black) {
+                    sheet.drawRectangle({x: 100, y: 600, width: 300, height: 40, color: rgb(0, 0, 0)});
+                } else {
+                    // 2 pt frame, 0.3 em left padding, baseline 16 pt below the top.
+                    sheet.drawText('Fill probe', {x: 105.6, y: 624, size: 12});
+                }
+                await originalPaint(mode, Buffer.from(await pdf.save()), black);
+            } else {
+                await originalPaint(mode, bytes, mode === 'blank-state' || mode === 'malformed-decode');
+            }
         }
         // Keep PDF annotation order and Multiply against the actual whole-page backdrop.
         for (const mode of ['shape-before-text', 'text-before-shape', 'multiply-stamp-overlap']) {
