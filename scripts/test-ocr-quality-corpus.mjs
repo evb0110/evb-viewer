@@ -64,6 +64,7 @@ function resolveOptionalExternalBinary(name, envVar) {
 // The OCR engine the app runs, as `scripts/ensure-wasm-artifacts.mjs` stages it.
 const engineDirectory = process.env.EVB_OCR_ENGINE_DIR ?? join(repositoryRoot, 'public', 'wasm');
 const scanCleanupWasmPath = join(repositoryRoot, 'public', 'wasm', 'evb-scan-cleanup.wasm');
+const pdfPageOpsWorkerPath = join(repositoryRoot, 'dist-electron', 'pdf-page-ops-worker.js');
 const scanCleanupWorkerPath = join(repositoryRoot, 'dist-electron', 'scan-cleanup-engine-worker.js');
 let pdftotextResolutionError = null;
 let pdftotext = null;
@@ -177,11 +178,25 @@ async function loadOcrBundle(bundlePath) {
 
 async function loadProductionPipeline() {
     const bundlePath = join(workDirectory, 'ocr-quality-production-pipeline.mjs');
+    // Node's Electron package exports a path. Only the packaging flag is
+    // needed at module load, before we install the Node worker adapters.
+    const nodeHost = join(workDirectory, 'node-host.cjs');
+    await writeFile(nodeHost, 'exports.app = {isPackaged: false};');
+
     await build({
         bundle: true,
+        define: {
+            __EVB_DESKTOP_WASM_SHA256__: JSON.stringify(readDesktopWasmManifest(repositoryRoot, {allowMissing: true})),
+        },
         stdin: {
             contents: `
                 export {setScanCleanupEngineLaneOpenerForTests} from './electron/features/scan-cleanup/engine/scanCleanupEngineClient.ts';
+                export {createBuiltWorkerPageOpsQpdfTestLane} from './tests/helpers/pageOpsQpdfTestLane.ts';
+                export {createInProcessPdfTextLaneFactory} from './tests/helpers/pdfTextTestLane.ts';
+                export {setDesktopWasmOpenLaneForTests} from './electron/native-tools/desktopWasmWorkerPool.ts';
+                export {setPdfTextLaneFactoryForTests} from './electron/features/search/pdfPageTexts.ts';
+                export {shutdownPdfPageOpsWorkers} from './electron/native-tools/pdfPageOpsWorkerClient.ts';
+                export {resolvePdfRasterDimensions} from './packages/pdf-core/popplerPageGeometry.ts';
                 export {runOcrJob} from './electron/features/ocr/pipeline/runOcrJob.ts';
                 export {configureMainJobBroker} from './electron/resources/jobBroker.ts';
                 export {initializeHostResourceProfile} from './electron/resources/hostResourceProfile.ts';
@@ -189,10 +204,7 @@ async function loadProductionPipeline() {
             resolveDir: repositoryRoot,
             sourcefile: 'ocr-quality-production-pipeline.ts',
         },
-        // The engine pool imports Electron for its utility process; this run
-        // injects its own engine, and Electron's CommonJS entry cannot be
-        // bundled into ESM.
-        external: ['electron'],
+        alias: {electron: nodeHost},
         format: 'esm',
         outfile: bundlePath,
         platform: 'node',
@@ -200,6 +212,8 @@ async function loadProductionPipeline() {
         tsconfig: join(repositoryRoot, 'tsconfig.base.json'),
     });
     const pipeline = await loadOcrBundle(bundlePath);
+    pipeline.setDesktopWasmOpenLaneForTests(pipeline.createBuiltWorkerPageOpsQpdfTestLane({workerPath: pdfPageOpsWorkerPath}));
+    pipeline.setPdfTextLaneFactoryForTests(pipeline.createInProcessPdfTextLaneFactory());
     // The app configures these at startup; OCR page leases need them.
     pipeline.configureMainJobBroker(
         pipeline.initializeHostResourceProfile({
@@ -241,9 +255,63 @@ async function loadViewerTextExtractor() {
 
 let viewerTextExtractor;
 
+// The corpus PDF contains full-page scans. When direct raster extraction
+// declines an image, render it through the CLI's Rust tile path in Node.
+async function createCorpusRasterOpener(pipeline, pdfPageOpsBinary) {
+    const {createCliRustRenderers, runCliPageOps} = await loadCliAdapters();
+    return async ({sourcePath, scratchRoot, signal}) => {
+        const stagedDir = await mkdtemp(join(scratchRoot, 'ocr-corpus-'));
+        const renderers = createCliRustRenderers(repositoryRoot, {pdfPageOpsBinary});
+        const cleanupStagedOutputs = () => rm(stagedDir, {recursive: true, force: true});
+        return {
+            stagedDir,
+            cleanupStagedOutputs,
+            async probePage({page}) {
+                const data = await runCliPageOps(
+                    pdfPageOpsBinary,
+                    {
+                        kind: 'readViewerData',
+                        inputPath: sourcePath,
+                        query: {kind: 'page', pageNumber: page},
+                    },
+                    {signal},
+                );
+                if (data.kind !== 'page') {
+                    throw new Error(`Cannot measure corpus page ${page}`);
+                }
+                return {view: data.view, rotate: data.rotation, userUnit: data.userUnit};
+            },
+            async renderPage({page, box, rotation, userUnit, dpi}) {
+                // The OCR host rounds outwards. Request its exact pixel region
+                // instead of letting the scan converter round to nearest.
+                const {
+                    widthPx: width,
+                    heightPx: height,
+                    popplerDpi,
+                } = pipeline.resolvePdfRasterDimensions({...box, rotation, userUnit}, dpi);
+                const outputPath = join(stagedDir, `page-${page}.ppm`);
+                await renderers.renderPagePpm({}, () => {}, page, sourcePath, outputPath, popplerDpi, undefined, signal, {
+                    x: 0,
+                    y: 0,
+                    width,
+                    height,
+                });
+                return {width, height, outputPath, bytes: (await stat(outputPath)).size};
+            },
+            async close({keepStagedOutputs = false} = {}) {
+                await renderers.dispose();
+                if (!keepStagedOutputs) {
+                    await cleanupStagedOutputs();
+                }
+            },
+        };
+    };
+}
+
 async function runProductionOcrQualityDocument({pipeline, sourcePdfPath, pages, tempDirectory, pdfPageOpsBinary}) {
     await mkdir(tempDirectory, {recursive: true});
     return pipeline.runOcrJob({
+        openRasterJob: await createCorpusRasterOpener(pipeline, pdfPageOpsBinary),
         jobId: `ocr-quality-language-${Date.now()}`,
         sourcePdfPath,
         documentRevision: {
@@ -996,7 +1064,7 @@ async function runCleanLanguageBenchmark({productionRunner, pdfPageOpsBinary}) {
         pages: cleanPages,
         tempDirectory: workerTempDirectory,
         pdfPageOpsBinary,
-    });
+    }).finally(() => pipeline.shutdownPdfPageOpsWorkers());
     if (!workerResult.success) {
         throw new Error(`MLOCR-02 production PDF OCR failed: ${workerResult.errors.join('; ')}`);
     }
@@ -1133,6 +1201,12 @@ function probeWasmScanCleanupArtifacts(scanCleanupEngineIdentity) {
         missing.push(
             `required scan-cleanup Wasm module is missing or unreadable: ${scanCleanupWasmPath} (run "node scripts/ensure-wasm-artifacts.mjs")`,
         );
+    }
+    if (!selectedPlan && !existsSync(join(repositoryRoot, 'public', 'wasm', 'evb-pdf-tile.wasm'))) {
+        missing.push('required PDF tile WASM is missing (run "node scripts/ensure-wasm-artifacts.mjs")');
+    }
+    if (!selectedPlan && !existsSync(pdfPageOpsWorkerPath)) {
+        missing.push(`required PageOps worker bundle is missing: ${pdfPageOpsWorkerPath} (run "pnpm run build:electron")`);
     }
     if (!existsSync(scanCleanupWorkerPath)) {
         missing.push(`required scan-cleanup engine worker bundle is missing: ${scanCleanupWorkerPath} (run "pnpm run build:electron")`);
