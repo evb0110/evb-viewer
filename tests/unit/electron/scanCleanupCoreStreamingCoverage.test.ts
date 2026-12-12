@@ -687,6 +687,9 @@ describe('scan-cleanup-core conversion coverage', () => {
             'requested page scope',
         ],
     ] as const)('rejects a %s batch-summary sequence', async (_label, records, message) => {
+        // A later import on this worker must see the production batch size.
+        await loadScanCleanupPipelineWithBatchPages(2);
+        const production = await import('@evb/scan-cleanup/core/runScanCleanupConversion');
         const root = await mkdtemp(join(tmpdir(), 'scan-cleanup-summary-order-test-'));
         roots.push(root);
         const sidecarPath = join(root, 'batch-summaries.jsonl');
@@ -707,7 +710,7 @@ describe('scan-cleanup-core conversion coverage', () => {
         );
 
         await expect(
-            validateScanCleanupBatchSummarySidecar(sidecarPath, 2, new AbortController().signal, expectedPageScope),
+            production.validateScanCleanupBatchSummarySidecar(sidecarPath, 2, new AbortController().signal, expectedPageScope),
         ).rejects.toThrow(message);
     });
 

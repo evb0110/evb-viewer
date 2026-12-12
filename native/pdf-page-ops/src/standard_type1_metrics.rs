@@ -8,6 +8,7 @@
 //! Apache-2.0).
 
 use super::*;
+use std::sync::OnceLock;
 
 pub(crate) const COURIER_FONTS: [&[u8]; 4] = [
     b"Courier",
@@ -96,52 +97,106 @@ pub(super) fn parse_simple_font_widths(
     })
 }
 
+/// A standard face's glyph names, sorted for lookup, each with the index of
+/// its first occurrence in the AFM-order list its widths follow.
+type GlyphIndex = Vec<(&'static [u8], usize)>;
+
+fn glyph_index(cell: &'static OnceLock<GlyphIndex>, glyphs: &'static str) -> &'static GlyphIndex {
+    cell.get_or_init(|| {
+        let mut index = glyphs
+            .split_ascii_whitespace()
+            .enumerate()
+            .map(|(position, name)| (name.as_bytes(), position))
+            .collect::<Vec<_>>();
+        index.sort_unstable();
+        index.dedup_by_key(|(name, _)| *name);
+        index
+    })
+}
+
+/// The base encodings a standard face's codes resolve through, in the order
+/// of each face's row of cached widths.
+#[derive(Clone, Copy)]
+enum BaseEncoding {
+    Builtin,
+    Standard,
+    WinAnsi,
+    MacRoman,
+    MacExpert,
+}
+
+/// Each face's code widths for each base encoding, before `/Differences`.
+type BaseWidths = [OnceLock<[Option<f64>; 256]>; 5];
+
 struct StandardFace {
-    glyphs: &'static str,
+    glyphs: &'static GlyphIndex,
     widths: &'static [u16],
     builtin_encoding: &'static str,
     symbolic: bool,
+    base_widths: &'static BaseWidths,
 }
 
 impl StandardFace {
-    fn latin(widths: &'static [u16]) -> Self {
-        Self {
-            glyphs: LATIN_GLYPHS,
-            widths,
-            builtin_encoding: STANDARD_ENCODING,
-            symbolic: false,
-        }
+    fn width(&self, glyph: &[u8]) -> Option<f64> {
+        let at = self
+            .glyphs
+            .binary_search_by_key(&glyph, |&(name, _)| name)
+            .ok()?;
+        Some(f64::from(self.widths[self.glyphs[at].1]))
     }
 
-    fn width(&self, glyph: &[u8]) -> Option<f64> {
-        self.glyphs
-            .split_ascii_whitespace()
-            .position(|name| name.as_bytes() == glyph)
-            .map(|index| f64::from(self.widths[index]))
+    fn base_widths(&self, base: BaseEncoding) -> &'static [Option<f64>; 256] {
+        self.base_widths[base as usize].get_or_init(|| {
+            let table = match base {
+                BaseEncoding::Builtin => self.builtin_encoding,
+                BaseEncoding::Standard => STANDARD_ENCODING,
+                BaseEncoding::WinAnsi => WIN_ANSI_ENCODING,
+                BaseEncoding::MacRoman => MAC_ROMAN_ENCODING,
+                BaseEncoding::MacExpert => "",
+            };
+            let mut widths = [None; 256];
+            for (width, glyph) in widths.iter_mut().zip(table.split_ascii_whitespace()) {
+                *width = self.width(glyph.as_bytes());
+            }
+            widths
+        })
     }
 }
 
 fn standard_face(base_font: &[u8]) -> Option<StandardFace> {
+    static LATIN: OnceLock<GlyphIndex> = OnceLock::new();
+    static SYMBOL: OnceLock<GlyphIndex> = OnceLock::new();
+    static DINGBATS: OnceLock<GlyphIndex> = OnceLock::new();
+    static BASE_WIDTHS: [BaseWidths; 10] = [const { [const { OnceLock::new() }; 5] }; 10];
+    let latin = |face: usize, widths: &'static [u16]| StandardFace {
+        glyphs: glyph_index(&LATIN, LATIN_GLYPHS),
+        widths,
+        builtin_encoding: STANDARD_ENCODING,
+        symbolic: false,
+        base_widths: &BASE_WIDTHS[face],
+    };
     Some(match base_font {
-        b"Helvetica" => StandardFace::latin(&HELVETICA),
-        b"Helvetica-Bold" => StandardFace::latin(&HELVETICA_BOLD),
-        b"Helvetica-Oblique" => StandardFace::latin(&HELVETICA_OBLIQUE),
-        b"Helvetica-BoldOblique" => StandardFace::latin(&HELVETICA_BOLD_OBLIQUE),
-        b"Times-Roman" => StandardFace::latin(&TIMES_ROMAN),
-        b"Times-Bold" => StandardFace::latin(&TIMES_BOLD),
-        b"Times-Italic" => StandardFace::latin(&TIMES_ITALIC),
-        b"Times-BoldItalic" => StandardFace::latin(&TIMES_BOLD_ITALIC),
+        b"Helvetica" => latin(0, &HELVETICA),
+        b"Helvetica-Bold" => latin(1, &HELVETICA_BOLD),
+        b"Helvetica-Oblique" => latin(2, &HELVETICA_OBLIQUE),
+        b"Helvetica-BoldOblique" => latin(3, &HELVETICA_BOLD_OBLIQUE),
+        b"Times-Roman" => latin(4, &TIMES_ROMAN),
+        b"Times-Bold" => latin(5, &TIMES_BOLD),
+        b"Times-Italic" => latin(6, &TIMES_ITALIC),
+        b"Times-BoldItalic" => latin(7, &TIMES_BOLD_ITALIC),
         b"Symbol" => StandardFace {
-            glyphs: SYMBOL_GLYPHS,
+            glyphs: glyph_index(&SYMBOL, SYMBOL_GLYPHS),
             widths: &SYMBOL_WIDTHS,
             builtin_encoding: SYMBOL_ENCODING,
             symbolic: true,
+            base_widths: &BASE_WIDTHS[8],
         },
         b"ZapfDingbats" => StandardFace {
-            glyphs: DINGBATS_GLYPHS,
+            glyphs: glyph_index(&DINGBATS, DINGBATS_GLYPHS),
             widths: &DINGBATS_WIDTHS,
             builtin_encoding: DINGBATS_ENCODING,
             symbolic: true,
+            base_widths: &BASE_WIDTHS[9],
         },
         _ => return None,
     })
@@ -250,15 +305,15 @@ fn encoded_widths(
     base: Option<&[u8]>,
     differences: Option<&[Object]>,
 ) -> Result<SimpleFontWidths> {
-    let table = match base {
-        None => face.builtin_encoding,
+    let base = match base {
+        None => BaseEncoding::Builtin,
         Some(b"StandardEncoding" | b"WinAnsiEncoding" | b"MacRomanEncoding") if face.symbolic => {
-            face.builtin_encoding
+            BaseEncoding::Builtin
         }
-        Some(b"StandardEncoding") => STANDARD_ENCODING,
-        Some(b"WinAnsiEncoding") => WIN_ANSI_ENCODING,
-        Some(b"MacRomanEncoding") => MAC_ROMAN_ENCODING,
-        Some(b"MacExpertEncoding") => "",
+        Some(b"StandardEncoding") => BaseEncoding::Standard,
+        Some(b"WinAnsiEncoding") => BaseEncoding::WinAnsi,
+        Some(b"MacRomanEncoding") => BaseEncoding::MacRoman,
+        Some(b"MacExpertEncoding") => BaseEncoding::MacExpert,
         Some(name) => {
             return Err(format!(
                 "overlay-text cannot measure standard font encoding /{}",
@@ -267,19 +322,15 @@ fn encoded_widths(
             .into())
         }
     };
-    let mut glyphs = table
-        .split_ascii_whitespace()
-        .map(|glyph| Some(glyph.as_bytes()))
-        .collect::<Vec<_>>();
-    glyphs.resize(256, None);
+    let mut widths = face.base_widths(base).to_vec();
     let mut code = None;
     for entry in differences.into_iter().flatten() {
         match document.resolved(entry).map_err(|_| MALFORMED)? {
             Object::Integer(next) => code = Some(usize::try_from(*next).map_err(|_| MALFORMED)?),
             Object::Name(glyph) => {
                 let current: usize = code.ok_or(MALFORMED)?;
-                if let Some(slot) = glyphs.get_mut(current) {
-                    *slot = Some(glyph.as_slice());
+                if let Some(slot) = widths.get_mut(current) {
+                    *slot = face.width(glyph);
                 }
                 code = Some(current.saturating_add(1));
             }
@@ -288,10 +339,7 @@ fn encoded_widths(
     }
     Ok(SimpleFontWidths {
         first_char: 0,
-        widths: glyphs
-            .into_iter()
-            .map(|glyph| glyph.and_then(|glyph| face.width(glyph)))
-            .collect(),
+        widths,
         missing_width: 0.0,
     })
 }
@@ -676,6 +724,73 @@ pub(crate) const DINGBATS_ENCODING: &str = "\
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The indexed lookup and the cached base widths match the AFM-order
+    /// scan they replace, for every face, glyph and base encoding.
+    #[test]
+    fn indexed_widths_match_the_linear_glyph_scan() {
+        let faces: [(&[u8], &str); 10] = [
+            (b"Helvetica", LATIN_GLYPHS),
+            (b"Helvetica-Bold", LATIN_GLYPHS),
+            (b"Helvetica-Oblique", LATIN_GLYPHS),
+            (b"Helvetica-BoldOblique", LATIN_GLYPHS),
+            (b"Times-Roman", LATIN_GLYPHS),
+            (b"Times-Bold", LATIN_GLYPHS),
+            (b"Times-Italic", LATIN_GLYPHS),
+            (b"Times-BoldItalic", LATIN_GLYPHS),
+            (b"Symbol", SYMBOL_GLYPHS),
+            (b"ZapfDingbats", DINGBATS_GLYPHS),
+        ];
+        let document = Document::new();
+        for (name, glyphs) in faces {
+            let face = standard_face(name).unwrap();
+            let linear = |glyph: &[u8]| {
+                glyphs
+                    .split_ascii_whitespace()
+                    .position(|candidate| candidate.as_bytes() == glyph)
+                    .map(|index| f64::from(face.widths[index]))
+            };
+            for glyph in glyphs
+                .split_ascii_whitespace()
+                .chain(["", "nosuchglyph", "g123"])
+            {
+                assert_eq!(
+                    face.width(glyph.as_bytes()),
+                    linear(glyph.as_bytes()),
+                    "{glyph}"
+                );
+            }
+            for base in [
+                None,
+                Some(b"StandardEncoding".as_slice()),
+                Some(b"WinAnsiEncoding"),
+                Some(b"MacRomanEncoding"),
+                Some(b"MacExpertEncoding"),
+            ] {
+                let table = match base {
+                    None => face.builtin_encoding,
+                    Some(b"StandardEncoding" | b"WinAnsiEncoding" | b"MacRomanEncoding")
+                        if face.symbolic =>
+                    {
+                        face.builtin_encoding
+                    }
+                    Some(b"StandardEncoding") => STANDARD_ENCODING,
+                    Some(b"WinAnsiEncoding") => WIN_ANSI_ENCODING,
+                    Some(b"MacRomanEncoding") => MAC_ROMAN_ENCODING,
+                    Some(_) => "",
+                };
+                let mut expected = table
+                    .split_ascii_whitespace()
+                    .map(|glyph| linear(glyph.as_bytes()))
+                    .collect::<Vec<_>>();
+                expected.resize(256, None);
+                let differences = [Object::Integer(65), Object::Name(b"bullet".to_vec())];
+                expected[65] = linear(b"bullet");
+                let measured = encoded_widths(&document, &face, base, Some(&differences)).unwrap();
+                assert_eq!(measured.widths, expected, "{name:?} {base:?}");
+            }
+        }
+    }
     use lopdf::dictionary;
 
     fn type1(base_font: &str) -> Dictionary {

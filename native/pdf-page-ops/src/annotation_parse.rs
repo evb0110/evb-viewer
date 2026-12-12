@@ -484,7 +484,16 @@ fn annotation_parse_base<S: ByteSource>(
     len: u64,
     indexes: Option<&BTreeSet<u32>>,
 ) -> Result<IncrementalDocument> {
-    let mut source = SourcePdf::open(source, len)?;
+    annotation_parse_base_of(
+        SourcePdf::open_for_annotations(source, len, indexes)?,
+        indexes,
+    )
+}
+
+fn annotation_parse_base_of<S: ByteSource>(
+    mut source: SourcePdf<S>,
+    indexes: Option<&BTreeSet<u32>>,
+) -> Result<IncrementalDocument> {
     let mut incremental = source.take_append_base()?;
     if let Some(indexes) = indexes {
         incremental.located_pages = Some(LocatedPages::resolve(&incremental, indexes)?);
@@ -3765,5 +3774,53 @@ mod tests {
         });
         document.trailer.set("Root", catalog_id);
         (document, page_id)
+    }
+}
+
+#[cfg(test)]
+mod targeted_open_parity {
+    use super::*;
+
+    fn parse(incremental: &IncrementalDocument) -> std::result::Result<String, String> {
+        let mut out = Vec::new();
+        write_annotation_parse_stream(
+            incremental,
+            "D:20260101000000Z",
+            incremental.located_pages.as_ref(),
+            ANNOTATION_PARSE_CHUNK_BYTES,
+            |bytes| {
+                out.extend_from_slice(bytes);
+                Ok(())
+            },
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    }
+
+    /// The parse of the annotation subgraphs matches the parse of the whole
+    /// document, for every page and for one page.
+    #[test]
+    fn targeted_open_parses_like_the_whole_document_on_every_fixture() {
+        let mut compared = 0;
+        for path in crate::pdf_source::repository_fixture_pdfs() {
+            let bytes = std::fs::read(&path).expect("read fixture");
+            let len = bytes.len() as u64;
+            for indexes in [None, Some(BTreeSet::from([0_u32]))] {
+                let Ok(whole) = SourcePdf::open(bytes.as_slice(), len)
+                    .and_then(|pdf| annotation_parse_base_of(pdf, indexes.as_ref()))
+                else {
+                    continue;
+                };
+                let targeted = annotation_parse_base(bytes.as_slice(), len, indexes.as_ref())
+                    .unwrap_or_else(|error| panic!("{path:?}: {error}"));
+                assert_eq!(
+                    parse(&targeted),
+                    parse(&whole),
+                    "{path:?} pages {indexes:?}"
+                );
+                compared += 1;
+            }
+        }
+        assert!(compared >= 60, "compared only {compared} parses");
     }
 }

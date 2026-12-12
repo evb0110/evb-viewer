@@ -74,11 +74,16 @@ export interface IRustPdfViewerPage extends IPdfPageTextSource {
     cleanup(): void;
 }
 
+/** A page read for its text alone, without its geometry. */
+export type TRustPdfViewerTextPage = Pick<IRustPdfViewerPage, 'pageNumber' | 'getTextContent' | 'getStructTree' | 'cleanup'>;
+
 export interface IRustPdfViewerDocument {
     readonly numPages: number;
     readonly hasLabels: boolean;
     readonly hasDestinations: boolean;
     getPage(pageNumber: number): Promise<IRustPdfViewerPage>;
+    /** Like `getPage` for a reader of text alone, without the page geometry query. */
+    getTextPage(pageNumber: number): Promise<TRustPdfViewerTextPage>;
     cleanup(): Promise<void>;
     destroy(): Promise<void>;
     memoryBytes(): number;
@@ -527,6 +532,48 @@ export async function openRustPdfViewerDocument(options: IOpenRustPdfViewerDocum
             return result;
         };
 
+        const openTextPage = (pageNumber: number): TRustPdfViewerTextPage => {
+            throwIfAborted(options.signal);
+            if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > numPages) {
+                throw new RangeError(`Requested page ${pageNumber} is outside document page count ${numPages}`);
+            }
+            return {
+                pageNumber,
+                async getTextContent(textOptions?: IPdfPageTextOptions): Promise<TRustPdfViewerTextContent> {
+                    throwIfAborted(options.signal);
+                    const textResult = runQuery({
+                        kind: 'text',
+                        pageNumber,
+                        options: normalizeTextQueryOptions(textOptions),
+                    });
+                    if (textResult.kind === 'unsupported') {
+                        throw new UnsupportedPdfPageTextError(pageNumber);
+                    }
+                    if (textResult.kind !== 'text') {
+                        throw new Error('Unexpected PDF text response');
+                    }
+                    return textResult.content;
+                },
+                async getStructTree(): Promise<unknown> {
+                    throwIfAborted(options.signal);
+                    const structResult = runQuery({ kind: 'structure', pageNumber });
+                    if (structResult.kind !== 'structure') {
+                        throw new RustPdfViewerCompatibilityError(
+                            'unsupported-structure',
+                            `Rust viewer structure query returned unsupported for page ${pageNumber}`,
+                            pageNumber,
+                        );
+                    }
+                    return structResult.tree;
+                },
+                cleanup() {
+                    if (!destroyed) {
+                        runner.maybeRecycle();
+                    }
+                },
+            };
+        };
+
         const docResult = runQuery({ kind: 'document' });
         if (docResult.kind !== 'document') {
             throw new RustPdfViewerCompatibilityError(
@@ -542,10 +589,7 @@ export async function openRustPdfViewerDocument(options: IOpenRustPdfViewerDocum
             hasLabels: docResult.hasLabels,
             hasDestinations: docResult.hasDestinations,
             async getPage(pageNumber: number): Promise<IRustPdfViewerPage> {
-                throwIfAborted(options.signal);
-                if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > numPages) {
-                    throw new RangeError(`Requested page ${pageNumber} is outside document page count ${numPages}`);
-                }
+                const textPage = openTextPage(pageNumber);
                 const pageResult = runQuery({ kind: 'page', pageNumber });
                 if (pageResult.kind !== 'page') {
                     throw new RustPdfViewerCompatibilityError(
@@ -556,7 +600,7 @@ export async function openRustPdfViewerDocument(options: IOpenRustPdfViewerDocum
                 }
                 const { view, rotation, userUnit, hasAnnotations, hasStructure } = pageResult;
                 return {
-                    pageNumber,
+                    ...textPage,
                     view,
                     rotate: rotation,
                     userUnit,
@@ -566,43 +610,15 @@ export async function openRustPdfViewerDocument(options: IOpenRustPdfViewerDocum
                         const effectiveRotation = overrideRotation === undefined ? rotation : resolveQuarterRotation(overrideRotation);
                         return computeRustPdfPageViewport(view, effectiveRotation, userUnit, scale);
                     },
-                    async getTextContent(textOptions?: IPdfPageTextOptions): Promise<TRustPdfViewerTextContent> {
+                    // The page query already says whether a structure tree exists.
+                    async getStructTree() {
                         throwIfAborted(options.signal);
-                        const normalizedOptions = normalizeTextQueryOptions(textOptions);
-                        const textResult = runQuery({
-                            kind: 'text',
-                            pageNumber,
-                            options: normalizedOptions,
-                        });
-                        if (textResult.kind === 'unsupported') {
-                            throw new UnsupportedPdfPageTextError(pageNumber);
-                        }
-                        if (textResult.kind !== 'text') {
-                            throw new Error('Unexpected PDF text response');
-                        }
-                        return textResult.content;
-                    },
-                    async getStructTree(): Promise<unknown> {
-                        throwIfAborted(options.signal);
-                        if (!hasStructure) {
-                            return null;
-                        }
-                        const structResult = runQuery({ kind: 'structure', pageNumber });
-                        if (structResult.kind !== 'structure') {
-                            throw new RustPdfViewerCompatibilityError(
-                                'unsupported-structure',
-                                `Rust viewer structure query returned unsupported for page ${pageNumber}`,
-                                pageNumber,
-                            );
-                        }
-                        return structResult.tree;
-                    },
-                    cleanup() {
-                        if (!destroyed) {
-                            runner.maybeRecycle();
-                        }
+                        return hasStructure ? textPage.getStructTree() : null;
                     },
                 };
+            },
+            async getTextPage(pageNumber: number): Promise<TRustPdfViewerTextPage> {
+                return openTextPage(pageNumber);
             },
             async cleanup() {
                 if (!destroyed) {

@@ -87,6 +87,7 @@ vi.mock('@node-runtime/pdfPageOpsWasmRunner', async (importOriginal) => {
                 }
                 return mocks.workerRunFileRequest(request, io, options);
             },
+            viewerSessionId: () => 0,
             runRawRequest() {
                 throw new Error('Unexpected raw request');
             },
@@ -158,6 +159,7 @@ function createMockRunner(
 ): IPdfPageOpsWasmRunner {
     return {
         runFileRequest,
+        viewerSessionId: () => 0,
         runRawRequest: () => {
             throw new Error('Unexpected raw request');
         },
@@ -551,7 +553,7 @@ describe('desktop PageOps worker client readPageDisplayList transport', () => {
         expect(readdirSync(tempDir)).toEqual(['sample.pdf']);
     });
 
-    it('propagates worker native errors and rejects reserialized display lists exceeding 2 MiB', async () => {
+    it('propagates worker native errors and forwards the guest reply text verbatim within its byte bound', async () => {
         mocks.workerRunFileRequest = () => {
             throw new PdfPageOpsNativeError('encrypted', 'Encrypted PDF');
         };
@@ -562,15 +564,25 @@ describe('desktop PageOps worker client readPageDisplayList transport', () => {
             runDesktopPageOpsWasm('/wasm/evb-pdf-page-ops.wasm', { kind: 'readPageDisplayList', inputPath, pageNumber: 1 }),
         ).rejects.toMatchObject({ code: 'encrypted' });
 
-        // A valid <1 MiB JSON payload with scientific-notation floats (1e20 -> 21 digits) expands past 2 MiB on JSON.stringify.
+        // Scientific-notation floats would expand past the character bound if re-serialized; the
+        // worker forwards the guest's text, so the reply stays within the bound it was admitted under.
         const verbCount = 50_000;
         const opsJson = Array.from({ length: verbCount }, () => '0').join(',');
         const coordsJson = Array.from({ length: verbCount * 2 }, () => '1e20').join(',');
         const expandingJson = `[{"op":"paint","path":{"ops":[${opsJson}],"coords":[${coordsJson}]},"fill":"nonzero"}]`;
         expect(Buffer.byteLength(expandingJson, 'utf8')).toBeLessThan(PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES);
         expect(JSON.stringify(JSON.parse(expandingJson)).length).toBeGreaterThan(TOTAL_MAX_CHARS);
-
         mocks.workerRunFileRequest = () => encodeJsonReply(expandingJson);
+        const reply = await runDesktopPageOpsWasm('/wasm/evb-pdf-page-ops.wasm', {
+            kind: 'readPageDisplayList',
+            inputPath,
+            pageNumber: 1,
+        });
+        expect(reply.commands).toHaveLength(1);
+
+        // A guest reply over its byte bound is refused before it is forwarded.
+        const oversizedJson = `[{"op":"paint","path":{"ops":[${'0,'.repeat(PDF_PAGE_DISPLAY_LIST_MAX_JSON_BYTES / 2)}0],"coords":[]},"fill":"nonzero"}]`;
+        mocks.workerRunFileRequest = () => encodeJsonReply(oversizedJson);
         await expect(
             runDesktopPageOpsWasm('/wasm/evb-pdf-page-ops.wasm', { kind: 'readPageDisplayList', inputPath, pageNumber: 1 }),
         ).rejects.toMatchObject({ code: 'too-large' });

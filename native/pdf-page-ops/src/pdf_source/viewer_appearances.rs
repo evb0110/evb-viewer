@@ -61,9 +61,45 @@ pub(crate) fn read_viewer_slice<S: ByteSource>(
     read_viewer_slice_with_prefix(source, len, page_number, tail, 0)
 }
 
+#[cfg(test)]
 pub(crate) fn read_viewer_slice_with_prefix<S: ByteSource>(
     source: S,
     len: u64,
+    page_number: u32,
+    tail: &[u8],
+    prefix_len: usize,
+) -> Result<Vec<u8>> {
+    ViewerSourceSession::request(source, len)?.read_viewer_slice_with_prefix(
+        page_number,
+        tail,
+        prefix_len,
+    )
+}
+
+impl<S: ByteSource> ViewerSourceSession<S> {
+    /// One page's rendering slice (`OP_READ_VIEWER_SLICE`) after
+    /// `prefix_len` reserved bytes.
+    pub(crate) fn read_viewer_slice_with_prefix(
+        &mut self,
+        page_number: u32,
+        tail: &[u8],
+        prefix_len: usize,
+    ) -> Result<Vec<u8>> {
+        read_selected_slice(
+            &self.source,
+            self.len,
+            &mut self.indexes,
+            page_number,
+            tail,
+            prefix_len,
+        )
+    }
+}
+
+fn read_selected_slice<B: ByteSource + ?Sized>(
+    source: &B,
+    len: u64,
+    indexes: &mut ViewerIndexes,
     page_number: u32,
     tail: &[u8],
     prefix_len: usize,
@@ -95,6 +131,7 @@ pub(crate) fn read_viewer_slice_with_prefix<S: ByteSource>(
         return stamp::read_stamp_slice_with_prefix(
             source,
             len,
+            indexes,
             page_number,
             (image.num, image.gen),
             MAX_SLICE_BYTES,
@@ -120,6 +157,7 @@ pub(crate) fn read_viewer_slice_with_prefix<S: ByteSource>(
     slice::read_selected_page_slice(
         source,
         len,
+        indexes,
         page_number,
         MAX_SLICE_BYTES,
         prefix_len,

@@ -1,4 +1,20 @@
 use super::*;
+
+fn read_stamp_size<S: crate::ByteSource>(
+    source: S,
+    len: u64,
+    page_number: u32,
+    image_id: lopdf::ObjectId,
+) -> crate::Result<serde_json::Value> {
+    let mut session = ViewerSourceSession::request(source, len)?;
+    super::read_stamp_size(
+        &session.source,
+        len,
+        &mut session.indexes,
+        page_number,
+        image_id,
+    )
+}
 use lopdf::{dictionary, Stream};
 use std::cell::RefCell;
 

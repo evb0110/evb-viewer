@@ -97,6 +97,10 @@ const probe = vi.hoisted(() => {
             numPages: state.numPages,
             hasLabels: false,
             hasDestinations: false,
+            // A text page reads like a full page here.
+            get getTextPage() {
+                return this.getPage;
+            },
             getPage: async (pageNumber: number) => {
                 if (isBoxProbe) {
                     state.bboxGetPageCalls.push(pageNumber);

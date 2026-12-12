@@ -174,12 +174,20 @@ impl<'a> Resources<'a> {
 }
 
 /// Op 53 addresses an image through its page, never an arbitrary object id.
+#[cfg(test)]
 pub(crate) fn decode_page_image<S: ByteSource>(
     source: S,
     len: u64,
     request_json: &[u8],
     output: &mut impl Write,
 ) -> Result<DecodePageImageReport> {
+    crate::ViewerSourceSession::request(source, len)?.decode_page_image(request_json, output)
+}
+
+/// Validates an op 53 request.
+pub(crate) fn parse_decode_page_image_request(
+    request_json: &[u8],
+) -> Result<DecodePageImageRequest> {
     let request: DecodePageImageRequest =
         crate::parse_json_sidecar_bytes(request_json, "decode page image request")?;
     if request.page_number == 0 {
@@ -200,20 +208,22 @@ pub(crate) fn decode_page_image<S: ByteSource>(
             "decodePageImageFile maxPixels is out of bounds",
         ));
     }
+    Ok(request)
+}
 
-    let cached_source = crate::RangeCacheSource::new(source);
-    let (pdf, page_id) = crate::load_viewer_image_source(
-        cached_source,
-        len,
-        request.page_number,
-        request.resource.as_bytes(),
-    )?;
-    let doc = &pdf.document;
+/// Decodes the image `resource_path` names on the loaded page `page_id`.
+pub(crate) fn decode_page_image_from_loaded<S: ByteSource>(
+    pdf: &crate::SourcePdf<S>,
+    page_id: ObjectId,
+    resource_path: &[u8],
+    max_pixels: u64,
+    output: &mut impl Write,
+) -> Result<DecodePageImageReport> {
     decode_page_image_from_doc(
-        doc,
+        &pdf.document,
         page_id,
-        request.resource.as_bytes(),
-        request.max_pixels,
+        resource_path,
+        max_pixels,
         &|id, s, limit| pdf.with_bytes(id, s, limit),
         output,
     )

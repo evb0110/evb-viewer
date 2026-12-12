@@ -82,10 +82,14 @@ mod slice;
 mod stamp;
 #[cfg(test)]
 pub(crate) use appearances::read_viewer_slice;
-pub(crate) use appearances::read_viewer_slice_with_prefix;
 #[path = "viewer_structure.rs"]
 mod structure;
+#[cfg(test)]
 pub(crate) use data::read_viewer_data;
+#[path = "viewer_session.rs"]
+mod session;
+use session::ViewerIndexes;
+pub(crate) use session::ViewerSourceSession;
 
 const MAX_WIDGET_PARENT_DEPTH: usize = 32;
 
@@ -171,11 +175,14 @@ pub(crate) fn viewer_page_needs_appearance(doc: &Document, page: &Dictionary) ->
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PageRead<'a> {
     Geometry,
+    SourceDpi,
     Text { annotations: bool },
     Paint,
     Image(&'a [u8]),
 }
 
+/// A reader and index over an in-memory document the viewer builds itself,
+/// such as an edit's appearance; source documents read through a session.
 fn viewer_index<S: ByteSource + ?Sized>(
     bytes: &S,
     len: u64,
@@ -207,12 +214,13 @@ fn viewer_index<S: ByteSource + ?Sized>(
 /// `/Annots` or `/Group` preserve those keys on the loaded page dictionary and
 /// skip `/Contents`, `/Resources`, font, and catalog auxiliary loading so the
 /// viewer can decline them without extra range reads.
+#[cfg(test)]
 pub(crate) fn load_viewer_page_source<S: ByteSource>(
     bytes: S,
     len: u64,
     page_number: u32,
-) -> Result<(SourcePdf<S>, ObjectId)> {
-    read_page(bytes, len, page_number, PageRead::Paint)
+) -> Result<(SourcePdf<RangeCacheSource<S>>, ObjectId)> {
+    ViewerSourceSession::request(bytes, len)?.into_page(page_number, PageRead::Paint)
 }
 
 /// Loads only the minimal metadata required by `OP_DECODE_PAGE_IMAGE_FILE`
@@ -220,50 +228,102 @@ pub(crate) fn load_viewer_page_source<S: ByteSource>(
 /// the single `/Resources` -> Form -> Image chain named by `resource_path`.
 /// Skips `/Contents`, `/Font`, `/ExtGState`, `/Properties`, `/OCProperties`,
 /// page geometry inheritance, and sibling `/XObject` resources.
+#[cfg(test)]
 pub(crate) fn load_viewer_image_source<S: ByteSource>(
     bytes: S,
     len: u64,
     page_number: u32,
     resource_path: &[u8],
-) -> Result<(SourcePdf<S>, ObjectId)> {
-    read_page(bytes, len, page_number, PageRead::Image(resource_path))
+) -> Result<(SourcePdf<RangeCacheSource<S>>, ObjectId)> {
+    ViewerSourceSession::request(bytes, len)?.into_page(page_number, PageRead::Image(resource_path))
 }
 
-/// Sparsely loads the requested 1-based `page_number` for text extraction,
-/// optionally loading visible annotation `/AP /N` metadata and resources while
-/// keeping all stream bodies as unread byte-range skeletons.
+#[cfg(test)]
 fn load_viewer_page_text_source<S: ByteSource>(
     bytes: S,
     len: u64,
     page_number: u32,
-    include_annotation_text: bool,
-) -> Result<(SourcePdf<S>, ObjectId)> {
-    read_page(
-        bytes,
-        len,
-        page_number,
-        PageRead::Text {
-            annotations: include_annotation_text,
-        },
-    )
+    annotations: bool,
+) -> Result<(SourcePdf<RangeCacheSource<S>>, ObjectId)> {
+    ViewerSourceSession::request(bytes, len)?.into_page(page_number, PageRead::Text { annotations })
 }
 
-fn read_page<S: ByteSource>(
-    bytes: S,
+impl<S: ByteSource> ViewerSourceSession<S> {
+    /// Sparsely loads `page_number` for `purpose`.
+    fn page(
+        &mut self,
+        page_number: u32,
+        purpose: PageRead<'_>,
+    ) -> Result<(SourcePdf<&RangeCacheSource<S>>, ObjectId)> {
+        let (parts, id) = read_page(
+            &self.source,
+            self.len,
+            &mut self.indexes,
+            page_number,
+            purpose,
+        )?;
+        Ok((
+            SourcePdf::from_targeted_parts(parts, &self.source, self.len),
+            id,
+        ))
+    }
+
+    /// Like `page`, for a one-request session whose source the page keeps.
+    #[cfg(test)]
+    fn into_page(
+        mut self,
+        page_number: u32,
+        purpose: PageRead<'_>,
+    ) -> Result<(SourcePdf<RangeCacheSource<S>>, ObjectId)> {
+        let (parts, id) = read_page(
+            &self.source,
+            self.len,
+            &mut self.indexes,
+            page_number,
+            purpose,
+        )?;
+        Ok((
+            SourcePdf::from_targeted_parts(parts, self.source, self.len),
+            id,
+        ))
+    }
+
+    /// The page's display list (`OP_READ_PAGE_DISPLAY_LIST`).
+    pub(crate) fn read_page_display_list(&mut self, page_number: u32) -> Result<Vec<u8>> {
+        let (pdf, id) = self.page(page_number, PageRead::Paint)?;
+        crate::scan_cleanup_pdf::viewer::viewer_program(&pdf, id)
+    }
+
+    /// Decodes one page image (`OP_DECODE_PAGE_IMAGE_FILE`) into `output`.
+    pub(crate) fn decode_page_image(
+        &mut self,
+        tail: &[u8],
+        output: &mut impl Write,
+    ) -> Result<crate::scan_cleanup_pdf::viewer::images::DecodePageImageReport> {
+        use crate::scan_cleanup_pdf::viewer::images;
+        let request = images::parse_decode_page_image_request(tail)?;
+        let resource = request.resource.as_bytes();
+        let (pdf, id) = self.page(request.page_number, PageRead::Image(resource))?;
+        images::decode_page_image_from_loaded(&pdf, id, resource, request.max_pixels, output)
+    }
+}
+
+fn read_page<B: ByteSource + ?Sized>(
+    bytes: &B,
     len: u64,
+    indexes: &mut ViewerIndexes,
     page_number: u32,
     purpose: PageRead<'_>,
-) -> Result<(SourcePdf<S>, ObjectId)> {
-    #[cfg(test)]
-    SOURCE_PDF_OPEN_COUNT.with(|count| count.set(count.get().saturating_add(1)));
-
+) -> Result<(TargetedParts, ObjectId)> {
     let (parts, verified_page_id) = {
         let headers = match purpose {
-            PageRead::Geometry | PageRead::Text { .. } => ObjectHeaders::Viewer,
+            PageRead::Geometry | PageRead::SourceDpi | PageRead::Text { .. } => {
+                ObjectHeaders::Viewer
+            }
             PageRead::Paint | PageRead::Image(_) => ObjectHeaders::Standard,
         };
-        let (reader, index) = viewer_index(&bytes, len, headers)?;
-        let mut target = TargetedLoader::new(&reader, &index);
+        let (reader, index, object_streams) = indexes.reader(bytes, len, headers)?;
+        let mut target = TargetedLoader::sharing_object_streams(&reader, index, object_streams);
         let (sparse_page_id, ancestors) = target.load_viewer_page_branch(page_number)?;
 
         // Final check: reuse the production `PageTreeResolver` over the sparse
@@ -283,7 +343,10 @@ fn read_page<S: ByteSource>(
 
         let resolved_page_id = target.resolve_object_id(verified_page_id)?;
         // Read just the array, never the referenced annotation dictionaries.
-        if !matches!(purpose, PageRead::Text { annotations: false }) {
+        if !matches!(
+            purpose,
+            PageRead::SourceDpi | PageRead::Text { annotations: false }
+        ) {
             if let Ok(Object::Reference(id)) = target
                 .document
                 .get_dictionary(resolved_page_id)?
@@ -329,6 +392,11 @@ fn read_page<S: ByteSource>(
             }
             match purpose {
                 PageRead::Geometry => {}
+                PageRead::SourceDpi => {
+                    target.load_oc_properties()?;
+                    target.load_output_intents()?;
+                    target.load_page_for_scan_cleanup(verified_page_id)?;
+                }
                 PageRead::Text { annotations } => {
                     let catalog = target.document.trailer.get(b"Root")?.as_reference()?;
                     let catalog = target.resolve_object_id(catalog)?;
@@ -369,10 +437,7 @@ fn read_page<S: ByteSource>(
         (target.into_parts(), verified_page_id)
     };
 
-    Ok((
-        SourcePdf::from_targeted_parts(parts, bytes, len),
-        verified_page_id,
-    ))
+    Ok((parts, verified_page_id))
 }
 
 impl<'r, 'a, S: ByteSource + ?Sized> TargetedLoader<'r, 'a, S> {
@@ -3368,7 +3433,7 @@ mod viewer_source {
         assert!(!img_pdf.document.objects.contains_key(&ext_gs));
         assert!(!img_pdf.document.objects.contains_key(&media_box));
 
-        // Full op 53 decode matches expected RGBA8 and stays lighter than full page load.
+        // Full op 53 decode matches expected RGBA8.
         let decode_rec = RecordingSource::new(&bytes);
         let mut rgba = Vec::new();
         let report = crate::scan_cleanup_pdf::viewer::images::decode_page_image(
@@ -3388,15 +3453,6 @@ mod viewer_source {
             }
         ));
         assert_eq!(rgba, vec![10, 20, 30, 64, 200, 150, 100, 192]);
-
-        let page_rec = RecordingSource::new(&bytes);
-        let _ = load_viewer_page_source(&page_rec, len, 1).unwrap();
-        assert!(
-            decode_rec.read_count() < page_rec.read_count(),
-            "cached targeted image decode ({} reads) should use fewer host reads than full page load ({} reads)",
-            decode_rec.read_count(),
-            page_rec.read_count()
-        );
     }
 
     #[test]

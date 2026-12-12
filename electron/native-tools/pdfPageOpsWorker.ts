@@ -18,6 +18,7 @@ import {
     createPdfPageOpsWasmRunner,
     executeDesktopPageOpsDecodePageImageStaged,
     executeDesktopPageOpsRequest,
+    executeDesktopPageOpsViewerJson,
     loadPdfTileWasmModule,
     type IPdfPageOpsWasmRunner,
 } from '@node-runtime/pdfPageOpsWasmRunner';
@@ -99,17 +100,17 @@ interface IPageOpsWorkerHostOptions extends IDesktopPageOpsHostOptions {
     pageImageOutputPath?: string;
 }
 
-function encodeBoundedJsonChunks(value: unknown, maxChars: number, label: string): string[] {
-    const serialized = JSON.stringify(value);
-    if (typeof serialized !== 'string' || serialized.length === 0) {
-        throw new PdfPageOpsNativeError('native-failure', `evb-pdf-page-ops ${label} reply could not be serialized`);
+/** Splits the guest's JSON reply text for the owner, which parses and validates it once. */
+function chunkJsonText(text: string, maxChars: number, label: string): string[] {
+    if (text.length === 0) {
+        throw new PdfPageOpsNativeError('native-failure', `evb-pdf-page-ops ${label} reply was empty`);
     }
-    if (serialized.length > maxChars) {
+    if (text.length > maxChars) {
         throw new PdfPageOpsNativeError('too-large', `evb-pdf-page-ops ${label} reply exceeded ${maxChars} characters`);
     }
     const chunks: string[] = [];
-    for (let offset = 0; offset < serialized.length; offset += BOUNDED_JSON_CHUNK_MAX_CHARS) {
-        chunks.push(serialized.slice(offset, offset + BOUNDED_JSON_CHUNK_MAX_CHARS));
+    for (let offset = 0; offset < text.length; offset += BOUNDED_JSON_CHUNK_MAX_CHARS) {
+        chunks.push(text.slice(offset, offset + BOUNDED_JSON_CHUNK_MAX_CHARS));
     }
     return chunks;
 }
@@ -412,6 +413,15 @@ if (startupData.kind === 'page-ops-raster-capability') {
                 });
                 return;
             }
+            if (effectiveRequest.kind === 'readViewerData' || effectiveRequest.kind === 'readPageDisplayList') {
+                const json = executeDesktopPageOpsViewerJson(runner, effectiveRequest, effectiveHost);
+                const data =
+                    effectiveRequest.kind === 'readViewerData'
+                        ? { viewerDataJsonChunks: chunkJsonText(json, VIEWER_DATA_JSON_MAX_CHARS, 'read-viewer-data') }
+                        : { displayListJsonChunks: chunkJsonText(json, DISPLAY_LIST_JSON_MAX_CHARS, 'read-page-display-list') };
+                port.postMessage({ id, kind: effectiveRequest.kind, ok: true, data, ...readMemory() });
+                return;
+            }
             const appendOutcome: IDesktopPageOpsAppendOutcome = { sealed: null };
             const rawData = executeDesktopPageOpsRequest(
                 runner,
@@ -461,32 +471,6 @@ if (startupData.kind === 'page-ops-raster-capability') {
                 } else {
                     port.postMessage({ id, kind: effectiveRequest.kind, ok: true, data: imageResult, ...appendExtent, ...readMemory() });
                 }
-            } else if (effectiveRequest.kind === 'readPageDisplayList') {
-                const displayList = rawData as IDesktopPageOpsReplyMap['readPageDisplayList'];
-                const displayListJsonChunks = encodeBoundedJsonChunks(
-                    displayList.commands,
-                    DISPLAY_LIST_JSON_MAX_CHARS,
-                    'read-page-display-list',
-                );
-                port.postMessage({
-                    id,
-                    kind: effectiveRequest.kind,
-                    ok: true,
-                    data: { displayListJsonChunks },
-                    ...appendExtent,
-                    ...readMemory(),
-                });
-            } else if (effectiveRequest.kind === 'readViewerData') {
-                const viewerData = rawData as IDesktopPageOpsReplyMap['readViewerData'];
-                const viewerDataJsonChunks = encodeBoundedJsonChunks(viewerData, VIEWER_DATA_JSON_MAX_CHARS, 'read-viewer-data');
-                port.postMessage({
-                    id,
-                    kind: effectiveRequest.kind,
-                    ok: true,
-                    data: { viewerDataJsonChunks },
-                    ...appendExtent,
-                    ...readMemory(),
-                });
             } else {
                 port.postMessage({ id, kind: effectiveRequest.kind, ok: true, data: rawData, ...appendExtent, ...readMemory() });
             }

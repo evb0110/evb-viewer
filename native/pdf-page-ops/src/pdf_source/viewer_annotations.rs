@@ -364,9 +364,16 @@ fn unsupported() -> Value {
     json!({"kind": "unsupported"})
 }
 
-pub(super) fn read_annotations<S: crate::ByteSource>(
-    source: S,
+/// Reads `source` under the annotation byte budget. The budget
+/// counts what this request reads through a cache and object streams of its
+/// own, so the answer never depends on what earlier requests of a session
+/// read; the cross-reference index, which the budget does not count, comes
+/// from `indexes`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn read_annotations<S: crate::ByteSource + ?Sized>(
+    source: &S,
     len: u64,
+    indexes: &mut ViewerIndexes,
     page_number: u32,
     intent: &str,
     include_link_text: bool,
@@ -375,10 +382,13 @@ pub(super) fn read_annotations<S: crate::ByteSource>(
     let Some(intent) = AnnotationIntent::parse(intent) else {
         return Ok(unsupported());
     };
+    indexes.ensure(source, len, ObjectHeaders::Viewer)?;
+    let source = RangeCacheSource::new(source);
     let bounded = BoundedByteSource::new(&source, MAX_RANGE_BYTES);
     match read_annotations_inner(
         &bounded,
         len,
+        indexes,
         page_number,
         intent,
         include_link_text,
@@ -391,9 +401,11 @@ pub(super) fn read_annotations<S: crate::ByteSource>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn read_annotations_inner<S: ByteSource + ?Sized>(
     source: &BoundedByteSource<'_, S>,
     len: u64,
+    indexes: &mut ViewerIndexes,
     page_number: u32,
     intent: AnnotationIntent,
     include_link_text: bool,
@@ -405,8 +417,8 @@ fn read_annotations_inner<S: ByteSource + ?Sized>(
     let resolved_page_id;
     let mut link_targets = Vec::new();
     let link_text_parts: Option<TargetedParts> = {
-        let (reader, index) = viewer_index(source, len, ObjectHeaders::Viewer)?;
-        let mut target = TargetedLoader::new(&reader, &index);
+        let (reader, index, _) = indexes.reader(source, len, ObjectHeaders::Viewer)?;
+        let mut target = TargetedLoader::new(&reader, index);
         let (sparse_page_id, ancestors) = target.load_viewer_page_branch(page_number)?;
 
         let resolver = PageTreeResolver::new(&target.document)?;
