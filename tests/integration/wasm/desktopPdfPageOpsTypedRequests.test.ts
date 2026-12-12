@@ -78,8 +78,8 @@ describe('typed PageOps host requests', () => {
         const size = Math.max(red.length, blue.length);
         await writeFile(inputPath, Buffer.concat([red, Buffer.alloc(size - red.length, 32)]));
         await writeFile(outputPath, Buffer.concat([blue, Buffer.alloc(size - blue.length, 32)]));
-        const paint = (x: number) =>
-            executeDesktopPageOpsRequest(
+        const paint = (x: number) => {
+            const { pixels } = executeDesktopPageOpsRequest(
                 runner,
                 {
                     kind: 'decodePageImage',
@@ -87,7 +87,12 @@ describe('typed PageOps host requests', () => {
                     request: { pageNumber: 1, width: 64, height: 64, opaque: true, matrix: [1, 0, 0, -1, -x, 64], intent: 'display' },
                 },
                 { tileWasmModule },
-            ).pixels;
+            );
+            if (!pixels) {
+                throw new Error('Expected an in-memory tile');
+            }
+            return pixels;
+        };
         const reads = vi.spyOn(runner, 'runFileRequest');
         const left = paint(0);
         expect([...left.slice(0, 4)]).toEqual([255, 0, 0, 255]);
