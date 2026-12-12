@@ -1297,6 +1297,36 @@ fn annotation_text_unsupported_is_all_or_nothing_and_enforces_work_limits() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn simple_encoding_fallback_does_not_replace_explicitly_invalid_mappings() {
+    for mapping in [
+        "1 beginbfchar <42> <> endbfchar",
+        "1 beginbfchar <42> <D800> endbfchar",
+        "1 beginbfrange <41> <42> <FFFF> endbfrange",
+    ] {
+        let mut doc = Document::with_version("1.7");
+        let cmap = doc.add_object(Stream::new(
+            dictionary! {},
+            format!(
+                "begincmap 1 begincodespacerange <00> <FF> endcodespacerange {mapping} endcmap"
+            )
+            .into_bytes(),
+        ));
+        let font = doc.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+            "Encoding" => "WinAnsiEncoding", "ToUnicode" => cmap,
+        });
+        let (bytes, page) =
+            build_single_page_with_font(font, b"BT /F1 12 Tf 72 720 Td (BC) Tj ET", &mut doc);
+        let source = SourcePdf::open_plaintext(bytes.as_slice(), bytes.len() as u64).unwrap();
+        assert_eq!(
+            extract_page_content(&source, page, &TextOptions::default(), Limits::PRODUCTION),
+            Err(Decline::UnmappedCharacterCode),
+            "{mapping}"
+        );
+    }
+}
+
+#[test]
 fn simple_encodings_differences_and_partial_tounicode_fallback() {
     let mut doc = Document::with_version("1.7");
     let enc_id = doc.add_object(dictionary! {
@@ -5127,6 +5157,817 @@ fn type3_declines_malformed_nonstandard_unmapped_and_overbudget_cases() {
                 },
             ),
             Err(Decline::BudgetExceeded)
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 11. Simple Type1 / TrueType Absent BaseEncoding, Flags & Partial ToUnicode
+// ---------------------------------------------------------------------------
+
+#[test]
+fn simple_encoding_absent_base_descriptor_flags_and_partial_tounicode_match_pdfjs() {
+    let raw_opts = TextOptions {
+        disable_normalization: true,
+        ..TextOptions::default()
+    };
+    let widths_256 = || vec![Object::Integer(500); 256];
+
+    // 1. Unembedded TrueType descriptor flag selection (matching PDF.js 6.3.323):
+    //    - absent FontDescriptor -> StandardEncoding (synthesizes Nonsymbolic)
+    //    - FontDescriptor with absent /Flags, /Flags Null, /Flags 0, or /FontFile2 Null -> WinAnsiEncoding
+    //    - FontDescriptor with /Flags 32 -> StandardEncoding
+    //    - FontDescriptor with /Flags 36 (Symbolic|Nonsymbolic) + /Differences -> StandardEncoding
+    {
+        let mut doc = Document::with_version("1.7");
+        let f_no_fd = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "TrueType",
+            "BaseFont" => "ArialMT",
+            "FirstChar" => 0,
+            "LastChar" => 255,
+            "Widths" => widths_256(),
+        });
+        let (bytes, page_id) = build_single_page_with_font(
+            f_no_fd,
+            b"BT /F1 12 Tf 72 720 Td <274160E9> Tj ET",
+            &mut doc,
+        );
+        let json = open_and_read_json(&bytes, page_id, &raw_opts);
+        assert_eq!(joined_text(&json), "\u{2019}A\u{2018}\u{00D8}");
+    }
+    for (label, fd_dict) in [
+        (
+            "descriptor without /Flags",
+            dictionary! { "Type" => "FontDescriptor", "FontName" => "ArialMT" },
+        ),
+        (
+            "descriptor with /Flags Null",
+            dictionary! { "Type" => "FontDescriptor", "FontName" => "ArialMT", "Flags" => Object::Null },
+        ),
+        (
+            "descriptor with /Flags 0 and /FontFile2 Null",
+            dictionary! {
+                "Type" => "FontDescriptor",
+                "FontName" => "ArialMT",
+                "Flags" => 0,
+                "FontFile2" => Object::Null,
+            },
+        ),
+    ] {
+        let mut doc = Document::with_version("1.7");
+        let fd = doc.add_object(fd_dict);
+        let f1 = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "TrueType",
+            "BaseFont" => "ArialMT",
+            "FirstChar" => 0,
+            "LastChar" => 255,
+            "Widths" => widths_256(),
+            "FontDescriptor" => fd,
+        });
+        let (bytes, page_id) =
+            build_single_page_with_font(f1, b"BT /F1 12 Tf 72 720 Td <27416080E9> Tj ET", &mut doc);
+        let json = open_and_read_json(&bytes, page_id, &raw_opts);
+        assert_eq!(
+            joined_text(&json),
+            "'A`\u{20AC}\u{00E9}",
+            "unembedded TrueType {label} must select WinAnsiEncoding"
+        );
+    }
+    {
+        let mut doc = Document::with_version("1.7");
+        let fd = doc.add_object(dictionary! {
+            "Type" => "FontDescriptor",
+            "FontName" => "ArialMT",
+            "Flags" => 36,
+        });
+        let f1 = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "TrueType",
+            "BaseFont" => "ArialMT",
+            "FirstChar" => 0,
+            "LastChar" => 255,
+            "Widths" => widths_256(),
+            "FontDescriptor" => fd,
+            "Encoding" => dictionary! {
+                "Type" => "Encoding",
+                "Differences" => vec![Object::Integer(1), Object::Name(b"fi".to_vec())],
+            },
+        });
+        let (bytes, page_id) =
+            build_single_page_with_font(f1, b"BT /F1 12 Tf 72 720 Td <01274160> Tj ET", &mut doc);
+        let json = open_and_read_json(&bytes, page_id, &raw_opts);
+        assert_eq!(joined_text(&json), "\u{FB01}\u{2019}A\u{2018}");
+    }
+
+    // 2. Embedded TrueType (/FontFile2) with /Encoding << /Differences [...] >> (no /BaseEncoding,
+    //    no /ToUnicode): TrueType has no Type1 builtInEncoding and PDF.js skips adjustTrueTypeToUnicode
+    //    when hasEncoding is true, so descriptor flags select StandardEncoding or WinAnsiEncoding.
+    for (flags, content, expected) in [
+        (
+            Some(32),
+            b"BT /F1 12 Tf 72 720 Td <024142202760> Tj ET".as_slice(),
+            "\u{FB02}AB \u{2019}\u{2018}",
+        ),
+        (
+            Some(0),
+            b"BT /F1 12 Tf 72 720 Td <02414220276080> Tj ET".as_slice(),
+            "\u{FB02}AB '`\u{20AC}",
+        ),
+        (
+            None,
+            b"BT /F1 12 Tf 72 720 Td <02414220276080> Tj ET".as_slice(),
+            "\u{FB02}AB '`\u{20AC}",
+        ),
+        (
+            Some(36),
+            b"BT /F1 12 Tf 72 720 Td <024142202760> Tj ET".as_slice(),
+            "\u{FB02}AB \u{2019}\u{2018}",
+        ),
+    ] {
+        let mut doc = Document::with_version("1.7");
+        let ff2 = doc.add_object(Stream::new(dictionary! {}, b"dummy-ttf".to_vec()));
+        let mut fd = dictionary! {
+            "Type" => "FontDescriptor",
+            "FontName" => "ABCDEF+DejaVuSans",
+            "FontFile2" => ff2,
+        };
+        if let Some(f) = flags {
+            fd.set("Flags", f);
+        }
+        let fd_id = doc.add_object(fd);
+        let f1 = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "TrueType",
+            "BaseFont" => "ABCDEF+DejaVuSans",
+            "FirstChar" => 0,
+            "LastChar" => 255,
+            "Widths" => widths_256(),
+            "FontDescriptor" => fd_id,
+            "Encoding" => dictionary! {
+                "Type" => "Encoding",
+                "Differences" => vec![
+                    Object::Integer(2),
+                    Object::Name(b"fl".to_vec()),
+                    Object::Integer(65),
+                    Object::Name(b".notdef".to_vec()),
+                ],
+            },
+        });
+        let (bytes, page_id) = build_single_page_with_font(f1, content, &mut doc);
+        let json = open_and_read_json(&bytes, page_id, &raw_opts);
+        assert_eq!(
+            joined_text(&json),
+            expected,
+            "embedded TrueType Differences without BaseEncoding (Flags={flags:?})"
+        );
+    }
+
+    // 3. Embedded Type1 (/FontFile, /FontFile3) and TrueType (/FontFile2) with /Differences
+    //    (no /BaseEncoding) + partial /ToUnicode: PDF.js skips adjustType1ToUnicode and amends
+    //    fallbackToUnicode from defaultEncoding + Differences.
+    let partial_diff_cmap = b"begincmap
+1 begincodespacerange <00> <FF> endcodespacerange
+2 beginbfchar
+<01> <FB01>
+<41> <0058>
+endbfchar
+endcmap";
+    for (subtype, ff_key, flags, content, expected) in [
+        (
+            "Type1",
+            "FontFile",
+            32,
+            b"BT /F1 12 Tf 72 720 Td <01024142202760> Tj ET".as_slice(),
+            "\u{FB01}\u{FB02}XB \u{2019}\u{2018}",
+        ),
+        (
+            "Type1",
+            "FontFile3",
+            0,
+            b"BT /F1 12 Tf 72 720 Td <01024142202760> Tj ET".as_slice(),
+            "\u{FB01}\u{FB02}XB \u{2019}\u{2018}",
+        ),
+        (
+            "TrueType",
+            "FontFile2",
+            32,
+            b"BT /F1 12 Tf 72 720 Td <01024142202760> Tj ET".as_slice(),
+            "\u{FB01}\u{FB02}XB \u{2019}\u{2018}",
+        ),
+        (
+            "TrueType",
+            "FontFile2",
+            0,
+            b"BT /F1 12 Tf 72 720 Td <0102414220276080> Tj ET".as_slice(),
+            "\u{FB01}\u{FB02}XB '`\u{20AC}",
+        ),
+    ] {
+        let mut doc = Document::with_version("1.7");
+        let ff = doc.add_object(Stream::new(dictionary! {}, b"dummy-font".to_vec()));
+        let cmap = doc.add_object(Stream::new(dictionary! {}, partial_diff_cmap.to_vec()));
+        let fd = doc.add_object(dictionary! {
+            "Type" => "FontDescriptor",
+            "FontName" => "ABCDEF+BodyFont",
+            "Flags" => flags,
+            ff_key => ff,
+        });
+        let f1 = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => subtype,
+            "BaseFont" => "ABCDEF+BodyFont",
+            "FirstChar" => 0,
+            "LastChar" => 255,
+            "Widths" => widths_256(),
+            "FontDescriptor" => fd,
+            "Encoding" => dictionary! {
+                "Type" => "Encoding",
+                "Differences" => vec![Object::Integer(2), Object::Name(b"fl".to_vec())],
+            },
+            "ToUnicode" => cmap,
+        });
+        let (bytes, page_id) = build_single_page_with_font(f1, content, &mut doc);
+        let json = open_and_read_json(&bytes, page_id, &raw_opts);
+        assert_eq!(
+            joined_text(&json),
+            expected,
+            "embedded {subtype} ({ff_key}, Flags={flags}) partial ToUnicode + Differences"
+        );
+    }
+
+    // 4. Partial /ToUnicode with absent /Encoding (or empty /Encoding << >>) on ordinary
+    //    printable ASCII characters (matching PDF.js 6.3.323 where hasEncoding=false skips
+    //    fallbackToUnicode and falls back to ASCII for 0x20..=0x7E).
+    let ascii_verified_cmap = b"begincmap
+1 begincodespacerange <00> <FF> endcodespacerange
+3 beginbfchar
+<01> <FB01>
+<41> <0041>
+<61> <0061>
+endbfchar
+endcmap";
+    for (subtype, ff_key, empty_enc_dict) in [
+        ("TrueType", "FontFile2", false),
+        ("Type1", "FontFile", true),
+    ] {
+        let mut doc = Document::with_version("1.7");
+        let ff = doc.add_object(Stream::new(dictionary! {}, b"dummy-font".to_vec()));
+        let cmap = doc.add_object(Stream::new(dictionary! {}, ascii_verified_cmap.to_vec()));
+        let fd = doc.add_object(dictionary! {
+            "Type" => "FontDescriptor",
+            "FontName" => "ABCDEF+BodyFont",
+            "Flags" => 32,
+            ff_key => ff,
+        });
+        let mut font = dictionary! {
+            "Type" => "Font",
+            "Subtype" => subtype,
+            "BaseFont" => "ABCDEF+BodyFont",
+            "FirstChar" => 0,
+            "LastChar" => 255,
+            "Widths" => widths_256(),
+            "FontDescriptor" => fd,
+            "ToUnicode" => cmap,
+        };
+        if empty_enc_dict {
+            font.set("Encoding", dictionary! { "Type" => "Encoding" });
+        }
+        let f1 = doc.add_object(font);
+        let (bytes, page_id) = build_single_page_with_font(
+            f1,
+            b"BT /F1 12 Tf 72 720 Td <01414220612760> Tj ET",
+            &mut doc,
+        );
+        let json = open_and_read_json(&bytes, page_id, &raw_opts);
+        assert_eq!(joined_text(&json), "\u{FB01}AB a'`");
+    }
+    // Unembedded non-symbolic simple font with no /Encoding and partial /ToUnicode (<01> -> fi):
+    // must match PDF.js (0x27 -> '\'', 0x60 -> '`') rather than StandardEncoding curly quotes.
+    {
+        let mut doc = Document::with_version("1.7");
+        let cmap = doc.add_object(Stream::new(
+            dictionary! {},
+            b"begincmap 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <01> <FB01> endbfchar endcmap".to_vec(),
+        ));
+        let f1 = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "TrueType",
+            "BaseFont" => "ArialMT",
+            "FirstChar" => 0,
+            "LastChar" => 255,
+            "Widths" => widths_256(),
+            "ToUnicode" => cmap,
+        });
+        let (bytes, page_id) = build_single_page_with_font(
+            f1,
+            b"BT /F1 12 Tf 72 720 Td <014142202760> Tj ET",
+            &mut doc,
+        );
+        let json = open_and_read_json(&bytes, page_id, &raw_opts);
+        assert_eq!(joined_text(&json), "\u{FB01}AB '`");
+    }
+    // Benign standard punctuation variants in /ToUnicode (e.g. 0x20 -> NBSP, 0x27 -> U+2019,
+    // 0x2D -> U+2212) remain preserved while permitting ordinary printable ASCII fallback
+    // for missing codes (NBSP normalizes to space in text output, matching PDF.js 6.3.323).
+    {
+        let mut doc = Document::with_version("1.7");
+        let ff2 = doc.add_object(Stream::new(dictionary! {}, b"dummy-ttf".to_vec()));
+        let cmap = doc.add_object(Stream::new(
+            dictionary! {},
+            b"begincmap 1 begincodespacerange <00> <FF> endcodespacerange 4 beginbfchar <20> <00A0> <27> <2019> <2D> <2212> <41> <0041> endbfchar endcmap".to_vec(),
+        ));
+        let fd = doc.add_object(dictionary! {
+            "Type" => "FontDescriptor",
+            "FontName" => "ABCDEF+BodyFont",
+            "Flags" => 32,
+            "FontFile2" => ff2,
+        });
+        let f1 = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "TrueType",
+            "BaseFont" => "ABCDEF+BodyFont",
+            "FirstChar" => 0,
+            "LastChar" => 255,
+            "Widths" => widths_256(),
+            "FontDescriptor" => fd,
+            "ToUnicode" => cmap,
+        });
+        let (bytes, page_id) =
+            build_single_page_with_font(f1, b"BT /F1 12 Tf 72 720 Td <4127202D42> Tj ET", &mut doc);
+        let json = open_and_read_json(&bytes, page_id, &raw_opts);
+        assert_eq!(joined_text(&json), "A\u{2019} \u{2212}B");
+    }
+
+    // 5. Standard-compliant WinAnsi / MacRoman / Standard boundary codes and public repo
+    //    Type1 fixtures without /Encoding match PDF.js 6.3.323 text and style metrics.
+    for (enc_name, content, expected) in [
+        (
+            "WinAnsiEncoding",
+            b"BT /F1 12 Tf 72 720 Td <27607F8081A0ADE9> Tj ET".as_slice(),
+            "'`\u{2022}\u{20AC}\u{2022} -\u{00E9}",
+        ),
+        (
+            "MacRomanEncoding",
+            b"BT /F1 12 Tf 72 720 Td <2760808EA0ADCAE9F0> Tj ET".as_slice(),
+            "'`\u{00C4}\u{00E9}\u{2020}\u{2260} \u{00C8}\u{F8FF}",
+        ),
+        (
+            "StandardEncoding",
+            b"BT /F1 12 Tf 72 720 Td <2760A1E9> Tj ET".as_slice(),
+            "\u{2019}\u{2018}\u{00A1}\u{00D8}",
+        ),
+    ] {
+        let mut doc = Document::with_version("1.7");
+        let f1 = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+            "FirstChar" => 0,
+            "LastChar" => 255,
+            "Widths" => widths_256(),
+            "Encoding" => enc_name,
+        });
+        let (bytes, page_id) = build_single_page_with_font(f1, content, &mut doc);
+        let json = open_and_read_json(&bytes, page_id, &raw_opts);
+        assert_eq!(
+            joined_text(&json),
+            expected,
+            "boundary codes for {enc_name}"
+        );
+    }
+
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let op54_query = br#"{"kind":"text","pageNumber":1,"options":{}}"#;
+    for (rel, expected_text) in [
+        (
+            "tests/fixtures/electron/restricted-markup/Highlight-132.pdf",
+            "Marked sentence page 1",
+        ),
+        (
+            "tests/fixtures/pdf-text/s2-crop-boundary.pdf",
+            "INSIDE_100\nX",
+        ),
+        (
+            "tests/fixtures/public-malformed-viewport.pdf",
+            "Public malformed viewport probe",
+        ),
+    ] {
+        let bytes = std::fs::read(repo_root.join(rel)).unwrap();
+        let raw =
+            crate::pdf_source::read_viewer_data(bytes.as_slice(), bytes.len() as u64, op54_query)
+                .unwrap();
+        let env: Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(env["kind"], "text", "public fixture {rel}");
+        let json = &env["content"];
+        assert_eq!(joined_text(json), expected_text, "public fixture {rel}");
+        let style = json["styles"].as_object().unwrap().values().next().unwrap();
+        assert_eq!(style["fontFamily"], "sans-serif");
+        assert_approx(style["ascent"].as_f64().unwrap(), 0.718, "Helvetica ascent");
+        assert_approx(
+            style["descent"].as_f64().unwrap(),
+            -0.207,
+            "Helvetica descent",
+        );
+    }
+}
+
+#[test]
+fn simple_encoding_declines_ambiguous_custom_symbolic_control_and_unverified_fallbacks() {
+    let widths_256 = || vec![Object::Integer(500); 256];
+    let assert_declines = |bytes: &[u8], page_id: ObjectId, expected: Decline, label: &str| {
+        let pdf = SourcePdf::open_plaintext(bytes, bytes.len() as u64).unwrap();
+        assert_eq!(
+            extract_page_content(&pdf, page_id, &TextOptions::default(), Limits::PRODUCTION),
+            Err(expected),
+            "{label}"
+        );
+        assert_eq!(
+            read_page_text(&pdf, page_id, &TextOptions::default()).unwrap(),
+            b"null",
+            "{label} must return b\"null\""
+        );
+    };
+
+    // 1. Embedded simple font with empty /Encoding << >> and no /ToUnicode declines.
+    {
+        let mut doc = Document::with_version("1.7");
+        let ff2 = doc.add_object(Stream::new(dictionary! {}, b"dummy-ttf".to_vec()));
+        let fd = doc.add_object(dictionary! {
+            "Type" => "FontDescriptor",
+            "FontName" => "ABCDEF+Custom",
+            "Flags" => 32,
+            "FontFile2" => ff2,
+        });
+        let f1 = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "TrueType",
+            "BaseFont" => "ABCDEF+Custom",
+            "FirstChar" => 0,
+            "LastChar" => 255,
+            "Widths" => widths_256(),
+            "FontDescriptor" => fd,
+            "Encoding" => dictionary! { "Type" => "Encoding" },
+        });
+        let (bytes, page_id) =
+            build_single_page_with_font(f1, b"BT /F1 12 Tf 72 720 Td (ABC) Tj ET", &mut doc);
+        assert_declines(
+            &bytes,
+            page_id,
+            Decline::UnsupportedEncoding,
+            "embedded TrueType with empty Encoding dict and no ToUnicode",
+        );
+    }
+
+    // 2. Embedded Type1 (/FontFile, /FontFile3) or TrueType with /FontFile3 + /Differences
+    //    (no /BaseEncoding, no /ToUnicode): /Differences code succeeds, unmapped code declines
+    //    because embedded Type1/CFF builtInEncoding is unknown without reading font program.
+    for (subtype, ff_key) in [
+        ("Type1", "FontFile"),
+        ("Type1", "FontFile3"),
+        ("TrueType", "FontFile3"),
+    ] {
+        let mut doc = Document::with_version("1.7");
+        let ff = doc.add_object(Stream::new(dictionary! {}, b"dummy-t1".to_vec()));
+        let fd = doc.add_object(dictionary! {
+            "Type" => "FontDescriptor",
+            "FontName" => "ABCDEF+CustomT1",
+            "Flags" => 32,
+            ff_key => ff,
+        });
+        let f_ok = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => subtype,
+            "BaseFont" => "ABCDEF+CustomT1",
+            "FirstChar" => 0,
+            "LastChar" => 255,
+            "Widths" => widths_256(),
+            "FontDescriptor" => fd,
+            "Encoding" => dictionary! {
+                "Type" => "Encoding",
+                "Differences" => vec![Object::Integer(1), Object::Name(b"fi".to_vec())],
+            },
+        });
+        let (bytes_ok, page_ok) =
+            build_single_page_with_font(f_ok, b"BT /F1 12 Tf 72 720 Td <01> Tj ET", &mut doc);
+        let json_ok = open_and_read_json(&bytes_ok, page_ok, &TextOptions::default());
+        assert_eq!(joined_text(&json_ok), "fi");
+
+        let (bytes_bad, page_bad) =
+            build_single_page_with_font(f_ok, b"BT /F1 12 Tf 72 720 Td <0141> Tj ET", &mut doc);
+        assert_declines(
+            &bytes_bad,
+            page_bad,
+            Decline::UnmappedCharacterCode,
+            &format!("embedded {subtype} ({ff_key}) without BaseEncoding or ToUnicode"),
+        );
+    }
+
+    // 3. Partial /ToUnicode without /Encoding: reject custom/remapped ASCII, low-byte ASCII
+    //    subsetting, zero ASCII evidence on embedded fonts, symbolic fonts, control codes,
+    //    ambiguous high bytes, and unknown named /Encoding.
+    struct PartialDeclineCase<'a> {
+        label: &'a str,
+        subtype: &'a str,
+        base_font: &'a str,
+        flags: Option<i64>,
+        embedded: bool,
+        enc_name: Option<&'a str>,
+        cmap_bytes: &'a [u8],
+        content: &'a [u8],
+    }
+    let partial_decline_cases = [
+        PartialDeclineCase {
+            label: "remapped ASCII A->X",
+            subtype: "TrueType",
+            base_font: "ABCDEF+Custom",
+            flags: Some(32),
+            embedded: true,
+            enc_name: None,
+            cmap_bytes: b"begincmap 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <0058> endbfchar endcmap",
+            content: b"BT /F1 12 Tf 72 720 Td <4142> Tj ET",
+        },
+        PartialDeclineCase {
+            label: "shifted GID subset 0x21->T, 0x22->h",
+            subtype: "TrueType",
+            base_font: "ABCDEF+Subset",
+            flags: Some(32),
+            embedded: true,
+            enc_name: None,
+            cmap_bytes: b"begincmap 1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfchar <21> <0054> <22> <0068> endbfchar endcmap",
+            content: b"BT /F1 12 Tf 72 720 Td <212223> Tj ET",
+        },
+        PartialDeclineCase {
+            label: "sequential low-byte ASCII subset 0x01->H, 0x02->i",
+            subtype: "TrueType",
+            base_font: "ABCDEF+Subset",
+            flags: Some(32),
+            embedded: true,
+            enc_name: None,
+            cmap_bytes: b"begincmap 1 begincodespacerange <00> <FF> endcodespacerange 3 beginbfchar <01> <0048> <02> <0069> <41> <0041> endbfchar endcmap",
+            content: b"BT /F1 12 Tf 72 720 Td <010220> Tj ET",
+        },
+        PartialDeclineCase {
+            label: "embedded with zero ASCII evidence (<01>->fi only)",
+            subtype: "TrueType",
+            base_font: "ABCDEF+Custom",
+            flags: Some(32),
+            embedded: true,
+            enc_name: None,
+            cmap_bytes: b"begincmap 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <01> <FB01> endbfchar endcmap",
+            content: b"BT /F1 12 Tf 72 720 Td <0141> Tj ET",
+        },
+        PartialDeclineCase {
+            label: "symbolic Flags=4 with partial ToUnicode",
+            subtype: "TrueType",
+            base_font: "ABCDEF+SymCustom",
+            flags: Some(4),
+            embedded: true,
+            enc_name: None,
+            cmap_bytes: b"begincmap 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <0041> endbfchar endcmap",
+            content: b"BT /F1 12 Tf 72 720 Td <4142> Tj ET",
+        },
+        PartialDeclineCase {
+            label: "embedded subset Symbol font with Flags=32 and partial ToUnicode",
+            subtype: "Type1",
+            base_font: "ABCDEF+Symbol",
+            flags: Some(32),
+            embedded: true,
+            enc_name: None,
+            cmap_bytes: b"begincmap 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <0041> endbfchar endcmap",
+            content: b"BT /F1 12 Tf 72 720 Td <4162> Tj ET",
+        },
+        PartialDeclineCase {
+            label: "unembedded Symbol font with partial ToUnicode",
+            subtype: "Type1",
+            base_font: "Symbol",
+            flags: None,
+            embedded: false,
+            enc_name: None,
+            cmap_bytes: b"begincmap 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <0041> endbfchar endcmap",
+            content: b"BT /F1 12 Tf 72 720 Td <4162> Tj ET",
+        },
+        PartialDeclineCase {
+            label: "unmapped control code 0x02",
+            subtype: "TrueType",
+            base_font: "ABCDEF+Body",
+            flags: Some(32),
+            embedded: true,
+            enc_name: None,
+            cmap_bytes: b"begincmap 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <0041> endbfchar endcmap",
+            content: b"BT /F1 12 Tf 72 720 Td <4102> Tj ET",
+        },
+        PartialDeclineCase {
+            label: "unmapped DEL control code 0x7F",
+            subtype: "TrueType",
+            base_font: "ABCDEF+Body",
+            flags: Some(32),
+            embedded: true,
+            enc_name: None,
+            cmap_bytes: b"begincmap 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <0041> endbfchar endcmap",
+            content: b"BT /F1 12 Tf 72 720 Td <417F> Tj ET",
+        },
+        PartialDeclineCase {
+            label: "ambiguous high byte 0x80 without Encoding",
+            subtype: "TrueType",
+            base_font: "ABCDEF+Body",
+            flags: Some(32),
+            embedded: true,
+            enc_name: None,
+            cmap_bytes: b"begincmap 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <0041> endbfchar endcmap",
+            content: b"BT /F1 12 Tf 72 720 Td <4180> Tj ET",
+        },
+        PartialDeclineCase {
+            label: "ambiguous high byte 0xE9 without Encoding on unembedded font",
+            subtype: "TrueType",
+            base_font: "ArialMT",
+            flags: None,
+            embedded: false,
+            enc_name: None,
+            cmap_bytes: b"begincmap 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <01> <FB01> endbfchar endcmap",
+            content: b"BT /F1 12 Tf 72 720 Td <01E9> Tj ET",
+        },
+        PartialDeclineCase {
+            label: "unknown named /Encoding /CustomEnc with partial ToUnicode",
+            subtype: "Type1",
+            base_font: "Helvetica",
+            flags: None,
+            embedded: false,
+            enc_name: Some("CustomEnc"),
+            cmap_bytes: b"begincmap 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <0041> endbfchar endcmap",
+            content: b"BT /F1 12 Tf 72 720 Td <4142> Tj ET",
+        },
+    ];
+    for case in &partial_decline_cases {
+        let mut doc = Document::with_version("1.7");
+        let cmap = doc.add_object(Stream::new(dictionary! {}, case.cmap_bytes.to_vec()));
+        let mut font = dictionary! {
+            "Type" => "Font",
+            "Subtype" => case.subtype,
+            "BaseFont" => case.base_font,
+            "FirstChar" => 0,
+            "LastChar" => 255,
+            "Widths" => widths_256(),
+            "ToUnicode" => cmap,
+        };
+        if case.embedded || case.flags.is_some() {
+            let mut fd = dictionary! {
+                "Type" => "FontDescriptor",
+                "FontName" => case.base_font,
+            };
+            if let Some(f) = case.flags {
+                fd.set("Flags", f);
+            }
+            if case.embedded {
+                let ff = doc.add_object(Stream::new(dictionary! {}, b"dummy".to_vec()));
+                fd.set(
+                    if case.subtype == "TrueType" {
+                        "FontFile2"
+                    } else {
+                        "FontFile"
+                    },
+                    ff,
+                );
+            }
+            let fd_id = doc.add_object(fd);
+            font.set("FontDescriptor", fd_id);
+        }
+        if let Some(enc) = case.enc_name {
+            font.set("Encoding", enc);
+        }
+        let f1 = doc.add_object(font);
+        let (bytes, page_id) = build_single_page_with_font(f1, case.content, &mut doc);
+        assert_declines(&bytes, page_id, Decline::UnmappedCharacterCode, case.label);
+    }
+
+    // 4. /Differences overrides with unknown glyph names or Gxx/Cnnn without explicit BaseEncoding.
+    for (label, diff_code, diff_name, with_partial_tu) in [
+        (
+            "unknown glyph override without BaseEncoding",
+            65,
+            b"CustomGlyph".as_slice(),
+            false,
+        ),
+        (
+            "unknown glyph override with partial ToUnicode",
+            65,
+            b"CustomGlyph".as_slice(),
+            true,
+        ),
+        (
+            "G43 without explicit BaseEncoding",
+            67,
+            b"G43".as_slice(),
+            false,
+        ),
+        (
+            "C068 without explicit BaseEncoding",
+            68,
+            b"C068".as_slice(),
+            false,
+        ),
+    ] {
+        let mut doc = Document::with_version("1.7");
+        let ff2 = doc.add_object(Stream::new(dictionary! {}, b"dummy-ttf".to_vec()));
+        let fd = doc.add_object(dictionary! {
+            "Type" => "FontDescriptor",
+            "FontName" => "ABCDEF+Body",
+            "Flags" => 32,
+            "FontFile2" => ff2,
+        });
+        let mut font = dictionary! {
+            "Type" => "Font",
+            "Subtype" => "TrueType",
+            "BaseFont" => "ABCDEF+Body",
+            "FirstChar" => 0,
+            "LastChar" => 255,
+            "Widths" => widths_256(),
+            "FontDescriptor" => fd,
+            "Encoding" => dictionary! {
+                "Type" => "Encoding",
+                "Differences" => vec![Object::Integer(diff_code), Object::Name(diff_name.to_vec())],
+            },
+        };
+        if with_partial_tu {
+            let cmap = doc.add_object(Stream::new(
+                dictionary! {},
+                b"begincmap 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <42> <0042> endbfchar endcmap".to_vec(),
+            ));
+            font.set("ToUnicode", cmap);
+        }
+        let f1 = doc.add_object(font);
+        let content = format!("BT /F1 12 Tf 72 720 Td <{:02X}> Tj ET", diff_code as u8);
+        let (bytes, page_id) = build_single_page_with_font(f1, content.as_bytes(), &mut doc);
+        assert_declines(&bytes, page_id, Decline::UnmappedCharacterCode, label);
+    }
+
+    // 5. Symbolic unembedded fonts without /Encoding or /ToUnicode decline.
+    for (label, base_font, flags) in [
+        ("Flags=4 Symbolic", "ArialMT", Some(4)),
+        (
+            "Flags=36 Symbolic|Nonsymbolic without Differences",
+            "ArialMT",
+            Some(36),
+        ),
+        ("Wingdings", "Wingdings", None),
+        ("subset-tagged MT-Extra", "ABCDEF+MT-Extra", Some(32)),
+    ] {
+        let mut doc = Document::with_version("1.7");
+        let mut font = dictionary! {
+            "Type" => "Font",
+            "Subtype" => "TrueType",
+            "BaseFont" => base_font,
+            "FirstChar" => 0,
+            "LastChar" => 255,
+            "Widths" => widths_256(),
+        };
+        if let Some(f) = flags {
+            let fd = doc.add_object(dictionary! {
+                "Type" => "FontDescriptor",
+                "FontName" => base_font,
+                "Flags" => f,
+            });
+            font.set("FontDescriptor", fd);
+        }
+        let f1 = doc.add_object(font);
+        let (bytes, page_id) =
+            build_single_page_with_font(f1, b"BT /F1 12 Tf 72 720 Td (A) Tj ET", &mut doc);
+        assert_declines(&bytes, page_id, Decline::UnsupportedEncoding, label);
+    }
+
+    // 6. Type3 and Type0 with partial /ToUnicode must still decline unmapped printable ASCII.
+    {
+        let partial_t3_cmap = b"begincmap 1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <41> <0041> endbfchar endcmap";
+        let mut spec =
+            Type3TestSpec::with_to_unicode(b"BT /F1 12 Tf 72 700 Td (AB) Tj ET", partial_t3_cmap);
+        spec.first_char = Some(65);
+        spec.last_char = Some(66);
+        spec.widths = Some(vec![600.into(), 600.into()]);
+        spec.encoding = Some(Object::Name(b"WinAnsiEncoding".to_vec()));
+        let (bytes, page_id) = build_type3_single_page_pdf(spec);
+        assert_declines(
+            &bytes,
+            page_id,
+            Decline::UnmappedCharacterCode,
+            "Type3 partial ToUnicode must not fall back to ASCII",
+        );
+    }
+    {
+        let mut doc = Document::with_version("1.7");
+        let f0 = add_type0_identity_h(
+            &mut doc,
+            "PartialType0",
+            600,
+            vec![],
+            b"begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfchar <0041> <0041> endbfchar endcmap",
+        );
+        let (bytes, page_id) =
+            build_single_page_with_font(f0, b"BT /F1 12 Tf 72 720 Td <00410042> Tj ET", &mut doc);
+        assert_declines(
+            &bytes,
+            page_id,
+            Decline::UnmappedCharacterCode,
+            "Type0 partial ToUnicode must not fall back to ASCII",
         );
     }
 }

@@ -284,6 +284,7 @@ fn lookup_lopdf_agl_glyph(name: &str) -> Option<char> {
 #[derive(Clone, Debug)]
 enum SimpleCodeTable {
     None,
+    PrintableAscii,
     Base(BaseSimpleEncoding),
     Custom {
         base: Option<BaseSimpleEncoding>,
@@ -295,6 +296,9 @@ impl SimpleCodeTable {
     fn decode(&self, code: u8) -> Option<Cow<'_, str>> {
         match self {
             Self::None => None,
+            Self::PrintableAscii => (0x20..=0x7E)
+                .contains(&code)
+                .then(|| Cow::Owned(char::from(code).to_string())),
             Self::Base(base) => base.decode_byte(code).map(|c| Cow::Owned(c.to_string())),
             Self::Custom { base, differences } => {
                 if let Some(mapped) = differences.get(&code) {
@@ -431,12 +435,15 @@ impl ResolvedFont {
                 FontUnicode::Simple {
                     encoding,
                     to_unicode,
-                } => to_unicode
-                    .as_ref()
-                    .and_then(|cmap| cmap.lookup(code))
-                    .or_else(|| u8::try_from(code).ok().and_then(|b| encoding.decode(b)))
+                } => {
+                    let fallback = || u8::try_from(code).ok().and_then(|b| encoding.decode(b));
+                    match to_unicode {
+                        Some(cmap) => cmap.lookup_or_else(code, fallback),
+                        None => fallback(),
+                    }
                     .ok_or(Decline::UnmappedCharacterCode)?
-                    .into_owned(),
+                    .into_owned()
+                }
                 FontUnicode::Type0ToUnicode { to_unicode } => to_unicode
                     .lookup(code)
                     .ok_or(Decline::UnmappedCharacterCode)?
@@ -547,8 +554,19 @@ impl FontCache {
     }
 }
 
+fn strip_subset_prefix(base_font: &[u8]) -> &[u8] {
+    if base_font.len() > 7
+        && base_font[6] == b'+'
+        && base_font[..6].iter().all(u8::is_ascii_uppercase)
+    {
+        &base_font[7..]
+    } else {
+        base_font
+    }
+}
+
 fn is_symbol_font_name(base_font: &[u8]) -> bool {
-    let Ok(name) = std::str::from_utf8(base_font) else {
+    let Ok(name) = std::str::from_utf8(strip_subset_prefix(base_font)) else {
         return false;
     };
     name.eq_ignore_ascii_case("Symbol")
@@ -560,7 +578,7 @@ fn is_symbol_font_name(base_font: &[u8]) -> bool {
 /// Non-Latin symbolic font names (without `/ToUnicode`) whose character codes
 /// must never fall back to Latin `StandardEncoding` / `WinAnsiEncoding`.
 fn is_other_symbolic_font_name(base_font: &[u8]) -> bool {
-    let Ok(name) = std::str::from_utf8(base_font) else {
+    let Ok(name) = std::str::from_utf8(strip_subset_prefix(base_font)) else {
         return false;
     };
     let lower = name.to_ascii_lowercase();
@@ -735,7 +753,7 @@ fn resolve_font_uncached<S: ByteSource>(
                 descriptor,
                 base_font,
                 subtype,
-                to_unicode.is_some(),
+                to_unicode.as_ref(),
             )?;
             let style = infer_font_style(document, descriptor, base_font, false);
             Ok(Rc::new(ResolvedFont {
@@ -897,7 +915,7 @@ fn resolve_type3_font<S: ByteSource>(
         descriptor,
         b"",
         b"Type3",
-        to_unicode.is_some(),
+        to_unicode.as_ref(),
     )?;
     let font_name = descriptor
         .and_then(|d| d.get(b"FontName").ok())
@@ -972,15 +990,14 @@ fn load_to_unicode<S: ByteSource>(
     }
 }
 
-fn unembedded_default_encoding(
+fn unambiguous_default_encoding(
     subtype: &[u8],
-    is_embedded: bool,
     is_symbolic: bool,
     is_nonsymbolic: bool,
     is_symbol_font: bool,
 ) -> Option<BaseSimpleEncoding> {
     // Type 3 fonts define their own glyph set and have no implicit Latin encoding.
-    if is_embedded || subtype == b"Type3" {
+    if subtype == b"Type3" {
         return None;
     }
     if is_symbol_font {
@@ -996,28 +1013,72 @@ fn unembedded_default_encoding(
     }
 }
 
+/// Returns `true` only when a partial `/ToUnicode` CMap is consistent with
+/// ordinary printable ASCII (`0x20..=0x7E`), so unmapped ordinary ASCII codes
+/// can match PDF.js's `hasEncoding == false` fallback without blind identity
+/// guesses on remapped, subset-shifted, or symbolic fonts.
+fn partial_to_unicode_allows_printable_ascii(cmap: &ToUnicodeCMap, is_embedded: bool) -> bool {
+    let mut has_ascii_match = false;
+    for code in 0u8..=0x7F {
+        let Some(mapped) = cmap.lookup(u32::from(code)) else {
+            continue;
+        };
+        if (0x20..=0x7E).contains(&code) {
+            if mapped.len() == 1 && mapped.as_bytes()[0] == code {
+                has_ascii_match = true;
+            } else if !matches!(
+                (code, mapped.as_ref()),
+                (0x20, "\u{00A0}")
+                    | (0x27, "\u{2019}")
+                    | (0x60, "\u{2018}")
+                    | (0x2D, "\u{2010}" | "\u{2212}")
+            ) {
+                return false;
+            }
+        } else if mapped.len() == 1 && (0x20..=0x7E).contains(&mapped.as_bytes()[0]) {
+            // Single printable ASCII characters in control-code slots indicate
+            // sequential GID subsetting rather than ASCII code layout.
+            return false;
+        }
+    }
+    !is_embedded || has_ascii_match
+}
+
 fn parse_simple_encoding(
     document: &Document,
     font_dict: &Dictionary,
     descriptor: Option<&Dictionary>,
     base_font: &[u8],
     subtype: &[u8],
-    has_to_unicode: bool,
+    to_unicode: Option<&ToUnicodeCMap>,
 ) -> Result<SimpleCodeTable, Decline> {
+    let has_to_unicode = to_unicode.is_some();
     let explicit_flags = descriptor
         .and_then(|d| d.get(b"Flags").ok())
         .and_then(|v| resolve_object(document, v))
         .and_then(|(_, o)| o.as_i64().ok());
-    let is_symbolic =
-        explicit_flags.is_some_and(|f| (f & 4) != 0) || is_other_symbolic_font_name(base_font);
-    // When /FontDescriptor or /Flags is absent, PDF.js synthesizes Nonsymbolic (bit 6).
-    let is_nonsymbolic = explicit_flags.is_none_or(|f| (f & 32) != 0);
-    let is_embedded = descriptor.is_some_and(|d| {
-        [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"]
-            .iter()
-            .any(|k| d.has(k))
-    });
-    let is_symbol_font = !is_embedded && is_symbol_font_name(base_font);
+    let has_font_file = |key: &[u8]| {
+        descriptor.is_some_and(|d| {
+            d.get(key)
+                .ok()
+                .is_some_and(|v| !matches!(resolve_object(document, v), Some((_, Object::Null))))
+        })
+    };
+    let has_type1_program = has_font_file(b"FontFile") || has_font_file(b"FontFile3");
+    let is_embedded = has_type1_program || has_font_file(b"FontFile2");
+    let is_symbol_name = is_symbol_font_name(base_font);
+    let is_symbol_font = !is_embedded && is_symbol_name;
+    let other_symbol = is_other_symbolic_font_name(base_font);
+    let is_symbolic = explicit_flags.is_some_and(|f| (f & 4) != 0)
+        || other_symbol
+        || (is_embedded && is_symbol_name);
+    // Match PDF.js `translateFont`: absent `/FontDescriptor` synthesizes
+    // Nonsymbolic (bit 6) for non-symbolic names, while a present descriptor
+    // without integer `/Flags` defaults `flags = 0` (`is_nonsymbolic = false`).
+    let is_nonsymbolic = match descriptor {
+        None => !is_symbol_name && !other_symbol,
+        Some(_) => explicit_flags.is_some_and(|f| (f & 32) != 0),
+    };
 
     let raw_enc = match font_dict.get(b"Encoding") {
         Ok(obj) => {
@@ -1032,30 +1093,42 @@ fn parse_simple_encoding(
         Err(_) => None,
     };
 
+    let absent_encoding_fallback = || -> Result<SimpleCodeTable, Decline> {
+        if let Some(cmap) = to_unicode {
+            if !is_symbolic
+                && !is_symbol_font
+                && partial_to_unicode_allows_printable_ascii(cmap, is_embedded)
+            {
+                Ok(SimpleCodeTable::PrintableAscii)
+            } else {
+                Ok(SimpleCodeTable::None)
+            }
+        } else if is_embedded {
+            Err(Decline::UnsupportedEncoding)
+        } else if let Some(base) =
+            unambiguous_default_encoding(subtype, is_symbolic, is_nonsymbolic, is_symbol_font)
+        {
+            Ok(SimpleCodeTable::Base(base))
+        } else {
+            Err(Decline::UnsupportedEncoding)
+        }
+    };
+
     let type3 = subtype == b"Type3";
     match raw_enc {
         None if type3 => Err(Decline::UnsupportedEncoding),
-        None => {
-            if let Some(base) = unembedded_default_encoding(
-                subtype,
-                is_embedded,
-                is_symbolic,
-                is_nonsymbolic,
-                is_symbol_font,
-            ) {
-                Ok(SimpleCodeTable::Base(base))
-            } else if has_to_unicode {
-                Ok(SimpleCodeTable::None)
-            } else {
-                Err(Decline::UnsupportedEncoding)
-            }
-        }
+        None => absent_encoding_fallback(),
         // Type 3 has no fallback mapping for codes missing from a supplied ToUnicode.
         Some(Object::Name(_)) if type3 && has_to_unicode => Ok(SimpleCodeTable::None),
         Some(Object::Name(name)) => {
             if is_symbol_font {
-                // ISO 32000-1 §9.6.6 + PDF.js: unembedded Symbol ignores named base encoding.
-                Ok(SimpleCodeTable::Base(BaseSimpleEncoding::Symbol))
+                // ISO 32000-1 §9.6.6 + PDF.js: unembedded Symbol ignores named base encoding
+                // (so `hasEncoding` is false when a `/ToUnicode` map is present).
+                if has_to_unicode {
+                    Ok(SimpleCodeTable::None)
+                } else {
+                    Ok(SimpleCodeTable::Base(BaseSimpleEncoding::Symbol))
+                }
             } else if let Some(base) = BaseSimpleEncoding::from_name(name) {
                 Ok(SimpleCodeTable::Base(base))
             } else if has_to_unicode {
@@ -1086,36 +1159,62 @@ fn parse_simple_encoding(
             let effective_symbolic =
                 is_symbolic && !(subtype == b"TrueType" && is_nonsymbolic && has_differences);
 
-            let base = if is_symbol_font {
-                Some(BaseSimpleEncoding::Symbol)
-            } else {
-                match enc_dict.get(b"BaseEncoding") {
-                    Ok(v) => {
-                        let (_, resolved) =
-                            resolve_object(document, v).ok_or(Decline::UnsupportedEncoding)?;
-                        match resolved {
-                            Object::Null => unembedded_default_encoding(
+            enum ExplicitBase {
+                Absent,
+                Known(BaseSimpleEncoding),
+                Unknown,
+            }
+
+            let explicit_base = match enc_dict.get(b"BaseEncoding") {
+                Ok(v) => {
+                    let (_, resolved) =
+                        resolve_object(document, v).ok_or(Decline::UnsupportedEncoding)?;
+                    match resolved {
+                        Object::Null => ExplicitBase::Absent,
+                        Object::Name(_) if is_symbol_font => ExplicitBase::Absent,
+                        Object::Name(name) => match BaseSimpleEncoding::from_name(name) {
+                            Some(b) => ExplicitBase::Known(b),
+                            None if has_to_unicode => ExplicitBase::Unknown,
+                            None => return Err(Decline::UnsupportedEncoding),
+                        },
+                        _ => return Err(Decline::UnsupportedEncoding),
+                    }
+                }
+                Err(_) => ExplicitBase::Absent,
+            };
+
+            // An encoding dict with neither /BaseEncoding nor /Differences has
+            // `hasEncoding == false` in PDF.js and behaves like an absent /Encoding.
+            if !type3 && matches!(explicit_base, ExplicitBase::Absent) && !has_differences {
+                return absent_encoding_fallback();
+            }
+
+            let (base, explicit_base_for_identity) = match explicit_base {
+                ExplicitBase::Known(b) => (Some(b), Some(b)),
+                ExplicitBase::Unknown => (None, None),
+                ExplicitBase::Absent => {
+                    // With non-empty /Differences (PDF.js `hasEncoding == true`):
+                    // - unembedded fonts have no built-in program encoding;
+                    // - with partial /ToUnicode, PDF.js skips `adjustType1ToUnicode`
+                    //   and `adjustTrueTypeToUnicode` and amends from defaultEncoding;
+                    // - embedded TrueType (`/FontFile2`) has no Type1 builtInEncoding
+                    //   and PDF.js skips `adjustTrueTypeToUnicode` when `hasEncoding`.
+                    // Embedded Type1/CFF without /ToUnicode stays `None` because
+                    // `adjustType1ToUnicode` applies the program's builtInEncoding.
+                    let allow_implicit_base = !is_embedded
+                        || has_to_unicode
+                        || (subtype == b"TrueType" && !has_type1_program);
+                    let implicit = allow_implicit_base
+                        .then(|| {
+                            unambiguous_default_encoding(
                                 subtype,
-                                is_embedded,
                                 effective_symbolic,
                                 is_nonsymbolic,
-                                false,
-                            ),
-                            Object::Name(name) => match BaseSimpleEncoding::from_name(name) {
-                                Some(b) => Some(b),
-                                None if has_to_unicode => None,
-                                None => return Err(Decline::UnsupportedEncoding),
-                            },
-                            _ => return Err(Decline::UnsupportedEncoding),
-                        }
-                    }
-                    Err(_) => unembedded_default_encoding(
-                        subtype,
-                        is_embedded,
-                        effective_symbolic,
-                        is_nonsymbolic,
-                        false,
-                    ),
+                                is_symbol_font,
+                            )
+                        })
+                        .flatten();
+                    (implicit, None)
                 }
             };
 
@@ -1155,7 +1254,11 @@ fn parse_simple_encoding(
                                 }
                                 differences.insert(
                                     code as u8,
-                                    resolve_glyph_name_for_code(glyph_name, code as u8, base),
+                                    resolve_glyph_name_for_code(
+                                        glyph_name,
+                                        code as u8,
+                                        explicit_base_for_identity,
+                                    ),
                                 );
                             }
                         }

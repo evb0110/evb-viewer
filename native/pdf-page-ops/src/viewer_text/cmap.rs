@@ -134,6 +134,16 @@ impl ToUnicodeCMap {
     }
 
     pub(super) fn lookup(&self, code: u32) -> Option<Cow<'_, str>> {
+        self.lookup_or_else(code, || None)
+    }
+
+    /// Only an absent mapping may use a simple font's encoding. An invalid
+    /// mapping explicitly shadows all earlier definitions, including the base.
+    pub(super) fn lookup_or_else<'a>(
+        &'a self,
+        code: u32,
+        fallback: impl FnOnce() -> Option<Cow<'a, str>>,
+    ) -> Option<Cow<'a, str>> {
         let single = self.singles.get(&code);
         let single_seq = single.map(|(seq, _)| *seq);
 
@@ -156,7 +166,7 @@ impl ToUnicodeCMap {
                 .and_then(|c| char::from_u32(u32::from(c)))
                 .map(|ch| Cow::Owned(ch.to_string()));
         }
-        None
+        fallback()
     }
 }
 
